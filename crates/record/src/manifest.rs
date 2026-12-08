@@ -635,7 +635,7 @@ fn tsl_patch_option_affects_sim(
 }
 
 /// The hook functions a WASM mod may export, as `[wasm.hooks]` names them.
-pub const WASM_HOOKS: [&str; 7] = [
+pub const WASM_HOOKS: [&str; 8] = [
     mod_abi::wasm::EXPORT_DAMAGE,
     mod_abi::wasm::EXPORT_STATUS,
     mod_abi::wasm::EXPORT_POWER,
@@ -643,6 +643,7 @@ pub const WASM_HOOKS: [&str; 7] = [
     mod_abi::wasm::EXPORT_SABER_MOVE,
     mod_abi::wasm::EXPORT_ACTION,
     mod_abi::wasm::EXPORT_COMPONENT_TICK,
+    mod_abi::wasm::EXPORT_MOVE_TICK,
 ];
 
 /// Declared byte layout of a mod component (`[components.<id>]`).

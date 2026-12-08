@@ -23,12 +23,12 @@ use mod_abi::wasm::{
 };
 use mod_abi::{
     ActionCtx, AiView, COMP_WRITE_REMOVE, COMP_WRITE_SET, CastCtx, CompHeader, CompWriteHeader,
-    DamageCtx, DamageMod, EffectCmds, LastingView, MAX_MOD_ACTION_PAYLOAD, MoveActor, MoveMod,
-    StatDelta, StatusEntry, TacticBids,
+    DamageCtx, DamageMod, EffectCmds, LastingView, MAX_MOD_ACTION_PAYLOAD, MotionCtx, MotionOut,
+    MoveActor, MoveMod, StatDelta, StatusEntry, TacticBids,
 };
 use sim_core::hooks::{
     AiTactic, CompRowRef, CompWrite, ComponentRowMut, ComponentTick, DamageHook, ModAction,
-    PendingModNotice, PowerEffect, SaberMove, StatusEffect,
+    MotionHook, PendingModNotice, PowerEffect, SaberMove, StatusEffect,
 };
 
 use crate::fault::ModFault;
@@ -366,6 +366,68 @@ adapter!(
     WasmComponentTick,
     hook::COMPONENT_TICK
 );
+adapter!(
+    /// A `MotionHook` that calls `kjk_move_tick` in `Stage::MoveActors`.
+    WasmMotionHook,
+    hook::MOVE_TICK
+);
+
+/// Parses optional component writes (`0..=16`) and an optional ABI v4+
+/// `NOTICE_TRAILER_MAGIC` block starting at `trailer`. Valid component write
+/// counts are `0..=16`, so `NOTICE_TRAILER_MAGIC` at byte 0 unambiguously
+/// marks a direct notice trailer with no preceding component writes.
+fn parse_comp_writes_and_notices(
+    trailer: &[u8],
+    allow_writes: bool,
+    allow_notices: bool,
+) -> (Vec<CompWrite>, Vec<PendingModNotice>) {
+    const WHDR: usize = size_of::<CompWriteHeader>();
+    let mut parsed_writes = Vec::new();
+    let mut pos = 0usize;
+    let direct_notices =
+        allow_notices && trailer.len() >= 4 && u32::take(&trailer[..4]) == NOTICE_TRAILER_MAGIC;
+    if allow_writes && !direct_notices && trailer.len() >= 4 {
+        let count = u32::take(&trailer[..4]) as usize;
+        pos = 4;
+        for _ in 0..count.min(16) {
+            if pos + WHDR > trailer.len() {
+                break;
+            }
+            let hdr = CompWriteHeader::take(&trailer[pos..pos + WHDR]);
+            pos += WHDR;
+            let len = usize::from(hdr.len);
+            if pos + len > trailer.len() {
+                break;
+            }
+            match hdr.op {
+                COMP_WRITE_SET => {
+                    parsed_writes.push(CompWrite::Set {
+                        comp_index: hdr.comp_index,
+                        bytes: trailer[pos..pos + len].to_vec(),
+                    });
+                }
+                COMP_WRITE_REMOVE => {
+                    parsed_writes.push(CompWrite::Remove {
+                        comp_index: hdr.comp_index,
+                    });
+                }
+                _ => {}
+            }
+            pos += align4(len);
+        }
+    }
+    let mut parsed_notices = Vec::new();
+    if allow_notices && pos < trailer.len() {
+        parse_notice_trailer(&trailer[pos..], |seat, tag, payload| {
+            parsed_notices.push(PendingModNotice {
+                seat: (seat != NOTICE_SEAT_BROADCAST).then_some(seat),
+                tag,
+                payload: payload.to_vec(),
+            });
+        });
+    }
+    (parsed_writes, parsed_notices)
+}
 
 /// Packs read-only component rows into `out` as `CompHeader` + 4-byte-aligned
 /// payload bytes, stopping before exceeding `budget` bytes. Returns how many
@@ -605,30 +667,62 @@ impl SaberMove for WasmSaberMove {
 
 impl ModAction for WasmModAction {
     fn on_action(&self, ctx: &ActionCtx, payload: &[u8], out: &mut EffectCmds) {
+        let mut writes = Vec::new();
+        self.on_action_with_components(ctx, payload, &[], out, &mut writes);
+    }
+
+    fn on_action_with_components(
+        &self,
+        ctx: &ActionCtx,
+        payload: &[u8],
+        comp_rows: &[CompRowRef<'_>],
+        out: &mut EffectCmds,
+        comp_writes: &mut Vec<CompWrite>,
+    ) {
+        const CTX: usize = size_of::<ActionCtx>();
         let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
         let ctx = ActionCtx {
             payload_len: slice.len() as u16,
             ..*ctx
         };
-        let input_pair = (&ctx, slice);
-        let in_len = input_pair.size();
+        let payload_padded = align4(slice.len());
+        let base_in_len = CTX + payload_padded;
         let base_out_len = out.size();
+        let comp_budget = if comp_rows.is_empty() {
+            0
+        } else {
+            IO_BYTES
+                .saturating_sub(base_in_len + base_out_len + 512 + NOTICE_TRAILER_RESERVE + 16)
+                .min(1024)
+        };
+        let (comp_count, comp_bytes) = pack_comp_rows(comp_rows, comp_budget);
+        let in_len = if comp_count > 0 {
+            base_in_len + comp_bytes
+        } else {
+            CTX + slice.len()
+        };
         let result = self.0.with(|guest| {
             let v4 = guest.abi_version() >= 4;
+            let v5 = guest.abi_version() >= 5;
             let out_avail = IO_BYTES.saturating_sub(output_offset(in_len));
-            let output_len = if v4 {
-                out_avail
-                    .min(base_out_len + NOTICE_TRAILER_RESERVE)
-                    .max(base_out_len)
+            let trailer_cap = if v5 {
+                512 + NOTICE_TRAILER_RESERVE
+            } else if v4 {
+                NOTICE_TRAILER_RESERVE
             } else {
-                base_out_len
+                0
             };
+            let output_len = out_avail.min(base_out_len + trailer_cap).max(base_out_len);
             guest.call_at(
                 hook::ACTION,
                 in_len,
                 output_len,
                 |input, output| {
-                    input_pair.put(input);
+                    ctx.put(&mut input[..CTX]);
+                    input[CTX..CTX + slice.len()].copy_from_slice(slice);
+                    if comp_count > 0 {
+                        write_comp_rows(comp_rows, comp_count, &mut input[base_in_len..]);
+                    }
                     out.put(&mut output[..base_out_len]);
                 },
                 |output| {
@@ -639,24 +733,88 @@ impl ModAction for WasmModAction {
                             HOOK_EXPORTS[hook::ACTION]
                         ));
                     }
-                    let mut parsed_notices = Vec::new();
-                    if v4 && output.len() > base_out_len {
-                        parse_notice_trailer(&output[base_out_len..], |seat, tag, payload| {
-                            parsed_notices.push(PendingModNotice {
-                                seat: (seat != NOTICE_SEAT_BROADCAST).then_some(seat),
-                                tag,
-                                payload: payload.to_vec(),
-                            });
-                        });
-                    }
-                    Ok((written, parsed_notices))
+                    let (parsed_writes, parsed_notices) = if output.len() > base_out_len {
+                        parse_comp_writes_and_notices(&output[base_out_len..], v5, v4)
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                    Ok((written, parsed_writes, parsed_notices))
                 },
             )
         });
         match result {
-            Ok((written, parsed_notices)) => {
+            Ok((written, parsed_writes, parsed_notices)) => {
                 *out = written.settled();
+                comp_writes.extend(parsed_writes);
                 self.0.record_notices(parsed_notices);
+            }
+            Err(fault) => self.0.report(fault),
+        }
+    }
+
+    fn drain_notices(&self, out: &mut Vec<PendingModNotice>) {
+        self.0.drain_notices(out);
+    }
+}
+
+impl MotionHook for WasmMotionHook {
+    fn on_motion(
+        &self,
+        ctx: &MotionCtx,
+        comp_rows: &[CompRowRef<'_>],
+        out: &mut MotionOut,
+        comp_writes: &mut Vec<CompWrite>,
+    ) {
+        const CTX: usize = size_of::<MotionCtx>();
+        const OUT: usize = size_of::<MotionOut>();
+        let comp_budget = if comp_rows.is_empty() {
+            0
+        } else {
+            IO_BYTES
+                .saturating_sub(CTX + OUT + 512 + NOTICE_TRAILER_RESERVE + 16)
+                .min(1024)
+        };
+        let (comp_count, comp_bytes) = pack_comp_rows(comp_rows, comp_budget);
+        let ctx = MotionCtx {
+            comp_count: comp_count as u8,
+            ..*ctx
+        };
+        let input_len = CTX + comp_bytes;
+        let out_avail = IO_BYTES.saturating_sub(output_offset(input_len));
+        let output_len = out_avail.min(OUT + 512 + NOTICE_TRAILER_RESERVE).max(OUT);
+        let is_predict = ctx.is_predict != 0;
+        let result = self.0.with(|guest| {
+            let v4 = guest.abi_version() >= 4;
+            guest.call_at(
+                hook::MOVE_TICK,
+                input_len,
+                output_len,
+                |input, output| {
+                    ctx.put(&mut input[..CTX]);
+                    if comp_count > 0 {
+                        write_comp_rows(comp_rows, comp_count, &mut input[CTX..]);
+                    }
+                    out.put(&mut output[..OUT]);
+                },
+                |output| {
+                    let written = MotionOut::take(&output[..OUT]);
+                    let (parsed_writes, parsed_notices) = if output.len() > OUT {
+                        // Drop notices during client prediction so they never pile up.
+                        parse_comp_writes_and_notices(&output[OUT..], true, v4 && !is_predict)
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                    Ok((written, parsed_writes, parsed_notices))
+                },
+            )
+        });
+        match result {
+            Ok((written, parsed_writes, parsed_notices)) => {
+                *out = written.settled();
+                comp_writes.extend(parsed_writes);
+                if !is_predict {
+                    self.0.record_notices(parsed_notices);
+                }
             }
             Err(fault) => self.0.report(fault),
         }

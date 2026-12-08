@@ -65,10 +65,13 @@ pub const IMPORT_ATAN2_DEG: &str = "atan2_deg";
 /// Legacy Phase 2B.3 sim ABI version accepted for backwards compatibility.
 pub const ABI_VERSION_V3: u32 = 3;
 
-/// The current mod ABI version (adds optional trailing `ModNotice` records on
-/// `kjk_on_damage`, `kjk_on_action`, and `kjk_component_tick`).
-/// The host accepts both `ABI_VERSION_V3` (3) and `ABI_VERSION` (4).
-pub const ABI_VERSION: u32 = 4;
+/// Phase 3 sim ABI version (discrete `ModNotice` trailers), accepted for backwards compatibility.
+pub const ABI_VERSION_V4: u32 = 4;
+
+/// Current sim mod ABI version (adds predicted `kjk_move_tick` motion hook and
+/// optional component writes in `kjk_on_action`).
+/// The host accepts `ABI_VERSION_V3` (3), `ABI_VERSION_V4` (4), and `ABI_VERSION` (5).
+pub const ABI_VERSION: u32 = 5;
 
 /// Maximum payload bytes for a single `ModNotice`.
 pub const MAX_MOD_NOTICE_PAYLOAD: usize = 256;
@@ -202,6 +205,9 @@ pub const EXPORT_ACTION: &str = "kjk_on_action";
 
 /// The component tick hook's function.
 pub const EXPORT_COMPONENT_TICK: &str = "kjk_component_tick";
+
+/// The predicted per-tick motion hook's function.
+pub const EXPORT_MOVE_TICK: &str = "kjk_move_tick";
 
 /// The size of a mod's I/O buffer in bytes. A call of the enemy tactic hook
 /// takes 1,116 bytes, and a call of the status hook with

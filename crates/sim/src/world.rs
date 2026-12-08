@@ -1606,6 +1606,20 @@ impl SimWorld {
                             );
                         }
                     }
+                    for (key, hook) in hooks.motion.keyed() {
+                        raw.clear();
+                        hook.drain_notices(&mut raw);
+                        for pending in raw.drain(..) {
+                            let seat = pending.seat.map(Seat);
+                            sink.push(
+                                seat,
+                                key.mod_index as u16,
+                                pending.tag,
+                                pending.payload,
+                                seat_count,
+                            );
+                        }
+                    }
                 }
             }
             let accepted = sink.drain();

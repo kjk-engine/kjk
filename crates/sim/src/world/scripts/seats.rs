@@ -9,7 +9,12 @@ use super::*;
 /// something, and the items' casts; a refusal is told to its player.
 pub(super) fn seat_actions(
     state: &mut State,
-    (library, hooks, book): (&script::Library, &crate::hooks::Hooks, &rules::RuleBook),
+    (library, hooks, mod_components, book): (
+        &script::Library,
+        &crate::hooks::Hooks,
+        &mut crate::components::ModComponentTables,
+        &rules::RuleBook,
+    ),
     view: &View,
     (inputs, blacked_out): (&crate::input::TickInput, bool),
     party: &[(crate::input::Seat, ObjectId)],
@@ -239,6 +244,7 @@ pub(super) fn seat_actions(
                     target,
                     extra,
                     state,
+                    mod_components,
                     view.now_ms,
                 );
                 Ok(())

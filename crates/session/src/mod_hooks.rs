@@ -636,6 +636,7 @@ pub struct ProfileMods {
     input_ranges: Vec<ModInputRange>,
     pause_actions: Vec<(u16, u16)>,
     components: Vec<ComponentDescriptor>,
+    mod_feat_rows: std::collections::BTreeMap<u32, Vec<u16>>,
     #[cfg(feature = "wasm-mods")]
     modules: Vec<Module>,
 }
@@ -736,6 +737,19 @@ pub fn hooks_of_full(
     let input_ranges = inputs.input_ranges.clone();
     let pause_actions = inputs.pause_actions.clone();
     let components = components.to_vec();
+    let mut mod_feat_rows = std::collections::BTreeMap::new();
+    for wasm in mods {
+        let feat_rows: Vec<u16> = wasm
+            .section
+            .rows
+            .iter()
+            .filter(|(table, _)| table.eq_ignore_ascii_case("feat"))
+            .filter_map(|(table, label)| rows(table, label))
+            .collect();
+        if !feat_rows.is_empty() {
+            mod_feat_rows.insert(wasm.load_index, feat_rows);
+        }
+    }
     #[cfg(feature = "wasm-mods")]
     {
         let mut modules = Vec::new();
@@ -745,6 +759,7 @@ pub fn hooks_of_full(
                 input_ranges,
                 pause_actions,
                 components,
+                mod_feat_rows,
                 modules,
             });
         }
@@ -766,6 +781,7 @@ pub fn hooks_of_full(
             input_ranges,
             pause_actions,
             components,
+            mod_feat_rows,
             modules,
         })
     }
@@ -779,6 +795,7 @@ pub fn hooks_of_full(
                 input_ranges,
                 pause_actions,
                 components,
+                mod_feat_rows,
             }),
         }
     }
@@ -796,6 +813,7 @@ impl ModHooks for ProfileMods {
             input_ranges: self.input_ranges.clone(),
             pause_actions: self.pause_actions.iter().copied().collect(),
             components: self.components.clone(),
+            mod_feat_rows: self.mod_feat_rows.clone(),
             ..Default::default()
         };
         #[cfg(feature = "wasm-mods")]
@@ -838,8 +856,8 @@ impl ModHooks for ProfileMods {
 #[cfg(feature = "wasm-mods")]
 fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::GuestHandle) {
     use sim::hooks::wasm::{
-        EXPORT_ACTION, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_POWER, EXPORT_SABER_MOVE,
-        EXPORT_STATUS, EXPORT_TACTIC,
+        EXPORT_ACTION, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_MOVE_TICK, EXPORT_POWER,
+        EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
     };
     let added = match export {
         EXPORT_DAMAGE => wasm_host::WasmDamageHook::new(handle)
@@ -863,6 +881,9 @@ fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::Gue
         EXPORT_COMPONENT_TICK => wasm_host::WasmComponentTick::new(handle)
             .ok()
             .map(|hook| hooks.component_tick.insert(key, Box::new(hook))),
+        EXPORT_MOVE_TICK => wasm_host::WasmMotionHook::new(handle)
+            .ok()
+            .map(|hook| hooks.motion.insert(key, Box::new(hook))),
         _ => None,
     };
     debug_assert!(matches!(added, Some(Ok(()))), "{export} at {key:?}");

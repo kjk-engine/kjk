@@ -548,12 +548,13 @@ pub(super) fn scripts(
         Res<LetGo>,
         ResMut<super::traps::Shot>,
     ),
-    (area, mut cheats, rulebook, hooks, shaped): (
+    (area, mut cheats, rulebook, hooks, shaped, mut mod_components): (
         Res<super::Module>,
         ResMut<super::CheatState>,
         Res<super::RuleBookRes>,
         Res<crate::hooks::Hooks>,
         Res<ShapedCasts>,
+        ResMut<crate::components::ModComponentTables>,
     ),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
@@ -1227,7 +1228,7 @@ pub(super) fn scripts(
     let blacked_out = super::movement::screen_blacked_out(&area, now);
     let (acted, used_items) = seat_actions(
         state,
-        (library, &hooks, book),
+        (library, &hooks, &mut mod_components, book),
         &view,
         (&inputs.0, blacked_out),
         &seats,

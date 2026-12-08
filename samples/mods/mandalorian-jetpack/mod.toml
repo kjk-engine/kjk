@@ -1,0 +1,43 @@
+[mod]
+id = "mandalorian-jetpack"
+name = "Mandalorian Jetpack"
+version = "0.1.0"
+game = "tsl"
+tier = 1
+engine_api = "0.1"
+description = "Adds a working Mandalorian jetpack unlocked by a feat. Hold the thruster key or hold Jump in midair to fly, toggle hover assist with H, manage fuel and heat on the HUD, and sync flight across co-op peers with client prediction."
+
+[capabilities]
+records = true
+wasm = true
+inputs = true
+components = true
+ui = true
+view_wasm = true
+
+[inputs.jetpack_thrust]
+name = "Jetpack Thrust"
+default_key = "KeyV"
+kind = "held"
+
+[inputs.jetpack_hover]
+name = "Toggle Jetpack Hover"
+default_key = "KeyH"
+kind = "held"
+
+[components.jetpack]
+size = 8
+sync = "all_peers"
+
+[wasm]
+module = "mandalorian_jetpack.wasm"
+rows = ["feat.FEAT_JETPACK"]
+
+[wasm.hooks]
+kjk_move_tick = 0
+
+[view_wasm]
+module = "mandalorian_jetpack_view.wasm"
+priority = 0
+components = ["mandalorian-jetpack:jetpack"]
+notices = ["mandalorian-jetpack"]

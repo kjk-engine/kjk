@@ -94,6 +94,9 @@ pub struct Arms<'a> {
     pub id: crate::snapshot::SimId,
     /// What scales its lightsaber moves (`hooks::MoveSite`).
     pub moves: crate::hooks::MoveSite<'a>,
+    /// Optional per-tick motion override produced by `kjk_move_tick` hooks
+    /// before `move_body_with_rules` runs (`world::movement`).
+    pub motion_out: Option<crate::hooks::MotionOut>,
 }
 
 /// Another character, as a saber move's check meets it: its body's entity

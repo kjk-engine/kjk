@@ -12,7 +12,8 @@ use mod_abi::wasm::{ComponentRowHeader, ComponentStep, StatusStep};
 use mod_abi::{
     ActionCtx, AiSeen, AiView, CastCtx, CompHeader, CompWriteHeader, DamageCtx, DamageMod,
     DeliveryKind, EffectCmd, EffectCmds, LastingView, MOST_EFFECT_CMDS, MOST_TACTIC_BIDS,
-    MoveActor, MoveMod, SourceKind, StatDelta, StatusEntry, StatusRequest, TacticBid, TacticBids,
+    MotionCtx, MotionOut, MoveActor, MoveMod, SourceKind, StatDelta, StatusEntry, StatusRequest,
+    TacticBid, TacticBids,
 };
 
 /// A value the host writes into a guest's memory.
@@ -61,7 +62,7 @@ macro_rules! numbers {
     )*};
 }
 
-numbers!(u8, u16, i16, u32, i32, u64, f32);
+numbers!(u8, i8, u16, i16, u32, i32, u64, f32);
 
 impl Put for SourceKind {
     fn size(&self) -> usize {
@@ -260,6 +261,39 @@ flat!(MoveMod {
     swing_time_permille,
     block_cost_permille
 });
+flat!(put MotionCtx {
+    now_ms,
+    mod_inputs,
+    feat_mask,
+    origin,
+    velocity,
+    view,
+    takeoff_z,
+    gravity,
+    run_speed,
+    dt_ms,
+    entity,
+    motion_flags,
+    buttons,
+    holds,
+    grounded,
+    forward,
+    right,
+    up,
+    is_predict,
+    comp_count
+});
+flat!(MotionOut {
+    accel,
+    impulse,
+    gravity_permille,
+    air_accel_permille,
+    max_speed_permille,
+    flags,
+    legs_anim,
+    torso_anim,
+    pad
+});
 
 /// The host writes an entry's slot and bearer. `reserved` stays 0 whatever
 /// the entry holds.
@@ -298,6 +332,12 @@ impl Output for TacticBids {
     fn valid(&self) -> bool {
         self.len as usize <= MOST_TACTIC_BIDS
     }
+    fn settled(self) -> Self {
+        self.bounded()
+    }
+}
+
+impl Output for MotionOut {
     fn settled(self) -> Self {
         self.bounded()
     }

@@ -706,6 +706,41 @@ impl ModComponentTables {
         }
     }
 
+    /// Returns true if `entity` holds any row in an `AllPeers` component table
+    /// belonging to `mod_index`.
+    pub fn has_all_peers_row_for_mod(&self, mod_index: u32, entity: SimId) -> bool {
+        self.descriptors
+            .iter()
+            .zip(&self.tables)
+            .any(|(desc, table)| {
+                desc.mod_index == mod_index
+                    && desc.sync == ComponentSync::AllPeers
+                    && !table.is_empty()
+                    && table.binary_search_by_key(&entity, |(id, _)| *id).is_ok()
+            })
+    }
+
+    /// Applies component writes emitted by a predicted hook (`kjk_move_tick`),
+    /// permitting only `AllPeers` tables so authority and client prediction stay
+    /// identical.
+    pub fn apply_all_peers_writes(&mut self, mod_index: u32, target: SimId, writes: &[CompWrite]) {
+        for write in writes {
+            let comp_index = match write {
+                CompWrite::Set { comp_index, .. } | CompWrite::Remove { comp_index } => *comp_index,
+            };
+            let Some(table_idx) = self.index_of(mod_index, comp_index) else {
+                continue;
+            };
+            if self.descriptors[table_idx].sync != ComponentSync::AllPeers {
+                continue;
+            }
+            match write {
+                CompWrite::Set { bytes, .. } => self.set(table_idx, target, bytes.clone()),
+                CompWrite::Remove { .. } => self.remove(table_idx, target),
+            }
+        }
+    }
+
     /// Applies target component writes emitted by a mod's damage hook.
     pub fn apply_writes(&mut self, mod_index: u32, target: SimId, writes: &[CompWrite]) {
         for write in writes {

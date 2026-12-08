@@ -952,5 +952,19 @@ crates/mod_abi/src/view.rs BUDGET_EXHAUSTED  # has_los return code indicating pe
 crates/mod_abi/src/view.rs OK  # view hostcall status code for success, an ABI status code
 crates/mod_abi/src/view.rs DENIED  # view hostcall status code for permission or capability denial, an ABI status code
 crates/mod_abi/src/view.rs INVALID  # view hostcall status code for malformed arguments or entity id, an ABI status code
+crates/mod_abi/src/wasm.rs ABI_VERSION_V4  # legacy Sim WASM ABI v4 accepted alongside v3 and v5, a format version
+crates/mod_abi/src/lib.rs LEAVE_GROUND  # MotionOut::flags bit detaching actor from ground during thrust, a bit flag
+crates/mod_abi/src/lib.rs SUPPRESS_FALL_EVENT  # MotionOut::flags bit suppressing hard-landing event while cushioned, a bit flag
+crates/mod_abi/src/lib.rs SUPPRESS_FALL_HOLD  # MotionOut::flags bit suppressing fall landing recovery hold, a bit flag
+crates/mod_abi/src/lib.rs SUPPRESS_FORCE_JUMP  # MotionOut::flags bit suppressing Force Jump while mod flight owns vertical motion, a bit flag
+crates/mod_abi/src/lib.rs SET_TORSO_ANIM  # MotionOut::flags bit overriding torso animation id, a bit flag
+crates/mod_abi/src/lib.rs SET_LEGS_ANIM  # MotionOut::flags bit overriding legs animation id, a bit flag
+crates/mod_abi/src/lib.rs MAX_GRAVITY_PERMILLE  # upper host clamp on kjk_move_tick gravity_permille, a sandbox bound
+crates/mod_abi/src/lib.rs MIN_AIR_ACCEL_PERMILLE  # lower host clamp on kjk_move_tick air_accel_permille, a sandbox bound
+crates/mod_abi/src/lib.rs MAX_AIR_ACCEL_PERMILLE  # upper host clamp on kjk_move_tick air_accel_permille, a sandbox bound
+crates/mod_abi/src/lib.rs MIN_MAX_SPEED_PERMILLE  # lower host clamp on kjk_move_tick max_speed_permille, a sandbox bound
+crates/mod_abi/src/lib.rs MAX_MAX_SPEED_PERMILLE  # upper host clamp on kjk_move_tick max_speed_permille, a sandbox bound
+crates/mod_abi/src/lib.rs MAX_MOTION_ACCEL  # host clamp on kjk_move_tick acceleration per axis (m/s^2), a sandbox bound
+crates/mod_abi/src/lib.rs MAX_MOTION_IMPULSE  # host clamp on kjk_move_tick instantaneous velocity impulse (m/s), a sandbox bound
 crates/sim/src/combat/saber/mod.rs VANILLA  # ordered list of the five stock lightsaber styles (an enum's stock values)
 crates/sim/src/combat/saber/styles.rs MAX_STYLE_UNLOCKS  # u64 bitmask capacity in Kit::unlock_mask for feat-gated style unlocks, an ABI/layout limit

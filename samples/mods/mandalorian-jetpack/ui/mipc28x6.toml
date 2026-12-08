@@ -1,0 +1,26 @@
+override = "mipc28x6"
+
+[[control]]
+tag = "PB_JETPACK_FUEL"
+kind = "progress"
+left = 300
+top = 72
+width = 180
+height = 12
+color = "color.jetpack.amber"
+bind_progress = "mod:mandalorian-jetpack:fuel_ratio"
+bind_visible = "mod:mandalorian-jetpack:visible"
+bind_color = "mod:mandalorian-jetpack:color"
+
+[[control]]
+tag = "LBL_JETPACK_STATE"
+kind = "label"
+left = 300
+top = 54
+width = 180
+height = 16
+font = "font.small"
+align = "centre middle"
+text_color = "color.jetpack.amber"
+bind_text = "mod:mandalorian-jetpack:label"
+bind_visible = "mod:mandalorian-jetpack:visible"

@@ -145,6 +145,7 @@ pub struct Hooks {
     pub saber_move: HookList<dyn SaberMove>,
     pub action: HookList<dyn ModAction>,
     pub component_tick: HookList<dyn ComponentTick>,
+    pub motion: HookList<dyn MotionHook>,
     /// Component descriptors registered by the profile's mods (Phase 2B.3).
     pub components: Vec<ComponentDescriptor>,
     /// Bit slices of `Command::extra` allocated to each mod's `held` inputs.
@@ -152,6 +153,9 @@ pub struct Hooks {
     /// `(mod_index, tag)` pairs for mod actions that declared
     /// `during_pause = true` in `mod.toml`.
     pub pause_actions: std::collections::BTreeSet<(u16, u16)>,
+    /// Resolved `feat.2da` row indices for each mod's `[wasm].rows` entries
+    /// (table == `"feat"`), keyed by `mod_index`, used to build `MotionCtx::feat_mask`.
+    pub mod_feat_rows: std::collections::BTreeMap<u32, Vec<u16>>,
 }
 
 impl Hooks {
@@ -164,6 +168,7 @@ impl Hooks {
             && self.saber_move.is_empty()
             && self.action.is_empty()
             && self.component_tick.is_empty()
+            && self.motion.is_empty()
     }
 
     /// The `held` input bits from `extra` belonging to `mod_index`, shifted
@@ -871,10 +876,85 @@ pub fn run_power(
     }
 }
 
+/// Runs predicted per-tick `MotionHook`s for one actor just before
+/// `motion::move_body_with_rules` (`world::movement`). Skips each hook when the
+/// actor is neither player-controlled (`is_seat`) nor present in that mod's
+/// `all_peers` component tables, keeping idle NPCs at zero cost.
+#[allow(clippy::too_many_arguments)]
+pub fn run_motion_hooks(
+    hooks: &Hooks,
+    id: crate::snapshot::SimId,
+    is_seat: bool,
+    is_predict: bool,
+    now_ms: u64,
+    dt_ms: u32,
+    ps: &crate::motion::MotionState,
+    cmd: &crate::input::Command,
+    feats: &crate::combat::sheet::Rows<8>,
+    components: &mut crate::components::ModComponentTables,
+) -> Option<MotionOut> {
+    if hooks.motion.is_empty() {
+        return None;
+    }
+    let mut acc = MotionOut::default();
+    let mut ran = false;
+    let mut comp_writes = Vec::new();
+    for (key, hook) in hooks.motion.keyed() {
+        let has_row = components.has_all_peers_row_for_mod(key.mod_index, id);
+        if !is_seat && !has_row {
+            continue;
+        }
+        let mut feat_mask = 0u64;
+        if let Some(rows) = hooks.mod_feat_rows.get(&key.mod_index) {
+            for (bit, &row) in rows.iter().take(64).enumerate() {
+                if feats.has(row) {
+                    feat_mask |= 1u64 << bit;
+                }
+            }
+        }
+        let ctx = MotionCtx {
+            now_ms,
+            mod_inputs: hooks.mod_inputs(key.mod_index, cmd.extra),
+            feat_mask,
+            origin: ps.origin,
+            velocity: ps.velocity,
+            view: ps.view,
+            takeoff_z: ps.takeoff_z,
+            gravity: ps.gravity,
+            run_speed: ps.run_speed,
+            dt_ms,
+            entity: id.0,
+            motion_flags: ps.flags,
+            buttons: cmd.buttons,
+            holds: cmd.holds,
+            grounded: u8::from(ps.ground.is_some()),
+            forward: cmd.forward,
+            right: cmd.right,
+            up: cmd.up,
+            is_predict: u8::from(is_predict),
+            comp_count: 0,
+            pad0: 0,
+            pad1: 0,
+        };
+        comp_writes.clear();
+        let mut comp_rows = Vec::new();
+        components.collect_rows_for_mod(key.mod_index, &[id], true, &mut comp_rows);
+        hook.on_motion(&ctx, &comp_rows, &mut acc, &mut comp_writes);
+        drop(comp_rows);
+        acc = acc.bounded();
+        if !comp_writes.is_empty() {
+            components.apply_all_peers_writes(key.mod_index, id, &comp_writes);
+        }
+        ran = true;
+    }
+    (ran && !acc.is_plain()).then_some(acc)
+}
+
 /// Runs the `ModAction` hooks belonging to `mod_index` for an `Action::Mod`
 /// sent by a seat (`seats.rs`, Phase 2B.2). Returned `EffectCmd`s may target
 /// only `actor` or `target`, and are applied through the same `State::applied`
-/// / `State::removed` pipeline as `run_power`.
+/// / `State::removed` pipeline as `run_power`. Optional actor component writes
+/// (`ABI_VERSION >= 5`) are applied to `components`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_mod_action(
     hooks: &Hooks,
@@ -885,6 +965,7 @@ pub fn run_mod_action(
     target: Option<ObjectId>,
     extra: u64,
     state: &mut crate::script::State,
+    components: &mut crate::components::ModComponentTables,
     now: u64,
 ) {
     if hooks.action.is_empty() {
@@ -901,13 +982,30 @@ pub fn run_mod_action(
         payload_len: slice.len() as u16,
         reserved: 0,
     };
+    let actor_sim = crate::snapshot::SimId(actor.0);
+    let mut entities = Vec::with_capacity(2);
+    entities.push(actor_sim);
+    if let Some(tid) = target {
+        let tsim = crate::snapshot::SimId(tid.0);
+        if tsim != actor_sim {
+            entities.push(tsim);
+        }
+    }
+    let mut comp_writes = Vec::new();
     let target_allowed = |who: u32| who == actor.0 || (target_id != NO_ID && who == target_id);
     for (key, hook) in hooks.action.keyed() {
         if key.mod_index != u32::from(mod_index) {
             continue;
         }
         let mut out = EffectCmds::default();
-        hook.on_action(&ctx, slice, &mut out);
+        comp_writes.clear();
+        let mut comp_rows = Vec::new();
+        components.collect_rows_for_mod(key.mod_index, &entities, false, &mut comp_rows);
+        hook.on_action_with_components(&ctx, slice, &comp_rows, &mut out, &mut comp_writes);
+        drop(comp_rows);
+        if !comp_writes.is_empty() {
+            components.apply_writes(key.mod_index, actor_sim, &comp_writes);
+        }
         for cmd in out.given().iter().filter(|cmd| target_allowed(cmd.who)) {
             if CmdKind::of(cmd.kind) == Some(CmdKind::RemoveLasting) {
                 if matches!(cmd.id, effects::POISON_ID | items::NO_EFFECT) {

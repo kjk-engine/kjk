@@ -13,8 +13,8 @@ use sim_core::hooks::wasm::{
 };
 use sim_core::hooks::{
     ActionCtx, AiSeen, AiView, CastCtx, CompHeader, CompWriteHeader, DamageCtx, DamageMod,
-    DeliveryKind, EffectCmd, EffectCmds, LastingView, MoveActor, MoveMod, SourceKind, StatDelta,
-    StatusEntry, StatusRequest, TacticBid, TacticBids,
+    DeliveryKind, EffectCmd, EffectCmds, LastingView, MotionCtx, MotionOut, MoveActor, MoveMod,
+    SourceKind, StatDelta, StatusEntry, StatusRequest, TacticBid, TacticBids,
 };
 
 /// One value type: its name, its size and alignment in bytes, and the
@@ -89,6 +89,16 @@ fn value_types_keep_their_layout() {
         ]),
         layout!(ActionCtx, 32, 8, [
             now_ms: 0, inputs: 8, actor: 16, target: 20, tag: 24, payload_len: 26, reserved: 28,
+        ]),
+        layout!(MotionCtx, 96, 8, [
+            now_ms: 0, mod_inputs: 8, feat_mask: 16, origin: 24, velocity: 36, view: 48,
+            takeoff_z: 60, gravity: 64, run_speed: 68, dt_ms: 72, entity: 76, motion_flags: 80,
+            buttons: 82, holds: 84, grounded: 85, forward: 86, right: 87, up: 88, is_predict: 89,
+            comp_count: 90, pad0: 91, pad1: 92,
+        ]),
+        layout!(MotionOut, 48, 4, [
+            accel: 0, impulse: 12, gravity_permille: 24, air_accel_permille: 28,
+            max_speed_permille: 32, flags: 36, legs_anim: 40, torso_anim: 42, pad: 44,
         ]),
         layout!(ViewEntityExt, 40, 4, [
             id: 0, aim_pos: 4, velocity: 16, saber_style: 28, saber_lit: 29, grounded: 30,

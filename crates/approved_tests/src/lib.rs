@@ -223,6 +223,44 @@ pub fn saber_blaster_stance_view_module(scratch: &str) -> Option<Vec<u8>> {
     )
 }
 
+/// The Sim ABI v5 (`kjk_move_tick`) WASM module of `samples/mods/mandalorian-jetpack`,
+/// built once per test binary into `scratch` (`CARGO_TARGET_TMPDIR`), or `None` when
+/// `wasm32-unknown-unknown` is not installed (`build_wasm`).
+pub fn mandalorian_jetpack_sim_module(scratch: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("samples/mods/mandalorian-jetpack/wasm"),
+                &PathBuf::from(scratch).join("wasm-mods"),
+            )
+        })
+        .as_ref()?;
+    Some(
+        std::fs::read(dir.join("mandalorian_jetpack.wasm"))
+            .expect("the built mandalorian-jetpack sim module"),
+    )
+}
+
+/// The View WASM module of `samples/mods/mandalorian-jetpack`, built once per
+/// test binary into `scratch` (`CARGO_TARGET_TMPDIR`), or `None` when
+/// `wasm32-unknown-unknown` is not installed (`build_wasm`).
+pub fn mandalorian_jetpack_view_module(scratch: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("samples/mods/mandalorian-jetpack/view_wasm"),
+                &PathBuf::from(scratch).join("wasm-view-mods"),
+            )
+        })
+        .as_ref()?;
+    Some(
+        std::fs::read(dir.join("mandalorian_jetpack_view.wasm"))
+            .expect("the built mandalorian-jetpack view module"),
+    )
+}
+
 /// The native copy of Sith Bleed's damage hook, as the probe group `sith
 /// bleed` registers it: writes `[components.bleed]` on a `SourceKind::Script`
 /// hit with `spell == row`, and scales lightsaber hits by `bonus` percent while

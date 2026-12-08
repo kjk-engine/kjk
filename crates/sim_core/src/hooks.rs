@@ -354,6 +354,19 @@ impl ModInputRange {
 pub trait ModAction: Send + Sync {
     fn on_action(&self, ctx: &ActionCtx, payload: &[u8], out: &mut EffectCmds);
 
+    /// Extended variant passing the mod's own read-only component rows and
+    /// collecting optional actor component writes (`ABI_VERSION >= 5`).
+    fn on_action_with_components(
+        &self,
+        ctx: &ActionCtx,
+        payload: &[u8],
+        _comp_rows: &[CompRowRef<'_>],
+        out: &mut EffectCmds,
+        _comp_writes: &mut Vec<CompWrite>,
+    ) {
+        self.on_action(ctx, payload, out);
+    }
+
     /// Drains any discrete mod notices emitted during recent action hook calls.
     fn drain_notices(&self, _out: &mut Vec<PendingModNotice>) {}
 }
@@ -361,6 +374,37 @@ pub trait ModAction: Send + Sync {
 impl<F: Fn(&ActionCtx, &[u8], &mut EffectCmds) + Send + Sync> ModAction for F {
     fn on_action(&self, ctx: &ActionCtx, payload: &[u8], out: &mut EffectCmds) {
         self(ctx, payload, out)
+    }
+}
+
+/// A predicted per-tick motion hook (`kjk_move_tick`, ABI v5) running in
+/// `Stage::MoveActors` on both authority and client prediction for eligible
+/// actors (seats or entities carrying a row in this mod's `all_peers` tables).
+pub trait MotionHook: Send + Sync {
+    fn on_motion(
+        &self,
+        ctx: &MotionCtx,
+        comp_rows: &[CompRowRef<'_>],
+        out: &mut MotionOut,
+        comp_writes: &mut Vec<CompWrite>,
+    );
+
+    /// Drains any discrete mod notices emitted during authority motion calls.
+    /// Prediction calls must never enqueue notices.
+    fn drain_notices(&self, _out: &mut Vec<PendingModNotice>) {}
+}
+
+impl<F: Fn(&MotionCtx, &[CompRowRef<'_>], &mut MotionOut, &mut Vec<CompWrite>) + Send + Sync>
+    MotionHook for F
+{
+    fn on_motion(
+        &self,
+        ctx: &MotionCtx,
+        comp_rows: &[CompRowRef<'_>],
+        out: &mut MotionOut,
+        comp_writes: &mut Vec<CompWrite>,
+    ) {
+        self(ctx, comp_rows, out, comp_writes)
     }
 }
 

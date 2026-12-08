@@ -336,11 +336,11 @@ pub(super) fn ready_grenades(
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
     (module, clock): (Res<Module>, Res<Clock>),
-    (inputs, grenade_keys, hooks, mod_components): (
+    (inputs, grenade_keys, hooks, mut mod_components): (
         Res<Inputs>,
         Res<GrenadeHolsterKeys>,
         Res<crate::hooks::Hooks>,
-        Res<crate::components::ModComponentTables>,
+        ResMut<crate::components::ModComponentTables>,
     ),
     level: Res<Static>,
     (mut bumped, mut sent, mut move_meter): (
@@ -1048,7 +1048,24 @@ pub(super) fn move_actors(
             && command.forward == 0
             && command.right == 0
             && command.up == 0;
-        let kit = Kit::of_with_styles(&sheet_of(sheet, object), rulebook, level.0.style_unlocks());
+        let actor_sheet = sheet_of(sheet, object);
+        let kit = Kit::of_with_styles(&actor_sheet, rulebook, level.0.style_unlocks());
+        let motion_out = if !hooks.motion.is_empty() && fighting.0.alive() && kotor.is_none() {
+            crate::hooks::run_motion_hooks(
+                &hooks,
+                id.0,
+                seat.is_some(),
+                clock.reason == StepReason::Predict,
+                clock.time_ms,
+                clock.msec,
+                &player.0,
+                &command,
+                &actor_sheet.feats,
+                &mut mod_components,
+            )
+        } else {
+            None
+        };
         let mut rolls = SimRng::new(clock.tick, u64::from(id.0.0));
         let enemy = fighting
             .0
@@ -1085,6 +1102,7 @@ pub(super) fn move_actors(
                 input_ranges: &hooks.input_ranges,
                 components: Some(&mod_components),
             },
+            motion_out,
         };
         // A made box it stands in (made where it stood) holds it not: it
         // walks out of it.

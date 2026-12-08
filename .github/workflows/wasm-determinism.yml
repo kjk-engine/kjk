@@ -27,6 +27,8 @@ on:
       - "samples/mods/sith-bleed-hud/**"
       - "samples/mods/target-lock-on/**"
       - "samples/mods/saber-blaster-stance/**"
+      - "samples/mods/mandalorian-jetpack/**"
+      - "crates/sim/src/motion/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/src/lib.rs"
       - "crates/approved_tests/tests/phase2a3_*"
@@ -51,6 +53,8 @@ on:
       - "samples/mods/sith-bleed-hud/**"
       - "samples/mods/target-lock-on/**"
       - "samples/mods/saber-blaster-stance/**"
+      - "samples/mods/mandalorian-jetpack/**"
+      - "crates/sim/src/motion/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/src/lib.rs"
       - "crates/approved_tests/tests/phase2a3_*"
@@ -117,7 +121,7 @@ jobs:
           KJK_WASM_MOD_DIGESTS: ${{ runner.temp }}/digests/sith-bleed.txt
         run: |
           mkdir -p "${{ runner.temp }}/digests"
-          cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_host --test phase2a3_wasm_mods --test phase2a3_mod_abi_layout --test phase2a3_wasm_timing --test phase3_handshake --test phase3_mod_notices --test phase3_view_wasm --test phase3_sample_view_mod --test mod_view_abi_v2 --test mod_hybrid_saber_blaster -- --nocapture
+          cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_host --test phase2a3_wasm_mods --test phase2a3_mod_abi_layout --test phase2a3_wasm_timing --test phase3_handshake --test phase3_mod_notices --test phase3_view_wasm --test phase3_sample_view_mod --test mod_view_abi_v2 --test mod_hybrid_saber_blaster --test mod_predicted_motion_abi_v5 -- --nocapture
 
       # The step and rewind time of the proving ground with 40 and 160
       # characters, with no hooks, a native hook and a WASM guest: a status

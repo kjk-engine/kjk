@@ -247,22 +247,22 @@ pub unsafe fn damage_comp<'a>(
     unsafe { find_comp(input, offset, input_len as usize, entity, comp_index) }
 }
 
-/// Appends a target component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
-/// to the `kjk_on_damage` output trailer (after `DamageMod`). Returns `true`
-/// if the write fit within `output_len`.
+/// Appends a component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`) to an
+/// output trailer starting at `count_off` (e.g. `size_of::<DamageMod>()`,
+/// `size_of::<EffectCmds>()`, or `size_of::<MotionOut>()`). Returns `true` if
+/// the write fit within `output_len`.
 ///
 /// # Safety
-/// `output` must be the pointer and `output_len` the capacity passed by the
-/// host to `kjk_on_damage`.
-pub unsafe fn push_damage_comp_write(
+/// `output` must point to at least `output_len` writable bytes.
+pub unsafe fn push_comp_write_at(
     output: *mut u8,
     output_len: u32,
+    count_off: usize,
     comp_index: u16,
     op: u8,
     bytes: &[u8],
 ) -> bool {
     let cap = output_len as usize;
-    let count_off = core::mem::size_of::<DamageMod>();
     if count_off + 4 > cap {
         return false;
     }
@@ -311,6 +311,82 @@ pub unsafe fn push_damage_comp_write(
             .write_unaligned(count + 1);
     }
     true
+}
+
+/// Appends a target component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
+/// to the `kjk_on_damage` output trailer (after `DamageMod`). Returns `true`
+/// if the write fit within `output_len`.
+///
+/// # Safety
+/// `output` must be the pointer and `output_len` the capacity passed by the
+/// host to `kjk_on_damage`.
+pub unsafe fn push_damage_comp_write(
+    output: *mut u8,
+    output_len: u32,
+    comp_index: u16,
+    op: u8,
+    bytes: &[u8],
+) -> bool {
+    unsafe {
+        push_comp_write_at(
+            output,
+            output_len,
+            core::mem::size_of::<DamageMod>(),
+            comp_index,
+            op,
+            bytes,
+        )
+    }
+}
+
+/// Appends an actor component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
+/// to the `kjk_move_tick` output trailer (after `MotionOut`).
+///
+/// # Safety
+/// `output` must be the pointer and `output_len` the capacity passed by the
+/// host to `kjk_move_tick`.
+pub unsafe fn push_motion_comp_write(
+    output: *mut u8,
+    output_len: u32,
+    comp_index: u16,
+    op: u8,
+    bytes: &[u8],
+) -> bool {
+    unsafe {
+        push_comp_write_at(
+            output,
+            output_len,
+            core::mem::size_of::<MotionOut>(),
+            comp_index,
+            op,
+            bytes,
+        )
+    }
+}
+
+/// Appends an actor component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
+/// to the `kjk_on_action` output trailer (after `EffectCmds`).
+///
+/// # Safety
+/// `output` must be the pointer and `output_len` the capacity passed by the
+/// host to `kjk_on_action`.
+pub unsafe fn push_action_comp_write(
+    output: *mut u8,
+    output_len: u32,
+    comp_index: u16,
+    op: u8,
+    bytes: &[u8],
+) -> bool {
+    unsafe {
+        push_comp_write_at(
+            output,
+            output_len,
+            core::mem::size_of::<EffectCmds>(),
+            comp_index,
+            op,
+            bytes,
+        )
+    }
 }
 
 /// Reads a little-endian `u32` at `offset` from a fixed component row slice.
@@ -838,3 +914,171 @@ impl MoveMod {
         amount.saturating_mul(i64::from(permille)) / 1000
     }
 }
+
+/// Clamping bounds for [`MotionOut`].
+pub const MAX_MOTION_ACCEL: f32 = 4000.0;
+pub const MAX_MOTION_IMPULSE: f32 = 1500.0;
+pub const MAX_GRAVITY_PERMILLE: u32 = 2000;
+pub const MIN_AIR_ACCEL_PERMILLE: u32 = 1000;
+pub const MAX_AIR_ACCEL_PERMILLE: u32 = 10_000;
+pub const MIN_MAX_SPEED_PERMILLE: u32 = 250;
+pub const MAX_MAX_SPEED_PERMILLE: u32 = 3000;
+
+/// Flag bits in [`MotionOut::flags`].
+pub mod motion_out_flags {
+    /// Detaches the actor from walkable ground before locomotion runs (liftoff).
+    pub const LEAVE_GROUND: u32 = 1 << 0;
+    /// Skips `force_jump()` for this tick so Jump-driven mods do not clash with Force Jump.
+    pub const SUPPRESS_FORCE_JUMP: u32 = 1 << 1;
+    /// Skips the 250 ms hard-landing movement hold (`LAND_HOLD`) on touchdown.
+    pub const SUPPRESS_FALL_HOLD: u32 = 1 << 2;
+    /// Downgrades `events::FALL` to `events::LAND` on touchdown.
+    pub const SUPPRESS_FALL_EVENT: u32 = 1 << 3;
+    /// Applies `MotionOut::legs_anim` if valid.
+    pub const SET_LEGS_ANIM: u32 = 1 << 4;
+    /// Applies `MotionOut::torso_anim` if valid.
+    pub const SET_TORSO_ANIM: u32 = 1 << 5;
+}
+
+/// Input to the predicted per-tick motion hook `kjk_move_tick` (96 bytes,
+/// align 8). Followed by `comp_count` packed `CompHeader` + 4-byte-aligned
+/// `all_peers` component rows for `entity`.
+///
+/// Note: `sim::motion` rounds entity velocity with `f32::round_ties_even` at
+/// the end of every 125 Hz tick (`8 ms`). Accelerations below ~62 units/s²
+/// round to 0; use `gravity_permille` (e.g. `0..=150`) to hover cleanly.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MotionCtx {
+    pub now_ms: u64,
+    pub mod_inputs: u64,
+    pub feat_mask: u64,
+    pub origin: [f32; 3],
+    pub velocity: [f32; 3],
+    pub view: [f32; 3],
+    pub takeoff_z: f32,
+    pub gravity: f32,
+    pub run_speed: f32,
+    pub dt_ms: u32,
+    pub entity: u32,
+    pub motion_flags: u16,
+    pub buttons: u16,
+    pub holds: u8,
+    pub grounded: u8,
+    pub forward: i8,
+    pub right: i8,
+    pub up: i8,
+    pub is_predict: u8,
+    pub comp_count: u8,
+    pub pad0: u8,
+    pub pad1: u32,
+}
+
+/// Output of the predicted per-tick motion hook `kjk_move_tick` (48 bytes,
+/// align 4). May be followed by a `u32` component write count +
+/// `CompWriteHeader` records and/or an ABI v4+ `NOTICE_TRAILER_MAGIC` block
+/// (notices are emitted only on authority steps and dropped during prediction).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionOut {
+    pub accel: [f32; 3],
+    pub impulse: [f32; 3],
+    pub gravity_permille: u32,
+    pub air_accel_permille: u32,
+    pub max_speed_permille: u32,
+    pub flags: u32,
+    pub legs_anim: u16,
+    pub torso_anim: u16,
+    pub pad: u32,
+}
+
+impl Default for MotionOut {
+    #[inline]
+    fn default() -> Self {
+        MotionOut {
+            accel: [0.0; 3],
+            impulse: [0.0; 3],
+            gravity_permille: 1000,
+            air_accel_permille: 1000,
+            max_speed_permille: 1000,
+            flags: 0,
+            legs_anim: 0,
+            torso_anim: 0,
+            pad: 0,
+        }
+    }
+}
+
+impl MotionOut {
+    /// Clamps every field into safe deterministic bounds and sanitizes NaN/Inf.
+    #[inline]
+    pub fn bounded(self) -> MotionOut {
+        let clamp_f = |v: f32, lim: f32| {
+            if v.is_finite() {
+                v.clamp(-lim, lim)
+            } else {
+                0.0
+            }
+        };
+        MotionOut {
+            accel: [
+                clamp_f(self.accel[0], MAX_MOTION_ACCEL),
+                clamp_f(self.accel[1], MAX_MOTION_ACCEL),
+                clamp_f(self.accel[2], MAX_MOTION_ACCEL),
+            ],
+            impulse: [
+                clamp_f(self.impulse[0], MAX_MOTION_IMPULSE),
+                clamp_f(self.impulse[1], MAX_MOTION_IMPULSE),
+                clamp_f(self.impulse[2], MAX_MOTION_IMPULSE),
+            ],
+            gravity_permille: self.gravity_permille.min(MAX_GRAVITY_PERMILLE),
+            air_accel_permille: self
+                .air_accel_permille
+                .clamp(MIN_AIR_ACCEL_PERMILLE, MAX_AIR_ACCEL_PERMILLE),
+            max_speed_permille: self
+                .max_speed_permille
+                .clamp(MIN_MAX_SPEED_PERMILLE, MAX_MAX_SPEED_PERMILLE),
+            flags: self.flags & 0x3F,
+            legs_anim: self.legs_anim,
+            torso_anim: self.torso_anim,
+            pad: 0,
+        }
+    }
+
+    /// Whether this output leaves movement completely unchanged.
+    #[inline]
+    pub fn is_plain(&self) -> bool {
+        self.accel == [0.0; 3]
+            && self.impulse == [0.0; 3]
+            && self.gravity_permille == 1000
+            && self.air_accel_permille == 1000
+            && self.max_speed_permille == 1000
+            && self.flags == 0
+    }
+}
+
+/// Finds a read-only component row for `(entity, comp_index)` in a
+/// `kjk_move_tick` input buffer.
+///
+/// # Safety
+/// `input` must be the pointer and `input_len` the length passed by the host
+/// to `kjk_move_tick`.
+pub unsafe fn motion_comp<'a>(
+    input: *const u8,
+    input_len: u32,
+    entity: u32,
+    comp_index: u16,
+) -> Option<&'a [u8]> {
+    unsafe {
+        find_comp(
+            input,
+            core::mem::size_of::<MotionCtx>(),
+            input_len as usize,
+            entity,
+            comp_index,
+        )
+    }
+}
+
+const _: () = assert!(size_of::<MotionCtx>() == 96 && align_of::<MotionCtx>() == 8);
+const _: () = assert!(size_of::<MotionOut>() == 48 && align_of::<MotionOut>() == 4);
