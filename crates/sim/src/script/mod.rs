@@ -5200,6 +5200,7 @@ pub fn run_due_with_rules(
     pazaak::engaged_stop_watching(&mut step);
     step.levels();
     step.state.dress_changed(library.items(), view, step.out);
+    light_cutscene_sabers(view, step.state, step.out);
     step.summary_closed();
     step.level_up_dlg();
     // A module a script started: the party leaves it as this step ends,
@@ -5217,6 +5218,94 @@ pub fn run_due_with_rules(
             state.galaxy.selected = Some(planet);
             state.pending.push(Pending::new(TRAVEL_SCRIPT, player));
         }
+    }
+}
+
+/// Whether a scripted animation played during a conversation or cutscene
+/// should ignite an equipped lightsaber: `ANIMATION_LOOPING_READY` (`19`),
+/// `ANIMATION_FIREFORGET_ACTIVATE` (`115`, used by `a_createpcsaber` and
+/// `a_atrisweapon` in `262tel`), and TSL's `animations.2da` lightsaber and
+/// melee combat, ready, wield, flourish, and saber-throw rows (`10_000 + row`
+/// or `20_000 + row`).
+fn lights_cutscene_saber(animation: u16) -> bool {
+    if matches!(animation, 19 | 115) {
+        return true;
+    }
+    let row = if (10_000..20_000).contains(&animation) {
+        animation - 10_000
+    } else if (20_000..30_000).contains(&animation) {
+        animation - 20_000
+    } else {
+        return false;
+    };
+    matches!(row, 69 | 71 | 94..=216 | 376..=378 | 386..=454)
+}
+
+/// Ignites an equipped lightsaber when a conversation or cutscene plays a
+/// lightsaber-activation, ready, flourish, or combat animation on a creature
+/// holding one (`a_createpcsaber` in `262tel`, lightsaber-form training
+/// cutscenes in mods like Expanded Jedi Training), unless the same step
+/// explicitly called `SetLightsaberPowered` for that creature.
+fn light_cutscene_sabers(view: &View, state: &State, out: &mut Out) {
+    let talking = !state.talk.conversations.is_empty() || state.has_pending_talk();
+    if !talking {
+        return;
+    }
+    let mut to_light: Vec<ObjectId> = Vec::new();
+    for change in &out.changes {
+        let (who, animation) = match *change {
+            Change::Animate {
+                who,
+                play: (animation, _),
+            }
+            | Change::KeepAnimating {
+                who,
+                play: (animation, _),
+            } => (who, animation),
+            _ => continue,
+        };
+        if !lights_cutscene_saber(animation) || to_light.contains(&who) {
+            continue;
+        }
+        let explicit_power = out
+            .changes
+            .iter()
+            .any(|c| matches!(c, Change::SaberPower { who: target, .. } if *target == who));
+        if explicit_power {
+            continue;
+        }
+        let sheet = out
+            .changes
+            .iter()
+            .rev()
+            .find_map(|c| match c {
+                Change::Sheet { who: target, sheet } if *target == who => Some(*sheet),
+                _ => None,
+            })
+            .or_else(|| view.thing(who).and_then(|t| t.character).map(|c| c.worn))
+            .or_else(|| {
+                out.made
+                    .iter()
+                    .find(|m| m.id == who)
+                    .and_then(|m| m.facts.sheet)
+            });
+        let has_saber = sheet.is_some_and(|sheet| {
+            sheet
+                .weapons
+                .iter()
+                .flatten()
+                .any(|w| matches!(w.delivery, crate::combat::sheet::Delivery::Saber(_)))
+        });
+        if has_saber {
+            to_light.push(who);
+        }
+    }
+    for who in to_light {
+        out.changes.push(Change::SaberPower {
+            who,
+            on: true,
+            held: true,
+        });
     }
 }
 

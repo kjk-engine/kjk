@@ -4275,12 +4275,23 @@ impl Cast {
                 }
             }
         }
-        // A weapon equipped since a body was noted is drawn.
+        // A weapon equipped since a body was noted, or powered/lit for the
+        // scene (SetLightsaberPowered, fake combat, or a lightsaber training
+        // animation), is drawn.
         for kept in &mut self.unequipped {
             let now = weapons_held(snapshot, level, &mut objects, kept.who);
-            kept.hide = match now.is_none_or(|now| now == kept.weapons) {
-                true => Hide::All,
-                false => Hide::None,
+            let lit = snapshot
+                .get(kept.who)
+                .and_then(|entity| entity.fighter)
+                .is_some_and(|fighter| {
+                    fighter.saber.on
+                        || fighter.sheath == sim::combat::Sheath::Lit
+                        || fighter.faking(snapshot.time_ms)
+                });
+            kept.hide = if lit || now.is_some_and(|now| now != kept.weapons) {
+                Hide::None
+            } else {
+                Hide::All
             };
         }
     }

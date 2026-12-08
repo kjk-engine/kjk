@@ -75,6 +75,14 @@ const PROBES: &[Probe] = &[
     ),
     ("explosion_deaths_fall_free", explosion_deaths_fall_free),
     ("lit_saber_one_act", lit_saber_one_act),
+    (
+        "saber_lit_before_conversation_stays_lit",
+        saber_lit_before_conversation_stays_lit,
+    ),
+    (
+        "cutscene_saber_ignites_on_anim_and_fake_combat",
+        cutscene_saber_ignites_on_anim_and_fake_combat,
+    ),
     ("party_sheathes_in_talk", party_sheathes_in_talk),
     ("equipped_in_talk_stays_out", equipped_in_talk_stays_out),
     ("drawn_put_away_in_talk", drawn_put_away_in_talk),
@@ -406,6 +414,10 @@ void JumpToLocation(location lDestination);
 void SetOrientOnClick(object oCreature, int nState);
 // 42
 void SetGlobalFadeOut(float fWait=0.0, float fLength=0.0, float fR=0.0, float fG=0.0, float fB=0.0);
+// 43
+void SetLightsaberPowered(object oCreature, int nPowered, int nDraw=FALSE, int nFlash=TRUE);
+// 44
+void SetFakeCombatState(object oCreature, int bActive);
 "#;
 
 /// K1's `visualeffects.2da` row of `VFX_DUR_HOLD`, the stasis field's look
@@ -798,6 +810,65 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
                     Op::Const(Const::Int(RIGHT_HAND)),
                     call(35, 2),
                     call(36, 3),
+                ]),
+            ),
+            (
+                "probe_light_then_talk",
+                // SetLightsaberPowered(OBJECT_SELF, TRUE, TRUE, TRUE);
+                // BeginConversation("probe_talk", GetFirstPC());
+                program(&[
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Object(0)),
+                    call(43, 4),
+                    call(3, 0),
+                    Op::Const(Const::String(b"probe_talk".to_vec())),
+                    call(0, 2),
+                ]),
+            ),
+            (
+                "probe_anim_activate",
+                // ActionPlayAnimation(115, 1.0, 0.0)
+                program(&[
+                    Op::Const(Const::Float(0.0)),
+                    Op::Const(Const::Float(1.0)),
+                    Op::Const(Const::Int(115)),
+                    call(12, 3),
+                ]),
+            ),
+            (
+                "probe_anim_ready",
+                // ActionPlayAnimation(19, 1.0, 2.0)
+                program(&[
+                    Op::Const(Const::Float(2.0)),
+                    Op::Const(Const::Float(1.0)),
+                    Op::Const(Const::Int(19)),
+                    call(12, 3),
+                ]),
+            ),
+            (
+                "probe_anim_saber_off",
+                // ActionPlayAnimation(115, 1.0, 0.0); SetLightsaberPowered(OBJECT_SELF, FALSE, FALSE, TRUE)
+                program(&[
+                    Op::Const(Const::Float(0.0)),
+                    Op::Const(Const::Float(1.0)),
+                    Op::Const(Const::Int(115)),
+                    call(12, 3),
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Int(0)),
+                    Op::Const(Const::Int(0)),
+                    Op::Const(Const::Object(0)),
+                    call(43, 4),
+                ]),
+            ),
+            (
+                "probe_fake_combat_on",
+                // SetFakeCombatState(OBJECT_SELF, TRUE)
+                program(&[
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Object(0)),
+                    call(44, 2),
                 ]),
             ),
             ("probe_cutscene_shot", cutscene(SHOT_ROW, SCENE_DAMAGE)),
@@ -3114,6 +3185,70 @@ fn lit_saber_one_act() -> Found {
             (true, true),
         ),
     ])
+}
+
+/// Calling `SetLightsaberPowered(..., TRUE, ...)` and starting a conversation
+/// in the same script (`ActionStartConversation` / `BeginConversation`, as
+/// Expanded Jedi Training's `m_train_convo` does) must keep the PC's blade lit
+/// across the pending-talk tick and into the conversation.
+fn saber_lit_before_conversation_stays_lit() -> Found {
+    let (mut ground, companion) = jedi_companion()?;
+    ground.run_by("probe_light_then_talk", companion);
+    ground.idle(200);
+    let talking = ground.last.talk.party().is_some();
+    let sheath = ground.fighter(companion, |f| f.sheath);
+    let on = ground.fighter(companion, |f| f.saber.on);
+    check(
+        talking && sheath == Some(crate::combat::Sheath::Lit) && on == Some(true),
+        format!("talking={talking}, sheath={sheath:?}, saber.on={on:?}"),
+    )
+}
+
+/// During a conversation, playing `ANIMATION_FIREFORGET_ACTIVATE` (115,
+/// `a_createpcsaber` in `262tel`) or `ANIMATION_LOOPING_READY` (19, training
+/// cutscenes) ignites an equipped lightsaber, unless the same script explicitly
+/// calls `SetLightsaberPowered(..., FALSE, ...)`. `SetFakeCombatState(TRUE)`
+/// also un-holsters a holstered fighter so their blade can draw.
+fn cutscene_saber_ignites_on_anim_and_fake_combat() -> Found {
+    let run_anim = |script: &str| -> Result<(Option<crate::combat::Sheath>, Option<bool>), String> {
+        let (mut ground, companion) = jedi_companion()?;
+        ground.run_by("probe_begin", companion);
+        ground.idle(200);
+        ground.run_by(script, companion);
+        ground.idle(200);
+        Ok((
+            ground.fighter(companion, |f| f.sheath),
+            ground.fighter(companion, |f| f.saber.on),
+        ))
+    };
+    let activate = run_anim("probe_anim_activate")?;
+    let ready = run_anim("probe_anim_ready")?;
+    let explicit_off = run_anim("probe_anim_saber_off")?;
+
+    let (mut ground, companion) = jedi_companion()?;
+    ground.fighter(companion, |f| {
+        f.sheath = crate::combat::Sheath::Holstered;
+        f.saber.on = false;
+    });
+    ground.run_by("probe_begin", companion);
+    ground.idle(100);
+    ground.run_by("probe_fake_combat_on", companion);
+    ground.idle(100);
+    let fake_sheath = ground.fighter(companion, |f| f.sheath);
+    let fake_on = ground.fighter(companion, |f| f.saber.on);
+
+    let lit = (Some(crate::combat::Sheath::Lit), Some(true));
+    check(
+        activate == lit
+            && ready == lit
+            && explicit_off.1 == Some(false)
+            && fake_sheath == Some(crate::combat::Sheath::Fight)
+            && fake_on == Some(true),
+        format!(
+            "activate={activate:?}, ready={ready:?}, explicit_off={explicit_off:?}, \
+             fake_combat=({fake_sheath:?}, {fake_on:?})"
+        ),
+    )
 }
 
 /// In a conversation holding the world a party member with its blade out
