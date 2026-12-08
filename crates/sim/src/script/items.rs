@@ -17,7 +17,7 @@ use crate::combat::passive;
 use crate::combat::sheet::{Sheet, Weapon};
 use crate::inventory::properties::Wearer;
 use crate::inventory::{
-    CREDITS, CRYSTAL, Catalog, Cost, FIRST_ITEM, Held, Item, ItemFacts, PARTY, has_upgrade, pairs,
+    CREDITS, CRYSTAL, Catalog, Cost, FIRST_ITEM, Held, Item, ItemFacts, PARTY, has_upgrade,
     properties, rewear, slots, upgrade_bit,
 };
 use crate::notice::Notice;
@@ -1053,6 +1053,7 @@ impl State {
     /// `slots::rules`) and whose feats `who` has worn there, what was there back
     /// with the party; or the item in `slot` back with the party. A refusal
     /// is for its player.
+    #[allow(dead_code)]
     pub(crate) fn wear(
         &mut self,
         catalog: &Catalog,
@@ -1060,7 +1061,27 @@ impl State {
         (who, wearer): (u32, &Wearer),
         action: Action,
     ) -> Result<(), Notice> {
-        self.wear_with(catalog, out, (who, wearer), action, Limits::Kept)
+        self.wear_with_rules(catalog, out, (who, wearer), action, Limits::Kept, false)
+    }
+
+    /// Like [`State::wear`], reading `allow_saber_blaster` from the active
+    /// `RuleBook` (`rules.weapons.pistol.allow_saber_blaster`).
+    pub fn wear_with_hybrid(
+        &mut self,
+        catalog: &Catalog,
+        out: &mut Out,
+        (who, wearer): (u32, &Wearer),
+        action: Action,
+        allow_saber_blaster: bool,
+    ) -> Result<(), Notice> {
+        self.wear_with_rules(
+            catalog,
+            out,
+            (who, wearer),
+            action,
+            Limits::Kept,
+            allow_saber_blaster,
+        )
     }
 
     /// The items `holder` carries slotted as the party table keeps them
@@ -1106,6 +1127,18 @@ impl State {
         (who, wearer): (u32, &Wearer),
         action: Action,
         limits: Limits,
+    ) -> Result<(), Notice> {
+        self.wear_with_rules(catalog, out, (who, wearer), action, limits, false)
+    }
+
+    fn wear_with_rules(
+        &mut self,
+        catalog: &Catalog,
+        out: &mut Out,
+        (who, wearer): (u32, &Wearer),
+        action: Action,
+        limits: Limits,
+        allow_saber_blaster: bool,
     ) -> Result<(), Notice> {
         // A slot its body has locked is neither filled nor emptied by its
         // player (TSL's equip screen; what the hands' pairing moves on its
@@ -1159,12 +1192,16 @@ impl State {
                         let paired = self
                             .held_weapon(catalog, who, right)
                             .zip(facts.weapon)
-                            .is_some_and(|(right, left)| pairs(&right, &left));
+                            .is_some_and(|(right, left)| {
+                                crate::inventory::pairs_with(&right, &left, allow_saber_blaster)
+                            });
                         if !paired {
                             return Err(Notice::CannotEquip);
                         }
                     } else if let Some(off) = self.held_weapon(catalog, who, left)
-                        && !facts.weapon.is_some_and(|right| pairs(&right, &off))
+                        && !facts.weapon.is_some_and(|right| {
+                            crate::inventory::pairs_with(&right, &off, allow_saber_blaster)
+                        })
                         && let Some(off) = self.in_slot(who, left)
                     {
                         self.carry(out, off, PARTY);

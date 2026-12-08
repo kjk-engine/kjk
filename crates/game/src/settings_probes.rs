@@ -225,6 +225,7 @@ fn aim_command() -> Result<String, String> {
             rules: DuelAdvanced,
             blade: matches!(hand, Hand::Lightsaber | Hand::Blade),
             blaster: matches!(hand, Hand::Blaster),
+            off_blaster: false,
             single_blade: false,
         };
         let sent = player_command(&actions, look, uses, || in_hand);
@@ -1295,6 +1296,7 @@ fn shared_button() -> Result<String, String> {
         rules,
         blade,
         blaster: !blade,
+        off_blaster: false,
         single_blade: false,
     };
     // A lightsaber, lit or put away, and a vibroblade are each a blade
@@ -1348,6 +1350,7 @@ fn next_feat_style() -> Result<String, String> {
             rules: sim::combat::saber::SaberRules::Ja,
             blade: single_blade,
             blaster: false,
+            off_blaster: false,
             single_blade,
         };
         let sent = player_command(&actions, look, uses, || in_hand);

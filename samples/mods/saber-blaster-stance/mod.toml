@@ -1,0 +1,32 @@
+[mod]
+id = "saber-blaster-stance"
+name = "Saber & Blaster Hybrid Stance"
+version = "0.1.0"
+game = "tsl"
+tier = 1
+engine_api = "0.1"
+description = "Enables wielding a single lightsaber in the right hand alongside a blaster pistol in the left hand, with a Dynamic Weave combo loop that rewards alternating saber slashes and off-hand blaster shots."
+
+[capabilities]
+rules = true
+records = true
+wasm = true
+components = true
+ui = true
+view_wasm = true
+
+[components.weave]
+size = 8
+sync = "all_peers"
+
+[wasm]
+module = "saber_blaster_stance.wasm"
+
+[wasm.hooks]
+kjk_on_damage = 0
+
+[view_wasm]
+module = "saber_blaster_stance_view.wasm"
+priority = 0
+components = ["saber-blaster-stance:weave"]
+notices = ["saber-blaster-stance"]

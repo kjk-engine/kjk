@@ -51,8 +51,9 @@ pub fn of(own: &EntityState, objects: &Instances, own_ms: f64, fov: f32) -> Opti
     let ps = own.player?;
     let now = own_ms.max(0.0) as u64;
     let shooting = own.fighter.filter(|fighter| drawn(fighter, now))?.shooting;
-    let Delivery::Blaster(blaster) = crate::cast::weapon(own, objects).delivery else {
-        return None;
+    let blaster = match crate::cast::weapon(own, objects).delivery {
+        Delivery::Blaster(blaster) => blaster,
+        _ => crate::cast::sheet(own, objects).hybrid_offhand_blaster()?.1,
     };
     if blaster == Blaster::Disruptor && shooting.steadying {
         return None;
@@ -67,7 +68,8 @@ pub fn of(own: &EntityState, objects: &Instances, own_ms: f64, fov: f32) -> Opti
 
 /// Whether `own` (the own character at own time, `own_ms`) has a melee
 /// weapon readied: a lightsaber, a sword, a stun baton or bare fists, out to
-/// fight (`drawn`). The HUD draws no crosshair then (`ui::hud_layer::dot_shown`).
+/// fight (`drawn`). A hybrid saber + off-hand blaster pairing still shows its
+/// off-hand blaster crosshair. The HUD draws no crosshair otherwise (`ui::hud_layer::dot_shown`).
 pub fn melee_out(own: &EntityState, objects: &Instances, own_ms: f64) -> bool {
     let now = own_ms.max(0.0) as u64;
     own.player.is_some()
@@ -79,6 +81,9 @@ pub fn melee_out(own: &EntityState, objects: &Instances, own_ms: f64) -> bool {
             crate::cast::weapon(own, objects).delivery,
             Delivery::Blaster(_)
         )
+        && crate::cast::sheet(own, objects)
+            .hybrid_offhand_blaster()
+            .is_none()
 }
 
 /// The probes (`kjk sim probes --only "reticle view"`): each blaster's

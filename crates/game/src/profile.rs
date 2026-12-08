@@ -5,10 +5,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bevy::prelude::Resource;
 use rules::RuleBook;
 use vfs::DirIndex;
 use vfs::profile::{LayerKind, Profile};
 use vfs::resolver::StockTxiLookup;
+
+/// The active session's frozen runtime [`RuleBook`] as a Bevy resource.
+#[derive(Resource, Clone, Debug)]
+pub struct ActiveRules(pub Arc<RuleBook>);
 
 /// Validated [`Profile`] paired with its resolved base directory, solved
 /// Tier-1 mods (`mod.toml`), precomputed sim/client-only mod labels, and

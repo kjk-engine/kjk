@@ -9,7 +9,7 @@ use super::*;
 /// something, and the items' casts; a refusal is told to its player.
 pub(super) fn seat_actions(
     state: &mut State,
-    (library, hooks): (&script::Library, &crate::hooks::Hooks),
+    (library, hooks, allow_saber_blaster): (&script::Library, &crate::hooks::Hooks, bool),
     view: &View,
     (inputs, blacked_out): (&crate::input::TickInput, bool),
     party: &[(crate::input::Seat, ObjectId)],
@@ -43,7 +43,13 @@ pub(super) fn seat_actions(
             Action::Equip { .. } | Action::Unequip(_) => {
                 let wearer = script::items::wearer(library, view, state, out, player);
                 state
-                    .wear(catalog, out, (player.0, &wearer), action.clone())
+                    .wear_with_hybrid(
+                        catalog,
+                        out,
+                        (player.0, &wearer),
+                        action.clone(),
+                        allow_saber_blaster,
+                    )
                     .inspect(|()| equipped(library, view, state, player, action))
             }
             // Another party member's equipment (I30 P14).
@@ -53,7 +59,15 @@ pub(super) fn seat_actions(
                     script::items::wearer(library, view, state, out, ObjectId(*who)),
                 );
                 script::items::may_dress(view, state, *seat, player, who)
-                    .and_then(|()| state.wear(catalog, out, (who.0, &wearer), action.clone()))
+                    .and_then(|()| {
+                        state.wear_with_hybrid(
+                            catalog,
+                            out,
+                            (who.0, &wearer),
+                            action.clone(),
+                            allow_saber_blaster,
+                        )
+                    })
                     .inspect(|()| equipped(library, view, state, who, action))
             }
             // Security is `world::locks`'; a Use is `world::uses`'.

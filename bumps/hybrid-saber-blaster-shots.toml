@@ -1,0 +1,7 @@
+sim = "per-hand shot counters and optional hybrid saber-blaster pairing"
+
+[formats]
+snapshot = "a fighter's shooting state carries wrapping per-hand shot counters (`Shooting::shots`)."
+
+[migrations]
+snapshot = "old saves read `Shooting::shots = [0, 0]` and fall back to torso flip shot detection"

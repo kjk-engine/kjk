@@ -96,5 +96,9 @@ required-features = ["wasm"]
 name = "mod_view_abi_v2"
 required-features = ["wasm"]
 
+[[test]]
+name = "mod_hybrid_saber_blaster"
+required-features = ["wasm"]
+
 [lints]
 workspace = true

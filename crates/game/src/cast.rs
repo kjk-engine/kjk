@@ -5239,11 +5239,13 @@ fn firing_of(
     let blasters = wielded
         .held_ups()
         .map(|held| held.and_then(|(gun, _)| gun).map(|gun| gun.blaster));
-    blasters[0]?;
+    if blasters.iter().all(Option::is_none) {
+        return None;
+    }
     Some(crate::recoil::Firing {
         wield: Some(aim_pose::wield_of(figure.breath.wield)),
         blasters,
-        shots: hand_shots(figure, wielded.pair()),
+        shots: hand_shots(figure, wielded.pair() || wielded.hybrid()),
         streak: figure.streak,
         raise: figure.raise_share(ms),
         looked_through,
@@ -5318,24 +5320,33 @@ fn gun_aim(
     let guns = wielded.map_or([None, None], Wielded::held_ups);
     let guns = guns.map(|gun| gun.filter(|(gun, _)| gun.is_some() || eye.is_some()));
     let pair = wielded.is_some_and(Wielded::pair);
-    let up = armed && at.alive && guns[0].is_some() && under > 1.0 - WHOLE;
+    let hybrid = wielded.is_some_and(Wielded::hybrid);
+    let has_gun = guns.iter().any(Option::is_some);
+    let up = armed && at.alive && has_gun && under > 1.0 - WHOLE;
     // A gun ready or shooting; a stun baton's torso, following the legs
     // but for a punch (`motion::weapon`), between punches.
+    // In hybrid stance the left-hand pistol stays aimed independently while
+    // the right hand runs lightsaber animations (easing out during active
+    // swings).
     let torso = at.state.torso.anim;
     let holding = up
-        && match guns[0] {
-            Some((Some(_), _)) => matches!(
-                torso,
-                Anim::TORSO_WEAPONREADY2
-                    | Anim::TORSO_WEAPONREADY3
-                    | Anim::BOTH_ATTACK2
-                    | Anim::BOTH_ATTACK3
-            ),
-            _ => torso == at.state.legs.anim,
+        && if hybrid {
+            !sim::motion::is_saber_swing_anim(torso)
+        } else {
+            match guns[0] {
+                Some((Some(_), _)) => matches!(
+                    torso,
+                    Anim::TORSO_WEAPONREADY2
+                        | Anim::TORSO_WEAPONREADY3
+                        | Anim::BOTH_ATTACK2
+                        | Anim::BOTH_ATTACK3
+                ),
+                _ => torso == at.state.legs.anim,
+            }
         };
     let frame_ms = figure.aim_ms.map_or(0.0, |was| (ms - was).max(0.0)) as f32;
     figure.aim_ms = Some(ms);
-    let shots = up.then(|| hand_shots(figure, pair).last);
+    let shots = up.then(|| hand_shots(figure, pair || hybrid).last);
     let shooting = shots.is_some_and(|shots| {
         shots
             .iter()
@@ -5388,8 +5399,8 @@ fn gun_aim(
         }
         let handling = blaster.map_or(weapons::Handling::STILL, weapons::handling);
         // The other hand holds a gun only where both hands do: not a
-        // pistol, nor either gun of a pair.
-        let hand_alone = pair || gun.is_some_and(|gun| gun.one_handed);
+        // pistol, nor either gun of a pair, nor a hybrid off-hand pistol.
+        let hand_alone = pair || hybrid || gun.is_some_and(|gun| gun.one_handed);
         let push = firing.map_or_else(Default::default, |firing| {
             crate::recoil::push(&firing, hand, ms)
         });
@@ -6282,7 +6293,7 @@ fn place<T: Transforms>(
             }
             // The JA pose's share left under the clips laid over it in turn.
             let under: f32 = shown.iter().map(|&(_, _, weight)| 1.0 - weight).product();
-            let gun = wielded.filter(|_| gripping.is_none());
+            let gun = wielded.filter(|w| gripping.is_none() || w.hybrid());
             let aims = gun_aim(
                 figure,
                 at,

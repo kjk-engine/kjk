@@ -185,6 +185,44 @@ pub fn target_lock_on_module(scratch: &str) -> Option<Vec<u8>> {
     )
 }
 
+/// The sim WASM module of `samples/mods/saber-blaster-stance`, built once per
+/// test binary into `scratch` (`CARGO_TARGET_TMPDIR`), or `None` when
+/// `wasm32-unknown-unknown` is not installed (`build_wasm`).
+pub fn saber_blaster_stance_sim_module(scratch: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("samples/mods/saber-blaster-stance/wasm"),
+                &PathBuf::from(scratch).join("wasm-mods"),
+            )
+        })
+        .as_ref()?;
+    Some(
+        std::fs::read(dir.join("saber_blaster_stance.wasm"))
+            .expect("the built saber-blaster-stance sim module"),
+    )
+}
+
+/// The view WASM module of `samples/mods/saber-blaster-stance`, built once per
+/// test binary into `scratch` (`CARGO_TARGET_TMPDIR`), or `None` when
+/// `wasm32-unknown-unknown` is not installed (`build_wasm`).
+pub fn saber_blaster_stance_view_module(scratch: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("samples/mods/saber-blaster-stance/view_wasm"),
+                &PathBuf::from(scratch).join("wasm-view-mods"),
+            )
+        })
+        .as_ref()?;
+    Some(
+        std::fs::read(dir.join("saber_blaster_stance_view.wasm"))
+            .expect("the built saber-blaster-stance view module"),
+    )
+}
+
 /// The native copy of Sith Bleed's damage hook, as the probe group `sith
 /// bleed` registers it: writes `[components.bleed]` on a `SourceKind::Script`
 /// hit with `spell == row`, and scales lightsaber hits by `bonus` percent while

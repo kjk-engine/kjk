@@ -1226,11 +1226,26 @@ pub fn dress<'a>(sheet: Sheet, worn: impl IntoIterator<Item = (u8, &'a ItemFacts
 /// one-handed, not double-bladed, and both melee or both ranged. No saber
 /// beside a pistol, nothing beside a two-handed weapon.
 pub fn pairs(right: &Weapon, left: &Weapon) -> bool {
-    use crate::combat::sheet::build;
+    pairs_with(right, left, false)
+}
+
+/// Like [`pairs`], also permitting a one-handed melee/saber weapon in the
+/// right hand beside a one-handed blaster pistol in the left hand when
+/// `allow_saber_blaster` is true (`rules.weapons.pistol.allow_saber_blaster`).
+pub fn pairs_with(right: &Weapon, left: &Weapon, allow_saber_blaster: bool) -> bool {
+    use crate::combat::sheet::{Delivery, build};
     let single = |weapon: &Weapon| {
         weapon.build & build::ONE_HANDED != 0 && weapon.build & build::DOUBLE == 0
     };
-    single(right) && single(left) && right.delivery.ranged() == left.delivery.ranged()
+    if !single(right) || !single(left) {
+        return false;
+    }
+    if right.delivery.ranged() == left.delivery.ranged() {
+        return true;
+    }
+    allow_saber_blaster
+        && matches!(right.delivery, Delivery::Saber(_) | Delivery::Melee)
+        && matches!(left.delivery, Delivery::Blaster(_))
 }
 
 /// `sheet` as wearing `after` instead of `before`: once either hand's item

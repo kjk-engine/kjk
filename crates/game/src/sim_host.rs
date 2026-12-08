@@ -1290,6 +1290,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             view_profile,
         } = setup;
         app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
+        app.insert_resource(crate::profile::ActiveRules(Arc::clone(&rulebook)));
         if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>() {
             ui.vm.bus.clear_all_mods();
         }
@@ -1868,7 +1869,7 @@ pub(crate) fn player_command(
     };
     let mut command = share_button(command, actions.block_shared, || *hand);
     let own_key = held(Action::DuelAltAttack);
-    if (own_key || actions.feat_under_block) && hand.blaster {
+    if (own_key || actions.feat_under_block) && (hand.blaster || hand.off_blaster) {
         command.holds |= sim::holds::FEAT;
     } else if own_key {
         // The alternate attack's own key is never the shared button's press.
@@ -1890,6 +1891,10 @@ pub(crate) struct InHand {
     /// What it holds is a blaster, which aims with the alternate attack's
     /// button (`pad::step`).
     pub blaster: bool,
+    /// Hybrid stance: single lightsaber in right hand with an off-hand blaster
+    /// pistol in the left. R (`DuelAltAttack`) emits `holds::FEAT` to fire the
+    /// off-hand pistol while RMB keeps blocking.
+    pub off_blaster: bool,
     /// What it holds is a single blade with no blade in the other hand
     /// (`sim::combat::picks::single_blade`). The next-feat key then cycles
     /// the saber style, as the saber style key does.
@@ -1913,14 +1918,18 @@ impl InHand {
         let delivery = body.map(|entity| {
             crate::cast::weapon(entity, &sim::Instances::in_snapshot(level, last)).delivery
         });
-        let single_blade = body.is_some_and(|entity| {
+        let (single_blade, off_blaster) = body.map_or((false, false), |entity| {
             let sheet = crate::cast::worn_sheet(last, entity, level);
-            (entity.fighter).is_some_and(|f| sim::combat::picks::single_blade(&sheet, f.hand))
+            let single =
+                (entity.fighter).is_some_and(|f| sim::combat::picks::single_blade(&sheet, f.hand));
+            let off = sheet.hybrid_offhand_blaster().is_some();
+            (single, off)
         });
         InHand {
             rules: last.saber_rules,
             blade: matches!(delivery, Some(Delivery::Saber(_) | Delivery::Melee)),
             blaster: matches!(delivery, Some(Delivery::Blaster(_))),
+            off_blaster,
             single_blade,
         }
     }
