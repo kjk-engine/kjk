@@ -23,6 +23,7 @@ pub mod combat;
 pub mod components;
 pub mod creation;
 pub mod determinism;
+pub mod events;
 pub mod fixtures;
 pub mod fog;
 pub mod hooks;
@@ -103,6 +104,7 @@ pub use sim_core::cold_cx::{
     ColdCx, ColdCxBackend, DeferredModEvent, KvError, KvNamespaceSpec, KvSync, KvValue,
     LEGACY_SCHEMA_VERSION, SaveUpgradeHook, SavedModRecord, canon_f32,
 };
+pub use sim_core::events::{EventHook, EventSubscription, topic_matches};
 pub use sim_core::{CellId, DecodeError, SimId, SimRng, SnapshotHash};
 pub use snapshot::FORMAT as SNAPSHOT_FORMAT;
 pub use snapshot::{

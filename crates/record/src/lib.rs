@@ -23,12 +23,14 @@ pub use db::{
     ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, collect_rec_files,
     scan_static_conflicts,
 };
-pub use id::{RecordId, gff_file_type, is_gff_restype};
+pub use id::{
+    CustomRecordPack, RecordId, TagId, gff_file_type, is_gff_restype, tag_id, validate_interface_id,
+};
 pub use manifest::{
     MOST_MOD_ID_BYTES, MOST_WASM_BYTES, MOST_WASM_NUMBERS, ModCapabilities, ModComponentMirror,
     ModComponentSize, ModComponentSpec, ModComponentSync, ModFileReadError, ModInputKind,
-    ModInputSpec, ModKvSpec, ModManifest, ModSimImpact, SUPPORTED_ENGINE_API, SUPPORTED_TIER,
-    ViewWasmSection, WASM_HOOKS, WasmSection, classify_mod_sim_impact,
+    ModInputSpec, ModKvSpec, ModManifest, ModSimImpact, ProvidedInterface, SUPPORTED_ENGINE_API,
+    SUPPORTED_TIER, ViewWasmSection, WASM_HOOKS, WasmSection, classify_mod_sim_impact,
     classify_mod_sim_impact_with_stock, mod_has_txi_or_tpc_files, read_mod_file_bounded,
     read_view_wasm_module, read_wasm_module, sim_mod_index_map, sim_mod_indices,
     sim_mod_indices_with_stock, validate_mod_id,

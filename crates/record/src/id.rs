@@ -1,10 +1,106 @@
 //! Canonical module-scoped and table-row identifiers (`RecordId`).
 
+use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use fmt_odyssey::ResType;
 use serde::{Serialize, Serializer};
 use vfs::Game;
+
+/// Deterministic 64-bit tag identifier computed as the first 8 little-endian
+/// bytes of `blake3(tag.trim().to_ascii_lowercase())` (PR 4.5).
+pub type TagId = u64;
+
+/// Computes the canonical 64-bit [`TagId`] for `tag`.
+pub fn tag_id(tag: &str) -> TagId {
+    let lower = tag.trim().to_ascii_lowercase();
+    let hash = blake3::hash(lower.as_bytes());
+    let b = hash.as_bytes();
+    u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+}
+
+/// Validates and normalizes an interface identifier of the form `<ns>.<name>@<major>`
+/// (e.g. `"kjk.quest@1"`).
+pub fn validate_interface_id(raw: &str) -> Result<String, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    let Some((lhs, major_str)) = s.split_once('@') else {
+        return Err(format!(
+            "interface id {raw:?} must be `<ns>.<name>@<major>` (missing `@<major>`)"
+        ));
+    };
+    let major: u32 =
+        major_str.parse().ok().filter(|&v| v > 0).ok_or_else(|| {
+            format!("interface id {raw:?} has invalid major version {major_str:?}")
+        })?;
+    let Some((ns, name)) = lhs.split_once('.') else {
+        return Err(format!(
+            "interface id {raw:?} must be `<ns>.<name>@<major>` (missing `<ns>.<name>`)"
+        ));
+    };
+    let valid_part = |p: &str| {
+        !p.is_empty()
+            && p.len() <= 32
+            && p.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    };
+    if !valid_part(ns) || !valid_part(name) {
+        return Err(format!(
+            "interface id {raw:?} has invalid namespace/name segment"
+        ));
+    }
+    Ok(format!("{ns}.{name}@{major}"))
+}
+
+/// Immutable pre-indexed lookup table of `RecordId::Custom` records keyed by
+/// `(TagId(interface/record_type), key)` for fast (~20 ns) `record_get` calls
+/// from WASM and Tier-2 scripts (PR 4.5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CustomRecordPack {
+    entries: BTreeMap<(TagId, String), Arc<[u8]>>,
+}
+
+impl CustomRecordPack {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Computes the canonical `TagId` for `(interface, record_type)`.
+    pub fn record_tag(interface: &str, record_type: &str) -> TagId {
+        tag_id(&format!(
+            "{}/{}",
+            interface.trim().to_ascii_lowercase(),
+            record_type.trim().to_ascii_lowercase()
+        ))
+    }
+
+    /// Inserts or replaces a custom record payload (JSON or binary bytes).
+    pub fn insert(&mut self, interface: &str, record_type: &str, key: &str, payload: Vec<u8>) {
+        let tag = Self::record_tag(interface, record_type);
+        self.entries
+            .insert((tag, key.trim().to_ascii_lowercase()), Arc::from(payload));
+    }
+
+    /// Fast read-only lookup by `(TagId, key)` (case-normalized).
+    pub fn get(&self, tag: TagId, key: &str) -> Option<&[u8]> {
+        self.entries
+            .get(&(tag, key.trim().to_ascii_lowercase()))
+            .map(Arc::as_ref)
+    }
+
+    /// Fast lookup by `(interface, record_type, key)`.
+    pub fn get_named(&self, interface: &str, record_type: &str, key: &str) -> Option<&[u8]> {
+        self.get(Self::record_tag(interface, record_type), key)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
 
 /// Canonical identifier of a mutable game record:
 /// - `<game>:2da/<table>/<label>`
@@ -34,20 +130,36 @@ pub enum RecordId {
         kind: ResType,
         resref: String,
     },
+    /// Interface-keyed custom record (`<game>:custom/<interface>/<record_type>/<key>`,
+    /// e.g. `"tsl:custom/kjk.quest@1/quest/taris_bounty_01"`, PR 4.5).
+    Custom {
+        game: Game,
+        interface: String,
+        record_type: String,
+        key: String,
+    },
 }
 
 impl Ord for RecordId {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        fn rank(id: &RecordId) -> (u8, &'static str, &str, u32, &str) {
+        fn rank(id: &RecordId) -> (u8, &'static str, &str, u32, &str, &str) {
             match id {
-                RecordId::TwoDa { game, table, label } => (0, game.key(), table, 0, label),
-                RecordId::OverrideGff { game, kind, resref } => (1, game.key(), "", kind.0, resref),
+                RecordId::TwoDa { game, table, label } => (0, game.key(), table, 0, label, ""),
+                RecordId::OverrideGff { game, kind, resref } => {
+                    (1, game.key(), "", kind.0, resref, "")
+                }
                 RecordId::ModuleGff {
                     game,
                     module,
                     kind,
                     resref,
-                } => (2, game.key(), module, kind.0, resref),
+                } => (2, game.key(), module, kind.0, resref, ""),
+                RecordId::Custom {
+                    game,
+                    interface,
+                    record_type,
+                    key,
+                } => (3, game.key(), interface, 0, record_type, key),
             }
         }
         rank(self).cmp(&rank(other))
@@ -85,6 +197,14 @@ impl fmt::Display for RecordId {
                 let ext = kind.extension().unwrap_or("gff");
                 write!(f, "{}:mod/{module}/{ext}/{resref}", game.key())
             }
+            RecordId::Custom {
+                game,
+                interface,
+                record_type,
+                key,
+            } => {
+                write!(f, "{}:custom/{interface}/{record_type}/{key}", game.key())
+            }
         }
     }
 }
@@ -121,8 +241,19 @@ impl RecordId {
                     resref,
                 })
             }
+            ["custom", interface_raw, record_type, key] => {
+                let interface = validate_interface_id(interface_raw)?;
+                let record_type = clean_segment(record_type, raw, "record_type")?;
+                let key = clean_segment(key, raw, "key")?;
+                Ok(RecordId::Custom {
+                    game,
+                    interface,
+                    record_type,
+                    key,
+                })
+            }
             _ => Err(format!(
-                "invalid record id {raw:?}; expected `<game>:2da/<table>/<label>`, `<game>:override/<kind>/<resref>`, or `<game>:mod/<module>/<kind>/<resref>`"
+                "invalid record id {raw:?}; expected `<game>:2da/<table>/<label>`, `<game>:override/<kind>/<resref>`, `<game>:mod/<module>/<kind>/<resref>`, or `<game>:custom/<interface>/<record_type>/<key>`"
             )),
         }
     }
@@ -132,15 +263,16 @@ impl RecordId {
         match self {
             RecordId::TwoDa { game, .. }
             | RecordId::OverrideGff { game, .. }
-            | RecordId::ModuleGff { game, .. } => *game,
+            | RecordId::ModuleGff { game, .. }
+            | RecordId::Custom { game, .. } => *game,
         }
     }
 
-    /// Module name if this record is module-scoped (`None` for global `2da`/`override`).
+    /// Module name if this record is module-scoped (`None` for global `2da`/`override`/`custom`).
     pub fn module(&self) -> Option<&str> {
         match self {
             RecordId::ModuleGff { module, .. } => Some(module.as_str()),
-            RecordId::TwoDa { .. } | RecordId::OverrideGff { .. } => None,
+            RecordId::TwoDa { .. } | RecordId::OverrideGff { .. } | RecordId::Custom { .. } => None,
         }
     }
 }

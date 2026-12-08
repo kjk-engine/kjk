@@ -78,6 +78,10 @@ name = "phase2a3_wasm_mods"
 required-features = ["wasm"]
 
 [[test]]
+name = "phase4_mod_rpc_determinism"
+required-features = ["wasm"]
+
+[[test]]
 name = "phase2a3_wasm_timing"
 required-features = ["wasm"]
 

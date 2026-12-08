@@ -68,10 +68,63 @@ pub const ABI_VERSION_V3: u32 = 3;
 /// Phase 3 sim ABI version (discrete `ModNotice` trailers), accepted for backwards compatibility.
 pub const ABI_VERSION_V4: u32 = 4;
 
-/// Current sim mod ABI version (adds predicted `kjk_move_tick` motion hook and
-/// optional component writes in `kjk_on_action`).
-/// The host accepts `ABI_VERSION_V3` (3), `ABI_VERSION_V4` (4), and `ABI_VERSION` (5).
-pub const ABI_VERSION: u32 = 5;
+/// Phase 3.5 / PR 4.1 sim ABI version (`kjk_move_tick`), accepted for backwards compatibility.
+pub const ABI_VERSION_V5: u32 = 5;
+
+/// Current sim mod ABI version (PR 4.5): adds `kjk_on_save_upgrade`,
+/// `kjk_service_call`, `kjk_on_event`, `service_io_buffer`, pure `record_get`,
+/// and cold-only `ColdCx` host imports.
+/// The host accepts `ABI_VERSION_V3` (3), `ABI_VERSION_V4` (4),
+/// `ABI_VERSION_V5` (5), and `ABI_VERSION` (6).
+pub const ABI_VERSION: u32 = 6;
+
+/// Pure import (available in both hot and cold hooks): read an immutable
+/// custom record pack entry by 64-bit `TagId` + key string.
+pub const IMPORT_RECORD_GET: &str = "record_get";
+/// Cold-only host import: synchronous read-only cross-mod service RPC.
+pub const IMPORT_SERVICE_CALL: &str = "service_call";
+/// Cold-only host import: check whether a service interface is provided.
+pub const IMPORT_SERVICE_HAS: &str = "service_has";
+/// Cold-only host import: read a key from this mod's `ModKvStore`.
+pub const IMPORT_KV_GET: &str = "kv_get";
+/// Cold-only host import: write a key into this mod's `ModKvStore`.
+pub const IMPORT_KV_SET: &str = "kv_set";
+/// Cold-only host import: remove a key from this mod's `ModKvStore`.
+pub const IMPORT_KV_REMOVE: &str = "kv_remove";
+/// Cold-only host import: read an entity component row owned by this mod.
+pub const IMPORT_COMP_GET: &str = "comp_get";
+/// Cold-only host import: write an entity component row owned by this mod.
+pub const IMPORT_COMP_SET: &str = "comp_set";
+/// Cold-only host import: remove an entity component row owned by this mod.
+pub const IMPORT_COMP_REMOVE: &str = "comp_remove";
+/// Cold-only host import: emit an event onto `ModEventBus`.
+pub const IMPORT_EVENT_EMIT: &str = "event_emit";
+/// Cold-only host import: draw a deterministic `u32` from this mod's isolated RNG.
+pub const IMPORT_RNG_U32: &str = "rng_u32";
+
+/// Maximum synchronous RPC call nesting depth (`active_mods: [u32; 4]`).
+pub const MAX_RPC_DEPTH: usize = 4;
+/// Maximum fuel granted to one synchronous `kjk_service_call` invocation.
+pub const RPC_CALL_FUEL_CAP: u64 = 250_000;
+/// Minimum fuel reserved for the caller when invoking `service_call`.
+pub const RPC_CALLER_FUEL_RESERVE: u64 = 2_000;
+/// Maximum post-init memory image size (128 KiB) for a service RPC provider.
+pub const MAX_PROVIDER_IMAGE_BYTES: usize = 131_072;
+/// Maximum event dispatch waves per tick before deferring overflow to the next tick.
+pub const MAX_EVENT_WAVES: usize = 4;
+/// Maximum events processed in a single wave.
+pub const MAX_EVENTS_PER_WAVE: usize = 256;
+
+/// RPC status codes returned by `service_call` / `ServiceRespHeader::status`.
+pub const RPC_OK: i32 = 0;
+pub const RPC_ERR_UNKNOWN_SERVICE: i32 = -1;
+pub const RPC_ERR_UNKNOWN_METHOD: i32 = -2;
+pub const RPC_ERR_DEPTH_LIMIT: i32 = -3;
+pub const RPC_ERR_CYCLE: i32 = -4;
+pub const RPC_ERR_PROVIDER_FAULT: i32 = -5;
+pub const RPC_ERR_INVALID_BUFFER: i32 = -6;
+pub const RPC_ERR_READ_ONLY: i32 = -7;
+pub const RPC_ERR_OUT_OF_FUEL: i32 = -8;
 
 /// Maximum payload bytes for a single `ModNotice`.
 pub const MAX_MOD_NOTICE_PAYLOAD: usize = 256;
@@ -299,10 +352,92 @@ pub const EXPORT_COMPONENT_TICK: &str = "kjk_component_tick";
 /// The predicted per-tick motion hook's function.
 pub const EXPORT_MOVE_TICK: &str = "kjk_move_tick";
 
+/// Authority-only save schema upgrade hook (`SaveUpgradeCtx` 48 B, ABI v6).
+pub const EXPORT_SAVE_UPGRADE: &str = "kjk_on_save_upgrade";
+
+/// Synchronous read-only cross-mod service RPC export (`ServiceCallCtx` 64 B, ABI v6).
+pub const EXPORT_SERVICE_CALL: &str = "kjk_service_call";
+
+/// Authority-only `ModEventBus` subscriber export (`EventCtx` 48 B, ABI v6).
+pub const EXPORT_ON_EVENT: &str = "kjk_on_event";
+
+/// Dedicated service RPC I/O buffer export returning `*mut u8` of `SERVICE_IO_BYTES` (8,320 B, ABI v6).
+pub const EXPORT_SERVICE_IO: &str = "service_io_buffer";
+
 /// The size of a mod's I/O buffer in bytes. A call of the enemy tactic hook
 /// takes 1,116 bytes, and a call of the status hook with
 /// `MOST_STATUS_ENTRIES` entries takes 4,096 bytes.
 pub const IO_BYTES: usize = 4096;
+
+/// Size of the ABI v6 service RPC I/O buffer (`64 B ServiceCallCtx + 4,096 B
+/// request payload + 64 B ServiceRespHeader + 4,096 B response payload`).
+pub const SERVICE_IO_BYTES: usize = 8_320;
+/// Maximum request or response payload bytes for one `kjk_service_call`.
+pub const MAX_SERVICE_PAYLOAD_BYTES: usize = 4_096;
+
+/// Input header for `kjk_on_save_upgrade` (48 bytes, 8-byte aligned, ABI v6).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SaveUpgradeCtx {
+    pub from_schema: u32,
+    pub to_schema: u32,
+    pub world_seed: u64,
+    pub entity_count: u32,
+    pub flags: u32,
+    pub reserved: [u64; 3],
+}
+
+/// Input header for `kjk_service_call` (64 bytes, 8-byte aligned, ABI v6).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ServiceCallCtx {
+    pub caller_mod_index: u32,
+    pub method_id: u32,
+    pub req_len: u32,
+    pub flags: u32,
+    pub now_ms: u64,
+    pub tick: u64,
+    pub interface_hash: [u8; 8],
+    pub reserved: [u64; 3],
+}
+
+/// Output header for `kjk_service_call` (64 bytes, 8-byte aligned, ABI v6).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ServiceRespHeader {
+    pub status: i32,
+    pub resp_len: u32,
+    pub reserved: [u64; 7],
+}
+
+/// Input header for `kjk_on_event` (48 bytes, 8-byte aligned, ABI v6).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EventCtx {
+    pub now_ms: u64,
+    pub tick: u64,
+    pub emitter_mod_index: u32,
+    pub sequence: u32,
+    pub topic_len: u16,
+    pub payload_len: u16,
+    pub wave: u16,
+    pub flags: u16,
+    pub reserved: [u64; 2],
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<SaveUpgradeCtx>() == 48);
+    assert!(core::mem::size_of::<ServiceCallCtx>() == 64);
+    assert!(core::mem::size_of::<ServiceRespHeader>() == 64);
+    assert!(core::mem::size_of::<EventCtx>() == 48);
+    assert!(
+        core::mem::size_of::<ServiceCallCtx>()
+            + MAX_SERVICE_PAYLOAD_BYTES
+            + core::mem::size_of::<ServiceRespHeader>()
+            + MAX_SERVICE_PAYLOAD_BYTES
+            == SERVICE_IO_BYTES
+    );
+};
 
 /// The input of one call of the status hook `kjk_tick`. The step is `dt_ms`
 /// long and ends at `now_ms`. `count` is the number of entries in the

@@ -172,6 +172,8 @@ pub struct Hooks {
     /// Authority-only save-upgrade hooks keyed by `sim_mod_index` (PR 4.3).
     pub save_upgrades:
         std::collections::BTreeMap<u32, (String, Box<dyn sim_core::cold_cx::SaveUpgradeHook>)>,
+    /// Authority-only `ModEventBus` subscribers dispatched in `Stage::ModEvents` (PR 4.5).
+    pub event_hooks: Vec<sim_core::events::EventSubscription>,
 }
 
 impl Hooks {

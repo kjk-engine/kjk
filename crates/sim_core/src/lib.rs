@@ -5,6 +5,7 @@
 //! `docs/SIM.md` (section "The core crate") says what belongs here.
 
 pub mod cold_cx;
+pub mod events;
 mod hash;
 pub mod hooks;
 mod id;

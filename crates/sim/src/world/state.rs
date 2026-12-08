@@ -1208,6 +1208,7 @@ pub(super) fn build_schedule() -> Schedule {
                     staged(locks::refused, Stage::StoryLocksRefused),
                     staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
                     staged(bars::settle, Stage::StoryBars),
+                    staged(mod_events, Stage::ModEvents),
                     staged(mod_mirror, Stage::ModMirror),
                 )
                     .chain(),
@@ -1218,6 +1219,32 @@ pub(super) fn build_schedule() -> Schedule {
             .chain(),
     );
     schedule
+}
+
+/// Authority-only lossless `ModEventBus` dispatch stage (`Stage::ModEvents`, PR 4.5).
+fn mod_events(
+    hooks: Res<crate::hooks::Hooks>,
+    seats: Res<SeatsHeld>,
+    mut pending: ResMut<crate::kv::DeferredModEvents>,
+    mut kv: ResMut<crate::kv::ModKvStore>,
+    mut tables: ResMut<crate::components::ModComponentTables>,
+    mut notices: ResMut<crate::notice::Notices>,
+) {
+    if pending.0.is_empty() {
+        return;
+    }
+    let mut sink = crate::hooks::ModNoticeSink::new();
+    let _ = crate::events::drain_tick_events(
+        &mut pending.0,
+        &hooks,
+        &mut kv,
+        &mut tables,
+        &mut sink,
+        seats.0,
+    );
+    for (seat, notice) in sink.drain() {
+        notices.0.push((seat, crate::notice::Notice::Mod(notice)));
+    }
 }
 
 /// Authority-only deterministic mirror stage (`Stage::ModMirror`, PR 4.2):

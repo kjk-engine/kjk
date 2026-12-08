@@ -161,7 +161,9 @@ impl ProvenanceTracker {
     fn delete_key(record: &RecordId) -> &'static str {
         match record {
             RecordId::TwoDa { .. } => "(row)",
-            RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. } => "(record)",
+            RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. } | RecordId::Custom { .. } => {
+                "(record)"
+            }
         }
     }
 
@@ -571,7 +573,7 @@ impl RecordDB {
         for (mod_id, patches) in mod_patches {
             for patch in patches {
                 let (key, kind) = match &patch.record {
-                    RecordId::TwoDa { .. } => continue,
+                    RecordId::TwoDa { .. } | RecordId::Custom { .. } => continue,
                     RecordId::OverrideGff { kind, resref, .. } => {
                         (GffKey::Global(*kind, resref.clone()), *kind)
                     }

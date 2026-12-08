@@ -672,7 +672,7 @@ fn tsl_patch_option_affects_sim(
 }
 
 /// The hook functions a WASM mod may export, as `[wasm.hooks]` names them.
-pub const WASM_HOOKS: [&str; 8] = [
+pub const WASM_HOOKS: [&str; 11] = [
     mod_abi::wasm::EXPORT_DAMAGE,
     mod_abi::wasm::EXPORT_STATUS,
     mod_abi::wasm::EXPORT_POWER,
@@ -681,6 +681,9 @@ pub const WASM_HOOKS: [&str; 8] = [
     mod_abi::wasm::EXPORT_ACTION,
     mod_abi::wasm::EXPORT_COMPONENT_TICK,
     mod_abi::wasm::EXPORT_MOVE_TICK,
+    mod_abi::wasm::EXPORT_SAVE_UPGRADE,
+    mod_abi::wasm::EXPORT_SERVICE_CALL,
+    mod_abi::wasm::EXPORT_ON_EVENT,
 ];
 
 /// Declared byte layout of a mod component (`[components.<id>]`).
@@ -845,6 +848,15 @@ impl WasmSection {
     }
 }
 
+/// One service interface declared in `[provides]` of `mod.toml` (PR 4.5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProvidedInterface {
+    /// Canonical `<ns>.<name>@<major>` interface identifier.
+    pub interface: String,
+    /// Whether another mod may explicitly override this provider via `[overrides]`.
+    pub overridable: bool,
+}
+
 /// Parsed Tier-1 `mod.toml` manifest (`engine_api = "0.1"`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModManifest {
@@ -863,6 +875,10 @@ pub struct ModManifest {
     pub authors: Vec<String>,
     pub description: Option<String>,
     pub requires_mods: Vec<String>,
+    pub requires_interfaces: Vec<String>,
+    pub optional_requires_interfaces: Vec<String>,
+    pub provides: Vec<ProvidedInterface>,
+    pub overrides: Vec<String>,
     pub conflicts: Vec<String>,
     pub after: Vec<String>,
     pub before: Vec<String>,
@@ -894,6 +910,8 @@ impl ModManifest {
                 key,
                 "mod"
                     | "requires"
+                    | "optional_requires"
+                    | "provides"
                     | "order"
                     | "capabilities"
                     | "wasm"
@@ -924,6 +942,7 @@ impl ModManifest {
                     | "authors"
                     | "description"
                     | "replaces"
+                    | "overrides"
             ) {
                 return Err(format!("unknown key `{key}` in `[mod]`"));
             }
@@ -999,22 +1018,59 @@ impl ModManifest {
             }
         }
 
-        let (requires_mods, conflicts) = match doc.get("requires") {
-            None => (Vec::new(), Vec::new()),
+        let overrides_raw = optional_str_array(mod_tbl, "overrides", "[mod]", true)?;
+        let mut overrides = Vec::with_capacity(overrides_raw.len());
+        for iface in overrides_raw {
+            overrides.push(crate::id::validate_interface_id(&iface)?);
+        }
+
+        let (requires_mods, requires_interfaces, conflicts) = match doc.get("requires") {
+            None => (Vec::new(), Vec::new(), Vec::new()),
             Some(item) => {
                 let tbl = item
                     .as_table_like()
                     .ok_or_else(|| "mod.toml `[requires]` must be a table".to_string())?;
                 for (key, _) in tbl.iter() {
-                    if !matches!(key, "mods" | "conflicts") {
+                    if !matches!(key, "mods" | "interfaces" | "conflicts") {
                         return Err(format!("unknown key `{key}` in `[requires]`"));
                     }
                 }
+                let raw_ifaces = optional_str_array(tbl, "interfaces", "[requires]", true)?;
+                let mut req_ifaces = Vec::with_capacity(raw_ifaces.len());
+                for iface in raw_ifaces {
+                    req_ifaces.push(crate::id::validate_interface_id(&iface)?);
+                }
                 (
                     validate_id_list(optional_str_array(tbl, "mods", "[requires]", true)?)?,
+                    req_ifaces,
                     validate_id_list(optional_str_array(tbl, "conflicts", "[requires]", true)?)?,
                 )
             }
+        };
+
+        let optional_requires_interfaces = match doc.get("optional_requires") {
+            None => Vec::new(),
+            Some(item) => {
+                let tbl = item
+                    .as_table_like()
+                    .ok_or_else(|| "mod.toml `[optional_requires]` must be a table".to_string())?;
+                for (key, _) in tbl.iter() {
+                    if !matches!(key, "interfaces") {
+                        return Err(format!("unknown key `{key}` in `[optional_requires]`"));
+                    }
+                }
+                let raw = optional_str_array(tbl, "interfaces", "[optional_requires]", true)?;
+                let mut out = Vec::with_capacity(raw.len());
+                for iface in raw {
+                    out.push(crate::id::validate_interface_id(&iface)?);
+                }
+                out
+            }
+        };
+
+        let provides = match doc.get("provides") {
+            None => Vec::new(),
+            Some(item) => provides_section(item)?,
         };
 
         let (after, before, optional_after) = match doc.get("order") {
@@ -1230,6 +1286,10 @@ impl ModManifest {
             authors,
             description,
             requires_mods,
+            requires_interfaces,
+            optional_requires_interfaces,
+            provides,
+            overrides,
             conflicts,
             after,
             before,
@@ -1285,6 +1345,66 @@ pub fn validate_mod_id(raw: &str) -> Result<String, String> {
         ));
     }
     Ok(id)
+}
+
+/// Parses `[provides]` (either `[[provides]]` array of tables or `[provides]` map).
+fn provides_section(item: &Item) -> Result<Vec<ProvidedInterface>, String> {
+    let mut out = Vec::new();
+    if let Some(arr) = item.as_array_of_tables() {
+        for tbl in arr.iter() {
+            for (k, _) in tbl.iter() {
+                if !matches!(k, "interface" | "overridable") {
+                    return Err(format!("unknown key `{k}` in `[[provides]]`"));
+                }
+            }
+            let raw = required_str(tbl, "interface", "[[provides]]")?;
+            let interface = crate::id::validate_interface_id(&raw)?;
+            let overridable = match tbl.get("overridable") {
+                None => false,
+                Some(v) => v.as_bool().ok_or_else(|| {
+                    "mod.toml `[[provides]].overridable` must be a boolean".to_string()
+                })?,
+            };
+            out.push(ProvidedInterface {
+                interface,
+                overridable,
+            });
+        }
+        return Ok(out);
+    }
+    if let Some(tbl) = item.as_table_like() {
+        for (raw_iface, val) in tbl.iter() {
+            let interface = crate::id::validate_interface_id(raw_iface)?;
+            let overridable = if let Some(b) = val.as_bool() {
+                if !b {
+                    continue;
+                }
+                false
+            } else if let Some(sub) = val.as_table_like() {
+                for (k, _) in sub.iter() {
+                    if k != "overridable" {
+                        return Err(format!("unknown key `{k}` in `[provides.{raw_iface}]`"));
+                    }
+                }
+                match sub.get("overridable") {
+                    None => false,
+                    Some(v) => v.as_bool().ok_or_else(|| {
+                        format!("mod.toml `[provides.{raw_iface}].overridable` must be a boolean")
+                    })?,
+                }
+            } else {
+                return Err(format!(
+                    "mod.toml `[provides.{raw_iface}]` must be `true` or `{{ overridable = ... }}`"
+                ));
+            };
+            out.push(ProvidedInterface {
+                interface,
+                overridable,
+            });
+        }
+        return Ok(out);
+    }
+    Err("mod.toml `[provides]` must be a table or array of tables".to_string())
 }
 
 /// Reads and checks a `[kv]` section (PR 4.3).

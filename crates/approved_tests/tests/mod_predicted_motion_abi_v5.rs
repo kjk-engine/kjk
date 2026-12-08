@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mod_abi::view::{ViewEntity, ViewEntityExt, ViewFrameInfo, entity_flags};
-use mod_abi::wasm::{ABI_VERSION, ABI_VERSION_V3, ABI_VERSION_V4, IO_BYTES};
+use mod_abi::wasm::{ABI_VERSION, ABI_VERSION_V3, ABI_VERSION_V4, ABI_VERSION_V5, IO_BYTES};
 use record::{ModManifest, ModSimImpact, classify_mod_sim_impact};
 use sim::combat::sheet::Sheet;
 use sim::hooks::{
@@ -552,7 +552,8 @@ fn synth_damage_guest(abi_version: u32) -> Vec<u8> {
 fn sim_abi_v3_v4_v5_backwards_parity_on_v5_host() {
     assert_eq!(ABI_VERSION_V3, 3);
     assert_eq!(ABI_VERSION_V4, 4);
-    assert_eq!(ABI_VERSION, 5);
+    assert_eq!(ABI_VERSION_V5, 5);
+    assert_eq!(ABI_VERSION, 6);
 
     let host = Host::with_cache(None).expect("wasm host");
     let ctx = DamageCtx {
@@ -572,7 +573,7 @@ fn sim_abi_v3_v4_v5_backwards_parity_on_v5_host() {
 
     let mut mods = Vec::new();
     let mut hashes = Vec::new();
-    for version in [ABI_VERSION_V3, ABI_VERSION_V4, ABI_VERSION] {
+    for version in [ABI_VERSION_V3, ABI_VERSION_V4, ABI_VERSION_V5, ABI_VERSION] {
         let wasm = synth_damage_guest(version);
         let validated =
             validate(&format!("parity-v{version}"), &wasm).expect("tri-version guest validates");
@@ -621,11 +622,13 @@ fn sim_abi_v3_v4_v5_backwards_parity_on_v5_host() {
 
     assert_eq!(mods[0], mods[1], "v3 and v4 outputs must be identical");
     assert_eq!(mods[1], mods[2], "v4 and v5 outputs must be identical");
+    assert_eq!(mods[2], mods[3], "v5 and v6 outputs must be identical");
     assert_eq!(hashes[0], hashes[1], "v3 and v4 SimWorld hashes must match");
     assert_eq!(hashes[1], hashes[2], "v4 and v5 SimWorld hashes must match");
+    assert_eq!(hashes[2], hashes[3], "v5 and v6 SimWorld hashes must match");
 
-    // Verify unsupported versions (v2 / v6) are rejected at load time.
-    for bad in [2u32, 6u32] {
+    // Verify unsupported versions (v2 / v7) are rejected at load time.
+    for bad in [2u32, ABI_VERSION + 1] {
         let val = validate(&format!("bad-v{bad}"), &synth_damage_guest(bad))
             .expect("structural validation succeeds");
         assert!(
