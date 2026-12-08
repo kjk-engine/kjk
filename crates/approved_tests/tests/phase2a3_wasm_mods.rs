@@ -543,16 +543,19 @@ fn profile_power_tactic_and_move_hooks_run() {
     assert_eq!(bid.map(|bid| (bid.row, bid.score_permille)), Some((9, 900)));
 
     let native = listed(Box::new(native_move) as Box<dyn SaberMove>);
+    let no_unlocks = sim::combat::saber::styles::StyleUnlocks::new();
     let sites = [
         MoveSite {
             hooks: &hooks.saber_move,
             styles: &[],
+            unlocks: &no_unlocks,
             input_ranges: &[],
             components: None,
         },
         MoveSite {
             hooks: &native,
             styles: &[],
+            unlocks: &no_unlocks,
             input_ranges: &[],
             components: None,
         },
