@@ -4,8 +4,8 @@ use core::panic::PanicInfo;
 
 use mod_abi::NO_ID;
 use mod_abi::view::{
-    VIEW_ABI_VERSION, ViewEntity, ViewEntityExt, ViewFrameInfo, ViewInputState, entity_flags,
-    frame_flags, look_steer_flags, marker_style,
+    VIEW_ABI_VERSION, ViewEntity, ViewEntityExt, ViewFrameInfo, ViewInputState, WorldMarkerDesc,
+    entity_flags, frame_flags, look_steer_flags, look_steer_status, marker_flags, marker_style,
 };
 
 #[panic_handler]
@@ -39,18 +39,7 @@ unsafe extern "C" {
         shake_amp: f32,
         shake_freq: f32,
     ) -> i32;
-    fn set_world_marker(
-        id: i32,
-        x: f32,
-        y: f32,
-        z: f32,
-        r: f32,
-        g: f32,
-        b: f32,
-        a: f32,
-        size_px: f32,
-        style: i32,
-    ) -> i32;
+    fn set_world_marker(desc: *const WorldMarkerDesc) -> i32;
     fn bus_set_bool(key_ptr: *const u8, key_len: u32, value: i32) -> i32;
     fn bus_set_ratio(key_ptr: *const u8, key_len: u32, num: f32, den: f32) -> i32;
     fn bus_set_str(key_ptr: *const u8, key_len: u32, val_ptr: *const u8, val_len: u32) -> i32;
@@ -264,7 +253,10 @@ pub extern "C" fn kjk_view_frame() {
         | frame_flags::TALKING
         | frame_flags::CAMERA_TAKEN
         | frame_flags::UI_OPEN;
-    if (info.flags & blocked_flags) != 0 || info.own_entity == NO_ID {
+    if (info.flags & blocked_flags) != 0
+        || (info.flags & frame_flags::LOOK_STEER_ALLOWED) == 0
+        || info.own_entity == NO_ID
+    {
         s.target_id = NO_ID;
         s.los_lost_secs = 0.0;
         publish_bus(false, 0, 1, b"UNLOCKED");
@@ -367,28 +359,36 @@ pub extern "C" fn kjk_view_frame() {
     // In JA/kjk coordinates, positive pitch looks DOWN, negative looks UP.
     let pitch_deg = -(unsafe { atan2_deg(dz, horiz) }).clamp(-55.0, 55.0);
 
-    // Smooth look steering + subtle lock-on framing + crisp diamond marker.
-    let blend = (dt * 14.0).clamp(0.18, 0.85);
-    unsafe {
+    // Smooth framerate-independent look steering + subtle lock-on framing + crisp diamond marker.
+    const STEER_BLEND: f32 = 0.6;
+    let marker = WorldMarkerDesc {
+        size: core::mem::size_of::<WorldMarkerDesc>() as u32,
+        id: 1,
+        entity_id: target.id,
+        style: marker_style::DIAMOND,
+        flags: marker_flags::DEPTH_SORT,
+        pos: aim,
+        color: [0.98, 0.76, 0.22, 0.95],
+        size_px: 24.0,
+        reserved: [0; 3],
+    };
+    let steer_res = unsafe {
         set_look_steer(
             yaw_deg,
             pitch_deg,
-            blend,
+            STEER_BLEND,
             (look_steer_flags::STEER_PITCH | look_steer_flags::SUPPRESS_LOOK) as i32,
-        );
+        )
+    };
+    if steer_res == look_steer_status::DENIED {
+        s.target_id = NO_ID;
+        s.los_lost_secs = 0.0;
+        publish_bus(false, 0, 1, b"UNLOCKED");
+        return;
+    }
+    unsafe {
         set_camera_additive(0.0, 0.0, 0.14, 0.0, 0.0, 0.0, -3.0, 0.0, 0.0);
-        set_world_marker(
-            1,
-            aim[0],
-            aim[1],
-            aim[2],
-            0.98,
-            0.76,
-            0.22,
-            0.95,
-            24.0,
-            marker_style::DIAMOND as i32,
-        );
+        set_world_marker(&raw const marker);
     }
     publish_bus(true, target.hp, target.max_hp, b"LOCKED");
 }

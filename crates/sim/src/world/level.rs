@@ -955,6 +955,20 @@ impl Level {
         })
     }
 
+    /// Unremembered line trace from `from` to `to` (metres) for view-side
+    /// callers (`has_los`, camera traces) so interpolated view queries never
+    /// contend on or evict the sim worker's memoized collision cache.
+    pub fn line_unremembered(
+        &self,
+        states: Option<&[u8]>,
+        from: math::Vec3,
+        to: math::Vec3,
+    ) -> collision::Trace {
+        self.with_unremembered(states, |world| {
+            world.trace(from, to, &Extents::POINT, Contents::SOLID)
+        })
+    }
+
     /// The entity states a line of sight for targeting goes by: `states`
     /// (else the level's own) with every placeable gone, doors as they
     /// stand. KOTOR's test of whether the player sees an object, which its

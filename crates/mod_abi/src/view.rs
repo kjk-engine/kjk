@@ -54,7 +54,9 @@ pub const MAX_BUS_TEXT_BYTES: usize = 128;
 pub const MAX_ACTIONS_PER_TICK: usize = 4;
 pub const MAX_ACTION_PAYLOAD_BYTES: usize = 64;
 pub const MAX_LOS_CHECKS_PER_FRAME: usize = 16;
-pub const MAX_WORLD_MARKERS_PER_FRAME: usize = 8;
+pub const MAX_GLOBAL_LOS_CHECKS_PER_FRAME: usize = 64;
+pub const MAX_LOS_DISTANCE_M: f32 = 128.0;
+pub const MAX_WORLD_MARKERS_PER_FRAME: usize = 32;
 pub const FUEL_LOS_CHECK: u64 = 250;
 
 /// Audio clamping bounds.
@@ -78,6 +80,9 @@ pub mod frame_flags {
     pub const TALKING: u32 = 1 << 1;
     pub const CAMERA_TAKEN: u32 = 1 << 2;
     pub const UI_OPEN: u32 = 1 << 3;
+    /// Set when the current session/area permits `set_look_steer`
+    /// (`look_steer_permitted(allow_client_mods, full_friendly_fire)`).
+    pub const LOOK_STEER_ALLOWED: u32 = 1 << 4;
 }
 
 /// Bits of [`ViewEntity::flags`].
@@ -101,11 +106,39 @@ pub mod look_steer_flags {
     pub const ALL: u32 = SUPPRESS_LOOK | STEER_PITCH;
 }
 
-/// Visual styles for `set_world_marker`.
+/// Return status codes for `has_los`.
+pub mod los_status {
+    /// Ray hit solid world geometry or started inside solid geometry.
+    pub const BLOCKED: i32 = 0;
+    /// Line of sight is unobstructed.
+    pub const CLEAR: i32 = 1;
+    /// Invalid coordinates, ray exceeds `MAX_LOS_DISTANCE_M`, or no LOS checker.
+    pub const INVALID: i32 = -1;
+    /// Per-mod or global per-frame ray budget exhausted.
+    pub const BUDGET_EXHAUSTED: i32 = -2;
+}
+
+/// Return status codes for `set_look_steer`.
+pub mod look_steer_status {
+    pub const OK: i32 = 0;
+    pub const INVALID: i32 = -1;
+    /// Denied by missing `view_look_steer` capability or session/PvP policy.
+    pub const DENIED: i32 = -2;
+}
+
+/// Visual styles for `set_world_marker` ([`WorldMarkerDesc::style`]).
 pub mod marker_style {
     pub const DIAMOND: u32 = 0;
     pub const RETICLE: u32 = 1;
     pub const BRACKETS: u32 = 2;
+}
+
+/// Bit flags for [`WorldMarkerDesc::flags`].
+pub mod marker_flags {
+    /// Sort this marker back-to-front by camera depth (stable tie-break by emission order).
+    pub const DEPTH_SORT: u32 = 1 << 0;
+    /// Mask of all recognized `marker_flags` bits.
+    pub const ALL: u32 = DEPTH_SORT;
 }
 
 /// Hostcall function names under [`VIEW_IMPORT_MODULE`] (`"kjk_view"`).
@@ -115,6 +148,7 @@ pub mod imports {
     pub const READ_ENTITIES_BATCH: &str = "read_entities_batch";
     pub const READ_ENTITY_BY_ID: &str = "read_entity_by_id";
     pub const READ_ENTITY_EXT: &str = "read_entity_ext";
+    pub const READ_ENTITIES_EXT_BATCH: &str = "read_entities_ext_batch";
     pub const READ_VIEW_INPUTS: &str = "read_view_inputs";
     pub const HAS_LOS: &str = "has_los";
     pub const READ_COMPONENT_BATCH: &str = "read_component_batch";
@@ -281,8 +315,12 @@ pub struct ViewEntityExt {
     pub pad1: u32,
 }
 
-/// Client-local input, mouse/stick deltas, and current camera pose returned
-/// by `read_view_inputs` (64 bytes, align 8).
+/// Client-local input, mouse/stick deltas, and previous-frame scene camera
+/// pose returned by `read_view_inputs` (64 bytes, align 8).
+///
+/// Note: `camera_*` and `viewport_*` reflect the previous frame's active scene
+/// camera (`PostUpdate`), while world markers emitted via `set_world_marker`
+/// are projected using the current frame's camera.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ViewInputState {
@@ -300,8 +338,28 @@ pub struct ViewInputState {
     pub viewport_h: f32,
 }
 
+/// Extensible descriptor passed by pointer to `set_world_marker` (64 bytes, align 4).
+///
+/// Guests must set `size = size_of::<WorldMarkerDesc>() as u32` (64) and leave
+/// `reserved` zeroed so future fields can be added safely without breaking v2.
+/// `entity_id` is reserved for future entity/bone attachment (`0` / `NO_ID` when unused).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WorldMarkerDesc {
+    pub size: u32,
+    pub id: u32,
+    pub entity_id: u32,
+    pub style: u32,
+    pub flags: u32,
+    pub pos: [f32; 3],
+    pub color: [f32; 4],
+    pub size_px: f32,
+    pub reserved: [u32; 3],
+}
+
 const _: () = assert!(size_of::<ViewEntityExt>() == 40 && align_of::<ViewEntityExt>() == 4);
 const _: () = assert!(size_of::<ViewInputState>() == 64 && align_of::<ViewInputState>() == 8);
+const _: () = assert!(size_of::<WorldMarkerDesc>() == 64 && align_of::<WorldMarkerDesc>() == 4);
 
 /// Privacy predicate for exposing a fighter entity to client-only `[view_wasm]` mods.
 ///

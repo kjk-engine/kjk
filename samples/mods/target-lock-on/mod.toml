@@ -11,6 +11,7 @@ description = "Client-only Souls/Jedi-style target lock-on with orbiting camera 
 inputs = true
 ui = true
 view_wasm = true
+view_look_steer = true
 
 [inputs.lock_toggle]
 name = "Toggle Target Lock"

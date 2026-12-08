@@ -942,5 +942,15 @@ crates/mod_abi/src/view.rs BRACKETS  # View ABI v2 world marker style opcode for
 crates/mod_abi/src/view.rs RETICLE  # View ABI v2 world marker style opcode for reticle indicator, a wire enum
 crates/mod_abi/src/view.rs STEER_PITCH  # LookSteer::flags bit enabling pitch steering, a bit flag
 crates/mod_abi/src/view.rs SUPPRESS_LOOK  # LookSteer::flags bit suppressing manual look input while locked, a bit flag
+crates/mod_abi/src/view.rs LOOK_STEER_ALLOWED  # ViewFrameInfo::flags bit indicating view look steering is permitted this frame, a bit flag
+crates/mod_abi/src/view.rs MAX_GLOBAL_LOS_CHECKS_PER_FRAME  # global per-frame line-of-sight query cap shared across all view mods, a sandbox quota
+crates/mod_abi/src/view.rs MAX_LOS_DISTANCE_M  # maximum ray distance for view mod line-of-sight queries in metres, a sandbox bound
+crates/mod_abi/src/view.rs DEPTH_SORT  # WorldMarkerDesc::flags bit requesting depth-tested sorting, a bit flag
+crates/mod_abi/src/view.rs CLEAR  # has_los return code indicating clear line of sight, an ABI status code
+crates/mod_abi/src/view.rs BLOCKED  # has_los return code indicating obstructed line of sight, an ABI status code
+crates/mod_abi/src/view.rs BUDGET_EXHAUSTED  # has_los return code indicating per-frame LOS budget exhausted, an ABI status code
+crates/mod_abi/src/view.rs OK  # view hostcall status code for success, an ABI status code
+crates/mod_abi/src/view.rs DENIED  # view hostcall status code for permission or capability denial, an ABI status code
+crates/mod_abi/src/view.rs INVALID  # view hostcall status code for malformed arguments or entity id, an ABI status code
 crates/sim/src/combat/saber/mod.rs VANILLA  # ordered list of the five stock lightsaber styles (an enum's stock values)
 crates/sim/src/combat/saber/styles.rs MAX_STYLE_UNLOCKS  # u64 bitmask capacity in Kit::unlock_mask for feat-gated style unlocks, an ABI/layout limit

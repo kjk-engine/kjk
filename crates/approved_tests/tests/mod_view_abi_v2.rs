@@ -38,6 +38,10 @@ fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
     let dir = mod_dir("target-lock-on");
     let manifest = ModManifest::from_file(&dir.join("mod.toml")).expect("parse manifest");
     assert_eq!(manifest.id, "target-lock-on");
+    assert!(
+        manifest.capabilities.view_look_steer,
+        "target-lock-on must opt into capabilities.view_look_steer"
+    );
     // Must classify as 100% ClientOnly even though it declares `[inputs.*]` with kind = "view".
     assert_eq!(
         classify_mod_sim_impact(&manifest, &dir, None),
@@ -105,6 +109,7 @@ fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
             mod_id: "target-lock-on".into(),
             priority: 10,
             load_index: 0,
+            allow_look_steer: true,
             ..Default::default()
         },
     )
@@ -184,6 +189,7 @@ fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
             view_inputs: ViewInputState::default(),
             view_inputs_by_mod: by_mod,
             los_checker,
+            global_los_used: None,
             components: BTreeMap::new(),
             notices: Vec::new(),
         })
@@ -191,7 +197,13 @@ fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
 
     // Frame 0 (fail-closed LOS test): when `los_checker` is `None`, `has_los` returns -1
     // (unavailable) so `target-lock-on` MUST refuse to acquire a target!
-    let ViewStepResult::Ok(out0) = guest.step(mk_input(1 << 0, 0.0, true, None, 0)) else {
+    let ViewStepResult::Ok(out0) = guest.step(mk_input(
+        1 << 0,
+        0.0,
+        true,
+        None,
+        frame_flags::LOOK_STEER_ALLOWED,
+    )) else {
         panic!("frame 0 failed");
     };
     assert!(
@@ -203,9 +215,13 @@ fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
     let clear_los: LosChecker = Arc::new(|_, _| true);
 
     // Frame 1: Press lock toggle (tag 0) with clear LOS -> acquires foe1, emits diamond marker.
-    let ViewStepResult::Ok(out1) =
-        guest.step(mk_input(1 << 0, 0.0, true, Some(clear_los.clone()), 0))
-    else {
+    let ViewStepResult::Ok(out1) = guest.step(mk_input(
+        1 << 0,
+        0.0,
+        true,
+        Some(clear_los.clone()),
+        frame_flags::LOOK_STEER_ALLOWED,
+    )) else {
         panic!("frame 1 failed");
     };
     let steer1 = out1.look_steer.expect("look_steer emitted on lock");
@@ -217,6 +233,7 @@ fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
     assert_ne!(steer1.flags & look_steer_flags::SUPPRESS_LOOK, 0);
     assert_eq!(out1.world_markers.len(), 1);
     assert_eq!(out1.world_markers[0].style, marker_style::DIAMOND);
+    assert_eq!(out1.world_markers[0].entity_id, 2);
     assert!((out1.world_markers[0].pos[0] - 8.0).abs() < 0.01);
     assert_eq!(
         out1.bus_writes.get("locked"),
@@ -224,9 +241,13 @@ fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
     );
 
     // Frame 2: Press Switch Right (tag 2) -> switches to foe2 (yaw ≈ -32°).
-    let ViewStepResult::Ok(out2) =
-        guest.step(mk_input(1 << 2, 0.0, true, Some(clear_los.clone()), 0))
-    else {
+    let ViewStepResult::Ok(out2) = guest.step(mk_input(
+        1 << 2,
+        0.0,
+        true,
+        Some(clear_los.clone()),
+        frame_flags::LOOK_STEER_ALLOWED,
+    )) else {
         panic!("frame 2 failed");
     };
     let steer2 = out2.look_steer.expect("look_steer on switched target");
@@ -237,13 +258,39 @@ fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
     );
     assert!((out2.world_markers[0].pos[1] - (-5.0)).abs() < 0.01);
 
+    // Frame 2b: PvP / policy denial (`LOOK_STEER_ALLOWED` cleared) cleanly unlocks
+    // without leaving ghost markers or additive camera overrides behind.
+    let ViewStepResult::Ok(out_pvp) =
+        guest.step(mk_input(0, 0.0, true, Some(clear_los.clone()), 0))
+    else {
+        panic!("frame 2b failed");
+    };
+    assert!(out_pvp.look_steer.is_none());
+    assert!(out_pvp.world_markers.is_empty());
+    assert_eq!(
+        out_pvp.bus_writes.get("locked"),
+        Some(&wasm_host::ViewBusValue::Bool(false))
+    );
+
+    // Re-lock before testing dialogue break.
+    let ViewStepResult::Ok(out_relock) = guest.step(mk_input(
+        1 << 0,
+        0.0,
+        true,
+        Some(clear_los.clone()),
+        frame_flags::LOOK_STEER_ALLOWED,
+    )) else {
+        panic!("relock frame failed");
+    };
+    assert!(out_relock.look_steer.is_some());
+
     // Frame 3: Enter dialogue (`TALKING`) -> lock auto-breaks cleanly.
     let ViewStepResult::Ok(out3) = guest.step(mk_input(
         0,
         0.0,
         true,
         Some(clear_los.clone()),
-        frame_flags::TALKING,
+        frame_flags::TALKING | frame_flags::LOOK_STEER_ALLOWED,
     )) else {
         panic!("frame 3 failed");
     };

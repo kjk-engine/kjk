@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use mod_abi::view::{
     BREAKER_FAULT_THRESHOLD, BREAKER_MAX_TRIPS, EXPORT_VIEW_ABI_VERSION, EXPORT_VIEW_FRAME,
@@ -17,11 +18,12 @@ use mod_abi::view::{
     MAX_ACTION_PAYLOAD_BYTES, MAX_ACTIONS_PER_TICK, MAX_AUDIO_GAIN, MAX_AUDIO_LOOPS_PER_MOD,
     MAX_AUDIO_PATH_BYTES, MAX_AUDIO_RATE, MAX_AUDIO_TRIGGERS_PER_FRAME, MAX_BURST_PARTICLES,
     MAX_BUS_KEYS_PER_MOD, MAX_BUS_TEXT_BYTES, MAX_CAMERA_DFOV, MAX_CAMERA_OFFSET_M,
-    MAX_LIGHT_PULSES_PER_FRAME, MAX_LOS_CHECKS_PER_FRAME, MAX_VFX_PER_FRAME,
-    MAX_WORLD_MARKERS_PER_FRAME, MIN_AUDIO_GAIN, MIN_AUDIO_RATE, MIN_CAMERA_DFOV, VIEW_ABI_VERSION,
-    VIEW_ABI_VERSION_V1, VIEW_FRAME_FUEL, VIEW_IMPORT_MODULE, VIEW_INIT_FUEL, ViewCompHeader,
-    ViewEntity, ViewEntityExt, ViewFrameInfo, ViewInputState, ViewNoticeHeader, align4, imports,
-    is_safe_mod_rel_path, look_steer_flags,
+    MAX_GLOBAL_LOS_CHECKS_PER_FRAME, MAX_LIGHT_PULSES_PER_FRAME, MAX_LOS_CHECKS_PER_FRAME,
+    MAX_LOS_DISTANCE_M, MAX_VFX_PER_FRAME, MAX_WORLD_MARKERS_PER_FRAME, MIN_AUDIO_GAIN,
+    MIN_AUDIO_RATE, MIN_CAMERA_DFOV, VIEW_ABI_VERSION, VIEW_ABI_VERSION_V1, VIEW_FRAME_FUEL,
+    VIEW_IMPORT_MODULE, VIEW_INIT_FUEL, ViewCompHeader, ViewEntity, ViewEntityExt, ViewFrameInfo,
+    ViewInputState, ViewNoticeHeader, WorldMarkerDesc, align4, frame_flags, imports,
+    is_safe_mod_rel_path, look_steer_flags, look_steer_status, los_status, marker_flags,
 };
 use mod_abi::wasm::{IMPORT_ATAN2_DEG, IMPORT_MODULE, IMPORT_SIN_COS, IMPORT_SIN_COS_DEG};
 use wasmparser::types::{EntityType, TypesRef};
@@ -47,7 +49,7 @@ const TRIG_IMPORTS: [(&str, &[ValType], &[ValType]); 3] = [
 ];
 
 /// Allowed `"kjk_view"` hostcall imports and their exact signatures.
-const VIEW_IMPORTS: [(&str, &[ValType], &[ValType]); 29] = [
+const VIEW_IMPORTS: [(&str, &[ValType], &[ValType]); 30] = [
     // Reads
     (imports::READ_FRAME_INFO, &[ValType::I32], &[ValType::I32]),
     (
@@ -273,6 +275,11 @@ const VIEW_IMPORTS: [(&str, &[ValType], &[ValType]); 29] = [
         &[ValType::I32, ValType::I32],
         &[ValType::I32],
     ),
+    (
+        imports::READ_ENTITIES_EXT_BATCH,
+        &[ValType::I32, ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
     (imports::READ_VIEW_INPUTS, &[ValType::I32], &[ValType::I32]),
     (
         imports::HAS_LOS,
@@ -291,22 +298,18 @@ const VIEW_IMPORTS: [(&str, &[ValType], &[ValType]); 29] = [
         &[ValType::F32, ValType::F32, ValType::F32, ValType::I32],
         &[ValType::I32],
     ),
-    (
-        imports::SET_WORLD_MARKER,
-        &[
-            ValType::I32,
-            ValType::F32,
-            ValType::F32,
-            ValType::F32,
-            ValType::F32,
-            ValType::F32,
-            ValType::F32,
-            ValType::F32,
-            ValType::F32,
-            ValType::I32,
-        ],
-        &[ValType::I32],
-    ),
+    (imports::SET_WORLD_MARKER, &[ValType::I32], &[ValType::I32]),
+];
+
+/// Hostcalls introduced in View ABI v2 (rejected for modules whose
+/// `kjk_view_abi_version()` returns 1).
+const VIEW_V2_ONLY_IMPORTS: [&str; 6] = [
+    imports::READ_ENTITY_EXT,
+    imports::READ_ENTITIES_EXT_BATCH,
+    imports::READ_VIEW_INPUTS,
+    imports::HAS_LOS,
+    imports::SET_LOOK_STEER,
+    imports::SET_WORLD_MARKER,
 ];
 
 /// Required guest function exports for a view WASM module.
@@ -322,6 +325,7 @@ pub struct ValidatedView {
     mod_id: String,
     bytes: Vec<u8>,
     digest: [u8; 32],
+    uses_v2_imports: bool,
 }
 
 impl ValidatedView {
@@ -361,14 +365,20 @@ pub fn validate_view(mod_id: &str, bytes: &[u8]) -> Result<ValidatedView, ModFau
         .map_err(|error| invalid(format!("invalid WebAssembly: {error}")))?;
     let types = types.as_ref();
 
+    let mut uses_v2_imports = false;
     for (module, name, ty) in types.core_imports().into_iter().flatten() {
         let allowed = match module {
             IMPORT_MODULE => TRIG_IMPORTS
                 .iter()
                 .any(|(imp, p, r)| name == *imp && is_func(&types, ty, p, r)),
-            VIEW_IMPORT_MODULE => VIEW_IMPORTS
-                .iter()
-                .any(|(imp, p, r)| name == *imp && is_func(&types, ty, p, r)),
+            VIEW_IMPORT_MODULE => {
+                if VIEW_V2_ONLY_IMPORTS.contains(&name) {
+                    uses_v2_imports = true;
+                }
+                VIEW_IMPORTS
+                    .iter()
+                    .any(|(imp, p, r)| name == *imp && is_func(&types, ty, p, r))
+            }
             other => {
                 return Err(invalid(format!(
                     "forbidden import module {other:?} (only \"kjk\" and \"kjk_view\" are permitted)"
@@ -459,6 +469,7 @@ pub fn validate_view(mod_id: &str, bytes: &[u8]) -> Result<ValidatedView, ModFau
         mod_id: mod_id.to_string(),
         bytes: bytes.to_vec(),
         digest: *blake3::hash(bytes).as_bytes(),
+        uses_v2_imports,
     })
 }
 
@@ -481,9 +492,13 @@ pub struct ViewFrameInput {
     /// tag bits populated (View ABI v2).
     pub view_inputs_by_mod: BTreeMap<String, ViewInputState>,
     /// Optional line-of-sight query against level geometry + closed doors
-    /// (`Level::sees`), billed via `FUEL_LOS_CHECK` and capped at
-    /// `MAX_LOS_CHECKS_PER_FRAME` per mod per frame.
+    /// (`Level::line_unremembered`), billed via `FUEL_LOS_CHECK`, capped at
+    /// `MAX_LOS_CHECKS_PER_FRAME` per mod and `MAX_GLOBAL_LOS_CHECKS_PER_FRAME`
+    /// across all mods per frame.
     pub los_checker: Option<LosChecker>,
+    /// Shared per-frame counter for global `has_los` budget across all mounted
+    /// view mods (reset each frame by the host).
+    pub global_los_used: Option<Arc<AtomicU32>>,
     /// Public (`all_peers`) mod components keyed by `"<sim_mod_id>.<component_name>"`.
     /// Never contains `authority_components`.
     pub components: BTreeMap<String, Vec<(u32, Vec<u8>)>>,
@@ -622,10 +637,12 @@ pub struct ViewLookSteer {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewWorldMarker {
     pub id: u32,
+    pub entity_id: u32,
     pub pos: [f32; 3],
     pub color: [f32; 4],
     pub size_px: f32,
     pub style: u32,
+    pub flags: u32,
 }
 
 /// All presentation outputs emitted by one view guest in one frame.
@@ -663,6 +680,8 @@ pub struct ViewGuestConfig {
     /// Declared `[view_wasm].notices` sim mod IDs for `read_notices_batch`,
     /// numbered 0..len in this list's order.
     pub notices: Vec<String>,
+    /// Whether this mod declared `capabilities.view_look_steer = true`.
+    pub allow_look_steer: bool,
 }
 
 /// Memory/table limiter allowing bounded post-init linear memory growth up to 16 MiB.
@@ -708,6 +727,7 @@ pub struct CompiledView {
     mod_id: String,
     engine: wasmtime::Engine,
     instance_pre: InstancePre<ViewStoreData>,
+    uses_v2_imports: bool,
 }
 
 impl CompiledView {
@@ -722,6 +742,7 @@ impl CompiledView {
             mod_id: validated.mod_id.clone(),
             engine: host.engine.clone(),
             instance_pre,
+            uses_v2_imports: validated.uses_v2_imports,
         })
     }
 
@@ -857,6 +878,12 @@ impl ViewGuest {
                 format!(
                     "view ABI version {version} is unsupported (expected {VIEW_ABI_VERSION_V1} or {VIEW_ABI_VERSION})"
                 ),
+            ));
+        }
+        if version == VIEW_ABI_VERSION_V1 && self.compiled.uses_v2_imports {
+            return Err(ModFault::invalid(
+                &self.config.mod_id,
+                "view ABI v1 module imports v2-only hostcall(s); return VIEW_ABI_VERSION = 2",
             ));
         }
 
@@ -1186,12 +1213,12 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
                 .get(start_idx..)
                 .map(|s| &s[..s.len().min(max_count)])
                 .unwrap_or(&[]);
-            let mut buf = Vec::with_capacity(std::mem::size_of_val(slice));
-            for entity in slice {
-                buf.extend_from_slice(struct_as_bytes(entity));
-            }
-            debit_fuel(&mut caller, FUEL_BATCH_BASE + (buf.len() as u64) / 4)?;
-            if !write_guest_bytes(&mut caller, dst_ptr, &buf) {
+            let byte_len = std::mem::size_of_val(slice);
+            debit_fuel(&mut caller, FUEL_BATCH_BASE + (byte_len as u64) / 4)?;
+            // `ViewEntity` is `#[repr(C)]` POD with explicit zeroed padding.
+            let bytes =
+                unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), byte_len) };
+            if !write_guest_bytes(&mut caller, dst_ptr, bytes) {
                 return Ok(-1);
             }
             Ok(slice.len() as i32)
@@ -1207,11 +1234,9 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
          -> wasmtime::Result<i32> {
             debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
             let id = entity_id as u32;
-            let found = caller
-                .data()
-                .input
-                .as_ref()
-                .and_then(|i| i.entities.iter().find(|e| e.id == id).copied());
+            let found = caller.data().input.as_ref().and_then(|i| {
+                find_entity_index(&i.entities, id).and_then(|idx| i.entities.get(idx).copied())
+            });
             let Some(entity) = found else {
                 return Ok(0);
             };
@@ -1965,7 +1990,7 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
             debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
             let id = entity_id as u32;
             let found = caller.data().input.as_ref().and_then(|input| {
-                let idx = input.entities.iter().position(|e| e.id == id)?;
+                let idx = find_entity_index(&input.entities, id)?;
                 input.entities_ext.get(idx).copied()
             });
             let Some(ext) = found else {
@@ -1978,6 +2003,42 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
                     -1
                 },
             )
+        },
+    )?;
+
+    linker.func_wrap(
+        VIEW_IMPORT_MODULE,
+        imports::READ_ENTITIES_EXT_BATCH,
+        |mut caller: Caller<'_, ViewStoreData>,
+         start: i32,
+         dst_ptr: i32,
+         dst_cap: i32|
+         -> wasmtime::Result<i32> {
+            let (Ok(start_idx), Ok(cap_bytes)) = (usize::try_from(start), usize::try_from(dst_cap))
+            else {
+                debit_fuel(&mut caller, FUEL_BATCH_BASE)?;
+                return Ok(-1);
+            };
+            let Some(input) = caller.data().input.clone() else {
+                debit_fuel(&mut caller, FUEL_BATCH_BASE)?;
+                return Ok(-1);
+            };
+            let elem_size = std::mem::size_of::<ViewEntityExt>();
+            let max_count = cap_bytes / elem_size;
+            let slice = input
+                .entities_ext
+                .get(start_idx..)
+                .map(|s| &s[..s.len().min(max_count)])
+                .unwrap_or(&[]);
+            let byte_len = std::mem::size_of_val(slice);
+            debit_fuel(&mut caller, FUEL_BATCH_BASE + (byte_len as u64) / 4)?;
+            // `ViewEntityExt` is `#[repr(C)]` POD with explicit zeroed padding.
+            let bytes =
+                unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), byte_len) };
+            if !write_guest_bytes(&mut caller, dst_ptr, bytes) {
+                return Ok(-1);
+            }
+            Ok(slice.len() as i32)
         },
     )?;
 
@@ -2019,23 +2080,43 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
          -> wasmtime::Result<i32> {
             debit_fuel(&mut caller, FUEL_LOS_CHECK)?;
             let (Some(a), Some(b)) = (finite3(ax, ay, az), finite3(bx, by, bz)) else {
-                return Ok(-1);
+                return Ok(los_status::INVALID);
             };
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            let dz = b[2] - a[2];
+            let dist_sq = dx * dx + dy * dy + dz * dz;
+            if !dist_sq.is_finite() || dist_sq > MAX_LOS_DISTANCE_M * MAX_LOS_DISTANCE_M {
+                return Ok(los_status::INVALID);
+            }
             let used = caller.data().output.los_checks_used;
             if used as usize >= MAX_LOS_CHECKS_PER_FRAME {
-                return Ok(-1);
+                return Ok(los_status::BUDGET_EXHAUSTED);
+            }
+            let (checker, global_counter) = match caller.data().input.as_ref() {
+                Some(input) => (input.los_checker.clone(), input.global_los_used.clone()),
+                None => (None, None),
+            };
+            let Some(checker) = checker else {
+                return Ok(los_status::INVALID);
+            };
+            if let Some(counter) = global_counter {
+                let reserved = counter
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                        ((n as usize) < MAX_GLOBAL_LOS_CHECKS_PER_FRAME).then_some(n + 1)
+                    })
+                    .is_ok();
+                if !reserved {
+                    return Ok(los_status::BUDGET_EXHAUSTED);
+                }
             }
             caller.data_mut().output.los_checks_used = used + 1;
-            let Some(checker) = caller
-                .data()
-                .input
-                .as_ref()
-                .and_then(|input| input.los_checker.clone())
-            else {
-                return Ok(-1);
-            };
             let clear = checker(a, b);
-            Ok(i32::from(clear))
+            Ok(if clear {
+                los_status::CLEAR
+            } else {
+                los_status::BLOCKED
+            })
         },
     )?;
 
@@ -2050,7 +2131,18 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
          -> wasmtime::Result<i32> {
             debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
             if !yaw_deg.is_finite() || !pitch_deg.is_finite() || !blend.is_finite() {
-                return Ok(-1);
+                return Ok(look_steer_status::INVALID);
+            }
+            let permitted = {
+                let data = caller.data();
+                data.config.allow_look_steer
+                    && data
+                        .input
+                        .as_ref()
+                        .is_some_and(|i| (i.info.flags & frame_flags::LOOK_STEER_ALLOWED) != 0)
+            };
+            if !permitted {
+                return Ok(look_steer_status::DENIED);
             }
             caller.data_mut().output.look_steer = Some(ViewLookSteer {
                 yaw_deg,
@@ -2058,47 +2150,61 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
                 blend: blend.clamp(0.0, 1.0),
                 flags: (flags as u32) & look_steer_flags::ALL,
             });
-            Ok(0)
+            Ok(look_steer_status::OK)
         },
     )?;
 
     linker.func_wrap(
         VIEW_IMPORT_MODULE,
         imports::SET_WORLD_MARKER,
-        |mut caller: Caller<'_, ViewStoreData>,
-         id: i32,
-         x: f32,
-         y: f32,
-         z: f32,
-         r: f32,
-         g: f32,
-         b: f32,
-         a: f32,
-         size_px: f32,
-         style: i32|
-         -> wasmtime::Result<i32> {
+        |mut caller: Caller<'_, ViewStoreData>, desc_ptr: i32| -> wasmtime::Result<i32> {
             debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
-            let Some(pos) = finite3(x, y, z) else {
+            let desc_size = std::mem::size_of::<WorldMarkerDesc>();
+            let Some(raw) = read_guest_bytes(&mut caller, desc_ptr, desc_size as i32, desc_size)
+            else {
                 return Ok(-1);
             };
-            let rgb = clamp_rgb(r, g, b);
-            let alpha = if a.is_finite() {
-                a.clamp(0.0, 1.0)
+            if raw.len() != desc_size {
+                return Ok(-1);
+            }
+            let mut desc = WorldMarkerDesc::default();
+            // `WorldMarkerDesc` is `#[repr(C)]` POD with size 64, align 4.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    raw.as_ptr(),
+                    (&raw mut desc).cast::<u8>(),
+                    desc_size,
+                );
+            }
+            if desc.size as usize != desc_size || desc.reserved != [0; 3] {
+                return Ok(-1);
+            }
+            if (desc.flags & !marker_flags::ALL) != 0 {
+                return Ok(-1);
+            }
+            let Some(pos) = finite3(desc.pos[0], desc.pos[1], desc.pos[2]) else {
+                return Ok(-1);
+            };
+            let rgb = clamp_rgb(desc.color[0], desc.color[1], desc.color[2]);
+            let alpha = if desc.color[3].is_finite() {
+                desc.color[3].clamp(0.0, 1.0)
             } else {
                 1.0
             };
-            let size = if size_px.is_finite() {
-                size_px.clamp(4.0, 128.0)
+            let size = if desc.size_px.is_finite() {
+                desc.size_px.clamp(4.0, 128.0)
             } else {
                 20.0
             };
             let out = &mut caller.data_mut().output;
             let marker = ViewWorldMarker {
-                id: id as u32,
+                id: desc.id,
+                entity_id: desc.entity_id,
                 pos,
                 color: [rgb[0], rgb[1], rgb[2], alpha],
                 size_px: size,
-                style: style as u32,
+                style: desc.style,
+                flags: desc.flags,
             };
             if let Some(existing) = out.world_markers.iter_mut().find(|m| m.id == marker.id) {
                 *existing = marker;
@@ -2113,4 +2219,13 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
     )?;
 
     Ok(linker)
+}
+
+/// O(log N) lookup when `entities` is sorted by `id` (the production host path),
+/// falling back to a linear scan for unsorted synthetic test inputs.
+fn find_entity_index(entities: &[ViewEntity], id: u32) -> Option<usize> {
+    if let Ok(idx) = entities.binary_search_by_key(&id, |e| e.id) {
+        return Some(idx);
+    }
+    entities.iter().position(|e| e.id == id)
 }

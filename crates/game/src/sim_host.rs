@@ -647,14 +647,32 @@ pub fn view_offset_deg(snapshot: &Snapshot, seat: Seat) -> [f32; 2] {
         })
 }
 
+/// Shared protection check deciding when `[view_wasm]` look steering and
+/// `SUPPRESS_LOOK` must yield immediately (photo mode, dialogue, open UI,
+/// cutscene/fixed script camera, spectator mode, loading screen, or PvP
+/// `FriendlyFire::Full`).
+pub const fn steer_protected(
+    photo: bool,
+    talk: bool,
+    ui_open: bool,
+    camera_taken: bool,
+    watching: bool,
+    loading: bool,
+    full_ff: bool,
+) -> bool {
+    photo || talk || ui_open || camera_taken || watching || loading || full_ff
+}
+
 /// Applies a `[view_wasm]` look-steering request (`set_look_steer`) onto `look`
 /// before `player_command` builds the tick's `Command`.
 ///
-/// - Yields to `Autopilot`, dialogue, photo mode, cutscenes, or open UI.
+/// - Yields to `Autopilot`, dialogue, photo mode, cutscenes, spectator, loading,
+///   PvP full friendly fire, or open UI.
 /// - Subtracts `view_offset` (`[pitch, yaw]` in degrees) so the final world
 ///   view matches the target angles even when `view_offset != 0`.
-/// - Wraps yaw delta via `sim::combat::mind::turn` (handles unbounded `Look::yaw`)
-///   and clamps turn rates to 540°/s yaw and 360°/s pitch.
+/// - Uses framerate-independent exponential smoothing (`1 - exp(-rate * dt)`)
+///   so lock-on convergence speed is consistent across 60 / 144 / 240 Hz,
+///   clamped to 540°/s yaw and 360°/s pitch.
 pub fn steer_look(
     look: &mut Look,
     steer: Option<crate::view_mods::ModLookSteerPose>,
@@ -676,10 +694,18 @@ pub fn steer_look(
     if blend <= 0.0 {
         return;
     }
+    // Framerate-independent smoothing: `blend == 1.0` snaps up to slew limit;
+    // intermediate values map to an exponential time constant (`rate = blend * 24/s`).
+    const STEER_EXP_RATE_HZ: f32 = 24.0;
+    let alpha = if blend >= 1.0 {
+        1.0
+    } else {
+        1.0 - (-(blend * STEER_EXP_RATE_HZ) * dt).exp()
+    };
     const MAX_STEER_YAW_DEG_S: f32 = 540.0;
     const MAX_STEER_PITCH_DEG_S: f32 = 360.0;
     let target_yaw_cmd = steer.yaw_deg - view_offset[1];
-    let yaw_delta = sim::combat::mind::turn(target_yaw_cmd, look.yaw) * blend;
+    let yaw_delta = sim::combat::mind::turn(target_yaw_cmd, look.yaw) * alpha;
     let max_yaw = MAX_STEER_YAW_DEG_S * dt;
     look.yaw += yaw_delta.clamp(-max_yaw, max_yaw);
 
@@ -687,7 +713,7 @@ pub fn steer_look(
         let held = view_offset[0];
         let most = pitch_limit();
         let target_pitch_cmd = (steer.pitch_deg - held).clamp(-most - held, most - held);
-        let pitch_delta = (target_pitch_cmd - look.pitch) * blend;
+        let pitch_delta = (target_pitch_cmd - look.pitch) * alpha;
         let max_pitch = MAX_STEER_PITCH_DEG_S * dt;
         look.pitch = (look.pitch + pitch_delta.clamp(-max_pitch, max_pitch))
             .clamp(-most - held, most - held);
@@ -3019,7 +3045,7 @@ fn advance(
         mut outgoing,
         mut told,
         mut shown,
-        (mut heard, mut exploded, mut mod_notices, mod_look_steer),
+        (mut heard, mut exploded, mut mod_notices, mut mod_look_steer, camera_taken, watching),
         mut ui,
         camera_aim,
         picture,
@@ -3031,7 +3057,9 @@ fn advance(
             Option<ResMut<crate::ambience::Heard>>,
             Option<ResMut<crate::made::Exploded>>,
             Option<ResMut<crate::view_mods::IncomingModNotices>>,
-            Option<Res<crate::view_mods::ModLookSteer>>,
+            Option<ResMut<crate::view_mods::ModLookSteer>>,
+            Option<Res<crate::play_view::CameraTaken>>,
+            Option<Res<crate::dialogue_view::Watching>>,
         ),
         Option<ResMut<crate::ui_view::Ui>>,
         Res<CameraAim>,
@@ -3554,15 +3582,23 @@ fn advance(
         }
     };
     let Read { actions, turn } = input.read(&authority.last, own_seat);
-    let mod_steer = mod_look_steer.as_deref().and_then(|s| s.0);
     let autopilot_active = autopilot.as_ref().is_some_and(|p| p.command.is_some());
-    let steer_protected = input.photo().is_some()
-        || authority.last.talk_for(own_seat).is_some()
-        || ui.as_deref().is_some_and(|u| u.stack.is_open())
-        || authority.world.level().friendly_fire() == sim::combat::FriendlyFire::Full;
+    let is_steer_protected = steer_protected(
+        input.photo().is_some(),
+        authority.last.talk_for(own_seat).is_some(),
+        ui.as_deref().is_some_and(|u| u.stack.is_open()),
+        camera_taken.as_deref().is_some_and(|c| c.0),
+        watching.as_deref().is_some_and(|w| w.0.is_some()),
+        loading.active,
+        authority.world.level().friendly_fire() == sim::combat::FriendlyFire::Full,
+    );
+    if is_steer_protected && let Some(steer) = mod_look_steer.as_deref_mut() {
+        steer.0 = None;
+    }
+    let mod_steer = mod_look_steer.as_deref().and_then(|s| s.0);
     let suppress_look = matches!(authority.driver, Driver::Player(None))
         && !autopilot_active
-        && !steer_protected
+        && !is_steer_protected
         && mod_steer
             .is_some_and(|s| (s.flags & mod_abi::view::look_steer_flags::SUPPRESS_LOOK) != 0);
     if let (Some(degrees), Driver::Player(_)) = (turn, &authority.driver)
@@ -3578,7 +3614,7 @@ fn advance(
             view_offset_deg(&authority.last, own_seat),
             time.delta_secs(),
             autopilot_active,
-            steer_protected,
+            is_steer_protected,
         );
     }
     let picked = replies.as_deref_mut().and_then(|input| input.pick.take());

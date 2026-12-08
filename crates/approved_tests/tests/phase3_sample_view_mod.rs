@@ -95,6 +95,7 @@ fn sith_bleed_hud_wasm_drives_bus_vfx_audio_and_patched_mipc28x6_hud() {
             components: section.components.clone(),
             targets: section.targets.clone(),
             notices: section.notices.clone(),
+            allow_look_steer: manifest.capabilities.view_look_steer,
         },
     )
     .expect("instantiate sith_bleed_hud");

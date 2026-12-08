@@ -37,6 +37,10 @@ pub struct ModCapabilities {
     pub ui: bool,
     /// The mod ships a client-side view WASM module (`[view_wasm]`).
     pub view_wasm: bool,
+    /// Opt-in capability permitting `[view_wasm]` to call `set_look_steer`
+    /// (requires `view_wasm = true`; still blocked when `!allow_client_mods`
+    /// or `FriendlyFire::Full`).
+    pub view_look_steer: bool,
 }
 
 /// A mod's `[view_wasm]` section: its client-side presentation WASM module.
@@ -962,6 +966,7 @@ impl ModManifest {
                         "components" => caps.components = b,
                         "ui" => caps.ui = b,
                         "view_wasm" => caps.view_wasm = b,
+                        "view_look_steer" => caps.view_look_steer = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }
@@ -1032,6 +1037,12 @@ impl ModManifest {
             None => None,
             Some(item) => Some(view_wasm_section(item)?),
         };
+        if capabilities.view_look_steer && !capabilities.view_wasm {
+            return Err(
+                "mod.toml has `capabilities.view_look_steer = true` but `capabilities.view_wasm` is not true"
+                    .to_string(),
+            );
+        }
         match (capabilities.view_wasm, view_wasm.is_some()) {
             (true, false) => {
                 return Err(
