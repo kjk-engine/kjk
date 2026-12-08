@@ -1747,12 +1747,14 @@ fn connected(pads: Query<(Entity, &Gamepad, Option<&Name>), Added<Gamepad>>) {
     }
 }
 
-/// How many presses a run's log keeps (`heard`): separate budgets for pad
-/// buttons, keyboard keys, mouse clicks, and unmapped `GamepadButton::Other`
-/// presses so menu clicks or unmapped buttons cannot crowd out mapped pad input.
+/// How many presses a run's log keeps (`heard`): separate limits for pad
+/// buttons, keyboard keys, mouse clicks, unmapped `GamepadButton::Other`
+/// presses, and unmapped `GamepadAxis::Other` movements so menu clicks or
+/// unmapped inputs cannot crowd out mapped pad input.
 const PRESSES_LOGGED: u32 = 40;
 const MOUSE_LOGGED: u32 = 16;
 const OTHER_LOGGED: u32 = 8;
+const OTHER_AXES_LOGGED: usize = 8;
 
 #[derive(Default)]
 struct HeardLog {
@@ -1761,13 +1763,15 @@ struct HeardLog {
     mouse_presses: u32,
     other: u32,
     sticks: Vec<(Entity, bool)>,
+    other_axes: Vec<(Entity, u32)>,
 }
 
 /// The first presses (a pad's buttons, keys and mouse clicks) and each pad's
-/// first push of either stick, in the run's log: what a player's pad sends, by
-/// the names it arrives as.
+/// first push of either stick (plus unmapped `GamepadAxis::Other` axes), in
+/// the run's log: what a player's pad sends, by the names it arrives as.
 fn heard(
     pads: Query<(Entity, &Gamepad)>,
+    mut axis_changes: MessageReader<GamepadAxisChangedEvent>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
     mut logged: Local<HeardLog>,
@@ -1784,6 +1788,22 @@ fn heard(
         if logged.mouse_presses < MOUSE_LOGGED {
             logged.mouse_presses += 1;
             info!(target: "pad", ?button, "mouse pressed");
+        }
+    }
+    for change in axis_changes.read() {
+        if let GamepadAxis::Other(code) = change.axis
+            && change.value.abs() > 0.5
+            && logged.other_axes.len() < OTHER_AXES_LOGGED
+            && !logged.other_axes.contains(&(change.entity, code))
+        {
+            logged.other_axes.push((change.entity, code));
+            info!(
+                target: "pad",
+                entity = ?change.entity,
+                axis = ?change.axis,
+                value = change.value,
+                "unmapped axis moved"
+            );
         }
     }
     for (entity, pad) in &pads {

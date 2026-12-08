@@ -322,7 +322,7 @@ pub enum Token<'a> {
 }
 
 #[repr(u8)]
-#[derive(Debug)]
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum AxisRange {
     LowerHalf,
     UpperHalf,

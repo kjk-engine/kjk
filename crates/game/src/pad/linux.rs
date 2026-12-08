@@ -6,7 +6,7 @@
 //! buttons and axes as Linux's gamepad API does (`BTN_SOUTH`, `ABS_X`), so a
 //! mapping made from what this machine's kernel lists, in gilrs' own order,
 //! is right whatever the kernel; `SDL_GAMECONTROLLERCONFIG` (which gilrs
-//! reads before its database) carries it.
+//! reads after its database, overriding it) carries it.
 
 /// Valve's USB vendor id.
 const VALVE: u16 = 0x28de;
