@@ -334,25 +334,35 @@ fn waist_height_robe_chains_stay_robe_skirt() {
 
 #[test]
 fn unindexed_trousers_and_boots_are_not_a_legs_skirt() {
-    // Mimics Stormie97's Cloaked Journeyman Robes `legs` mesh:
-    // unindexed triangle soup with hip-level tunic overhang above the knee
-    // (`z = 0.68..0.95`, `radius = 0.25` -> >12cm from thigh) welded to
-    // boots sticking forward from the ankle (`y = +0.20, z = 0.0`).
+    // Mimics Stormie97's Cloaked Journeyman Robes `legs` mesh (and high-poly
+    // subdivided variants): hip-level tunic overhang above the knee
+    // (`z = 0.68..0.95`, `radius = 0.25` -> >12cm from thigh) welded onto bare
+    // trousers and boots with no separate trousers underneath. Even with >30
+    // unique welded vertices and >0.25 m² area above the knees, bare-leg pieces
+    // without below-knee skirt coverage stay GPU-skinned.
     let (mut ir, ids) = base_humanoid();
-    let (mut pos, mut idx) = cylinder_strip(0.25, 0.95, 0.68, 4, 16, true);
-    let joints = vec![ids.lthigh, ids.rthigh, ids.lshin, ids.lfoot, ids.lfoott];
+    let (mut pos, mut idx) = cylinder_strip(0.25, 0.95, 0.68, 5, 16, true);
+    let joints = vec![
+        ids.pelvis, ids.lthigh, ids.rthigh, ids.lshin, ids.lfoot, ids.lfoott,
+    ];
     let mut v_j = Vec::with_capacity(pos.len() + 6);
     let mut v_w = Vec::with_capacity(pos.len() + 6);
     for &p in &pos {
-        let slot = if p[0] < 0.0 { 0 } else { 1 };
-        v_j.push([slot, 0, 0, 0]);
-        v_w.push([1.0, 0.0, 0.0, 0.0]);
+        let thigh = if p[0] < 0.0 { 1 } else { 2 };
+        if p[2] > 0.88 {
+            // Pelvis+thigh blend near the hip seam (would keep share > 0 if not dropped).
+            v_j.push([0, thigh, 0, 0]);
+            v_w.push([0.5, 0.5, 0.0, 0.0]);
+        } else {
+            v_j.push([thigh, 0, 0, 0]);
+            v_w.push([1.0, 0.0, 0.0, 0.0]);
+        }
     }
     let seam = pos[pos.len() - 1];
     let base = pos.len() as u32;
     pos.extend_from_slice(&[seam, [-0.20, 0.05, 0.02], [-0.20, 0.20, 0.00]]);
     idx.extend_from_slice(&[base, base + 1, base + 2]);
-    v_j.extend_from_slice(&[[2, 3, 0, 0], [3, 4, 0, 0], [4, 0, 0, 0]]);
+    v_j.extend_from_slice(&[[3, 4, 0, 0], [4, 5, 0, 0], [5, 0, 0, 0]]);
     v_w.extend_from_slice(&[
         [0.5, 0.5, 0.0, 0.0],
         [0.5, 0.5, 0.0, 0.0],
@@ -366,7 +376,69 @@ fn unindexed_trousers_and_boots_are_not_a_legs_skirt() {
     let skirt = model.as_ref().and_then(|m| m.sheet());
     assert!(
         skirt.is_none(),
-        "unindexed hip-level trousers+boots must not produce a legs_skirt cloth sheet"
+        "bare-leg hip-level trousers+boots must not produce a legs_skirt cloth sheet"
+    );
+}
+
+#[test]
+fn knee_length_tunic_over_separate_trousers_simulates_as_cloth() {
+    // Mimics DeadMan's Movie-Style Jedi Master Robes and Kainzorus Prime's
+    // Prequel Robes: a knee-length Jedi tunic (`z = 0.58..0.95`, stopping
+    // slightly above `knees = 0.54`) worn over separate trousers and boots.
+    let (mut ir, ids) = base_humanoid();
+    let (pos, idx) = cylinder_strip(0.28, 0.95, 0.58, 4, 16, false);
+    let joints = vec![ids.pelvis, ids.lthigh, ids.rthigh];
+    let mut v_j = Vec::with_capacity(pos.len());
+    let mut v_w = Vec::with_capacity(pos.len());
+    for &p in &pos {
+        let slot = if p[2] > 0.92 {
+            0
+        } else if p[0] < 0.0 {
+            1
+        } else {
+            2
+        };
+        v_j.push([slot, 0, 0, 0]);
+        v_w.push([1.0, 0.0, 0.0, 0.0]);
+    }
+    ir.meshes
+        .push(skinned_mesh(&ir, ids.mesh_node, joints, pos, idx, v_j, v_w));
+    // Separate trousers & boots underneath so legs are NOT bare.
+    ir.meshes.push(skinned_mesh(
+        &ir,
+        ids.extra_mesh_node,
+        vec![
+            ids.lthigh, ids.rthigh, ids.lshin, ids.rshin, ids.lfoot, ids.rfoot,
+        ],
+        vec![
+            [-0.10, 0.0, 0.80],
+            [0.10, 0.0, 0.80],
+            [-0.17, -0.03, 0.35],
+            [0.17, -0.03, 0.35],
+            [-0.20, 0.0, 0.05],
+            [0.20, 0.0, 0.05],
+        ],
+        vec![0, 1, 2, 3, 4, 5],
+        vec![
+            [0, 0, 0, 0],
+            [1, 0, 0, 0],
+            [2, 0, 0, 0],
+            [3, 0, 0, 0],
+            [4, 0, 0, 0],
+            [5, 0, 0, 0],
+        ],
+        vec![[1.0, 0.0, 0.0, 0.0]; 6],
+    ));
+
+    let model = Model::new(&ir, None, &[], None).expect("knee-length tunic produces cloth model");
+    let skirt = model
+        .sheet()
+        .expect("knee-length tunic over separate trousers must simulate as cloth");
+    assert!(
+        skirt.hangs[0]
+            .iter()
+            .any(|h| h.is_some_and(|share| share > 0.5)),
+        "tunic hem vertices should hang freely"
     );
 }
 
