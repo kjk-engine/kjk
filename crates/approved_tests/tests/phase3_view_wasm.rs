@@ -1907,6 +1907,8 @@ fn build_frame_input_populates_view_entity_fields_target_and_notice_ids() {
         ui_open: false,
         notices,
         sim_mod_id_by_index: &sim_mod_ids,
+        view_inputs: Default::default(),
+        view_inputs_by_mod: Default::default(),
     });
 
     assert_eq!(input.sim_tick, 42);
