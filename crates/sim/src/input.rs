@@ -72,17 +72,18 @@ impl Command {
         self.holds |= holds::FEAT;
     }
 
-    /// Whether this command holds an attack: [Attack], [Alt attack], or a
-    /// blaster's [Feat attack].
+    /// Whether this command holds an attack: [Attack], [Alt attack], a
+    /// blaster's [Feat attack], or a bare-handed [Grab].
     pub fn attacks(&self) -> bool {
-        self.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0 || self.holds & holds::FEAT != 0
+        self.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
+            || self.holds & (holds::FEAT | holds::GRAB) != 0
     }
 
     /// Lets go of every attack: [Attack] and [Alt attack], a blaster's
-    /// [Feat attack], and [Aim], which raises the gun.
+    /// [Feat attack], a bare-handed [Grab], and [Aim], which raises the gun.
     pub fn drop_attacks(&mut self) {
         self.buttons &= !(buttons::ATTACK | buttons::ALT_ATTACK);
-        self.holds &= !(holds::FEAT | holds::AIM);
+        self.holds &= !(holds::FEAT | holds::AIM | holds::GRAB);
     }
 
     /// Turns this command into a walk. It holds the walking button, and its
@@ -166,6 +167,8 @@ pub mod holds {
     pub const FEAT: u8 = 1 << 3;
     /// Fire a wrist launcher's dart or rocket.
     pub const LAUNCHER: u8 = 1 << 4;
+    /// Grab the enemy in front with bare hands.
+    pub const GRAB: u8 = 1 << 5;
 }
 
 /// How many seats there can be: every value of a `Seat`.

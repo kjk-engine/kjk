@@ -45,7 +45,12 @@ fn feat_choice(
     time: Res<Time<Real>>,
 ) {
     let busy = crate::pick_view::busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
-    let pressed = actions.is_some_and(|actions| actions.pressed(crate::settings::Action::NextFeat));
+    let next_feat = actions
+        .as_ref()
+        .is_some_and(|actions| actions.pressed(crate::settings::Action::NextFeat));
+    let style_key = actions
+        .as_ref()
+        .is_some_and(|actions| actions.pressed(crate::settings::Action::SaberStyle));
     // The feat attack a bar slot chose this frame; `bar_view` sent it.
     let chosen = bar_use.and_then(|bar_use| {
         bar_use.actions.iter().find_map(|action| match action {
@@ -53,7 +58,7 @@ fn feat_choice(
             _ => None,
         })
     });
-    if busy || !pressed && chosen.is_none() {
+    if busy || (!next_feat && !style_key && chosen.is_none()) {
         return;
     }
     let (
@@ -81,6 +86,16 @@ fn feat_choice(
     else {
         return;
     };
+    // `[Saber style]` also cycles the unarmed martial style when bare-handed.
+    let bare = sheet
+        .weapons
+        .get(usize::from(hand))
+        .copied()
+        .flatten()
+        .is_none_or(|weapon| weapon.delivery == sim::combat::Delivery::Unarmed);
+    if !next_feat && chosen.is_none() && !(style_key && bare) {
+        return;
+    }
     let changed = match chosen {
         Some(line) => Picks::set(&mut sheet, hand, line),
         None => Picks::next(&mut sheet, hand),

@@ -1741,6 +1741,13 @@ pub(crate) fn player_command(
     let own_key = held(Action::DuelAltAttack);
     if (own_key || actions.feat_under_block) && hand.blaster {
         command.holds |= sim::holds::FEAT;
+    } else if (own_key || actions.feat_under_block) && hand.bare {
+        command.holds |= sim::holds::GRAB;
+        // On the pad, LB with RT also sets ATTACK (`UNDER_BLOCK`); drop it so
+        // grabbing does not throw a punch at the same time.
+        if actions.feat_under_block {
+            command.buttons &= !buttons::ATTACK;
+        }
     } else if own_key {
         // The alternate attack's own key is never the shared button's press.
         command.buttons |= buttons::ALT_ATTACK;
@@ -1761,6 +1768,11 @@ pub(crate) struct InHand {
     /// What it holds is a blaster, which aims with the alternate attack's
     /// button (`pad::step`).
     pub blaster: bool,
+    /// Bare hands (`Delivery::Unarmed`). Under the Advanced rules, the shared
+    /// right mouse button stays reserved for Block (`share_button`) so players
+    /// kick with `G` on keyboard/mouse and `LT` on pad, and grab with `R` or
+    /// `LB + RT` (`holds::GRAB`).
+    pub bare: bool,
     /// What it holds is a single blade with no blade in the other hand
     /// (`sim::combat::picks::single_blade`). The next-feat key then cycles
     /// the saber style, as the saber style key does.
@@ -1768,9 +1780,9 @@ pub(crate) struct InHand {
 }
 
 impl InHand {
-    /// Under the duel rules, with a lightsaber or a melee blade in hand.
+    /// Under the duel rules, with a lightsaber, a melee blade, or bare hands.
     fn blocks(self) -> bool {
-        self.rules.block_button() && self.blade
+        self.rules.block_button() && (self.blade || self.bare)
     }
 
     /// What the body `seat` moves holds in `last` (`Snapshot::body`: its own
@@ -1792,6 +1804,7 @@ impl InHand {
             rules: last.saber_rules,
             blade: matches!(delivery, Some(Delivery::Saber(_) | Delivery::Melee)),
             blaster: matches!(delivery, Some(Delivery::Blaster(_))),
+            bare: matches!(delivery, Some(Delivery::Unarmed)),
             single_blade,
         }
     }

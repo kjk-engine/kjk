@@ -254,8 +254,6 @@ pub struct Duel {
     pub aimed: bool,
     /// The swing under way is an attack fake.
     pub fake: bool,
-    /// The kick key was held on the last command (it kicks on a press).
-    pub kick_held: bool,
     /// A creature's block stance (MDA): it holds its ground facing its foe.
     pub stance: bool,
     /// A scene held it on its last step (a scene's start refills it).
@@ -282,9 +280,6 @@ pub struct Duel {
     pub meditate_at: u64,
     /// When the hilt last wore.
     pub wear_at: u64,
-    /// A fighter knocked down by a kick is not knocked down by another kick
-    /// until then (`kicks::CREATURE_GUARD_MS`, `kicks::PLAYER_GUARD_MS`).
-    pub kick_guard_until: u64,
     /// Why the next reaction move plays (the duel attack speed's pace).
     pub pace: Pace,
     /// How worn the blade's hilt is.
@@ -324,7 +319,6 @@ impl Duel {
         block_held: false,
         aimed: false,
         fake: false,
-        kick_held: false,
         stance: false,
         scened: false,
         warn: false,
@@ -337,7 +331,6 @@ impl Duel {
         aimed_at: 0,
         meditate_at: 0,
         wear_at: 0,
-        kick_guard_until: 0,
         pace: Pace::Own,
         wear: 0,
         parry: 0,
@@ -357,7 +350,8 @@ impl Duel {
             self.broken,
             self.aimed,
             self.fake,
-            self.kick_held,
+            // Retired: the kick key's state is `Fighter::unarmed`'s now.
+            false,
             self.stance,
             self.scened,
         ]
@@ -374,7 +368,8 @@ impl Duel {
             self.aimed_at,
             self.meditate_at,
             self.wear_at,
-            self.kick_guard_until,
+            // Retired: the kick guard is `Fighter::unarmed`'s now.
+            0,
             self.parry_at,
             self.parry_until,
         ]
@@ -448,7 +443,7 @@ impl Duel {
             aimed_at,
             meditate_at,
             wear_at,
-            kick_guard_until,
+            _retired_kick_guard,
             parry_at,
             parry_until,
         ] = times;
@@ -496,7 +491,6 @@ impl Duel {
             broken: flag(2),
             aimed: flag(3),
             fake: flag(4),
-            kick_held: flag(5),
             stance: flag(6),
             scened: flag(7),
             perfect_until,
@@ -507,7 +501,6 @@ impl Duel {
             aimed_at,
             meditate_at,
             wear_at,
-            kick_guard_until,
             pace,
             wear,
             parry,
