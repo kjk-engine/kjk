@@ -113,7 +113,7 @@ overrides = ["kjk.quest@1"]
 
     // 3. Missing required interface refused.
     assert!(matches!(
-        solve_order(&[consumer.clone()], Some(Game::Kotor2)),
+        solve_order(std::slice::from_ref(&consumer), Some(Game::Kotor2)),
         Err(SolveError::MissingInterface { .. })
     ));
 
