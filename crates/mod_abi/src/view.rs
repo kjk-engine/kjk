@@ -397,3 +397,852 @@ pub const fn view_entity_visible(
 pub const fn look_steer_permitted(allow_client_mods: bool, full_friendly_fire: bool) -> bool {
     allow_client_mods && !full_friendly_fire
 }
+
+// ============================================================================
+// SDK v0.2 — Zero-Dep, Zero-Alloc Typed Helpers & Host Wrappers
+// ============================================================================
+
+/// Typed return value of `has_los`, eliminating raw `1 / 0 / -1 / -2` ambiguity.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LosResult {
+    Clear = los_status::CLEAR,
+    Blocked = los_status::BLOCKED,
+    Invalid = los_status::INVALID,
+    BudgetExhausted = los_status::BUDGET_EXHAUSTED,
+}
+
+impl LosResult {
+    #[inline(always)]
+    pub const fn from_raw(code: i32) -> Self {
+        match code {
+            los_status::CLEAR => Self::Clear,
+            los_status::BLOCKED => Self::Blocked,
+            los_status::BUDGET_EXHAUSTED => Self::BudgetExhausted,
+            _ => Self::Invalid,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn is_clear(self) -> bool {
+        matches!(self, Self::Clear)
+    }
+
+    #[inline(always)]
+    pub const fn is_blocked(self) -> bool {
+        matches!(self, Self::Blocked)
+    }
+}
+
+/// Typed return value of `set_look_steer`, eliminating raw `0 / -1 / -2` polarity traps.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookSteerResult {
+    Ok = look_steer_status::OK,
+    Invalid = look_steer_status::INVALID,
+    Denied = look_steer_status::DENIED,
+}
+
+impl LookSteerResult {
+    #[inline(always)]
+    pub const fn from_raw(code: i32) -> Self {
+        match code {
+            look_steer_status::OK => Self::Ok,
+            look_steer_status::DENIED => Self::Denied,
+            _ => Self::Invalid,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn is_ok(self) -> bool {
+        matches!(self, Self::Ok)
+    }
+
+    #[inline(always)]
+    pub const fn is_denied(self) -> bool {
+        matches!(self, Self::Denied)
+    }
+}
+
+impl ViewFrameInfo {
+    /// Active controlled entity ID, or `None` when `NO_ID`.
+    #[inline(always)]
+    pub const fn own_entity_id(&self) -> Option<u32> {
+        if self.own_entity == crate::NO_ID {
+            None
+        } else {
+            Some(self.own_entity)
+        }
+    }
+
+    /// Current target-block entity ID, or `None` when `NO_ID`.
+    #[inline(always)]
+    pub const fn target_entity_id(&self) -> Option<u32> {
+        if self.target_entity == crate::NO_ID {
+            None
+        } else {
+            Some(self.target_entity)
+        }
+    }
+
+    #[inline(always)]
+    pub const fn is_paused(&self) -> bool {
+        (self.flags & frame_flags::PAUSED) != 0
+    }
+
+    #[inline(always)]
+    pub const fn is_talking(&self) -> bool {
+        (self.flags & frame_flags::TALKING) != 0
+    }
+
+    #[inline(always)]
+    pub const fn is_ui_open(&self) -> bool {
+        (self.flags & frame_flags::UI_OPEN) != 0
+    }
+
+    #[inline(always)]
+    pub const fn look_steer_allowed(&self) -> bool {
+        (self.flags & frame_flags::LOOK_STEER_ALLOWED) != 0
+    }
+
+    /// True when the stock camera or UI owns presentation (pause, dialogue,
+    /// fixed/script camera, or open UI screen).
+    #[inline(always)]
+    pub const fn is_camera_blocked(&self) -> bool {
+        (self.flags
+            & (frame_flags::PAUSED
+                | frame_flags::TALKING
+                | frame_flags::CAMERA_TAKEN
+                | frame_flags::UI_OPEN))
+            != 0
+    }
+}
+
+impl ViewEntity {
+    #[inline(always)]
+    pub const fn is_alive(&self) -> bool {
+        (self.flags & entity_flags::ALIVE) != 0
+    }
+
+    #[inline(always)]
+    pub const fn is_fighter(&self) -> bool {
+        (self.flags & entity_flags::FIGHTER) != 0
+    }
+
+    #[inline(always)]
+    pub const fn is_party(&self) -> bool {
+        (self.flags & entity_flags::PARTY) != 0
+    }
+
+    #[inline(always)]
+    pub const fn is_hostile(&self) -> bool {
+        (self.flags & entity_flags::HOSTILE) != 0
+    }
+
+    #[inline(always)]
+    pub const fn is_targetable(&self) -> bool {
+        (self.flags & entity_flags::TARGETABLE) != 0
+    }
+}
+
+/// Extensible `const` builder for [`WorldMarkerDesc`] that guarantees `size == 64`
+/// and zeroed `reserved` padding.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldMarkerBuilder(WorldMarkerDesc);
+
+impl WorldMarkerBuilder {
+    #[inline(always)]
+    pub const fn new(id: u32, pos: [f32; 3]) -> Self {
+        Self(WorldMarkerDesc {
+            size: core::mem::size_of::<WorldMarkerDesc>() as u32,
+            id,
+            entity_id: crate::NO_ID,
+            style: marker_style::DIAMOND,
+            flags: 0,
+            pos,
+            color: [1.0, 1.0, 1.0, 1.0],
+            size_px: 20.0,
+            reserved: [0; 3],
+        })
+    }
+
+    #[inline(always)]
+    pub const fn entity(mut self, entity_id: u32) -> Self {
+        self.0.entity_id = entity_id;
+        self
+    }
+
+    #[inline(always)]
+    pub const fn style(mut self, style: u32) -> Self {
+        self.0.style = style;
+        self
+    }
+
+    #[inline(always)]
+    pub const fn depth_sort(mut self, on: bool) -> Self {
+        if on {
+            self.0.flags |= marker_flags::DEPTH_SORT;
+        } else {
+            self.0.flags &= !marker_flags::DEPTH_SORT;
+        }
+        self
+    }
+
+    #[inline(always)]
+    pub const fn color(mut self, rgba: [f32; 4]) -> Self {
+        self.0.color = rgba;
+        self
+    }
+
+    #[inline(always)]
+    pub const fn size_px(mut self, px: f32) -> Self {
+        self.0.size_px = px;
+        self
+    }
+
+    #[inline(always)]
+    pub const fn build(self) -> WorldMarkerDesc {
+        self.0
+    }
+}
+
+/// Pure, target-independent decoder for one page written by `read_component_batch`.
+///
+/// `record_count` is the **record count** returned by `read_component_batch`
+/// (not a byte length). Visits `(entity_id, payload)` for each well-formed
+/// record and returns the number of records visited.
+#[inline]
+pub fn parse_component_batch<'a>(
+    buf: &'a [u8],
+    record_count: usize,
+    mut visit: impl FnMut(u32, &'a [u8]),
+) -> usize {
+    let hdr_size = core::mem::size_of::<ViewCompHeader>();
+    let mut pos = 0usize;
+    let mut visited = 0usize;
+    while visited < record_count && pos + hdr_size <= buf.len() {
+        // SAFETY: `pos + hdr_size <= buf.len()` and `read_unaligned` allows any alignment.
+        let hdr = unsafe {
+            buf.as_ptr()
+                .add(pos)
+                .cast::<ViewCompHeader>()
+                .read_unaligned()
+        };
+        pos += hdr_size;
+        let len = usize::from(hdr.len);
+        let padded = align4(len);
+        if pos + padded > buf.len() {
+            break;
+        }
+        visit(hdr.entity_id, &buf[pos..pos + len]);
+        pos += padded;
+        visited += 1;
+    }
+    visited
+}
+
+/// Pure, target-independent decoder for one page written by `read_notices_batch`.
+///
+/// `record_count` is the **record count** returned by `read_notices_batch`
+/// (not a byte length). Visits `(mod_index, tag, payload)` for each well-formed
+/// notice and returns the number of notices visited.
+#[inline]
+pub fn parse_notice_batch<'a>(
+    buf: &'a [u8],
+    record_count: usize,
+    mut visit: impl FnMut(u16, u16, &'a [u8]),
+) -> usize {
+    let hdr_size = core::mem::size_of::<ViewNoticeHeader>();
+    let mut pos = 0usize;
+    let mut visited = 0usize;
+    while visited < record_count && pos + hdr_size <= buf.len() {
+        // SAFETY: `pos + hdr_size <= buf.len()` and `read_unaligned` allows any alignment.
+        let hdr = unsafe {
+            buf.as_ptr()
+                .add(pos)
+                .cast::<ViewNoticeHeader>()
+                .read_unaligned()
+        };
+        pos += hdr_size;
+        let len = usize::from(hdr.len);
+        let padded = align4(len);
+        if pos + padded > buf.len() {
+            break;
+        }
+        visit(hdr.mod_index, hdr.tag, &buf[pos..pos + len]);
+        pos += padded;
+        visited += 1;
+    }
+    visited
+}
+
+/// Safe, zero-allocation `wasm32` wrappers around all `"kjk_view"` hostcalls.
+#[cfg(target_arch = "wasm32")]
+pub mod host {
+    use super::*;
+    pub use crate::wasm::host::{atan2_deg, sin_cos, sin_cos_deg};
+
+    #[link(wasm_import_module = "kjk_view")]
+    unsafe extern "C" {
+        fn read_frame_info(dst: *mut ViewFrameInfo) -> i32;
+        fn read_entities_batch(start: i32, dst: *mut ViewEntity, dst_cap: i32) -> i32;
+        fn read_entity_by_id(entity_id: i32, dst: *mut ViewEntity) -> i32;
+        fn read_entity_ext(entity_id: i32, dst: *mut ViewEntityExt) -> i32;
+        fn read_entities_ext_batch(start: i32, dst: *mut ViewEntityExt, dst_cap: i32) -> i32;
+        fn read_view_inputs(dst: *mut ViewInputState) -> i32;
+        fn has_los(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> i32;
+        fn read_component_batch(comp_idx: i32, start: i32, dst: *mut u8, dst_cap: i32) -> i32;
+        fn read_notices_batch(start: i32, dst: *mut u8, dst_cap: i32) -> i32;
+
+        fn emit_visual(row: i32, entity_id: i32, x: f32, y: f32, z: f32) -> i32;
+        fn emit_burst(
+            x: f32,
+            y: f32,
+            z: f32,
+            nx: f32,
+            ny: f32,
+            nz: f32,
+            r: f32,
+            g: f32,
+            b: f32,
+            count: i32,
+            radius: f32,
+            life_ms: i32,
+        ) -> i32;
+        fn emit_beam(
+            x0: f32,
+            y0: f32,
+            z0: f32,
+            x1: f32,
+            y1: f32,
+            z1: f32,
+            r: f32,
+            g: f32,
+            b: f32,
+            width: f32,
+            life_ms: i32,
+        ) -> i32;
+        fn emit_light_pulse(
+            x: f32,
+            y: f32,
+            z: f32,
+            r: f32,
+            g: f32,
+            b: f32,
+            strength: f32,
+            radius: f32,
+            life_ms: i32,
+        ) -> i32;
+        fn emit_entity_glow(
+            entity_id: i32,
+            r: f32,
+            g: f32,
+            b: f32,
+            strength: f32,
+            life_ms: i32,
+        ) -> i32;
+
+        fn emit_audio_2d(path_ptr: *const u8, path_len: i32, gain: f32, rate: f32) -> i32;
+        fn emit_audio_3d(
+            path_ptr: *const u8,
+            path_len: i32,
+            x: f32,
+            y: f32,
+            z: f32,
+            entity_id: i32,
+            channel: i32,
+            gain: f32,
+            rate: f32,
+        ) -> i32;
+        fn hold_audio_loop(
+            path_ptr: *const u8,
+            path_len: i32,
+            x: f32,
+            y: f32,
+            z: f32,
+            gain: f32,
+            rate: f32,
+        ) -> i32;
+        fn stop_audio_channel(entity_id: i32, channel: i32) -> i32;
+
+        fn bus_set_bool(key_ptr: *const u8, key_len: i32, val: i32) -> i32;
+        fn bus_set_i64(key_ptr: *const u8, key_len: i32, val: i64) -> i32;
+        fn bus_set_f32(key_ptr: *const u8, key_len: i32, val: f32) -> i32;
+        fn bus_set_ratio(key_ptr: *const u8, key_len: i32, cur: f32, max: f32) -> i32;
+        fn bus_set_str(key_ptr: *const u8, key_len: i32, val_ptr: *const u8, val_len: i32) -> i32;
+        fn bus_set_color(key_ptr: *const u8, key_len: i32, r: f32, g: f32, b: f32) -> i32;
+        fn bus_remove(key_ptr: *const u8, key_len: i32) -> i32;
+
+        fn send_mod_input(
+            target_idx: i32,
+            input_id_ptr: *const u8,
+            input_id_len: i32,
+            payload_ptr: *const u8,
+            payload_len: i32,
+        ) -> i32;
+
+        fn set_camera_additive(
+            ox: f32,
+            oy: f32,
+            oz: f32,
+            dpitch: f32,
+            dyaw: f32,
+            droll: f32,
+            dfov: f32,
+            shake_amp: f32,
+            shake_freq: f32,
+        ) -> i32;
+        fn set_camera_override(
+            px: f32,
+            py: f32,
+            pz: f32,
+            pitch: f32,
+            yaw: f32,
+            roll: f32,
+            fov: f32,
+            blend: f32,
+        ) -> i32;
+        fn set_look_steer(yaw_deg: f32, pitch_deg: f32, blend: f32, flags: i32) -> i32;
+        fn set_world_marker(desc: *const WorldMarkerDesc) -> i32;
+    }
+
+    /// Reads [`ViewFrameInfo`], verifying the exact byte count written.
+    #[inline(always)]
+    pub fn read_frame_info_checked() -> Option<ViewFrameInfo> {
+        let mut info = ViewFrameInfo::default();
+        let n = unsafe { read_frame_info(&raw mut info) };
+        (n == core::mem::size_of::<ViewFrameInfo>() as i32).then_some(info)
+    }
+
+    /// Reads [`ViewInputState`] (View ABI v2), verifying the exact byte count written.
+    #[inline(always)]
+    pub fn read_view_inputs_checked() -> Option<ViewInputState> {
+        let mut inp = ViewInputState::default();
+        let n = unsafe { read_view_inputs(&raw mut inp) };
+        (n == core::mem::size_of::<ViewInputState>() as i32).then_some(inp)
+    }
+
+    /// Looks up a visible [`ViewEntity`] by `entity_id`.
+    #[inline(always)]
+    pub fn read_entity_by_id_checked(entity_id: u32) -> Option<ViewEntity> {
+        let mut ent = ViewEntity::default();
+        (unsafe { read_entity_by_id(entity_id as i32, &raw mut ent) } == 1).then_some(ent)
+    }
+
+    /// Looks up a visible [`ViewEntityExt`] by `entity_id` (View ABI v2).
+    #[inline(always)]
+    pub fn read_entity_ext_checked(entity_id: u32) -> Option<ViewEntityExt> {
+        let mut ext = ViewEntityExt::default();
+        (unsafe { read_entity_ext(entity_id as i32, &raw mut ext) } == 1).then_some(ext)
+    }
+
+    /// Auto-paginating component batch reader over a caller-owned scratch buffer.
+    /// Returns total component rows visited.
+    #[inline]
+    pub fn for_each_component(
+        comp_idx: u32,
+        buf: &mut [u8],
+        mut visit: impl FnMut(u32, &[u8]),
+    ) -> usize {
+        let cap = buf.len().min(i32::MAX as usize) as i32;
+        let mut start = 0i32;
+        let mut total = 0usize;
+        loop {
+            let count =
+                unsafe { read_component_batch(comp_idx as i32, start, buf.as_mut_ptr(), cap) };
+            if count <= 0 {
+                break;
+            }
+            let n = parse_component_batch(buf, count as usize, &mut visit);
+            total += n;
+            if n == 0 {
+                break;
+            }
+            start = start.saturating_add(count);
+        }
+        total
+    }
+
+    /// Auto-paginating discrete notice reader over a caller-owned scratch buffer.
+    /// Calls `visit(mod_index, tag, payload)` and returns total notices visited.
+    #[inline]
+    pub fn for_each_notice(buf: &mut [u8], mut visit: impl FnMut(u16, u16, &[u8])) -> usize {
+        let cap = buf.len().min(i32::MAX as usize) as i32;
+        let mut start = 0i32;
+        let mut total = 0usize;
+        loop {
+            let count = unsafe { read_notices_batch(start, buf.as_mut_ptr(), cap) };
+            if count <= 0 {
+                break;
+            }
+            let n = parse_notice_batch(buf, count as usize, &mut visit);
+            total += n;
+            if n == 0 {
+                break;
+            }
+            start = start.saturating_add(count);
+        }
+        total
+    }
+
+    /// Zero-allocation paginating iterator over all visible [`ViewEntity`] rows.
+    ///
+    /// Stops immediately on a short page (`count < buf.len()`), honoring the
+    /// frozen host full-page contract to save one `FUEL_BATCH_BASE` hostcall.
+    pub struct EntitiesIter<'a> {
+        buf: &'a mut [ViewEntity],
+        start: i32,
+        len: usize,
+        pos: usize,
+        done: bool,
+    }
+
+    impl<'a> EntitiesIter<'a> {
+        #[inline(always)]
+        pub fn new(buf: &'a mut [ViewEntity]) -> Self {
+            Self {
+                done: buf.is_empty(),
+                buf,
+                start: 0,
+                len: 0,
+                pos: 0,
+            }
+        }
+    }
+
+    impl Iterator for EntitiesIter<'_> {
+        type Item = ViewEntity;
+
+        #[inline]
+        fn next(&mut self) -> Option<ViewEntity> {
+            if self.pos >= self.len {
+                if self.done {
+                    return None;
+                }
+                let cap_bytes = (self.buf.len() * core::mem::size_of::<ViewEntity>())
+                    .min(i32::MAX as usize) as i32;
+                let count =
+                    unsafe { read_entities_batch(self.start, self.buf.as_mut_ptr(), cap_bytes) };
+                if count <= 0 {
+                    self.done = true;
+                    return None;
+                }
+                self.len = (count as usize).min(self.buf.len());
+                self.pos = 0;
+                self.start = self.start.saturating_add(self.len as i32);
+                if self.len < self.buf.len() {
+                    self.done = true;
+                }
+            }
+            let item = self.buf[self.pos];
+            self.pos += 1;
+            Some(item)
+        }
+    }
+
+    /// Zero-allocation paginating iterator over all visible [`ViewEntityExt`] rows (View ABI v2).
+    pub struct EntitiesExtIter<'a> {
+        buf: &'a mut [ViewEntityExt],
+        start: i32,
+        len: usize,
+        pos: usize,
+        done: bool,
+    }
+
+    impl<'a> EntitiesExtIter<'a> {
+        #[inline(always)]
+        pub fn new(buf: &'a mut [ViewEntityExt]) -> Self {
+            Self {
+                done: buf.is_empty(),
+                buf,
+                start: 0,
+                len: 0,
+                pos: 0,
+            }
+        }
+    }
+
+    impl Iterator for EntitiesExtIter<'_> {
+        type Item = ViewEntityExt;
+
+        #[inline]
+        fn next(&mut self) -> Option<ViewEntityExt> {
+            if self.pos >= self.len {
+                if self.done {
+                    return None;
+                }
+                let cap_bytes = (self.buf.len() * core::mem::size_of::<ViewEntityExt>())
+                    .min(i32::MAX as usize) as i32;
+                let count = unsafe {
+                    read_entities_ext_batch(self.start, self.buf.as_mut_ptr(), cap_bytes)
+                };
+                if count <= 0 {
+                    self.done = true;
+                    return None;
+                }
+                self.len = (count as usize).min(self.buf.len());
+                self.pos = 0;
+                self.start = self.start.saturating_add(self.len as i32);
+                if self.len < self.buf.len() {
+                    self.done = true;
+                }
+            }
+            let item = self.buf[self.pos];
+            self.pos += 1;
+            Some(item)
+        }
+    }
+
+    #[inline(always)]
+    pub fn check_los(from: [f32; 3], to: [f32; 3]) -> LosResult {
+        LosResult::from_raw(unsafe { has_los(from[0], from[1], from[2], to[0], to[1], to[2]) })
+    }
+
+    #[inline(always)]
+    pub fn steer_look(yaw_deg: f32, pitch_deg: f32, blend: f32, flags: u32) -> LookSteerResult {
+        LookSteerResult::from_raw(unsafe {
+            set_look_steer(yaw_deg, pitch_deg, blend, flags as i32)
+        })
+    }
+
+    #[inline(always)]
+    pub fn draw_world_marker(desc: &WorldMarkerDesc) -> bool {
+        unsafe { set_world_marker(desc as *const WorldMarkerDesc) == 0 }
+    }
+
+    #[inline(always)]
+    pub fn emit_visual_at(row: u16, entity_id: Option<u32>, pos: [f32; 3]) -> bool {
+        let id = entity_id.unwrap_or(crate::NO_ID) as i32;
+        unsafe { emit_visual(i32::from(row), id, pos[0], pos[1], pos[2]) == 0 }
+    }
+
+    #[inline(always)]
+    pub fn emit_particle_burst(
+        pos: [f32; 3],
+        normal: [f32; 3],
+        color: [f32; 3],
+        count: u32,
+        radius: f32,
+        life_ms: u32,
+    ) -> bool {
+        unsafe {
+            emit_burst(
+                pos[0],
+                pos[1],
+                pos[2],
+                normal[0],
+                normal[1],
+                normal[2],
+                color[0],
+                color[1],
+                color[2],
+                count as i32,
+                radius,
+                life_ms as i32,
+            ) == 0
+        }
+    }
+
+    #[inline(always)]
+    pub fn emit_vfx_beam(
+        from: [f32; 3],
+        to: [f32; 3],
+        color: [f32; 3],
+        width: f32,
+        life_ms: u32,
+    ) -> bool {
+        unsafe {
+            emit_beam(
+                from[0],
+                from[1],
+                from[2],
+                to[0],
+                to[1],
+                to[2],
+                color[0],
+                color[1],
+                color[2],
+                width,
+                life_ms as i32,
+            ) == 0
+        }
+    }
+
+    #[inline(always)]
+    pub fn emit_light(
+        pos: [f32; 3],
+        color: [f32; 3],
+        strength: f32,
+        radius: f32,
+        life_ms: u32,
+    ) -> bool {
+        unsafe {
+            emit_light_pulse(
+                pos[0],
+                pos[1],
+                pos[2],
+                color[0],
+                color[1],
+                color[2],
+                strength,
+                radius,
+                life_ms as i32,
+            ) == 0
+        }
+    }
+
+    #[inline(always)]
+    pub fn emit_glow(entity_id: u32, color: [f32; 3], strength: f32, life_ms: u32) -> bool {
+        unsafe {
+            emit_entity_glow(
+                entity_id as i32,
+                color[0],
+                color[1],
+                color[2],
+                strength,
+                life_ms as i32,
+            ) == 0
+        }
+    }
+
+    #[inline(always)]
+    pub fn play_audio_2d(path: &str, gain: f32, rate: f32) -> bool {
+        unsafe { emit_audio_2d(path.as_ptr(), path.len() as i32, gain, rate) == 0 }
+    }
+
+    #[inline(always)]
+    pub fn play_audio_3d(
+        path: &str,
+        pos: [f32; 3],
+        entity_id: Option<u32>,
+        channel: u8,
+        gain: f32,
+        rate: f32,
+    ) -> bool {
+        let id = entity_id.unwrap_or(crate::NO_ID) as i32;
+        unsafe {
+            emit_audio_3d(
+                path.as_ptr(),
+                path.len() as i32,
+                pos[0],
+                pos[1],
+                pos[2],
+                id,
+                i32::from(channel),
+                gain,
+                rate,
+            ) == 0
+        }
+    }
+
+    #[inline(always)]
+    pub fn hold_loop(path: &str, pos: [f32; 3], gain: f32, rate: f32) -> bool {
+        unsafe {
+            hold_audio_loop(
+                path.as_ptr(),
+                path.len() as i32,
+                pos[0],
+                pos[1],
+                pos[2],
+                gain,
+                rate,
+            ) == 0
+        }
+    }
+
+    #[inline(always)]
+    pub fn stop_audio(entity_id: u32, channel: u8) -> bool {
+        unsafe { stop_audio_channel(entity_id as i32, i32::from(channel)) == 0 }
+    }
+
+    #[inline(always)]
+    pub fn set_bus_bool(key: &str, val: bool) -> bool {
+        unsafe { bus_set_bool(key.as_ptr(), key.len() as i32, i32::from(val)) == 0 }
+    }
+
+    #[inline(always)]
+    pub fn set_bus_i64(key: &str, val: i64) -> bool {
+        unsafe { bus_set_i64(key.as_ptr(), key.len() as i32, val) == 0 }
+    }
+
+    #[inline(always)]
+    pub fn set_bus_f32(key: &str, val: f32) -> bool {
+        unsafe { bus_set_f32(key.as_ptr(), key.len() as i32, val) == 0 }
+    }
+
+    #[inline(always)]
+    pub fn set_bus_ratio(key: &str, cur: f32, max: f32) -> bool {
+        unsafe { bus_set_ratio(key.as_ptr(), key.len() as i32, cur, max) == 0 }
+    }
+
+    #[inline(always)]
+    pub fn set_bus_str(key: &str, val: &str) -> bool {
+        unsafe {
+            bus_set_str(
+                key.as_ptr(),
+                key.len() as i32,
+                val.as_ptr(),
+                val.len() as i32,
+            ) == 0
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_bus_color(key: &str, rgb: [f32; 3]) -> bool {
+        unsafe { bus_set_color(key.as_ptr(), key.len() as i32, rgb[0], rgb[1], rgb[2]) == 0 }
+    }
+
+    #[inline(always)]
+    pub fn remove_bus_key(key: &str) -> bool {
+        unsafe { bus_remove(key.as_ptr(), key.len() as i32) == 0 }
+    }
+
+    #[inline(always)]
+    pub fn send_input(target_idx: u32, input_id: &str, payload: &[u8]) -> bool {
+        unsafe {
+            send_mod_input(
+                target_idx as i32,
+                input_id.as_ptr(),
+                input_id.len() as i32,
+                payload.as_ptr(),
+                payload.len() as i32,
+            ) == 0
+        }
+    }
+
+    #[inline(always)]
+    pub fn camera_additive(
+        offset: [f32; 3],
+        dangles: [f32; 3],
+        dfov: f32,
+        shake_amp: f32,
+        shake_freq: f32,
+    ) -> bool {
+        unsafe {
+            set_camera_additive(
+                offset[0], offset[1], offset[2], dangles[0], dangles[1], dangles[2], dfov,
+                shake_amp, shake_freq,
+            ) == 0
+        }
+    }
+
+    #[inline(always)]
+    pub fn camera_override(pos: [f32; 3], angles: [f32; 3], fov: f32, blend: f32) -> bool {
+        unsafe {
+            set_camera_override(
+                pos[0], pos[1], pos[2], angles[0], angles[1], angles[2], fov, blend,
+            ) == 0
+        }
+    }
+}
+
+/// Exports `kjk_view_abi_version() -> i32` returning [`VIEW_ABI_VERSION`].
+#[macro_export]
+macro_rules! export_view_mod {
+    () => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn kjk_view_abi_version() -> i32 {
+            $crate::view::VIEW_ABI_VERSION
+        }
+    };
+}

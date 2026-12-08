@@ -257,6 +257,7 @@ impl SimWorld {
         let mut world = World::new();
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
+        world.init_resource::<DespawnedIds>();
         world.insert_resource(super::RuleBookRes(rules));
         let hooks = match level.mods() {
             Some(mods) => mods.hooks(),
@@ -266,9 +267,36 @@ impl SimWorld {
             crate::components::ModComponentTables::new(hooks.components.clone());
         mod_components
             .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
+        let needs_full_prune = !mod_components.is_empty();
         world.insert_resource(hooks);
         world.insert_resource(mod_components);
         populate_resources(&mut world, snapshot, &level, &instances);
+        let allow_hybrid = world
+            .resource::<super::RuleBookRes>()
+            .0
+            .weapons
+            .pistol
+            .allow_saber_blaster;
+        // Sanitize any weapon pairs that violate the active RuleBook on load
+        // paths (e.g. loading a save created with `saber-blaster-stance` after
+        // disabling the mod). Never runs on steady-state client rewinds.
+        if !allow_hybrid && let Some(library) = level.scripts() {
+            let book = Arc::clone(&world.resource::<super::RuleBookRes>().0);
+            let catalog = library.items();
+            let party_holders: Vec<u32> = snapshot
+                .entities
+                .iter()
+                .filter(|e| {
+                    matches!(e.kind, Kind::Avatar(_))
+                        || e.fighter.is_some_and(|f| f.mind.leader.is_some())
+                })
+                .map(|e| e.id.0)
+                .collect();
+            world
+                .resource_mut::<scripts::Scripts>()
+                .state
+                .sanitize_weapon_pairs(catalog, &book, &party_holders);
+        }
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
         let game = world.resource::<Static>().0.game();
@@ -284,14 +312,19 @@ impl SimWorld {
                 &driving,
                 tsl,
                 away,
+                allow_hybrid,
             );
         }
         let schedule = build_schedule();
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
+        let restore_rows = world.query_filtered::<RestoreRow, bevy_ecs::query::Allow<Away>>();
         Ok(SimWorld {
             world,
             schedule,
             rows,
+            restore_rows,
+            live_ids_scratch: Vec::new(),
+            needs_full_prune,
         })
     }
 
@@ -326,6 +359,7 @@ impl SimWorld {
 
     /// Mutable access to the world's mod component tables, outside any step.
     pub fn mod_components_mut(&mut self) -> &mut crate::components::ModComponentTables {
+        self.needs_full_prune = true;
         self.world
             .resource_mut::<crate::components::ModComponentTables>()
             .into_inner()
@@ -382,6 +416,10 @@ impl SimWorld {
         self.world
             .resource_mut::<crate::components::ModComponentTables>()
             .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
+        self.needs_full_prune = !self
+            .world
+            .resource::<crate::components::ModComponentTables>()
+            .is_empty();
         if !preserve_faces {
             *self.world.resource_mut::<MadeFaces>() = MadeFaces::default();
         }
@@ -389,29 +427,22 @@ impl SimWorld {
 
         let mut target_ids: Vec<SimId> = snapshot.entities.iter().map(|e| e.id).collect();
         target_ids.sort_unstable();
-        let mut existing: Vec<(SimId, Entity, u8)> = {
-            let mut q = self.world.query_filtered::<(
-                Entity,
-                &Id,
-                Option<&Object>,
-                Option<&Bolt>,
-                Option<&Wanderer>,
-            ), bevy_ecs::query::Allow<Away>>();
-            q.iter(&self.world)
-                .map(|(ent, id, obj, bolt, wand)| {
-                    let tag = if obj.is_some() {
-                        2
-                    } else if bolt.is_some() {
-                        3
-                    } else if wand.is_some() {
-                        1
-                    } else {
-                        0
-                    };
-                    (id.0, ent, tag)
-                })
-                .collect()
-        };
+        let mut existing: Vec<(SimId, Entity, u8)> = self
+            .restore_rows
+            .iter(&self.world)
+            .map(|(ent, id, obj, bolt, wand)| {
+                let tag = if obj.is_some() {
+                    2
+                } else if bolt.is_some() {
+                    3
+                } else if wand.is_some() {
+                    1
+                } else {
+                    0
+                };
+                (id.0, ent, tag)
+            })
+            .collect();
         existing.sort_unstable_by_key(|(id, ..)| *id);
 
         let mut keep = Vec::with_capacity(existing.len());
@@ -430,8 +461,17 @@ impl SimWorld {
         let driving = driving_seats(snapshot);
         let game = self.world.resource::<Static>().0.game();
         let tsl = game == crate::combat::passive::Game::Tsl;
+        let allow_hybrid = self.rules().weapons.pistol.allow_saber_blaster;
         let away = switch::leaves_area_with_rules(game, self.rules());
+        let mut any_hybrid_sheet = false;
         for entity in &snapshot.entities {
+            if !allow_hybrid
+                && entity
+                    .sheet
+                    .is_some_and(|s| s.hybrid_offhand_blaster().is_some())
+            {
+                any_hybrid_sheet = true;
+            }
             let new_tag = match entity.kind {
                 Kind::Avatar(_) => 0,
                 Kind::Wanderer => 1,
@@ -458,35 +498,29 @@ impl SimWorld {
                 &driving,
                 tsl,
                 away,
+                allow_hybrid,
             );
         }
-        // Sanitize any weapon pairs that violate the active RuleBook (for
-        // example, a save created with `saber-blaster-stance` enabled and
-        // loaded later with `allow_saber_blaster = false`).
-        let book = self.rules().clone();
-        if !book.weapons.pistol.allow_saber_blaster {
-            if let Some(library) = level.scripts() {
-                let catalog = library.items();
-                let party_holders: Vec<u32> = snapshot
-                    .entities
-                    .iter()
-                    .filter(|e| {
-                        matches!(e.kind, Kind::Avatar(_))
-                            || e.fighter.is_some_and(|f| f.mind.leader.is_some())
-                    })
-                    .map(|e| e.id.0)
-                    .collect();
-                self.world
-                    .resource_mut::<scripts::Scripts>()
-                    .state
-                    .sanitize_weapon_pairs(catalog, &book, &party_holders);
-            }
-            let mut sheets = self.world.query::<&mut PlayerSheet>();
-            for mut sheet in sheets.iter_mut(&mut self.world) {
-                if sheet.0.hybrid_offhand_blaster().is_some() {
-                    sheet.0.weapons[1] = None;
-                }
-            }
+        self.world.resource_mut::<DespawnedIds>().0.clear();
+        // Only sanitize script inventory pairs when restoring a snapshot that
+        // actually carries an illegal hybrid weapon pair under the active rules
+        // (zero cost on ordinary vanilla client rewinds).
+        if any_hybrid_sheet && let Some(library) = level.scripts() {
+            let book = self.rule_book();
+            let catalog = library.items();
+            let party_holders: Vec<u32> = snapshot
+                .entities
+                .iter()
+                .filter(|e| {
+                    matches!(e.kind, Kind::Avatar(_))
+                        || e.fighter.is_some_and(|f| f.mind.leader.is_some())
+                })
+                .map(|e| e.id.0)
+                .collect();
+            self.world
+                .resource_mut::<scripts::Scripts>()
+                .state
+                .sanitize_weapon_pairs(catalog, &book, &party_holders);
         }
         Ok(())
     }
@@ -732,7 +766,11 @@ fn populate_resources(
     world.insert_resource(Driven::default());
     world.insert_resource(scene::Held::default());
     world.insert_resource(TorsoSent::default());
-    world.insert_resource(history::History::starting(snapshot, instances));
+    if let Some(mut history) = world.get_resource_mut::<history::History>() {
+        history.reset_starting(snapshot, instances);
+    } else {
+        world.insert_resource(history::History::starting(snapshot, instances));
+    }
     world.insert_resource(Hits::default());
     world.insert_resource(Heals::default());
     world.insert_resource(sabers::Blades::default());
@@ -812,6 +850,7 @@ fn populate_resources(
     world.insert_resource(Leaving(snapshot.departing.clone()));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_entity(
     em: &mut bevy_ecs::world::EntityWorldMut<'_>,
     entity: &EntityState,
@@ -820,6 +859,7 @@ fn sync_entity(
     driving: &[Seat],
     tsl: bool,
     away: bool,
+    allow_hybrid: bool,
 ) {
     match entity.kind {
         Kind::Avatar(seat) => {
@@ -827,6 +867,9 @@ fn sync_entity(
                 .player
                 .unwrap_or_else(|| MotionState::standing(scale(entity.position, 1.0 / UNIT), 0.0));
             let mut sheet = entity.sheet.unwrap_or_else(Sheet::dev_soldier);
+            if !allow_hybrid && sheet.hybrid_offhand_blaster().is_some() {
+                sheet.weapons[1] = None;
+            }
             if tsl {
                 sheet.flags |= flags::TSL;
             }
@@ -899,6 +942,9 @@ fn sync_entity(
                 em.remove::<(Player, Fighting, Avatar)>();
             }
             if let Some(mut sheet) = entity.sheet {
+                if !allow_hybrid && sheet.hybrid_offhand_blaster().is_some() {
+                    sheet.weapons[1] = None;
+                }
                 if kind == ObjectKind::Creature
                     && entity.fighter.is_some_and(|f| f.mind.leader.is_some())
                     && tsl

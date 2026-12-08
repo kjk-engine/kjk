@@ -4,45 +4,15 @@ use core::panic::PanicInfo;
 
 use mod_abi::NO_ID;
 use mod_abi::view::{
-    VIEW_ABI_VERSION, ViewEntity, ViewEntityExt, ViewFrameInfo, ViewInputState, WorldMarkerDesc,
-    entity_flags, frame_flags, look_steer_flags, look_steer_status, marker_flags, marker_style,
+    LookSteerResult, LosResult, ViewEntity, WorldMarkerBuilder, host, look_steer_flags,
+    marker_style,
 };
+
+mod_abi::export_view_mod!();
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
     core::arch::wasm32::unreachable()
-}
-
-#[link(wasm_import_module = "kjk")]
-unsafe extern "C" {
-    fn sin_cos_deg(degrees: f32) -> u64;
-    fn atan2_deg(y: f32, x: f32) -> f32;
-}
-
-#[link(wasm_import_module = "kjk_view")]
-unsafe extern "C" {
-    fn read_frame_info(dst: *mut ViewFrameInfo) -> i32;
-    fn read_entities_batch(start: u32, dst: *mut ViewEntity, cap: u32) -> i32;
-    fn read_entity_by_id(entity_id: u32, dst: *mut ViewEntity) -> i32;
-    fn read_entity_ext(entity_id: u32, dst: *mut ViewEntityExt) -> i32;
-    fn read_view_inputs(dst: *mut ViewInputState) -> i32;
-    fn has_los(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> i32;
-    fn set_look_steer(yaw_deg: f32, pitch_deg: f32, blend: f32, flags: i32) -> i32;
-    fn set_camera_additive(
-        ox: f32,
-        oy: f32,
-        oz: f32,
-        dp: f32,
-        dy: f32,
-        dr: f32,
-        dfov: f32,
-        shake_amp: f32,
-        shake_freq: f32,
-    ) -> i32;
-    fn set_world_marker(desc: *const WorldMarkerDesc) -> i32;
-    fn bus_set_bool(key_ptr: *const u8, key_len: u32, value: i32) -> i32;
-    fn bus_set_ratio(key_ptr: *const u8, key_len: u32, num: f32, den: f32) -> i32;
-    fn bus_set_str(key_ptr: *const u8, key_len: u32, val_ptr: *const u8, val_len: u32) -> i32;
 }
 
 const TAG_TOGGLE: u64 = 1 << 0;
@@ -55,7 +25,7 @@ const LOS_GRACE_SECS: f32 = 1.0;
 const SWITCH_COOLDOWN_SECS: f32 = 0.25;
 const MOUSE_FLICK_PX: f32 = 28.0;
 const STICK_FLICK: f32 = 0.78;
-const MAX_SCAN: usize = 64;
+const PAGE_SCAN: usize = 64;
 
 struct LockState {
     target_id: u32,
@@ -69,7 +39,7 @@ static mut STATE: LockState = LockState {
     switch_cd_secs: 0.0,
 };
 
-static mut ENTITY_BUF: [ViewEntity; MAX_SCAN] = [ViewEntity {
+static mut ENTITY_BUF: [ViewEntity; PAGE_SCAN] = [ViewEntity {
     id: 0,
     flags: 0,
     pos: [0.0; 3],
@@ -82,12 +52,7 @@ static mut ENTITY_BUF: [ViewEntity; MAX_SCAN] = [ViewEntity {
     faction: 0,
     pad0: 0,
     pad1: 0,
-}; MAX_SCAN];
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kjk_view_abi_version() -> i32 {
-    VIEW_ABI_VERSION
-}
+}; PAGE_SCAN];
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kjk_view_init() {
@@ -97,13 +62,6 @@ pub extern "C" fn kjk_view_init() {
         s.los_lost_secs = 0.0;
         s.switch_cd_secs = 0.0;
     }
-}
-
-fn unpack_sin_cos(packed: u64) -> (f32, f32) {
-    (
-        f32::from_bits(packed as u32),
-        f32::from_bits((packed >> 32) as u32),
-    )
 }
 
 fn wrap_deg(mut deg: f32) -> f32 {
@@ -121,7 +79,6 @@ fn sqrt_approx(x: f32) -> f32 {
         return 0.0;
     }
     let mut g = x;
-    // Four Newton-Raphson iterations suffice for sub-millimetre accuracy.
     let mut i = 0;
     while i < 6 {
         g = 0.5 * (g + x / g);
@@ -138,11 +95,7 @@ fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 fn is_valid_hostile(e: &ViewEntity, own_id: u32) -> bool {
-    e.id != own_id
-        && (e.flags & entity_flags::ALIVE) != 0
-        && (e.flags & entity_flags::HOSTILE) != 0
-        && (e.flags & entity_flags::TARGETABLE) != 0
-        && e.hp > 0
+    e.id != own_id && e.is_alive() && e.is_hostile() && e.is_targetable() && e.hp > 0
 }
 
 fn eye_of(pos: [f32; 3]) -> [f32; 3] {
@@ -150,23 +103,12 @@ fn eye_of(pos: [f32; 3]) -> [f32; 3] {
 }
 
 fn aim_of(id: u32, pos: [f32; 3]) -> [f32; 3] {
-    let mut ext = ViewEntityExt::default();
-    if unsafe { read_entity_ext(id, &raw mut ext) } > 0 {
-        ext.aim_pos
-    } else {
-        [pos[0], pos[1], pos[2] + 1.0]
-    }
+    host::read_entity_ext_checked(id)
+        .map_or([pos[0], pos[1], pos[2] + 1.0], |ext| ext.aim_pos)
 }
 
 fn pick_target(own: &ViewEntity, current_id: u32, dir: i32) -> u32 {
-    let buf_ptr = core::ptr::addr_of_mut!(ENTITY_BUF).cast::<ViewEntity>();
-    let cap = (MAX_SCAN * core::mem::size_of::<ViewEntity>()) as u32;
-    let count = unsafe { read_entities_batch(0, buf_ptr, cap) };
-    if count <= 0 {
-        return NO_ID;
-    }
-    let n = (count as usize).min(MAX_SCAN);
-    let (sin_y, cos_y) = unpack_sin_cos(unsafe { sin_cos_deg(own.yaw) });
+    let (sin_y, cos_y) = host::sin_cos_deg(own.yaw);
     let fwd = [cos_y, sin_y];
     let own_eye = eye_of(own.pos);
 
@@ -174,10 +116,8 @@ fn pick_target(own: &ViewEntity, current_id: u32, dir: i32) -> u32 {
     let mut best_score = 1e9_f32;
     let mut los_checked = 0usize;
 
-    let mut i = 0;
-    while i < n {
-        let e = unsafe { *buf_ptr.add(i) };
-        i += 1;
+    let buf = unsafe { &mut *core::ptr::addr_of_mut!(ENTITY_BUF) };
+    for e in host::EntitiesIter::new(buf) {
         if !is_valid_hostile(&e, own.id) {
             continue;
         }
@@ -190,18 +130,15 @@ fn pick_target(own: &ViewEntity, current_id: u32, dir: i32) -> u32 {
         }
         let dx = e.pos[0] - own.pos[0];
         let dy = e.pos[1] - own.pos[1];
-        let to_yaw = unsafe { atan2_deg(dy, dx) };
+        let to_yaw = host::atan2_deg(dy, dx);
         let rel = wrap_deg(to_yaw - own.yaw);
         if dir < 0 && rel <= 2.0 {
-            // Switch left = positive CCW yaw in game coords (+rel).
             continue;
         }
         if dir > 0 && rel >= -2.0 {
-            // Switch right = negative CW yaw in game coords (-rel).
             continue;
         }
         let dot = (dx * fwd[0] + dy * fwd[1]) / d;
-        // Prefer targets near screen center and close by.
         let score = if dir == 0 {
             d + (1.0 - dot) * 14.0
         } else {
@@ -214,11 +151,10 @@ fn pick_target(own: &ViewEntity, current_id: u32, dir: i32) -> u32 {
         if los_checked < 10 {
             los_checked += 1;
             let aim = aim_of(e.id, e.pos);
-            let clear = unsafe {
-                has_los(own_eye[0], own_eye[1], own_eye[2], aim[0], aim[1], aim[2])
-            };
-            if clear <= 0 {
-                continue;
+            match host::check_los(own_eye, aim) {
+                LosResult::Clear => {}
+                LosResult::BudgetExhausted => break,
+                LosResult::Blocked | LosResult::Invalid => continue,
             }
         }
         best_score = score;
@@ -227,53 +163,40 @@ fn pick_target(own: &ViewEntity, current_id: u32, dir: i32) -> u32 {
     best_id
 }
 
-fn publish_bus(locked: bool, hp: i32, max_hp: i32, status: &[u8]) {
-    unsafe {
-        bus_set_bool(b"locked".as_ptr(), 6, i32::from(locked));
-        bus_set_str(b"status".as_ptr(), 6, status.as_ptr(), status.len() as u32);
-        if locked && max_hp > 0 {
-            bus_set_ratio(
-                b"target_hp".as_ptr(),
-                9,
-                (hp.max(0)) as f32,
-                max_hp as f32,
-            );
-        }
+fn publish_bus(locked: bool, hp: i32, max_hp: i32, status: &str) {
+    host::set_bus_bool("locked", locked);
+    host::set_bus_str("status", status);
+    if locked && max_hp > 0 {
+        host::set_bus_ratio("target_hp", hp.max(0) as f32, max_hp as f32);
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kjk_view_frame() {
-    let mut info = ViewFrameInfo::default();
-    if unsafe { read_frame_info(&raw mut info) } <= 0 {
+    let Some(info) = host::read_frame_info_checked() else {
         return;
-    }
+    };
     let s = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
-    let blocked_flags = frame_flags::PAUSED
-        | frame_flags::TALKING
-        | frame_flags::CAMERA_TAKEN
-        | frame_flags::UI_OPEN;
-    if (info.flags & blocked_flags) != 0
-        || (info.flags & frame_flags::LOOK_STEER_ALLOWED) == 0
-        || info.own_entity == NO_ID
-    {
+    let Some(own_id) = info.own_entity_id() else {
         s.target_id = NO_ID;
         s.los_lost_secs = 0.0;
-        publish_bus(false, 0, 1, b"UNLOCKED");
+        publish_bus(false, 0, 1, "UNLOCKED");
         return;
-    }
-
-    let mut own = ViewEntity::default();
-    if unsafe { read_entity_by_id(info.own_entity, &raw mut own) } <= 0
-        || (own.flags & entity_flags::ALIVE) == 0
-    {
+    };
+    if info.is_camera_blocked() || !info.look_steer_allowed() {
         s.target_id = NO_ID;
-        publish_bus(false, 0, 1, b"UNLOCKED");
+        s.los_lost_secs = 0.0;
+        publish_bus(false, 0, 1, "UNLOCKED");
         return;
     }
 
-    let mut inp = ViewInputState::default();
-    let _ = unsafe { read_view_inputs(&raw mut inp) };
+    let Some(own) = host::read_entity_by_id_checked(own_id).filter(ViewEntity::is_alive) else {
+        s.target_id = NO_ID;
+        publish_bus(false, 0, 1, "UNLOCKED");
+        return;
+    };
+
+    let inp = host::read_view_inputs_checked().unwrap_or_default();
 
     let dt = info.dt_secs.clamp(0.0, 0.1);
     s.switch_cd_secs = (s.switch_cd_secs - dt).max(0.0);
@@ -312,20 +235,19 @@ pub extern "C" fn kjk_view_frame() {
     }
 
     if s.target_id == NO_ID {
-        publish_bus(false, 0, 1, b"UNLOCKED");
+        publish_bus(false, 0, 1, "UNLOCKED");
         return;
     }
 
     // Validate currently locked target (alive, visible, in range, LOS).
-    let mut target = ViewEntity::default();
-    if unsafe { read_entity_by_id(s.target_id, &raw mut target) } <= 0
-        || !is_valid_hostile(&target, own.id)
-    {
+    let Some(target) =
+        host::read_entity_by_id_checked(s.target_id).filter(|t| is_valid_hostile(t, own.id))
+    else {
         s.target_id = NO_ID;
         s.los_lost_secs = 0.0;
-        publish_bus(false, 0, 1, b"TARGET LOST");
+        publish_bus(false, 0, 1, "TARGET LOST");
         return;
-    }
+    };
 
     let aim = aim_of(target.id, target.pos);
     let own_eye = eye_of(own.pos);
@@ -333,21 +255,26 @@ pub extern "C" fn kjk_view_frame() {
     if dist > BREAK_RANGE_M || dist < 0.05 {
         s.target_id = NO_ID;
         s.los_lost_secs = 0.0;
-        publish_bus(false, 0, 1, b"OUT OF RANGE");
+        publish_bus(false, 0, 1, "OUT OF RANGE");
         return;
     }
 
-    let los = unsafe { has_los(own_eye[0], own_eye[1], own_eye[2], aim[0], aim[1], aim[2]) };
-    if los <= 0 {
-        s.los_lost_secs += dt;
-        if s.los_lost_secs >= LOS_GRACE_SECS {
-            s.target_id = NO_ID;
+    match host::check_los(own_eye, aim) {
+        LosResult::Clear => {
             s.los_lost_secs = 0.0;
-            publish_bus(false, 0, 1, b"NO LINE OF SIGHT");
-            return;
         }
-    } else {
-        s.los_lost_secs = 0.0;
+        LosResult::BudgetExhausted => {
+            // Preserve current lock without penalizing LOS grace when global budget is saturated.
+        }
+        LosResult::Blocked | LosResult::Invalid => {
+            s.los_lost_secs += dt;
+            if s.los_lost_secs >= LOS_GRACE_SECS {
+                s.target_id = NO_ID;
+                s.los_lost_secs = 0.0;
+                publish_bus(false, 0, 1, "NO LINE OF SIGHT");
+                return;
+            }
+        }
     }
 
     // Compute world yaw and pitch from own eye to target chest (`aim_pos`).
@@ -355,40 +282,32 @@ pub extern "C" fn kjk_view_frame() {
     let dy = aim[1] - own_eye[1];
     let dz = aim[2] - own_eye[2];
     let horiz = sqrt_approx(dx * dx + dy * dy).max(0.01);
-    let yaw_deg = unsafe { atan2_deg(dy, dx) };
+    let yaw_deg = host::atan2_deg(dy, dx);
     // In JA/kjk coordinates, positive pitch looks DOWN, negative looks UP.
-    let pitch_deg = -(unsafe { atan2_deg(dz, horiz) }).clamp(-55.0, 55.0);
+    let pitch_deg = (-host::atan2_deg(dz, horiz)).clamp(-55.0, 55.0);
 
-    // Smooth framerate-independent look steering + subtle lock-on framing + crisp diamond marker.
     const STEER_BLEND: f32 = 0.6;
-    let marker = WorldMarkerDesc {
-        size: core::mem::size_of::<WorldMarkerDesc>() as u32,
-        id: 1,
-        entity_id: target.id,
-        style: marker_style::DIAMOND,
-        flags: marker_flags::DEPTH_SORT,
-        pos: aim,
-        color: [0.98, 0.76, 0.22, 0.95],
-        size_px: 24.0,
-        reserved: [0; 3],
-    };
-    let steer_res = unsafe {
-        set_look_steer(
-            yaw_deg,
-            pitch_deg,
-            STEER_BLEND,
-            (look_steer_flags::STEER_PITCH | look_steer_flags::SUPPRESS_LOOK) as i32,
-        )
-    };
-    if steer_res == look_steer_status::DENIED {
+    let marker = WorldMarkerBuilder::new(1, aim)
+        .entity(target.id)
+        .style(marker_style::DIAMOND)
+        .depth_sort(true)
+        .color([0.98, 0.76, 0.22, 0.95])
+        .size_px(24.0)
+        .build();
+
+    if host::steer_look(
+        yaw_deg,
+        pitch_deg,
+        STEER_BLEND,
+        look_steer_flags::STEER_PITCH | look_steer_flags::SUPPRESS_LOOK,
+    ) == LookSteerResult::Denied
+    {
         s.target_id = NO_ID;
         s.los_lost_secs = 0.0;
-        publish_bus(false, 0, 1, b"UNLOCKED");
+        publish_bus(false, 0, 1, "UNLOCKED");
         return;
     }
-    unsafe {
-        set_camera_additive(0.0, 0.0, 0.14, 0.0, 0.0, 0.0, -3.0, 0.0, 0.0);
-        set_world_marker(&raw const marker);
-    }
-    publish_bus(true, target.hp, target.max_hp, b"LOCKED");
+    host::camera_additive([0.0, 0.0, 0.14], [0.0; 3], -3.0, 0.0, 0.0);
+    host::draw_world_marker(&marker);
+    publish_bus(true, target.hp, target.max_hp, "LOCKED");
 }

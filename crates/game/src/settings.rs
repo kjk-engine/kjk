@@ -166,6 +166,48 @@ pub(crate) const UNBOUND: &str = "none";
 /// (`modkey.<mod>.<input>`).
 pub const MODKEY_PREFIX: &str = "modkey.";
 
+/// The prefix of mod input gamepad bindings in `settings.json`
+/// (`modpad.<mod>.<input>`).
+pub const MODPAD_PREFIX: &str = "modpad.";
+
+/// Returns the `modpad.<mod>.<input>` settings key for a resolved mod input.
+pub fn mod_pad_setting_key(entry: &session::mod_hooks::ResolvedModInput) -> String {
+    if let Some(rest) = entry.setting_key.strip_prefix(MODKEY_PREFIX) {
+        format!("{MODPAD_PREFIX}{rest}")
+    } else {
+        format!("{MODPAD_PREFIX}{}.{}", entry.mod_id, entry.input_id)
+    }
+}
+
+/// Parses a mod input's `default_gamepad` (or saved `modpad.*` value) into a
+/// [`crate::pad::Chord`]. Accepts full `Chord::named` strings (`RightThumb`,
+/// `LB+South`, `DPadUp`) as well as common controller shorthands (`R3`, `L3`,
+/// `LB`, `RB`, `A`, `B`, `X`, `Y`, `Cross`, `Circle`, `Square`, `Triangle`).
+pub fn mod_pad_chord(raw: &str) -> Option<crate::pad::Chord> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == UNBOUND {
+        return None;
+    }
+    if let Some(chord) = crate::pad::Chord::named(trimmed) {
+        return Some(chord);
+    }
+    let button = match trimmed {
+        "A" | "Cross" => GamepadButton::South,
+        "B" | "Circle" => GamepadButton::East,
+        "X" | "Square" => GamepadButton::West,
+        "Y" | "Triangle" => GamepadButton::North,
+        "LB" | "L1" => GamepadButton::LeftTrigger,
+        "RB" | "R1" => GamepadButton::RightTrigger,
+        "LS" | "L3" => GamepadButton::LeftThumb,
+        "RS" | "R3" => GamepadButton::RightThumb,
+        _ => return None,
+    };
+    Some(crate::pad::Chord {
+        modifier: None,
+        button,
+    })
+}
+
 /// Parses a mod input's `default_key` (or saved `modkey.*` value) into a
 /// [`Binding`]. Accepts full `Binding::named` strings (`KeyO`, `Shift+KeyB`,
 /// `F6`, `MouseBack`) as well as single-letter (`O`) or single-digit (`7`)
@@ -1013,6 +1055,23 @@ pub struct ActiveModInputs(pub session::mod_hooks::ModInputs);
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct ModKeyMap {
     pub entries: Vec<(session::mod_hooks::ResolvedModInput, Option<Binding>)>,
+}
+
+/// Resolved mod inputs paired with their current gamepad chord bindings.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct ModPadMap {
+    pub entries: Vec<(
+        session::mod_hooks::ResolvedModInput,
+        Option<crate::pad::Chord>,
+    )>,
+}
+
+impl ModPadMap {
+    /// Returns true if `chord` is currently held on any connected `gamepad`.
+    pub fn chord_held(chord: crate::pad::Chord, gamepad: &Gamepad) -> bool {
+        let mod_ok = chord.modifier.is_none_or(|m| gamepad.pressed(m));
+        mod_ok && gamepad.pressed(chord.button)
+    }
 }
 
 impl ModKeyMap {
@@ -2013,6 +2072,8 @@ impl Settings {
                 for (_, name, ..) in ACTIONS {
                     self.values.remove(&format!("pad.{name}"));
                 }
+                self.values
+                    .retain(|name, _| !name.starts_with(MODPAD_PREFIX));
             }
             ("reset", page @ (CAMERA_PAGE | GUN_CAMERA_PAGE)) => {
                 let reset: Vec<_> = if page == CAMERA_PAGE {
@@ -2066,9 +2127,9 @@ impl Settings {
                     .insert(PAD_MODIFIER.into(), crate::pad::button_name(new_mod));
             }
             (name, chord)
-                if pad_action(name).is_some()
+                if (pad_action(name).is_some() || name.starts_with(MODPAD_PREFIX))
                     && chord != UNBOUND
-                    && crate::pad::Chord::named(chord).is_none() =>
+                    && mod_pad_chord(chord).is_none() =>
             {
                 warn!("{chord}: not a chord a binding may use");
                 return;
@@ -2523,6 +2584,56 @@ impl Settings {
         rows
     }
 
+    /// The resolved gamepad chord bindings for each mod input in `inputs`,
+    /// applying saved `modpad.<mod>.<input>` overrides over each mod's
+    /// `default_gamepad`.
+    pub fn mod_pads(&self, inputs: &session::mod_hooks::ModInputs) -> ModPadMap {
+        ModPadMap {
+            entries: inputs
+                .entries
+                .iter()
+                .map(|entry| {
+                    let default = entry.default_gamepad.as_deref().and_then(mod_pad_chord);
+                    let key = mod_pad_setting_key(entry);
+                    let binding = match self.values.get(&key) {
+                        Some(raw) if raw == UNBOUND => None,
+                        Some(raw) => mod_pad_chord(raw).or(default),
+                        None => default,
+                    };
+                    (entry.clone(), binding)
+                })
+                .collect(),
+        }
+    }
+
+    /// As [`Self::pad_rows`], appending each mod's gamepad bindings under a
+    /// section heading carrying the mod's display name.
+    pub fn pad_rows_with_mods(&self, inputs: &session::mod_hooks::ModInputs) -> Vec<KeyRow> {
+        let mut rows = self.pad_rows();
+        let mod_pads = self.mod_pads(inputs);
+        let mut last_mod: Option<&str> = None;
+        for (entry, chord) in &mod_pads.entries {
+            if last_mod != Some(entry.mod_id.as_str()) {
+                last_mod = Some(entry.mod_id.as_str());
+                rows.push(KeyRow {
+                    action: String::new(),
+                    label: entry.mod_name.clone(),
+                    key: String::new(),
+                    movement: false,
+                    shares: Vec::new(),
+                });
+            }
+            rows.push(KeyRow {
+                action: mod_pad_setting_key(entry),
+                label: entry.name.clone(),
+                key: chord.map_or_else(String::new, crate::pad::Chord::name),
+                movement: false,
+                shares: Vec::new(),
+            });
+        }
+        rows
+    }
+
     /// The pad's rows the key mapping's controller tab shows: the chord
     /// modifier button first, then every action but the stick's (moving, and
     /// walking by how far it is pushed), its chord's name (`LB+South`; empty
@@ -2969,8 +3080,10 @@ impl Plugin for SettingsPlugin {
             .cloned()
             .unwrap_or_else(ActiveModInputs::default);
         let mod_keys = settings.mod_keys(&initial_mods.0);
+        let mod_pads = settings.mod_pads(&initial_mods.0);
         app.insert_resource(settings.keys())
             .insert_resource(mod_keys)
+            .insert_resource(mod_pads)
             .insert_resource(settings.mouse())
             .insert_resource(settings.pads())
             .insert_resource(settings.pad())
@@ -3012,12 +3125,14 @@ fn sync_mod_inputs(
     settings: Res<Settings>,
     mod_inputs: Option<Res<ActiveModInputs>>,
     mut mod_keys: ResMut<ModKeyMap>,
+    mut mod_pads: ResMut<ModPadMap>,
     ui: Option<ResMut<Ui>>,
 ) {
     let Some(mod_inputs) = mod_inputs.filter(|res| res.is_changed()) else {
         return;
     };
     *mod_keys = settings.mod_keys(&mod_inputs.0);
+    *mod_pads = settings.mod_pads(&mod_inputs.0);
     if let Some(mut ui) = ui {
         settings.shown_with_mods(&mut ui, &mod_inputs.0);
     }
@@ -3040,7 +3155,7 @@ impl Settings {
         ui.vm.movie_duels_incomplete =
             matches!(movie_duels_found(), vfs::MovieDuels::Incomplete { .. });
         ui.vm.keys = self.rows_with_mods(mod_inputs);
-        ui.vm.pad_keys = self.pad_rows();
+        ui.vm.pad_keys = self.pad_rows_with_mods(mod_inputs);
     }
 }
 
@@ -3048,9 +3163,10 @@ impl Settings {
 pub(crate) fn apply(
     (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
     mut settings: ResMut<Settings>,
-    (mut keys, mut mod_keys, mod_inputs, mut mouse): (
+    (mut keys, mut mod_keys, mut mod_pads, mod_inputs, mut mouse): (
         ResMut<KeyMap>,
         ResMut<ModKeyMap>,
+        ResMut<ModPadMap>,
         Option<Res<ActiveModInputs>>,
         ResMut<MouseFeel>,
     ),
@@ -3087,6 +3203,7 @@ pub(crate) fn apply(
         let inputs = mod_inputs.as_deref().map_or(&empty, |m| &m.0);
         *keys = settings.keys();
         *mod_keys = settings.mod_keys(inputs);
+        *mod_pads = settings.mod_pads(inputs);
         *mouse = settings.mouse();
         pads.set_if_neq(settings.pads());
         pad.set_if_neq(settings.pad());

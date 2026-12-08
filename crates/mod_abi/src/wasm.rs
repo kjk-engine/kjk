@@ -169,6 +169,96 @@ pub fn parse_notice_trailer<'a>(buf: &'a [u8], mut visit: impl FnMut(u8, u16, &'
     }
 }
 
+/// Incremental, zero-allocation ABI v4+ notice trailer builder over a caller's
+/// output trailer slice. Writes `NOTICE_TRAILER_MAGIC` and the count header
+/// automatically on `finish()` or `Drop` when at least one notice was pushed.
+pub struct NoticeWriter<'a> {
+    buf: &'a mut [u8],
+    pos: usize,
+    count: u32,
+    committed: bool,
+}
+
+impl<'a> NoticeWriter<'a> {
+    #[inline(always)]
+    pub fn new(buf: &'a mut [u8]) -> Self {
+        Self {
+            buf,
+            pos: 8,
+            count: 0,
+            committed: false,
+        }
+    }
+
+    /// Appends one discrete notice for `seat` (`NOTICE_SEAT_BROADCAST` for all peers).
+    #[inline]
+    pub fn push(&mut self, seat: u8, tag: u16, payload: &[u8]) -> bool {
+        if payload.len() > MAX_MOD_NOTICE_PAYLOAD
+            || self.count as usize >= MAX_MOD_NOTICES_PER_MOD_TICK
+            || self.buf.len() < 8
+        {
+            return false;
+        }
+        let aligned = align4(payload.len());
+        if self.pos + 8 + aligned > self.buf.len() {
+            return false;
+        }
+        let p = self.pos;
+        self.buf[p] = seat;
+        self.buf[p + 1] = 0;
+        self.buf[p + 2..p + 4].copy_from_slice(&tag.to_le_bytes());
+        self.buf[p + 4..p + 6].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+        self.buf[p + 6..p + 8].copy_from_slice(&0u16.to_le_bytes());
+        let data = p + 8;
+        self.buf[data..data + payload.len()].copy_from_slice(payload);
+        for b in &mut self.buf[data + payload.len()..data + aligned] {
+            *b = 0;
+        }
+        self.pos = data + aligned;
+        self.count += 1;
+        true
+    }
+
+    /// Appends a broadcast notice (`NOTICE_SEAT_BROADCAST`).
+    #[inline(always)]
+    pub fn broadcast(&mut self, tag: u16, payload: &[u8]) -> bool {
+        self.push(NOTICE_SEAT_BROADCAST, tag, payload)
+    }
+
+    /// Number of notices pushed so far.
+    #[inline(always)]
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    #[inline]
+    fn commit(&mut self) {
+        if !self.committed && self.count > 0 && self.buf.len() >= 8 {
+            self.buf[0..4].copy_from_slice(&NOTICE_TRAILER_MAGIC.to_le_bytes());
+            self.buf[4..8].copy_from_slice(&self.count.to_le_bytes());
+            self.committed = true;
+        }
+    }
+
+    /// Finalizes the trailer header and returns total bytes written (`0` if empty).
+    #[inline]
+    pub fn finish(mut self) -> usize {
+        if self.count == 0 {
+            self.committed = true;
+            return 0;
+        }
+        self.commit();
+        self.pos
+    }
+}
+
+impl Drop for NoticeWriter<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.commit();
+    }
+}
+
 /// The exported memory.
 pub const EXPORT_MEMORY: &str = "memory";
 

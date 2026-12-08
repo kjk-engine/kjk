@@ -694,6 +694,15 @@ pub fn hooks_of(
     hooks_of_with_inputs(rules, mods, rows, digest, &ModInputs::default())
 }
 
+/// Summary statistics produced by [`bench_view_module`] for `kjk mod bench`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewBenchStats {
+    pub frames: usize,
+    pub p50_us: f64,
+    pub p95_us: f64,
+    pub avg_fuel: f64,
+}
+
 /// Validates a `[view_wasm]` module's bytes against the client-side view WASM
 /// sandbox rules (Phase 3.4a / 3.5).
 pub fn checked_view_module(id: &str, bytes: &[u8]) -> Result<(), String> {
@@ -713,6 +722,151 @@ pub fn checked_view_module(id: &str, bytes: &[u8]) -> Result<(), String> {
     #[cfg(not(feature = "wasm-mods"))]
     {
         let _ = bytes;
+        Err(unsupported(id))
+    }
+}
+
+/// Benchmarks a `[view_wasm]` module's `kjk_view_frame` execution over `frames`
+/// synthetic 40-entity frames after a short warm-up (PR 4.1 `kjk mod bench`).
+pub fn bench_view_module(id: &str, bytes: &[u8], frames: usize) -> Result<ViewBenchStats, String> {
+    #[cfg(feature = "wasm-mods")]
+    {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicU32;
+        use std::time::Instant;
+
+        let validated = wasm_host::validate_view(id, bytes).map_err(|f| f.to_string())?;
+        let host = shared_host()?;
+        let compiled =
+            wasm_host::CompiledView::compile(host, &validated).map_err(|f| f.to_string())?;
+        let config = wasm_host::ViewGuestConfig {
+            mod_id: id.to_string(),
+            allow_look_steer: true,
+            ..Default::default()
+        };
+        let mut guest = wasm_host::ViewGuest::new(compiled, config).map_err(|f| f.to_string())?;
+
+        let mut entities = Vec::with_capacity(40);
+        let mut entities_ext = Vec::with_capacity(40);
+        for i in 0u32..40 {
+            let x = (i % 8) as f32 * 2.0 - 7.0;
+            let y = (i / 8) as f32 * 2.0 + 3.0;
+            entities.push(sim::hooks::view::ViewEntity {
+                id: i + 1,
+                flags: if i == 0 {
+                    sim::hooks::view::entity_flags::ALIVE
+                        | sim::hooks::view::entity_flags::FIGHTER
+                        | sim::hooks::view::entity_flags::PARTY
+                } else {
+                    sim::hooks::view::entity_flags::ALIVE
+                        | sim::hooks::view::entity_flags::FIGHTER
+                        | sim::hooks::view::entity_flags::HOSTILE
+                        | sim::hooks::view::entity_flags::TARGETABLE
+                },
+                pos: [x, y, 0.0],
+                yaw: 0.0,
+                hp: 100,
+                max_hp: 100,
+                fp: 50,
+                max_fp: 50,
+                anim_id: 0,
+                faction: if i == 0 { 1 } else { 2 },
+                pad0: 0,
+                pad1: 0,
+            });
+            entities_ext.push(sim::hooks::view::ViewEntityExt {
+                id: i + 1,
+                aim_pos: [x, y, 1.3],
+                velocity: [0.0; 3],
+                saber_style: 0,
+                saber_lit: 0,
+                grounded: 1,
+                pad0: 0,
+                flags_ext: 0,
+                pad1: 0,
+            });
+        }
+        let info = sim::hooks::view::ViewFrameInfo {
+            view_ms: 1_000,
+            dt_secs: 1.0 / 60.0,
+            alpha: 0.5,
+            own_entity: 1,
+            target_entity: 2,
+            entity_count: entities.len() as u32,
+            flags: sim::hooks::view::frame_flags::LOOK_STEER_ALLOWED,
+        };
+        let base_input = wasm_host::ViewFrameInput {
+            sim_tick: 100,
+            info,
+            entities,
+            entities_ext,
+            view_inputs: sim::hooks::view::ViewInputState {
+                camera_pos: [0.0, -4.0, 1.7],
+                camera_fov: 75.0,
+                viewport_w: 1920.0,
+                viewport_h: 1080.0,
+                ..Default::default()
+            },
+            los_checker: Some(Arc::new(|_, _| true)),
+            global_los_used: Some(Arc::new(AtomicU32::new(0))),
+            ..Default::default()
+        };
+
+        let warm = 16usize;
+        let measured_frames = frames.max(1);
+        for i in 0..warm {
+            let mut input = base_input.clone();
+            input.sim_tick = 100 + i as u64;
+            input.info.view_ms = 1_000 + (i as u64) * 16;
+            input.global_los_used = Some(Arc::new(AtomicU32::new(0)));
+            match guest.step(Arc::new(input)) {
+                wasm_host::ViewStepResult::Ok(_) => {}
+                wasm_host::ViewStepResult::Fault(f) => {
+                    return Err(format!("view warm-up fault: {f}"));
+                }
+                wasm_host::ViewStepResult::Disabled => {
+                    return Err("view guest disabled during warm-up".to_string());
+                }
+            }
+        }
+
+        let mut times_us = Vec::with_capacity(measured_frames);
+        let mut total_fuel: u64 = 0;
+        for i in 0..measured_frames {
+            let mut input = base_input.clone();
+            input.sim_tick = 200 + i as u64;
+            input.info.view_ms = 2_000 + (i as u64) * 16;
+            input.global_los_used = Some(Arc::new(AtomicU32::new(0)));
+            let input = Arc::new(input);
+            let t0 = Instant::now();
+            match guest.step(input) {
+                wasm_host::ViewStepResult::Ok(out) => {
+                    times_us.push(t0.elapsed().as_secs_f64() * 1e6);
+                    total_fuel = total_fuel.saturating_add(out.fuel_used);
+                }
+                wasm_host::ViewStepResult::Fault(f) => {
+                    return Err(format!("view bench fault at frame {i}: {f}"));
+                }
+                wasm_host::ViewStepResult::Disabled => {
+                    return Err(format!("view guest disabled at frame {i}"));
+                }
+            }
+        }
+        times_us.sort_by(f64::total_cmp);
+        let p50_us = times_us[times_us.len() / 2];
+        let p95_idx = ((times_us.len() as f64) * 0.95).ceil() as usize;
+        let p95_us = times_us[p95_idx.saturating_sub(1).min(times_us.len() - 1)];
+        let avg_fuel = total_fuel as f64 / measured_frames as f64;
+        Ok(ViewBenchStats {
+            frames: measured_frames,
+            p50_us,
+            p95_us,
+            avg_fuel,
+        })
+    }
+    #[cfg(not(feature = "wasm-mods"))]
+    {
+        let _ = (bytes, frames);
         Err(unsupported(id))
     }
 }

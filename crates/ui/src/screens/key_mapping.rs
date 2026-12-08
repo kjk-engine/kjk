@@ -136,10 +136,13 @@ const ROW: i32 = 24;
 const INDENT: i32 = 10;
 
 /// A binding's setting: its key and value (`none` for no binding). Mod keys
-/// already carry their full `modkey.<mod>.<input>` prefix in `action`.
+/// and mod pad bindings already carry their full `modkey.<mod>.<input>` /
+/// `modpad.<mod>.<input>` prefix in `action`.
 fn setting(device: Device, action: &str, key: &str) -> (String, String) {
     let value = if key.is_empty() { "none" } else { key };
-    if device == Device::Keys && action.starts_with("modkey.") {
+    if (device == Device::Keys && action.starts_with("modkey."))
+        || (device == Device::Pad && action.starts_with("modpad."))
+    {
         (action.to_string(), value.to_string())
     } else {
         (format!("{}.{action}", device.prefix()), value.to_string())
@@ -546,10 +549,12 @@ fn pad_modifier(vm: &ViewModel) -> &str {
 }
 
 impl KeyEntry {
-    /// For a binding's setting (`key.jump`, `pad.jump`, `modkey.<mod>.<input>`).
+    /// For a binding's setting (`key.jump`, `pad.jump`, `modkey.<mod>.<input>`, `modpad.<mod>.<input>`).
     pub fn new(setting: &str, vm: &ViewModel) -> KeyEntry {
         let (device, action) = if setting.starts_with("modkey.") {
             (Device::Keys, setting)
+        } else if setting.starts_with("modpad.") {
+            (Device::Pad, setting)
         } else {
             match setting.split_once('.') {
                 Some(("pad", action)) => (Device::Pad, action),

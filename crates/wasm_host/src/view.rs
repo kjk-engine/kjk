@@ -499,7 +499,7 @@ pub struct ViewFrameInput {
     /// Shared per-frame counter for global `has_los` budget across all mounted
     /// view mods (reset each frame by the host).
     pub global_los_used: Option<Arc<AtomicU32>>,
-    /// Public (`all_peers`) mod components keyed by `"<sim_mod_id>.<component_name>"`.
+    /// Public (`all_peers`) mod components keyed by `"<sim_mod_id>:<component_name>"`.
     /// Never contains `authority_components`.
     pub components: BTreeMap<String, Vec<(u32, Vec<u8>)>>,
     /// Discrete `ModNotice` records delivered since the last frame: `(sim_mod_id, tag, payload)`.
@@ -673,7 +673,7 @@ pub struct ViewGuestConfig {
     pub mod_id: String,
     pub priority: i32,
     pub load_index: usize,
-    /// Declared `[view_wasm].components` subscriptions (`"<sim_mod_id>.<component>"`).
+    /// Declared `[view_wasm].components` subscriptions (`"<sim_mod_id>:<component>"`).
     pub components: Vec<String>,
     /// Declared `[view_wasm].targets` sim mod IDs for `send_mod_input`.
     pub targets: Vec<String>,
@@ -1208,6 +1208,11 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
             };
             let elem_size = std::mem::size_of::<ViewEntity>();
             let max_count = cap_bytes / elem_size;
+            // Frozen View ABI contract: `read_entities_batch` (and
+            // `read_entities_ext_batch`) always fills up to `max_count`
+            // elements whenever that many remain from `start_idx..`. Guests
+            // (including `mod_abi::view::host::EntitiesIter`) rely on a short
+            // page (`count < max_count`) to detect EOF without an extra call.
             let slice = input
                 .entities
                 .get(start_idx..)

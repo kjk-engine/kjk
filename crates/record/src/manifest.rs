@@ -50,7 +50,7 @@ pub struct ViewWasmSection {
     pub module: String,
     /// Ordering priority among view mods (lower runs first).
     pub priority: i32,
-    /// Subscribed `"<mod_id>.<component_id>"` pairs read from `PresentedSnapshot`.
+    /// Subscribed `"<mod_id>:<component_id>"` pairs read from `PresentedSnapshot`.
     pub components: Vec<String>,
     /// Target sim mod IDs whose declared action inputs this view mod may invoke.
     pub targets: Vec<String>,
