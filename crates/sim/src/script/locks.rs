@@ -9,7 +9,9 @@ use script_ncs::vm::{ObjectId, Value};
 use super::actions::Action;
 use super::engine::{Bound, Engine, int, object, truth};
 use super::{Change, Hook, Pending, Step, last};
+use crate::inventory::PARTY;
 use crate::module::Lock;
+use crate::world::locks::carried_tagged;
 
 /// The door actions KOTOR's AI asks about, by `DOOR_ACTION_*` (the same
 /// values as `PLACEABLE_ACTION_*`); knocking and ignoring are none here.
@@ -134,16 +136,86 @@ impl Engine<'_> {
 }
 
 impl Step<'_> {
-    /// `who`'s use action done: a door opens (as `ActionOpenDoor`'s),
-    /// anything else runs its `OnUsed` with `who` its last user.
+    /// `who`'s opening of `door` done, within reach, as both games'
+    /// `CSWSObject::AIActionOpenDoor` does it (K1's Mac build and TSL's were
+    /// read on 2026-12-08). A caller that is not a creature opens the door
+    /// at once, whether or not it is locked. A door opening itself is such a
+    /// caller (Telos's force field in `a_ffield_baodur`). So are a console
+    /// (Peragus's force fields in `a_shutdownff`) and the Unknown World's
+    /// floor tiles (`k_punk_floor01`).
+    ///
+    /// A creature opens a shut, locked door only with its key
+    /// (`CSWSCreature::EvaluateLock`). The key is an item tagged as the
+    /// lock's key, in the creature's inventory or worn by it. A party member
+    /// may also use one in the party's inventory. The key unlocks the door,
+    /// and it is used up when the lock says so. Without the key the door
+    /// stays shut, and its `OnFailToOpen` runs with the creature as its last
+    /// opener.
+    /// Atton so finds Peragus's hangar door sealed (`a_openhintdoor`), until
+    /// T3-M4 unlocks it from the terminal.
+    pub(super) fn open_door(&mut self, who: ObjectId, door: ObjectId) {
+        let creature = (self.view.thing(who)).is_some_and(|thing| thing.character.is_some());
+        let shut = (self.view.thing(door)).is_some_and(|thing| thing.open == Some(0));
+        let locked = self.out.locked(self.view, door) == Some(true);
+        if creature && shut && locked && !self.unlock_with_key(who, door) {
+            self.state.last.insert((door.0, last::OPENED), who.0);
+            if let Some(script) = self.view.hook(door, Hook::FailToOpen) {
+                self.state.pending.push(Pending::new(&script, door));
+            }
+            return;
+        }
+        self.out.changes.push(Change::Door {
+            door,
+            open: true,
+            by: who,
+        });
+    }
+
+    /// Whether creature `who` has `door`'s key (`open_door`). If it
+    /// does, the door is unlocked, and the key is used up when the lock
+    /// says so.
+    fn unlock_with_key(&mut self, who: ObjectId, door: ObjectId) -> bool {
+        let Some(lock) = (self.view.facts(door)).and_then(|facts| facts.lock.as_ref()) else {
+            return false;
+        };
+        if lock.key.is_empty() {
+            return false;
+        }
+        let party = (self.view.thing(who))
+            .and_then(|thing| thing.character.as_ref())
+            .is_some_and(|character| character.party);
+        let holders = [Some(who.0), party.then_some(PARTY)];
+        let catalog = self.library.items();
+        let Some(key) = (holders.into_iter().flatten())
+            .find_map(|holder| carried_tagged(self.state, catalog, holder, &lock.key))
+        else {
+            return false;
+        };
+        if lock.auto_remove_key {
+            self.state.use_one(key);
+        }
+        self.out.changes.push(Change::Lock {
+            door,
+            locked: false,
+        });
+        true
+    }
+
+    /// `who`'s use action done. A door that is not locked opens. A locked
+    /// door stays shut, and none of its scripts runs. TSL's
+    /// `CSWSObject::AIActionUseObject` acts on placeables and items alone,
+    /// and it leaves a door as it is. Anything else runs its `OnUsed`, with
+    /// `who` as its last user.
     pub(super) fn use_object(&mut self, who: ObjectId, object: ObjectId) {
         let kind = self.view.thing(object).and_then(|thing| thing.kind);
         if kind == Some(crate::module::ObjectKind::Door) {
-            self.out.changes.push(Change::Door {
-                door: object,
-                open: true,
-                by: who,
-            });
+            if self.out.locked(self.view, object) != Some(true) {
+                self.out.changes.push(Change::Door {
+                    door: object,
+                    open: true,
+                    by: who,
+                });
+            }
             return;
         }
         self.state.last.insert((object.0, last::USED), who.0);
