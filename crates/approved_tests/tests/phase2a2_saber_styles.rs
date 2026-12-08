@@ -444,6 +444,7 @@ fn damage_of(entries: &[Entry]) -> Option<u32> {
                     set: 3,
                     style: Style::Medium as u8,
                     moves: scaled(permille),
+                    unlock_bit: None,
                 });
                 continue;
             }

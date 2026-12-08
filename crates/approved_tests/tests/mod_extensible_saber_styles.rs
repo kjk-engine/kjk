@@ -192,3 +192,288 @@ fn desann_and_tavion_styles_unlock_cycle_animate_and_publish_hud() {
         "desann-tavion standalone Kit::of_with_styles took {elapsed_us:.2} µs/iter"
     );
 }
+
+#[test]
+fn style_unlocks_prevent_feat_leakage_cross_mod_stacking_and_double_apply() {
+    use sim::SimId;
+    use sim::combat::saber::moves::Move;
+    use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
+    use sim::hooks::{HookKey, HookList, MoveMod, MoveSite, SaberMove};
+    use sim::skeleton::stance::{SEQUENCES, StanceSet, StanceSets};
+
+    const FEAT_MEDIUM_MOD: u16 = 310;
+    const FEAT_DESANN_A: u16 = 311;
+    const FEAT_DESANN_B: u16 = 312;
+    const FEAT_BOUND_UNLOCK: u16 = 313;
+
+    let sets = StanceSets::new(
+        vec![StanceSet {
+            name: "base_skel".into(),
+            sequences: [None; SEQUENCES],
+            digest: [1; 32],
+        }],
+        Vec::new(),
+        0,
+    );
+
+    let mod_styles = ModStyles::of([
+        // Mod 0: feat-gated override on vanilla `Medium`
+        ModStyle {
+            id: "medium_master".into(),
+            base: Style::Medium,
+            skeleton: String::new(),
+            moves: MoveMod {
+                damage_permille: 1500,
+                swing_time_permille: 1000,
+                block_cost_permille: 1000,
+            },
+            who: Who::default(),
+            key: HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            unlock_feat_rows: vec![FEAT_MEDIUM_MOD],
+            display_name: None,
+            hud_color: None,
+        },
+        // Mod 1: Desann unlock A
+        ModStyle {
+            id: "desann_a".into(),
+            base: Style::Desann,
+            skeleton: String::new(),
+            moves: MoveMod {
+                damage_permille: 1200,
+                swing_time_permille: 1000,
+                block_cost_permille: 1000,
+            },
+            who: Who::default(),
+            key: HookKey {
+                priority: 0,
+                mod_index: 1,
+                entry: 0,
+            },
+            unlock_feat_rows: vec![FEAT_DESANN_A],
+            display_name: Some("Desann A".into()),
+            hud_color: None,
+        },
+        // Mod 2: Desann unlock B (must NOT stack onto actors who only own A)
+        ModStyle {
+            id: "desann_b".into(),
+            base: Style::Desann,
+            skeleton: String::new(),
+            moves: MoveMod {
+                damage_permille: 1500,
+                swing_time_permille: 1000,
+                block_cost_permille: 1000,
+            },
+            who: Who::default(),
+            key: HookKey {
+                priority: 0,
+                mod_index: 2,
+                entry: 0,
+            },
+            unlock_feat_rows: vec![FEAT_DESANN_B],
+            display_name: Some("Desann B".into()),
+            hud_color: None,
+        },
+        // Mod 3: Style with BOTH skeleton and unlock_feats (must apply ONCE, not twice)
+        ModStyle {
+            id: "bound_plus_unlock".into(),
+            base: Style::Strong,
+            skeleton: "base_skel".into(),
+            moves: MoveMod {
+                damage_permille: 1400,
+                swing_time_permille: 1000,
+                block_cost_permille: 1000,
+            },
+            who: Who {
+                player: true,
+                ..Who::default()
+            },
+            key: HookKey {
+                priority: 0,
+                mod_index: 3,
+                entry: 0,
+            },
+            unlock_feat_rows: vec![FEAT_BOUND_UNLOCK],
+            display_name: None,
+            hud_color: None,
+        },
+    ]);
+
+    let unlocks = mod_styles.unlocks();
+    let (_bound_sets, bound) = mod_styles.bind(&sets);
+    let hooks: HookList<dyn SaberMove> = HookList::new();
+    let site = MoveSite {
+        hooks: &hooks,
+        styles: &bound,
+        unlocks: &unlocks,
+        input_ranges: &[],
+        components: None,
+    };
+    let book = rules::RuleBook::defaults();
+
+    // 1. Vanilla fighter without FEAT_MEDIUM_MOD must NOT get Mod 0's 1.5x Medium buff.
+    let vanilla_sheet = Sheet::dev_jedi();
+    let vanilla_kit = Kit::of_with_styles(&vanilla_sheet, &book, &unlocks);
+    assert_eq!(
+        site.eval_for_kit(
+            SimId(1),
+            Some(Style::Medium),
+            0,
+            Move::A_TL2BR,
+            0,
+            &vanilla_kit
+        ),
+        None
+    );
+
+    // 2. Fighter with FEAT_DESANN_A only gets 1.2x (not 1.2x * 1.5x from Mod 2)
+    //    and gets Mod 1's HUD metadata (not Mod 2's).
+    let mut sheet_a = Sheet::dev_jedi();
+    sheet_a.feats.insert(FEAT_DESANN_A);
+    let kit_a = Kit::of_with_styles(&sheet_a, &book, &unlocks);
+    let eval_a = site
+        .eval_for_kit(SimId(1), Some(Style::Desann), 0, Move::A_TL2BR, 0, &kit_a)
+        .expect("Desann A applies");
+    assert_eq!(eval_a.damage_permille, 1200);
+    assert_eq!(
+        unlocks
+            .hud_meta_for(Style::Desann, kit_a.unlock_mask)
+            .and_then(|(name, _)| name),
+        Some("Desann A")
+    );
+
+    // 3. Style with both `skeleton` and `unlock_feats` applies ONCE (1400, not 1960)
+    //    when feat is owned, and ZERO times when feat is absent.
+    let bound_set_num = bound[0].set;
+    assert_eq!(
+        site.eval_for_kit(
+            SimId(1),
+            Some(Style::Strong),
+            bound_set_num,
+            Move::A_TL2BR,
+            0,
+            &vanilla_kit
+        ),
+        None
+    );
+    let mut sheet_bound = Sheet::dev_jedi();
+    sheet_bound.feats.insert(FEAT_BOUND_UNLOCK);
+    let kit_bound = Kit::of_with_styles(&sheet_bound, &book, &unlocks);
+    let eval_bound = site
+        .eval_for_kit(
+            SimId(1),
+            Some(Style::Strong),
+            bound_set_num,
+            Move::A_TL2BR,
+            0,
+            &kit_bound,
+        )
+        .expect("bound+unlock applies once");
+    assert_eq!(eval_bound.damage_permille, 1400);
+}
+
+#[test]
+fn move_actors_cycles_desann_and_tavion_in_live_world() {
+    use sim::buttons;
+    use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
+    use sim::hooks::{HookKey, MoveMod};
+    use sim::{Command, Level, Seat, SimWorld, StepReason, TickInput, WorldConfig};
+
+    const DESANN_FEAT: u16 = 300;
+    const TAVION_FEAT: u16 = 301;
+
+    let mod_styles = ModStyles::of([
+        ModStyle {
+            id: "desann".into(),
+            base: Style::Desann,
+            skeleton: String::new(),
+            moves: MoveMod::default(),
+            who: Who::default(),
+            key: HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            unlock_feat_rows: vec![DESANN_FEAT],
+            display_name: None,
+            hud_color: None,
+        },
+        ModStyle {
+            id: "tavion".into(),
+            base: Style::Tavion,
+            skeleton: String::new(),
+            moves: MoveMod::default(),
+            who: Who::default(),
+            key: HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 1,
+            },
+            unlock_feat_rows: vec![TAVION_FEAT],
+            display_name: None,
+            hud_color: None,
+        },
+    ]);
+
+    let level = Level::arena().with_styles(&mod_styles);
+    let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("arena builds");
+
+    // Equip a single lightsaber + Desann/Tavion feats on seat 0 via snapshot restore.
+    let mut snap = world.snapshot();
+    {
+        let player = snap
+            .entities
+            .iter_mut()
+            .find(|e| e.fighter.is_some())
+            .expect("arena has player");
+        let mut sheet = Sheet::dev_jedi();
+        sheet.weapons[1] = None;
+        sheet.feats.insert(DESANN_FEAT);
+        sheet.feats.insert(TAVION_FEAT);
+        player.sheet = Some(sheet);
+        let fighter = player.fighter.as_mut().expect("player has fighter");
+        fighter.saber.on = true;
+        fighter.saber.style = Some(Style::Medium);
+    }
+    world.restore_from(&snap, &level).expect("restore snapshot");
+
+    // Cycle styles via real `move_actors` steps (`buttons::SABER_STYLE` rising edge).
+    let mut seen_styles = Vec::new();
+    let mut tick = snap.tick;
+    for _ in 0..8 {
+        tick += 1;
+        let press = Command {
+            buttons: buttons::SABER_STYLE,
+            ..Command::default()
+        };
+        let mut input = TickInput::default();
+        input.insert(Seat(0), press);
+        world.advance_only(tick, &input, 8, StepReason::Authority);
+        // Release and step a few ticks so any style switch settles.
+        let idle = TickInput::default();
+        for _ in 0..6 {
+            tick += 1;
+            world.advance_only(tick, &idle, 8, StepReason::Authority);
+        }
+        let s = world.snapshot();
+        let fighter = s
+            .entities
+            .iter()
+            .find_map(|e| e.fighter.as_ref())
+            .expect("player fighter");
+        if let Some(style) = fighter.saber.queued.or(fighter.saber.style) {
+            seen_styles.push(style);
+        }
+    }
+    assert!(
+        seen_styles.contains(&Style::Desann),
+        "live move_actors must cycle into Style::Desann; saw {seen_styles:?}"
+    );
+    assert!(
+        seen_styles.contains(&Style::Tavion),
+        "live move_actors must cycle into Style::Tavion; saw {seen_styles:?}"
+    );
+}

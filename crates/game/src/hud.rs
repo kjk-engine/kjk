@@ -1271,9 +1271,11 @@ fn show(
         });
         let saber_info = fighter.saber.queued.or(fighter.saber.style).map(|style| {
             let spec = style.spec();
-            let meta = swap
-                .as_ref()
-                .and_then(|s| s.level.style_unlocks().hud_meta(style));
+            let meta = swap.as_ref().and_then(|s| {
+                let unlocks = s.level.style_unlocks();
+                let mask = unlocks.unlock_mask_for(&sheet.feats);
+                unlocks.hud_meta_for(style, mask)
+            });
             let name = meta.and_then(|(name, _)| name).unwrap_or(spec.display_name);
             let color = meta.and_then(|(_, color)| color).unwrap_or(spec.hud_color);
             (style as u8, name, color)

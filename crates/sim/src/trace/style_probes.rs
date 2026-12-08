@@ -495,6 +495,7 @@ fn bound(moves: MoveMod) -> Bound {
         set: STYLE_SET,
         style: Style::Medium as u8,
         moves,
+        unlock_bit: None,
     }
 }
 

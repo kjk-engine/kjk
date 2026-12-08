@@ -49,6 +49,11 @@ pub struct ModStyle {
     pub hud_color: Option<[u8; 3]>,
 }
 
+/// Maximum number of feat-gated style unlock entries tracked in a `Kit`'s
+/// 64-bit `unlock_mask` bitset (deterministic `HookKey` load order across host
+/// and client).
+pub const MAX_STYLE_UNLOCKS: usize = 64;
+
 /// Resolved feat-gated style unlock entry stored on `Level` (built identically
 /// on host and client) so `Kit::of_with_styles` and `MoveSite` check real
 /// character feats without touching `StanceSet` numbers.
@@ -60,6 +65,9 @@ pub struct StyleUnlock {
     pub key: HookKey,
     pub display_name: Option<String>,
     pub hud_color: Option<[u8; 3]>,
+    /// True when the declaring `[[style]]` also specifies a `skeleton` and is
+    /// therefore evaluated via [`Bound`] (preventing double-application).
+    pub has_skeleton: bool,
 }
 
 /// All feat-gated style unlocks active in one level.
@@ -102,13 +110,42 @@ impl StyleUnlocks {
         best
     }
 
-    /// Optional HUD metadata (`display_name`, `hud_color`) declared by a mod for `style`.
+    /// Bitmask over `self.entries` (up to [`MAX_STYLE_UNLOCKS`] = 64): bit `i`
+    /// is set iff `feats` contains at least one feat row from `entries[i]`.
+    pub fn unlock_mask_for(&self, feats: &Rows<8>) -> u64 {
+        let mut mask = 0u64;
+        for (idx, entry) in self.entries.iter().take(MAX_STYLE_UNLOCKS).enumerate() {
+            if entry.feat_rows.iter().any(|&row| feats.has(row)) {
+                mask |= 1u64 << idx;
+            }
+        }
+        mask
+    }
+
+    /// Optional HUD metadata (`display_name`, `hud_color`) declared by a mod for
+    /// `style`, preferring entries actually unlocked in `unlock_mask`.
     pub fn hud_meta(&self, style: Style) -> Option<(Option<&str>, Option<[f32; 3]>)> {
+        self.hud_meta_for(style, u64::MAX)
+    }
+
+    /// Optional HUD metadata (`display_name`, `hud_color`) for `style` among
+    /// entries whose bit is set in `unlock_mask`.
+    pub fn hud_meta_for(
+        &self,
+        style: Style,
+        unlock_mask: u64,
+    ) -> Option<(Option<&str>, Option<[f32; 3]>)> {
         self.entries
             .iter()
+            .enumerate()
             .rev()
-            .find(|e| e.style == style && (e.display_name.is_some() || e.hud_color.is_some()))
-            .map(|e| {
+            .find(|(idx, e)| {
+                *idx < MAX_STYLE_UNLOCKS
+                    && (unlock_mask & (1u64 << idx)) != 0
+                    && e.style == style
+                    && (e.display_name.is_some() || e.hud_color.is_some())
+            })
+            .map(|(_, e)| {
                 (
                     e.display_name.as_deref(),
                     e.hud_color.map(|[r, g, b]| {
@@ -122,16 +159,19 @@ impl StyleUnlocks {
             })
     }
 
-    /// Scales `out` by any feat-gated mod style multipliers for `style` when
-    /// the actor actually holds at least rank 1 of that style's unlock feats.
-    pub fn apply_moves(&self, style: Style, unlocked_tier: u8, out: &mut MoveMod) {
-        if unlocked_tier == 0 {
+    /// Scales `out` by entry `index` when it has no bound skeleton (avoiding
+    /// double-application with [`Bound`]), matches `style`, and its bit is set
+    /// in `unlock_mask`.
+    pub fn apply_entry(&self, index: usize, style: Style, unlock_mask: u64, out: &mut MoveMod) {
+        if index >= MAX_STYLE_UNLOCKS || (unlock_mask & (1u64 << index)) == 0 {
             return;
         }
-        for entry in &self.entries {
-            if entry.style == style && !entry.moves.is_plain() {
-                out.scale_by(entry.moves);
-            }
+        if let Some(entry) = self.entries.get(index)
+            && !entry.has_skeleton
+            && entry.style == style
+            && !entry.moves.is_plain()
+        {
+            out.scale_by(entry.moves);
         }
     }
 }
@@ -227,12 +267,14 @@ impl ModStyles {
         }
     }
 
-    /// Collects all feat-gated style unlocks declared in this table.
+    /// Collects all feat-gated style unlocks declared in this table (in
+    /// deterministic `HookKey` order, capped at [`MAX_STYLE_UNLOCKS`]).
     pub fn unlocks(&self) -> StyleUnlocks {
         let entries = self
             .styles
             .iter()
             .filter(|style| !style.unlock_feat_rows.is_empty())
+            .take(MAX_STYLE_UNLOCKS)
             .map(|style| StyleUnlock {
                 style: style.base,
                 feat_rows: style.unlock_feat_rows.clone(),
@@ -240,6 +282,7 @@ impl ModStyles {
                 key: style.key,
                 display_name: style.display_name.clone(),
                 hud_color: style.hud_color,
+                has_skeleton: !style.skeleton.is_empty(),
             })
             .collect();
         StyleUnlocks { entries }
@@ -259,7 +302,15 @@ impl ModStyles {
         let mut added = Vec::new();
         let mut rows = Vec::new();
         let mut bound = Vec::new();
+        let mut unlock_slot = 0usize;
         for style in &self.styles {
+            let unlock_bit = if !style.unlock_feat_rows.is_empty() {
+                let bit = (unlock_slot < MAX_STYLE_UNLOCKS).then_some(unlock_slot as u8);
+                unlock_slot += 1;
+                bit
+            } else {
+                None
+            };
             if style.skeleton.is_empty() {
                 continue;
             }
@@ -288,6 +339,7 @@ impl ModStyles {
                 set,
                 style: style.base as u8,
                 moves: style.moves.bounded(),
+                unlock_bit,
             });
         }
         rows.reverse();
@@ -302,12 +354,26 @@ pub struct Bound {
     pub set: u8,
     pub style: u8,
     pub moves: MoveMod,
+    /// When the declaring `[[style]]` also specifies `unlock_feats`, the bit
+    /// index in `Kit::unlock_mask` that must be set for this style to apply.
+    pub unlock_bit: Option<u8>,
 }
 
 impl Bound {
     /// Scales `out` by the style's multipliers when `actor` stands in the
-    /// style's set and fights in its base style.
+    /// style's set and fights in its base style (assuming any feat gate is met).
     pub fn eval(&self, actor: &MoveActor, out: &mut MoveMod) {
+        self.eval_with_unlock_mask(actor, u64::MAX, out);
+    }
+
+    /// Scales `out` by the style's multipliers when `actor` stands in the
+    /// style's set, fights in its base style, and owns any required `unlock_feats`.
+    pub fn eval_with_unlock_mask(&self, actor: &MoveActor, unlock_mask: u64, out: &mut MoveMod) {
+        if let Some(bit) = self.unlock_bit
+            && (unlock_mask & (1u64 << bit)) == 0
+        {
+            return;
+        }
         if actor.stance_set == self.set && actor.style == self.style {
             out.scale_by(self.moves);
         }

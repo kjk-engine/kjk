@@ -1048,7 +1048,7 @@ pub(super) fn move_actors(
             && command.forward == 0
             && command.right == 0
             && command.up == 0;
-        let kit = Kit::of_with_rules(&sheet_of(sheet, object), rulebook);
+        let kit = Kit::of_with_styles(&sheet_of(sheet, object), rulebook, level.0.style_unlocks());
         let mut rolls = SimRng::new(clock.tick, u64::from(id.0.0));
         let enemy = fighting
             .0

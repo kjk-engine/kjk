@@ -262,7 +262,8 @@ impl MoveSite<'_> {
     }
 
     /// Evaluates move hooks and mod styles, including feat-gated style
-    /// multipliers when `kit` holds the style's unlock feat.
+    /// multipliers whose unlock bit is set in `kit.unlock_mask`, all in strict
+    /// ascending [`HookKey`] order.
     pub fn eval_for_kit(
         &self,
         id: crate::snapshot::SimId,
@@ -272,17 +273,7 @@ impl MoveSite<'_> {
         extra: u64,
         kit: &crate::combat::saber::Kit,
     ) -> Option<MoveMod> {
-        let tier = style.map_or(0, |s| match s {
-            crate::combat::saber::Style::Desann => kit.desann,
-            crate::combat::saber::Style::Tavion => kit.tavion,
-            crate::combat::saber::Style::Fast => kit.flurry,
-            crate::combat::saber::Style::Medium => kit.critical.max(1),
-            crate::combat::saber::Style::Strong => kit.power,
-            crate::combat::saber::Style::Dual | crate::combat::saber::Style::Staff => {
-                kit.two_weapon
-            }
-        });
-        self.eval_with_tier(id, style, stance_set, saber_move, extra, tier)
+        self.eval_with_unlock_mask(id, style, stance_set, saber_move, extra, kit.unlock_mask)
     }
 
     /// What the hooks and the styles make of the move `saber_move` of the
@@ -297,19 +288,19 @@ impl MoveSite<'_> {
         saber_move: crate::combat::saber::Move,
         extra: u64,
     ) -> Option<MoveMod> {
-        self.eval_with_tier(id, style, stance_set, saber_move, extra, 0)
+        self.eval_with_unlock_mask(id, style, stance_set, saber_move, extra, 0)
     }
 
-    fn eval_with_tier(
+    fn eval_with_unlock_mask(
         &self,
         id: crate::snapshot::SimId,
         style: Option<crate::combat::saber::Style>,
         stance_set: u8,
         saber_move: crate::combat::saber::Move,
         extra: u64,
-        unlocked_tier: u8,
+        unlock_mask: u64,
     ) -> Option<MoveMod> {
-        if self.is_empty() {
+        if self.hooks.is_empty() && self.styles.is_empty() && unlock_mask == 0 {
             return None;
         }
         let base_actor = MoveActor {
@@ -320,17 +311,50 @@ impl MoveSite<'_> {
             inputs: 0,
         };
         let mut out = MoveMod::default();
-        if let Some(style) = style {
-            self.unlocks.apply_moves(style, unlocked_tier, &mut out);
-            out = out.bounded();
-        }
         let mut styles = self.styles.iter().peekable();
+        let mut unlocks = self.unlocks.entries().iter().enumerate().peekable();
         let mut comp_rows = Vec::new();
-        for (key, hook) in self.hooks.keyed() {
-            while let Some(style) = styles.next_if(|style| style.key < key) {
-                style.eval(&base_actor, &mut out);
-                out = out.bounded();
+        let drain_before = |limit: Option<HookKey>,
+                            styles: &mut std::iter::Peekable<
+            std::slice::Iter<'_, crate::combat::saber::styles::Bound>,
+        >,
+                            unlocks: &mut std::iter::Peekable<
+            std::iter::Enumerate<std::slice::Iter<'_, crate::combat::saber::styles::StyleUnlock>>,
+        >,
+                            out: &mut MoveMod| {
+            loop {
+                let next_style = styles
+                    .peek()
+                    .filter(|s| limit.is_none_or(|k| s.key < k))
+                    .map(|s| s.key);
+                let next_unlock = unlocks
+                    .peek()
+                    .filter(|(_, u)| limit.is_none_or(|k| u.key < k))
+                    .map(|(_, u)| u.key);
+                match (next_style, next_unlock) {
+                    (Some(sk), Some(uk)) if sk <= uk => {
+                        let bound = styles.next().expect("peeked style");
+                        bound.eval_with_unlock_mask(&base_actor, unlock_mask, out);
+                        *out = out.bounded();
+                    }
+                    (Some(_), None) => {
+                        let bound = styles.next().expect("peeked style");
+                        bound.eval_with_unlock_mask(&base_actor, unlock_mask, out);
+                        *out = out.bounded();
+                    }
+                    (_, Some(_)) => {
+                        let (idx, _) = unlocks.next().expect("peeked unlock");
+                        if let Some(active) = style {
+                            self.unlocks.apply_entry(idx, active, unlock_mask, out);
+                            *out = out.bounded();
+                        }
+                    }
+                    (None, None) => break,
+                }
             }
+        };
+        for (key, hook) in self.hooks.keyed() {
+            drain_before(Some(key), &mut styles, &mut unlocks, &mut out);
             let actor = MoveActor {
                 inputs: mod_inputs_for(self.input_ranges, key.mod_index, extra),
                 ..base_actor
@@ -345,10 +369,7 @@ impl MoveSite<'_> {
             hook.eval_move_with_components(&actor, &comp_rows, &mut out);
             out = out.bounded();
         }
-        for style in styles {
-            style.eval(&base_actor, &mut out);
-            out = out.bounded();
-        }
+        drain_before(None, &mut styles, &mut unlocks, &mut out);
         (!out.is_plain()).then_some(out)
     }
 }

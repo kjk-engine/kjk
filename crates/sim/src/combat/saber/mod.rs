@@ -657,6 +657,10 @@ pub struct Kit {
     pub two_weapon: u8,
     pub desann: u8,
     pub tavion: u8,
+    /// Bitmask of feat-gated `StyleUnlocks` entries this actor has unlocked
+    /// (`StyleUnlocks::unlock_mask_for`), so `MoveSite` applies only entries
+    /// whose feat requirements this actor actually satisfies.
+    pub unlock_mask: u64,
     /// The melee line the dual style, then the staff style, carries
     /// (`combat::picks`).
     pub picks: [Melee; 2],
@@ -722,6 +726,7 @@ impl Kit {
             two_weapon: sheet.feats.count(&feats::TWO_WEAPON_FIGHTING),
             desann: 0,
             tavion: 0,
+            unlock_mask: 0,
             picks: sheet.picks.blades(),
             jedi_defense: sheet.feats.count(&feats::JEDI_DEFENSE),
             force_jump: sheet.feats.count(&feats::FORCE_JUMP),
@@ -740,11 +745,13 @@ impl Kit {
     }
 
     /// Applies mod-declared feat unlocks from `unlocks` onto this `Kit`,
-    /// populating `desann` and `tavion` tiers from `sheet.feats`.
+    /// populating `desann`, `tavion`, and the per-entry `unlock_mask` from
+    /// `sheet.feats`.
     pub fn with_style_unlocks(mut self, sheet: &Sheet, unlocks: &styles::StyleUnlocks) -> Kit {
         if !unlocks.is_empty() {
             self.desann = unlocks.tier_for(Style::Desann, &sheet.feats);
             self.tavion = unlocks.tier_for(Style::Tavion, &sheet.feats);
+            self.unlock_mask = unlocks.unlock_mask_for(&sheet.feats);
         }
         self
     }
