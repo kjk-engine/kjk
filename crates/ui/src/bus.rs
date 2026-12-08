@@ -248,7 +248,7 @@ impl UiDataBus {
 
         let count = dlg.replies.len().min(MAX_DIALOG_REPLIES);
         let line_str = fmt_odyssey::code_page(&dlg.said);
-        let speaker_str = dlg.speaker.clone().unwrap_or_default();
+        let speaker_str = dlg.speaker.clone().unwrap_or_else(String::new);
         let leave_key_str = fmt_odyssey::code_page(&dlg.leave_key);
 
         self.set_core("core.dialog.active", BusValue::Bool(true));
@@ -269,12 +269,12 @@ impl UiDataBus {
             if i < count {
                 let raw = fmt_odyssey::code_page(&dlg.replies[i]);
                 let (tag, body) = match (dlg.reply_tags.get(i), dlg.reply_bodies.get(i)) {
-                    (Some(t), Some(b)) => (t.clone().unwrap_or_default(), b.clone()),
+                    (Some(t), Some(b)) => (t.clone().unwrap_or_else(String::new), b.clone()),
                     _ => {
                         // Strip leading "N. " prefix if present, then parse `[Tag]`.
                         let stripped = strip_reply_number(&raw);
                         let (t, b) = crate::vm::parse_reply_tag(stripped);
-                        (t.unwrap_or_default(), b)
+                        (t.unwrap_or_else(String::new), b)
                     }
                 };
                 let host_only = dlg.host_only.get(i).copied().unwrap_or(false);
@@ -283,7 +283,7 @@ impl UiDataBus {
                     .as_ref()
                     .and_then(|ms| ms.iter().find(|(nth, _)| usize::from(*nth) == i))
                     .map(|(_, bytes)| fmt_odyssey::code_page(bytes))
-                    .unwrap_or_default();
+                    .unwrap_or_else(String::new);
                 self.set_core(
                     &format!("core.dialog.reply.{i}.visible"),
                     BusValue::Bool(true),
