@@ -1657,6 +1657,7 @@ fn sanitize_mod_id(raw: &str) -> String {
 
 /// Benchmarks unmodded sim step/rewind latency and (when `path` is given) the
 /// `[wasm]` and `[view_wasm]` modules of a mod folder or `mod.toml`.
+#[cfg(feature = "probes")]
 pub fn exec_bench(
     path: Option<&Path>,
     ticks: u64,
@@ -1868,6 +1869,29 @@ pub fn exec_bench(
         }
     };
     (ExitCode::SUCCESS, out)
+}
+
+/// Fallback when built without the `probes` feature (`sim::timing` is absent).
+#[cfg(not(feature = "probes"))]
+pub fn exec_bench(
+    _path: Option<&Path>,
+    _ticks: u64,
+    _runs: usize,
+    _rewind: u64,
+    _actors: u32,
+    format: OutputFormat,
+) -> (ExitCode, String) {
+    let msg = "kjk mod bench requires a build with the `probes` feature enabled";
+    let out = match format {
+        OutputFormat::Json => json!({
+            "schema_version": 1,
+            "status": "error",
+            "error": msg,
+        })
+        .to_string(),
+        OutputFormat::Text => msg.to_string(),
+    };
+    (ExitCode::from(2), out)
 }
 
 /// Parses `kjk mod ...` CLI arguments (used by `approved_tests` to verify flag aliases).
