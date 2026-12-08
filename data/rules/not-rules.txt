@@ -143,6 +143,10 @@ crates/sim/src/combat/force.rs PULL  # Command::force's id for JA's pull, beyond
 crates/sim/src/combat/force.rs SLEEP  # IMMUNITY_TYPE_* script constant
 crates/sim/src/combat/force.rs STUN  # IMMUNITY_TYPE_* script constant
 crates/sim/src/combat/force.rs TRAP  # IMMUNITY_TYPE_* script constant
+crates/sim/src/combat/gesture.rs LYING  # ANIMATION_LOOPING_* script constants: the loops a body lies in
+crates/sim/src/combat/gesture.rs LYING_ROWS  # animations.2da rows of the loops a body lies in
+crates/sim/src/combat/gesture.rs SITTING  # ANIMATION_LOOPING_* script constants: the loops a body sits in
+crates/sim/src/combat/gesture.rs SITTING_ROWS  # animations.2da rows of the loops a body sits in
 crates/sim/src/combat/forms.rs AFFINITY  # spells.2da row (a Form)
 crates/sim/src/combat/forms.rs ATARU  # spells.2da row (a Form)
 crates/sim/src/combat/forms.rs FOCUS  # spells.2da row (a Form)

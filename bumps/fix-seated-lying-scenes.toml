@@ -1,0 +1,5 @@
+[formats]
+snapshot = "a fighter stores the conversation gesture it plays and what the gesture went over (`Fighter::gesture`: the conversation, the gesture's animation and start, the lying or sitting gesture it covers and the script's loop beneath)."
+
+[migrations]
+snapshot = "an old snapshot has no gesture on any fighter (`Fighter::gesture` is `None`), so a body gesturing in a conversation saved mid-line keeps what it plays until something else plays on it, as before."

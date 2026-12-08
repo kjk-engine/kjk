@@ -499,20 +499,30 @@ pub(in crate::world) fn apply(
                     }
                 }
             }
+            Change::Gesture { who, play, talk } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && !fighting.0.dead()
+                {
+                    fighting.0.gesture(play, talk, clock.time_ms);
+                }
+            }
             Change::StopAnimating { who, animation } => {
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                     && fighting.0.acting.is_some_and(|acting| {
                         acting.animation == animation && acting.ms == u32::MAX
                     })
                 {
-                    fighting.0.acting = None;
+                    fighting.0.end_gesture(false);
                 }
             }
             Change::ResetDialogPose { who } => {
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                     && !fighting.0.debilitated(clock.time_ms)
+                    && !(fighting.0.acting)
+                        .is_some_and(|acting| crate::combat::gesture::lying(acting.animation))
                 {
                     fighting.0.acting = None;
+                    fighting.0.gesture = None;
                 }
             }
             // A creature keeps the flag on its fighter, a door or a
@@ -1097,6 +1107,22 @@ pub(in crate::world) fn apply(
                     fighting.0.covert.stealth = false;
                 }
             }
+        }
+    }
+    // A gesture played once ends when it has played out, and every gesture
+    // of a conversation ends with it: the body goes back to what the
+    // gesture went over (`combat::gesture`).
+    for (_, mut fighting) in &mut fighters {
+        let Some(gesture) = fighting.0.gesture else {
+            continue;
+        };
+        let over = !(scripts.state.talk.conversations.iter()).any(|c| c.id == gesture.talk);
+        let acting = fighting.0.acting;
+        if over
+            || !gesture.shows(acting)
+            || !acting.is_some_and(|acting| acting.playing(clock.time_ms))
+        {
+            fighting.0.end_gesture(over);
         }
     }
     // Out of the world after `ms`, drawn going; one going sooner already

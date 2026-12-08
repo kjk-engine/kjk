@@ -193,6 +193,14 @@ const PROBES: &[Probe] = &[
         "looping_gesture_holds_its_entry",
         looping_gesture_holds_its_entry,
     ),
+    (
+        "lying_gesture_lasts_through_lines",
+        lying_gesture_lasts_through_lines,
+    ),
+    (
+        "gesture_goes_back_to_script_loop",
+        gesture_goes_back_to_script_loop,
+    ),
     ("walks_at_kotor_speed", walks_at_kotor_speed),
     (
         "player_scripted_walk_at_its_row",
@@ -437,9 +445,12 @@ const ACQUIRED_BY_PC: &str = "probe_acquired_by_pc";
 const ACQUIRED_ITEM: &str = "probe_acquired_item";
 
 /// The `ANIMATION_…` constants the probes play: a looping talk, a looping
-/// sleep, a bow and a victory (fire and forget).
+/// forceful talk, a looping sleep, lying dead, a bow and a victory (fire
+/// and forget).
 const TALK: u16 = 5;
+const FORCEFUL: u16 = 7;
 const SLEEP: u16 = 22;
+const DEAD: u16 = 26;
 const BOW: u16 = 105;
 const VICTORY: u16 = 108;
 /// How long the talker's model plays its bow, its talk and its sleep (ms);
@@ -5591,56 +5602,88 @@ fn loop_outlives_a_clear() -> Found {
     )
 }
 
-/// Starting a normal conversation clears any indefinite ambient loop (`u32::MAX`)
-/// on its speaker and listener so seated or meditating NPCs stand up, while
-/// leaving uninvolved bystanders' ambient loops undisturbed.
-fn dialog_stands_up_speaker_and_keeps_bystander() -> Found {
-    let stage = Stage {
-        talk: line("Hi.", None, 0, None).talk,
-        clips: [((0, TALK), TALK_MS)].into(),
-        ..Stage::default()
-    };
-    let mut ground = Ground::staged(1, stage)?;
+/// The host, the talker and the companion where the fight probes put them
+/// (`fight_ground`): the host near enough to click the talker, and the
+/// companion near the host, so it stands still. The talker's and the
+/// companion's ids.
+fn near_the_talker(ground: &mut Ground) -> Result<(SimId, SimId), String> {
+    let host = ground.body(0)?;
+    ground.put(host, HOST_AT);
+    let talker = ground.place(TALKER, TALKER_AT)?;
+    let buddy = ground.place(BUDDY, BUDDY_AT)?;
+    Ok((talker, buddy))
+}
+
+/// What the talker and the companion play before the talker's
+/// conversation, 300 ms into it, and after it.
+type Talkers = [(Option<Acting>, Option<Acting>); 3];
+
+/// `Talkers`, both talking on from a script (`probe_talk_on`) before the
+/// conversation. The player starts it by clicking the talker when
+/// `clicked`, else the talker's script does.
+fn talkers_through_a_conversation(clicked: bool) -> Result<Talkers, String> {
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk: line("Hi.", None, 0, None).talk,
+            clips: [((0, TALK), TALK_MS)].into(),
+            ..Stage::default()
+        },
+    )?;
+    let (talker, buddy) = near_the_talker(&mut ground)?;
     ground.run_script("probe_talk_on", TALKER)?;
     ground.run_script("probe_talk_on", BUDDY)?;
-    let talker = ground.object(TALKER)?;
-    let buddy = ground.object(BUDDY)?;
-    let acting = |ground: &Ground, id| ground.entity(id).and_then(|e| e.fighter?.acting);
+    let acting = |ground: &Ground| {
+        let of = |id| ground.entity(id).and_then(|e| e.fighter?.acting);
+        (of(talker), of(buddy))
+    };
     ground.idle(1500);
-    let before = (acting(&ground, talker), acting(&ground, buddy));
-    ground.cutscene()?;
+    let before = acting(&ground);
+    match clicked {
+        true => ground.click_talker(0)?,
+        false => ground.cutscene()?,
+    }
     ground.idle(300);
-    let during = (acting(&ground, talker), acting(&ground, buddy));
+    let during = acting(&ground);
     ground.goodbye()?;
     ground.step();
-    let after = (acting(&ground, talker), acting(&ground, buddy));
+    Ok([before, during, acting(&ground)])
+}
+
+/// A player who clicks a body sitting or meditating in a loop to talk to it
+/// stands it up (`ResetDialogPose`), and a companion beside it keeps its
+/// loop: a seated Ebon Hawk companion stands to talk. A conversation a
+/// script starts leaves its owner in the loop through to its end: Atton
+/// stays at the helm.
+fn dialog_stands_up_speaker_and_keeps_bystander() -> Found {
     let looping = |act: Option<Acting>| {
         act.is_some_and(|acting| acting.animation == TALK && acting.ms == u32::MAX)
     };
+    let clicked = talkers_through_a_conversation(true)?;
+    let scripted = talkers_through_a_conversation(false)?;
+    let [before, during, after] = clicked;
+    let stood = looping(before.0) && during.0.is_none() && after.0.is_none();
+    let kept = scripted.iter().all(|(talker, _)| looping(*talker));
+    let bystander = (clicked.iter().chain(&scripted)).all(|(_, buddy)| looping(*buddy));
     check(
-        looping(before.0)
-            && looping(before.1)
-            && during.0.is_none()
-            && looping(during.1)
-            && after.0.is_none()
-            && looping(after.1),
-        format!("before {before:?}, during {during:?}, after {after:?}"),
+        stood && kept && bystander,
+        format!("clicked (before, during, after) {clicked:?}; begun by a script {scripted:?}"),
     )
 }
 
-/// Resetting a speaker's ambient pose on entry runs before the entry script, so
-/// an animation started by the entry script is preserved.
+/// Resetting a clicked body's ambient pose on its first line runs before
+/// the line's script, so an animation that script starts is kept.
 fn dialog_keeps_entry_script_animation() -> Found {
     let mut stage = line("Hi.", None, 0, None);
     stage.talk.entries[0].script.script = "probe_victory".into();
     stage.clips = [((0, TALK), TALK_MS), ((0, VICTORY), BOW_MS)].into();
     let mut ground = Ground::staged(1, stage)?;
+    let (talker, _) = near_the_talker(&mut ground)?;
     ground.run_script("probe_talk_on", TALKER)?;
-    let talker = ground.object(TALKER)?;
     let acting = |ground: &Ground| ground.entity(talker).and_then(|e| e.fighter?.acting);
     ground.idle(1500);
     let before = acting(&ground);
-    ground.cutscene()?;
+    ground.click_talker(0)?;
     ground.step();
     let shown = acting(&ground);
     check(
@@ -5681,7 +5724,6 @@ fn wait_for_gestures() -> Found {
 /// the Orion pauses its conversation between lines that lay the player down,
 /// and the player stood up in each pause.
 fn looping_gesture_holds_its_entry() -> Found {
-    const DEAD: u16 = 26;
     let mut stage = line("Hi.", None, 0, None);
     stage.talk.entries[0].anims = vec![("OWNER".into(), 10_000)];
     stage.gestures = vec![Some(DEAD)];
@@ -5706,6 +5748,109 @@ fn looping_gesture_holds_its_entry() -> Found {
         format!(
             "a line of {line_ms} ms: the talker lies 3 s after it began {held}, after the conversation {after}"
         ),
+    )
+}
+
+/// What the talker and the companion play before the talker's script
+/// begins its conversation, as each of the conversation's three lines
+/// shows (`in_turn`), and after it ends. Each line lists the gestures that
+/// `anims` names for it, by tag and `dialoganimations.2da` row, and the stage
+/// plays row n as `rows[n]`. The talker runs `script` first, when there is
+/// one.
+fn through_three_lines(
+    anims: [&[(&str, u16)]; 3],
+    rows: &[u16],
+    script: Option<&str>,
+) -> Result<Vec<(Option<Acting>, Option<Acting>)>, String> {
+    let mut talk = in_turn(&["", "", ""]);
+    for (entry, listed) in talk.entries.iter_mut().zip(anims) {
+        entry.anims = (listed.iter())
+            .map(|&(tag, row)| (tag.to_string(), 10_000 + row))
+            .collect();
+    }
+    let stage = Stage {
+        talk,
+        gestures: rows.iter().copied().map(Some).collect(),
+        clips: [((0, TALK), TALK_MS), ((0, BOW), BOW_MS)].into(),
+        ..Stage::default()
+    };
+    let mut ground = Ground::staged(1, stage)?;
+    let (talker, buddy) = (ground.object(TALKER)?, ground.object(BUDDY)?);
+    let acting = |ground: &Ground| {
+        let of = |id| ground.entity(id).and_then(|e| e.fighter?.acting);
+        (of(talker), of(buddy))
+    };
+    if let Some(script) = script {
+        ground.run_script(script, TALKER)?;
+        ground.idle(1500);
+    }
+    let mut seen = vec![acting(&ground)];
+    ground.cutscene()?;
+    ground.step();
+    seen.push(acting(&ground));
+    for entry in 1..3 {
+        ground.until_entry(entry)?;
+        seen.push(acting(&ground));
+    }
+    for _ in 0..steps(3000) {
+        if ground.last.talk.conversations.is_empty() {
+            break;
+        }
+        ground.step();
+    }
+    ground.step();
+    seen.push(acting(&ground));
+    Ok(seen)
+}
+
+/// Whether `acting` is `animation`.
+fn shows(acting: Option<Acting>, animation: u16) -> bool {
+    acting.is_some_and(|acting| acting.animation == animation)
+}
+
+/// A lying gesture lasts through the lines that leave its body out, and ends
+/// with the conversation. A looping talk gesture ends with its line. In
+/// Visquis's ambush on Nar Shaddaa (`visquis`), the lines list the shocked
+/// player as lying on some lines only, and the player stood up on the
+/// others.
+fn lying_gesture_lasts_through_lines() -> Found {
+    let anims: [&[(&str, u16)]; 3] = [&[("OWNER", 0), ("buddy", 1)], &[], &[]];
+    let seen = through_three_lines(anims, &[DEAD, FORCEFUL], None)?;
+    let [_, first, second, third, after] = seen[..] else {
+        return Err(format!("not five samples: {seen:?}"));
+    };
+    check(
+        shows(first.0, DEAD)
+            && shows(first.1, FORCEFUL)
+            && shows(second.0, DEAD)
+            && !shows(second.1, FORCEFUL)
+            && shows(third.0, DEAD)
+            && after.0.is_none(),
+        format!("before, at each line and after (talker, companion): {seen:?}"),
+    )
+}
+
+/// A gesture played over a loop that a script left its body in goes back
+/// to that loop. A looping gesture does so when its line has gone, and one
+/// played once when it has played out. The loop goes on after the
+/// conversation. Atton at the Ebon Hawk's helm (`003atton`) sits again
+/// after a line that has him talk forcefully.
+fn gesture_goes_back_to_script_loop() -> Found {
+    let anims: [&[(&str, u16)]; 3] = [&[("OWNER", 0)], &[("OWNER", 1)], &[]];
+    let seen = through_three_lines(anims, &[FORCEFUL, BOW], Some("probe_talk_on"))?;
+    let [before, first, second, third, after] = seen[..] else {
+        return Err(format!("not five samples: {seen:?}"));
+    };
+    let script_loop = before
+        .0
+        .filter(|acting| acting.animation == TALK && acting.ms == u32::MAX);
+    check(
+        script_loop.is_some()
+            && shows(first.0, FORCEFUL)
+            && shows(second.0, BOW)
+            && third.0 == script_loop
+            && after.0 == script_loop,
+        format!("before, at each line and after (talker, companion): {seen:?}"),
     )
 }
 
