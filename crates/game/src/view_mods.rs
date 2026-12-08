@@ -979,7 +979,7 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
                 .filter_map(|c| sim::target::entity(current, c.index).map(|ent| ent.id.0))
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_else(BTreeSet::new);
 
     let prev_pos: BTreeMap<u32, [f32; 3]> =
         prev.entities.iter().map(|e| (e.id.0, e.position)).collect();
@@ -1360,7 +1360,7 @@ fn step_view_mods(
         let base_bindings = key_map
             .as_deref()
             .map(crate::settings::KeyMap::bindings)
-            .unwrap_or_default();
+            .unwrap_or_else(Vec::new);
         let sampled = map.read_with_extra(keys.as_deref(), mouse.as_deref(), &base_bindings);
         for (idx, on, _) in sampled {
             if !on {
