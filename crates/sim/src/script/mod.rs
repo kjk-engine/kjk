@@ -4006,11 +4006,15 @@ impl Step<'_> {
                     // first door in its entrance scene (`a_entrance_cs`).
                     &Action::Door { door, open } => {
                         self.within_reach(id, thing, legs_free, door, |step| {
-                            step.out.changes.push(Change::Door {
-                                door,
-                                open,
-                                by: who,
-                            });
+                            if open {
+                                step.open_door(who, door);
+                            } else {
+                                step.out.changes.push(Change::Door {
+                                    door,
+                                    open,
+                                    by: who,
+                                });
+                            }
                         })
                     }
                     &Action::UseObject { object } => {

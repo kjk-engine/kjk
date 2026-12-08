@@ -203,7 +203,14 @@ travels in saves and recordings (`script::State`).
   move's walk taken up again counts only its bumps afresh);
   jumps put it there; doors (`ActionOpenDoor`, `…Close`) and locks
   (`ActionUnlockObject`, `ActionLockObject`: both reject `KeyRequired`
-  locks, otherwise no check — the scripts decide) within 2 m;
+  locks, otherwise no check — the scripts decide) within 2 m. A creature's
+  `ActionOpenDoor` on a shut, locked door fails unless the creature has
+  the door's key. A party member may also use a key in the party's
+  inventory. On a failure the door stays shut, and its `OnFailToOpen` runs with the creature as its
+  last opener. With the key, the door is unlocked and opens, and the key
+  is used up when the lock says so. An object that is not a creature
+  (the door itself, a placeable, a trigger) opens a locked door, as both
+  games' executables do (issue 1108);
   `ActionStartConversation` brings the speaker within 4 m first.
 - `ActionRandomWalk`: random points within 5 m, one after another (a new
   one after 8 s if not reached), until cleared.
