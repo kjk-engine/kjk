@@ -631,6 +631,8 @@ fn wasm_mods_take_one_group() {
     };
     let credentials = |world: &WorldData| Credentials {
         build: "b".repeat(40),
+        rules_edition: 0,
+        sync_capable: false,
         name: "n".repeat(32),
         reconnect: None,
         games: vec![
