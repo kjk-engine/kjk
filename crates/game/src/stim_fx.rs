@@ -99,6 +99,7 @@ impl Weights {
     }
 
     /// Whether nothing shows.
+    #[cfg(feature = "probes")]
     pub(crate) fn none(&self) -> bool {
         *self == Weights::default()
     }
@@ -203,8 +204,11 @@ pub(crate) struct StimFx {
     fading: Option<(Weights, f32)>,
     /// A run's command holds the run at this share of it (for pictures).
     held: Option<f32>,
-    /// The player's use under way on the last snapshot seen (`Pack::using`).
+    /// The player's use under way on the last snapshot seen (`Pack::using`),
+    /// when it lands (`items::lands_at`) and that snapshot's time.
     using: Option<(u16, u64)>,
+    lands: Option<u64>,
+    seen_ms: u64,
     /// The player's hit points and vitality on the last snapshot seen
     /// (hundredths).
     health: Option<i32>,
@@ -282,17 +286,23 @@ impl StimFx {
     }
 
     /// One snapshot of the player: a medpac's healing or a stim landing
-    /// (its use under way gone at or after the time it was due, not broken
-    /// off) starts the effect when `on`; health lost while it runs breaks it
-    /// off.
+    /// (the time it lands passed since the last snapshot, the use still
+    /// under way or ended in its own time, not broken off) starts the effect
+    /// when `on`: an injection lands as the hand reaches the thigh
+    /// (`items::impact_ms`). Health lost while it runs breaks it off.
     fn watch(&mut self, fighter: &sim::combat::Fighter, now_ms: u64, on: bool) {
         use sim::combat::items::{Use, use_of};
         let landed = self
             .using
-            .filter(|&(_, until)| {
-                fighter.pack.using.is_none() && now_ms >= until && fighter.alive()
+            .zip(self.lands)
+            .filter(|&((_, until), lands)| {
+                self.seen_ms < lands
+                    && now_ms >= lands
+                    && fighter.alive()
+                    && (fighter.pack.using == self.using
+                        || (fighter.pack.using.is_none() && until <= now_ms))
             })
-            .and_then(|(row, _)| use_of(row));
+            .and_then(|((row, _), _)| use_of(row));
         let health = fighter.hp + fighter.pack.vitality.max(0);
         let hurt = self.health.is_some_and(|was| health < was);
         if hurt {
@@ -304,6 +314,8 @@ impl StimFx {
             _ => {}
         }
         self.using = fighter.pack.using;
+        self.lands = sim::combat::items::lands_at(&fighter.pack);
+        self.seen_ms = now_ms;
         self.health = Some(health);
     }
 }
@@ -479,19 +491,29 @@ pub fn probes() -> sim::probe::Checks {
     ]
 }
 
-/// What `StimFx::watch` makes of a use in turn: a medpac (K1's row 64)
-/// landing, an adrenal stim (row 69) landing, a medpac broken off before
-/// it was due, a grenade's use landing, a medpac landing with the effect
-/// turned off, and damage taken while a run is under way.
+/// What `StimFx::watch` makes of a use in turn, each begun at 0 and due to
+/// end at 1.5 s, seen at 0.5 s and then at 0.7 s (past the injection's
+/// impact, 0.64 s): a medpac (K1's row 64), an adrenal stim (row 69), a
+/// medpac broken off at 0.6 s (before its impact), a grenade's use, a
+/// medpac with the effect turned off, and damage taken while a run is
+/// under way. The injections land at their impact, not at their use's end.
 #[cfg(feature = "probes")]
 fn landings() -> Vec<&'static str> {
-    let outcome = |row: u16, left_at: u64, on: bool| {
-        let mut fx = StimFx::default();
+    let begun = |row: u16| {
         let mut fighter = sim::combat::Fighter::fresh(100, 0);
-        fighter.pack.using = Some((row, 1000));
+        fighter.pack.using = Some((row, 1500));
+        fighter.pack.last = (row, 0);
+        fighter
+    };
+    let outcome = |row: u16, broken: bool, on: bool| {
+        let mut fx = StimFx::default();
+        let mut fighter = begun(row);
         fx.watch(&fighter, 500, on);
-        fighter.pack.using = None;
-        fx.watch(&fighter, left_at, on);
+        if broken {
+            fighter.pack.using = None;
+            fx.watch(&fighter, 600, on);
+        }
+        fx.watch(&fighter, 700, on);
         if fx.run.is_some() {
             fx.cause.unwrap_or("?")
         } else {
@@ -502,25 +524,23 @@ fn landings() -> Vec<&'static str> {
         .find(|row| sim::combat::items::use_of(*row).is_some_and(|kind| kind.thrown()))
         .unwrap_or(0);
     let mut hurt = StimFx::default();
-    let mut fighter = sim::combat::Fighter::fresh(100, 0);
-    fighter.pack.using = Some((64, 1000));
+    let mut fighter = begun(64);
     hurt.watch(&fighter, 500, true);
-    fighter.pack.using = None;
-    hurt.watch(&fighter, 1000, true);
+    hurt.watch(&fighter, 700, true);
     hurt.advance(0.1);
     fighter.hp -= 500;
-    hurt.watch(&fighter, 1100, true);
+    hurt.watch(&fighter, 800, true);
     let interrupted = if hurt.run.is_none() && hurt.fading.is_some() {
         "interrupted"
     } else {
         "still running"
     };
     vec![
-        outcome(64, 1000, true),
-        outcome(69, 1000, true),
-        outcome(64, 800, true),
-        outcome(grenade, 1000, true),
-        outcome(64, 1000, false),
+        outcome(64, false, true),
+        outcome(69, false, true),
+        outcome(64, true, true),
+        outcome(grenade, false, true),
+        outcome(64, false, false),
         interrupted,
     ]
 }

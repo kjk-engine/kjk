@@ -945,7 +945,10 @@ pub fn run() -> ExitCode {
         } {
             Ok(loaded) => {
                 if let Some(clip) = loaded.models.first().and_then(|model| model.clip.as_ref()) {
-                    eprintln!("clip {} is {:.2} s long", clip.name, clip.length);
+                    eprintln!(
+                        "clip {} is {:.2} s long, its events {:?}",
+                        clip.name, clip.length, clip.events
+                    );
                 }
                 play(
                     cmds.as_deref().unwrap_or(""),

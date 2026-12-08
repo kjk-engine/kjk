@@ -24,7 +24,8 @@
 //!   its sound (a stun's `VFX_DUR_STUN`) are the script effects' view's
 //!   (`script_fx`), as the state it stands for shows it.
 //! - Items used: medpacs, antidotes and stims KOTOR's `gui_inject`, repair
-//!   kits `gui_upgrade` (`castsound`). A shield its script applied
+//!   kits `gui_upgrade` (`castsound`), heard as the use lands: a medpac's
+//!   or a stim's as the injector reaches the thigh, with its healing. A shield its script applied
 //!   (`EffectForceShield`) sounds as its look (`script_fx`); one an item
 //!   put up with no script its visual effect's on sound, its loop while it
 //!   lasts, its off sound when it ends (red for the Sith and Mandalorian
@@ -174,6 +175,11 @@ struct Seen {
     force: ForceState,
     fp: i32,
     last_use: (u16, u64),
+    /// The use under way (`Pack::using`): its row and when it ends.
+    using: Option<(u16, u64)>,
+    /// When that use lands (`items::lands_at`), and the snapshot's time.
+    lands: Option<u64>,
+    at: u64,
     charging_from: Option<u64>,
     /// A grenade readied (`Pack::readied`).
     readied: bool,
@@ -331,6 +337,9 @@ fn changes(
         force,
         fp: f.fp,
         last_use: f.pack.last,
+        using: f.pack.using,
+        lands: sim::combat::items::lands_at(&f.pack),
+        at: now,
         charging_from: f.pack.charging_from,
         readied: f.pack.readied == sim::combat::items::Readied::On,
         shield: f.pack.shield.filter(|s| s.until > now).map(|s| s.row),
@@ -471,13 +480,23 @@ fn changes(
         if grenades::is_grenade(row) && !grenades::homing(row) {
             cues.push(on(entity, THROW.to_string(), Channel::Weapon, ms));
         }
-        match item_sound(seen.last_use.0) {
-            ItemSound::Cast(resref) => cues.push(on(entity, kotor(resref), Channel::Item, ms)),
-            ItemSound::Shield([on_sound, ..]) => {
-                cues.push(on(entity, kotor(on_sound), Channel::Item, ms));
-            }
-            ItemSound::None => {}
+        if let ItemSound::Shield([on_sound, ..]) = item_sound(seen.last_use.0) {
+            cues.push(on(entity, kotor(on_sound), Channel::Item, ms));
         }
+    }
+    // An injection or a repair kit sounds as it lands, not as it begins: a
+    // medpac's or a stim's as the hand drives the injector into the thigh
+    // (`sim::combat::items::impact_ms`), with its healing or its effect. A
+    // use broken off before then is not heard.
+    if let Some((row, until)) = before.using
+        && let Some(lands) = before.lands
+        && before.at < lands
+        && now >= lands
+        && f.alive()
+        && (seen.using == before.using || (seen.using.is_none() && until <= now))
+        && let ItemSound::Cast(resref) = item_sound(row)
+    {
+        cues.push(on(entity, kotor(resref), Channel::Item, ms));
     }
     if let Some(row) = before.shield
         && seen.shield.is_none()

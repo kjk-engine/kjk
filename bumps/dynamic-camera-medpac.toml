@@ -1,0 +1,2 @@
+# The sim's hash moves on purpose: why.
+sim = "an injection (a medpac, a stim, an antidote) lands as the hand drives the injector into the thigh, 0.64 s into its use (`items.using.impact_ms`), not at the use's end; its user stays busy until the use's end as before"

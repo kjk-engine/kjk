@@ -274,6 +274,30 @@ pub fn use_of_with_rules(row: u16, book: &rules::RuleBook) -> Option<Use> {
     })
 }
 
+/// How far into an injection (ms) it lands: the `inject` clip's hand on the
+/// thigh (`rules::items::using::IMPACT_MS`).
+pub fn impact_ms() -> u64 {
+    rules::DEFAULTS.items.using.impact_ms
+}
+
+/// Whether the item of `row` is injected (`clips::INJECT`): it lands at
+/// `impact_ms`, not at its use's end.
+fn injected(row: u16, book: &rules::RuleBook) -> bool {
+    use_of_with_rules(row, book).is_some_and(|kind| !kind.thrown() && kind.clip() == clips::INJECT)
+}
+
+/// When the use under way on `pack` lands (sim ms): an injection's impact
+/// (`impact_ms` after it began), anything else its end. `None` with no use
+/// under way.
+pub fn lands_at(pack: &Pack) -> Option<u64> {
+    let (row, until) = pack.using?;
+    Some(if injected(row, &rules::DEFAULTS) && pack.last.0 == row {
+        pack.last.1 + impact_ms()
+    } else {
+        until
+    })
+}
+
 /// How long a heal takes a user of rank `rank` in its skill (ms): less a
 /// step a rank, down to the quickest (`rules::items::using`).
 pub fn heal_ms(rank: u8) -> u64 {
@@ -944,7 +968,7 @@ pub fn press(
     fighter: &mut Fighter,
     sheet: &Sheet,
     held: u16,
-    now: u64,
+    (now, step_ms): (u64, u64),
     authority: bool,
     scripted: impl Fn(u16) -> bool,
 ) -> Pressed {
@@ -952,7 +976,7 @@ pub fn press(
         fighter,
         sheet,
         held,
-        now,
+        (now, step_ms),
         authority,
         scripted,
         &rules::DEFAULTS,
@@ -964,7 +988,7 @@ pub fn press_with_rules(
     fighter: &mut Fighter,
     sheet: &Sheet,
     held: u16,
-    now: u64,
+    (now, step_ms): (u64, u64),
     authority: bool,
     scripted: impl Fn(u16) -> bool,
     book: &rules::RuleBook,
@@ -975,16 +999,27 @@ pub fn press_with_rules(
     let pressed = held & items & !fighter.pack.held;
     fighter.pack.held = held & items;
     if let Some((row, until)) = fighter.pack.using {
+        // An injection lands as the hand drives the injector into the
+        // thigh (`impact_ms` after it began, `Pack::last`): on the one
+        // step whose span (`step_ms` up to `now`) holds that moment. Its user
+        // stays busy to the use's end. Anything else lands at its end.
+        let impact = injected(row, book).then(|| fighter.pack.last.1 + book.items.using.impact_ms);
+        let lands_now =
+            impact.is_some_and(|at| at <= now && at + step_ms > now && fighter.pack.last.0 == row);
         if !alive {
             break_off(fighter, now);
-        } else if until <= now {
-            fighter.pack.using = None;
+        } else if lands_now || (impact.is_none() && until <= now) {
+            if until <= now {
+                fighter.pack.using = None;
+            }
             let ordered = std::mem::take(&mut fighter.pack.ordered);
             let landed = land_with_rules(fighter, sheet, row, now, authority, scripted(row), book);
             return Pressed {
                 spent: ordered.then_some(row),
                 ..landed
             };
+        } else if until <= now {
+            fighter.pack.using = None;
         }
         return Pressed::default();
     }
@@ -1021,8 +1056,12 @@ pub fn press_with_rules(
 }
 
 /// The use of the item of `row`, which does `kind`, begun by `fighter`
-/// (with `sheet`): its clip played for its time, landing at its end. A
-/// grenade is thrown, not used so: nothing.
+/// (with `sheet`): its clip played for its time. An injection (a medpac,
+/// a stim, an antidote: `clips::INJECT`) lands as the hand drives the
+/// injector into the thigh (`impact_ms`, `press_with_rules`) and its user
+/// stays busy for the use's time (at least until then) as the arm comes
+/// back; anything else lands at its end. A grenade is thrown, not used
+/// so: nothing.
 fn begin_with_rules(
     fighter: &mut Fighter,
     sheet: &Sheet,
@@ -1033,7 +1072,12 @@ fn begin_with_rules(
     if kind.thrown() {
         return Pressed::default();
     }
-    let ms = use_ms_with_rules(sheet, row, book);
+    // An injection lasts at least until it lands.
+    let ms = if kind.clip() == clips::INJECT {
+        use_ms_with_rules(sheet, row, book).max(book.items.using.impact_ms)
+    } else {
+        use_ms_with_rules(sheet, row, book)
+    };
     fighter.pack.using = Some((row, now + ms));
     fighter.pack.last = (row, now);
     fighter.acting = Some(Acting {
@@ -1049,7 +1093,9 @@ fn begin_with_rules(
 }
 
 /// The use under way on `fighter` broken off at `now`: nothing done (a
-/// button's item already gone, an action's kept), its clip ended.
+/// button's item already gone, an action's kept), its clip ended. An
+/// injection that has landed but whose arm is still coming back has
+/// nothing more to undo.
 pub fn break_off(fighter: &mut Fighter, now: u64) {
     fighter.pack.ordered = false;
     if fighter.pack.using.take().is_none() {
