@@ -781,7 +781,7 @@ impl MotionHook for WasmMotionHook {
         };
         let input_len = CTX + comp_bytes;
         let out_avail = IO_BYTES.saturating_sub(output_offset(input_len));
-        let output_len = out_avail.min(OUT + 512 + NOTICE_TRAILER_RESERVE).max(OUT);
+        let output_len = out_avail.clamp(OUT, OUT + 512 + NOTICE_TRAILER_RESERVE);
         let is_predict = ctx.is_predict != 0;
         let result = self.0.with(|guest| {
             let v4 = guest.abi_version() >= 4;
