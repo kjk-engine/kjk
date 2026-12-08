@@ -47,10 +47,6 @@ use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 /// rather than scattered match arms with silent defaults.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StyleSpec {
-    /// First animation of this style's 77-animation combat group (`BOTH_A#_T__B_`).
-    pub anim_base: crate::motion::Anim,
-    /// Ready stance animation when the blade is lit.
-    pub ready_stance: crate::motion::Anim,
     /// Index into `rules.sabers.power.groups` (0 fast, 1 medium, 2 strong, 3 dual/staff).
     pub power_group: usize,
     /// Index into `rules.sabers.power.style_level` and `tolerance` (0 fast, 1 medium, 2 strong).
@@ -109,11 +105,8 @@ impl Style {
 
     /// Exhaustive per-style specification table.
     pub const fn spec(self) -> StyleSpec {
-        use crate::motion::Anim;
         match self {
             Style::Fast => StyleSpec {
-                anim_base: Anim::BOTH_A1_T__B_,
-                ready_stance: Anim::BOTH_SABERFAST_STANCE,
                 power_group: 0,
                 power_tier: 0,
                 duel_speed_idx: 0,
@@ -125,8 +118,6 @@ impl Style {
                 hud_color: [0.25, 0.62, 1.0],
             },
             Style::Medium => StyleSpec {
-                anim_base: Anim::BOTH_A2_T__B_,
-                ready_stance: Anim::BOTH_STAND2,
                 power_group: 1,
                 power_tier: 1,
                 duel_speed_idx: 1,
@@ -138,8 +129,6 @@ impl Style {
                 hud_color: [1.0, 0.85, 0.22],
             },
             Style::Strong => StyleSpec {
-                anim_base: Anim::BOTH_A3_T__B_,
-                ready_stance: Anim::BOTH_SABERSLOW_STANCE,
                 power_group: 2,
                 power_tier: 2,
                 duel_speed_idx: 2,
@@ -151,8 +140,6 @@ impl Style {
                 hud_color: [0.95, 0.24, 0.22],
             },
             Style::Desann => StyleSpec {
-                anim_base: Anim::BOTH_A4_T__B_,
-                ready_stance: Anim::BOTH_SABERDESANN_STANCE,
                 power_group: 2,
                 power_tier: 2,
                 duel_speed_idx: 2,
@@ -164,8 +151,6 @@ impl Style {
                 hud_color: [0.72, 0.30, 0.98],
             },
             Style::Tavion => StyleSpec {
-                anim_base: Anim::BOTH_A5_T__B_,
-                ready_stance: Anim::BOTH_SABERTAVION_STANCE,
                 power_group: 0,
                 power_tier: 0,
                 duel_speed_idx: 3,
@@ -177,8 +162,6 @@ impl Style {
                 hud_color: [0.20, 0.92, 0.95],
             },
             Style::Dual => StyleSpec {
-                anim_base: Anim::BOTH_A6_T__B_,
-                ready_stance: Anim::BOTH_SABERDUAL_STANCE,
                 power_group: 3,
                 power_tier: 1,
                 duel_speed_idx: 3,
@@ -190,8 +173,6 @@ impl Style {
                 hud_color: [0.35, 0.85, 0.55],
             },
             Style::Staff => StyleSpec {
-                anim_base: Anim::BOTH_A7_T__B_,
-                ready_stance: Anim::BOTH_SABERSTAFF_STANCE,
                 power_group: 3,
                 power_tier: 1,
                 duel_speed_idx: 4,
@@ -203,13 +184,6 @@ impl Style {
                 hud_color: [0.95, 0.58, 0.22],
             },
         }
-    }
-
-    /// Signed index offset from `Anim::BOTH_A1_T__B_` to this style's
-    /// 77-animation combat block. Works for both the original contiguous
-    /// groups and the appended Desann/Tavion groups.
-    pub const fn anim_offset(self) -> i32 {
-        self.spec().anim_base as i32 - crate::motion::Anim::BOTH_A1_T__B_ as i32
     }
 
     /// Whether this style is one of the single-blade styles.

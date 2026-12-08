@@ -211,7 +211,7 @@ pub fn attack_anim(torso: Anim, base: Anim) -> bool {
     let delta = i32::from(base.index()) - i32::from(Anim::BOTH_A1_T__B_.index());
     super::Style::ALL
         .into_iter()
-        .any(|style| torso == style.spec().anim_base.offset(delta))
+        .any(|style| torso == style.anim_base().offset(delta))
 }
 
 /// Parrying, beaten, in a special or knocked off its line: in no state

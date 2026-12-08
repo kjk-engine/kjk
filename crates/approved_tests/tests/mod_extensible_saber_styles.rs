@@ -143,8 +143,8 @@ fn desann_and_tavion_styles_unlock_cycle_animate_and_publish_hud() {
     assert_eq!(mod_kit.next_single(0, Style::Tavion), Some(Style::Fast));
 
     // Verify animation table slots for BOTH_A4_* (Desann) and BOTH_A5_* (Tavion).
-    assert_eq!(Style::Desann.spec().anim_base, Anim::BOTH_A4_T__B_);
-    assert_eq!(Style::Tavion.spec().anim_base, Anim::BOTH_A5_T__B_);
+    assert_eq!(Style::Desann.anim_base(), Anim::BOTH_A4_T__B_);
+    assert_eq!(Style::Tavion.anim_base(), Anim::BOTH_A5_T__B_);
     assert_eq!(
         Style::Desann.anim_offset(),
         Anim::BOTH_A4_T__B_ as i32 - Anim::BOTH_A1_T__B_ as i32

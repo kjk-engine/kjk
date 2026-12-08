@@ -490,7 +490,7 @@ impl Move<'_, '_> {
             return BOTH_SABERDUAL_STANCE;
         }
         match saber.style {
-            Some(style) => style.spec().ready_stance,
+            Some(style) => style.ready_stance(),
             None => BOTH_STAND2,
         }
     }
