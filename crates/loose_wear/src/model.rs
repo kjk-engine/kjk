@@ -7,7 +7,7 @@
 //!   sheet, `solver_rig` gives the kinds in `SIMULATED` to the strand
 //!   solver. Every other loose bone keeps its clips' keys.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use asset_ja::loose::{self as finder, Kind};
@@ -50,12 +50,24 @@ const SHEET_KINDS: [Kind; 3] = [Kind::Cape, Kind::RobeSkirt, Kind::Flap];
 /// their legs mesh, with no bones of its own: KOTOR 1's Jedi robes. Their
 /// skirt is a cloth sheet (`legs_skirt`).
 const LEGS_SKIRTS: [&str; 2] = ["pmbj", "pfbj"];
-/// A piece of a legs mesh is a skirt when at least `SKIRT_LEAST` of its
-/// vertices lie farther than `SKIRT_AWAY` from both legs, below the hips,
-/// and the thighs and the shins carry each of them by half or more. The
-/// boots, and trousers inside a robe, hug the legs.
-const SKIRT_LEAST: usize = 30;
+/// A piece of a legs mesh is a skirt when its deduplicated triangles below
+/// the knees with a corner farther than `SKIRT_AWAY` from both legs (and
+/// carried by half or more by thighs and shins) cover at least
+/// `SKIRT_BELOW_KNEE_AREA` (m²) and include at least `SKIRT_BELOW_KNEE_LEAST`
+/// unique welded vertices. Measuring deduplicated area below the knees is
+/// invariant to UV-seam splitting and high-poly subdivision, and deliberately
+/// leaves tight trousers and mid-thigh tunics on their original skin.
 const SKIRT_AWAY: f32 = 0.12;
+const SKIRT_BELOW_KNEE_AREA: f32 = 0.25;
+const SKIRT_BELOW_KNEE_LEAST: usize = 15;
+/// A vertex carried almost wholly by a foot and its descendants (toes) is
+/// boot geometry rather than a shin-blended robe hem, so it never hangs from
+/// the pelvis even when merged into a skirt piece alongside separate boots.
+const PURE_FOOT_WEIGHT: f32 = 0.85;
+/// Vertices this far above the hips with no weight on the pelvis or legs
+/// belong to the upper body (chest, arms, head) in a merged whole-body mesh
+/// and stay outside a legs skirt.
+const UPPER_BODY_ABOVE_HIPS: f32 = 0.25;
 /// How much of a legs skirt vertex's weight on the legs hangs from the
 /// pelvis (`loose::Sheet::hangs`). A vertex nearer than `HANG_NEAR` to a
 /// leg keeps all of its weight on the leg. A vertex farther than
@@ -212,6 +224,11 @@ impl Model {
             return None;
         };
         let rest = crate::skin::rest_of(ir);
+        let check_legs = !worn(&SHEET_KINDS).is_empty() || has_legs_skirt(&ir.name);
+        let legs_hangs = match check_legs {
+            true => find_legs_skirts(ir),
+            false => vec![Vec::new(); ir.meshes.len()],
+        };
         let skeleton = Skeleton {
             parents: rest.iter().map(|(parent, ..)| *parent).collect(),
             rest: rest
@@ -235,7 +252,7 @@ impl Model {
                 body.wrap(part, &points);
             }
             let garment = worn(&[SHEET_KINDS.as_slice(), SIMULATED.as_slice()].concat());
-            let drawn = Drawn::new(ir, &garment);
+            let drawn = Drawn::new(ir, &garment, &legs_hangs);
             let parents: Vec<Option<usize>> = ir.nodes.iter().map(|node| node.parent).collect();
             for part in 0..body.parts() {
                 if body.fitted_ends(part) == [false; 2] {
@@ -304,7 +321,8 @@ impl Model {
             ..Settings::default()
         };
         let hair = crate::hair::hairdo((ir, head), &skeleton, body.as_ref(), settings);
-        let sheet = (body.as_ref()).and_then(|body| skirt(ir, &found, &skeleton, body, &profile));
+        let sheet = (body.as_ref())
+            .and_then(|body| skirt(ir, &found, &skeleton, body, &profile, &legs_hangs));
         let kinds: &[Kind] = match sheet {
             Some(_) => &BESIDE_SHEET,
             None => &SIMULATED,
@@ -408,13 +426,14 @@ fn has_legs_skirt(name: &str) -> bool {
 
 /// The garments of `ir` as one cloth sheet: the outer side of the skin
 /// that the bones of its capes, robe panels and flaps carry, or of its legs
-/// skirt (`legs_skirt`). `None` when it has none.
+/// skirt (`find_legs_skirts`). `None` when it has none.
 fn skirt(
     ir: &ModelIr,
     found: &finder::Rig,
     skeleton: &Skeleton,
     body: &Body,
     profile: &crate::profiles::Profile,
+    legs_hangs: &[Vec<Option<f32>>],
 ) -> Option<Skirt> {
     let overrides = &profile.garments;
     let trees: Vec<Worn> = (found.trees.iter())
@@ -437,12 +456,11 @@ fn skirt(
         .filter(|tree| SHEET_KINDS.contains(&tree.kind))
         .flat_map(|tree| [tree.anchor, tree.attach])
         .collect();
-    let legs = !trees.is_empty() || has_legs_skirt(&ir.name);
-    if !legs {
+    if trees.is_empty() && legs_hangs.iter().all(Vec::is_empty) {
         return None;
     }
     let mut meshes = Vec::new();
-    let mut sheets: Vec<Sheet> = (ir.meshes.iter().enumerate())
+    let sheets: Vec<Sheet> = (ir.meshes.iter().enumerate())
         .filter_map(|(index, mesh)| {
             let skin = mesh.skin.as_ref()?;
             let count = mesh.positions.len();
@@ -472,40 +490,10 @@ fn skirt(
                     .zip(&skin.vertex_weights)
                     .map(|(joints, weights)| std::array::from_fn(|k| (joints[k], weights[k])))
                     .collect(),
-                hangs: match legs_skirt(ir, index) {
-                    hangs if hangs.iter().any(Option::is_some) => hangs,
-                    _ => Vec::new(),
-                },
+                hangs: legs_hangs.get(index).cloned().unwrap_or_default(),
             })
         })
         .collect();
-    let bare = bare_legs(ir, &sheets);
-    if !bare.is_empty() {
-        info!(
-            "{}: {} legs drawn by the legs skirt alone, which stays on them",
-            ir.name,
-            bare.len()
-        );
-    }
-    for sheet in &mut sheets {
-        let Sheet {
-            hangs,
-            skin,
-            joints,
-            ..
-        } = sheet;
-        for (hang, skin) in hangs.iter_mut().zip(skin.iter()) {
-            let on_bare: f32 = (skin.iter())
-                .filter(|&&(bone, _)| {
-                    (joints.get(usize::from(bone))).is_some_and(|node| bare.contains(node))
-                })
-                .map(|&(_, weight)| weight)
-                .sum();
-            if let Some(share) = hang {
-                *share *= 1.0 - on_bare.min(1.0);
-            }
-        }
-    }
     let hangs: Vec<Vec<Option<f32>>> = sheets.iter().map(|sheet| sheet.hangs.clone()).collect();
     let in_legs = hangs.iter().flatten().filter(|hang| hang.is_some()).count();
     let cloth_fabric = fabric_for(&profile.fabric);
@@ -554,114 +542,281 @@ fn skirt(
     })
 }
 
-/// The shins and thighs of `ir` that no mesh draws but its legs skirt: no
-/// vertex of `sheets` outside a legs skirt is carried by one by half or
-/// more, and no mesh hangs on one. Nihilus's robe is the only thing on his legs,
-/// while a KOTOR 1 Jedi robe has boot-and-shin pieces under its skirt. A
-/// skirt vertex loses the share of its hanging that a bare leg carries, so
-/// it stays on the leg as in the original model.
-fn bare_legs(ir: &ModelIr, sheets: &[Sheet]) -> Vec<usize> {
-    let shins: Vec<usize> = ["lfoot_g", "rfoot_g"]
-        .iter()
-        .filter_map(|name| ir.nodes[ir.node_index(name)?].parent)
-        .collect();
-    let thighs = shins.iter().filter_map(|&shin| ir.nodes[shin].parent);
-    let legs: Vec<usize> = shins.iter().copied().chain(thighs).collect();
-    legs.into_iter()
-        .filter(|&leg| {
-            let held = (sheets.iter())
-                .flat_map(|sheet| {
-                    (sheet.skin.iter().enumerate()).filter(|&(vertex, skin)| {
-                        sheet.hangs.get(vertex).copied().flatten().is_none()
-                            && skin.iter().any(|&(bone, weight)| {
-                                weight >= 0.5 && sheet.joints.get(usize::from(bone)) == Some(&leg)
-                            })
-                    })
-                })
-                .count();
-            !ir.meshes.iter().any(|mesh| mesh.node == leg) && held == 0
-        })
-        .collect()
+/// One leg's bones for legs-skirt detection and bare-leg checking.
+struct LegBones {
+    thigh: usize,
+    shin: usize,
+    foot: usize,
+    /// `foot` and all of its descendants (e.g. `lfoott_g`, `rfoott_g`).
+    foot_subtree: Vec<usize>,
 }
 
-/// For each vertex of mesh `mesh` of `ir` that is part of a skirt in a
-/// legs mesh, the share of its weight on the legs that hangs from the
-/// pelvis (`HANG_NEAR`, `HANG_FAR`, `HANG_DROP`). The mesh is cut into
-/// its pieces, with the vertices that rest at one place welded. A piece is a skirt when it
-/// has `SKIRT_LEAST` vertices far from the legs (`SKIRT_AWAY`). Each leg is
-/// the line from the hip to the knee and the ankle.
-fn legs_skirt(ir: &ModelIr, mesh: usize) -> Vec<Option<f32>> {
-    let mesh = &ir.meshes[mesh];
-    let Some(skin) = mesh.skin.as_ref() else {
-        return Vec::new();
-    };
-    let world = |node: usize| crate::skin::to_mat4(&ir.nodes[node].world);
-    let place = |node: usize| world(node).w_axis.truncate();
+fn leg_bones(ir: &ModelIr) -> Option<[LegBones; 2]> {
     let parent = |node: usize| ir.nodes[node].parent;
-    let legs: Vec<[usize; 3]> = ["lfoot_g", "rfoot_g"]
+    let legs: Vec<LegBones> = ["lfoot_g", "rfoot_g"]
         .iter()
         .filter_map(|name| {
             let foot = ir.node_index(name)?;
             let shin = parent(foot)?;
-            Some([parent(shin)?, shin, foot])
+            let thigh = parent(shin)?;
+            let foot_subtree = (0..ir.nodes.len())
+                .filter(|&n| std::iter::successors(Some(n), |&k| parent(k)).any(|k| k == foot))
+                .collect();
+            Some(LegBones {
+                thigh,
+                shin,
+                foot,
+                foot_subtree,
+            })
         })
         .collect();
-    if legs.len() != 2 {
-        return Vec::new();
-    }
+    legs.try_into().ok()
+}
+
+/// Total weight on `nodes` for `vertex` in `skin`.
+fn weight_on(skin: &asset_odyssey::model::SkinIr, vertex: usize, nodes: &[usize]) -> f32 {
+    let (Some(slots), Some(weights)) = (
+        skin.vertex_joints.get(vertex),
+        skin.vertex_weights.get(vertex),
+    ) else {
+        return 0.0;
+    };
+    slots
+        .iter()
+        .zip(weights)
+        .filter(|&(&slot, _)| {
+            skin.joints
+                .get(usize::from(slot))
+                .is_some_and(|node| nodes.contains(node))
+        })
+        .map(|(_, &weight)| weight)
+        .sum()
+}
+
+/// Finds legs-skirt hang shares for every mesh of `ir`, attenuates bare
+/// thighs/shins/feet that no other mesh draws, and prunes connected pieces
+/// whose vertices all quantize to zero hang share. Computed once per model
+/// and shared by `Drawn::new` and `skirt`.
+fn find_legs_skirts(ir: &ModelIr) -> Vec<Vec<Option<f32>>> {
+    let Some(legs) = leg_bones(ir) else {
+        return vec![Vec::new(); ir.meshes.len()];
+    };
+    let place = |node: usize| {
+        crate::skin::to_mat4(&ir.nodes[node].world)
+            .w_axis
+            .truncate()
+    };
     let hips = legs
         .iter()
-        .map(|leg| place(leg[0]).z)
+        .map(|leg| place(leg.thigh).z)
         .fold(f32::MIN, f32::max);
+    let knees = legs
+        .iter()
+        .map(|leg| place(leg.shin).z)
+        .fold(f32::MIN, f32::max);
+    let pelvis = ir.node_index(asset_odyssey::hooks::PELVIS);
+
+    let mut per_mesh: Vec<(Vec<Option<f32>>, Vec<usize>)> = (0..ir.meshes.len())
+        .map(|index| mesh_legs_skirt(ir, index, &legs, pelvis, hips, knees))
+        .collect();
+    if per_mesh.iter().all(|(hangs, _)| hangs.is_empty()) {
+        return vec![Vec::new(); ir.meshes.len()];
+    }
+
+    let (bare_groups, bare_nodes) = bare_legs(ir, &legs, &per_mesh);
+    if !bare_nodes.is_empty() {
+        info!(
+            "{}: {} legs drawn by the legs skirt alone, which stays on them",
+            ir.name, bare_groups
+        );
+        for (mesh, (hangs, _)) in ir.meshes.iter().zip(&mut per_mesh) {
+            if hangs.is_empty() {
+                continue;
+            }
+            let Some(skin) = mesh.skin.as_ref() else {
+                continue;
+            };
+            for (vertex, hang) in hangs.iter_mut().enumerate() {
+                if let Some(share) = hang {
+                    let on_bare = weight_on(skin, vertex, &bare_nodes);
+                    *share *= 1.0 - on_bare.min(1.0);
+                }
+            }
+        }
+    }
+
+    // Prune connected pieces whose vertices all quantize to zero hang share,
+    // so inert meshes or merged non-hanging pieces stay GPU-skinned.
+    for (hangs, piece_of) in &mut per_mesh {
+        if hangs.is_empty() {
+            continue;
+        }
+        let active_pieces: HashSet<usize> = hangs
+            .iter()
+            .enumerate()
+            .filter(|(_, hang)| hang.is_some_and(|share| loose::quantize_hang(share) > 0.0))
+            .map(|(v, _)| piece_of[v])
+            .collect();
+        if active_pieces.is_empty() {
+            hangs.clear();
+            continue;
+        }
+        for (v, hang) in hangs.iter_mut().enumerate() {
+            if !active_pieces.contains(&piece_of[v]) {
+                *hang = None;
+            }
+        }
+    }
+
+    per_mesh.into_iter().map(|(hangs, _)| hangs).collect()
+}
+
+/// The thighs, shins, and foot subtrees of `ir` that no mesh draws outside a
+/// legs skirt: no vertex outside `per_mesh`'s legs skirts carries the group by
+/// half or more (summed across the group, so a foot+toe split weight still
+/// counts), and no rigid mesh hangs on any node of the group. Nihilus's robe
+/// is the only thing on his thighs and shins (while his feet are separate
+/// pieces), whereas a mod with boots merged into a skirt also marks the feet
+/// bare so boot/toe vertices never hang from the pelvis.
+fn bare_legs(
+    ir: &ModelIr,
+    legs: &[LegBones; 2],
+    per_mesh: &[(Vec<Option<f32>>, Vec<usize>)],
+) -> (usize, Vec<usize>) {
+    let groups: [&[usize]; 6] = [
+        std::slice::from_ref(&legs[0].shin),
+        std::slice::from_ref(&legs[1].shin),
+        std::slice::from_ref(&legs[0].thigh),
+        std::slice::from_ref(&legs[1].thigh),
+        legs[0].foot_subtree.as_slice(),
+        legs[1].foot_subtree.as_slice(),
+    ];
+    let mut bare_groups = 0usize;
+    let mut bare_nodes = Vec::new();
+    for group in groups {
+        if ir.meshes.iter().any(|mesh| group.contains(&mesh.node)) {
+            continue;
+        }
+        let held = ir.meshes.iter().zip(per_mesh).any(|(mesh, (hangs, _))| {
+            let Some(skin) = mesh.skin.as_ref() else {
+                return false;
+            };
+            (0..mesh.positions.len()).any(|vertex| {
+                hangs.get(vertex).copied().flatten().is_none()
+                    && weight_on(skin, vertex, group) >= 0.5
+            })
+        });
+        if !held {
+            bare_groups += 1;
+            bare_nodes.extend_from_slice(group);
+        }
+    }
+    (bare_groups, bare_nodes)
+}
+
+/// For each vertex of mesh `mesh` of `ir` that is part of a skirt in a
+/// legs mesh, the share of its weight on the legs that hangs from the
+/// pelvis (`HANG_NEAR`, `HANG_FAR`, `HANG_DROP`), together with each vertex's
+/// welded connected-component root. A piece is a skirt when its deduplicated
+/// triangles below the knees with a corner far from the legs (`SKIRT_AWAY`)
+/// cover at least `SKIRT_BELOW_KNEE_AREA` and include at least
+/// `SKIRT_BELOW_KNEE_LEAST` unique welded vertices.
+fn mesh_legs_skirt(
+    ir: &ModelIr,
+    mesh: usize,
+    legs: &[LegBones; 2],
+    pelvis: Option<usize>,
+    hips: f32,
+    knees: f32,
+) -> (Vec<Option<f32>>, Vec<usize>) {
+    let mesh = &ir.meshes[mesh];
+    let Some(skin) = mesh.skin.as_ref() else {
+        return (Vec::new(), Vec::new());
+    };
+    let count = mesh.positions.len();
+    if skin.vertex_joints.len() != count || skin.vertex_weights.len() != count {
+        return (Vec::new(), Vec::new());
+    }
+    let world = |node: usize| crate::skin::to_mat4(&ir.nodes[node].world);
+    let place = |node: usize| world(node).w_axis.truncate();
+    let leg_segments: [[Vec3; 2]; 4] = [
+        [place(legs[0].thigh), place(legs[0].shin)],
+        [place(legs[0].shin), place(legs[0].foot)],
+        [place(legs[1].thigh), place(legs[1].shin)],
+        [place(legs[1].shin), place(legs[1].foot)],
+    ];
     let binds: Vec<Mat4> = (skin.joints.iter().zip(&skin.inverse_binds))
         .map(|(&node, bind)| world(node) * crate::skin::to_mat4(bind))
         .collect();
-    let count = mesh.positions.len();
     let mut at = Vec::with_capacity(count);
-    let mut far = Vec::with_capacity(count);
+    let mut below_knee_far = Vec::with_capacity(count);
     let mut shares = Vec::with_capacity(count);
+    let mut upper_body = Vec::with_capacity(count);
     for (vertex, p) in mesh.positions.iter().enumerate() {
-        let (Some(slots), Some(weights)) = (
-            skin.vertex_joints.get(vertex),
-            skin.vertex_weights.get(vertex),
-        ) else {
-            return Vec::new();
-        };
+        let slots = &skin.vertex_joints[vertex];
+        let weights = &skin.vertex_weights[vertex];
         let mut placed = Mat4::ZERO;
         let mut on_legs = 0.0;
+        let mut on_foot = 0.0;
+        let mut on_pelvis = 0.0;
         for (&slot, &weight) in slots.iter().zip(weights) {
             let slot = usize::from(slot);
             if let Some(bind) = binds.get(slot) {
                 placed += *bind * weight;
             }
-            if (skin.joints.get(slot))
-                .is_some_and(|node| legs.iter().any(|leg| leg[..2].contains(node)))
-            {
-                on_legs += weight;
+            if let Some(&node) = skin.joints.get(slot) {
+                if legs.iter().any(|leg| leg.thigh == node || leg.shin == node) {
+                    on_legs += weight;
+                }
+                if legs.iter().any(|leg| leg.foot_subtree.contains(&node)) {
+                    on_foot += weight;
+                }
+                if pelvis == Some(node) {
+                    on_pelvis += weight;
+                }
             }
         }
         let p = placed.transform_point3(Vec3::from_array(*p));
-        let away_from = |segments: &[(usize, usize)]| {
-            (legs.iter())
-                .flat_map(|leg| segments.iter().map(move |&(a, b)| (leg[a], leg[b])))
-                .map(|(a, b)| {
-                    let (a, b) = (place(a), place(b));
-                    p.distance(ragdoll::closest_on_segment(p, a, b))
-                })
-                .fold(f32::MAX, f32::min)
-        };
-        let away = away_from(&[(0, 1), (1, 2)]);
-        far.push(on_legs >= 0.5 && p.z < hips && away > SKIRT_AWAY);
+        let away = leg_segments
+            .iter()
+            .map(|&[a, b]| p.distance(ragdoll::closest_on_segment(p, a, b)))
+            .fold(f32::MAX, f32::min);
+        below_knee_far.push(on_legs >= 0.5 && p.z < knees && away > SKIRT_AWAY);
         let ease = |t: f32| {
             let t = t.clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
         };
-        shares.push(
-            ease((away - HANG_NEAR) / (HANG_FAR - HANG_NEAR)) * ease((hips - p.z) / HANG_DROP),
+        let share = if on_foot >= PURE_FOOT_WEIGHT {
+            0.0
+        } else {
+            ease((away - HANG_NEAR) / (HANG_FAR - HANG_NEAR)) * ease((hips - p.z) / HANG_DROP)
+        };
+        shares.push(share);
+        upper_body.push(
+            p.z > hips + UPPER_BODY_ABOVE_HIPS
+                && on_legs == 0.0
+                && on_foot == 0.0
+                && on_pelvis == 0.0,
         );
         at.push(p);
     }
-    let mut piece: Vec<usize> = (0..count).collect();
+
+    // Weld coincident positions first so union-find and metrics are invariant
+    // to UV-seam splits and unindexed triangle-soup exports.
+    let key = |p: Vec3| (p * 1e4).round().as_ivec3().to_array();
+    let mut weld_map: HashMap<[i32; 3], usize> = HashMap::with_capacity(count);
+    let mut weld_of = Vec::with_capacity(count);
+    let mut unique_count = 0usize;
+    for &p in &at {
+        let id = *weld_map.entry(key(p)).or_insert_with(|| {
+            let id = unique_count;
+            unique_count += 1;
+            id
+        });
+        weld_of.push(id);
+    }
+
+    let mut piece: Vec<usize> = (0..unique_count).collect();
     fn root(piece: &mut [usize], mut v: usize) -> usize {
         while piece[v] != v {
             piece[v] = piece[piece[v]];
@@ -669,27 +824,73 @@ fn legs_skirt(ir: &ModelIr, mesh: usize) -> Vec<Option<f32>> {
         }
         v
     }
-    let mut first_at: HashMap<[i32; 3], usize> = HashMap::new();
-    let key = |p: Vec3| (p * 1e4).round().as_ivec3().to_array();
-    let joins = (mesh.indices.as_chunks::<3>().0.iter())
-        .flat_map(|t| {
-            [
-                (t[0] as usize, t[1] as usize),
-                (t[1] as usize, t[2] as usize),
-            ]
-        })
-        .chain((0..count).map(|v| (v, *first_at.entry(key(at[v])).or_insert(v))));
-    for (a, b) in joins.collect::<Vec<_>>() {
-        let (a, b) = (root(&mut piece, a), root(&mut piece, b));
-        piece[a] = b;
+    for t in mesh.indices.as_chunks::<3>().0 {
+        let [ia, ib, ic] = t.map(|v| v as usize);
+        if ia >= count || ib >= count || ic >= count {
+            continue;
+        }
+        let [a, b, c] = [weld_of[ia], weld_of[ib], weld_of[ic]];
+        for (u, v) in [(a, b), (b, c)] {
+            let (ru, rv) = (root(&mut piece, u), root(&mut piece, v));
+            piece[ru] = rv;
+        }
     }
-    let mut far_in = vec![0usize; count];
-    for v in (0..count).filter(|&v| far[v]) {
-        far_in[root(&mut piece, v)] += 1;
+
+    // Deduplicate triangles sharing the same three welded corners so
+    // double-sided card meshes do not count double.
+    let mut seen_tris: HashSet<[usize; 3]> = HashSet::new();
+    let mut bk_area = vec![0.0f32; unique_count];
+    for t in mesh.indices.as_chunks::<3>().0 {
+        let [ia, ib, ic] = t.map(|v| v as usize);
+        if ia >= count || ib >= count || ic >= count {
+            continue;
+        }
+        let mut corners = [weld_of[ia], weld_of[ib], weld_of[ic]];
+        if corners[0] == corners[1] || corners[1] == corners[2] || corners[0] == corners[2] {
+            continue;
+        }
+        corners.sort_unstable();
+        if !seen_tris.insert(corners) {
+            continue;
+        }
+        if below_knee_far[ia] || below_knee_far[ib] || below_knee_far[ic] {
+            let area = 0.5 * (at[ib] - at[ia]).cross(at[ic] - at[ia]).length();
+            let comp = root(&mut piece, weld_of[ia]);
+            bk_area[comp] += area;
+        }
     }
-    (0..count)
-        .map(|v| (far_in[root(&mut piece, v)] >= SKIRT_LEAST).then_some(shares[v]))
-        .collect()
+
+    let mut bk_welded = vec![false; unique_count];
+    for (v, &is_bk) in below_knee_far.iter().enumerate() {
+        if is_bk {
+            bk_welded[weld_of[v]] = true;
+        }
+    }
+    let mut uniq_bk = vec![0usize; unique_count];
+    for w in (0..unique_count).filter(|&w| bk_welded[w]) {
+        uniq_bk[root(&mut piece, w)] += 1;
+    }
+
+    let mut any_skirt = false;
+    let mut piece_of = Vec::with_capacity(count);
+    let mut hangs = Vec::with_capacity(count);
+    for v in 0..count {
+        let comp = root(&mut piece, weld_of[v]);
+        piece_of.push(comp);
+        let is_skirt = bk_area[comp] >= SKIRT_BELOW_KNEE_AREA
+            && uniq_bk[comp] >= SKIRT_BELOW_KNEE_LEAST
+            && !upper_body[v];
+        if is_skirt {
+            any_skirt = true;
+            hangs.push(Some(shares[v]));
+        } else {
+            hangs.push(None);
+        }
+    }
+    if !any_skirt {
+        return (Vec::new(), Vec::new());
+    }
+    (hangs, piece_of)
 }
 
 /// Every vertex of `ir`'s skinned meshes that node `node` carries with a
@@ -720,8 +921,8 @@ struct Drawn {
 impl Drawn {
     /// A vertex is part of a garment when the garment's bones `garment`
     /// carry it by half or more, or when it is in a legs skirt
-    /// (`legs_skirt`).
-    fn new(ir: &ModelIr, garment: &[usize]) -> Drawn {
+    /// (`find_legs_skirts`).
+    fn new(ir: &ModelIr, garment: &[usize], legs_hangs: &[Vec<Option<f32>>]) -> Drawn {
         let world = |node: usize| crate::skin::to_mat4(&ir.nodes[node].world);
         let mut drawn = Drawn {
             vertices: Vec::new(),
@@ -732,7 +933,7 @@ impl Drawn {
             let Some(skin) = mesh.skin.as_ref() else {
                 continue;
             };
-            let skirt = legs_skirt(ir, index);
+            let skirt = legs_hangs.get(index).map_or(&[][..], Vec::as_slice);
             let binds: Vec<Mat4> = (skin.joints.iter().zip(&skin.inverse_binds))
                 .map(|(&node, bind)| world(node) * crate::skin::to_mat4(bind))
                 .collect();

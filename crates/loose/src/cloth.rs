@@ -523,6 +523,11 @@ impl Line {
 /// carry them.
 const HANG_STEPS: f32 = 8.0;
 
+/// Rounds a legs-skirt hang share to the discrete steps used by [`Pattern::new`].
+pub fn quantize_hang(share: f32) -> f32 {
+    (share.clamp(0.0, 1.0) * HANG_STEPS).round() / HANG_STEPS
+}
+
 /// A vertex of a sheet while the pattern is made.
 struct Vertex {
     sheet: usize,
@@ -640,9 +645,7 @@ impl Pattern {
                             .is_some_and(|node| garment.contains(node))
                 });
                 let hangs = sheet.hangs.get(vertex).copied().flatten().filter(|_| !worn);
-                let share = hangs.map_or(0.0, |share| {
-                    (share.clamp(0.0, 1.0) * HANG_STEPS).round() / HANG_STEPS
-                });
+                let share = hangs.map_or(0.0, quantize_hang);
                 let mut held = [(0u32, 0.0f32); 4];
                 let mut clip_skin = [(0u32, 0.0f32); 4];
                 let (mut on_garment, mut on_trunk, mut on_leg) = (0.0, 0.0, 0.0);
