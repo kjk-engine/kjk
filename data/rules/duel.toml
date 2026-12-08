@@ -826,7 +826,56 @@ value = [125, 100, 80]
 labels = ["fast", "medium", "strong"]
 unit = "%"
 range = [50, 200]
-summary = "Bare-handed punches chain at {duel.speed.fists[0]:bare}% speed in the fast style (Flurry), {duel.speed.fists[1]:bare}% in the medium style (Critical Strike or none), and {duel.speed.fists[2]:bare}% in the strong style (Power Attack). Damage per punch scales with length so one round deals the same damage."
+summary = "A bare-handed character punches at {duel.speed.fists[0]:bare}% of the normal speed in the fast style (Flurry), {duel.speed.fists[1]:bare}% in the medium style (Critical Strike, or no style), and {duel.speed.fists[2]:bare}% in the strong style (Power Attack). The style's speed is the only speed a punch plays at. Flurry does not speed up punches a second time. A faster punch deals less damage, so a character deals the same damage over a round in every style."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::world::strikes"
+applies = ["kind:unarmed"]
+
+[fists]
+title = "Punch Chains"
+summary = "A bare-handed character who keeps punching throws two quick punches and then a finisher, as in Knights of the Old Republic II. The finisher is a longer blow. It plays one of Knights of the Old Republic II's three finisher animations for the character's style, at the style's speed. It strikes when the fist reaches the target in that animation."
+
+[fists.chain]
+name = "Punches Before a Finisher"
+type = "i32"
+value = 2
+unit = "punches"
+range = [1, 9]
+summary = "After {duel.fists.chain:bare} punches in a row, a bare-handed character's next punch is a finisher."
+source = "Knights of the Old Republic II's unarmed attack chain (jab, cross, finisher)"
+see = "sim::world::strikes"
+applies = ["kind:unarmed"]
+
+[fists.finisher_ms]
+name = "Finisher Length"
+type = "i32"
+value = 1467
+unit = "ms"
+range = [300, 3000]
+summary = "A finisher takes {duel.fists.finisher_ms} at the normal speed. It plays at the speed of the character's style, like the punches before it. A finisher in the fast style is over sooner, and one in the strong style takes longer. A longer finisher deals more damage, so a character deals the same damage over a round in every style."
+source = "the length of Knights of the Old Republic II's unarmed finisher animations (44 frames at 30 frames a second)"
+see = "sim::world::strikes"
+applies = ["kind:unarmed"]
+
+[fists.finisher_hit_ms]
+name = "Finisher Strike Times"
+type = "i32"
+value = [500, 500, 1167, 767, 933, 1167, 867, 833, 833]
+labels = ["fast 1", "fast 2", "fast 3", "medium 1", "medium 2", "medium 3", "strong 1", "strong 2", "strong 3"]
+unit = "ms"
+range = [0, 3000]
+summary = "Each finisher strikes when the fist reaches its target in its animation. At the normal speed, the fast style's three finishers strike {duel.fists.finisher_hit_ms[0]}, {duel.fists.finisher_hit_ms[1]} and {duel.fists.finisher_hit_ms[2]} into the finisher. The medium style's finishers strike {duel.fists.finisher_hit_ms[3]}, {duel.fists.finisher_hit_ms[4]} and {duel.fists.finisher_hit_ms[5]} in. The strong style's finishers strike {duel.fists.finisher_hit_ms[6]}, {duel.fists.finisher_hit_ms[7]} and {duel.fists.finisher_hit_ms[8]} in. The style's speed changes these times in the same proportion as the finisher's length."
+source = "the Hit events of Knights of the Old Republic II's animations g10a1, g10a2 and c10a4 (fast), c10a1, c10a2 and c10a3 (medium), and f10a3b, f10a3a and f10a3c (strong), in the S_Male02 and S_Male01 supermodels"
+see = "sim::world::strikes"
+applies = ["kind:unarmed"]
+
+[fists.chain_reset_ms]
+name = "Punch Chain Reset"
+type = "u64"
+value = 1800
+unit = "ms"
+range = [0, 10000]
+summary = "A bare-handed character who does not punch for {duel.fists.chain_reset_ms} starts the punch chain again from the first punch."
 source = "unarmed combat overhaul (2026-12-06)"
 see = "sim::world::strikes"
 applies = ["kind:unarmed"]
@@ -1309,6 +1358,18 @@ source = "unarmed combat overhaul (2026-12-06)"
 see = "sim::world::sabers"
 applies = ["kind:unarmed"]
 
+[kicks.bare_kick_height]
+name = "Bare-Handed Kick Height"
+type = "f32"
+value = [0.0, -0.25]
+labels = ["split", "air"]
+unit = "×"
+range = [-1.0, 1.0]
+summary = "A kick usually traces from the kicker's waist. A bare-handed split kick traces at {duel.kicks.bare_kick_height[0]:bare} of the kicker's height above the origin, which is level with the hips while the kicker is in the air. A bare-handed air kick traces at {duel.kicks.bare_kick_height[1]:bare} of that height, below the origin, where the kicking foot is."
+source = "unarmed combat overhaul (2026-12-06), measured against the clips' feet"
+see = "sim::world::sabers"
+applies = ["kind:unarmed"]
+
 [kicks.spin_window_ms]
 name = "Spin Kick Window"
 type = "u16"
@@ -1398,7 +1459,7 @@ see = "sim::world::sabers"
 
 [grab]
 title = "Grabs"
-summary = "Under both rule sets, a character with no weapon in hand grabs the enemy in front with the Saber throw/kata/ranged feat button. A ready blade parries the grab unless the defender is tired, staggered, or mid-swing; otherwise the victim makes a Fortitude save. A grab that holds plays one of Jedi Academy's three grapple finishers on both characters, capped to the clinch or finisher round damage. While a finisher plays, no other attack, Force power or script knocks either character down, pushes them or plays another animation on them, and Stamina does not refill."
+summary = "Under both rule sets, a character with no weapon in hand grabs the enemy in front of them with the Saber throw/kata/ranged feat button. An enemy who faces the grabber with a ready blade parries the grab. A blade is ready when it is a lit lightsaber or another melee weapon, and its holder is not tired, staggered or in the middle of a swing. A grab from behind is never parried. An enemy who does not parry makes a Fortitude save, and breaks free if the save succeeds. A grab that holds plays one of Jedi Academy's three grapple finishers on both characters. The finisher's blows deal at most the damage of a clinch or of a finisher, measured in parts of a round's damage. While a finisher plays, no other attack, Force power or script knocks either character down, pushes them or plays another animation on them, and Stamina does not refill."
 
 [grab.hurt_below_pct]
 name = "Hurt Enough for a Finisher"
@@ -1406,20 +1467,9 @@ type = "i32"
 value = 40
 unit = "%"
 range = [0, 100]
-summary = "A victim with less than {duel.grab.hurt_below_pct:bare}% of its maximum health counts as having an opening (-{duel.grab.opening_penalty:bare} on its Fortitude save) and takes the full finisher damage cap ({duel.grab.finisher_hundredths:bare} hundredths of a round). Bare-handed NPCs also grab only victims below this threshold."
+summary = "A victim with less than {duel.grab.hurt_below_pct:bare}% of its maximum health has an opening, and takes a -{duel.grab.opening_penalty:bare} penalty on its Fortitude save against the grab. If the grab holds, its blows deal up to the full finisher damage, which is {duel.grab.finisher_hundredths:bare} hundredths of a round's damage. A bare-handed enemy only tries to grab a victim below this health, and never one in front of it with a ready blade."
 source = "unarmed combat overhaul (2026-12-06)"
 see = "sim::world::grapples"
-applies = ["kind:unarmed"]
-
-[grab.uses]
-name = "Grab Stamina (total)"
-type = "i32"
-value = 25
-unit = "points"
-range = [0, 200]
-summary = "A connected bare-handed grab uses {duel.grab.uses:bare} Stamina in total ({duel.grab.miss_uses:bare} on attempt plus {duel.grab.hold_uses:bare} on connect)."
-source = "unarmed combat overhaul (2026-12-06)"
-see = "sim::combat::saber::duel::meter::grabbed"
 applies = ["kind:unarmed"]
 
 [grab.miss_uses]
@@ -1463,7 +1513,7 @@ unit = "points"
 range = [0, 20]
 summary = "A victim that is staggered, tired, below {duel.grab.hurt_below_pct:bare}% health, or grabbed from behind takes -{duel.grab.opening_penalty:bare} on its Fortitude save against the grab (non-stacking)."
 source = "unarmed combat overhaul (2026-12-06)"
-see = "sim::combat::grab::grab_save"
+see = "sim::combat::grab::grab_resisted"
 applies = ["kind:unarmed"]
 
 [grab.flank_below_pct]
@@ -1600,6 +1650,28 @@ unit = "units/s"
 range = [0.0, 600.0]
 summary = "The first and the third finisher throw the victim back from the grabber at {duel.grab.throw_speed:bare} units a second. The victim lands about 1.5 to 2 m away."
 source = "ours, lowered from Jedi Academy's 400 units a second (code/game/wp_saber.cpp:504) at the owner's request of 19 November 2026, so the victim lands about 1.5 to 2 m away rather than about 4 m"
+see = "sim::world::grapples"
+applies = ["kind:unarmed"]
+
+[grab.parry_push]
+name = "Parried Grab Recoil"
+type = "f32"
+value = 125.0
+unit = "units/s"
+range = [0.0, 600.0]
+summary = "A grabber whose grab is parried by a ready blade is pushed back at {duel.grab.parry_push:bare} units a second."
+source = "unarmed combat overhaul (2026-12-06), the same as the hardest kick's knockback"
+see = "sim::world::grapples"
+applies = ["kind:unarmed"]
+
+[grab.break_push]
+name = "Broken Grab Shove"
+type = "f32"
+value = 70.0
+unit = "units/s"
+range = [0.0, 600.0]
+summary = "A victim without the Force who breaks free of a grab shoves the grabber back at {duel.grab.break_push:bare} units a second. A victim with the Force pushes the grabber back and knocks them down instead."
+source = "unarmed combat overhaul (2026-12-06), half the finisher throw speed"
 see = "sim::world::grapples"
 applies = ["kind:unarmed"]
 

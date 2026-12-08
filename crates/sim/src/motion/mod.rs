@@ -30,7 +30,7 @@ use crate::input::{Command, buttons};
 use crate::math::{self, Vec3, dot, length, mad, normalize, scale};
 pub use anim::is_kick;
 pub use anim::is_run;
-pub use anim::{Anim, AnimInfo, AnimTable, Part, clip_speed, is_grapple};
+pub use anim::{Anim, AnimInfo, AnimTable, Part, clip_speed, clip_speed_with_rules, is_grapple};
 use anim::{Animator, Parts, play_flags};
 pub(crate) use anim::{is_knockdown, is_leap, is_special_move, is_spin, roll_playing};
 #[cfg(feature = "probes")]
@@ -1057,8 +1057,9 @@ impl Move<'_, '_> {
         self.on_shape = self.ground_flank && !self.at_flank_foot(self.ps.origin);
         let velocity = self.ps.velocity;
         if velocity[2] > 0.0 && dot(velocity, hit.normal) > self.rules.movement.air.thrown_off {
-            // A finisher's throw or hopping split kick flies in its own clip.
-            let thrown = anim::is_grapple(self.ps.legs.anim) || anim::is_kick(self.ps.legs.anim);
+            // A finisher's throw, or a bare-handed split kick's hop, flies in
+            // its own clip.
+            let thrown = anim::is_grapple(self.ps.legs.anim) || self.bare_kicking();
             if !thrown && self.cmd.forward >= 0 {
                 self.animator.legs_now(self.ps, Anim::BOTH_JUMP1);
                 self.ps.flags &= !motion_flags::JUMPED_BACK;
@@ -1116,9 +1117,16 @@ impl Move<'_, '_> {
         self.ps.ground = None;
     }
 
+    /// Whether the legs play a kick of a character with bare hands, whose
+    /// split kick hops (`duel::kicks::SPLIT_LIFT`) and keeps its clip in the
+    /// air and as it lands. A kick with a weapon falls and lands as JA's.
+    fn bare_kicking(&self) -> bool {
+        anim::is_kick(self.ps.legs.anim) && self.arms.as_deref().is_some_and(|arms| arms.kit.bare)
+    }
+
     /// The legs for leaving the ground without a jump.
     fn fall_legs(&mut self) {
-        if anim::is_kick(self.ps.legs.anim) && self.ps.legs.timer > 0 {
+        if self.bare_kicking() && self.ps.legs.timer > 0 {
             return;
         }
         if self.ps.velocity[2] <= 0.0 && self.ps.flags & motion_flags::JUMP_PRESSED == 0 {
@@ -1176,7 +1184,7 @@ impl Move<'_, '_> {
         let legs = self.ps.legs;
         let held = (anim::in_special_jump(legs.anim)
             || anim::is_grapple(legs.anim)
-            || anim::is_kick(legs.anim))
+            || self.bare_kicking())
             && legs.timer > 0;
         if !rolling && !held && self.ps.in_air_anim {
             let anim = if self.ps.flags & motion_flags::JUMPED_BACK != 0 {

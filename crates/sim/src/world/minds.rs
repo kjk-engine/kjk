@@ -39,7 +39,7 @@ use collision::UNIT;
 
 use super::{
     Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Static, door_states, faction_of,
-    held_with_rules, sheet_of,
+    grapples, held_with_rules, sheet_of,
 };
 use crate::combat::ai::FeatUse;
 use crate::combat::ai::{self, Cast, Mind, Task};
@@ -143,6 +143,9 @@ struct Seen {
     /// (standing on the ground, not down, held or in a saber lock): a mind
     /// with bare hands under the Advanced rules grabs it (`grapples`).
     hurt: bool,
+    /// Hurt, yet holding a ready blade that parries a grab from in front
+    /// (`grapples::blade_ready`). Worked out only for a hurt one.
+    parries: bool,
 }
 
 impl Seen {
@@ -493,6 +496,12 @@ pub(super) fn think(
             let tag = object
                 .and_then(|object| object.facts.as_ref())
                 .map_or("", |facts| facts.tag.as_str());
+            let hurt_below = rulebook.duel.grab.hurt_below_pct;
+            let hurt = grapples::health_vs(&fighting.0, &sheet, hurt_below).is_lt()
+                && player.0.ground.is_some()
+                && !fighting.0.saber.floored()
+                && fighting.0.grapple.is_none()
+                && fighting.0.saber.lock.is_none();
             Seen {
                 id: id.0,
                 ps: player.0,
@@ -561,12 +570,15 @@ pub(super) fn think(
                 charging_at: fighting.0.mind.pace.charging_at(),
                 shot_at: fighting.0.shooting.fired_at,
                 used_at: fighting.0.mind.used_at,
-                hurt: i64::from(fighting.0.hp) * 100
-                    < i64::from(sheet.max_hp) * 100 * i64::from(rulebook.duel.grab.hurt_below_pct)
-                    && player.0.ground.is_some()
-                    && !fighting.0.saber.floored()
-                    && fighting.0.grapple.is_none()
-                    && fighting.0.saber.lock.is_none(),
+                hurt,
+                parries: hurt
+                    && grapples::blade_ready(
+                        &fighting.0,
+                        &sheet,
+                        fighting.0.saber.duel.tired(),
+                        now,
+                        rulebook,
+                    ),
                 still: crate::stealth::pace_with_rules(player.0.velocity, rulebook).0,
                 size: object
                     .and_then(|object| object.facts.as_ref())
@@ -1390,6 +1402,7 @@ pub(super) fn think(
                             rulebook,
                         ),
                         &entry,
+                        ps.origin,
                         unarmed && !beast && !kotor && grab_ready,
                     ),
                 };
@@ -2875,11 +2888,13 @@ fn scene_attack(
 /// A mind with bare hands under the Advanced rules (`grabs`) grabs a
 /// humanoid target below `grab::HURT_BELOW_PCT` of its health where it
 /// would punch it: alt attack in place of attack (`grapples`). It never
-/// grabs a healthy one. A mind that cannot grab now (`grabs` false: too
-/// little Stamina, its weapon timer running) punches instead.
-fn grab_if_hurt(mut command: Command, target: &Seen, grabs: bool) -> Command {
+/// grabs a healthy one, nor one in front of it (at `from`) whose ready
+/// blade would parry the grab. A mind that cannot grab now (`grabs` false:
+/// too little Stamina, its weapon timer running) punches instead.
+fn grab_if_hurt(mut command: Command, target: &Seen, from: Vec3, grabs: bool) -> Command {
     let punches = command.buttons & buttons::ATTACK != 0;
-    if grabs && punches && target.hurt && !target.beast && !target.droid {
+    let parried = target.parries && !grapples::behind(&target.ps, from);
+    if grabs && punches && target.hurt && !parried && !target.beast && !target.droid {
         command.buttons &= !buttons::ATTACK;
         command.holds |= crate::input::holds::GRAB;
     }

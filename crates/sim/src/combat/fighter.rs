@@ -390,25 +390,53 @@ fn decode_delivery(input: &mut Reader) -> Result<Delivery, DecodeError> {
     Delivery::from_index(input.u8()?).ok_or(input.invalid("event weapon", at))
 }
 
-/// The attack button as punches with bare hands read it under the Advanced
-/// rules (`world::strikes`): whether it was held on the step before, and
-/// whether it was pressed during a punch, so the next punch follows it.
+/// The attack button as bare hands read it (`world::strikes`): whether it
+/// was held on the step before, and whether it was pressed during a punch,
+/// so the next punch follows it. Also the chain the punches make: how many
+/// plain punches it has thrown since its last finisher (`count`), which of
+/// its style's finishers the punch under way is (`finisher`, 1 to
+/// `FINISHERS`, 0 for a plain punch, `rules::duel::fists`), and the style it
+/// is thrown in (`style`, `Melee::fist_style`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Fists {
     pub held: bool,
     pub queued: bool,
+    pub finisher: u8,
+    pub style: u8,
+    pub count: u8,
 }
 
 impl Fists {
+    /// The styles a punch is thrown in (`Melee::fist_style`).
+    pub const STYLES: u8 = 3;
+    /// The finishers each style throws (two bits).
+    pub const FINISHERS: u8 = 3;
+    /// The most plain punches a chain counts (two bits).
+    const COUNTS: u8 = 4;
+
+    /// Whether the punch under way is a finisher.
+    pub fn finishing(self) -> bool {
+        self.finisher > 0
+    }
+
     fn code(self) -> u8 {
-        u8::from(self.held) | u8::from(self.queued) << 1
+        let flags = u8::from(self.held) | u8::from(self.queued) << 1;
+        flags | self.style << 2 | self.count << 4 | self.finisher << 6
     }
 
     fn decode(code: u8) -> Option<Fists> {
-        (code < 4).then_some(Fists {
-            held: code & 1 != 0,
-            queued: code & 2 != 0,
-        })
+        let style = (code >> 2) & 0b11;
+        let count = (code >> 4) & 0b11;
+        let finisher = code >> 6;
+        (style < Self::STYLES && count < Self::COUNTS && finisher <= Self::FINISHERS).then_some(
+            Fists {
+                held: code & 1 != 0,
+                queued: code & 2 != 0,
+                finisher,
+                style,
+                count,
+            },
+        )
     }
 }
 

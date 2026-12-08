@@ -356,7 +356,7 @@ fn no_party_grab_without_friendly_fire() -> Result<String, String> {
 }
 
 /// Under JA's rules, bare hands can grab too (at 0 Stamina cost).
-fn no_grab_under_ja_rules() -> Result<String, String> {
+fn grab_under_ja_rules() -> Result<String, String> {
     let ticks = grab_with("ja", ("fists", ""), HURT, "", ("", ""), 2_000)?;
     let grabbed = played(&ticks, 0, Anim::BOTH_KYLE_GRAB);
     check(grabbed, format!("JA's rules: the grab plays {grabbed}"))
@@ -380,6 +380,51 @@ fn grab_on_a_slope() -> Result<String, String> {
             level_within(reach),
             grab::HEIGHT_UNITS
         ),
+    )
+}
+
+/// Seat 0 grabs seat 1, who lit its lightsaber with a press of attack and
+/// stands at full Stamina, facing the grabber or turned away from it
+/// (`away`). Whether seat 1 parried (`Move::K1_T_`), whether the grab
+/// held, and whether seat 0 stumbled.
+fn grab_a_blade(away: bool) -> Result<(bool, bool, bool), String> {
+    let table = duel_anims(&Missing::None)?;
+    let reach = table.get(Anim::BOTH_KYLE_GRAB).length_ms() + grab::REACH_LEFT_MS[0];
+    let points = rules::duel::meters::POINTS_MAX;
+    let turn = if away { " t1=180" } else { "" };
+    let ticks = play(&format!(
+        "scenario probe\nrules advanced\nseed 7\n\
+         fighter 0 fists x=0 defence=2 tiers=2 fp=100 hp={MAX_HP}\n\
+         fighter 1 medium x=40 yaw=180 defence=2 tiers=2 fp=0 hp={MAX_HP}\n\
+         sheet 0 bab=40\nbegin\nwound 1 {HURT}\ntick 1 b1=attack{turn}\ntick 200{turn}\n\
+         duel 0 points={points}\nduel 1 points={points}\n\
+         tick 1 b0=grab{turn}\ntick {}{turn}\n",
+        steps(reach + 1_000),
+    ))?;
+    let parried = states(&ticks, 1)
+        .iter()
+        .any(|(_, f)| f.saber.current_move == crate::combat::saber::Move::K1_T_);
+    let held = states(&ticks, 1).iter().any(|(_, f)| f.grapple.is_some());
+    Ok((parried, held, played(&ticks, 0, Anim::BOTH_KYLE_MISS)))
+}
+
+/// A victim that faces the grabber with a lit lightsaber, rested and not
+/// swinging, parries the grab: the grab does not hold, and the grabber
+/// recoils into the stumble.
+fn ready_blade_parries_grab() -> Result<String, String> {
+    let (parried, held, stumbled) = grab_a_blade(false)?;
+    check(
+        parried && !held && stumbled,
+        format!("a ready blade in front: parried {parried}, held {held}, stumbled {stumbled}"),
+    )
+}
+
+/// The same victim grabbed from behind does not parry, and the grab holds.
+fn grab_from_behind_passes_blade() -> Result<String, String> {
+    let (parried, held, _) = grab_a_blade(true)?;
+    check(
+        !parried && held,
+        format!("a ready blade, grabbed from behind: parried {parried}, held {held}"),
     )
 }
 
@@ -860,7 +905,7 @@ fn enemy_never_grabs_healthy_target() -> Result<String, String> {
 }
 
 /// Under JA's rules a bare-handed enemy grabs a hurt target too.
-fn no_new_moves_under_ja_rules() -> Result<String, String> {
+fn enemy_grabs_under_ja_rules() -> Result<String, String> {
     let (grabbed, punched) = enemy_against("ja", HURT)?;
     check(
         grabbed && punched,
@@ -1101,7 +1146,7 @@ fn finisher_three_throws_marked_victim_limp() -> Result<String, String> {
 type Probe = (&'static str, fn() -> Result<String, String>);
 
 pub fn probes() -> Checks {
-    let all: [Probe; 32] = [
+    let all: [Probe; 34] = [
         ("kicked_victim_stays_held", kicked_victim_stays_held),
         (
             "finisher_three_throws_marked_victim_limp",
@@ -1131,7 +1176,7 @@ pub fn probes() -> Checks {
             "no_neutral_friendly_or_plot_grab",
             no_neutral_friendly_or_plot_grab,
         ),
-        ("no_grab_under_ja_rules", no_grab_under_ja_rules),
+        ("grab_under_ja_rules", grab_under_ja_rules),
         ("no_grab_with_weapon", no_grab_with_weapon),
         ("grab_on_a_slope", grab_on_a_slope),
         ("finisher_blows_full_damage", finisher_blows_full_damage),
@@ -1157,7 +1202,12 @@ pub fn probes() -> Checks {
             "enemy_never_grabs_healthy_target",
             enemy_never_grabs_healthy_target,
         ),
-        ("no_new_moves_under_ja_rules", no_new_moves_under_ja_rules),
+        ("enemy_grabs_under_ja_rules", enemy_grabs_under_ja_rules),
+        ("ready_blade_parries_grab", ready_blade_parries_grab),
+        (
+            "grab_from_behind_passes_blade",
+            grab_from_behind_passes_blade,
+        ),
     ];
     all.into_iter().map(|(name, run)| (name, run())).collect()
 }

@@ -1,7 +1,7 @@
 sim = "unarmed controls, chained punches, kicks, grabs, and guards under both rulesets"
 
 [formats]
-snapshot = "a fighter carries its unarmed kick and grab state (`Fighter::unarmed`: `kick_held`, `kick_guard_until`, `stagger_guard_until`, `grab_guard_until`, `kick_charge_ms`, `kick_power_ms`)."
+snapshot = "a fighter carries its unarmed kick and grab state (`Fighter::unarmed`: `kick_held` and the kick's direction (`kick_dir`) in one byte, `kick_guard_until`, `stagger_guard_until`, `grab_guard_until`, `kick_charge_ms`, `kick_power_ms`). The byte of `Fighter::fists` also carries the punch chain: which of its style's three finishers the punch under way is, if it is one, the style it is thrown in, and how many plain punches came before it. A grapple's flags carry whether its blows deal the full finisher damage (`Grapple::finisher_cap`). The saber duel's old kick flag and kick guard time are retired. Their slots stay in the snapshot and are written blank."
 
 [migrations]
-snapshot = "an old snapshot has no unarmed kick/grab state, so `Fighter::unarmed` defaults to zeroed guards and uncharged kicks."
+snapshot = "an old snapshot has no unarmed kick/grab state, so `Fighter::unarmed` defaults to zeroed guards and uncharged kicks. Its `Fighter::fists` byte reads as a plain punch in the fast style with no punches before it. Its grapples use the clinch damage. Its saber duel's kick flag and kick guard time are read and dropped."

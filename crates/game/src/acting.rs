@@ -45,6 +45,7 @@ use std::sync::Arc;
 use asset_odyssey::anim::AnimationIr;
 use bevy::prelude::*;
 use sim::combat::death::DIE;
+use sim::combat::fighter::Fists;
 use sim::combat::idle::{Acting, FIRE_AND_FORGET};
 use sim::script::effects::blows;
 
@@ -528,199 +529,252 @@ pub fn baton_names() -> impl Iterator<Item = (u16, String)> {
         .map(|(animation, name)| (animation, name.to_string()))
 }
 
-/// KOTOR's unarmed martial arts finishers (`UNARMED`..`UNARMED + 12`),
-/// played as the 3rd-hit finisher after a JA jab-cross chain:
-/// Fast = crisp martial strikes (`g10a1`, `g10a2`, `c10a4`),
-/// Medium = Echani Unarmed Complex (`c10a1`, `c10a2`, `c10a3`),
-/// Strong = Power Attack finishers (`f10a3b`, `f10a3a`, `powerpunch`),
-/// K1 fallback (`g8a1`, `g8a2`), and martial kick charge wind-up (`g10w1`).
+/// KOTOR's unarmed clips, from `UNARMED`. KOTOR 2's finishers come first,
+/// three for each style: fast (`g10a1`, `g10a2`, `c10a4`), medium, from the
+/// Echani unarmed complex (`c10a1`, `c10a2`, `c10a3`), and strong
+/// (`f10a3b`, `f10a3a`, `f10a3c`), in the order of
+/// `rules::duel::fists::FINISHER_HIT_MS`. KOTOR's own two unarmed strikes
+/// (`g8a1`, `g8a2`, `UNARMED_FALLBACK`) stand in where a game lacks them.
+/// KOTOR 2's unarmed wind-up (`g10w1`, `UNARMED_CHARGE`) is the pose a
+/// charging kick draws its arms back to.
 pub const UNARMED: u16 = 4810;
+const UNARMED_FALLBACK: u16 = UNARMED + 9;
 const UNARMED_CHARGE: u16 = UNARMED + 11;
 const UNARMED_COUNT: u16 = 12;
 
-/// How long the karate-chop charge arms blend out over the JA kick (seconds).
+/// How far into the wind-up clip a full kick charge holds the arms (a part
+/// of the clip's length).
+const CHARGE_POSE: f32 = 0.45;
+/// How fast the wind-up plays on while a released kick fades it out.
+const CHARGE_RELEASE_SPEED: f32 = 0.35;
+/// How long the wind-up fades out over the kick once it is released
+/// (seconds).
 const CHARGE_RELEASE_BLEND: f32 = 0.30;
+/// The slowest and the fastest a finisher's clip plays, so that its fist
+/// meets the target when the sim's finisher strikes.
+const FINISHER_SPEEDS: [f32; 2] = [0.7, 1.4];
+/// The shortest fade into a finisher, and the shortest out of it (seconds).
+const FINISHER_FADES: [f32; 2] = [0.08, 0.18];
 
-/// KOTOR's unarmed martial arts attack clips (`UNARMED`).
+/// KOTOR's unarmed clips (`UNARMED`).
 pub fn unarmed_names() -> impl Iterator<Item = (u16, String)> {
     [
-        (UNARMED, "g10a1"),
-        (UNARMED + 1, "g10a2"),
-        (UNARMED + 2, "c10a4"),
-        (UNARMED + 3, "c10a1"),
-        (UNARMED + 4, "c10a2"),
-        (UNARMED + 5, "c10a3"),
-        (UNARMED + 6, "f10a3b"),
-        (UNARMED + 7, "f10a3a"),
-        (UNARMED + 8, "powerpunch"),
-        (UNARMED + 9, "g8a1"),
-        (UNARMED + 10, "g8a2"),
-        (UNARMED_CHARGE, "g10w1"),
+        "g10a1", "g10a2", "c10a4", "c10a1", "c10a2", "c10a3", "f10a3b", "f10a3a", "f10a3c", "g8a1",
+        "g8a2", "g10w1",
     ]
     .into_iter()
-    .map(|(animation, name)| (animation, name.to_string()))
+    .zip(UNARMED..UNARMED + UNARMED_COUNT)
+    .map(|(name, animation)| (animation, name.to_string()))
 }
 
-/// A retargeted body's bare-handed martial arts chain:
-/// - Hits 1 and 2 of each combo use clean JA jab/cross (`BOTH_MELEE1`/`BOTH_MELEE2`).
-/// - Hit 3 triggers a complete, uninterrupted KOTOR 2 martial finisher for the
-///   active style (`Fast` / `Medium` / `Strong`), letting it finish smoothly
-///   before resetting to jab-cross so clips never chop or jitter.
-/// - Holding Kick past the tap window plays the martial wind-up (`g10w1`),
-///   and releasing into the JA kick blends the upper-body karate-chop arms out
-///   over `CHARGE_RELEASE_BLEND` while the lower body fires the JA kick.
+/// A finisher the sim threw (`Fists::finisher`): its clip, when it began
+/// (sim ms, `Fighter::punched_at`), how long the sim's finisher lasts and
+/// when it strikes (ms into it, `strikes::finisher_timing`).
+#[derive(Clone, Copy)]
+struct Finisher {
+    clip: u16,
+    from: f64,
+    length_ms: i32,
+    hit_ms: u16,
+}
+
+/// A retargeted body's bare hands, drawn over its JA pose. The first
+/// punches of a chain are JA's jab and cross, which the pose plays. The
+/// finisher the sim throws after them (`rules::duel::fists`) plays one of
+/// KOTOR 2's three finishers for its style, picked by when it began, so a
+/// replay draws the same one. The clip plays at the speed that brings its
+/// fist to the target when the sim's blow strikes, and fades out to the
+/// pose as the sim's finisher ends. Pain, a fall, a stun or a kick cut it
+/// off, and it fades out over `BATON_BLEND`. A body that starts or stops
+/// moving moves the finisher from its whole body to its upper body, or
+/// back, over the same time.
+///
+/// A charging kick (`Unarmed::kick_charge_ms`) draws the arms back into
+/// KOTOR 2's wind-up, further the longer it charges. The wind-up fades in
+/// over the quick kick's window, and fades out over the kick once it is
+/// released (`CHARGE_RELEASE_BLEND`).
 #[derive(Default, Clone, Copy)]
 pub struct UnarmedSwings {
+    /// The punch last seen begin (`Fighter::punched_at`).
     punched_at: u64,
-    /// Beats into the current jab (0) -> cross (1) -> finisher (2) chain.
-    combo: u8,
-    /// Rotation index among the 3 finishers of the active style.
-    finisher_idx: u8,
-    /// Active KOTOR finisher: `(clip_id, started_ms, play_speed)`.
-    current: Option<(u16, f64, f32)>,
+    current: Option<Finisher>,
+    /// When (sim ms) the finisher was cut off.
     cut: Option<f64>,
+    /// The kick charge last seen (ms), none while pain, a fall or a stun
+    /// holds it up.
     charge_ms: u16,
-    /// When a charged kick releases, `(released_ms, charge_frac)` so upper-body
-    /// karate-chop arms fade smoothly into the JA kick instead of snapping.
-    charge_release: Option<(f64, f32)>,
-    moving: bool,
+    /// When (sim ms) a charged kick was released, and how long it had
+    /// charged (ms).
+    charge_release: Option<(f64, u16)>,
+    /// Whether it moves, and since when (sim ms).
+    moving: (bool, f64),
 }
 
 impl UnarmedSwings {
-    /// Follows `fighter` while bare-handed at `ms` (sim ms). `style` is
-    /// `0` (Fast), `1` (Medium), or `2` (Strong).
+    /// Follows `fighter` (as its later snapshot has it), its hands `bare`
+    /// or not, `moving` or not, its legs kicking or not, at `ms` (sim ms).
     pub fn follow(
         &mut self,
         fighter: Option<&sim::combat::Fighter>,
         bare: bool,
-        style: u8,
-        moving: bool,
-        kicking: bool,
+        (moving, kicking): (bool, bool),
         ms: f64,
     ) {
         let Some(fighter) = fighter.filter(|f| f.alive() && bare) else {
             *self = UnarmedSwings::default();
             return;
         };
-        self.moving = moving;
-        let [tap_ms, full_ms] = rules::duel::kicks::CHARGE_MS;
-        let prev_charge = self.charge_ms;
-        self.charge_ms = if kicking {
-            0
-        } else {
-            fighter.unarmed.kick_charge_ms
-        };
-        if kicking && prev_charge >= tap_ms {
-            let frac = (f32::from(prev_charge - tap_ms) / f32::from((full_ms - tap_ms).max(1)))
-                .clamp(0.0, 1.0);
-            self.charge_release = Some((ms, frac));
-        } else if !kicking {
-            self.charge_release = None;
-        }
-        if kicking || self.charge_ms > 0 {
-            self.current = None;
-            self.cut = None;
-            self.combo = 0;
-            self.punched_at = fighter.punched_at;
-            return;
-        }
-        if self.punched_at != 0 && ms - (self.punched_at as f64) > 1800.0 {
-            self.combo = 0;
-        }
-        if let Some((_, from, speed)) = self.current
-            && (((ms - from) / 1000.0) as f32) * speed >= 1.35
-        {
-            self.current = None;
-        }
-        if fighter.punched_at != 0 && fighter.punched_at != self.punched_at {
-            self.punched_at = fighter.punched_at;
-            if self.current.is_none() {
-                if self.combo < 2 {
-                    self.combo += 1;
-                } else {
-                    self.combo = 0;
-                    let idx = usize::from(style.min(2));
-                    let base = UNARMED + (idx as u16) * 3;
-                    let speed = match idx {
-                        0 => 1.08,
-                        2 => 0.92,
-                        _ => 1.0,
-                    };
-                    let clip = base + u16::from(self.finisher_idx % 3);
-                    self.finisher_idx = self.finisher_idx.wrapping_add(1);
-                    self.current = Some((clip, ms, speed));
-                    self.cut = None;
-                }
-            }
+        if moving != self.moving.0 {
+            self.moving = (moving, ms);
         }
         let held_up = fighter.pain_until as f64 > ms
             || fighter.saber.floored()
             || fighter.force.stunned(ms as u64);
-        if held_up && self.current.is_some() && self.cut.is_none() {
+        if kicking && self.charge_ms > 0 {
+            self.charge_release = Some((ms, self.charge_ms));
+        } else if !kicking {
+            self.charge_release = None;
+        }
+        self.charge_ms = match kicking || held_up {
+            true => 0,
+            false => fighter.unarmed.kick_charge_ms,
+        };
+        if fighter.punched_at != 0 && fighter.punched_at != self.punched_at {
+            self.punched_at = fighter.punched_at;
+            let fists = fighter.fists;
+            if fists.finishing() {
+                let (length_ms, hit_ms) = sim::strikes::finisher_timing(fists, &rules::DEFAULTS);
+                let per_style = Fists::FINISHERS;
+                let clip = UNARMED
+                    + u16::from(fists.style.min(Fists::STYLES - 1) * per_style)
+                    + u16::from(fists.finisher.min(per_style) - 1);
+                let from = fighter.punched_at as f64;
+                self.current = Some(Finisher {
+                    clip,
+                    from,
+                    length_ms,
+                    hit_ms,
+                });
+                self.cut = None;
+            }
+        }
+        let interrupted = kicking || held_up || self.charge_ms > 0 || !fighter.fists.finishing();
+        if interrupted && self.current.is_some() && self.cut.is_none() {
             self.cut = Some(ms);
         }
     }
 
-    /// The martial arts clips at `ms` (sim ms), laid in order over the pose.
-    pub fn shown<'a>(&self, bound: &'a Bound, ms: f64) -> Vec<(&'a Animator, f32, f32)> {
-        let find = |wanted: u16| bound.iter().find(|(a, _)| *a == wanted).map(|(_, c)| c);
-        let [tap_ms, full_ms] = rules::duel::kicks::CHARGE_MS;
-        if self.charge_ms >= tap_ms {
-            if let Some(anim) = find(UNARMED_CHARGE).or_else(|| find(UNARMED + 6)) {
-                let frac = (f32::from(self.charge_ms - tap_ms)
-                    / f32::from((full_ms - tap_ms).max(1)))
-                .clamp(0.0, 1.0);
-                let at = (anim.length() * 0.45 * frac).min(anim.length());
-                let weight = (frac * 3.0).clamp(0.25, 1.0);
-                return vec![(anim, at, weight)];
-            }
+    /// The finisher's or the wind-up's clips at `ms` (sim ms), laid in
+    /// order over the pose.
+    pub fn shown<'a>(&self, bound: &'a Bound, ms: f64) -> [Option<(&'a Animator, f32, f32)>; 2] {
+        let find = |wanted: u16| clip_of(bound, wanted);
+        let since = |from: f64| ((ms - from) / 1000.0).max(0.0) as f32;
+        if self.charge_ms > 0
+            && let Some(anim) = find(UNARMED_CHARGE)
+        {
+            let (at, weight) = wind_up(anim, self.charge_ms);
+            return self.layers(bound, UNARMED_CHARGE, at, weight, ms);
         }
-        if let Some((released_ms, frac)) = self.charge_release {
-            let elapsed = ((ms - released_ms) / 1000.0).max(0.0) as f32;
-            if elapsed < CHARGE_RELEASE_BLEND
-                && let Some(anim) = find(UNARMED_CHARGE + UPPER).or_else(|| find(UNARMED_CHARGE))
-            {
-                let at = (anim.length() * 0.45 * frac + elapsed * 0.35).min(anim.length());
-                let weight = (1.0 - elapsed / CHARGE_RELEASE_BLEND).clamp(0.0, 1.0);
-                return vec![(anim, at, weight)];
-            }
+        if let Some((released, charge_ms)) = self.charge_release
+            && since(released) < CHARGE_RELEASE_BLEND
+            && let Some(anim) = find(UNARMED_CHARGE)
+        {
+            let elapsed = since(released);
+            let (at, weight) = wind_up(anim, charge_ms);
+            let at = at + elapsed * CHARGE_RELEASE_SPEED;
+            let weight = weight * (1.0 - elapsed / CHARGE_RELEASE_BLEND);
+            // The legs kick, so the wind-up stays on the upper body.
+            let upper = find(UNARMED_CHARGE + UPPER).unwrap_or(anim);
+            return [Some((upper, at.min(anim.length()), weight)), None];
         }
-        let resolve = |wanted: u16| -> Option<&'a Animator> {
-            let primary = if self.moving {
-                find(wanted + UPPER).or_else(|| find(wanted))
-            } else {
-                find(wanted)
-            };
-            primary.or_else(|| {
-                let fb = UNARMED + 9 + ((wanted - UNARMED) % 2);
-                if self.moving {
-                    find(fb + UPPER).or_else(|| find(fb))
-                } else {
-                    find(fb)
-                }
-            })
+        let Some(finisher) = self.current else {
+            return [None, None];
         };
-        let Some((clip, from, speed)) = self.current else {
-            return Vec::new();
+        let fallback = UNARMED_FALLBACK + (finisher.clip - UNARMED) % 2;
+        let clip = match find(finisher.clip) {
+            Some(_) => finisher.clip,
+            None => fallback,
         };
-        let at = (((ms - from) / 1000.0).max(0.0) as f32) * speed;
-        let Some(anim) = resolve(clip).filter(|a| at < a.length()) else {
-            return Vec::new();
+        let Some(anim) = find(clip) else {
+            return [None, None];
         };
-        let fade_in = anim.transition().min(BATON_BLEND).max(0.08);
-        let fade_out = anim.transition().max(0.18);
-        let ending = ((anim.length() - at) / fade_out).clamp(0.0, 1.0);
-        let mut weight = (at / fade_in).min(1.0) * ending;
+        let length = finisher.length_ms as f32 / 1000.0;
+        let hit = f32::from(finisher.hit_ms) / 1000.0;
+        let clip_hit = (anim.clip().events.iter())
+            .find(|(_, name)| name.eq_ignore_ascii_case("hit"))
+            .map(|(at, _)| *at)
+            .filter(|_| hit > 0.0);
+        let speed = match clip_hit {
+            Some(clip_hit) => clip_hit / hit,
+            None => anim.length() / length.max(f32::EPSILON),
+        };
+        let speed = speed.clamp(FINISHER_SPEEDS[0], FINISHER_SPEEDS[1]);
+        let elapsed = since(finisher.from);
+        let end = length.min(anim.length() / speed);
+        if elapsed >= end {
+            return [None, None];
+        }
+        let [least_in, least_out] = FINISHER_FADES;
+        let fade_in = anim.transition().clamp(least_in, BATON_BLEND.max(least_in));
+        let fade_out = anim.transition().max(least_out);
+        let mut weight = (elapsed / fade_in).min(1.0) * ((end - elapsed) / fade_out).min(1.0);
         if let Some(cut) = self.cut {
-            let left = 1.0 - (((ms - cut) / 1000.0).max(0.0) as f32 / BATON_BLEND).min(1.0);
-            weight *= left;
+            weight *= 1.0 - (since(cut) / BATON_BLEND).min(1.0);
         }
-        if weight > 0.0 {
-            vec![(anim, at, weight)]
-        } else {
-            Vec::new()
-        }
+        self.layers(bound, clip, elapsed * speed, weight, ms)
     }
+
+    /// Clip `wanted` at `at` (seconds) and `weight` over the pose: on the
+    /// whole body while it stands, on the upper body (`UPPER`) while it
+    /// moves, and both while it changes from one to the other. The upper
+    /// body stays at `weight` throughout, and the legs fade between the
+    /// clip's and the pose's.
+    fn layers<'a>(
+        &self,
+        bound: &'a Bound,
+        wanted: u16,
+        at: f32,
+        weight: f32,
+        ms: f64,
+    ) -> [Option<(&'a Animator, f32, f32)>; 2] {
+        let find = |wanted: u16| clip_of(bound, wanted);
+        let (moving, since) = self.moving;
+        let changed = (((ms - since) / 1000.0) as f32 / BATON_BLEND).clamp(0.0, 1.0);
+        let upper = find(wanted + UPPER);
+        let upper_share = match (upper, moving) {
+            (None, _) => 0.0,
+            (Some(_), true) => changed,
+            (Some(_), false) => 1.0 - changed,
+        };
+        let (whole, over) = layer_weights(weight, upper_share);
+        let layer = |clip: Option<&'a Animator>, weight: f32| {
+            clip.filter(|_| weight > 0.0).map(|clip| (clip, at, weight))
+        };
+        [layer(find(wanted), whole), layer(upper, over)]
+    }
+}
+
+/// A clip laid at `weight`, `upper_share` of it on the upper body alone:
+/// the weights of the whole clip and of the upper clip laid over it. The
+/// legs take the whole clip's weight, and the upper body, under both,
+/// takes `weight`.
+fn layer_weights(weight: f32, upper_share: f32) -> (f32, f32) {
+    let whole = weight * (1.0 - upper_share);
+    let over = match whole < 1.0 {
+        true => 1.0 - (1.0 - weight) / (1.0 - whole),
+        false => 0.0,
+    };
+    (whole, over)
+}
+
+/// The wind-up a kick charge of `charge_ms` draws (`duel::kicks::CHARGE_MS`):
+/// how far into `anim` (seconds), further the longer it charges, and how
+/// much over the pose, fading in over the quick kick's window.
+fn wind_up(anim: &Animator, charge_ms: u16) -> (f32, f32) {
+    let [tap_ms, full_ms] = rules::duel::kicks::CHARGE_MS;
+    let share = (f32::from(charge_ms) / f32::from(full_ms.max(1))).clamp(0.0, 1.0);
+    let weight = (f32::from(charge_ms) / f32::from(tap_ms.max(1))).min(1.0);
+    (anim.length() * CHARGE_POSE * share, weight)
 }
 
 /// A baton swing as drawn over the JA pose: KOTOR's clip on the torso and
@@ -894,7 +948,7 @@ impl BatonSwings {
 
     /// The swings' clips at `ms` (sim ms), laid in order over the pose.
     pub fn shown<'a>(&self, bound: &'a Bound, ms: f64) -> Vec<(&'a Animator, f32, f32)> {
-        let clip = |wanted: u16| bound.iter().find(|(a, _)| *a == wanted).map(|(_, c)| c);
+        let clip = |wanted: u16| clip_of(bound, wanted);
         self.swings_at(ms, |wanted| {
             clip(wanted).map(|clip| (clip.length(), clip.transition()))
         })
@@ -902,6 +956,83 @@ impl BatonSwings {
         .filter_map(|(wanted, at, weight)| Some((clip(wanted)?, at, weight)))
         .collect()
     }
+}
+
+/// The bare hands' probes (`kjk sim probes --only "unarmed swing view"`):
+/// a plain punch draws no finisher. A finisher plays the clip of the
+/// finisher the sim picked for its style (`Fists::finisher`), in the order
+/// of `rules::duel::fists::FINISHER_HIT_MS`. A kick cuts the finisher off.
+/// While a body changes between standing and moving, its upper body keeps
+/// the clip's weight.
+#[cfg(feature = "probes")]
+pub fn unarmed_swing_probes() -> sim::probe::Checks {
+    use sim::combat::Fighter;
+    use sim::probe::check;
+    // The sim begins a punch at `at` (sim ms), finisher `finisher` of
+    // `style` (0 for a plain punch), and the view follows it.
+    let punch = |at: u64, finisher: u8, style: u8| {
+        let mut fighter = Fighter::fresh(10, 0);
+        fighter.punched_at = at;
+        fighter.fists.finisher = finisher;
+        fighter.fists.style = style;
+        let mut swings = UnarmedSwings::default();
+        swings.follow(Some(&fighter), true, (false, false), at as f64);
+        (swings, fighter)
+    };
+    let (plain, _) = punch(1000, 0, 1);
+    let (strong, fighter) = punch(2000, 3, 2);
+    // The clip each style's finishers play: fast, medium and strong.
+    let names: std::collections::HashMap<u16, String> = unarmed_names().collect();
+    let played = |finisher: u8, style: u8| {
+        let clip = punch(2000, finisher, style).0.current.map(|f| f.clip);
+        clip.and_then(|clip| names.get(&clip).cloned())
+    };
+    let picked = [(1, 0), (3, 0), (2, 1), (1, 2), (3, 2)].map(|(n, style)| played(n, style));
+    let wanted = ["g10a1", "c10a4", "c10a2", "f10a3b", "f10a3c"].map(|name| Some(name.into()));
+    // A kick 300 ms in cuts the finisher off.
+    let mut kicked = strong;
+    kicked.follow(Some(&fighter), true, (false, true), 2300.0);
+    let weight = 0.8;
+    let weights = [0.0, 0.5, 1.0].map(|share| layer_weights(weight, share));
+    // The upper body takes both layers, one laid over the other.
+    let upper = |(whole, over): (f32, f32)| 1.0 - (1.0 - whole) * (1.0 - over);
+    vec![
+        (
+            "plain_punch_draws_no_finisher",
+            check(
+                plain.current.is_none(),
+                format!(
+                    "a plain punch: finisher {:?}",
+                    plain.current.map(|f| f.clip)
+                ),
+            ),
+        ),
+        (
+            "finisher_plays_the_picked_clip",
+            check(
+                picked == wanted,
+                format!("finishers play {picked:?}, want {wanted:?}"),
+            ),
+        ),
+        (
+            "kick_cuts_finisher",
+            check(
+                kicked.cut == Some(2300.0),
+                format!("a kick 300 ms in: cut at {:?}", kicked.cut),
+            ),
+        ),
+        (
+            "upper_body_keeps_weight",
+            check(
+                weights
+                    .iter()
+                    .all(|layers| (upper(*layers) - weight).abs() < 1e-4)
+                    && weights[0] == (weight, 0.0)
+                    && weights[2].0 == 0.0,
+                format!("(whole, upper) at 0, half and all on the upper body: {weights:?}"),
+            ),
+        ),
+    ]
 }
 
 /// The baton swings' probes (`kjk sim probes --only "baton swing view"`):
@@ -1378,6 +1509,14 @@ pub fn hides_weapons(fighter: &sim::combat::Fighter, ms: f64) -> bool {
 /// A body's scripted clips, bound to its nodes, by constant.
 pub type Bound = Vec<(u16, Animator)>;
 
+/// Clip `wanted` of a body's `bound` clips, if it has it.
+fn clip_of(bound: &Bound, wanted: u16) -> Option<&Animator> {
+    bound
+        .iter()
+        .find(|(a, _)| *a == wanted)
+        .map(|(_, clip)| clip)
+}
+
 /// The node a body's throw is drawn under (`THROW_ROOT`): a model without
 /// it (a droid's: HK-47's `Fore_body`) the lowest node over both its hand
 /// hooks; one without hands (T3-M4) none, its whole `throwgren` drawn.
@@ -1489,7 +1628,7 @@ impl Throw {
     /// at `ms` (sim ms): how far in and how much over the pose. A launch's
     /// charge raises the arm to its shot, and the shot plays out from there.
     pub fn shown<'a>(&self, bound: &'a Bound, ms: f64) -> Option<(&'a Animator, f32, f32)> {
-        let clip = |wanted: u16| bound.iter().find(|(a, _)| *a == wanted).map(|(_, c)| c);
+        let clip = |wanted: u16| clip_of(bound, wanted);
         let launch = clip(LAUNCH).filter(|_| self.launcher);
         let (clip, held_at, release) = match launch {
             Some(launch) => (launch, LAUNCH_FIRE, LAUNCH_FIRE),

@@ -267,41 +267,25 @@ impl Step<'_> {
                 continue;
             };
             let (grabber, victim) = (&self.men[g], &self.men[v]);
-            let mut to_grabber = math::sub(grabber.ps.origin, victim.ps.origin);
-            to_grabber[2] = 0.0;
-            math::normalize(&mut to_grabber);
-            let (victim_forward, ..) = math::angle_vectors([0.0, victim.ps.view[1], 0.0]);
-            let flanked = math::dot(to_grabber, victim_forward) < 0.0;
+            let to_grabber = level_toward(victim.ps.origin, grabber.ps.origin);
+            let flanked = behind(&victim.ps, grabber.ps.origin);
             let tired = self.rules.block_points()
                 && exchange::tired_with_rules(i32::from(victim.f.saber.duel.points), self.book);
-            let staggered = victim.f.saber.current_move.broken() || victim.f.pain_until > self.now;
-            let swinging = victim.f.saber.current_move.attack();
-            let blade = Kit::of_with_rules(&victim.sheet, self.book).blade(victim.f.hand);
-            let blade_ready = blade.is_some_and(|b| !b.saber || victim.f.saber.on)
-                && victim.f.saber.thrown.is_none()
-                && !flanked
-                && !tired
-                && !staggered
-                && !swinging;
-            if blade_ready {
+            let staggered = staggered(&victim.f, self.now);
+            if !flanked && blade_ready(&victim.f, &victim.sheet, tired, self.now, self.book) {
                 self.parry_grab(g, v, to_grabber);
                 continue;
             }
-            let hurt = i64::from(victim.f.hp) * 100
-                < i64::from(victim.sheet.max_hp)
-                    * 100
-                    * i64::from(self.book.duel.grab.hurt_below_pct);
+            let grab = &self.book.duel.grab;
+            let hurt = health_vs(&victim.f, &victim.sheet, grab.hurt_below_pct).is_lt();
             let opening = staggered || tired || hurt || flanked;
             let d20 = i64::from(self.rng.below(self.book.interaction.checks.die)) + 1;
             if grab_resisted_with_rules(d20, &grabber.sheet, &victim.sheet, opening, self.book) {
                 self.break_free(g, v);
                 continue;
             }
-            let flank_finisher = flanked
-                && i64::from(victim.f.hp) * 100
-                    <= i64::from(victim.sheet.max_hp)
-                        * 100
-                        * i64::from(self.book.duel.grab.flank_below_pct);
+            let flank_finisher =
+                flanked && health_vs(&victim.f, &victim.sheet, grab.flank_below_pct).is_le();
             let finisher_cap = hurt || flank_finisher;
             if self.rules.block_points() {
                 let cap = standing::cap_with_rules(self.men[g].sheet.level, self.book);
@@ -316,10 +300,7 @@ impl Step<'_> {
     /// a stumble.
     fn break_free(&mut self, g: usize, v: usize) {
         let has_force = self.men[v].sheet.force_points() > 0;
-        let from = self.men[v].ps.origin;
-        let mut away = math::sub(self.men[g].ps.origin, from);
-        away[2] = 0.0;
-        math::normalize(&mut away);
+        let away = level_toward(self.men[v].ps.origin, self.men[g].ps.origin);
         if has_force {
             let anims = &self.level.anims;
             let victim = &mut self.men[v];
@@ -333,7 +314,7 @@ impl Step<'_> {
             grabber.ps.velocity[2] = kicks.lift;
             grabber.f.knock_down(self.now, kicks.down_ms);
         } else {
-            let push = self.book.duel.grab.throw_speed * 0.5;
+            let push = self.book.duel.grab.break_push;
             self.men[g].ps.velocity = math::scale(away, push);
             self.stumble(g);
         }
@@ -443,7 +424,7 @@ impl Step<'_> {
             });
         }
         self.stumble(g);
-        let recoil = self.book.saber_moves.kicks.hard_push[1];
+        let recoil = self.book.duel.grab.parry_push;
         let grabber = &mut self.men[g];
         grabber.ps.velocity[0] += to_grabber[0] * recoil;
         grabber.ps.velocity[1] += to_grabber[1] * recoil;
@@ -479,6 +460,8 @@ impl Step<'_> {
             // (wp_saber.cpp:3168-3169).
             f.saber.on = false;
             f.saber.current_move = Move::NONE;
+            // A kick charged as the grab began is dropped with it.
+            f.unarmed.kick_charge_ms = 0;
             f.combat_until = now + book.combat.timing.combat_ms;
             f.grapple = Some(Grapple {
                 partner,
@@ -864,4 +847,49 @@ fn held_weapon(sheet: &Sheet, fighter: &Fighter, book: &rules::RuleBook) -> Weap
     } else {
         Weapon::UNARMED
     }
+}
+
+/// The level direction from `from` toward `to`.
+fn level_toward(from: math::Vec3, to: math::Vec3) -> math::Vec3 {
+    let mut toward = math::sub(to, from);
+    toward[2] = 0.0;
+    math::normalize(&mut toward);
+    toward
+}
+
+/// Whether `from` stands behind a body (`ps`, by the way it faces): a grab
+/// from there is never parried, and finds an opening.
+pub(super) fn behind(ps: &MotionState, from: math::Vec3) -> bool {
+    let (forward, ..) = math::angle_vectors([0.0, ps.view[1], 0.0]);
+    math::dot(level_toward(ps.origin, from), forward) < 0.0
+}
+
+/// Whether `f` reels: a broken swing, or in pain.
+fn staggered(f: &Fighter, now: u64) -> bool {
+    f.saber.current_move.broken() || f.pain_until > now
+}
+
+/// Whether `f` (with `sheet`) parries a grab from in front with a ready
+/// blade: a lit lightsaber or another blade in its hand, not thrown, while
+/// it is not `tired`, reeling or swinging (`Step::parry_grab`). A mind does
+/// not grab one that would (`minds::grab_if_hurt`).
+pub(super) fn blade_ready(
+    f: &Fighter,
+    sheet: &Sheet,
+    tired: bool,
+    now: u64,
+    book: &rules::RuleBook,
+) -> bool {
+    let blade = Kit::of_with_rules(sheet, book).blade(f.hand);
+    blade.is_some_and(|blade| !blade.saber || f.saber.on)
+        && f.saber.thrown.is_none()
+        && !tired
+        && !staggered(f, now)
+        && !f.saber.current_move.attack()
+}
+
+/// How `f`'s health compares with `pct`% of its maximum (`sheet`).
+pub(super) fn health_vs(f: &Fighter, sheet: &Sheet, pct: i32) -> std::cmp::Ordering {
+    // `hp` is in hundredths of a point, the maximum in whole points.
+    (i64::from(f.hp) * 100).cmp(&(i64::from(sheet.max_hp) * 100 * i64::from(pct)))
 }

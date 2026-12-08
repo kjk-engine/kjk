@@ -57,6 +57,17 @@ impl Melee {
     /// The lines in cycling order.
     const LINES: [Melee; 3] = [Melee::Power, Melee::Critical, Melee::Flurry];
 
+    /// The bare-handed style this line punches in, as `rules::duel` lists
+    /// its styles: Flurry the fast style (0), Power Attack the strong
+    /// style (2), and Critical Strike or no feat the medium style (1).
+    pub fn fist_style(self) -> usize {
+        match self {
+            Melee::Flurry => 0,
+            Melee::Power => 2,
+            Melee::None | Melee::Critical => 1,
+        }
+    }
+
     /// The `feat.2da` rows of the line, by tier.
     fn rows(self) -> &'static [u16] {
         match self {

@@ -1715,9 +1715,14 @@ impl Step<'_> {
             if !self.men[a].f.alive() {
                 continue;
             }
-            let Some(kick) =
-                kick::kick_with_rules(&self.men[a].ps, &self.level.anims, self.now, self.book)
-            else {
+            let man = &self.men[a];
+            let Some(kick) = kick::kick_with_rules(
+                &man.ps,
+                &self.level.anims,
+                self.now,
+                man.kit.bare,
+                self.book,
+            ) else {
                 continue;
             };
             self.land_kick(a, kick);
@@ -1729,6 +1734,7 @@ impl Step<'_> {
         let now = self.now;
         let kicks = &self.book.saber_moves.kicks;
         let ps = &self.men[a].ps;
+        let bare = self.men[a].kit.bare;
         let air_kick = matches!(
             ps.legs.anim,
             motion::Anim::BOTH_A7_KICK_F_AIR
@@ -1736,19 +1742,21 @@ impl Step<'_> {
                 | motion::Anim::BOTH_A7_KICK_L_AIR
                 | motion::Anim::BOTH_A7_KICK_R_AIR
         );
-        let z = if ps.legs.anim == motion::Anim::BOTH_A7_KICK_RL {
-            0.0
-        } else if air_kick {
-            -ps.maxs_z * 0.25
-        } else {
-            ps.maxs_z * 0.5
+        // A kick traces from the middle of the kicker's box. A bare-handed
+        // kicker's split kick (in the air on its hop) and air kicks trace
+        // lower, where its feet are (`duel::kicks::BARE_KICK_HEIGHT`).
+        let [split_height, air_height] = self.book.duel.kicks.bare_kick_height;
+        let height = match (bare, ps.legs.anim) {
+            (true, motion::Anim::BOTH_A7_KICK_RL) => split_height,
+            (true, _) if air_kick => air_height,
+            _ => 0.5,
         };
-        let reach = if air_kick && self.men[a].kit.bare {
+        let reach = if air_kick && bare {
             kick.reach.min(self.book.duel.kicks.bare_air_reach)
         } else {
             kick.reach
         };
-        let start = math::add(ps.origin, [0.0, 0.0, z]);
+        let start = math::add(ps.origin, [0.0, 0.0, ps.maxs_z * height]);
         let segment = sweep::Segment {
             from: start,
             to: math::mad(start, reach, kick.direction),
@@ -1837,7 +1845,10 @@ impl Step<'_> {
                 victim.saber_out(),
                 victim.f.saber.floored(),
             );
-        if self.duel_kick_guard(d, floored) {
+        // Under the Advanced rules, and from bare hands under either rule
+        // set, a kick that floors guards its victim against the next.
+        let guarded = self.pair_rules(a, d).duel_kicks() || self.men[a].kit.bare;
+        if guarded && self.duel_kick_guard(d, floored) {
             floored = false;
         }
         let victim = &mut self.men[d];

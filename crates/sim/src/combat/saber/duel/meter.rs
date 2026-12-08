@@ -97,26 +97,26 @@ pub fn can_kick_with_rules(points: i32, book: &rules::RuleBook) -> bool {
     points >= book.duel.kicks.uses
 }
 
-/// Whether a character with `points` Stamina may start a bare-handed kick
-/// (`rules::duel::kicks::BARE_USES`, or `SPECIAL_USES` for spin/split).
-pub fn can_bare_kick_with_rules(points: i32, special: bool, book: &rules::RuleBook) -> bool {
-    let cost = if special {
-        book.duel.kicks.special_uses
-    } else {
-        book.duel.kicks.bare_uses
-    };
-    points >= cost
+/// The Stamina a bare-handed kick uses under the Advanced rules:
+/// `duel::kicks::BARE_USES` for a quick, charged or air kick, or
+/// `duel::kicks::SPECIAL_USES` for the `special` spin and split kicks.
+pub fn bare_kick_uses(special: bool, book: &rules::RuleBook) -> i32 {
+    match special {
+        true => book.duel.kicks.special_uses,
+        false => book.duel.kicks.bare_uses,
+    }
 }
 
-/// A bare-handed kick begun under the Advanced rules (`bare_uses` for quick
-/// or air kicks, `special_uses` for spin or split kicks).
+/// Whether a character with `points` Stamina may start a bare-handed kick
+/// (`bare_kick_uses`).
+pub fn can_bare_kick_with_rules(points: i32, special: bool, book: &rules::RuleBook) -> bool {
+    points >= bare_kick_uses(special, book)
+}
+
+/// A bare-handed kick begun under the Advanced rules: the kicker loses
+/// `bare_kick_uses` Stamina, whether or not the kick hits.
 pub fn bare_kicked_with_rules(f: &mut Fighter, special: bool, cap: u8, book: &rules::RuleBook) {
-    let cost = if special {
-        book.duel.kicks.special_uses
-    } else {
-        book.duel.kicks.bare_uses
-    };
-    spend(f, cost, cap);
+    spend(f, bare_kick_uses(special, book), cap);
 }
 
 /// A bare-handed punch begun under the Advanced rules (`costs.punch` indexed

@@ -61,14 +61,31 @@ fn open([from, left]: [i32; 2], (elapsed, remaining): (i32, i32)) -> bool {
 /// The kick that strikes this tick, if any: the torso's hilt bash, or
 /// what the legs play.
 pub fn kick(ps: &MotionState, anims: &AnimTable, now: u64) -> Option<Kick> {
-    kick_with_rules(ps, anims, now, &rules::DEFAULTS)
+    kick_with_rules(ps, anims, now, false, &rules::DEFAULTS)
 }
 
-/// [`kick`] reading a live [`rules::RuleBook`].
+/// How far (percent) the split kick has played at `timer` ms left, at its
+/// slowed speed (`motion::clip_speed`).
+pub(crate) fn split_pct(anims: &AnimTable, timer: i32, book: &rules::RuleBook) -> i32 {
+    let speed = crate::motion::clip_speed_with_rules(BOTH_A7_KICK_RL, book).max(f32::EPSILON);
+    let total = (anims.get(BOTH_A7_KICK_RL).length_ms() as f32 / speed).round() as i32;
+    if total > 0 {
+        (total - timer) * 100 / total
+    } else {
+        0
+    }
+}
+
+/// [`kick`] reading a live [`rules::RuleBook`]. A kicker with `bare` hands
+/// splits only while both legs are stretched out
+/// (`duel::kicks::SPLIT_WINDOW_PCT`), with its own push
+/// (`duel::kicks::SPLIT_PUSH`). Any other split kick strikes through its
+/// clip with the heavy push, as Jedi Academy's does.
 pub fn kick_with_rules(
     ps: &MotionState,
     anims: &AnimTable,
     now: u64,
+    bare: bool,
     book: &rules::RuleBook,
 ) -> Option<Kick> {
     let kicks = &book.saber_moves.kicks;
@@ -121,21 +138,16 @@ pub fn kick_with_rules(
             Some(strike(direction, reach + kicks.back_front_reach, hard))
         }
         BOTH_A7_KICK_RL => {
-            let speed = (f32::from(book.duel.kicks.split_speed_pct) / 100.0).max(0.01);
-            let total = ((anims.get(BOTH_A7_KICK_RL).length_ms() as f32) / speed).round() as i32;
-            let pct = if total > 0 {
-                (total - ps.legs.timer) * 100 / total
-            } else {
-                0
-            };
             let [from, until] = book.duel.kicks.split_window_pct;
-            if pct < from || pct > until {
+            let pct = split_pct(anims, ps.legs.timer, book);
+            if bare && !(from..=until).contains(&pct) {
                 return None;
             }
             let frame = now / u64::from(power::ja_frame_ms(book));
             let direction = if frame % 2 == 1 { right } else { left };
-            let split_push = (book.duel.kicks.split_push[0], book.duel.kicks.split_push[1]);
-            Some(strike(direction, reach + kicks.split_reach, split_push))
+            let [least, most] = book.duel.kicks.split_push;
+            let push = if bare { (least, most) } else { hard };
+            Some(strike(direction, reach + kicks.split_reach, push))
         }
         _ => None,
     }

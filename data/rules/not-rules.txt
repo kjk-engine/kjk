@@ -128,7 +128,10 @@ crates/sim/src/combat/effects.rs SLEEP  # TSL executable's state number
 crates/sim/src/combat/effects.rs STUNNED  # TSL executable's state number
 crates/sim/src/combat/effects.rs WHIRLWIND  # a hold's state number
 crates/sim/src/combat/fighter.rs ALL  # every Location, a list
+crates/sim/src/combat/fighter.rs COUNTS  # a snapshot field's width: the plain punches a punch chain's two bits count
 crates/sim/src/combat/fighter.rs EVENTS  # a snapshot ring's size
+crates/sim/src/combat/fighter.rs FINISHERS  # a table's size: the three finisher clips KOTOR 2 has for each unarmed style (`duel::fists::FINISHER_HIT_MS`)
+crates/sim/src/combat/fighter.rs STYLES  # a table's size: the three styles bare hands punch in (`Melee::fist_style`)
 crates/sim/src/combat/force.rs FEAR  # IMMUNITY_TYPE_* script constant
 crates/sim/src/combat/force.rs GESTURES  # enum order for the wire encoding
 crates/sim/src/combat/force.rs MIND_SPELLS  # IMMUNITY_TYPE_* script constant

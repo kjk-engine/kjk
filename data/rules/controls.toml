@@ -458,97 +458,127 @@ applies = ["kind:grenade", "kind:medpac", "kind:stim", "kind:shield"]
 [unarmed]
 title = "Fists"
 summary = """
-With no weapon in hand, hold [Attack] to punch. The character punches with
-the left fist, then the right. Fists have no swing directions. Under Jedi
-Academy's rules the character throws one punch each round, and fists have
-no special attacks.
+With no weapon in hand, hold [Attack] to punch. Fists have no swing
+directions. Under both rule sets, the character punches again as soon as
+the last punch ends. Each press of [Attack] throws a punch, and holding
+[Attack] keeps punching. A press made during a punch is remembered, and the
+next punch follows as soon as the current one ends.
 
-Under the Advanced rules the character punches again as soon as the last
-punch ends. Each press of [Attack] throws a punch, and holding [Attack]
-keeps punching. A press made during a punch is remembered, and the next
-punch follows as soon as the current one ends. Each punch deals a smaller
-share of damage, so the punches of one round deal as much damage together
-as the single punch of Jedi Academy's rules. Weapon effects that trigger on
-a hit trigger by the same share, so they do not trigger more often in a
-round.
+The punches form a chain. The character throws {duel.fists.chain:bare}
+quick punches, first with the left fist and then with the right, and the
+next punch is a finisher. A finisher is a longer blow that deals more damage,
+and it strikes partway through. Each style has three finishers, and the
+character throws one of them at random. A character who stops punching for
+{duel.fists.chain_reset_ms} starts the chain again from the first punch.
+
+Each punch deals a part of a round's damage that matches how long it takes,
+so the punches of one round deal as much damage together as one round's
+attack. Weapon effects that trigger on a hit trigger by the same part, so
+they do not trigger more often in a round.
 
 With a stun baton or a plasma torch in hand, hold [Attack] to swing it. The
 character swings first one way and then the other, and each swing flows into
 the next. The character can walk while swinging. A baton swings about four
 times a round, and each hit deals about a quarter of a round's damage.
 
-[Next feat attack] and [Saber style] choose which melee feat the fists use:
-Power Attack (strong, {duel.speed.fists[2]:bare}% speed, {duel.costs.punch[2]:bare} Stamina),
-Critical Strike or none (medium, {duel.speed.fists[1]:bare}% speed, {duel.costs.punch[1]:bare} Stamina),
-or Flurry (fast, {duel.speed.fists[0]:bare}% speed, {duel.costs.punch[0]:bare} Stamina).
-A stun baton uses [Next feat attack]. Every punch uses the chosen feat, and
-one round of punches deals the same damage in every style.
+[Next feat attack] and [Saber style] choose the style the fists punch in.
+Power Attack is the strong style. Its punches and finishers play at
+{duel.speed.fists[2]:bare}% of the normal speed. Critical Strike, or no feat,
+is the medium style, at {duel.speed.fists[1]:bare}% speed. Flurry is the fast
+style, at {duel.speed.fists[0]:bare}% speed. Under the Advanced rules, a punch
+uses {duel.costs.punch[2]:bare} Stamina in the strong style,
+{duel.costs.punch[1]:bare} in the medium style and
+{duel.costs.punch[0]:bare} in the fast style. Under Jedi Academy's rules,
+punches use no Stamina. A stun baton uses [Next feat attack]. One round of
+punches deals the same damage in every style.
 
 Under both rule sets, a character with no weapon can also kick with [Kick]
-or [Alt attack], on the ground or in the air. Tap to throw a quick kick
-({duel.kicks.bare_uses:bare} Stamina under the Advanced rules) that staggers
-without knocking down healthy targets; hold up to {duel.kicks.charge_ms[1]}
-to charge a heavy kick (draining up to {duel.kicks.charge_max_uses:bare} more
-Stamina) that can knock the target down. Press
-[Kick] or [Alt attack] right after a punch to follow it with a spinning kick
-({duel.kicks.special_uses:bare} Stamina). The player can
-press it from the moment the fist is fully out until
-{duel.kicks.spin_window_ms:s} after the punch ends. This works whether or not
-the punch hit anyone. The spinning kick hits
-every enemy around the character. The next punch waits until the spinning
-kick is over. A spinning kick after a punch never adds a second blow of
-that punch.
+or [Alt attack], on the ground or in the air. Tap the key to throw a quick
+kick. A quick kick staggers the target, and never knocks it down. A target
+that a quick kick staggered cannot be staggered by another quick kick for
+{duel.kicks.stagger_guard_ms}. Hold the key to charge a heavy kick, and
+release it to kick. A full charge takes {duel.kicks.charge_ms[1]}. A heavy
+kick can knock the target down. A player that a kick knocked down cannot be
+knocked down by another kick for {duel.kicks.player_guard_ms}. Any other
+character cannot be knocked down again for {duel.kicks.creature_guard_ms}.
+Under the
+Advanced rules, a quick kick uses {duel.kicks.bare_uses:bare} Stamina, and
+charging uses up to {duel.kicks.charge_max_uses:bare} more. Under Jedi
+Academy's rules, kicks use no Stamina.
 
-Press [Kick] or [Alt attack] with [Strafe left] or [Strafe right] while another character
-stands on each side of the kicking character, within
-{saber_moves.specials.mirror_reach:m}. The kicking character then does a split
-kick ({duel.kicks.special_uses:bare} Stamina), which kicks both of them at once, whether they are enemies or
-companions. The split
-kick plays at {duel.kicks.split_speed_pct:bare}% of its normal speed. A kick
-with no weapon in hand also deals the character's Strength modifier and
-Unarmed Specialist dice as extra damage under both rule sets. Under Jedi
-Academy's rules, bare-handed kicks use no Stamina, and repeat knockdowns and
-staggers are prevented by the kick and stagger guards.
+Press [Kick] or [Alt attack] right after a punch to follow it with a
+spinning kick. Under the Advanced rules, a spinning kick uses
+{duel.kicks.special_uses:bare} Stamina. The player can press the key from the
+moment the fist is fully out until {duel.kicks.spin_window_ms:s} after the
+punch ends, whether or not the punch hit anyone. The spinning kick hits every
+enemy around the character. The next punch waits until the spinning kick is
+over. A spinning kick after a punch never adds a second blow of that punch.
+
+Press [Kick] or [Alt attack] with [Strafe left] or [Strafe right] while
+another character stands on each side of the kicking character, within
+{saber_moves.specials.mirror_reach:m}. The kicking character then jumps into
+a split kick, which kicks both of them at once, whether they are enemies or
+companions. The split kick plays at {duel.kicks.split_speed_pct:bare}% of its
+normal speed. Under the Advanced rules, it uses
+{duel.kicks.special_uses:bare} Stamina. A character with too little Stamina
+for it kicks to that side instead.
+
+A kick with no weapon in hand also deals the character's Strength modifier
+and Unarmed Specialist dice as extra damage under both rule sets.
 """
 applies = ["kind:unarmed", "kind:baton", "feat:FLURRY", "feat:CRITICAL_STRIKE", "feat:POWER_ATTACK"]
 
 [grab]
 title = "Grabs"
 summary = """
-Under both rule sets, a character with no weapon in hand grabs the enemy
-in front with [Saber throw/kata/ranged feat]. The enemy must stand within a punch's reach.
-Under the Advanced rules, starting a grab uses {duel.grab.miss_uses:bare} Stamina,
-and connecting uses {duel.grab.hold_uses:bare} more. Under Jedi Academy's rules,
-a grab uses no Stamina. Beasts and droids cannot be grabbed.
+Under both rule sets, a character with no weapon in hand grabs the enemy in
+front of them with [Saber throw/kata/ranged feat]. The enemy must stand
+within a punch's reach. Under the Advanced rules, starting a grab uses
+{duel.grab.miss_uses:bare} Stamina, and a grab that holds uses
+{duel.grab.hold_uses:bare} more. Under Jedi Academy's rules, a grab uses no
+Stamina. Beasts and droids cannot be grabbed.
 
-An enemy holding a ready blade parries the grab unless it is tired, staggered,
-or mid-swing. Otherwise the target makes a Fortitude save against a DC of 10
-plus half the grabber's level, Strength modifier, and Unarmed Specialist ranks.
-An opening (staggered, tired, below {duel.grab.hurt_below_pct:bare}% health, or
-grabbed from behind) lowers the save by {duel.grab.opening_penalty:bare}. A
-target that makes the save breaks free—a Force user pushes the grabber down,
-and anyone else shoves the grabber into a stumble. A character released from a
-grab cannot be grabbed again for {duel.grab.guard_ms}.
+An enemy who faces the grabber with a ready blade parries the grab and
+pushes the grabber back. A blade is ready when it is a lit lightsaber or
+another melee weapon, and the enemy is not tired, staggered or in the middle
+of a swing. A grab from behind is never parried.
+
+An enemy who does not parry makes a Fortitude save. The save's difficulty is
+10, plus half the grabber's level, plus the grabber's Strength modifier, plus
+the grabber's Unarmed Specialist ranks. An enemy with an opening takes a
+-{duel.grab.opening_penalty:bare} penalty on the save. An enemy has an
+opening when it is staggered or tired, when it has less than
+{duel.grab.hurt_below_pct:bare}% of its health, or when it is grabbed from
+behind. An enemy who makes the save breaks free. An enemy with the Force
+pushes the grabber back and knocks them down. Any other enemy shoves the
+grabber away into a stumble. A character let go by a grab cannot be grabbed
+again for {duel.grab.guard_ms}.
 
 A grab that holds plays a finisher on both characters. A movement key picks
-the finisher. The key held when the grab reaches the enemy picks it. When
-no key is held then, the key held when [Saber throw/kata/ranged feat] was pressed picks it.
-When no key is held at either moment, the first finisher plays. No key or
-[Forward] punches the enemy and knocks it down. [Strafe left] or
-[Strafe right] catches its kick by the foot, swings it over and slams it to
-the ground, knocking it down. [Backward] chokes it and throws it to
-the ground. Against a healthy enemy, all blows together deal
-{duel.grab.clinch_hundredths:bare} hundredths of a round's damage; against an
-enemy below {duel.grab.hurt_below_pct:bare}% health (or grabbed from behind at
-or below {duel.grab.flank_below_pct:bare}% health), they deal
-{duel.grab.finisher_hundredths:bare} hundredths. An enemy that a blow would
-kill dies when the finisher lets it go. After [Backward], such an enemy
-dies as it is thrown and flies limp. While a finisher plays, neither
-character can attack, change weapons or use anything, and Stamina does not
-refill. Knocking the grabber down breaks the grab. Pushing
-the two apart breaks it too, once they stand about 40% farther apart than
-the finisher placed them. Enemies with bare hands grab too, but only a character
-below {duel.grab.hurt_below_pct:bare}% of its health.
+the finisher. The key held when the grab reaches the enemy picks it. When no
+key is held then, the key held when [Saber throw/kata/ranged feat] was
+pressed picks it. When no key is held at either moment, the first finisher
+plays. No key or [Forward] punches the enemy and knocks it down.
+[Strafe left] or [Strafe right] catches its kick by the foot, swings it over
+and slams it to the ground, knocking it down. [Backward] chokes it and throws
+it to the ground.
+
+Against a healthy enemy, all the finisher's blows together deal
+{duel.grab.clinch_hundredths:bare} hundredths of a round's damage. Against an
+enemy with less than {duel.grab.hurt_below_pct:bare}% of its health, they
+deal {duel.grab.finisher_hundredths:bare} hundredths. A grab from behind
+deals the same against an enemy with {duel.grab.flank_below_pct:bare}% of its
+health or less. An enemy that a blow would kill dies when the finisher lets
+it go. After [Backward], such an enemy dies as it is thrown and flies limp.
+
+While a finisher plays, neither character can attack, change weapons or use
+anything, and Stamina does not refill. Knocking the grabber down breaks the
+grab. Pushing the two apart breaks it too, once they stand about 40% farther
+apart than the finisher placed them.
+
+Enemies with bare hands grab too. An enemy only grabs a character with less
+than {duel.grab.hurt_below_pct:bare}% of its health, and never one who faces
+it with a ready blade.
 """
 applies = ["kind:unarmed"]
 

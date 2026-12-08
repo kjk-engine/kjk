@@ -1,14 +1,14 @@
-//! The grab with bare hands under the Advanced rules (`world::grapples`):
-//! its roll, and the hold two characters are in while a grapple finisher
+//! The grab with bare hands, under either rule set (`world::grapples`):
+//! its save, and the hold two characters are in while a grapple finisher
 //! plays (`Grapple`, carried by each fighter).
 //!
-//! kjk has no roll to hit (a blow always lands, and the chance to hit
-//! scales its damage), so the grab has a roll of its own, as KOTOR's
-//! attack: a d20 plus the grabber's melee attack bonus against the victim's
-//! Defense (`damage::odds`, which counts Strength once). A victim below
-//! `HURT_BELOW_PCT` of its health counts its Defense `HURT_DEFENCE` lower,
-//! any other `HEALTHY_DEFENCE` higher, so a grab is a finishing move. A
-//! natural 20 always holds and a natural 1 always misses.
+//! A victim that faces the grabber with a ready blade parries the grab
+//! (`world::grapples::blade_ready`). Any other victim makes a Fortitude
+//! save against the grabber's DC (`grab_save_dc`), lowered by
+//! `grab::OPENING_PENALTY` when it has an opening: staggered, tired, below
+//! `grab::HURT_BELOW_PCT` of its health, or grabbed from behind. A natural
+//! 20 always resists and a natural 1 never does. A victim that resists
+//! breaks free (`Step::break_free`).
 
 use crate::combat::sheet::{Ability, Sheet, feats};
 use crate::snapshot::SimId;

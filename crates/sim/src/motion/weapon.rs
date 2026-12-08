@@ -205,6 +205,7 @@ impl Move<'_, '_> {
         let saber = arms.fighter.saber;
         let gripped = arms.fighter.force.gripped_by.is_some();
         let current = saber.current_move;
+        let bare = arms.kit.bare;
         let (legs, torso) = (self.ps.legs, self.ps.torso);
 
         if gripped {
@@ -253,19 +254,17 @@ impl Move<'_, '_> {
             hold_view = true;
         } else if current.kick() || is_kick(legs.anim) {
             still = true;
-            if legs.anim == BOTH_A7_KICK_RL && self.ps.ground.is_some() {
-                let speed =
-                    super::anim::clip_speed_with_rules(BOTH_A7_KICK_RL, self.rules).max(0.01);
-                let total = ((self.animator.table.get(BOTH_A7_KICK_RL).length_ms() as f32) / speed)
-                    .round() as i32;
-                let pct = if total > 0 {
-                    (total - legs.timer) * 100 / total
-                } else {
-                    0
-                };
+            // A bare-handed split kick hops as the squat springs into the
+            // split, three quarters of the way to its striking window, so the
+            // top of the hop comes as both legs stretch out. A split kick
+            // with a weapon stays on the ground, as Jedi Academy's does.
+            if legs.anim == BOTH_A7_KICK_RL && bare && self.ps.ground.is_some() {
+                let pct = crate::combat::saber::kick::split_pct(
+                    self.animator.table,
+                    legs.timer,
+                    self.rules,
+                );
                 let start = self.rules.duel.kicks.split_window_pct[0];
-                // Launch upward right as the squat springs into the airborne split
-                // (~38% for a 52% hit window) so hop apex aligns with stretched legs.
                 let hop_at = (start * 3 / 4).max(1);
                 if pct >= hop_at && pct < start {
                     self.ps.velocity[0] = 0.0;
@@ -623,10 +622,11 @@ impl Move<'_, '_> {
                         || self.cmd.buttons & buttons::ALT_ATTACK != 0));
             let attack = self.attack_held();
             arms.fighter.unarmed.kick_held = kick;
+            // A charge does not wait out a knockdown or a Force power: the
+            // kick it built is dropped, and a new one wants a fresh press.
+            arms.fighter.unarmed.kick_charge_ms = 0;
             if arms.rules.duel_kicks() {
-                let state = &mut arms.fighter.saber.duel;
-                state.kick_held = kick;
-                state.aimed &= attack;
+                arms.fighter.saber.duel.aimed &= attack;
             }
             return;
         }
@@ -728,39 +728,11 @@ impl Move<'_, '_> {
         // running.
         let spin = self.spin_combo(arms);
         let airborne = self.ps.ground.is_none();
-        let was_held = arms.fighter.unarmed.kick_held;
-        let pressed = held && !was_held;
+        let pressed = held && !arms.fighter.unarmed.kick_held;
         arms.fighter.unarmed.kick_held = held;
-        if arms.rules.duel_kicks() {
-            arms.fighter.saber.duel.kick_held = held;
-        }
-        let charge_cfg = self.rules.duel.kicks.charge_ms;
-        let tap_ms = charge_cfg[0];
-        let full_ms = charge_cfg[1].max(tap_ms.saturating_add(1));
-
-        let can_start = |arms: &Arms, special: bool| -> bool {
-            let saber = &arms.fighter.saber;
-            let affordable = !arms.rules.block_points()
-                || if arms.kit.bare {
-                    meter::can_bare_kick_with_rules(
-                        i32::from(saber.duel.points),
-                        special,
-                        self.rules,
-                    )
-                } else {
-                    meter::can_kick_with_rules(i32::from(saber.duel.points), self.rules)
-                };
-            !((arms.fighter.weapon_wait_ms > 0 && !spin)
-                || is_kick(self.ps.legs.anim)
-                || is_kick(self.ps.torso.anim)
-                || saber.lock_until > self.time_ms
-                || saber.floored()
-                || (airborne && !arms.kit.bare)
-                || !affordable)
-        };
-
-        // Bare-handed ground kicks support tap (quick) vs. hold (charged).
-        // Spin kicks, split kicks, and air kicks fire immediately on press.
+        // A bare-handed kick on the ground charges while its key is held: a
+        // tap throws the quick kick, a hold the heavy one. The spin kick, the
+        // split kick and the air kicks start on the press.
         let instant_split = arms.kit.bare
             && !spin
             && !airborne
@@ -768,91 +740,20 @@ impl Move<'_, '_> {
             && pressed
             && self.kick_choice(arms) == SaberMove::KICK_RL;
         let (kick, special, power_ms) = if arms.kit.bare && !spin && !airborne && !instant_split {
-            let charging = arms.fighter.unarmed.kick_charge_ms;
-            if charging > 0 {
-                if !can_start(arms, false) {
-                    arms.fighter.unarmed.kick_charge_ms = 0;
-                    return false;
-                }
-                let prev = charging;
-                let next = prev.saturating_add(self.ms.max(1) as u16).min(full_ms);
-                if held && next < full_ms {
-                    if arms.rules.block_points() {
-                        let extra = |ms: u16| -> i32 {
-                            let over = i32::from(ms.saturating_sub(tap_ms));
-                            over * self.rules.duel.kicks.charge_max_uses
-                                / i32::from(full_ms - tap_ms)
-                        };
-                        let delta = extra(next) - extra(prev);
-                        if delta > 0 {
-                            let cap = standing::cap_with_rules(arms.kit.level, self.rules);
-                            let reserve = self.rules.duel.kicks.bare_uses;
-                            let avail =
-                                (i32::from(arms.fighter.saber.duel.points) - reserve).max(0);
-                            meter::spend(arms.fighter, delta.min(avail), cap);
-                        }
-                    }
-                    if self.cmd.forward != 0 || self.cmd.right != 0 {
-                        arms.fighter.unarmed.kick_dir =
-                            kick_dir_code(self.cmd.forward, self.cmd.right);
-                    }
-                    arms.fighter.unarmed.kick_charge_ms = next;
-                    if next >= tap_ms {
-                        self.still();
-                    }
-                    return true;
-                }
-                // Released or reached full charge: fire now.
-                arms.fighter.unarmed.kick_charge_ms = 0;
-                if held && next >= full_ms && arms.rules.block_points() {
-                    let extra = |ms: u16| -> i32 {
-                        let over = i32::from(ms.saturating_sub(tap_ms));
-                        over * self.rules.duel.kicks.charge_max_uses / i32::from(full_ms - tap_ms)
-                    };
-                    let delta = extra(full_ms) - extra(prev);
-                    if delta > 0 {
-                        let cap = standing::cap_with_rules(arms.kit.level, self.rules);
-                        let reserve = self.rules.duel.kicks.bare_uses;
-                        let avail = (i32::from(arms.fighter.saber.duel.points) - reserve).max(0);
-                        meter::spend(arms.fighter, delta.min(avail), cap);
-                    }
-                }
-                let (fwd, right) = if self.cmd.forward == 0 && self.cmd.right == 0 {
-                    kick_dir_axes(arms.fighter.unarmed.kick_dir)
-                } else {
-                    (self.cmd.forward, self.cmd.right)
-                };
-                let kick = self.kick_choice_dir(arms, fwd, right);
-                let is_split = kick == SaberMove::KICK_RL;
-                let power = if is_split {
-                    full_ms
-                } else if next < tap_ms {
-                    0
-                } else {
-                    next
-                };
-                (kick, is_split, power)
-            } else if pressed && can_start(arms, false) {
-                arms.fighter.unarmed.kick_dir = kick_dir_code(self.cmd.forward, self.cmd.right);
-                arms.fighter.unarmed.kick_charge_ms = self.ms.max(1) as u16;
-                return true;
-            } else {
-                return false;
+            match self.bare_kick_charge(arms, held, pressed) {
+                KickCharge::Fire(kick, special, power) => (kick, special, power),
+                KickCharge::Held(kicked) => return kicked,
             }
         } else {
             arms.fighter.unarmed.kick_charge_ms = 0;
             let special = arms.kit.bare && (spin || instant_split);
-            if !pressed || !can_start(arms, special) {
+            if !pressed || !self.kick_can_start(arms, special, spin, airborne) {
                 return false;
             }
             let kick = if airborne {
-                let dir = match (self.cmd.forward.signum(), self.cmd.right.signum()) {
-                    (_, 1) => SaberMove::KICK_R,
-                    (_, -1) => SaberMove::KICK_L,
-                    (-1, _) => SaberMove::KICK_B,
-                    _ => SaberMove::KICK_F,
-                };
-                let Some(kick) = self.bare_airborne_kick(dir) else {
+                let Some(kick) =
+                    self.bare_airborne_kick(side_kick(self.cmd.forward, self.cmd.right))
+                else {
                     return false;
                 };
                 kick
@@ -861,6 +762,7 @@ impl Move<'_, '_> {
             } else {
                 self.kick_choice(arms)
             };
+            let full_ms = self.rules.duel.kicks.charge_ms[1];
             (kick, special || kick == SaberMove::KICK_RL, full_ms)
         };
 
@@ -909,12 +811,10 @@ impl Move<'_, '_> {
     fn kick_choice_dir(&self, arms: &Arms, forward: i8, right: i8) -> SaberMove {
         use super::saber::Way;
         let specials = &self.rules.saber_moves.specials;
-        let side = match (forward.signum(), right.signum()) {
-            (_, 1) => SaberMove::KICK_R,
-            (_, -1) => SaberMove::KICK_L,
-            (-1, _) => return SaberMove::KICK_B,
-            _ => return SaberMove::KICK_F,
-        };
+        let side = side_kick(forward, right);
+        if !matches!(side, SaberMove::KICK_R | SaberMove::KICK_L) {
+            return side;
+        }
         let half = [specials.mirror_box; 3];
         let beside = |way| {
             self.someone(arms, way, specials.mirror_reach, half)
@@ -926,21 +826,127 @@ impl Move<'_, '_> {
         }
     }
 
+    /// Whether a kick may start now: on its feet (or in the air with bare
+    /// hands), not kicking, locked or down, its weapon timer out (unless it
+    /// is the `spin` kick out of a punch), and, under the Advanced rules,
+    /// with Stamina enough for it (`meter::can_kick`, or
+    /// `meter::can_bare_kick` with a `special` kick's own).
+    fn kick_can_start(&self, arms: &Arms, special: bool, spin: bool, airborne: bool) -> bool {
+        use crate::combat::saber::duel::meter;
+        let saber = &arms.fighter.saber;
+        let points = i32::from(saber.duel.points);
+        let affordable = !arms.rules.block_points()
+            || match arms.kit.bare {
+                true => meter::can_bare_kick_with_rules(points, special, self.rules),
+                false => meter::can_kick_with_rules(points, self.rules),
+            };
+        affordable
+            && !((arms.fighter.weapon_wait_ms > 0 && !spin)
+                || is_kick(self.ps.legs.anim)
+                || is_kick(self.ps.torso.anim)
+                || saber.lock_until > self.time_ms
+                || saber.floored()
+                || (airborne && !arms.kit.bare))
+    }
+
+    /// A bare-handed kick key on the ground this step (`duel_kick`): a
+    /// press begins a charge, holding it charges on (standing still once
+    /// past the tap, `duel::kicks::CHARGE_MS`), and letting go, or a full
+    /// charge, throws the kick the keys pointed at, the last held direction
+    /// when none is held now.
+    fn bare_kick_charge(&mut self, arms: &mut Arms, held: bool, pressed: bool) -> KickCharge {
+        use crate::combat::saber::duel::meter;
+        let [tap_ms, full_ms] = self.rules.duel.kicks.charge_ms;
+        let full_ms = full_ms.max(tap_ms.saturating_add(1));
+        let charging = arms.fighter.unarmed.kick_charge_ms;
+        let step = self.ms.max(1) as u16;
+        if charging == 0 {
+            if !pressed || !self.kick_can_start(arms, false, false, false) {
+                return KickCharge::Held(false);
+            }
+            arms.fighter.unarmed.kick_dir = kick_dir_code(self.cmd.forward, self.cmd.right);
+            arms.fighter.unarmed.kick_charge_ms = step;
+            return KickCharge::Held(true);
+        }
+        if !self.kick_can_start(arms, false, false, false) {
+            arms.fighter.unarmed.kick_charge_ms = 0;
+            return KickCharge::Held(false);
+        }
+        let next = charging.saturating_add(step).min(full_ms);
+        if held {
+            self.drain_charge(arms, charging, next);
+        }
+        if held && next < full_ms {
+            if self.cmd.forward != 0 || self.cmd.right != 0 {
+                arms.fighter.unarmed.kick_dir = kick_dir_code(self.cmd.forward, self.cmd.right);
+            }
+            arms.fighter.unarmed.kick_charge_ms = next;
+            if next >= tap_ms {
+                self.still();
+            }
+            return KickCharge::Held(true);
+        }
+        arms.fighter.unarmed.kick_charge_ms = 0;
+        let (forward, right) = match (self.cmd.forward, self.cmd.right) {
+            (0, 0) => kick_dir_axes(arms.fighter.unarmed.kick_dir),
+            keys => keys,
+        };
+        let mut kick = self.kick_choice_dir(arms, forward, right);
+        // The split kick uses the special kicks' Stamina. A kicker short of
+        // it kicks to the side alone.
+        let points = i32::from(arms.fighter.saber.duel.points);
+        if kick == SaberMove::KICK_RL
+            && arms.rules.block_points()
+            && !meter::can_bare_kick_with_rules(points, true, self.rules)
+        {
+            kick = side_kick(0, right);
+        }
+        let split = kick == SaberMove::KICK_RL;
+        let power = match (split, next < tap_ms) {
+            (true, _) => full_ms,
+            (false, true) => 0,
+            (false, false) => next,
+        };
+        KickCharge::Fire(kick, split, power)
+    }
+
+    /// Under the Advanced rules, a held kick's charge from `from` to `to` ms
+    /// drains Stamina: `duel::kicks::CHARGE_MAX_USES` over a full charge
+    /// past the tap. It never drains the Stamina the kick itself uses
+    /// (`duel::kicks::BARE_USES`).
+    fn drain_charge(&self, arms: &mut Arms, from: u16, to: u16) {
+        use crate::combat::saber::duel::{meter, standing};
+        if !arms.rules.block_points() {
+            return;
+        }
+        let kicks = &self.rules.duel.kicks;
+        let [tap_ms, full_ms] = kicks.charge_ms;
+        let span = i32::from(full_ms.saturating_sub(tap_ms).max(1));
+        let drained = |ms: u16| i32::from(ms.saturating_sub(tap_ms)) * kicks.charge_max_uses / span;
+        let drain = drained(to) - drained(from);
+        let spare = (i32::from(arms.fighter.saber.duel.points) - kicks.bare_uses).max(0);
+        if drain > 0 {
+            let cap = standing::cap_with_rules(arms.kit.level, self.rules);
+            meter::spend(arms.fighter, drain.min(spare), cap);
+        }
+    }
+
     /// Whether a kick now is the spin kick out of a punch: the hands
     /// empty, a punch begun (`Fighter::punched_at`), and now between its
-    /// blow (`strikes::punch_hit_ms`) and `kicks::SPIN_WINDOW_MS` past its
-    /// clip's end.
+    /// blow and `kicks::SPIN_WINDOW_MS` past its end, as its style plays it
+    /// (`strikes::punch_timing_of`).
     pub(super) fn spin_combo(&self, arms: &Arms) -> bool {
         let fighter = &*arms.fighter;
         if fighter.punched_at == 0 || arms.kit.blade(fighter.hand).is_some() {
             return false;
         }
         // The punch thrown last: the chain has turned past it.
-        let punch = crate::world::strikes::punch(fighter.saber.chain ^ 1);
+        let chain = fighter.saber.chain ^ 1;
         let table = self.animator.table;
-        let hit = i64::from(crate::world::strikes::punch_hit_ms(table, punch));
-        let end = i64::from(table.get(punch).length_ms())
-            + i64::from(self.rules.duel.kicks.spin_window_ms);
+        let (length, hit) =
+            crate::world::strikes::punch_timing_of(fighter.fists, chain, table, self.rules);
+        let hit = i64::from(hit);
+        let end = i64::from(length) + i64::from(self.rules.duel.kicks.spin_window_ms);
         let since = self.time_ms as i64 - fighter.punched_at as i64;
         (hit..=end).contains(&since)
     }
@@ -958,13 +964,15 @@ impl Move<'_, '_> {
         }
     }
 
-    /// The grab under the Advanced rules (`world::grapples`): with bare
-    /// hands and alt attack held, standing free on the ground with the
-    /// weapon timer out and Stamina enough, the grab plays on the whole body
-    /// (`BOTH_KYLE_GRAB`), held `grab::REACH_LEFT_MS[0]` past its end as JA
-    /// holds it (bg_pmove.cpp:11323), and the grabber loses `grab::USES`
-    /// Stamina. The
-    /// world reaches for the victim near its end. Whether it grabbed.
+    /// The grab under either rule set (`world::grapples`): with bare hands
+    /// and the grab held (`holds::GRAB`), standing free on the ground with
+    /// the weapon timer out (and under the Advanced rules Stamina enough),
+    /// the grab plays on the whole body (`BOTH_KYLE_GRAB`), held
+    /// `grab::REACH_LEFT_MS[0]` past its end as JA holds it
+    /// (bg_pmove.cpp:11323). Under the Advanced rules the grabber loses
+    /// `grab::MISS_USES` Stamina now, and `grab::HOLD_USES` more if it
+    /// holds. The world reaches for the victim near its end. Whether it
+    /// grabbed.
     fn duel_grab(&mut self, arms: &mut Arms) -> bool {
         use crate::combat::saber::duel::{meter, standing};
         let fighter = &*arms.fighter;
@@ -1335,6 +1343,27 @@ impl Move<'_, '_> {
         }
         arms.fighter.saber.change = Change::Raising;
         arms.fighter.weapon_wait_ms += self.rules.weapons_in_hand.change.raise_ms;
+    }
+}
+
+/// What a bare-handed kick key does on a step (`Move::bare_kick_charge`).
+enum KickCharge {
+    /// Nothing to throw yet: whether the key was taken (`duel_kick`'s
+    /// answer), as a charge begun or held on.
+    Held(bool),
+    /// The kick to throw: its move, whether it is a special kick, and its
+    /// charge (ms, 0 for a quick kick).
+    Fire(SaberMove, bool, u16),
+}
+
+/// The kick the keys `forward` and `right` point at, without the split
+/// kick: to a side, behind, or ahead.
+fn side_kick(forward: i8, right: i8) -> SaberMove {
+    match (forward.signum(), right.signum()) {
+        (_, 1) => SaberMove::KICK_R,
+        (_, -1) => SaberMove::KICK_L,
+        (-1, _) => SaberMove::KICK_B,
+        _ => SaberMove::KICK_F,
     }
 }
 
