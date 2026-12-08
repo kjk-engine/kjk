@@ -6592,7 +6592,10 @@ fn dialogue_coop() {
 /// Exile's body on the Ebon Hawk's medbay bed), await approval. The check
 /// that a walk which reaches its corner during a sidestep walks straight on
 /// (`sidestep_ends_at_the_corner`, a walk west of the elevator in the Sith
-/// base on Taris) awaits approval.
+/// base on Taris) awaits approval. The check that a non-player's lines naming
+/// no listener, in a conversation another non-player started with it, are said
+/// to that other non-player and not to the host (`partner_listens`, Mira and
+/// the refugee in Nar Shaddaa's `ref_mira`) awaits approval.
 #[test]
 fn scene_mode() {
     approved_tests::init_stage_plugins();

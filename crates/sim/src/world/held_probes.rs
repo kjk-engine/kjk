@@ -171,6 +171,7 @@ fn set_held(world: &mut SimWorld, held: bool) -> Snapshot {
             owner: ObjectId(1),
             pc: ObjectId(1),
             asker: ObjectId(1),
+            partner: ObjectId::INVALID,
             entry: 0,
             speaker: ObjectId(1),
             replies: Vec::new(),
