@@ -380,6 +380,7 @@ pub struct EncodeJob {
     job_id: u64,
     seat: Seat,
     only_seat: Option<Seat>,
+    filter_view: bool,
     base_view: Option<(u64, Arc<Parts>)>,
     entity_skips: BTreeMap<u32, u8>,
     epoch: u16,
@@ -427,8 +428,7 @@ impl EncodeJob {
                     &mut frame,
                 );
                 let view = self
-                    .only_seat
-                    .is_some()
+                    .filter_view
                     .then(|| Arc::clone(self.newest.shared_parts()));
                 (view, Vec::new(), Vec::new())
             };
@@ -1565,6 +1565,8 @@ impl Server {
                     // own client gates its steps, and a reload's install
                     // never agrees, I30 P13).
                     connection.pinned = None;
+                    connection.pinned_view = None;
+                    connection.sent_views.clear();
                     connection.confirmed = Confirmed::default();
                     connection.confirmed_mask = 0;
                     connection.paced_fragments.clear();
@@ -1581,6 +1583,8 @@ impl Server {
             }
             Message::Resync => {
                 connection.pinned = None;
+                connection.pinned_view = None;
+                connection.sent_views.clear();
                 connection.confirmed = Confirmed::default();
                 connection.confirmed_mask = 0;
                 connection.paced_fragments.clear();
@@ -1963,6 +1967,7 @@ impl Server {
         let applied = &self.applied;
         let epoch = self.epoch;
         let single_seat = self.config.seats > 4;
+        let newest_filtered = single_seat || newest.positions().is_some();
         for slot in self.connections.iter_mut().flatten() {
             let connection = &mut slot.conn;
             if !connection.joined {
@@ -1974,11 +1979,14 @@ impl Server {
             // Reports of commands before the stop mean nothing after.
             connection.report = ClockReport::default();
             connection.report_due = false;
-            let already_holds = connection.confirmed == Confirmed(Some((epoch, newest.tick)))
+            let filter_view = newest_filtered || !connection.sent_views.is_empty();
+            let already_holds = (connection.confirmed == Confirmed(Some((epoch, newest.tick)))
                 || connection
                     .pinned
                     .as_ref()
-                    .is_some_and(|pin| pin.stepped.tick == newest.tick && !pin.from_install);
+                    .is_some_and(|pin| pin.stepped.tick == newest.tick && !pin.from_install))
+                && lookup_view(connection, newest.tick)
+                    .is_none_or(|v| crate::codec::Check::of(&v.hash()) == newest.check());
             let mut payload = Vec::new();
             put_payload_head(&mut payload, 0, connection.every);
             let only_seat = single_seat.then_some(connection.seat);
@@ -1993,11 +2001,11 @@ impl Server {
                 .write(&mut header);
                 let empty = TickInput::default();
                 put_payload_body_for(&mut payload, &header, &empty, &empty, only_seat);
-            } else if single_seat {
+            } else if filter_view {
                 let base_view = baseline(ring, applied, connection)
                     .filter(|base| base.stepped.tick < newest.tick)
                     .and_then(|base| {
-                        lookup_view(connection, base.stepped.tick).map(|parts| (base, parts))
+                        lookup_view_for_base(connection, &base.stepped).map(|parts| (base, parts))
                     });
                 let full = Arc::clone(newest.shared_parts());
                 let mut frame = Vec::new();
@@ -2080,7 +2088,7 @@ impl Server {
             announcement: announcement.clone(),
         }
         .to_bytes();
-        let single_seat = self.config.seats > 4;
+        let filter_view = self.config.seats > 4 || first.positions().is_some();
         for slot in self.connections.iter_mut().flatten() {
             if slot.conn.joined {
                 slot.conn.pinned = Some(Base {
@@ -2089,7 +2097,7 @@ impl Server {
                     from_install: true,
                 });
                 slot.conn.sent_views.clear();
-                slot.conn.pinned_view = single_seat.then(|| {
+                slot.conn.pinned_view = filter_view.then(|| {
                     let parts = Arc::clone(first.shared_parts());
                     slot.conn.sent_views.push_back((tick, Arc::clone(&parts)));
                     (tick, parts)
@@ -2181,6 +2189,7 @@ impl Server {
             }
             slot.conn.due = false;
             let single_seat = self.config.seats > 4;
+            let filter_view = single_seat || newest.positions().is_some();
             let seat = slot.conn.seat;
             let only_seat = single_seat.then_some(seat);
             let mut base = baseline(&self.ring, &self.applied, &slot.conn);
@@ -2190,9 +2199,10 @@ impl Server {
             {
                 continue;
             }
-            let base_view = if single_seat {
+            let base_view = if filter_view {
                 let found = base.as_ref().and_then(|b| {
-                    lookup_view(&slot.conn, b.stepped.tick).map(|parts| (b.stepped.tick, parts))
+                    lookup_view_for_base(&slot.conn, &b.stepped)
+                        .map(|parts| (b.stepped.tick, parts))
                 });
                 if found.is_none() {
                     base = None;
@@ -2201,7 +2211,7 @@ impl Server {
             } else {
                 None
             };
-            if !single_seat
+            if !filter_view
                 && let Some(base) = &base
                 && let Some((_, cached_frame)) = self
                     .cache
@@ -2260,6 +2270,7 @@ impl Server {
                 job_id,
                 seat,
                 only_seat,
+                filter_view,
                 base_view,
                 entity_skips,
                 epoch: self.epoch,
@@ -2318,9 +2329,13 @@ impl Server {
                             .as_ref()
                             .is_none_or(|pin| pin.stepped.tick < done.newest.tick);
                     if let Some(view) = done.filtered_view {
-                        record_view(&mut slot.conn, done.newest.tick, Arc::clone(&view));
+                        let existing = lookup_view(&slot.conn, done.newest.tick);
+                        if existing.is_none() {
+                            record_view(&mut slot.conn, done.newest.tick, Arc::clone(&view));
+                        }
                         if should_pin {
-                            slot.conn.pinned_view = Some((done.newest.tick, view));
+                            slot.conn.pinned_view =
+                                Some((done.newest.tick, existing.unwrap_or(view)));
                         }
                     }
                     if should_pin {
@@ -2472,13 +2487,14 @@ impl Server {
             return false;
         };
         let single_seat = self.config.seats > 4;
+        let filter_view = single_seat || newest.positions().is_some();
         let seat = slot.conn.seat;
         let only_seat = single_seat.then_some(seat);
         let mut base = baseline(&self.ring, &self.applied, &slot.conn);
-        let base_view = if single_seat {
+        let base_view = if filter_view {
             let found = base
                 .as_ref()
-                .and_then(|b| lookup_view(&slot.conn, b.stepped.tick));
+                .and_then(|b| lookup_view_for_base(&slot.conn, &b.stepped));
             if found.is_none() {
                 base = None;
             }
@@ -2514,10 +2530,13 @@ impl Server {
             {
                 slot.conn.stats.keyframes += 1;
                 slot.conn.entity_skips.clear();
-                if single_seat {
+                if filter_view {
                     let view = Arc::clone(newest.shared_parts());
-                    record_view(&mut slot.conn, newest.tick, Arc::clone(&view));
-                    slot.conn.pinned_view = Some((newest.tick, view));
+                    let existing = lookup_view(&slot.conn, newest.tick);
+                    if existing.is_none() {
+                        record_view(&mut slot.conn, newest.tick, Arc::clone(&view));
+                    }
+                    slot.conn.pinned_view = Some((newest.tick, existing.unwrap_or(view)));
                 }
                 slot.conn.pinned = Some(Base {
                     stepped: newest.clone(),
@@ -2537,16 +2556,21 @@ impl Server {
         }
         if sync_encode && newest.tick != self.last_comp_warn_tick {
             self.last_comp_warn_tick = newest.tick;
-            let base_blob = &base.stepped.parts().mod_components;
-            let mod_blob = &newest.parts().mod_components;
-            if (mod_blob.len() > MOD_COMPONENT_FRAME_WARN_BYTES
-                || base_blob.len() > MOD_COMPONENT_FRAME_WARN_BYTES)
+            let base_parts_full = base.stepped.parts();
+            let now_parts_full = newest.parts();
+            let base_blob = &base_parts_full.mod_components;
+            let mod_blob = &now_parts_full.mod_components;
+            if (sim::components::has_mod_sections(mod_blob)
+                || sim::components::has_mod_sections(base_blob))
                 && !Arc::ptr_eq(base_blob, mod_blob)
                 && base_blob != mod_blob
             {
-                for (mod_id, bytes) in
-                    sim::components::mod_changed_section_bytes(base_blob, mod_blob)
-                {
+                for (mod_id, bytes) in sim::components::parts_changed_mod_bytes(
+                    base_blob,
+                    &base_parts_full.entities,
+                    mod_blob,
+                    &now_parts_full.entities,
+                ) {
                     if bytes > MOD_COMPONENT_FRAME_WARN_BYTES {
                         let count = self.comp_warn_counts.entry(mod_id.clone()).or_insert(0);
                         *count += 1;
@@ -2563,7 +2587,7 @@ impl Server {
                 }
             }
         }
-        if single_seat {
+        if filter_view {
             if !sync_encode {
                 return false;
             }
@@ -3044,6 +3068,7 @@ fn world_content_eq(a: &sim::Parts, b: &sim::Parts) -> bool {
             x.id == y.id
                 && (Arc::ptr_eq(&x.hot, &y.hot) || *x.hot == *y.hot)
                 && (Arc::ptr_eq(&x.cold, &y.cold) || *x.cold == *y.cold)
+                && (Arc::ptr_eq(&x.mods, &y.mods) || *x.mods == *y.mods)
         })
 }
 
@@ -3063,7 +3088,23 @@ fn lookup_view(conn: &Connection, tick: u64) -> Option<Arc<Parts>> {
         })
 }
 
+/// Like [`lookup_view`], falling back to `base.shared_parts()` when `base` was
+/// never interest-filtered (`positions().is_none()`) so dynamic transitions into
+/// crowded modded culling never trigger spurious keyframes.
+fn lookup_view_for_base(conn: &Connection, base: &Stepped) -> Option<Arc<Parts>> {
+    lookup_view(conn, base.tick).or_else(|| {
+        base.positions()
+            .is_none()
+            .then(|| Arc::clone(base.shared_parts()))
+    })
+}
+
 fn record_view(conn: &mut Connection, tick: u64, parts: Arc<Parts>) {
+    // Preserve the first recorded view for `tick` so a same-tick reliable
+    // keyframe never overwrites a filtered delta the client already accepted.
+    if lookup_view(conn, tick).is_some() {
+        return;
+    }
     conn.sent_views.push_back((tick, parts));
     while conn.sent_views.len() > SENT_VIEW_KEEP {
         conn.sent_views.pop_front();
@@ -3106,16 +3147,29 @@ fn est_entity_delta(base: &sim::EntityPart, now: &sim::EntityPart) -> usize {
     } else {
         now.cold.len() + 4
     };
-    hot_cost + cold_cost
+    let mods_cost = if bytes_eq(&base.mods, &now.mods) {
+        0
+    } else if base.mods.len() == now.mods.len() {
+        let diff = base
+            .mods
+            .iter()
+            .zip(now.mods.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        now.mods.len().div_ceil(64) + diff + (diff / 3).max(1) + 4
+    } else {
+        now.mods.len() + 4
+    };
+    hot_cost + cold_cost + mods_cost
 }
 
-/// Builds a seat's interest-filtered `Parts` when `seats > 4`: keeps own
-/// avatar, newly spawned entities, and high-priority nearby entities within
-/// `MTU_ENTITY_BUDGET` (packing nearest tier-0/1/2/3 updates by priority and
-/// distance so most frames stay inside one UDP MTU), promoting any entity
-/// skipped `MAX_ENTITY_SKIPS` consecutive snapshots so large updates never
-/// starve, and reusing `base_parts` verbatim for skipped entities so
-/// `codec::encode` emits `OP_KEEP`.
+/// Builds a seat's interest-filtered `Parts` when `seats > 4` or when a
+/// crowded modded session (`entities.len() > 32 && has_mod_components`) is
+/// active: keeps own avatar, newly spawned entities, and high-priority nearby
+/// entities within `MTU_ENTITY_BUDGET` (budgeting `hot`, `cold`, and per-entity
+/// `mods` bytes together), promoting any entity skipped `MAX_ENTITY_SKIPS`
+/// consecutive snapshots so large updates never starve, and reusing `base_parts`
+/// verbatim for skipped entities so `codec::encode` emits `OP_KEEP`.
 fn filter_parts_for_seat(
     seat: Seat,
     tick: u64,
@@ -3128,6 +3182,13 @@ fn filter_parts_for_seat(
     let Some(positions) = now.positions() else {
         return (now_parts.clone(), Vec::new(), Vec::new());
     };
+    // If mod component sections were added, removed, or reordered between `base`
+    // and `now`, fall back to unfiltered `now_parts` for this transition tick so
+    // per-entity `section_idx` indices stay aligned with `mod_components`.
+    if !sim::components::same_section_layout(&base_parts.mod_components, &now_parts.mod_components)
+    {
+        return (now_parts.clone(), Vec::new(), Vec::new());
+    }
     let Some(own_pos) = positions
         .iter()
         .find(|(_, avatar_seat, _)| *avatar_seat == Some(seat.0))
@@ -3172,9 +3233,10 @@ fn filter_parts_for_seat(
             if entity_skips.contains_key(&entity.id.0) {
                 selected_ids.push(entity.id.0);
             }
-            used += base_match[i].map_or(entity.hot.len() + entity.cold.len() + 4, |bi| {
-                est_entity_delta(&base_parts.entities[bi], entity)
-            });
+            used += base_match[i].map_or(
+                entity.hot.len() + entity.cold.len() + entity.mods.len() + 4,
+                |bi| est_entity_delta(&base_parts.entities[bi], entity),
+            );
             continue;
         };
         if avatar_seat == Some(seat.0) {
@@ -3182,9 +3244,10 @@ fn filter_parts_for_seat(
             if entity_skips.contains_key(&entity.id.0) {
                 selected_ids.push(entity.id.0);
             }
-            used += base_match[i].map_or(entity.hot.len() + entity.cold.len() + 4, |bi| {
-                est_entity_delta(&base_parts.entities[bi], entity)
-            });
+            used += base_match[i].map_or(
+                entity.hot.len() + entity.cold.len() + entity.mods.len() + 4,
+                |bi| est_entity_delta(&base_parts.entities[bi], entity),
+            );
             continue;
         }
         let Some(base_idx) = base_match[i] else {
@@ -3192,11 +3255,14 @@ fn filter_parts_for_seat(
             if entity_skips.contains_key(&entity.id.0) {
                 selected_ids.push(entity.id.0);
             }
-            used += entity.hot.len() + entity.cold.len() + 4;
+            used += entity.hot.len() + entity.cold.len() + entity.mods.len() + 4;
             continue;
         };
         let base_ent = &base_parts.entities[base_idx];
-        if bytes_eq(&base_ent.hot, &entity.hot) && bytes_eq(&base_ent.cold, &entity.cold) {
+        if bytes_eq(&base_ent.hot, &entity.hot)
+            && bytes_eq(&base_ent.cold, &entity.cold)
+            && bytes_eq(&base_ent.mods, &entity.mods)
+        {
             if entity_skips.contains_key(&entity.id.0) {
                 selected_ids.push(entity.id.0);
             }
@@ -3281,7 +3347,7 @@ fn filter_parts_for_seat(
         }
     }
 
-    let entities = now_parts
+    let entities: Vec<sim::EntityPart> = now_parts
         .entities
         .iter()
         .enumerate()
@@ -3306,12 +3372,17 @@ fn filter_parts_for_seat(
         }
     }
 
+    let mod_components = if sim::components::has_mod_sections(&now_parts.mod_components) {
+        sim::components::recompute_parts_headers(&now_parts.mod_components, &entities)
+    } else {
+        now_parts.mod_components.clone()
+    };
     let parts = Parts {
         head: now_parts.head.clone(),
         entities,
         tail: now_parts.tail.clone(),
         tail_cold: now_parts.tail_cold.clone(),
-        mod_components: now_parts.mod_components.clone(),
+        mod_components,
         authority_components: sim::components::empty_sections_bytes(),
         stash: now_parts.stash.clone(),
     };

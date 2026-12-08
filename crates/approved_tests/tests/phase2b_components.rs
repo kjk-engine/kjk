@@ -250,9 +250,22 @@ fn corrupt_component_section_names_mod_component_cell_and_tick() {
         "error message should name component: {msg}"
     );
 
-    // Verify verify_sections_blob catches corruption directly too.
+    // Verify verify_parts_components catches split-Parts corruption and
+    // verify_sections_blob catches full-blob corruption directly too.
     assert_eq!(
-        verify_sections_blob(&corrupt_base.mod_components),
+        sim::components::verify_parts_components(
+            &corrupt_base.mod_components,
+            &corrupt_base.entities,
+        ),
+        vec![CorruptSection {
+            mod_id: "sith-bleed".into(),
+            component_id: "bleed".into(),
+        }]
+    );
+    let mut full_blob = sim::components::encode_sections_arc(&base_snap.mod_components).to_vec();
+    *full_blob.last_mut().expect("non-empty full blob") ^= 0x01;
+    assert_eq!(
+        verify_sections_blob(&full_blob),
         vec![CorruptSection {
             mod_id: "sith-bleed".into(),
             component_id: "bleed".into(),

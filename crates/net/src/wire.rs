@@ -66,7 +66,10 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// in `Welcome::allow_client_mods`, `Refusal::ClientMods` (code 15), batched
 /// reliable `Message::ModNotices` (tag 24), and post-join reliable
 /// `Message::ClientMods` (tag 25) for lobby display names.
-pub const PROTOCOL_VERSION: u16 = 17;
+/// 18: Phase 4 PR 4.2 per-entity `EntityPart::mods` (`OP_MOD_XOR = 6`,
+/// `OP_NEW_MOD = 7`) and compact `Parts::mod_components` section header+digest
+/// table so crowded modded worlds fit inside single-MTU interest-culled frames.
+pub const PROTOCOL_VERSION: u16 = 18;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;

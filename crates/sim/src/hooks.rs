@@ -148,6 +148,8 @@ pub struct Hooks {
     pub motion: HookList<dyn MotionHook>,
     /// Component descriptors registered by the profile's mods (Phase 2B.3).
     pub components: Vec<ComponentDescriptor>,
+    /// Authority-to-`all_peers` staggered mirror rules run in `Stage::ModMirror` (PR 4.2).
+    pub mirrors: Vec<ComponentMirrorRule>,
     /// Bit slices of `Command::extra` allocated to each mod's `held` inputs.
     pub input_ranges: Vec<ModInputRange>,
     /// `(mod_index, tag)` pairs for mod actions that declared
@@ -251,6 +253,11 @@ pub trait ModHooks: Send + Sync {
 
     /// Component descriptors declared by the profile's mods (Phase 2B.3).
     fn components(&self) -> &[ComponentDescriptor] {
+        &[]
+    }
+
+    /// Component mirror rules declared by the profile's mods (PR 4.2).
+    fn mirrors(&self) -> &[ComponentMirrorRule] {
         &[]
     }
 }
@@ -774,6 +781,8 @@ pub fn run_component_ticks(
 ) -> Vec<(SimId, StatDelta)> {
     let mut totals: std::collections::BTreeMap<SimId, StatDelta> =
         std::collections::BTreeMap::new();
+    let mut rows_scratch: Vec<ComponentRowMut> = Vec::new();
+    let mut deltas_scratch: Vec<StatDelta> = Vec::new();
     for (key, hook) in hooks.keyed() {
         let count = tables.descriptors().len();
         for table_idx in 0..count {
@@ -784,17 +793,25 @@ pub fn run_component_ticks(
             if mod_index != key.mod_index || tables.table_len(table_idx) == 0 {
                 continue;
             }
-            let mut rows = tables.copy_rows_for_tick(table_idx);
-            let mut deltas = vec![StatDelta::default(); rows.len()];
-            hook.tick_component(now, dt_ms, local_index, stride, &mut rows, &mut deltas);
-            for (row, delta) in rows.iter().zip(&deltas) {
+            tables.copy_rows_for_tick_into(table_idx, &mut rows_scratch);
+            deltas_scratch.clear();
+            deltas_scratch.resize(rows_scratch.len(), StatDelta::default());
+            hook.tick_component(
+                now,
+                dt_ms,
+                local_index,
+                stride,
+                &mut rows_scratch,
+                &mut deltas_scratch,
+            );
+            for (row, delta) in rows_scratch.iter().zip(&deltas_scratch) {
                 let bounded = delta.bounded();
                 if bounded.vitality != 0 || bounded.force_points != 0 {
                     let entry = totals.entry(SimId(row.entity)).or_default();
                     *entry = entry.plus(bounded);
                 }
             }
-            tables.commit_tick_rows(table_idx, rows);
+            tables.commit_tick_rows_slice(table_idx, &mut rows_scratch);
         }
     }
     totals

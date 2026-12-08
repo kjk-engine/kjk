@@ -662,12 +662,23 @@ pub enum ModComponentSync {
     AuthorityOnly,
 }
 
+/// Optional authority-to-client throttled mirror rule (`[components.<id>].mirror`)
+/// executed deterministically in `Stage::ModMirror` (PR 4.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModComponentMirror {
+    /// Same-mod `authority_only` source component ID to copy from.
+    pub from: String,
+    /// Minimum period in milliseconds between per-entity staggered copies (`1..=60_000`).
+    pub every_ms: u32,
+}
+
 /// One component declared in `[components.<id>]` of `mod.toml` (Phase 2B.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ModComponentSpec {
     pub id: String,
     pub size: ModComponentSize,
     pub sync: ModComponentSync,
+    pub mirror: Option<ModComponentMirror>,
 }
 
 /// What a mod input declared in `[inputs.<id>]` does (Phase 2B.2).
@@ -1056,6 +1067,50 @@ impl ModManifest {
             return Err(format!(
                 "mod.toml `[wasm].motion_require_component` names {req_comp:?}, which is not a declared `all_peers` component in `[components]`"
             ));
+        }
+
+        // Validate `[components.<id>].mirror` rules (PR 4.2):
+        // - source must be a same-mod `authority_only` component with identical size
+        // - hard-refused when the mod registers predicted hooks (`kjk_move_tick` or `kjk_eval_move`)
+        let has_predicted_hook = wasm.as_ref().is_some_and(|w| {
+            w.hooks.iter().any(|(name, _)| {
+                name == mod_abi::wasm::EXPORT_MOVE_TICK || name == mod_abi::wasm::EXPORT_SABER_MOVE
+            })
+        });
+        for comp in &components {
+            let Some(mirror) = &comp.mirror else {
+                continue;
+            };
+            if has_predicted_hook {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror` is not allowed on mods with predicted hooks (`kjk_move_tick` or `kjk_eval_move`)",
+                    comp.id
+                ));
+            }
+            if mirror.from == comp.id {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror.from` cannot reference itself",
+                    comp.id
+                ));
+            }
+            let Some(src) = components.iter().find(|c| c.id == mirror.from) else {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror.from` names {:?}, which is not declared in `[components]`",
+                    comp.id, mirror.from
+                ));
+            };
+            if src.sync != ModComponentSync::AuthorityOnly {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror.from` ({:?}) must have `sync = \"authority_only\"`",
+                    comp.id, mirror.from
+                ));
+            }
+            if src.size != comp.size {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror` size ({:?}) must match source {:?} ({:?})",
+                    comp.id, comp.size, src.id, src.size
+                ));
+            }
         }
 
         let view_wasm = match doc.get("view_wasm") {
@@ -1449,7 +1504,7 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
             .as_table_like()
             .ok_or_else(|| format!("mod.toml `{section}` must be a table"))?;
         for (key, _) in sub.iter() {
-            if !matches!(key, "size" | "max" | "sync") {
+            if !matches!(key, "size" | "max" | "sync" | "mirror") {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
         }
@@ -1505,7 +1560,47 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
                 ));
             }
         };
-        out.push(ModComponentSpec { id, size, sync });
+        let mirror = match sub.get("mirror") {
+            None => None,
+            Some(item) => {
+                if sync != ModComponentSync::AllPeers {
+                    return Err(format!(
+                        "mod.toml `{section}.mirror` is only allowed when `sync = \"all_peers\"`"
+                    ));
+                }
+                let mtbl = item
+                    .as_table_like()
+                    .ok_or_else(|| format!("mod.toml `{section}.mirror` must be a table"))?;
+                for (key, _) in mtbl.iter() {
+                    if !matches!(key, "from" | "every_ms") {
+                        return Err(format!("unknown key `{key}` in `{section}.mirror`"));
+                    }
+                }
+                let from_raw = required_str(mtbl, "from", &format!("{section}.mirror"))?;
+                let from = validate_mod_id(&from_raw)?;
+                let every_raw = mtbl
+                    .get("every_ms")
+                    .and_then(|v| v.as_integer())
+                    .ok_or_else(|| {
+                        format!("mod.toml `{section}.mirror.every_ms` must be a positive integer")
+                    })?;
+                let every_ms = u32::try_from(every_raw)
+                    .ok()
+                    .filter(|&ms| (1..=60_000).contains(&ms))
+                    .ok_or_else(|| {
+                        format!(
+                            "mod.toml `{section}.mirror.every_ms` must be between 1 and 60000 ms, got {every_raw}"
+                        )
+                    })?;
+                Some(ModComponentMirror { from, every_ms })
+            }
+        };
+        out.push(ModComponentSpec {
+            id,
+            size,
+            sync,
+            mirror,
+        });
     }
     Ok(out)
 }

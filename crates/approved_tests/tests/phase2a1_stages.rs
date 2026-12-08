@@ -8,7 +8,7 @@ type Pin = (&'static str, Phase, &'static str, bool);
 
 /// The stages in tick order. A pull request that adds, removes or moves a
 /// system in the tick edits this list, so the change shows in review.
-const PINNED: [Pin; 43] = {
+const PINNED: [Pin; 44] = {
     use Phase::*;
     [
         ("session.breaks", SessionGate, "party::breaks", false),
@@ -99,6 +99,7 @@ const PINNED: [Pin; 43] = {
             true,
         ),
         ("story.bars", ScriptAndStory, "bars::settle", true),
+        ("story.mod_mirror", ScriptAndStory, "mod_mirror", true),
     ]
 };
 

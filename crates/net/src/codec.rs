@@ -131,12 +131,18 @@ const OP_HOT_XOR: u64 = 2;
 const OP_XOR: u64 = 3;
 const OP_NEW: u64 = 4;
 const OP_HOT_BLOB: u64 = 5;
+const OP_MOD_XOR: u64 = 6;
+const OP_NEW_MOD: u64 = 7;
 
 fn hot_eq(a: &Arc<[u8]>, b: &Arc<[u8]>) -> bool {
     Arc::ptr_eq(a, b) || a == b
 }
 
 fn cold_eq(a: &Arc<[u8]>, b: &Arc<[u8]>) -> bool {
+    Arc::ptr_eq(a, b) || a == b
+}
+
+fn mods_eq(a: &Arc<[u8]>, b: &Arc<[u8]>) -> bool {
     Arc::ptr_eq(a, b) || a == b
 }
 
@@ -363,7 +369,12 @@ impl Walk<'_> {
             match (self.base.get(i), self.now.get(j)) {
                 (None, None) => break,
                 (Some(before), Some(after)) if after.id < before.id => {
-                    self.add(OP_NEW, i, j);
+                    let op = if after.mods.is_empty() {
+                        OP_NEW
+                    } else {
+                        OP_NEW_MOD
+                    };
+                    self.add(op, i, j);
                     j += 1;
                 }
                 (Some(_), None) => {
@@ -374,13 +385,21 @@ impl Walk<'_> {
                     self.add(OP_DROP, i, j);
                     i += 1;
                 }
-                (None, Some(_)) => {
-                    self.add(OP_NEW, i, j);
+                (None, Some(after)) => {
+                    let op = if after.mods.is_empty() {
+                        OP_NEW
+                    } else {
+                        OP_NEW_MOD
+                    };
+                    self.add(op, i, j);
                     j += 1;
                 }
                 (Some(before), Some(after)) => {
                     let same_cold = cold_eq(&before.cold, &after.cold);
-                    if hot_eq(&before.hot, &after.hot) && same_cold {
+                    let same_mods = mods_eq(&before.mods, &after.mods);
+                    if !same_mods {
+                        self.add(OP_MOD_XOR, i, j);
+                    } else if hot_eq(&before.hot, &after.hot) && same_cold {
                         self.add(OP_KEEP, i, j);
                     } else if before.hot.len() == after.hot.len() && same_cold {
                         self.add(OP_HOT_XOR, i, j);
@@ -390,7 +409,12 @@ impl Walk<'_> {
                         self.add(OP_HOT_BLOB, i, j);
                     } else {
                         self.add(OP_DROP, i, j);
-                        self.add(OP_NEW, i + 1, j);
+                        let op = if after.mods.is_empty() {
+                            OP_NEW
+                        } else {
+                            OP_NEW_MOD
+                        };
+                        self.add(op, i + 1, j);
                     }
                     i += 1;
                     j += 1;
@@ -445,7 +469,18 @@ impl Walk<'_> {
                     encode_blob(Some(&before.hot), &after.hot, self.out);
                 }
             }
-            OP_NEW => {
+            OP_MOD_XOR => {
+                let pairs = self.base[self.base_at..]
+                    .iter()
+                    .zip(&self.now[self.now_at..]);
+                for (before, after) in pairs.take(self.count) {
+                    encode_blob(Some(&before.hot), &after.hot, self.out);
+                    encode_blob(Some(&before.cold), &after.cold, self.out);
+                    encode_blob(Some(&before.mods), &after.mods, self.out);
+                }
+            }
+            OP_NEW | OP_NEW_MOD => {
+                let with_mods = self.kind == OP_NEW_MOD;
                 for at in self.now_at..self.now_at + self.count {
                     let entity = &self.now[at];
                     let after = at
@@ -456,6 +491,10 @@ impl Walk<'_> {
                     self.out.extend_from_slice(&entity.hot);
                     put_varint(self.out, entity.cold.len() as u64);
                     self.out.extend_from_slice(&entity.cold);
+                    if with_mods {
+                        put_varint(self.out, entity.mods.len() as u64);
+                        self.out.extend_from_slice(&entity.mods);
+                    }
                 }
             }
             _ => {}
@@ -682,13 +721,8 @@ fn decode_entities(input: &mut Reader, base: &[EntityPart]) -> Result<Vec<Entity
                 at,
             });
         }
-        if kind >= 6 {
-            return Err(CodecError::Invalid {
-                what: "entity op",
-                at,
-            });
-        }
-        if kind == OP_NEW {
+        if kind == OP_NEW || kind == OP_NEW_MOD {
+            let with_mods = kind == OP_NEW_MOD;
             let room = MAX_ENTITIES - out.len();
             if count > room as u64 {
                 return Err(CodecError::Limit {
@@ -711,12 +745,24 @@ fn decode_entities(input: &mut Reader, base: &[EntityPart]) -> Result<Vec<Entity
                 let hot = Arc::from(input.take(len_hot, "record")?);
                 let len_cold = input.bounded("record length", MAX_RECORD - len_hot)?;
                 let cold = Arc::from(input.take(len_cold, "record")?);
+                let mods = if with_mods {
+                    let len_mods =
+                        input.bounded("record mods length", MAX_RECORD - len_hot - len_cold)?;
+                    if len_mods == 0 {
+                        sim::components::empty_entity_mods()
+                    } else {
+                        Arc::from(input.take(len_mods, "record mods")?)
+                    }
+                } else {
+                    sim::components::empty_entity_mods()
+                };
                 push(
                     &mut out,
                     EntityPart {
                         id: SimId(id),
                         hot,
                         cold,
+                        mods,
                     },
                     at,
                 )?;
@@ -748,6 +794,7 @@ fn decode_entities(input: &mut Reader, base: &[EntityPart]) -> Result<Vec<Entity
                             id: part.id,
                             hot,
                             cold: part.cold.clone(),
+                            mods: part.mods.clone(),
                         },
                         at,
                     )?;
@@ -764,6 +811,7 @@ fn decode_entities(input: &mut Reader, base: &[EntityPart]) -> Result<Vec<Entity
                             id: part.id,
                             hot,
                             cold,
+                            mods: part.mods.clone(),
                         },
                         at,
                     )?;
@@ -779,6 +827,36 @@ fn decode_entities(input: &mut Reader, base: &[EntityPart]) -> Result<Vec<Entity
                             id: part.id,
                             hot,
                             cold: part.cold.clone(),
+                            mods: part.mods.clone(),
+                        },
+                        at,
+                    )?;
+                }
+            }
+            OP_MOD_XOR => {
+                for part in records {
+                    let at = input.at;
+                    let hot = decode_arc_blob(input, Some(&part.hot), "record")?;
+                    let cold = decode_arc_blob(input, Some(&part.cold), "record cold")?;
+                    let mods_raw = decode_arc_blob(input, Some(&part.mods), "record mods")?;
+                    let mods = if mods_raw.is_empty() {
+                        sim::components::empty_entity_mods()
+                    } else {
+                        mods_raw
+                    };
+                    if hot.len() + cold.len() + mods.len() > MAX_RECORD {
+                        return Err(CodecError::Limit {
+                            what: "record length",
+                            at,
+                        });
+                    }
+                    push(
+                        &mut out,
+                        EntityPart {
+                            id: part.id,
+                            hot,
+                            cold,
+                            mods,
                         },
                         at,
                     )?;

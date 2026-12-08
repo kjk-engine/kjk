@@ -32,6 +32,7 @@ pub struct LoadedProfile {
     pub client_only_mods: Vec<String>,
     pub inputs: session::mod_hooks::ModInputs,
     pub components: Vec<sim::hooks::ComponentDescriptor>,
+    pub mirrors: Vec<sim::hooks::ComponentMirrorRule>,
     pub rules: Arc<RuleBook>,
     pub applied_rule_files: Vec<PathBuf>,
     pub applied_rule_count: usize,
@@ -64,12 +65,15 @@ impl LoadedProfile {
             &self.solved_mods,
             &sim_mod_indices,
         )?;
+        let mirrors =
+            session::mod_hooks::resolve_mirrors_with_indices(&self.solved_mods, &sim_mod_indices);
         Ok(Self {
             sim_mod_indices,
             sim_mod_index_map,
             client_only_mods,
             inputs,
             components,
+            mirrors,
             ..self.clone()
         })
     }
@@ -149,6 +153,8 @@ impl LoadedProfile {
             session::mod_hooks::resolve_inputs_with_indices(&solved_mods, &sim_mod_indices)?;
         let components =
             session::mod_hooks::resolve_components_with_indices(&solved_mods, &sim_mod_indices)?;
+        let mirrors =
+            session::mod_hooks::resolve_mirrors_with_indices(&solved_mods, &sim_mod_indices);
 
         // Interleave plain folders (without mod.toml) back into solved mod order
         // at their original profile_index so `rules/*.toml` precedence honors the
@@ -228,6 +234,7 @@ impl LoadedProfile {
             client_only_mods,
             inputs,
             components,
+            mirrors,
             rules: Arc::new(book),
             applied_rule_files,
             applied_rule_count,

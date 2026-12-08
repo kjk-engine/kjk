@@ -1064,6 +1064,7 @@ pub(super) fn build_schedule() -> Schedule {
                     staged(locks::refused, Stage::StoryLocksRefused),
                     staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
                     staged(bars::settle, Stage::StoryBars),
+                    staged(mod_mirror, Stage::ModMirror),
                 )
                     .chain(),
             )
@@ -1073,4 +1074,36 @@ pub(super) fn build_schedule() -> Schedule {
             .chain(),
     );
     schedule
+}
+
+/// Authority-only deterministic mirror stage (`Stage::ModMirror`, PR 4.2):
+/// copies `AuthorityOnly` component tables into their paired `AllPeers` mirror
+/// tables on a hash-staggered `(tick + phase) % k == 0` cadence so high-churn
+/// mod state stays inside single-MTU deltas while keeping `Parts::hash() == Snapshot::hash()`.
+fn mod_mirror(
+    clock: Res<Clock>,
+    hooks: Res<crate::hooks::Hooks>,
+    mut tables: ResMut<crate::components::ModComponentTables>,
+) {
+    if hooks.mirrors.is_empty() {
+        return;
+    }
+    let dt_ms = u64::from(clock.msec.max(1));
+    for rule in &hooks.mirrors {
+        let Some(from_idx) = tables.index_of(rule.mod_index, rule.from_local) else {
+            continue;
+        };
+        let Some(to_idx) = tables.index_of(rule.mod_index, rule.to_local) else {
+            continue;
+        };
+        let period_ticks = u64::from(rule.every_ms).div_ceil(dt_ms).max(1);
+        tables.mirror_staggered(
+            from_idx,
+            to_idx,
+            rule.mod_index,
+            rule.to_local,
+            clock.tick,
+            period_ticks,
+        );
+    }
 }

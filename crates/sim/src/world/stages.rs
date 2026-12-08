@@ -183,6 +183,8 @@ stages! {
     StoryFreeShutIn => ("story.free_shut_in", ScriptAndStory, true),
     /// `bars::settle`.
     StoryBars => ("story.bars", ScriptAndStory, true),
+    /// `mod_mirror`: deterministic authority-to-`all_peers` component mirroring.
+    ModMirror => ("story.mod_mirror", ScriptAndStory, true),
 }
 
 impl Stage {

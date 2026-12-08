@@ -2569,12 +2569,33 @@ impl Snapshot {
         self.encode_head(&mut head);
         let mut tail = Writer::default();
         self.encode_tail_hot(&mut tail);
+        let (mod_components, entities) = if self.mod_components.is_empty() {
+            (
+                crate::components::empty_sections_bytes(),
+                self.entities.iter().map(Snapshot::record_parts).collect(),
+            )
+        } else {
+            let entity_ids: Vec<SimId> = self.entities.iter().map(|e| e.id).collect();
+            let (headers, per_entity_mods) =
+                crate::components::split_sections_for_parts(&self.mod_components, &entity_ids);
+            let entities = self
+                .entities
+                .iter()
+                .zip(per_entity_mods)
+                .map(|(entity, mods)| {
+                    let mut part = Snapshot::record_parts(entity);
+                    part.mods = mods;
+                    part
+                })
+                .collect();
+            (headers, entities)
+        };
         Parts {
             head: head.0,
-            entities: self.entities.iter().map(Snapshot::record_parts).collect(),
+            entities,
             tail: tail.0,
             tail_cold: self.encode_tail_cold_parts(),
-            mod_components: crate::components::encode_sections_arc(&self.mod_components),
+            mod_components,
             authority_components: crate::components::encode_sections_arc(
                 &self.authority_components,
             ),
@@ -2601,6 +2622,7 @@ impl Snapshot {
             id: entity.id,
             hot: Arc::from(hot.0),
             cold,
+            mods: crate::components::empty_entity_mods(),
         }
     }
 
@@ -3493,12 +3515,14 @@ impl Progress {
     }
 }
 
-/// One entity's split network record: per-tick hot state + `Arc`-memoized cold sheet.
+/// One entity's split network record: per-tick hot state, `Arc`-memoized cold
+/// sheet, and optional per-entity packed `all_peers` mod component rows (PR 4.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityPart {
     pub id: SimId,
     pub hot: Arc<[u8]>,
     pub cold: Arc<[u8]>,
+    pub mods: Arc<[u8]>,
 }
 
 /// A snapshot's encoding split for delta compression (`head`, entity hot/cold parts,
@@ -3558,7 +3582,11 @@ impl Parts {
         for cold in &self.tail_cold {
             hasher.update(cold);
         }
-        hasher.update(&self.mod_components);
+        crate::components::hash_sections_from_parts(
+            &self.mod_components,
+            &self.entities,
+            &mut hasher,
+        );
         SnapshotHash(*hasher.finalize().as_bytes())
     }
 
@@ -3570,8 +3598,15 @@ impl Parts {
             .map(|entity| entity.hot.len() + entity.cold.len())
             .sum();
         let cold: usize = self.tail_cold.iter().map(|blob| blob.len()).sum();
+        let mods_est: usize = self.entities.iter().map(|entity| entity.mods.len()).sum();
         let mut out = Vec::with_capacity(
-            self.head.len() + 4 + records + self.tail.len() + cold + self.mod_components.len(),
+            self.head.len()
+                + 4
+                + records
+                + self.tail.len()
+                + cold
+                + self.mod_components.len()
+                + mods_est,
         );
         out.extend_from_slice(&self.head);
         out.extend_from_slice(&self.count().to_le_bytes());
@@ -3583,7 +3618,11 @@ impl Parts {
         for blob in &self.tail_cold {
             out.extend_from_slice(blob);
         }
-        out.extend_from_slice(&self.mod_components);
+        crate::components::materialize_sections_from_parts(
+            &self.mod_components,
+            &self.entities,
+            &mut out,
+        );
         out
     }
 

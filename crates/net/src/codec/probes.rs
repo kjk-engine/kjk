@@ -516,6 +516,7 @@ fn made_up(records: &[(u32, usize)], seed: u64) -> Parts {
                 id: SimId(id),
                 hot: Arc::from(bytes(len)),
                 cold: Arc::from(&[][..]),
+                mods: sim::components::empty_entity_mods(),
             })
             .collect(),
         tail: bytes(40),

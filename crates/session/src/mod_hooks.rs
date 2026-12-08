@@ -25,7 +25,8 @@ use std::path::PathBuf;
 #[cfg(feature = "wasm-mods")]
 use sim::hooks::HookKey;
 use sim::hooks::{
-    ComponentDescriptor, ComponentSize, ComponentSync, Hooks, ModHooks, ModInputRange,
+    ComponentDescriptor, ComponentMirrorRule, ComponentSize, ComponentSync, Hooks, ModHooks,
+    ModInputRange,
 };
 
 /// One mod input resolved in load order at profile mount (`[inputs.<id>]`).
@@ -383,6 +384,44 @@ pub const MAX_TOTAL_ALL_PEERS_BYTES_PER_ENTITY: usize = 96;
 /// Maximum `authority_only` component bytes per character across a profile (Phase 2B.4).
 pub const MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY: usize = 512;
 
+/// Resolves all `[components.<id>].mirror` rules of `solved` in load order
+/// (PR 4.2 `Stage::ModMirror`), reusing precomputed `sim_indices`.
+pub fn resolve_mirrors_with_indices(
+    solved: &[record::SolvedMod],
+    sim_indices: &[(u32, usize)],
+) -> Vec<ComponentMirrorRule> {
+    let mut out = Vec::new();
+    for &(load_index, pos) in sim_indices {
+        let comps = &solved[pos].manifest.components;
+        for (to_local, spec) in (0u16..).zip(comps) {
+            let Some(mirror) = &spec.mirror else {
+                continue;
+            };
+            if let Some(from_local) = comps
+                .iter()
+                .position(|c| {
+                    c.id == mirror.from && c.sync == record::ModComponentSync::AuthorityOnly
+                })
+                .and_then(|idx| u16::try_from(idx).ok())
+            {
+                out.push(ComponentMirrorRule {
+                    mod_index: load_index,
+                    from_local,
+                    to_local,
+                    every_ms: mirror.every_ms,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Resolves all `[components.<id>].mirror` rules of `solved` in load order.
+pub fn resolve_mirrors(solved: &[record::SolvedMod]) -> Vec<ComponentMirrorRule> {
+    let sim_indices = record::sim_mod_indices(solved);
+    resolve_mirrors_with_indices(solved, &sim_indices)
+}
+
 /// Resolves all `[components.<id>]` declarations of `solved` in load order and
 /// declaration order, enforcing per-mod and total per-character byte limits
 /// (Phase 2B.3 / 2B.4).
@@ -650,6 +689,7 @@ pub struct ProfileMods {
     input_ranges: Vec<ModInputRange>,
     pause_actions: Vec<(u16, u16)>,
     components: Vec<ComponentDescriptor>,
+    mirrors: Vec<ComponentMirrorRule>,
     mod_feat_rows: std::collections::BTreeMap<u32, Vec<Option<u16>>>,
     motion_require_feat: std::collections::BTreeMap<u32, Option<u16>>,
     motion_require_component: std::collections::BTreeMap<u32, u16>,
@@ -904,9 +944,23 @@ pub fn hooks_of_full(
     inputs: &ModInputs,
     components: &[ComponentDescriptor],
 ) -> Result<ProfileMods, String> {
+    hooks_of_full_with_mirrors(rules, mods, rows, digest, inputs, components, &[])
+}
+
+/// Like [`hooks_of_full`], also carrying resolved `Stage::ModMirror` rules.
+pub fn hooks_of_full_with_mirrors(
+    rules: &rules::RuleBook,
+    mods: &[WasmMod],
+    rows: &dyn Fn(&str, &str) -> Option<u16>,
+    digest: [u8; 32],
+    inputs: &ModInputs,
+    components: &[ComponentDescriptor],
+    mirrors: &[ComponentMirrorRule],
+) -> Result<ProfileMods, String> {
     let input_ranges = inputs.input_ranges.clone();
     let pause_actions = inputs.pause_actions.clone();
     let components = components.to_vec();
+    let mirrors = mirrors.to_vec();
     let mut mod_feat_rows = std::collections::BTreeMap::new();
     let mut motion_require_feat = std::collections::BTreeMap::new();
     let mut motion_require_component = std::collections::BTreeMap::new();
@@ -943,6 +997,7 @@ pub fn hooks_of_full(
                 input_ranges,
                 pause_actions,
                 components,
+                mirrors,
                 mod_feat_rows,
                 motion_require_feat,
                 motion_require_component,
@@ -967,6 +1022,7 @@ pub fn hooks_of_full(
             input_ranges,
             pause_actions,
             components,
+            mirrors,
             mod_feat_rows,
             motion_require_feat,
             motion_require_component,
@@ -983,6 +1039,7 @@ pub fn hooks_of_full(
                 input_ranges,
                 pause_actions,
                 components,
+                mirrors,
                 mod_feat_rows,
                 motion_require_feat,
                 motion_require_component,
@@ -1003,6 +1060,7 @@ impl ModHooks for ProfileMods {
             input_ranges: self.input_ranges.clone(),
             pause_actions: self.pause_actions.iter().copied().collect(),
             components: self.components.clone(),
+            mirrors: self.mirrors.clone(),
             mod_feat_rows: self.mod_feat_rows.clone(),
             motion_require_feat: self.motion_require_feat.clone(),
             motion_require_component: self.motion_require_component.clone(),
@@ -1039,6 +1097,10 @@ impl ModHooks for ProfileMods {
 
     fn components(&self) -> &[ComponentDescriptor] {
         &self.components
+    }
+
+    fn mirrors(&self) -> &[ComponentMirrorRule] {
+        &self.mirrors
     }
 }
 
