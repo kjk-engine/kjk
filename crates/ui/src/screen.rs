@@ -1955,6 +1955,7 @@ impl Stack {
             });
             assets.set_sizing(Sizing { pixel, ..stepped });
             let mut painter = brush.painter(assets, entry.source);
+            painter.bus = Some(&vm.bus);
             painter.pulse = pulse;
             entry.draw(vm, at + 1 == count, blink, &mut painter, &mut out);
             out.left = entry.dock == Some(Dock::Left);

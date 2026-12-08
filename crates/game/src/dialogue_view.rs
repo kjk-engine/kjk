@@ -995,9 +995,11 @@ fn show(
             None => *logged = None,
             Some(_) => {}
         }
+        let page_size = ui.dialog_page_size();
         let vm = &mut ui.vm;
         vm.dialog = view;
-        vm.bus.populate_dialog(vm.dialog.as_ref());
+        vm.bus
+            .populate_dialog_with_page_size(vm.dialog.as_ref(), page_size);
         vm.requests = requests;
     }
     let Some(talk) = talk else {
@@ -1253,7 +1255,7 @@ fn marks(
 
 /// The player's input to the screen (see the module's docs): the pointer
 /// freed while it talks and held again after, the highlight, an answer.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn answer(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
@@ -1265,7 +1267,11 @@ fn answer(
     (own, swap): (Option<Res<OwnSeat>>, Option<Res<SceneSwap>>),
     watching: Res<Watching>,
     map: Option<Res<KeyMap>>,
-    (mut ui, open): (Option<ResMut<Ui>>, Option<Res<UiOpen>>),
+    (mut ui, open, mut intents): (
+        Option<ResMut<Ui>>,
+        Option<Res<UiOpen>>,
+        Option<ResMut<crate::ui_view::UiIntents>>,
+    ),
     mut input: ResMut<ReplyInput>,
     (showing, overlay): (
         Option<Res<crate::movie_view::Showing>>,
@@ -1358,6 +1364,18 @@ fn answer(
         ui.as_deref_mut()?
             .dialog_hit_at((size.x, size.y), [at.x, at.y])
     });
+    if clicked && let Some(ui::over_play::DialogHit::ModInput { mod_id, input_id }) = pointer_hit {
+        if let Some(intents) = intents.as_deref_mut() {
+            intents
+                .0
+                .push(ui::intent::Intent::Game(ui::intent::GameAction::ModInput {
+                    mod_id,
+                    input_id,
+                }));
+        }
+        take(&mut swallowed);
+        return;
+    }
     // Leave (R6): its key at any time, or a click on its row/button, while the
     // conversation may be left.
     let map = map.as_deref().unwrap_or(KeyMap::defaults());
@@ -1419,24 +1437,28 @@ fn answer(
         }
     }
     let offered = talk.replies.len() as u8;
+    let page_size = ui
+        .as_deref_mut()
+        .map_or(ui::bus::DEFAULT_DIALOG_PAGE_SIZE, Ui::dialog_page_size);
     // Turning-ring pagination for replacement radial wheels (`0`, shoulder
-    // buttons, or clicking the centre hub when `offered > 6`).
+    // buttons, or clicking the centre hub when `offered > page_size`).
+    let can_page = usize::from(offered) > page_size;
     let page_step = i32::from(
         (clicked && pointer_hit == Some(ui::over_play::DialogHit::PageNext))
             || (custom_dialog
-                && offered > 6
+                && can_page
                 && (keys.just_pressed(KeyCode::Digit0)
                     || keys.just_pressed(KeyCode::Numpad0)
                     || pad.any(&[GamepadButton::RightTrigger]))),
     ) - i32::from(
         (clicked && pointer_hit == Some(ui::over_play::DialogHit::PagePrev))
-            || (custom_dialog && offered > 6 && pad.any(&[GamepadButton::LeftTrigger])),
+            || (custom_dialog && can_page && pad.any(&[GamepadButton::LeftTrigger])),
     );
-    if page_step != 0 && offered > 6 {
-        let pages = usize::from(offered).div_ceil(6);
-        let cur_page = usize::from(input.focus) / 6;
+    if page_step != 0 && can_page {
+        let pages = usize::from(offered).div_ceil(page_size);
+        let cur_page = usize::from(input.focus) / page_size;
         let next_page = (cur_page as i32 + page_step).rem_euclid(pages as i32) as usize;
-        input.focus = ((next_page * 6).min(usize::from(offered) - 1)) as u8;
+        input.focus = ((next_page * page_size).min(usize::from(offered) - 1)) as u8;
         take(&mut swallowed);
         return;
     }

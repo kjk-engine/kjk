@@ -218,3 +218,125 @@ fn dialogue_overhaul_surface_and_radial_wheel() {
         Some("@dialog:reply:1")
     );
 }
+
+#[test]
+fn dialog_bus_steady_frames_shrink_and_close_cleanup() {
+    let mut bus = UiDataBus::default();
+    // Outside dialogue, populate_dialog(None) is a no-op and keeps bus empty.
+    bus.populate_dialog(None);
+    assert!(bus.is_empty());
+    assert_eq!(bus.revision(), 0);
+
+    let make_dlg = |n: usize, focus: u8| DialogView {
+        said: b"Hello".to_vec(),
+        replies: (0..n)
+            .map(|i| format!("{}. Reply {i}", i + 1).into_bytes())
+            .collect(),
+        focus,
+        scroll: 0,
+        marks: None,
+        host_only: vec![false; n],
+        leave: Some(true),
+        leave_key: b"Esc".to_vec(),
+        speaker: Some("NPC".into()),
+        reply_tags: Vec::new(),
+        reply_bodies: Vec::new(),
+    };
+
+    let dlg5 = make_dlg(5, 4);
+    bus.populate_dialog_with_page_size(Some(&dlg5), 4);
+    assert_eq!(bus.get("core.dialog.page_size"), Some(&BusValue::Int(4)));
+    assert_eq!(bus.get("core.dialog.page"), Some(&BusValue::Int(1)));
+    assert!(bus.get("core.dialog.reply.4.text").is_some());
+    let rev_after_first = bus.revision();
+
+    // Identical second frame must not bump revision.
+    bus.populate_dialog_with_page_size(Some(&dlg5), 4);
+    assert_eq!(bus.revision(), rev_after_first);
+
+    // Shrinking reply count from 5 -> 2 removes reply.2..4 keys cleanly.
+    let dlg2 = make_dlg(2, 0);
+    bus.populate_dialog_with_page_size(Some(&dlg2), 4);
+    assert!(bus.get("core.dialog.reply.1.text").is_some());
+    assert_eq!(bus.get("core.dialog.reply.2.visible"), None);
+    assert_eq!(bus.get("core.dialog.reply.4.text"), None);
+
+    // Closing dialogue removes remaining reply keys and subsequent None calls
+    // do not bump revision.
+    bus.populate_dialog_with_page_size(None, 4);
+    assert_eq!(bus.get("core.dialog.active"), Some(&BusValue::Bool(false)));
+    assert_eq!(bus.get("core.dialog.reply.0.text"), None);
+    let rev_closed = bus.revision();
+    bus.populate_dialog_with_page_size(None, 4);
+    assert_eq!(bus.revision(), rev_closed);
+}
+
+#[test]
+fn repeat_expands_bindings_and_radial_wheel_supports_custom_actions() {
+    let tokens = UiTokens::default().as_layout_tokens();
+    let toml = r#"
+layout = "dialog"
+frame = [800, 600]
+
+[[repeat]]
+count = 3
+step = [0, 32]
+[[repeat.control]]
+tag = "BTN_REPLY_#"
+kind = "button"
+left = 40
+top = 80
+width = 200
+height = 28
+bind_text = "core.dialog.reply.#.text"
+bind_visible = "core.dialog.reply.#.visible"
+on_press = "@dialog:reply:#"
+
+[[control]]
+tag = "WHEEL_CUSTOM"
+kind = "label"
+left = 400
+top = 150
+width = 300
+height = 300
+component = "radial_wheel"
+[control.options]
+bind_prefix = "mod:custom-wheel"
+slots = 4
+on_select = "custom-wheel:pick_#"
+on_page_next = "custom-wheel:next_page"
+"#;
+    let parsed = layout_files::parse("test/ui/dialog.toml", toml, &tokens).expect("parse");
+    let mut no_parts = |_: &str| Err("no parts".to_string());
+    let gui = layout_files::standalone_gui("test/ui/dialog.toml", &parsed, &tokens, &mut no_parts)
+        .expect("build");
+
+    // Verify `[[repeat]]` expanded `#` in bindings and `on_press`.
+    let btn2 = gui.find("BTN_REPLY_2").expect("BTN_REPLY_2");
+    assert_eq!(
+        btn2.own.bind_text.as_deref(),
+        Some("core.dialog.reply.2.text")
+    );
+    assert_eq!(
+        btn2.own.bind_visible.as_deref(),
+        Some("core.dialog.reply.2.visible")
+    );
+    assert_eq!(btn2.own.on_press.as_deref(), Some("@dialog:reply:2"));
+
+    // Verify custom `on_select` / `on_page_next` on `radial_wheel`.
+    let wheel = gui.find("WHEEL_CUSTOM").expect("WHEEL_CUSTOM");
+    let mut bus = UiDataBus::default();
+    bus.set_mod("custom-wheel", "reply_count", BusValue::Int(6));
+    bus.set_mod("custom-wheel", "focus", BusValue::Int(0));
+    let cx = wheel.extent.left as f32 + wheel.extent.width as f32 * 0.5;
+    let cy = wheel.extent.top as f32 + wheel.extent.height as f32 * 0.5;
+    assert_eq!(
+        ui::components::hit_test(wheel, &bus, [cx, cy]).as_deref(),
+        Some("custom-wheel:next_page")
+    );
+    // For 4 slots starting at 0 deg (up), slot 0 is directly above hub.
+    assert_eq!(
+        ui::components::hit_test(wheel, &bus, [cx, cy - 80.0]).as_deref(),
+        Some("custom-wheel:pick_0")
+    );
+}

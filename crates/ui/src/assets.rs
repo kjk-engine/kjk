@@ -22,6 +22,9 @@ use fmt_odyssey::txi::Txi;
 use vfs::resolver::{Location, Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
+type ParsedModLayer = (String, String, layout_files::File);
+type ResolvedModLayoutLayers = (Vec<ParsedModLayer>, Vec<ParsedModLayer>, Option<String>);
+
 /// Built-in UI surfaces that a mod may replace via `[mod].replaces` in
 /// `mod.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -58,6 +61,18 @@ impl Surface {
         match self {
             Surface::Hud => "hud",
             Surface::Dialog => "dialog",
+        }
+    }
+
+    /// Resolves a standalone layout stem (`"hud"`, `"dialog"`) back to its
+    /// [`Surface`], if any.
+    pub fn from_layout_name(name: &str) -> Option<Surface> {
+        if name.eq_ignore_ascii_case("hud") {
+            Some(Surface::Hud)
+        } else if name.eq_ignore_ascii_case("dialog") {
+            Some(Surface::Dialog)
+        } else {
+            None
         }
     }
 }
@@ -1163,17 +1178,66 @@ impl GuiAssets {
         out
     }
 
+    /// Single load-time resolver that parses every enabled mod's
+    /// `ui/<name>.toml` once and partitions them by parsed file kind
+    /// (`File::Standalone` surface replacements vs. `File::Override` stock
+    /// layout overlays). Both [`Self::mod_standalone_layout`] and
+    /// [`Self::override_layout`] consume this classification so standalone
+    /// replacements never produce spurious override errors and override mods
+    /// never shadow standalone replacements.
+    fn resolve_mod_layout_layers(
+        &self,
+        name: &str,
+        tokens: &layout_files::Tokens,
+    ) -> ResolvedModLayoutLayers {
+        let layout_key = name.to_ascii_lowercase();
+        let layers = self.mod_layout_layers(name);
+        let mut standalone = Vec::new();
+        let mut overrides = Vec::new();
+        let mut last_error = None;
+        for (mod_id, path) in layers {
+            let label = format!("{mod_id}/ui/{layout_key}.toml");
+            match std::fs::read_to_string(&path)
+                .map_err(|err| format!("{label}: {err}"))
+                .and_then(|text| layout_files::parse(&label, &text, tokens))
+            {
+                Ok(file @ layout_files::File::Standalone { .. }) => {
+                    standalone.push((mod_id, label, file));
+                    last_error = None;
+                }
+                Ok(file @ layout_files::File::Override { .. }) => {
+                    overrides.push((mod_id, label, file));
+                }
+                Err(message) => {
+                    self.record_layout_error(layout_files::LayoutError {
+                        mod_id,
+                        file: label,
+                        control: None,
+                        message: message.clone(),
+                    });
+                    last_error = Some(message);
+                }
+            }
+        }
+        (standalone, overrides, last_error)
+    }
+
     /// Loads a standalone mod layout `ui/<name>.toml` (for example `ui/hud.toml`
     /// when a mod declares `replaces = ["ui.hud"]`), returning `None` if no
-    /// enabled mod provides it. Any read, parse, or build failure is recorded
-    /// in [`Self::layout_errors`] and logged once with the mod ID and file.
+    /// enabled mod provides a standalone layout for `name`. Any read, parse, or
+    /// build failure is recorded in [`Self::layout_errors`] and logged once
+    /// with the mod ID and file.
     pub fn mod_standalone_layout(&self, name: &str) -> Result<Option<Gui>, String> {
-        let layers = self.mod_layout_layers(name);
-        let Some((mod_id, path)) = layers.last() else {
-            return Ok(None);
+        let tokens = self.tokens.as_layout_tokens();
+        let (standalone, _overrides, last_error) = self.resolve_mod_layout_layers(name, &tokens);
+        let Some((mod_id, label, file)) = standalone.last() else {
+            return match last_error {
+                Some(message) => Err(message),
+                None => Ok(None),
+            };
         };
         let layout_key = name.to_ascii_lowercase();
-        for (earlier_mod, _) in &layers[..layers.len() - 1] {
+        for (earlier_mod, _, _) in &standalone[..standalone.len() - 1] {
             if earlier_mod != mod_id {
                 self.record_layout_conflict(layout_files::LayoutConflict {
                     layout: layout_key.clone(),
@@ -1184,22 +1248,24 @@ impl GuiAssets {
                 });
             }
         }
-        let tokens = self.tokens.as_layout_tokens();
-        let label = format!("{mod_id}/ui/{layout_key}.toml");
-        let result = std::fs::read_to_string(path)
-            .map_err(|err| format!("{label}: {err}"))
-            .and_then(|text| layout_files::parse(&label, &text, &tokens))
-            .and_then(|file| {
-                layout_files::standalone_gui(&label, &file, &tokens, &mut |part| {
-                    self.skin_layout(part)
-                })
-            });
-        match result {
+        if let Some(surface) = Surface::from_layout_name(name)
+            && !self
+                .replaced_surfaces
+                .get(&surface)
+                .is_some_and(|mods| mods.iter().any(|m| m == mod_id))
+        {
+            self.warn_once(&format!(
+                "mod `{mod_id}` provides standalone `{label}` without declaring `replaces = [\"{}\"]` in mod.toml",
+                surface.as_str()
+            ));
+        }
+        match layout_files::standalone_gui(label, file, &tokens, &mut |part| self.skin_layout(part))
+        {
             Ok(gui) => Ok(Some(gui)),
             Err(message) => {
                 self.record_layout_error(layout_files::LayoutError {
                     mod_id: mod_id.clone(),
-                    file: label,
+                    file: label.clone(),
                     control: None,
                     message: message.clone(),
                 });
@@ -1264,17 +1330,18 @@ impl GuiAssets {
                 }
             }
         }
-        // Enabled mod `ui/<name>.toml` layers apply unconditionally, regardless
-        // of `ui.layout_overrides`, with per-layer error isolation and field-level
-        // conflict diagnostics.
-        let mod_layers = self.mod_layout_layers(name);
-        if !mod_layers.is_empty() {
-            let refs: Vec<(&str, &std::path::Path)> = mod_layers
+        // Enabled mod `ui/<name>.toml` override layers apply unconditionally,
+        // regardless of `ui.layout_overrides`, with per-layer error isolation
+        // and field-level conflict diagnostics. Standalone surface replacements
+        // (`layout = "..."`) are skipped cleanly by the shared resolver.
+        let (_standalone, overrides, _last_error) = self.resolve_mod_layout_layers(name, &tokens);
+        if !overrides.is_empty() {
+            let refs: Vec<(&str, &str, &layout_files::File)> = overrides
                 .iter()
-                .map(|(id, p)| (id.as_str(), p.as_path()))
+                .map(|(id, label, file)| (id.as_str(), label.as_str(), file))
                 .collect();
             let (conflicts, errors) =
-                layout_files::apply_mod_layers(gui, name, &refs, &tokens, &mut |part| {
+                layout_files::apply_parsed_mod_layers(gui, name, &refs, &tokens, &mut |part| {
                     self.skin_layout(part)
                 });
             for conflict in conflicts {

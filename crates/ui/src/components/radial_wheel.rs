@@ -20,7 +20,46 @@ pub struct RadialWheel;
 const DEFAULT_SLOTS: usize = 6;
 const DEFAULT_INNER_RATIO: f32 = 0.24;
 const DEFAULT_FONT: &str = "fnt_d16x16b";
+const DEFAULT_ON_SELECT: &str = "@dialog:reply:#";
+const DEFAULT_ON_PAGE_NEXT: &str = "@dialog:page_next";
 const MARKED_COLOR: [f32; 4] = [0.55, 1.0, 0.55, 1.0];
+
+/// Returns the configured `slots` count of the first `radial_wheel` component
+/// found in `gui`, if any.
+pub(crate) fn slots_of(gui: &fmt_odyssey::gui::Gui) -> Option<usize> {
+    for control in gui.walk() {
+        if let Some(placed) = control.component.as_deref()
+            && placed.name == "radial_wheel"
+        {
+            let slots = placed
+                .option("slots")
+                .and_then(|s| s.parse::<usize>().ok())
+                .map_or(DEFAULT_SLOTS, |n| n.clamp(2, 8));
+            return Some(slots);
+        }
+    }
+    None
+}
+
+fn prefix_sep(prefix: &str) -> &'static str {
+    if prefix.ends_with('.') || prefix.ends_with(':') {
+        ""
+    } else if let Some(rest) = prefix.strip_prefix("mod:")
+        && !rest.contains(':')
+    {
+        ":"
+    } else {
+        "."
+    }
+}
+
+fn expand_slot_action(template: &str, idx: usize) -> String {
+    if template.contains('#') {
+        template.replace('#', &idx.to_string())
+    } else {
+        template.to_string()
+    }
+}
 
 struct WheelGeom {
     center: [f32; 2],
@@ -165,6 +204,37 @@ impl Component for RadialWheel {
                 sets: "accent colour of the focused radial wedge",
                 read: |value, tokens| tokens.colour(value).map(colour_text),
             },
+            Opt {
+                name: "on_select",
+                sets: "action template fired when a wedge is selected (`#` expands to the 0-based index; default `@dialog:reply:#`)",
+                read: |value, _| {
+                    let s = value
+                        .as_str()
+                        .ok_or_else(|| "`on_select` must be a string".to_string())?;
+                    let sample = expand_slot_action(s, 0);
+                    if crate::bus::parse_ui_action(&sample).is_none() {
+                        return Err(format!(
+                            "`on_select` is {s:?}; expected `@dialog:*` or `<mod_id>:<input_id>` (with optional `#` index placeholder)"
+                        ));
+                    }
+                    Ok(s.to_string())
+                },
+            },
+            Opt {
+                name: "on_page_next",
+                sets: "action fired when the centre hub is clicked with multiple pages (default `@dialog:page_next`)",
+                read: |value, _| {
+                    let s = value
+                        .as_str()
+                        .ok_or_else(|| "`on_page_next` must be a string".to_string())?;
+                    if crate::bus::parse_ui_action(s).is_none() {
+                        return Err(format!(
+                            "`on_page_next` is {s:?}; expected `@dialog:*` or `<mod_id>:<input_id>`"
+                        ));
+                    }
+                    Ok(s.to_string())
+                },
+            },
         ]
     }
 
@@ -188,16 +258,23 @@ impl Component for RadialWheel {
         painter: &mut Painter,
         out: &mut DrawList,
     ) {
+        use std::fmt::Write as _;
+
         let Some(bus) = bus else {
             return;
         };
         let prefix = placed.option("bind_prefix").unwrap_or("core.dialog");
-        let count = bus_int(bus, &format!("{prefix}.reply_count")).max(0) as usize;
+        let sep = prefix_sep(prefix);
+        let mut key = String::with_capacity(prefix.len() + 24);
+        let _ = write!(key, "{prefix}{sep}reply_count");
+        let count = bus_int(bus, &key).max(0) as usize;
         if count == 0 {
             return;
         }
         let geom = geom_of(control, placed);
-        let focus = bus_int(bus, &format!("{prefix}.focus")).max(0) as usize;
+        key.clear();
+        let _ = write!(key, "{prefix}{sep}focus");
+        let focus = bus_int(bus, &key).max(0) as usize;
         let page = focus / geom.slots;
         let page_start = page * geom.slots;
         let total_pages = count.div_ceil(geom.slots);
@@ -256,14 +333,26 @@ impl Component for RadialWheel {
             if idx >= count {
                 continue;
             }
-            if !bus_bool(bus, &format!("{prefix}.reply.{idx}.visible")) {
+            key.clear();
+            let _ = write!(key, "{prefix}{sep}reply.{idx}.visible");
+            if !bus_bool(bus, &key) {
                 continue;
             }
-            let focused = bus_bool(bus, &format!("{prefix}.reply.{idx}.focused")) || idx == focus;
-            let host_only = bus_bool(bus, &format!("{prefix}.reply.{idx}.host_only"));
-            let tag = bus_str(bus, &format!("{prefix}.reply.{idx}.tag"));
-            let body = bus_str(bus, &format!("{prefix}.reply.{idx}.text"));
-            let marks = bus_str(bus, &format!("{prefix}.reply.{idx}.marks"));
+            key.clear();
+            let _ = write!(key, "{prefix}{sep}reply.{idx}.focused");
+            let focused = bus_bool(bus, &key) || idx == focus;
+            key.clear();
+            let _ = write!(key, "{prefix}{sep}reply.{idx}.host_only");
+            let host_only = bus_bool(bus, &key);
+            key.clear();
+            let _ = write!(key, "{prefix}{sep}reply.{idx}.tag");
+            let tag = bus_str(bus, &key);
+            let mut body_key = String::with_capacity(prefix.len() + 24);
+            let _ = write!(body_key, "{prefix}{sep}reply.{idx}.text");
+            let body = bus_str(bus, &body_key);
+            let mut marks_key = String::with_capacity(prefix.len() + 24);
+            let _ = write!(marks_key, "{prefix}{sep}reply.{idx}.marks");
+            let marks = bus_str(bus, &marks_key);
 
             let [dx, dy] = direction(angle);
             let anchor_x = geom.center[0] + dx * spoke_r;
@@ -376,13 +465,24 @@ impl Component for RadialWheel {
         bus: &UiDataBus,
         point: [f32; 2],
     ) -> Option<String> {
+        use std::fmt::Write as _;
+
         let prefix = placed.option("bind_prefix").unwrap_or("core.dialog");
-        let count = bus_int(bus, &format!("{prefix}.reply_count")).max(0) as usize;
+        let sep = prefix_sep(prefix);
+        let on_select = placed.option("on_select").unwrap_or(DEFAULT_ON_SELECT);
+        let on_page_next = placed
+            .option("on_page_next")
+            .unwrap_or(DEFAULT_ON_PAGE_NEXT);
+        let mut key = String::with_capacity(prefix.len() + 24);
+        let _ = write!(key, "{prefix}{sep}reply_count");
+        let count = bus_int(bus, &key).max(0) as usize;
         if count == 0 {
             return None;
         }
         let geom = geom_of(control, placed);
-        let focus = bus_int(bus, &format!("{prefix}.focus")).max(0) as usize;
+        key.clear();
+        let _ = write!(key, "{prefix}{sep}focus");
+        let focus = bus_int(bus, &key).max(0) as usize;
         let page = focus / geom.slots;
         let page_start = page * geom.slots;
         let total_pages = count.div_ceil(geom.slots);
@@ -413,7 +513,7 @@ impl Component for RadialWheel {
                 && point[1] >= top
                 && point[1] <= top + pill_h
             {
-                return Some(format!("@dialog:reply:{idx}"));
+                return Some(expand_slot_action(on_select, idx));
             }
         }
 
@@ -424,10 +524,10 @@ impl Component for RadialWheel {
             &geom.angles,
             point,
         )? {
-            PolarHit::Hub => (total_pages > 1).then(|| "@dialog:page_next".to_string()),
+            PolarHit::Hub => (total_pages > 1).then(|| on_page_next.to_string()),
             PolarHit::Slot(slot) => {
                 let idx = page_start + slot;
-                (idx < count).then(|| format!("@dialog:reply:{idx}"))
+                (idx < count).then(|| expand_slot_action(on_select, idx))
             }
         }
     }

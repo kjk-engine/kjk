@@ -1219,15 +1219,24 @@ fn repeat(reader: &Reader) -> Result<Vec<(usize, toml_edit::Table)>, String> {
     Ok(out)
 }
 
-/// Writes `#` as `copy` in the tags of a repeated control: its own, its
-/// parent's, its focus links' and those that light it.
+/// Writes `#` as `copy` in the tags, bindings, and press actions of a repeated
+/// control: its own, its parent's, its focus links', those that light it, and
+/// any `bind_*` / `on_press` templates (expanded before `on_press` validation).
 fn numbered(table: &mut toml_edit::Table, copy: usize) {
     let number = |item: &mut Item| {
         if let Some(text) = item.as_str().filter(|text| text.contains('#')) {
             *item = toml_edit::value(text.replace('#', &copy.to_string()));
         }
     };
-    for key in ["tag", "parent"] {
+    for key in [
+        "tag",
+        "parent",
+        "bind_text",
+        "bind_visible",
+        "bind_progress",
+        "bind_color",
+        "on_press",
+    ] {
         if let Some(item) = table.get_mut(key) {
             number(item);
         }
@@ -2051,10 +2060,8 @@ pub fn apply_mod_layers(
     tokens: &Tokens,
     parts: &mut Parts,
 ) -> (Vec<LayoutConflict>, Vec<LayoutError>) {
-    let mut owners: BTreeMap<(String, &'static str), String> = BTreeMap::new();
-    let mut conflicts = Vec::new();
+    let mut parsed = Vec::new();
     let mut errors = Vec::new();
-
     for &(mod_id, path) in layers {
         let label = format!("{mod_id}/ui/{}.toml", layout.to_ascii_lowercase());
         let file = match std::fs::read_to_string(path)
@@ -2072,7 +2079,7 @@ pub fn apply_mod_layers(
                 continue;
             }
         };
-        let File::Override { ref controls, .. } = file else {
+        if !matches!(file, File::Override { .. }) {
             errors.push(LayoutError {
                 mod_id: mod_id.to_string(),
                 file: label,
@@ -2081,17 +2088,45 @@ pub fn apply_mod_layers(
                     .to_string(),
             });
             continue;
+        }
+        parsed.push((mod_id, label, file));
+    }
+    let refs: Vec<(&str, &str, &File)> = parsed
+        .iter()
+        .map(|(id, label, file)| (*id, label.as_str(), file))
+        .collect();
+    let (conflicts, mut apply_errors) = apply_parsed_mod_layers(gui, layout, &refs, tokens, parts);
+    errors.append(&mut apply_errors);
+    (conflicts, errors)
+}
+
+/// Applies pre-parsed `File::Override` mod layers onto `gui` in ascending
+/// precedence, isolating malformed layers and recording field-level conflicts.
+pub(crate) fn apply_parsed_mod_layers(
+    gui: &mut Gui,
+    layout: &str,
+    layers: &[(&str, &str, &File)],
+    tokens: &Tokens,
+    parts: &mut Parts,
+) -> (Vec<LayoutConflict>, Vec<LayoutError>) {
+    let mut owners: BTreeMap<(String, &'static str), String> = BTreeMap::new();
+    let mut conflicts = Vec::new();
+    let mut errors = Vec::new();
+
+    for &(mod_id, label, file) in layers {
+        let File::Override { ref controls, .. } = *file else {
+            continue;
         };
 
         let mut candidate = gui.clone();
-        if let Err(message) = apply_override(&mut candidate, layout, &label, &file, tokens, parts) {
+        if let Err(message) = apply_override(&mut candidate, layout, label, file, tokens, parts) {
             let control = controls
                 .iter()
                 .find(|spec| message.contains(&spec.tag))
                 .map(|spec| spec.tag.clone());
             errors.push(LayoutError {
                 mod_id: mod_id.to_string(),
-                file: label,
+                file: label.to_string(),
                 control,
                 message,
             });

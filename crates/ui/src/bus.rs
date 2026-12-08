@@ -145,6 +145,24 @@ impl UiDataBus {
         &self.values
     }
 
+    fn set_core_ref(&mut self, key: &str, value: BusValue) {
+        if self.values.get(key) != Some(&value) {
+            self.values.insert(key.to_string(), value);
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    fn set_core_str(&mut self, key: &str, value: &str) {
+        if let Some(BusValue::Text(existing)) = self.values.get(key)
+            && existing == value
+        {
+            return;
+        }
+        self.values
+            .insert(key.to_string(), BusValue::Text(value.to_string()));
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     fn set_internal(&mut self, key: String, value: BusValue) {
         if self.values.get(&key) != Some(&value) {
             self.values.insert(key, value);
@@ -158,14 +176,15 @@ impl UiDataBus {
         }
     }
 
-    /// Sets a read-only core key (`core.<name>`).
+    /// Sets a read-only core key (`core.<name>`). Zero-allocation when the
+    /// key already exists with the same value.
     pub fn set_core(&mut self, key: &str, value: BusValue) {
-        let full = if key.starts_with("core.") {
-            key.to_string()
+        if key.starts_with("core.") {
+            self.set_core_ref(key, value);
         } else {
-            format!("core.{key}")
-        };
-        self.set_internal(full, value);
+            let full = format!("core.{key}");
+            self.set_internal(full, value);
+        }
     }
 
     /// Populates the standard `core.*` HUD keys from the current view model state.
@@ -222,92 +241,159 @@ impl UiDataBus {
         self.set_core("core.paused", BusValue::Bool(paused));
     }
 
+    /// Populates `core.dialog.*` keys from the active conversation view using
+    /// the default page size ([`DEFAULT_DIALOG_PAGE_SIZE`]).
+    pub fn populate_dialog(&mut self, dialog: Option<&crate::vm::DialogView>) {
+        self.populate_dialog_with_page_size(dialog, DEFAULT_DIALOG_PAGE_SIZE);
+    }
+
     /// Populates `core.dialog.*` keys from the active conversation view,
     /// exposing up to [`MAX_DIALOG_REPLIES`] (30) replies plus speaker, tags,
-    /// focus, co-op peer marks, host-only flags, and leave availability.
-    pub fn populate_dialog(&mut self, dialog: Option<&crate::vm::DialogView>) {
+    /// focus, `page_size`, co-op peer marks, host-only flags, and leave
+    /// availability.
+    ///
+    /// Zero-allocation on steady frames outside dialogue; removes stale
+    /// `core.dialog.reply.*` entries when dialogue ends or the reply count
+    /// shrinks.
+    pub fn populate_dialog_with_page_size(
+        &mut self,
+        dialog: Option<&crate::vm::DialogView>,
+        page_size: usize,
+    ) {
+        use std::fmt::Write as _;
+
+        let page_size = page_size.clamp(1, MAX_DIALOG_REPLIES);
+        let was_active = self.values.get("core.dialog.active") == Some(&BusValue::Bool(true));
+        let prev_count = match self.values.get("core.dialog.reply_count") {
+            Some(BusValue::Int(n)) if *n > 0 => (*n as usize).min(MAX_DIALOG_REPLIES),
+            _ => 0,
+        };
         let Some(dlg) = dialog else {
-            self.set_core("core.dialog.active", BusValue::Bool(false));
-            self.set_core("core.dialog.answering", BusValue::Bool(false));
-            self.set_core("core.dialog.reply_count", BusValue::Int(0));
-            self.set_core("core.dialog.focus", BusValue::Int(0));
-            self.set_core("core.dialog.page", BusValue::Int(0));
-            self.set_core("core.dialog.can_leave", BusValue::Bool(false));
-            self.set_core("core.dialog.leave_locked", BusValue::Bool(false));
-            self.set_core("core.dialog.line", BusValue::Text(String::new()));
-            self.set_core("core.dialog.speaker", BusValue::Text(String::new()));
-            self.set_core("core.dialog.leave_key", BusValue::Text(String::new()));
-            for i in 0..MAX_DIALOG_REPLIES {
-                self.set_core(
-                    &format!("core.dialog.reply.{i}.visible"),
-                    BusValue::Bool(false),
-                );
+            if !was_active && prev_count == 0 {
+                return;
+            }
+            self.set_core_ref("core.dialog.active", BusValue::Bool(false));
+            self.set_core_ref("core.dialog.answering", BusValue::Bool(false));
+            self.set_core_ref("core.dialog.reply_count", BusValue::Int(0));
+            self.set_core_ref("core.dialog.focus", BusValue::Int(0));
+            self.set_core_ref("core.dialog.page", BusValue::Int(0));
+            self.set_core_ref("core.dialog.page_size", BusValue::Int(page_size as i64));
+            self.set_core_ref("core.dialog.can_leave", BusValue::Bool(false));
+            self.set_core_ref("core.dialog.leave_locked", BusValue::Bool(false));
+            self.set_core_str("core.dialog.line", "");
+            self.set_core_str("core.dialog.speaker", "");
+            self.set_core_str("core.dialog.leave_key", "");
+            let mut key = String::with_capacity(36);
+            for i in 0..prev_count {
+                for suffix in [
+                    "visible",
+                    "text",
+                    "raw",
+                    "tag",
+                    "host_only",
+                    "marks",
+                    "focused",
+                ] {
+                    key.clear();
+                    let _ = write!(key, "core.dialog.reply.{i}.{suffix}");
+                    self.remove_internal(&key);
+                }
             }
             return;
         };
 
         let count = dlg.replies.len().min(MAX_DIALOG_REPLIES);
         let line_str = fmt_odyssey::code_page(&dlg.said);
-        let speaker_str = dlg.speaker.clone().unwrap_or_else(String::new);
+        let speaker_str = dlg.speaker.as_deref().unwrap_or("");
         let leave_key_str = fmt_odyssey::code_page(&dlg.leave_key);
 
-        self.set_core("core.dialog.active", BusValue::Bool(true));
-        self.set_core("core.dialog.line", BusValue::Text(line_str));
-        self.set_core("core.dialog.speaker", BusValue::Text(speaker_str));
-        self.set_core("core.dialog.answering", BusValue::Bool(count > 0));
-        self.set_core("core.dialog.reply_count", BusValue::Int(count as i64));
-        self.set_core("core.dialog.focus", BusValue::Int(i64::from(dlg.focus)));
-        self.set_core("core.dialog.page", BusValue::Int(i64::from(dlg.focus / 6)));
-        self.set_core("core.dialog.can_leave", BusValue::Bool(dlg.leave.is_some()));
-        self.set_core(
+        self.set_core_ref("core.dialog.active", BusValue::Bool(true));
+        self.set_core_str("core.dialog.line", &line_str);
+        self.set_core_str("core.dialog.speaker", speaker_str);
+        self.set_core_ref("core.dialog.answering", BusValue::Bool(count > 0));
+        self.set_core_ref("core.dialog.reply_count", BusValue::Int(count as i64));
+        self.set_core_ref("core.dialog.focus", BusValue::Int(i64::from(dlg.focus)));
+        self.set_core_ref(
+            "core.dialog.page",
+            BusValue::Int((usize::from(dlg.focus) / page_size) as i64),
+        );
+        self.set_core_ref("core.dialog.page_size", BusValue::Int(page_size as i64));
+        self.set_core_ref("core.dialog.can_leave", BusValue::Bool(dlg.leave.is_some()));
+        self.set_core_ref(
             "core.dialog.leave_locked",
             BusValue::Bool(dlg.leave == Some(false)),
         );
-        self.set_core("core.dialog.leave_key", BusValue::Text(leave_key_str));
+        self.set_core_str("core.dialog.leave_key", &leave_key_str);
 
-        for i in 0..MAX_DIALOG_REPLIES {
-            if i < count {
-                let raw = fmt_odyssey::code_page(&dlg.replies[i]);
-                let (tag, body) = match (dlg.reply_tags.get(i), dlg.reply_bodies.get(i)) {
-                    (Some(t), Some(b)) => (t.clone().unwrap_or_else(String::new), b.clone()),
-                    _ => {
-                        // Strip leading "N. " prefix if present, then parse `[Tag]`.
-                        let stripped = strip_reply_number(&raw);
-                        let (t, b) = crate::vm::parse_reply_tag(stripped);
-                        (t.unwrap_or_else(String::new), b)
-                    }
+        let mut key = String::with_capacity(36);
+        for i in 0..count {
+            let raw = fmt_odyssey::code_page(&dlg.replies[i]);
+            let (tag, body) = match (dlg.reply_tags.get(i), dlg.reply_bodies.get(i)) {
+                (Some(t), Some(b)) => (t.as_deref().unwrap_or(""), b.as_str()),
+                _ => ("", ""),
+            };
+            let parsed_fallback =
+                if dlg.reply_tags.get(i).is_some() && dlg.reply_bodies.get(i).is_some() {
+                    None
+                } else {
+                    let stripped = strip_reply_number(&raw);
+                    let (t, b) = crate::vm::parse_reply_tag(stripped);
+                    Some((t.unwrap_or_else(String::new), b))
                 };
-                let host_only = dlg.host_only.get(i).copied().unwrap_or(false);
-                let mark = dlg
-                    .marks
-                    .as_ref()
-                    .and_then(|ms| ms.iter().find(|(nth, _)| usize::from(*nth) == i))
-                    .map(|(_, bytes)| fmt_odyssey::code_page(bytes))
-                    .unwrap_or_else(String::new);
-                self.set_core(
-                    &format!("core.dialog.reply.{i}.visible"),
-                    BusValue::Bool(true),
-                );
-                self.set_core(&format!("core.dialog.reply.{i}.text"), BusValue::Text(body));
-                self.set_core(&format!("core.dialog.reply.{i}.raw"), BusValue::Text(raw));
-                self.set_core(&format!("core.dialog.reply.{i}.tag"), BusValue::Text(tag));
-                self.set_core(
-                    &format!("core.dialog.reply.{i}.host_only"),
-                    BusValue::Bool(host_only),
-                );
-                self.set_core(
-                    &format!("core.dialog.reply.{i}.marks"),
-                    BusValue::Text(mark),
-                );
-                self.set_core(
-                    &format!("core.dialog.reply.{i}.focused"),
-                    BusValue::Bool(usize::from(dlg.focus) == i),
-                );
-            } else {
-                self.set_core(
-                    &format!("core.dialog.reply.{i}.visible"),
-                    BusValue::Bool(false),
-                );
+            let (tag, body) = match &parsed_fallback {
+                Some((t, b)) => (t.as_str(), b.as_str()),
+                None => (tag, body),
+            };
+            let host_only = dlg.host_only.get(i).copied().unwrap_or(false);
+            let mark = dlg
+                .marks
+                .as_ref()
+                .and_then(|ms| ms.iter().find(|(nth, _)| usize::from(*nth) == i))
+                .map(|(_, bytes)| fmt_odyssey::code_page(bytes));
+            let mark_str = mark.as_deref().unwrap_or("");
+
+            key.clear();
+            let _ = write!(key, "core.dialog.reply.{i}.visible");
+            self.set_core_ref(&key, BusValue::Bool(true));
+
+            key.clear();
+            let _ = write!(key, "core.dialog.reply.{i}.text");
+            self.set_core_str(&key, body);
+
+            key.clear();
+            let _ = write!(key, "core.dialog.reply.{i}.raw");
+            self.set_core_str(&key, &raw);
+
+            key.clear();
+            let _ = write!(key, "core.dialog.reply.{i}.tag");
+            self.set_core_str(&key, tag);
+
+            key.clear();
+            let _ = write!(key, "core.dialog.reply.{i}.host_only");
+            self.set_core_ref(&key, BusValue::Bool(host_only));
+
+            key.clear();
+            let _ = write!(key, "core.dialog.reply.{i}.marks");
+            self.set_core_str(&key, mark_str);
+
+            key.clear();
+            let _ = write!(key, "core.dialog.reply.{i}.focused");
+            self.set_core_ref(&key, BusValue::Bool(usize::from(dlg.focus) == i));
+        }
+
+        for i in count..prev_count {
+            for suffix in [
+                "visible",
+                "text",
+                "raw",
+                "tag",
+                "host_only",
+                "marks",
+                "focused",
+            ] {
+                key.clear();
+                let _ = write!(key, "core.dialog.reply.{i}.{suffix}");
+                self.remove_internal(&key);
             }
         }
     }
@@ -459,6 +545,48 @@ pub fn is_valid_mod_id(raw: &str) -> bool {
 /// Maximum number of dialogue replies published on `core.dialog.reply.<i>.*`
 /// (matching `sim::script::dialogue::REPLIES_MAX = 30`).
 pub const MAX_DIALOG_REPLIES: usize = 30;
+
+/// Stock fallback page size for dialogue pagination when the active layout
+/// does not declare a custom slot count.
+pub const DEFAULT_DIALOG_PAGE_SIZE: usize = 6;
+
+/// Typed built-in `@dialog:*` action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogAction {
+    Reply(u8),
+    Skip,
+    Leave,
+    PageNext,
+    PagePrev,
+}
+
+/// Typed `on_press` / `Component::hit_test` UI action shared across `OverPlay`
+/// surfaces and declarative components.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiAction {
+    Dialog(DialogAction),
+    ModInput { mod_id: String, input_id: String },
+}
+
+/// Parses an `on_press` or component hit-test action string into a typed
+/// [`UiAction`] (`@dialog:*` built-in or `<mod_id>:<input_id>` mod action).
+pub fn parse_ui_action(spec: &str) -> Option<UiAction> {
+    if let Some(canonical) = parse_builtin_action(spec) {
+        let action = match canonical.as_str() {
+            "@dialog:skip" => DialogAction::Skip,
+            "@dialog:leave" => DialogAction::Leave,
+            "@dialog:page_next" => DialogAction::PageNext,
+            "@dialog:page_prev" => DialogAction::PagePrev,
+            other => {
+                let idx: u8 = other.strip_prefix("@dialog:reply:")?.parse().ok()?;
+                DialogAction::Reply(idx)
+            }
+        };
+        return Some(UiAction::Dialog(action));
+    }
+    let (mod_id, input_id) = parse_mod_input(spec)?;
+    Some(UiAction::ModInput { mod_id, input_id })
+}
 
 fn strip_reply_number(raw: &str) -> &str {
     let trimmed = raw.trim_start();

@@ -14,7 +14,7 @@ use crate::layout_files::Tokens;
 use crate::paint::{ControlState, Painter};
 
 pub(crate) mod datapad;
-mod radial_wheel;
+pub(crate) mod radial_wheel;
 mod scroll;
 pub(crate) mod slider;
 mod swatch;

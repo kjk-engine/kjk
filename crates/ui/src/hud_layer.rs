@@ -214,28 +214,71 @@ pub(crate) fn in_frame(gui: &Gui, window: (f32, f32), point: [f32; 2]) -> [f32; 
     [(point[0] - left) / scale, (point[1] - top) / scale]
 }
 
-/// Topmost visible, enabled control in `gui` carrying an `on_press` mod action
-/// whose rectangle contains `point` (in `gui`'s frame coordinates).
-pub(crate) fn mod_input_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> Option<(String, String)> {
-    let controls: Vec<&fmt_odyssey::gui::Control> = gui.walk().collect();
-    for control in controls.into_iter().rev() {
-        let Some(spec) = control.own.on_press.as_deref() else {
-            continue;
-        };
-        let [left, top, width, height] = crate::paint::rect_of(control);
-        if !(left..left + width).contains(&point[0]) || !(top..top + height).contains(&point[1]) {
-            continue;
-        }
+/// Unified reverse-draw-order hit-test over `gui` (children over parents, later
+/// siblings over earlier). Skips hidden controls (including their descendants),
+/// disabled controls, and points outside the root frame or any clipping
+/// ancestor, and evaluates both [`crate::components::hit_test`] and declarative
+/// `on_press` actions into a typed [`crate::bus::UiAction`].
+pub(crate) fn hit_test_gui(
+    gui: &Gui,
+    bus: &crate::bus::UiDataBus,
+    point: [f32; 2],
+) -> Option<crate::bus::UiAction> {
+    let local = [
+        point[0] - gui.extent.left as f32,
+        point[1] - gui.extent.top as f32,
+    ];
+    let (frame_w, frame_h) = gui.frame();
+    if point[0] < 0.0 || point[1] < 0.0 || point[0] > frame_w as f32 || point[1] > frame_h as f32 {
+        return None;
+    }
+    hit_test_controls(&gui.controls, bus, local)
+}
+
+fn hit_test_controls(
+    controls: &[fmt_odyssey::gui::Control],
+    bus: &crate::bus::UiDataBus,
+    local: [f32; 2],
+) -> Option<crate::bus::UiAction> {
+    for control in controls.iter().rev() {
         let mut st = crate::paint::ControlState::default();
-        vm.bus.apply_bindings(control, &mut st);
-        if st.hidden || st.disabled {
+        bus.apply_bindings(control, &mut st);
+        if st.hidden {
             continue;
         }
-        if let Some(parsed) = crate::bus::parse_mod_input(spec) {
+        if let Some(hit) = hit_test_controls(&control.children, bus, local) {
+            return Some(hit);
+        }
+        if st.disabled {
+            continue;
+        }
+        if let Some(action) = crate::components::hit_test(control, bus, local)
+            && let Some(parsed) = crate::bus::parse_ui_action(&action)
+        {
+            return Some(parsed);
+        }
+        let [left, top, width, height] = crate::paint::rect_of(control);
+        let inside = width > 0.0
+            && height > 0.0
+            && (left..=left + width).contains(&local[0])
+            && (top..=top + height).contains(&local[1]);
+        if inside
+            && let Some(spec) = control.own.on_press.as_deref()
+            && let Some(parsed) = crate::bus::parse_ui_action(spec)
+        {
             return Some(parsed);
         }
     }
     None
+}
+
+/// Topmost visible, enabled control or component in `gui` carrying a mod
+/// `<mod_id>:<input_id>` action at `point` (in `gui`'s frame coordinates).
+pub(crate) fn mod_input_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> Option<(String, String)> {
+    match hit_test_gui(gui, &vm.bus, point)? {
+        crate::bus::UiAction::ModInput { mod_id, input_id } => Some((mod_id, input_id)),
+        crate::bus::UiAction::Dialog(_) => None,
+    }
 }
 
 /// Inputs for drawing combat markers into a HUD draw list.
@@ -466,6 +509,7 @@ impl Hud {
             gui.controls.retain(|control| hud::in_block(&control.tag));
             let mut out = DrawList::default();
             let mut painter = brush.painter(assets, source);
+            painter.bus = Some(&vm.bus);
             painter.layout(&gui, &|control| hud::state(control, vm), &mut out);
             hud::target_cycle(&gui, vm, &mut painter, &mut out);
             Some(out)
@@ -672,6 +716,7 @@ impl Hud {
         placed.sized(frame, window, |assets, sizing| {
             let mut out = DrawList::default();
             let mut painter = brush.painter(assets, source);
+            painter.bus = Some(&vm.bus);
             painter.layout(
                 gui,
                 &|control| {

@@ -233,6 +233,15 @@ impl Ui {
             .as_ref()
             .is_some_and(|a| a.replaces(ui::assets::Surface::Dialog))
     }
+
+    /// Page size configured by the active replacement dialog layout (for
+    /// example a `radial_wheel`'s `slots`), falling back to 6.
+    pub fn dialog_page_size(&mut self) -> usize {
+        match self.assets.as_ref() {
+            Some(assets) => self.over.dialog_page_size(assets),
+            None => ui::bus::DEFAULT_DIALOG_PAGE_SIZE,
+        }
+    }
 }
 
 /// Whether KOTOR's HUD is drawn this frame.
