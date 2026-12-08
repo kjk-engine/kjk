@@ -5623,6 +5623,7 @@ impl Ground {
             stances: self.world.stance_ids(),
             power_labels: self.world.power_labels(),
             feat_labels: self.world.feat_labels(),
+            mods: self.world.saved_mods(),
         };
         let save = crate::Save::decode(&save.encode()).map_err(|why| why.to_string())?;
         let world = save.world(level, self.seats, None)?;

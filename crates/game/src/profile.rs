@@ -33,6 +33,8 @@ pub struct LoadedProfile {
     pub inputs: session::mod_hooks::ModInputs,
     pub components: Vec<sim::hooks::ComponentDescriptor>,
     pub mirrors: Vec<sim::hooks::ComponentMirrorRule>,
+    pub kv_specs: Vec<sim::KvNamespaceSpec>,
+    pub mod_records: Vec<sim::SavedModRecord>,
     pub rules: Arc<RuleBook>,
     pub applied_rule_files: Vec<PathBuf>,
     pub applied_rule_count: usize,
@@ -67,6 +69,12 @@ impl LoadedProfile {
         )?;
         let mirrors =
             session::mod_hooks::resolve_mirrors_with_indices(&self.solved_mods, &sim_mod_indices);
+        let kv_specs = session::mod_hooks::resolve_kv_specs(&self.solved_mods, &sim_mod_indices)?;
+        let mod_records = session::mod_hooks::saved_mod_records(
+            &self.solved_mods,
+            &sim_mod_indices,
+            &BTreeMap::new(),
+        );
         Ok(Self {
             sim_mod_indices,
             sim_mod_index_map,
@@ -74,6 +82,8 @@ impl LoadedProfile {
             inputs,
             components,
             mirrors,
+            kv_specs,
+            mod_records,
             ..self.clone()
         })
     }
@@ -155,6 +165,9 @@ impl LoadedProfile {
             session::mod_hooks::resolve_components_with_indices(&solved_mods, &sim_mod_indices)?;
         let mirrors =
             session::mod_hooks::resolve_mirrors_with_indices(&solved_mods, &sim_mod_indices);
+        let kv_specs = session::mod_hooks::resolve_kv_specs(&solved_mods, &sim_mod_indices)?;
+        let mod_records =
+            session::mod_hooks::saved_mod_records(&solved_mods, &sim_mod_indices, &BTreeMap::new());
 
         // Interleave plain folders (without mod.toml) back into solved mod order
         // at their original profile_index so `rules/*.toml` precedence honors the
@@ -235,6 +248,8 @@ impl LoadedProfile {
             inputs,
             components,
             mirrors,
+            kv_specs,
+            mod_records,
             rules: Arc::new(book),
             applied_rule_files,
             applied_rule_count,

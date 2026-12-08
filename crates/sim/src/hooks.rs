@@ -165,6 +165,13 @@ pub struct Hooks {
     /// Optional host-side `AllPeers` component gate for `kjk_move_tick`
     /// (`[wasm].motion_require_component`), storing the component's `local_index`.
     pub motion_require_component: std::collections::BTreeMap<u32, u16>,
+    /// World-scoped KV namespace quotas and exported prefixes declared by mounted mods (PR 4.3).
+    pub kv_specs: Vec<sim_core::cold_cx::KvNamespaceSpec>,
+    /// Sim-affecting mod manifest records embedded into saves (PR 4.3).
+    pub mod_records: Vec<sim_core::cold_cx::SavedModRecord>,
+    /// Authority-only save-upgrade hooks keyed by `sim_mod_index` (PR 4.3).
+    pub save_upgrades:
+        std::collections::BTreeMap<u32, (String, Box<dyn sim_core::cold_cx::SaveUpgradeHook>)>,
 }
 
 impl Hooks {
@@ -258,6 +265,16 @@ pub trait ModHooks: Send + Sync {
 
     /// Component mirror rules declared by the profile's mods (PR 4.2).
     fn mirrors(&self) -> &[ComponentMirrorRule] {
+        &[]
+    }
+
+    /// World-scoped KV namespace specs declared by the profile's mods (PR 4.3).
+    fn kv_specs(&self) -> &[sim_core::cold_cx::KvNamespaceSpec] {
+        &[]
+    }
+
+    /// Sim-affecting mod manifest records embedded in saves (PR 4.3).
+    fn mod_records(&self) -> &[sim_core::cold_cx::SavedModRecord] {
         &[]
     }
 }

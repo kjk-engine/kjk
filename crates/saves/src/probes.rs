@@ -618,6 +618,7 @@ fn round_trip(
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let (mut before, mut after) = (story.clone(), Story::of(&again, level));
     for (_, _, blank) in excluded {
@@ -893,6 +894,7 @@ fn restores_item_fields(level: &sim::Level, save: &sim::Save) -> Result<String, 
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let sorted = |story: &Story| {
         let mut items = story.items.get("party").cloned().unwrap_or(Vec::new());

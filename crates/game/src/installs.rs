@@ -1049,7 +1049,8 @@ impl Install {
                     &loaded.inputs,
                     &loaded.components,
                     &loaded.mirrors,
-                )?;
+                )?
+                .with_state_metadata(loaded.kv_specs.clone(), loaded.mod_records.clone());
                 Some(Arc::new(mods) as Arc<dyn sim::hooks::ModHooks>)
             }
             _ => None,

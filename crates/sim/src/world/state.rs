@@ -220,6 +220,9 @@ impl SimWorld {
             next_cell: 0,
             mod_components: Vec::new(),
             authority_components: Vec::new(),
+            mod_kv: Vec::new(),
+            authority_kv: Vec::new(),
+            deferred_mod_events: Vec::new(),
             seats_held: config.seats,
         };
         let start = if level.module.is_some() {
@@ -268,8 +271,15 @@ impl SimWorld {
         mod_components
             .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
         let needs_full_prune = !mod_components.is_empty();
+        let mut mod_kv =
+            crate::kv::ModKvStore::new(snapshot.shared.stream_seed(), hooks.kv_specs.clone());
+        mod_kv.replace_from_snapshot(&snapshot.mod_kv, &snapshot.authority_kv);
+        let deferred_mod_events =
+            crate::kv::DeferredModEvents(snapshot.deferred_mod_events.clone());
         world.insert_resource(hooks);
         world.insert_resource(mod_components);
+        world.insert_resource(mod_kv);
+        world.insert_resource(deferred_mod_events);
         populate_resources(&mut world, snapshot, &level, &instances);
         let allow_hybrid = world
             .resource::<super::RuleBookRes>()
@@ -345,10 +355,14 @@ impl SimWorld {
     /// the world to a level built with other mods.
     pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
         let descriptors = hooks.components.clone();
+        let kv_specs = hooks.kv_specs.clone();
         self.world.insert_resource(hooks);
         self.world
             .resource_mut::<crate::components::ModComponentTables>()
             .set_descriptors(descriptors);
+        self.world
+            .resource_mut::<crate::kv::ModKvStore>()
+            .set_specs(kv_specs);
     }
 
     /// The world's mod component tables (Phase 2B.3).
@@ -363,6 +377,99 @@ impl SimWorld {
         self.world
             .resource_mut::<crate::components::ModComponentTables>()
             .into_inner()
+    }
+
+    /// The world's unified mod KV store and per-mod RNG state (PR 4.3).
+    pub fn mod_kv(&self) -> &crate::kv::ModKvStore {
+        self.world.resource::<crate::kv::ModKvStore>()
+    }
+
+    /// Mutable access to the world's unified mod KV store, outside any step.
+    pub fn mod_kv_mut(&mut self) -> &mut crate::kv::ModKvStore {
+        self.world
+            .resource_mut::<crate::kv::ModKvStore>()
+            .into_inner()
+    }
+
+    /// Authority-only deferred mod events waiting for subsequent ticks (PR 4.3 / 4.5).
+    pub fn deferred_mod_events(&self) -> &[sim_core::cold_cx::DeferredModEvent] {
+        &self.world.resource::<crate::kv::DeferredModEvents>().0
+    }
+
+    /// Mutable access to authority-only deferred mod events, outside any step.
+    pub fn deferred_mod_events_mut(&mut self) -> &mut Vec<sim_core::cold_cx::DeferredModEvent> {
+        &mut self
+            .world
+            .resource_mut::<crate::kv::DeferredModEvents>()
+            .into_inner()
+            .0
+    }
+
+    /// Sim-affecting mod manifest records to embed when saving this world (PR 4.3).
+    pub fn saved_mods(&self) -> Vec<sim_core::cold_cx::SavedModRecord> {
+        self.world
+            .resource::<crate::hooks::Hooks>()
+            .mod_records
+            .clone()
+    }
+
+    /// Executes `f` inside an atomic [`sim_core::cold_cx::ColdCx`] savepoint
+    /// over this world's live `ModKvStore`, `ModComponentTables`, and
+    /// `DeferredModEvents`. If `f` returns `Err` (or drops without returning
+    /// `Ok`), every mutation is rolled back cleanly.
+    pub fn run_cold_tx<T, E>(
+        &mut self,
+        mod_id: &str,
+        mod_index: u32,
+        priority: i32,
+        read_only: bool,
+        f: impl FnOnce(&mut sim_core::cold_cx::ColdCx<'_>) -> Result<T, E>,
+    ) -> Result<(T, Vec<sim_core::hooks::PendingModNotice>), E> {
+        let mut kv = self
+            .world
+            .remove_resource::<crate::kv::ModKvStore>()
+            .expect("ModKvStore resource missing");
+        let mut components = self
+            .world
+            .remove_resource::<crate::components::ModComponentTables>()
+            .expect("ModComponentTables resource missing");
+        let mut events_res = self
+            .world
+            .remove_resource::<crate::kv::DeferredModEvents>()
+            .expect("DeferredModEvents resource missing");
+        let mut notices = Vec::new();
+        let outcome = {
+            let mut backend = crate::kv::WorldColdBackend {
+                kv: &mut kv,
+                components: &mut components,
+                events: &mut events_res.0,
+                notices: &mut notices,
+            };
+            let mut cx = sim_core::cold_cx::ColdCx::new(
+                mod_id,
+                mod_index,
+                priority,
+                read_only,
+                &mut backend,
+            );
+            match f(&mut cx) {
+                Ok(val) => {
+                    cx.commit();
+                    Ok(val)
+                }
+                Err(err) => {
+                    cx.rollback();
+                    Err(err)
+                }
+            }
+        };
+        if !components.is_empty() {
+            self.needs_full_prune = true;
+        }
+        self.world.insert_resource(kv);
+        self.world.insert_resource(components);
+        self.world.insert_resource(events_res);
+        outcome.map(|val| (val, notices))
     }
 
     /// The world's mod hooks.
@@ -408,14 +515,32 @@ impl SimWorld {
                 .mods()
                 .map_or_else(Default::default, |mods| mods.hooks());
             let descriptors = hooks.components.clone();
+            let kv_specs = hooks.kv_specs.clone();
             self.world.insert_resource::<crate::hooks::Hooks>(hooks);
             self.world
                 .resource_mut::<crate::components::ModComponentTables>()
                 .set_descriptors(descriptors);
+            self.world
+                .resource_mut::<crate::kv::ModKvStore>()
+                .set_specs(kv_specs);
         }
         self.world
             .resource_mut::<crate::components::ModComponentTables>()
             .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
+        {
+            let mut kv = self.world.resource_mut::<crate::kv::ModKvStore>();
+            kv.set_world_seed(snapshot.shared.stream_seed());
+            if !kv.is_empty() || !snapshot.mod_kv.is_empty() || !snapshot.authority_kv.is_empty() {
+                kv.replace_from_snapshot(&snapshot.mod_kv, &snapshot.authority_kv);
+            }
+        }
+        {
+            let mut ev = self.world.resource_mut::<crate::kv::DeferredModEvents>();
+            if !ev.0.is_empty() || !snapshot.deferred_mod_events.is_empty() {
+                ev.0.clear();
+                ev.0.extend(snapshot.deferred_mod_events.iter().cloned());
+            }
+        }
         self.needs_full_prune = !self
             .world
             .resource::<crate::components::ModComponentTables>()
@@ -601,6 +726,22 @@ impl SimWorld {
                 (Vec::new(), Vec::new())
             }
         };
+        let (mod_kv, authority_kv) = {
+            let kv = self.world.resource::<crate::kv::ModKvStore>();
+            if !kv.is_empty() {
+                kv.to_sections()
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        };
+        let deferred_mod_events = {
+            let ev = &self.world.resource::<crate::kv::DeferredModEvents>().0;
+            if ev.is_empty() {
+                Vec::new()
+            } else {
+                ev.clone()
+            }
+        };
         let mut snapshot = Snapshot {
             tick,
             time_ms,
@@ -645,6 +786,9 @@ impl SimWorld {
             next_cell,
             mod_components,
             authority_components,
+            mod_kv,
+            authority_kv,
+            deferred_mod_events,
             seats_held,
         };
         snapshot.screens.transit.refused = snapshot.transit_refusal(barred);

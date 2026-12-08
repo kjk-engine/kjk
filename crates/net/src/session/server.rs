@@ -3383,7 +3383,10 @@ fn filter_parts_for_seat(
         tail: now_parts.tail.clone(),
         tail_cold: now_parts.tail_cold.clone(),
         mod_components,
+        mod_kv: now_parts.mod_kv.clone(),
         authority_components: sim::components::empty_sections_bytes(),
+        authority_kv: sim::kv::empty_kv_bytes(),
+        deferred_mod_events: sim::kv::empty_deferred_events_bytes(),
         stash: now_parts.stash.clone(),
     };
     (parts, selected_ids, skipped_ids)

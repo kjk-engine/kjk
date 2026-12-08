@@ -32,6 +32,7 @@ pub mod instance;
 #[cfg(feature = "probes")]
 pub mod instance_probes;
 pub mod inventory;
+pub mod kv;
 pub mod levels;
 pub mod math;
 #[cfg(feature = "probes")]
@@ -92,9 +93,16 @@ pub use instance::Instances;
 pub use rate::{Accumulator, MAX_CATCH_UP, TICK_HZ, TickRate};
 pub use replay::{CheckpointPoint, Divergence, RecordedTick, Recorder, Recording};
 pub use rules::RuleBook;
-pub use save::{FORMAT as SAVE_FORMAT, OLDEST as SAVE_OLDEST, Save, ScriptVmState, StoredVersions};
+pub use save::{
+    FORMAT as SAVE_FORMAT, OLDEST as SAVE_OLDEST, Save, SaveLoadError, SaveLoadPolicy, SaveModDiff,
+    SaveModUpgrade, ScriptVmState, StoredVersions,
+};
 #[cfg(feature = "probes")]
 pub use script::flee_probes;
+pub use sim_core::cold_cx::{
+    ColdCx, ColdCxBackend, DeferredModEvent, KvError, KvNamespaceSpec, KvSync, KvValue,
+    LEGACY_SCHEMA_VERSION, SaveUpgradeHook, SavedModRecord, canon_f32,
+};
 pub use sim_core::{CellId, DecodeError, SimId, SimRng, SnapshotHash};
 pub use snapshot::FORMAT as SNAPSHOT_FORMAT;
 pub use snapshot::{

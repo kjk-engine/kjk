@@ -24,7 +24,10 @@ pub mod corpus;
 pub mod safety;
 pub mod story;
 
-pub use safety::{AUTOS, Formats, TSL_AUTOS, auto_slot, autos, backup_on_new_version, write_auto};
+pub use safety::{
+    AUTOS, Formats, TSL_AUTOS, auto_slot, autos, backup_before_mod_strip, backup_on_new_version,
+    write_auto,
+};
 pub use story::{STORY_SCHEMA, Story};
 
 use std::collections::BTreeMap;
@@ -85,6 +88,33 @@ const STORY: &str = "story.json";
 const FRESH: &str = ".new";
 const ASIDE: &str = ".old";
 
+/// One sim-affecting mod recorded in a save's `meta.json` (client-only mods
+/// are excluded, PR 4.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedModMeta {
+    pub id: String,
+    pub version: String,
+    #[serde(default)]
+    pub schema_version: u32,
+    pub digest: String,
+}
+
+impl SavedModMeta {
+    pub fn from_record(rec: &sim::SavedModRecord) -> Self {
+        let mut digest = String::with_capacity(64);
+        for b in rec.digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut digest, "{b:02x}");
+        }
+        Self {
+            id: rec.id.clone(),
+            version: rec.version.clone(),
+            schema_version: rec.schema_version,
+            digest,
+        }
+    }
+}
+
 /// What a save is, beside its world (`meta.json`, its fields by name).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
@@ -118,6 +148,9 @@ pub struct Meta {
     /// False in a save from before the console.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cheats: bool,
+    /// Sim-affecting mods active when this save was written (PR 4.3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<SavedModMeta>,
 }
 
 /// `meta.json`: the meta, and where it came from if it is a copy
@@ -279,6 +312,47 @@ pub fn read(root: &Path, id: &str) -> Result<(sim::Save, Meta), String> {
         )
     })?;
     Ok((save, meta))
+}
+
+/// Loads save `id` from `root` into `level` under `policy`, enforcing the
+/// mandatory pre-strip backup invariant (PR 4.3):
+/// - Always refuses schema downgrades (`SaveLoadError::DowngradeRefused`).
+/// - Under `SaveLoadPolicy::Strict`, refuses any mod add/remove/schema mismatch.
+/// - Whenever `diff.requires_backup()` is true (removed mods or schema
+///   upgrades), atomically copies `root/<id>` into
+///   `backups/mod-strip-<id>-<YYYYMMDD>-<seq>/` BEFORE stripping or upgrading.
+///   If creating the backup fails (e.g. full disk or unwritable target), the
+///   load is aborted immediately with an error.
+pub fn load_for_level(
+    root: &Path,
+    backups: &Path,
+    id: &str,
+    level: &sim::Level,
+    seats: u8,
+    tick: Option<u64>,
+    rules: std::sync::Arc<sim::RuleBook>,
+    policy: sim::SaveLoadPolicy,
+) -> Result<(sim::SimWorld, Meta, Option<PathBuf>), sim::SaveLoadError> {
+    let (save, meta) = read(root, id).map_err(sim::SaveLoadError::Other)?;
+    let diff = save.diff_mods(level);
+    if !diff.downgraded.is_empty() {
+        return Err(sim::SaveLoadError::DowngradeRefused(diff));
+    }
+    if policy == sim::SaveLoadPolicy::Strict && diff.has_mod_changes() {
+        return Err(sim::SaveLoadError::StrictPolicyRefused(diff));
+    }
+    let backup = if diff.requires_backup() {
+        let path = safety::backup_before_mod_strip(root, backups, id).map_err(|err| {
+            sim::SaveLoadError::Other(format!(
+                "aborted save load: mandatory pre-strip backup failed for save {id:?}: {err}"
+            ))
+        })?;
+        Some(path)
+    } else {
+        None
+    };
+    let world = save.world_with_policy(level, seats, tick, rules, policy)?;
+    Ok((world, meta, backup))
 }
 
 /// What a listing found of a save's world, kept while its file and hash

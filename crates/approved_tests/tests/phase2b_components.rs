@@ -342,6 +342,7 @@ fn save_with_missing_or_resized_component_warns_and_continues() {
         stances: Vec::new(),
         power_labels: Vec::new(),
         feat_labels: Vec::new(),
+        mods: Vec::new(),
     };
     let encoded = save.encode();
     let decoded = Save::decode(&encoded).expect("decode save");
@@ -543,6 +544,7 @@ fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let host_disk = Save::decode(&save.encode()).expect("decode host save");
     assert_eq!(host_disk.snapshot.authority_components.len(), 1);

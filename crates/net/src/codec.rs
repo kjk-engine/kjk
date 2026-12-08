@@ -275,6 +275,12 @@ pub fn encode(base: Option<&Parts>, now: &Parts, out: &mut Vec<u8>) {
         ),
     }
     match base {
+        Some(base) if Arc::ptr_eq(&base.mod_kv, &now.mod_kv) => {
+            out.push(BLOB_SAME);
+        }
+        _ => encode_blob(base.map(|base| base.mod_kv.as_ref()), &now.mod_kv, out),
+    }
+    match base {
         Some(base) if base.stash == now.stash => out.push(BLOB_SAME),
         _ => {
             out.push(BLOB_DIGEST);
@@ -526,6 +532,7 @@ pub fn decode(base: Option<&Parts>, delta: &[u8]) -> Result<Parts, CodecError> {
         base.map(|base| &base.mod_components),
         "mod components",
     )?;
+    let mod_kv = decode_arc_blob(&mut input, base.map(|base| &base.mod_kv), "mod kv")?;
     let at = input.at;
     let stash = match (input.u8("stash")?, base) {
         (BLOB_SAME, Some(base)) => base.stash.clone(),
@@ -550,7 +557,10 @@ pub fn decode(base: Option<&Parts>, delta: &[u8]) -> Result<Parts, CodecError> {
         tail,
         tail_cold,
         mod_components,
+        mod_kv,
         authority_components: sim::components::empty_sections_bytes(),
+        authority_kv: sim::kv::empty_kv_bytes(),
+        deferred_mod_events: sim::kv::empty_deferred_events_bytes(),
         stash,
     })
 }

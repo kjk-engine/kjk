@@ -630,6 +630,7 @@ fn saved() -> Result<String, String> {
         stances: ground.world.stance_ids(),
         power_labels: ground.world.power_labels(),
         feat_labels: ground.world.feat_labels(),
+        mods: Vec::new(),
     };
     let loaded = crate::Save::decode(&save.encode()).map_err(|error| error.to_string())?;
     let queued = loaded.script.actions.get(&ally).is_some_and(|queue| {

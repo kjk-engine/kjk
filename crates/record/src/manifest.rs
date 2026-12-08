@@ -41,6 +41,17 @@ pub struct ModCapabilities {
     /// (requires `view_wasm = true`; still blocked when `!allow_client_mods`
     /// or `FriendlyFire::Full`).
     pub view_look_steer: bool,
+    /// The mod stores world-scoped key/value state (`[kv]`, PR 4.3).
+    pub kv: bool,
+}
+
+/// Optional `[kv]` quota and cross-mod visibility declaration in `mod.toml` (PR 4.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModKvSpec {
+    pub max_bytes: usize,
+    pub max_keys: usize,
+    pub all_peers_max_bytes: usize,
+    pub exported_prefixes: Vec<String>,
 }
 
 /// A mod's `[view_wasm]` section: its client-side presentation WASM module.
@@ -219,8 +230,10 @@ pub fn classify_mod_sim_impact_with_stock(
         || has_sim_inputs
         || (caps.inputs && manifest.inputs.is_empty())
         || caps.components
+        || caps.kv
         || manifest.wasm.is_some()
         || !manifest.components.is_empty()
+        || manifest.kv.is_some()
     {
         return ModSimImpact::SimAffecting;
     }
@@ -814,6 +827,9 @@ pub struct ModManifest {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// Unified mod state schema version (`[mod].schema_version`, PR 4.3).
+    /// Defaults to `0` when omitted.
+    pub schema_version: u32,
     pub game: Game,
     pub tier: u8,
     pub engine_api: String,
@@ -835,6 +851,8 @@ pub struct ModManifest {
     pub inputs: Vec<ModInputSpec>,
     /// The mod's declared character components (`[components.<id>]`), in declaration order.
     pub components: Vec<ModComponentSpec>,
+    /// Optional world-scoped KV quota and exported prefixes (`[kv]`, PR 4.3).
+    pub kv: Option<ModKvSpec>,
 }
 
 impl ModManifest {
@@ -855,6 +873,7 @@ impl ModManifest {
                     | "view_wasm"
                     | "inputs"
                     | "components"
+                    | "kv"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -870,6 +889,7 @@ impl ModManifest {
                 key,
                 "id" | "name"
                     | "version"
+                    | "schema_version"
                     | "game"
                     | "tier"
                     | "engine_api"
@@ -885,6 +905,20 @@ impl ModManifest {
         let id = validate_mod_id(&id_raw)?;
         let name = required_str(mod_tbl, "name", "[mod]")?;
         let version = required_str(mod_tbl, "version", "[mod]")?;
+        let schema_version = match mod_tbl.get("schema_version") {
+            None => 0,
+            Some(item) => {
+                let raw = item.as_integer().ok_or_else(|| {
+                    "mod.toml `[mod].schema_version` must be a non-negative integer".to_string()
+                })?;
+                if raw < 0 || raw >= i64::from(u32::MAX) {
+                    return Err(format!(
+                        "mod.toml `[mod].schema_version` out of range: {raw}"
+                    ));
+                }
+                raw as u32
+            }
+        };
         let game_raw = required_str(mod_tbl, "game", "[mod]")?;
         let game = Game::from_key(&game_raw)
             .ok_or_else(|| format!("mod.toml `[mod].game` has unknown value {game_raw:?}"))?;
@@ -992,6 +1026,7 @@ impl ModManifest {
                         "ui" => caps.ui = b,
                         "view_wasm" => caps.view_wasm = b,
                         "view_look_steer" => caps.view_look_steer = b,
+                        "kv" => caps.kv = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }
@@ -1139,10 +1174,21 @@ impl ModManifest {
             _ => {}
         }
 
+        let kv = match doc.get("kv") {
+            None => None,
+            Some(item) => Some(kv_section(item)?),
+        };
+        if kv.is_some() && !capabilities.kv {
+            return Err(
+                "mod.toml has a `[kv]` section but `capabilities.kv` is not true".to_string(),
+            );
+        }
+
         Ok(ModManifest {
             id,
             name,
             version,
+            schema_version,
             game,
             tier,
             engine_api,
@@ -1159,6 +1205,7 @@ impl ModManifest {
             view_wasm,
             inputs,
             components,
+            kv,
         })
     }
 
@@ -1203,6 +1250,67 @@ pub fn validate_mod_id(raw: &str) -> Result<String, String> {
         ));
     }
     Ok(id)
+}
+
+/// Reads and checks a `[kv]` section (PR 4.3).
+fn kv_section(item: &Item) -> Result<ModKvSpec, String> {
+    const MAX_KV_BYTES_PER_MOD: usize = 32 * 1024;
+    const MAX_KV_KEYS_PER_MOD: usize = 256;
+    const MAX_ALL_PEERS_KV_BYTES_PER_MOD: usize = 1024;
+
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[kv]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(
+            key,
+            "max_bytes" | "max_keys" | "all_peers_max_bytes" | "exported_prefixes"
+        ) {
+            return Err(format!("unknown key `{key}` in `[kv]`"));
+        }
+    }
+    let parse_usize = |key: &str, default: usize, limit: usize| -> Result<usize, String> {
+        match tbl.get(key) {
+            None => Ok(default),
+            Some(v) => {
+                let raw = v.as_integer().ok_or_else(|| {
+                    format!("mod.toml `[kv].{key}` must be a non-negative integer")
+                })?;
+                if raw < 0 || (raw as usize) > limit {
+                    return Err(format!(
+                        "mod.toml `[kv].{key}` = {raw} out of range 0..={limit}"
+                    ));
+                }
+                Ok(raw as usize)
+            }
+        }
+    };
+    let max_bytes = parse_usize("max_bytes", MAX_KV_BYTES_PER_MOD, MAX_KV_BYTES_PER_MOD)?;
+    let max_keys = parse_usize("max_keys", MAX_KV_KEYS_PER_MOD, MAX_KV_KEYS_PER_MOD)?;
+    let all_peers_max_bytes = parse_usize(
+        "all_peers_max_bytes",
+        MAX_ALL_PEERS_KV_BYTES_PER_MOD.min(max_bytes),
+        MAX_ALL_PEERS_KV_BYTES_PER_MOD,
+    )?;
+    if all_peers_max_bytes > max_bytes {
+        return Err(format!(
+            "mod.toml `[kv].all_peers_max_bytes` ({all_peers_max_bytes}) cannot exceed `max_bytes` ({max_bytes})"
+        ));
+    }
+    let exported_prefixes = optional_str_array(tbl, "exported_prefixes", "[kv]", false)?;
+    for prefix in &exported_prefixes {
+        if prefix.is_empty() || prefix.len() > 128 {
+            return Err(format!(
+                "mod.toml `[kv].exported_prefixes` entry {prefix:?} must be 1..=128 bytes"
+            ));
+        }
+    }
+    Ok(ModKvSpec {
+        max_bytes,
+        max_keys,
+        all_peers_max_bytes,
+        exported_prefixes,
+    })
 }
 
 /// Reads and checks a `[wasm]` section.

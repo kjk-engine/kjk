@@ -690,6 +690,8 @@ pub struct ProfileMods {
     pause_actions: Vec<(u16, u16)>,
     components: Vec<ComponentDescriptor>,
     mirrors: Vec<ComponentMirrorRule>,
+    kv_specs: Vec<sim::KvNamespaceSpec>,
+    mod_records: Vec<sim::SavedModRecord>,
     mod_feat_rows: std::collections::BTreeMap<u32, Vec<Option<u16>>>,
     motion_require_feat: std::collections::BTreeMap<u32, Option<u16>>,
     motion_require_component: std::collections::BTreeMap<u32, u16>,
@@ -713,6 +715,78 @@ impl ProfileMods {
         #[cfg(not(feature = "wasm-mods"))]
         0
     }
+
+    /// Attaches resolved KV namespace specs and sim-affecting save manifest
+    /// records to this profile (PR 4.3).
+    pub fn with_state_metadata(
+        mut self,
+        kv_specs: Vec<sim::KvNamespaceSpec>,
+        mod_records: Vec<sim::SavedModRecord>,
+    ) -> Self {
+        self.kv_specs = kv_specs;
+        self.mod_records = mod_records;
+        self
+    }
+}
+
+/// Resolves world-scoped KV namespace specs for every sim-affecting mod in
+/// `solved` and validates per-mod and profile-wide byte/key ceilings at mount
+/// time (`sim::kv::validate_profile_quotas`, PR 4.3).
+pub fn resolve_kv_specs(
+    solved: &[record::SolvedMod],
+    sim_indices: &[(u32, usize)],
+) -> Result<Vec<sim::KvNamespaceSpec>, String> {
+    let mut specs = Vec::new();
+    for &(_load_index, pos) in sim_indices {
+        let solved_mod = &solved[pos];
+        let m = &solved_mod.manifest;
+        if let Some(kv) = &m.kv {
+            specs.push(sim::KvNamespaceSpec {
+                mod_id: m.id.clone(),
+                max_bytes: kv.max_bytes,
+                max_keys: kv.max_keys,
+                all_peers_max_bytes: kv.all_peers_max_bytes,
+                exported_prefixes: kv.exported_prefixes.clone(),
+                schema_version: m.schema_version,
+            });
+        } else if m.capabilities.kv {
+            let mut spec = sim::KvNamespaceSpec::default_for(&m.id);
+            spec.schema_version = m.schema_version;
+            specs.push(spec);
+        }
+    }
+    sim::kv::validate_profile_quotas(&specs)?;
+    Ok(specs)
+}
+
+/// Builds the sim-affecting [`sim::SavedModRecord`] list embedded into saves
+/// and `meta.json` (client-only mods are excluded, PR 4.3).
+pub fn saved_mod_records(
+    solved: &[record::SolvedMod],
+    sim_indices: &[(u32, usize)],
+    mod_digests: &std::collections::BTreeMap<String, [u8; 32]>,
+) -> Vec<sim::SavedModRecord> {
+    sim_indices
+        .iter()
+        .map(|&(_load_index, pos)| {
+            let m = &solved[pos].manifest;
+            let digest = mod_digests.get(&m.id).copied().unwrap_or_else(|| {
+                let mut h = blake3::Hasher::new();
+                h.update(b"kjk-mod-record-v1\0");
+                h.update(m.id.as_bytes());
+                h.update(b"\0");
+                h.update(m.version.as_bytes());
+                h.update(&m.schema_version.to_le_bytes());
+                *h.finalize().as_bytes()
+            });
+            sim::SavedModRecord {
+                id: m.id.clone(),
+                version: m.version.clone(),
+                schema_version: m.schema_version,
+                digest,
+            }
+        })
+        .collect()
 }
 
 /// The hooks of a loaded profile: the profile's WASM mods (`mods`, from
@@ -998,6 +1072,8 @@ pub fn hooks_of_full_with_mirrors(
                 pause_actions,
                 components,
                 mirrors,
+                kv_specs: Vec::new(),
+                mod_records: Vec::new(),
                 mod_feat_rows,
                 motion_require_feat,
                 motion_require_component,
@@ -1023,6 +1099,8 @@ pub fn hooks_of_full_with_mirrors(
             pause_actions,
             components,
             mirrors,
+            kv_specs: Vec::new(),
+            mod_records: Vec::new(),
             mod_feat_rows,
             motion_require_feat,
             motion_require_component,
@@ -1040,6 +1118,8 @@ pub fn hooks_of_full_with_mirrors(
                 pause_actions,
                 components,
                 mirrors,
+                kv_specs: Vec::new(),
+                mod_records: Vec::new(),
                 mod_feat_rows,
                 motion_require_feat,
                 motion_require_component,
@@ -1061,6 +1141,8 @@ impl ModHooks for ProfileMods {
             pause_actions: self.pause_actions.iter().copied().collect(),
             components: self.components.clone(),
             mirrors: self.mirrors.clone(),
+            kv_specs: self.kv_specs.clone(),
+            mod_records: self.mod_records.clone(),
             mod_feat_rows: self.mod_feat_rows.clone(),
             motion_require_feat: self.motion_require_feat.clone(),
             motion_require_component: self.motion_require_component.clone(),
@@ -1101,6 +1183,14 @@ impl ModHooks for ProfileMods {
 
     fn mirrors(&self) -> &[ComponentMirrorRule] {
         &self.mirrors
+    }
+
+    fn kv_specs(&self) -> &[sim::KvNamespaceSpec] {
+        &self.kv_specs
+    }
+
+    fn mod_records(&self) -> &[sim::SavedModRecord] {
+        &self.mod_records
     }
 }
 

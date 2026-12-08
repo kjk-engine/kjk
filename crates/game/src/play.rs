@@ -1153,6 +1153,21 @@ pub(crate) fn from_save(
     if let Some(restamp) = save.restamp(level)? {
         bevy::log::warn!(target: "save-migrate", "{restamp}");
     }
+    let diff = save.diff_mods(level);
+    if !diff.removed.is_empty() {
+        bevy::log::warn!(
+            target: "save-migrate",
+            "sim mods absent from active profile (component rows stripped, authority KV kept dormant): {:?}",
+            diff.removed
+        );
+    }
+    if !diff.upgraded.is_empty() {
+        bevy::log::info!(
+            target: "save-migrate",
+            "upgrading {} mod state schema(s) before load",
+            diff.upgraded.len()
+        );
+    }
     let mut world = save.world_with_rules(level, seats, tick, rules)?;
     for gone in world.stances_gone() {
         bevy::log::warn!(
@@ -1192,6 +1207,7 @@ pub(crate) fn from_save(
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     bevy::log::info!(
         target: "saves",
