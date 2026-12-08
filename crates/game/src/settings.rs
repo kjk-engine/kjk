@@ -3163,14 +3163,17 @@ impl Settings {
 pub(crate) fn apply(
     (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
     mut settings: ResMut<Settings>,
-    (mut keys, mut mod_keys, mut mod_pads, mod_inputs, mut mouse): (
+    (mut keys, mut mod_keys, mod_inputs, mut mouse): (
         ResMut<KeyMap>,
         ResMut<ModKeyMap>,
-        ResMut<ModPadMap>,
         Option<Res<ActiveModInputs>>,
         ResMut<MouseFeel>,
     ),
-    (mut pads, mut pad): (ResMut<crate::pad::PadMap>, ResMut<crate::pad::PadFeel>),
+    (mut pads, mut pad, mut mod_pads): (
+        ResMut<crate::pad::PadMap>,
+        ResMut<crate::pad::PadFeel>,
+        ResMut<ModPadMap>,
+    ),
     (mut volumes, mut display, mut camera): (
         ResMut<Volumes>,
         ResMut<Display>,
