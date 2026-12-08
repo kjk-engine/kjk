@@ -18,6 +18,8 @@ use wasm_host::{
     CompiledView, Host, ViewFrameInput, ViewGuest, ViewGuestConfig, ViewStepResult, validate_view,
 };
 
+type LosChecker = Arc<dyn Fn([f32; 3], [f32; 3]) -> bool + Send + Sync>;
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -111,7 +113,7 @@ fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
     let mk_input = |pressed_mask: u64,
                     mouse_dx: f32,
                     foe1_alive: bool,
-                    los_checker: Option<Arc<dyn Fn([f32; 3], [f32; 3]) -> bool + Send + Sync>>,
+                    los_checker: Option<LosChecker>,
                     flags: u32|
      -> Arc<ViewFrameInput> {
         let mut by_mod = BTreeMap::new();
@@ -198,7 +200,7 @@ fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
     );
     assert!(out0.world_markers.is_empty());
 
-    let clear_los: Arc<dyn Fn([f32; 3], [f32; 3]) -> bool + Send + Sync> = Arc::new(|_, _| true);
+    let clear_los: LosChecker = Arc::new(|_, _| true);
 
     // Frame 1: Press lock toggle (tag 0) with clear LOS -> acquires foe1, emits diamond marker.
     let ViewStepResult::Ok(out1) =
