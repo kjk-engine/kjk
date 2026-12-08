@@ -258,13 +258,15 @@ pub fn split_sections_for_parts(
     (headers_blob, per_entity)
 }
 
+type SectionRowTable<'a> = Vec<Vec<(SimId, &'a [u8])>>;
+
 /// Collects per-section `(SimId, &[u8])` row slices from `entities[..].mods`.
 /// Returns `Err(section_idx)` (or `Err(usize::MAX)` on malformed framing) if any
 /// row references an invalid section or mismatches its declared size.
 fn collect_section_rows<'a>(
     headers: &[PartsSectionHeader],
     entities: &'a [crate::EntityPart],
-) -> Result<Vec<Vec<(SimId, &'a [u8])>>, Option<usize>> {
+) -> Result<SectionRowTable<'a>, Option<usize>> {
     let mut tables: Vec<Vec<(SimId, &'a [u8])>> = vec![Vec::new(); headers.len()];
     for entity in entities {
         if entity.mods.is_empty() {
@@ -1031,10 +1033,12 @@ pub fn retain_section_entities(sections: &mut Vec<ComponentSection>, keep: impl 
     sections.retain(|s| !s.rows.is_empty());
 }
 
+type CachedSectionSlot = Option<(u64, Arc<EncodedSection>)>;
+
 /// Interior-mutable cache of per-table `Arc<EncodedSection>` entries keyed by
 /// each table's monotonic generation counter (`ModComponentTables::generations`).
 #[derive(Default, Debug)]
-struct SectionCache(Mutex<Vec<Option<(u64, Arc<EncodedSection>)>>>);
+struct SectionCache(Mutex<Vec<CachedSectionSlot>>);
 
 impl Clone for SectionCache {
     fn clone(&self) -> Self {
