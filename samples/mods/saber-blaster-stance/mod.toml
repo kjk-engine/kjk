@@ -16,7 +16,7 @@ ui = true
 view_wasm = true
 
 [components.weave]
-size = 8
+size = 12
 sync = "all_peers"
 
 [wasm]
@@ -24,6 +24,7 @@ module = "saber_blaster_stance.wasm"
 
 [wasm.hooks]
 kjk_on_damage = 0
+kjk_component_tick = 0
 
 [view_wasm]
 module = "saber_blaster_stance_view.wasm"

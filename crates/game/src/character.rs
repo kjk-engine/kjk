@@ -570,12 +570,12 @@ fn view(
     (hp, fp): (i32, i32),
     rules: sim::combat::saber::SaberRules,
     goods: &Goods,
-    (me, bao_dur_met, library, wearer, allow_saber_blaster): (
+    (me, bao_dur_met, library, wearer, book): (
         u32,
         bool,
         Option<&Library>,
         Option<&Wearer>,
-        bool,
+        &rules::RuleBook,
     ),
 ) -> CharacterView {
     let catalog = library.map(|library| library.items());
@@ -652,7 +652,7 @@ fn view(
                 }),
                 unpaired: mains.map(|main| {
                     !main.zip(off).is_some_and(|(main, off)| {
-                        sim::inventory::pairs_with(&main, &off, allow_saber_blaster)
+                        sim::inventory::pairs_with_rules(&main, &off, book)
                     })
                 }),
                 ..owned(assets, id, item, bao_dur_met)
@@ -1333,9 +1333,9 @@ fn show(
     ui.vm.workbench = bench.0.as_ref().map(|(bench, shop)| {
         crate::workbench_view::view(assets, (bench, shop), snapshot, library_now)
     });
-    let allow_saber_blaster = active_rules
-        .as_ref()
-        .is_some_and(|rules| rules.0.weapons.pistol.allow_saber_blaster);
+    let rulebook: &rules::RuleBook = active_rules
+        .as_deref()
+        .map_or(&rules::DEFAULTS, |rules| &rules.0);
     let viewed = ui.vm.viewed;
     ui.vm.character = party.get(viewed).map(|member| CharacterView {
         name: member.view.name.clone(),
@@ -1369,7 +1369,7 @@ fn show(
                 bao_dur_met,
                 library_now,
                 Some(&member.wearer),
-                allow_saber_blaster,
+                rulebook,
             ),
         )
     });

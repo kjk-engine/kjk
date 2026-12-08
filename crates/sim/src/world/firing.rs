@@ -365,7 +365,12 @@ pub(super) fn fire(
             fighter.shooting.lower();
             continue;
         }
-        let hybrid = sheet.hybrid_offhand_blaster();
+        let hybrid = rulebook
+            .weapons
+            .pistol
+            .allow_saber_blaster
+            .then(|| sheet.hybrid_offhand_blaster())
+            .flatten();
         // Only a blaster aims, unless the character wields a hybrid
         // lightsaber + off-hand blaster pairing (`allow_saber_blaster`).
         let (blaster, is_hybrid) = match (weapon.delivery, hybrid) {

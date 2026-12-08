@@ -141,16 +141,22 @@ pub extern "C" fn kjk_view_frame() {
         }
     }
 
-    // Read active weave state across targets to drive the HUD indicator.
+    // Paginate `read_component_batch` so large encounters never truncate,
+    // preferring the local player's weave state on `info.target_entity`.
     let mut best_combo: u16 = 0;
     let mut best_state: u8 = 0;
+    let mut matched_target = false;
     let now_lo = info.view_ms as u32;
     let comp_ptr = core::ptr::addr_of_mut!(COMP_BUF).cast::<u8>();
     let c_cap = 512usize;
-    let c_count = unsafe { read_component_batch(0, 0, comp_ptr, c_cap as u32) };
-    if c_count > 0 {
+    let hdr_size = core::mem::size_of::<ViewCompHeader>();
+    let mut start: u32 = 0;
+    loop {
+        let c_count = unsafe { read_component_batch(0, start, comp_ptr, c_cap as u32) };
+        if c_count <= 0 {
+            break;
+        }
         let mut pos = 0usize;
-        let hdr_size = core::mem::size_of::<ViewCompHeader>();
         for _ in 0..c_count {
             if pos + hdr_size > c_cap {
                 break;
@@ -161,18 +167,30 @@ pub extern "C" fn kjk_view_frame() {
             if pos + len > c_cap {
                 break;
             }
-            if len >= 8 {
-                let slice = unsafe { core::slice::from_raw_parts(comp_ptr.add(pos), 8) };
+            if len >= 12 {
+                let slice = unsafe { core::slice::from_raw_parts(comp_ptr.add(pos), 12) };
                 let state = slice[0];
                 let combo = u16::from_le_bytes([slice[2], slice[3]]);
                 let expires = u32::from_le_bytes([slice[4], slice[5], slice[6], slice[7]]);
+                let attacker = u32::from_le_bytes([slice[8], slice[9], slice[10], slice[11]]);
                 let active = state != 0 && expires.wrapping_sub(now_lo) <= 4000;
-                if active && combo >= best_combo {
-                    best_combo = combo;
-                    best_state = state;
+                let own_prime = attacker == info.own_entity || info.own_entity == 0;
+                if active && own_prime {
+                    let is_target = hdr.entity_id == info.target_entity && info.target_entity != 0;
+                    if is_target || (!matched_target && combo >= best_combo) {
+                        best_combo = combo;
+                        best_state = state;
+                        if is_target {
+                            matched_target = true;
+                        }
+                    }
                 }
             }
             pos += align4(len);
+        }
+        start = start.saturating_add(c_count as u32);
+        if start >= 512 {
+            break;
         }
     }
 

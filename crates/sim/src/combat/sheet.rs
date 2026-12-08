@@ -1119,6 +1119,20 @@ impl Sheet {
         }
     }
 
+    /// True when both hands are wielded simultaneously rather than switched
+    /// between (dual pistols or hybrid blade + off-hand blaster).
+    pub fn co_wielded(&self) -> bool {
+        self.pistol_pair() || self.hybrid_offhand_blaster().is_some()
+    }
+
+    /// Per-hand active ranged blaster slots (`[right, left]`).
+    pub fn ranged_hands(&self) -> [Option<Blaster>; 2] {
+        self.weapons.map(|weapon| match weapon?.delivery {
+            Delivery::Blaster(blaster) => Some(blaster),
+            _ => None,
+        })
+    }
+
     /// KOTOR's wield number of what it holds (as reone numbers it,
     /// the digit of its combat clips `c3a2`, `g3r1`, `b7a1`): 1 a stun
     /// baton, 3 a staff or double blade (`TWO_HANDED_MELEE`, a double

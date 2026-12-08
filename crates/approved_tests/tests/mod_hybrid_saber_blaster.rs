@@ -120,7 +120,7 @@ fn hybrid_saber_blaster_pairing_firing_and_dynamic_weave() {
         mod_id: "saber-blaster-stance".into(),
         local_index: 0,
         component_id: "weave".into(),
-        size: ComponentSize::Fixed(8),
+        size: ComponentSize::Fixed(12),
         sync: ComponentSync::AllPeers,
     }];
     let level = Level::arena();
@@ -252,7 +252,7 @@ fn hybrid_saber_blaster_pairing_firing_and_dynamic_weave() {
     let mut m3 = DamageMod::default();
     let ctx3 = DamageCtx {
         now_ms: 2100,
-        delivery: DeliveryKind::Lightsaber,
+        delivery: DeliveryKind::Melee,
         comp_count: 1,
         ..ctx1
     };
@@ -262,10 +262,26 @@ fn hybrid_saber_blaster_pairing_firing_and_dynamic_weave() {
     hook.drain_notices(&mut n3);
     assert_eq!(
         m3.scale_permille, 1300,
-        "blaster-primed saber hit must deal +30%"
+        "blaster-primed melee/saber hit by same attacker must deal +30%"
     );
     assert_eq!(n3.len(), 1);
     assert_eq!(n3[0].tag, 2);
+
+    // Different attacker must NOT consume attacker 1's prime.
+    let mut m_other = DamageMod::default();
+    let ctx_other = DamageCtx {
+        now_ms: 1500,
+        attacker: 99,
+        delivery: DeliveryKind::Blaster,
+        comp_count: 1,
+        ..ctx1
+    };
+    let mut w_other: Vec<CompWrite> = Vec::new();
+    hook.on_damage_with_components(&ctx_other, &[], &comp_row, &mut m_other, &mut w_other);
+    assert_eq!(
+        m_other.scale_permille, 1000,
+        "unrelated attacker must not trigger attacker 1's weave prime"
+    );
 
     // Verify `saber_blaster_stance_view.wasm` reads the synced `weave` component & notice
     // and emits impact burst VFX + HUD bus writes (`weave_active`, `weave_label`).
@@ -341,5 +357,27 @@ fn hybrid_saber_blaster_pairing_firing_and_dynamic_weave() {
     assert_eq!(
         vout.bus_writes.get("weave_label"),
         Some(&wasm_host::ViewBusValue::Text("BLASTER +35%".into()))
+    );
+
+    // Verify `restore_from` sanitizes illegal hybrid pairs when a save is loaded
+    // with `allow_saber_blaster = false` (mod disabled).
+    let saved_hybrid = world.snapshot();
+    let mut vanilla_world = SimWorld::new_with_rules(
+        WorldConfig::one_seat(),
+        Level::arena(),
+        Arc::new(rules::RuleBook::defaults()),
+    )
+    .expect("vanilla world");
+    vanilla_world
+        .restore_from(&saved_hybrid, &Level::arena())
+        .expect("restore hybrid snapshot into vanilla rulebook");
+    let sanitized = vanilla_world.snapshot();
+    let player_sheet = sanitized
+        .own(Seat(0))
+        .and_then(|e| e.sheet)
+        .expect("player sheet");
+    assert!(
+        player_sheet.weapons[1].is_none(),
+        "disabled-mod restore must clear illegal off-hand blaster from sheet"
     );
 }

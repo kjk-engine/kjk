@@ -67,6 +67,8 @@ pub struct Joining {
     pub epoch: u16,
     /// Whether the host allows client-only mods (`Welcome::allow_client_mods`).
     pub allow_client_mods: bool,
+    /// Session rulebook verified against the host during handshake.
+    pub rules: Arc<rules::RuleBook>,
     /// How much longer each module's plan takes here (`--plan-delay`).
     pub plan_delay: Duration,
     /// The socket's receive buffer, as the OS gave it.
@@ -384,7 +386,7 @@ fn attempt_through_lobby(
             rebase_on: net::session::client::RebaseOn::Thread,
             rebase_every_us: net::session::client::REBASE_EVERY_US,
             rebuild_beside: true,
-            rules,
+            rules: Arc::clone(&rules),
             client_mod_names: client_mods.to_vec(),
             ..ClientConfig::default()
         },
@@ -449,6 +451,7 @@ fn attempt_through_lobby(
                         stances,
                         epoch,
                         allow_client_mods,
+                        rules: Arc::clone(&rules),
                         plan_delay: Duration::ZERO,
                         recv_buffer,
                     });
@@ -579,6 +582,7 @@ pub fn install(
     states.0.insert("world".into(), true);
     states.0.insert("loading".into(), false);
     let seat = joining.seat;
+    app.insert_resource(crate::profile::ActiveRules(Arc::clone(&joining.rules)));
     if let Some(mut mod_notices) = app.get_resource_mut::<crate::view_mods::IncomingModNotices>() {
         mod_notices.set_epoch(joining.epoch);
     }

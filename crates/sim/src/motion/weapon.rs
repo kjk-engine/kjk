@@ -1124,11 +1124,15 @@ impl Move<'_, '_> {
     pub(super) fn lower_weapon(&mut self, arms: &mut Arms) {
         let wanted = self.cmd.weapon;
         let kit = arms.kit;
-        let two_guns = matches!(
+        let co_wielded = matches!(
             (kit.held(0), kit.held(1)),
             (Held::Blaster(_), Held::Blaster(_))
-        );
-        if two_guns
+        ) || (self.rules.weapons.pistol.allow_saber_blaster
+            && matches!(
+                (kit.held(0), kit.held(1)),
+                (Held::Blade(_), Held::Blaster(_))
+            ));
+        if co_wielded
             || arms.fighter.pack.busy()
             || wanted == arms.fighter.hand
             || kit.held(wanted) == Held::Nothing

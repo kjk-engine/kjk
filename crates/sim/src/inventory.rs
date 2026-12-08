@@ -1226,7 +1226,14 @@ pub fn dress<'a>(sheet: Sheet, worn: impl IntoIterator<Item = (u8, &'a ItemFacts
 /// one-handed, not double-bladed, and both melee or both ranged. No saber
 /// beside a pistol, nothing beside a two-handed weapon.
 pub fn pairs(right: &Weapon, left: &Weapon) -> bool {
-    pairs_with(right, left, false)
+    pairs_with_rules(right, left, &rules::DEFAULTS)
+}
+
+/// Like [`pairs`], reading `rules.weapons.pistol.allow_saber_blaster` from
+/// `book` to optionally permit a one-handed melee/saber weapon in the right
+/// hand beside a one-handed blaster pistol in the left hand.
+pub fn pairs_with_rules(right: &Weapon, left: &Weapon, book: &rules::RuleBook) -> bool {
+    pairs_with(right, left, book.weapons.pistol.allow_saber_blaster)
 }
 
 /// Like [`pairs`], also permitting a one-handed melee/saber weapon in the

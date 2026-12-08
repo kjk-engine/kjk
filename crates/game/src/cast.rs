@@ -990,6 +990,10 @@ pub struct Figure {
     /// each hand's gun last fired (sim ms; right, left) and fired before
     /// that: its kick runs from there.
     shown_torso: Option<(Anim, bool)>,
+    /// Last seen `Shooting::shots` per-hand counters (`[right, left]`),
+    /// compared via wrap-safe `!=` so hybrid off-hand shots (which do not play
+    /// `BOTH_ATTACK2`/`BOTH_ATTACK3`) still trigger recoil and streak tracking.
+    last_shots: [u8; 2],
     shot_ms: [Option<f64>; 2],
     shot_before_ms: [Option<f64>; 2],
     /// Its run of shots, which leans the chest during sustained fire
@@ -1329,6 +1333,7 @@ impl Figure {
             frames: [None; 2],
             sounded: Default::default(),
             shown_torso: None,
+            last_shots: [0; 2],
             shot_ms: [None; 2],
             shot_before_ms: [None; 2],
             streak: crate::recoil::Streak::default(),
@@ -1649,11 +1654,27 @@ impl Figure {
         {
             self.rising = None;
         }
+        let shots_now = entity.fighter.map_or([0; 2], |f| f.shooting.shots);
         let torso = (p.torso.anim, p.torso.flip);
+        let mut fired_by_counter = false;
+        if shots_now != self.last_shots {
+            for (hand, &now) in shots_now.iter().enumerate() {
+                if now != self.last_shots[hand] {
+                    self.shot_before_ms[hand] = self.shot_ms[hand];
+                    self.shot_ms[hand] = Some(time_ms as f64);
+                    self.streak.shot(time_ms as f64);
+                    fired_by_counter = true;
+                }
+            }
+            self.last_shots = shots_now;
+        }
         if self.shown_torso != Some(torso) {
-            if matches!(torso.0, Anim::BOTH_ATTACK2 | Anim::BOTH_ATTACK3) {
-                // The hands the shot left (`Shooting::hands`; one gun's is
-                // the gun out's, the first).
+            if !fired_by_counter
+                && shots_now == [0; 2]
+                && matches!(torso.0, Anim::BOTH_ATTACK2 | Anim::BOTH_ATTACK3)
+            {
+                // Legacy fallback for pre-`HYBRID_SABER_BLASTER_SHOTS` snapshots
+                // where `Shooting::shots` is always `[0, 0]`.
                 let hands = entity.fighter.map_or(1, |f| f.shooting.hands);
                 for (hand, shot) in self.shot_ms.iter_mut().enumerate() {
                     if hands & 1 << hand != 0 || (hand == 0 && hands & 3 == 0) {
@@ -5242,8 +5263,13 @@ fn firing_of(
     if blasters.iter().all(Option::is_none) {
         return None;
     }
+    let wield = if wielded.hybrid() {
+        aim_pose::Wield::Pistol
+    } else {
+        aim_pose::wield_of(figure.breath.wield)
+    };
     Some(crate::recoil::Firing {
-        wield: Some(aim_pose::wield_of(figure.breath.wield)),
+        wield: Some(wield),
         blasters,
         shots: hand_shots(figure, wielded.pair() || wielded.hybrid()),
         streak: figure.streak,
