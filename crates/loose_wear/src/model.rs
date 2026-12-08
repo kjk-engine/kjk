@@ -490,7 +490,7 @@ fn skirt(
                     .zip(&skin.vertex_weights)
                     .map(|(joints, weights)| std::array::from_fn(|k| (joints[k], weights[k])))
                     .collect(),
-                hangs: legs_hangs.get(index).cloned().unwrap_or_default(),
+                hangs: legs_hangs.get(index).map_or_else(Vec::new, Clone::clone),
             })
         })
         .collect();
