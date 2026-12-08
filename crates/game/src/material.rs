@@ -539,6 +539,9 @@ pub struct LightList {
     /// Dominant non-combat outdoor lamp: xyz world position, w = 1.0 if valid.
     pub sun_pos_valid: Vec4,
     /// Dominant outdoor lamp linear color (`decode_22(rgb) * mult * 1.15`).
+    /// `w` carries `VisualSettings::dark_room_light` (`0.0` = off) under
+    /// Enhanced lighting so dark and unlit rooms can be lifted live without
+    /// changing the uniform layout.
     pub sun_color: Vec4,
     pub count: u32,
     /// 1 under the options' Enhanced lighting (`rolloff`), else 0. The
@@ -1421,16 +1424,27 @@ pub fn is_opaque_water(texture: Option<&str>, diffuse: Option<&TextureFacts>) ->
 }
 
 /// Shoreline transition textures with static shallow water painted on top of
-/// wet sand (such as Lehon's `lun_sand02`), shaded by `water_modern` on the
-/// turquoise water portion in Enhanced mode so ocean swells reach the beach.
+/// wet sand or spanning the waterline (Lehon's `lun_sand02` and Telos's
+/// `tel_sand02`), shaded by `water_modern` on the turquoise water portion in
+/// Enhanced mode so ocean swells reach the beach.
+///
+/// `tel_sand02` is only used on Telos's floating shallow-water bridge mesh
+/// (`231teld` `Box12`), so it matches even if a texture mod replaces it
+/// without an alpha channel.
 pub fn is_shore_water(texture: Option<&str>, diffuse: Option<&TextureFacts>) -> bool {
-    texture.is_some_and(|name| name.eq_ignore_ascii_case("lun_sand02"))
-        && diffuse.is_some_and(|facts| {
-            facts.alpha
-                && facts.blending == Blending::Default
-                && !facts.decal
-                && facts.water_alpha.is_none()
-        })
+    let Some(name) = texture else {
+        return false;
+    };
+    let standard = |facts: &TextureFacts| {
+        facts.blending == Blending::Default && !facts.decal && facts.water_alpha.is_none()
+    };
+    if name.eq_ignore_ascii_case("lun_sand02") {
+        diffuse.is_some_and(|facts| facts.alpha && standard(facts))
+    } else if name.eq_ignore_ascii_case("tel_sand02") {
+        diffuse.is_none_or(standard)
+    } else {
+        false
+    }
 }
 
 /// Legacy flat shoreline wave-sprite emitter textures (`lun_waves`,
@@ -3111,6 +3125,9 @@ pub fn phase5_probes() -> sim::probe::Checks {
             && is_shore_water(Some("LUN_sand02"), Some(&alpha_tex))
             && is_shore_water(Some("lun_sand02"), Some(&alpha_tex))
             && !is_shore_water(Some("LUN_sand02"), Some(&plain))
+            && is_shore_water(Some("TEL_sand02"), Some(&alpha_tex))
+            && is_shore_water(Some("tel_sand02"), Some(&plain))
+            && !is_shore_water(Some("TEL_sand01"), Some(&alpha_tex))
             && !is_shore_water(Some("LUN_sand01"), Some(&alpha_tex))
             && !is_shore_water(Some("LUN_sand04"), Some(&alpha_tex))
             && !is_shore_water(Some("LUN_sand05"), Some(&alpha_tex))

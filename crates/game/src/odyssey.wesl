@@ -1915,6 +1915,40 @@ fn ao_strength_scale() -> f32 {
     return select(f32(raw - 1u) * 0.001, 1.0, raw == 0u);
 }
 
+fn dark_room_light() -> f32 {
+    return max(lights.sun_color.w, 0.0);
+}
+
+// Smoothly lifts very dark and unlit indirect lighting in linear space when the
+// player raises `display.dark_room_light` (`0.0` = off, `1.0` = 100%). Bright
+// lit areas are untouched, and subtle hemisphere + AO modulation preserves 3D
+// form inside otherwise pitch-black rooms.
+fn apply_dark_room_lift(
+    lin: vec3<f32>,
+    normal: vec3<f32>,
+    has_normal: bool,
+    ao_lin: vec3<f32>,
+) -> vec3<f32> {
+    let lift = dark_room_light();
+    if lift <= 0.001 {
+        return lin;
+    }
+    let hemi = select(0.84, 0.72 + 0.28 * clamp(normal.y * 0.5 + 0.5, 0.0, 1.0), has_normal);
+    let ao_mod = mix(vec3<f32>(1.0), clamp(ao_lin, vec3<f32>(0.25), vec3<f32>(1.0)), 0.65);
+    let amb_lin = decode_22(params.world_ambient.rgb);
+    let amb_luma = dot(amb_lin, LUMA);
+    let tint = select(
+        vec3<f32>(1.0),
+        mix(vec3<f32>(1.0), clamp(amb_lin / max(amb_luma, 0.02), vec3<f32>(0.75), vec3<f32>(1.25)), 0.30),
+        amb_luma > 0.008,
+    );
+    let fill = vec3<f32>(0.24 * lift) * tint * hemi * ao_mod;
+    let cur_luma = dot(lin, LUMA);
+    let target_luma = dot(fill, LUMA);
+    let dark_w = 1.0 - smoothstep(0.0, max(target_luma * 2.5, 0.12), cur_luma);
+    return lin + fill * dark_w;
+}
+
 fn room_light_kept(open: f32, base: vec3<f32>) -> vec3<f32> {
 @if(OCCLUDED) {
     let eff_open = clamp(1.0 - (1.0 - open) * ao_strength_scale(), 0.0, 1.0);
@@ -4458,7 +4492,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     if is_linear_lm {
         // `.klm` stores true linear HDR radiance; apply AO linearly and keep HDR > 1.0 in `baked_linear_hdr`.
         let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
-        let lin = max(lightmap, vec3<f32>(0.0)) * ao_lin * select(dimmed, 1.0, baked_room) * dir_mod;
+        var lin = max(lightmap, vec3<f32>(0.0)) * ao_lin * select(dimmed, 1.0, baked_room) * dir_mod;
+        if enhanced && (params.flags & (OPAQUE_WATER | WATER | SHORE_WATER | ON_TOP)) == 0u {
+            lin = apply_dark_room_lift(lin, geom_normal, raw_has_normal, ao_lin);
+        }
         baked_linear_hdr = max(lin - vec3<f32>(1.0), vec3<f32>(0.0));
         baked = encode_22(min(lin, vec3<f32>(1.0)));
     } else {
@@ -4486,6 +4523,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 }
         baked = lm_rgb * mix(vec3<f32>(1.0), room_kept, LIGHTMAP_OCCLUDED)
             * select(dimmed, BAKED_GAIN, baked_room);
+        if enhanced && (params.flags & (OPAQUE_WATER | WATER | SHORE_WATER | ON_TOP)) == 0u && dark_room_light() > 0.001 {
+            let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+            let lifted = apply_dark_room_lift(decode_22(baked), geom_normal, raw_has_normal, ao_lin);
+            baked = encode_22(min(lifted, vec3<f32>(1.0)));
+        }
     }
 } @else {
     let baked_room = false;
@@ -4523,9 +4565,14 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         // one that `DARK_UNLIT` marks keeps `BAKED_UNLIT_LIGHT`.
         // Its bright texels, a strip's tubes, keep full light.
         let dark_kept = mix(BAKED_UNLIT_LIGHT, 1.0, smoothstep(0.6, 0.9, max3(texel.rgb)));
-        let unlit_kept = select(dimmed, dark_kept,
-            baked_trial && (params.flags & DARK_UNLIT) != 0u);
-        lighting = min(vec3<f32>(1.0), dull_glow + vec3<f32>(unlit_kept));
+        var unlit_kept = vec3<f32>(select(dimmed, dark_kept,
+            baked_trial && (params.flags & DARK_UNLIT) != 0u));
+        if enhanced && (params.flags & (OPAQUE_WATER | WATER | SHORE_WATER | ON_TOP)) == 0u && dark_room_light() > 0.001 {
+            let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+            let lifted = apply_dark_room_lift(decode_22(unlit_kept), geom_normal, raw_has_normal, ao_lin);
+            unlit_kept = encode_22(min(lifted, vec3<f32>(1.0)));
+        }
+        lighting = min(vec3<f32>(1.0), dull_glow + unlit_kept);
     }
     // The characters whose shadows may fall on this fragment.
 @if(SHADOWED_SURFACE) {
@@ -4606,6 +4653,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         } else if vertex_lit {
 @if(VERTEX_COLORS) {
             ambient_sum = in.color.rgb * mix(vec3<f32>(1.0), room_kept, LIGHTMAP_OCCLUDED);
+            if enhanced && dark_room_light() > 0.001 {
+                let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+                let lifted = apply_dark_room_lift(decode_22(ambient_sum), normal, has_normal, ao_lin);
+                ambient_sum = encode_22(min(lifted, vec3<f32>(1.0)));
+            }
 }
             from_probes = true;
         } else if hybrid_probe {
@@ -4617,6 +4669,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 indirect_raw = max(indirect_raw, sky_floor * (0.45 * hemi));
             }
             hybrid_ao = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+            if dark_room_light() > 0.001 {
+                indirect_raw = apply_dark_room_lift(indirect_raw, normal, has_normal, hybrid_ao);
+            }
             indirect_lin = indirect_raw * ambient_colour * hybrid_ao;
             from_probes = true;
             if probe_list.mode == 1u {
@@ -4642,6 +4697,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                         probe_only = vec4<f32>(probed.rgb, 1.0);
                     }
                 }
+            }
+            if enhanced && dark_room_light() > 0.001 {
+                let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+                let lifted = apply_dark_room_lift(decode_22(area_ambient), normal, has_normal, ao_lin);
+                area_ambient = encode_22(min(lifted, vec3<f32>(1.0)));
             }
             ambient_sum = ambient_sum + ambient_colour * area_ambient * room_kept;
         }
@@ -5461,7 +5521,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
                 rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
             }
-            let rt_total_light = decode_22(self_lit) + rt_irrad * rt_dir_mod * contact_vis + gi_lin + decode_22(fight_added);
+            var rt_lit = rt_irrad * rt_dir_mod * contact_vis + gi_lin;
+            if dark_room_light() > 0.001 {
+                let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+                rt_lit = apply_dark_room_lift(rt_lit, geom_normal, raw_has_normal, ao_lin);
+            }
+            let rt_total_light = decode_22(self_lit) + rt_lit + decode_22(fight_added);
             colour = decode_22(base.rgb) * rt_total_light * diffuse_scale + rt_spec * pbr_specular_scale() + rt_ibl;
         } else if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 33) == 33 {
             let dyn_gi = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, true);
@@ -5579,6 +5644,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                     let lip_band = (1.0 - smoothstep(0.02, 0.34, swash_depth)) * smoothstep(-0.14, 0.02, sdf.shore_dist - swash_reach_m);
 
                     var shore_out_lin = wet_sand_lin;
+                    var swash_lip_foam = 0.0;
                     if water_cover > 0.002 || lip_band > 0.002 {
                         let shore_w = water_modern_core(in, uv, dp1, dp2, duv1, duv2, true, lit_shore, true, true, sdf, true, warp_m);
                         let cam_dist_s = length(view.world_position - in.world_position.xyz);
@@ -5595,9 +5661,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                                 shore_w.rgb,
                                 smoothstep(0.45, 0.95, swash_depth),
                             );
-                            shore_out_lin = mix(wet_sand_lin, shallow_water_col, water_cover);
+                            let water_col = mix(shallow_water_col, shore_w.rgb, sea_tex_blend);
+                            shore_out_lin = mix(wet_sand_lin, water_col, water_cover);
+                            shore_out_lin = mix(shore_out_lin, shore_w.rgb, sea_tex_blend * smoothstep(0.0, 0.15, water_cover));
                         }
-                        var swash_lip_foam = 0.0;
                         if lip_band > 0.002 {
                             let cf_swash = sample_cellular_foam(in.world_position.xz, sdf.shore_dir, 0.80, globals.time, cam_dist_s);
                             swash_lip_foam = lip_band * smoothstep(0.18, 0.62, cf_swash.x * 0.68 + cf_swash.z * 0.45) * (0.55 + 0.45 * swash_up) * shore_active;
@@ -5605,7 +5672,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                         }
                         shore_foam = max(shore_w.foam * water_cover, swash_lip_foam);
                     }
+                    shore_edge_fade = shore_edge_fade * mix(1.0, max(water_cover, swash_lip_foam), sea_tex_blend);
                     colour = select(encode_22(clamp(shore_out_lin, vec3<f32>(0.0), vec3<f32>(1.0))), shore_out_lin, linear_output);
+                } else {
+                    // Pure-water shore overlays (e.g. Telos `TEL_sand02`) fade out inland over dry sand,
+                    // while Lehon's `LUN_sand02` sand pixels (`sea_tex_blend == 0`) remain untouched.
+                    shore_edge_fade = shore_edge_fade * (1.0 - sea_tex_blend);
                 }
             }
         }
