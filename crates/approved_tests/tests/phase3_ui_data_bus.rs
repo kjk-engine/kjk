@@ -248,6 +248,7 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
                 setting_key: "modkey.sith-bleed.purge".into(),
                 name: "Purge Bleed".into(),
                 default_key: None,
+                default_gamepad: None,
                 kind: ResolvedModInputKind::Action {
                     tag: 7,
                     during_pause: false,
@@ -261,6 +262,7 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
                 setting_key: "modkey.sith-bleed.inspect".into(),
                 name: "Inspect".into(),
                 default_key: None,
+                default_gamepad: None,
                 kind: ResolvedModInputKind::Action {
                     tag: 9,
                     during_pause: true,

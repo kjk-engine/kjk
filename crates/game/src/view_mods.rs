@@ -6,8 +6,9 @@
 //! in the same frame. When zero `[view_wasm]` mods are mounted, `step_view_mods`
 //! returns immediately without allocating.
 
+use std::collections::BTreeMap;
 #[cfg(feature = "wasm-mods")]
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 #[cfg(feature = "wasm-mods")]
 use std::path::{Path, PathBuf};
 #[cfg(feature = "wasm-mods")]
@@ -17,7 +18,7 @@ use bevy::prelude::*;
 #[cfg(feature = "wasm-mods")]
 use mod_abi::view::{
     MAX_AUDIO_CLIP_CACHE_BYTES, MAX_BURST_PARTICLES, MAX_LIGHT_PULSES_PER_FRAME, ViewEntity,
-    ViewFrameInfo, entity_flags, frame_flags, is_safe_mod_rel_path,
+    ViewEntityExt, ViewFrameInfo, ViewInputState, entity_flags, frame_flags, is_safe_mod_rel_path,
 };
 
 pub use session::mod_hooks::{ModCameraPose, apply_mod_camera, mod_audio_clip_key};
@@ -121,6 +122,43 @@ pub struct ModCameraCommand(pub Option<ModCameraPose>);
 /// this frame. Never mutates [`crate::play_view::CameraTaken`].
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModCameraActive(pub bool);
+
+/// Look-angle steering command requested by a `[view_wasm]` mod for this frame
+/// (View ABI v2, `set_look_steer`). Applied via `sim_host::steer_look` before
+/// `player_command`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModLookSteerPose {
+    pub yaw_deg: f32,
+    pub pitch_deg: f32,
+    pub blend: f32,
+    pub flags: u32,
+}
+
+/// Active mod look-steering command for the current frame.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct ModLookSteer(pub Option<ModLookSteerPose>);
+
+/// Pending 3D world-space marker from a `[view_wasm]` mod (game-space metres)
+/// to be projected through this frame's camera in `PostUpdate`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PendingWorldMarker {
+    pub id: u32,
+    pub pos: [f32; 3],
+    pub color: [f32; 4],
+    pub size_px: f32,
+    pub style: u32,
+}
+
+/// Active 3D world-space markers emitted by `[view_wasm]` mods this frame.
+#[derive(Resource, Default, Debug, Clone)]
+pub struct ModWorldMarkers(pub Vec<PendingWorldMarker>);
+
+/// Tracks previous-frame held tag bitmasks per view mod so `pressed_tags` is
+/// exact edge-triggered even across rebinds or gamepad inputs.
+#[derive(Resource, Default, Debug)]
+pub struct ViewInputTracker {
+    pub prev_held: BTreeMap<String, u64>,
+}
 
 #[cfg(feature = "wasm-mods")]
 struct DecodedClipResult {
@@ -474,7 +512,7 @@ fn mount_one_view_mod(
 }
 
 /// Live runtime holding all mounted `[view_wasm]` guests in `(priority, load_index)` order.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct ViewModRuntime {
     #[cfg(feature = "wasm-mods")]
     guests: Vec<MountedViewMod>,
@@ -484,6 +522,23 @@ pub struct ViewModRuntime {
     last_scene_generation: u64,
     /// Content digest of the mounted view profile so edits or switches rebuild cleanly.
     mounted_digest: Option<[u8; 32]>,
+    /// Whether client-only mods are permitted in the active session (host/solo policy).
+    allow_client_mods: bool,
+}
+
+impl Default for ViewModRuntime {
+    fn default() -> Self {
+        Self {
+            #[cfg(feature = "wasm-mods")]
+            guests: Vec::new(),
+            #[cfg(feature = "wasm-mods")]
+            sim_mod_id_by_index: BTreeMap::new(),
+            #[cfg(feature = "wasm-mods")]
+            last_scene_generation: 0,
+            mounted_digest: None,
+            allow_client_mods: true,
+        }
+    }
 }
 
 impl ViewModRuntime {
@@ -554,6 +609,7 @@ impl ViewModRuntime {
         profile: Option<&crate::profile::LoadedProfile>,
         allow_client_mods: bool,
     ) -> Result<(), String> {
+        self.allow_client_mods = allow_client_mods;
         if !allow_client_mods {
             self.unmount();
             return Ok(());
@@ -649,7 +705,61 @@ impl Plugin for ViewModPlugin {
             .init_resource::<ViewModRuntime>()
             .init_resource::<ModCameraCommand>()
             .init_resource::<ModCameraActive>()
-            .add_systems(Update, step_view_mods.before(crate::ui_view::Stepped));
+            .init_resource::<ModLookSteer>()
+            .init_resource::<ModWorldMarkers>()
+            .init_resource::<ViewInputTracker>()
+            .add_systems(Update, step_view_mods.before(crate::ui_view::Stepped))
+            .add_systems(
+                PostUpdate,
+                project_world_markers
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(crate::ui_view::Floated),
+            );
+    }
+}
+
+/// Projects `[view_wasm]` world-space markers through this frame's scene camera
+/// right before `ui_view::Floated`, giving zero-frame-lag screen reticles.
+fn project_world_markers(
+    markers: Res<ModWorldMarkers>,
+    cameras: Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+    mut ui: Option<ResMut<crate::ui_view::Ui>>,
+) {
+    let Some(ui) = ui.as_deref_mut() else {
+        return;
+    };
+    ui.vm.world_markers.clear();
+    if markers.0.is_empty() {
+        return;
+    }
+    let Ok((cam_tf, camera)) = cameras.single() else {
+        return;
+    };
+    for m in &markers.0 {
+        let world_bevy = crate::scene::game_to_bevy() * Vec3::from_array(m.pos);
+        // Reject markers behind the camera plane.
+        let in_cam = cam_tf.affine().inverse().transform_point3(world_bevy);
+        if in_cam.z >= 0.0 {
+            continue;
+        }
+        let Some(ndc) = camera.world_to_ndc(cam_tf, world_bevy) else {
+            continue;
+        };
+        if !ndc.x.is_finite() || !ndc.y.is_finite() {
+            continue;
+        }
+        let sx = (ndc.x + 1.0) * 0.5;
+        let sy = (1.0 - ndc.y) * 0.5;
+        if !(-0.1..=1.1).contains(&sx) || !(-0.1..=1.1).contains(&sy) {
+            continue;
+        }
+        ui.vm.world_markers.push(ui::vm::WorldMarkerView {
+            id: m.id,
+            screen: [sx, sy],
+            color: m.color,
+            size_px: m.size_px,
+            style: m.style,
+        });
     }
 }
 
@@ -753,6 +863,50 @@ pub struct FrameInputArgs<'a> {
     pub ui_open: bool,
     pub notices: Vec<sim::notice::ModNotice>,
     pub sim_mod_id_by_index: &'a BTreeMap<u16, String>,
+    pub view_inputs: ViewInputState,
+    pub view_inputs_by_mod: BTreeMap<String, ViewInputState>,
+}
+
+/// Privacy predicate for exposing a fighter entity to `[view_wasm]` mods.
+///
+/// Always permits the local player's own entity. For any other fighter:
+/// - Strips hidden or unseen invisible non-party / hostile fighters (including
+///   PvP avatars in `FriendlyFire::Full` areas).
+/// - Strips stealthed (`covert.stealth`) hostile fighters regardless of `Kind`
+///   so client-only view mods cannot build stealth-radar cheats.
+pub fn view_entity_visible(
+    is_own: bool,
+    in_party: bool,
+    hostile: bool,
+    hidden: bool,
+    invisible: bool,
+    sees_invisible: bool,
+    stealth: bool,
+) -> bool {
+    mod_abi::view::view_entity_visible(
+        is_own,
+        in_party,
+        hostile,
+        hidden,
+        invisible,
+        sees_invisible,
+        stealth,
+    )
+}
+
+/// Whether View ABI v2 look steering (`set_look_steer` / `SUPPRESS_LOOK`) is
+/// permitted for the current session and area.
+///
+/// Disabled whenever client mods are disallowed by the server or when area
+/// friendly fire is `Full` (PvP arena).
+pub fn look_steer_permitted(
+    allow_client_mods: bool,
+    friendly_fire: sim::combat::FriendlyFire,
+) -> bool {
+    mod_abi::view::look_steer_permitted(
+        allow_client_mods,
+        friendly_fire == sim::combat::FriendlyFire::Full,
+    )
 }
 
 /// Builds the read-only per-frame input passed to every mounted view guest.
@@ -770,10 +924,12 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         ui_open,
         notices,
         sim_mod_id_by_index,
+        view_inputs,
+        view_inputs_by_mod,
     } = args;
-    let own_entity = own_seat
-        .and_then(|seat| current.standing(seat).or_else(|| current.body(seat)))
-        .map_or(mod_abi::NO_ID, |e| e.id.0);
+    let own_entity_state =
+        own_seat.and_then(|seat| current.standing(seat).or_else(|| current.body(seat)));
+    let own_entity = own_entity_state.map_or(mod_abi::NO_ID, |e| e.id.0);
     let target_entity = targeted_object
         .and_then(|num| sim::target::entity(current, num))
         .map_or(mod_abi::NO_ID, |e| e.id.0);
@@ -801,11 +957,89 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         party: true,
     };
 
+    // Privacy check (matches `duel_view.rs:309` and `sim::target::candidates`):
+    // determine whether the local player sees invisible creatures.
+    let sees_invisible = own_entity_state.is_some_and(|e| {
+        e.fighter
+            .is_some_and(|f| f.effects.sees_invisible(current.time_ms))
+            || e.sheet
+                .is_some_and(|s| s.gear.has(sim::combat::gear::traits::TRUE_SEEING))
+            || instances
+                .as_ref()
+                .and_then(|inst| inst.of_entity(e))
+                .and_then(|facts| facts.sheet)
+                .is_some_and(|s| s.gear.has(sim::combat::gear::traits::TRUE_SEEING))
+    });
+
+    let targetable_ids: BTreeSet<u32> = level
+        .map(|lvl| {
+            let me_id = (own_entity != mod_abi::NO_ID).then_some(sim::SimId(own_entity));
+            sim::target::candidates(lvl, current, me_id)
+                .into_iter()
+                .filter_map(|c| sim::target::entity(current, c.index).map(|ent| ent.id.0))
+                .collect()
+        })
+        .unwrap_or_default();
+
     let prev_pos: BTreeMap<u32, [f32; 3]> =
         prev.entities.iter().map(|e| (e.id.0, e.position)).collect();
 
     let mut entities = Vec::with_capacity(current.entities.len());
+    let mut entities_ext = Vec::with_capacity(current.entities.len());
     for e in &current.entities {
+        let facts = instances.as_ref().and_then(|inst| inst.of_entity(e));
+        let sheet = e.sheet.or_else(|| facts.and_then(|f| f.sheet));
+        // In full friendly-fire (PvP) areas, other avatars are opponents rather
+        // than party allies so entity privacy applies to them as hostiles.
+        let in_party = (!full_ff && matches!(e.kind, sim::Kind::Avatar(_)))
+            || e.fighter.is_some_and(|f| f.mind.leader.is_some());
+        let faction = e
+            .fighter
+            .and_then(|f| f.faction.or_else(|| sheet.map(|s| s.faction)))
+            .unwrap_or(0);
+        let hostile = if e.id.0 == own_entity {
+            false
+        } else if full_ff && matches!(e.kind, sim::Kind::Avatar(_)) {
+            true
+        } else if e.fighter.is_some() {
+            let side = sim::module::Side {
+                id: e.id.0,
+                faction,
+                party: in_party,
+            };
+            match standing {
+                Some(st) => {
+                    sim::module::relation(Some(st), side, own_side)
+                        == sim::combat::Relation::Hostile
+                }
+                None => {
+                    !in_party
+                        && matches!(
+                            faction,
+                            sim::combat::sheet::factions::HOSTILE_1
+                                | sim::combat::sheet::factions::HOSTILE_2
+                        )
+                }
+            }
+        } else {
+            false
+        };
+        // Entity privacy filter: never expose hidden, unseen invisible, or
+        // stealthed hostile fighters (including PvP opponents) to client-only
+        // `[view_wasm]` mods (prevents radar / stealth-reveal cheats).
+        if let Some(f) = e.fighter.as_ref()
+            && !view_entity_visible(
+                e.id.0 == own_entity,
+                in_party,
+                hostile,
+                f.hidden,
+                f.effects.invisible(current.time_ms).0,
+                sees_invisible,
+                f.covert.stealth,
+            )
+        {
+            continue;
+        }
         let pos = match prev_pos.get(&e.id.0) {
             Some(&p0) => [
                 p0[0] + (e.position[0] - p0[0]) * alpha,
@@ -814,14 +1048,6 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
             ],
             None => e.position,
         };
-        let facts = instances.as_ref().and_then(|inst| inst.of_entity(e));
-        let sheet = e.sheet.or_else(|| facts.and_then(|f| f.sheet));
-        let in_party = matches!(e.kind, sim::Kind::Avatar(_))
-            || e.fighter.is_some_and(|f| f.mind.leader.is_some());
-        let faction = e
-            .fighter
-            .and_then(|f| f.faction.or_else(|| sheet.map(|s| s.faction)))
-            .unwrap_or(0);
 
         let mut eflags = 0u32;
         if let Some(f) = e.fighter.as_ref() {
@@ -832,33 +1058,16 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
             if f.covert.stealth {
                 eflags |= entity_flags::STEALTH;
             }
-            let hostile = if e.id.0 == own_entity {
-                false
-            } else if full_ff && matches!(e.kind, sim::Kind::Avatar(_)) {
-                true
-            } else {
-                let side = sim::module::Side {
-                    id: e.id.0,
-                    faction,
-                    party: in_party,
-                };
-                match standing {
-                    Some(st) => {
-                        sim::module::relation(Some(st), side, own_side)
-                            == sim::combat::Relation::Hostile
-                    }
-                    None => {
-                        !in_party
-                            && matches!(
-                                faction,
-                                sim::combat::sheet::factions::HOSTILE_1
-                                    | sim::combat::sheet::factions::HOSTILE_2
-                            )
-                    }
-                }
-            };
             if hostile {
                 eflags |= entity_flags::HOSTILE;
+            }
+            let targetable = if !targetable_ids.is_empty() {
+                targetable_ids.contains(&e.id.0)
+            } else {
+                f.hp > 0 && hostile
+            };
+            if targetable {
+                eflags |= entity_flags::TARGETABLE;
             }
         }
         if in_party {
@@ -893,7 +1102,48 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
             pad0: 0,
             pad1: 0,
         });
+
+        let aim_pos = e.player.map_or([pos[0], pos[1], pos[2] + 1.0], |p| {
+            let chest_u = sim::combat::mind::chest(&p);
+            [
+                pos[0],
+                pos[1],
+                pos[2] + (chest_u[2] - p.origin[2]) * asset_ja::UNIT,
+            ]
+        });
+        let velocity = e.player.map_or([0.0; 3], |p| {
+            [
+                p.velocity[0] * asset_ja::UNIT,
+                p.velocity[1] * asset_ja::UNIT,
+                p.velocity[2] * asset_ja::UNIT,
+            ]
+        });
+        let saber_style = e.fighter.and_then(|f| f.saber.style).map_or(0, |s| s as u8);
+        let saber_lit = u8::from(e.fighter.is_some_and(|f| f.saber.on));
+        let grounded = u8::from(e.player.is_some_and(|p| p.ground.is_some()));
+        entities_ext.push(ViewEntityExt {
+            id: e.id.0,
+            aim_pos,
+            velocity,
+            saber_style,
+            saber_lit,
+            grounded,
+            pad0: 0,
+            flags_ext: 0,
+            pad1: 0,
+        });
     }
+
+    // Build an Arc LOS checker backed by the level's collision + current door states.
+    let los_checker: Option<wasm_host::LosChecker> = level.map(|lvl| {
+        let lvl = lvl.clone();
+        let states = lvl.states_in(current);
+        let sight = lvl.sight_states(states.as_deref(), None).or(states);
+        Arc::new(move |a: [f32; 3], b: [f32; 3]| {
+            let trace = lvl.line(sight.as_deref(), a, b);
+            trace.fraction >= 1.0 && !trace.start_solid
+        }) as wasm_host::LosChecker
+    });
 
     // Public (`all_peers`) mod components ONLY — NEVER expose `authority_components`.
     let mut components: BTreeMap<String, Vec<(u32, Vec<u8>)>> = BTreeMap::new();
@@ -927,6 +1177,10 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
             flags,
         },
         entities,
+        entities_ext,
+        view_inputs,
+        view_inputs_by_mod,
+        los_checker,
         components,
         notices: packed_notices,
     })
@@ -977,12 +1231,36 @@ fn to_bus_value(v: wasm_host::ViewBusValue) -> ui::bus::BusValue {
 }
 
 #[cfg(feature = "wasm-mods")]
+fn parse_gamepad_button(name: &str) -> Option<GamepadButton> {
+    match name.trim() {
+        "South" | "A" | "Cross" => Some(GamepadButton::South),
+        "East" | "B" | "Circle" => Some(GamepadButton::East),
+        "West" | "X" | "Square" => Some(GamepadButton::West),
+        "North" | "Y" | "Triangle" => Some(GamepadButton::North),
+        "LeftTrigger" | "LB" | "L1" => Some(GamepadButton::LeftTrigger),
+        "RightTrigger" | "RB" | "R1" => Some(GamepadButton::RightTrigger),
+        "LeftThumb" | "LS" | "L3" => Some(GamepadButton::LeftThumb),
+        "RightThumb" | "RS" | "R3" => Some(GamepadButton::RightThumb),
+        "DPadUp" => Some(GamepadButton::DPadUp),
+        "DPadDown" => Some(GamepadButton::DPadDown),
+        "DPadLeft" => Some(GamepadButton::DPadLeft),
+        "DPadRight" => Some(GamepadButton::DPadRight),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "wasm-mods")]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn step_view_mods(
     time: Res<Time>,
     mut runtime: ResMut<ViewModRuntime>,
     mut notices: ResMut<IncomingModNotices>,
-    mut mod_camera: ResMut<ModCameraCommand>,
+    (mut mod_camera, mut mod_look_steer, mut mod_world_markers, mut input_tracker): (
+        ResMut<ModCameraCommand>,
+        ResMut<ModLookSteer>,
+        ResMut<ModWorldMarkers>,
+        ResMut<ViewInputTracker>,
+    ),
     (presented, own_seat, swap, camera_taken, targeted): (
         Option<Res<crate::sim_host::PresentedSnapshot>>,
         Option<Res<crate::sim_host::OwnSeat>>,
@@ -1003,12 +1281,22 @@ fn step_view_mods(
         Option<ResMut<crate::sound::Loops>>,
         Option<ResMut<crate::sound::Hush>>,
     ),
-    (mod_inputs, mut outgoing): (
+    (mod_inputs, mut outgoing, mod_keys, key_map): (
         Option<Res<crate::settings::ActiveModInputs>>,
         Option<ResMut<crate::loot::Outgoing>>,
+        Option<Res<crate::settings::ModKeyMap>>,
+        Option<Res<crate::settings::KeyMap>>,
+    ),
+    (keys, mouse, motion, gamepads): (
+        Option<Res<ButtonInput<KeyCode>>>,
+        Option<Res<ButtonInput<MouseButton>>>,
+        Option<Res<bevy::input::mouse::AccumulatedMouseMotion>>,
+        Query<&Gamepad>,
     ),
 ) {
     mod_camera.0 = None;
+    mod_look_steer.0 = None;
+    mod_world_markers.0.clear();
     // Zero-alloc fast path when no `[view_wasm]` mods are mounted.
     if runtime.guests.is_empty() {
         if !notices.is_empty() {
@@ -1026,6 +1314,7 @@ fn step_view_mods(
     {
         let generation = u64::from(swap_res.generation);
         runtime.last_scene_generation = generation;
+        input_tracker.prev_held.clear();
         for mounted in &mut runtime.guests {
             mounted.guest.on_scene_swap(generation);
             mounted.reported_bus_rejects.clear();
@@ -1039,6 +1328,81 @@ fn step_view_mods(
     let drained = notices.drain_through(current.tick);
     let ui_open = ui.as_deref().is_some_and(|u| u.stack.is_open());
     let cam_taken = camera_taken.as_deref().is_some_and(|c| c.0);
+
+    // Sample shared pointer/stick deltas and per-mod `kind = "view"` inputs.
+    let mouse_delta = motion
+        .as_deref()
+        .map_or([0.0, 0.0], |m| [m.delta.x, m.delta.y]);
+    let mut stick_delta = [0.0f32; 2];
+    for gp in gamepads.iter() {
+        let sx = gp.get(GamepadAxis::RightStickX).unwrap_or(0.0);
+        let sy = gp.get(GamepadAxis::RightStickY).unwrap_or(0.0);
+        if sx.abs() + sy.abs() > stick_delta[0].abs() + stick_delta[1].abs() {
+            stick_delta = [sx, sy];
+        }
+    }
+    let base_view_inputs = ViewInputState {
+        pressed_mask: 0,
+        held_mask: 0,
+        camera_pos: [0.0; 3],
+        camera_yaw: 0.0,
+        camera_pitch: 0.0,
+        camera_fov: 55.0,
+        mouse_dx: mouse_delta[0],
+        mouse_dy: mouse_delta[1],
+        stick_rx: stick_delta[0],
+        stick_ry: stick_delta[1],
+        viewport_w: 0.0,
+        viewport_h: 0.0,
+    };
+    let mut held_by_mod: BTreeMap<String, u64> = BTreeMap::new();
+    if let Some(map) = mod_keys.as_deref() {
+        let base_bindings = key_map
+            .as_deref()
+            .map(crate::settings::KeyMap::bindings)
+            .unwrap_or_default();
+        let sampled = map.read_with_extra(keys.as_deref(), mouse.as_deref(), &base_bindings);
+        for (idx, on, _) in sampled {
+            if !on {
+                continue;
+            }
+            if let Some((entry, _)) = map.entries.get(idx)
+                && let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
+                && tag < 64
+            {
+                *held_by_mod.entry(entry.mod_id.clone()).or_insert(0) |= 1u64 << tag;
+            }
+        }
+        // Also check optional `default_gamepad` bindings on `View` inputs.
+        for (entry, _) in &map.entries {
+            if let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
+                && tag < 64
+                && let Some(btn_name) = entry.default_gamepad.as_deref()
+                && let Some(btn) = parse_gamepad_button(btn_name)
+                && gamepads.iter().any(|gp| gp.pressed(btn))
+            {
+                *held_by_mod.entry(entry.mod_id.clone()).or_insert(0) |= 1u64 << tag;
+            }
+        }
+    }
+    let mut view_inputs_by_mod: BTreeMap<String, ViewInputState> = BTreeMap::new();
+    for mounted in &runtime.guests {
+        let held = held_by_mod.get(&mounted.mod_id).copied().unwrap_or(0);
+        let prev = input_tracker
+            .prev_held
+            .insert(mounted.mod_id.clone(), held)
+            .unwrap_or(0);
+        let pressed = held & !prev;
+        view_inputs_by_mod.insert(
+            mounted.mod_id.clone(),
+            ViewInputState {
+                pressed_mask: pressed,
+                held_mask: held,
+                ..base_view_inputs
+            },
+        );
+    }
+
     let input = build_frame_input(FrameInputArgs {
         current,
         prev: presented.0.previous(),
@@ -1051,12 +1415,19 @@ fn step_view_mods(
         ui_open,
         notices: drained,
         sim_mod_id_by_index: &runtime.sim_mod_id_by_index,
+        view_inputs: base_view_inputs,
+        view_inputs_by_mod,
     });
     let now_ms = input.info.view_ms as f64;
     let paused = (input.info.flags & frame_flags::PAUSED) != 0;
 
     let entity_positions: BTreeMap<u32, [f32; 3]> =
         input.entities.iter().map(|e| (e.id, e.pos)).collect();
+
+    let allow_client_mods = runtime.allow_client_mods;
+    let full_ff = swap
+        .as_deref()
+        .is_some_and(|s| s.level.friendly_fire() == sim::combat::FriendlyFire::Full);
 
     for mounted in &mut runtime.guests {
         // Upload any audio clips whose off-main-thread decode completed.
@@ -1316,6 +1687,30 @@ fn step_view_mods(
                 },
             });
         }
+
+        // 6. Look-angle steering (View ABI v2; last mod in order wins).
+        // Disabled when client mods are disallowed or in full friendly-fire (PvP) areas.
+        if mod_abi::view::look_steer_permitted(allow_client_mods, full_ff)
+            && let Some(steer) = output.look_steer
+        {
+            mod_look_steer.0 = Some(ModLookSteerPose {
+                yaw_deg: steer.yaw_deg,
+                pitch_deg: steer.pitch_deg,
+                blend: steer.blend,
+                flags: steer.flags,
+            });
+        }
+
+        // 7. 3D world-space markers (projected in PostUpdate before ui_view::Floated).
+        for marker in output.world_markers {
+            mod_world_markers.0.push(PendingWorldMarker {
+                id: marker.id,
+                pos: marker.pos,
+                color: marker.color,
+                size_px: marker.size_px,
+                style: marker.style,
+            });
+        }
     }
 }
 
@@ -1323,8 +1718,12 @@ fn step_view_mods(
 fn step_view_mods(
     mut notices: ResMut<IncomingModNotices>,
     mut mod_camera: ResMut<ModCameraCommand>,
+    mut mod_look_steer: ResMut<ModLookSteer>,
+    mut mod_world_markers: ResMut<ModWorldMarkers>,
 ) {
     mod_camera.0 = None;
+    mod_look_steer.0 = None;
+    mod_world_markers.0.clear();
     if !notices.is_empty() {
         notices.clear();
     }

@@ -7,6 +7,7 @@
 
 use std::mem::{align_of, offset_of, size_of};
 
+use sim_core::hooks::view::{ViewEntityExt, ViewInputState};
 use sim_core::hooks::wasm::{
     ComponentRowHeader, ComponentStep, IO_BYTES, MOST_STATUS_ENTRIES, StatusStep, output_offset,
 };
@@ -88,6 +89,15 @@ fn value_types_keep_their_layout() {
         ]),
         layout!(ActionCtx, 32, 8, [
             now_ms: 0, inputs: 8, actor: 16, target: 20, tag: 24, payload_len: 26, reserved: 28,
+        ]),
+        layout!(ViewEntityExt, 40, 4, [
+            id: 0, aim_pos: 4, velocity: 16, saber_style: 28, saber_lit: 29, grounded: 30,
+            pad0: 31, flags_ext: 32, pad1: 36,
+        ]),
+        layout!(ViewInputState, 64, 8, [
+            pressed_mask: 0, held_mask: 8, camera_pos: 16, camera_yaw: 28, camera_pitch: 32,
+            camera_fov: 36, mouse_dx: 40, mouse_dy: 44, stick_rx: 48, stick_ry: 52,
+            viewport_w: 56, viewport_h: 60,
         ]),
     ];
     for row in rows {

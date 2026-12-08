@@ -166,6 +166,25 @@ pub fn sith_bleed_hud_module(scratch: &str) -> Option<Vec<u8>> {
     Some(std::fs::read(dir.join("sith_bleed_hud.wasm")).expect("the built view module"))
 }
 
+/// The View ABI v2 module of `samples/mods/target-lock-on`, built once per test
+/// binary into `scratch` (`CARGO_TARGET_TMPDIR`), or `None` when
+/// `wasm32-unknown-unknown` is not installed (`build_wasm`).
+pub fn target_lock_on_module(scratch: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("samples/mods/target-lock-on/wasm"),
+                &PathBuf::from(scratch).join("wasm-view-mods"),
+            )
+        })
+        .as_ref()?;
+    Some(
+        std::fs::read(dir.join("target_lock_on_view.wasm"))
+            .expect("the built target lock-on view module"),
+    )
+}
+
 /// The native copy of Sith Bleed's damage hook, as the probe group `sith
 /// bleed` registers it: writes `[components.bleed]` on a `SourceKind::Script`
 /// hit with `spell == row`, and scales lightsaber hits by `bonus` percent while

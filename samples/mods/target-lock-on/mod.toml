@@ -1,0 +1,36 @@
+[mod]
+id = "target-lock-on"
+name = "Target Lock-On"
+version = "0.1.0"
+game = "tsl"
+tier = 1
+engine_api = "0.1"
+description = "Client-only Souls/Jedi-style target lock-on with orbiting camera framing, smooth look steering, Q/E and mouse/stick flick target switching, LOS break detection, and a zero-lag 3D lock diamond."
+
+[capabilities]
+inputs = true
+ui = true
+view_wasm = true
+
+[inputs.lock_toggle]
+name = "Toggle Target Lock"
+default_key = "MouseMiddle"
+default_gamepad = "RightThumb"
+kind = "view"
+tag = 0
+
+[inputs.lock_prev]
+name = "Switch Lock Left"
+default_key = "KeyQ"
+kind = "view"
+tag = 1
+
+[inputs.lock_next]
+name = "Switch Lock Right"
+default_key = "KeyE"
+kind = "view"
+tag = 2
+
+[view_wasm]
+module = "target_lock_on_view.wasm"
+priority = 10

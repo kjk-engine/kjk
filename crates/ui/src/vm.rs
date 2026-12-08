@@ -1815,6 +1815,22 @@ pub struct ViewModel {
     /// The pages are a datapad's words (`DisplayDatapad`): they show in
     /// KOTOR 2's datapad box, not its message box.
     pub pages_datapad: bool,
+    /// Projected 3D world-space markers emitted by `[view_wasm]` mods
+    /// (View ABI v2, projected in `PostUpdate` before `ui_view::Floated`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub world_markers: Vec<WorldMarkerView>,
+}
+
+/// One projected screen-space marker emitted by a `[view_wasm]` mod.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WorldMarkerView {
+    pub id: u32,
+    /// Normalized screen coordinates `[x, y]` in `0..1` (top-left origin).
+    pub screen: [f32; 2],
+    pub color: [f32; 4],
+    pub size_px: f32,
+    /// Visual style (`0` = reticle, `1` = diamond, `2` = corner brackets).
+    pub style: u32,
 }
 
 /// A blaster's crosshair as play shows it: the gun's shape, the spread the

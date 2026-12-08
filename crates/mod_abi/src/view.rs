@@ -15,8 +15,13 @@
 //! against solid walls, and the player's `Aim` ray is recomputed from the
 //! final placed camera.
 
+/// Legacy Phase 3 view WASM ABI version accepted for backwards compatibility.
+pub const VIEW_ABI_VERSION_V1: i32 = 1;
+
 /// Current view WASM ABI version returned by `kjk_view_abi_version()`.
-pub const VIEW_ABI_VERSION: i32 = 1;
+/// Adds opt-in v2 hostcalls (`read_entity_ext`, `read_view_inputs`, `has_los`,
+/// `set_look_steer`, `set_world_marker`) while preserving v1 struct layouts.
+pub const VIEW_ABI_VERSION: i32 = 2;
 
 /// Import module name for all view hostcalls.
 pub const VIEW_IMPORT_MODULE: &str = "kjk_view";
@@ -48,6 +53,9 @@ pub const MAX_BUS_KEYS_PER_MOD: usize = 64;
 pub const MAX_BUS_TEXT_BYTES: usize = 128;
 pub const MAX_ACTIONS_PER_TICK: usize = 4;
 pub const MAX_ACTION_PAYLOAD_BYTES: usize = 64;
+pub const MAX_LOS_CHECKS_PER_FRAME: usize = 16;
+pub const MAX_WORLD_MARKERS_PER_FRAME: usize = 8;
+pub const FUEL_LOS_CHECK: u64 = 250;
 
 /// Audio clamping bounds.
 pub const MIN_AUDIO_GAIN: f32 = 0.0;
@@ -79,6 +87,25 @@ pub mod entity_flags {
     pub const PARTY: u32 = 1 << 2;
     pub const HOSTILE: u32 = 1 << 3;
     pub const STEALTH: u32 = 1 << 4;
+    pub const TARGETABLE: u32 = 1 << 5;
+}
+
+/// Bits of `flags` passed to `set_look_steer`.
+pub mod look_steer_flags {
+    /// Suppresses raw mouse/right-stick camera turning while look steering is
+    /// active, forwarding deltas into [`ViewInputState`] for flick-switching.
+    pub const SUPPRESS_LOOK: u32 = 1 << 0;
+    /// Also steers pitch toward `pitch_deg` (clamped by `pitch_limit` + `held_pitch`).
+    pub const STEER_PITCH: u32 = 1 << 1;
+    /// Mask of all recognized `look_steer_flags` bits.
+    pub const ALL: u32 = SUPPRESS_LOOK | STEER_PITCH;
+}
+
+/// Visual styles for `set_world_marker`.
+pub mod marker_style {
+    pub const DIAMOND: u32 = 0;
+    pub const RETICLE: u32 = 1;
+    pub const BRACKETS: u32 = 2;
 }
 
 /// Hostcall function names under [`VIEW_IMPORT_MODULE`] (`"kjk_view"`).
@@ -87,6 +114,9 @@ pub mod imports {
     pub const READ_FRAME_INFO: &str = "read_frame_info";
     pub const READ_ENTITIES_BATCH: &str = "read_entities_batch";
     pub const READ_ENTITY_BY_ID: &str = "read_entity_by_id";
+    pub const READ_ENTITY_EXT: &str = "read_entity_ext";
+    pub const READ_VIEW_INPUTS: &str = "read_view_inputs";
+    pub const HAS_LOS: &str = "has_los";
     pub const READ_COMPONENT_BATCH: &str = "read_component_batch";
     pub const READ_NOTICES_BATCH: &str = "read_notices_batch";
 
@@ -116,9 +146,11 @@ pub mod imports {
     // Actions
     pub const SEND_MOD_INPUT: &str = "send_mod_input";
 
-    // Camera
+    // Camera, steering & projected markers
     pub const SET_CAMERA_ADDITIVE: &str = "set_camera_additive";
     pub const SET_CAMERA_OVERRIDE: &str = "set_camera_override";
+    pub const SET_LOOK_STEER: &str = "set_look_steer";
+    pub const SET_WORLD_MARKER: &str = "set_world_marker";
 }
 
 /// Maximum byte length of a relative path inside a mod folder.
@@ -231,4 +263,79 @@ pub struct ViewNoticeHeader {
     pub tag: u16,
     pub len: u16,
     pub pad: u16,
+}
+
+/// Extended entity state returned by `read_entity_ext` (40 bytes, align 4).
+/// Preserves [`ViewEntity`]'s 48-byte v1 layout unchanged.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ViewEntityExt {
+    pub id: u32,
+    pub aim_pos: [f32; 3],
+    pub velocity: [f32; 3],
+    pub saber_style: u8,
+    pub saber_lit: u8,
+    pub grounded: u8,
+    pub pad0: u8,
+    pub flags_ext: u32,
+    pub pad1: u32,
+}
+
+/// Client-local input, mouse/stick deltas, and current camera pose returned
+/// by `read_view_inputs` (64 bytes, align 8).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ViewInputState {
+    pub pressed_mask: u64,
+    pub held_mask: u64,
+    pub camera_pos: [f32; 3],
+    pub camera_yaw: f32,
+    pub camera_pitch: f32,
+    pub camera_fov: f32,
+    pub mouse_dx: f32,
+    pub mouse_dy: f32,
+    pub stick_rx: f32,
+    pub stick_ry: f32,
+    pub viewport_w: f32,
+    pub viewport_h: f32,
+}
+
+const _: () = assert!(size_of::<ViewEntityExt>() == 40 && align_of::<ViewEntityExt>() == 4);
+const _: () = assert!(size_of::<ViewInputState>() == 64 && align_of::<ViewInputState>() == 8);
+
+/// Privacy predicate for exposing a fighter entity to client-only `[view_wasm]` mods.
+///
+/// Always permits the local player's own entity. For any other fighter:
+/// - Strips hidden or unseen invisible non-party / hostile fighters (including
+///   PvP opponents in `FriendlyFire::Full` areas).
+/// - Strips stealthed (`covert.stealth`) hostile fighters regardless of `Kind`
+///   so client-only view mods cannot build stealth-radar cheats.
+pub const fn view_entity_visible(
+    is_own: bool,
+    in_party: bool,
+    hostile: bool,
+    hidden: bool,
+    invisible: bool,
+    sees_invisible: bool,
+    stealth: bool,
+) -> bool {
+    if is_own {
+        return true;
+    }
+    if (hostile || !in_party) && (hidden || (invisible && !sees_invisible)) {
+        return false;
+    }
+    if hostile && stealth {
+        return false;
+    }
+    true
+}
+
+/// Whether View ABI v2 look steering (`set_look_steer` / `SUPPRESS_LOOK`) is
+/// permitted for the current session and area.
+///
+/// Disabled whenever client mods are disallowed by the host/session policy or
+/// when area friendly fire is full (PvP arena).
+pub const fn look_steer_permitted(allow_client_mods: bool, full_friendly_fire: bool) -> bool {
+    allow_client_mods && !full_friendly_fire
 }

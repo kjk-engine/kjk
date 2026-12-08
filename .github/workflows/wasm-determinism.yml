@@ -25,10 +25,12 @@ on:
       - "crates/wasm_host/**"
       - "samples/mods/sith-bleed/wasm/**"
       - "samples/mods/sith-bleed-hud/**"
+      - "samples/mods/target-lock-on/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/src/lib.rs"
       - "crates/approved_tests/tests/phase2a3_*"
       - "crates/approved_tests/tests/phase3_*"
+      - "crates/approved_tests/tests/mod_*"
       - "crates/sim/src/hooks.rs"
       - "crates/sim/src/notice.rs"
       - "crates/sim/src/timing.rs"
@@ -46,10 +48,12 @@ on:
       - "crates/wasm_host/**"
       - "samples/mods/sith-bleed/wasm/**"
       - "samples/mods/sith-bleed-hud/**"
+      - "samples/mods/target-lock-on/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/src/lib.rs"
       - "crates/approved_tests/tests/phase2a3_*"
       - "crates/approved_tests/tests/phase3_*"
+      - "crates/approved_tests/tests/mod_*"
       - "crates/sim/src/hooks.rs"
       - "crates/sim/src/notice.rs"
       - "crates/sim/src/timing.rs"
@@ -111,7 +115,7 @@ jobs:
           KJK_WASM_MOD_DIGESTS: ${{ runner.temp }}/digests/sith-bleed.txt
         run: |
           mkdir -p "${{ runner.temp }}/digests"
-          cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_host --test phase2a3_wasm_mods --test phase2a3_mod_abi_layout --test phase2a3_wasm_timing --test phase3_handshake --test phase3_mod_notices --test phase3_view_wasm --test phase3_sample_view_mod -- --nocapture
+          cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_host --test phase2a3_wasm_mods --test phase2a3_mod_abi_layout --test phase2a3_wasm_timing --test phase3_handshake --test phase3_mod_notices --test phase3_view_wasm --test phase3_sample_view_mod --test mod_view_abi_v2 -- --nocapture
 
       # The step and rewind time of the proving ground with 40 and 160
       # characters, with no hooks, a native hook and a WASM guest: a status

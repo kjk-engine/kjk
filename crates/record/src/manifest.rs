@@ -203,15 +203,19 @@ pub fn classify_mod_sim_impact_with_stock(
     stock: Option<&vfs::resolver::StockTxiLookup>,
 ) -> ModSimImpact {
     let caps = &manifest.capabilities;
+    let has_sim_inputs = manifest
+        .inputs
+        .iter()
+        .any(|inp| !matches!(inp.kind, ModInputKind::View { .. }));
     if caps.rules
         || caps.records
         || caps.powers
         || caps.styles
         || caps.wasm
-        || caps.inputs
+        || has_sim_inputs
+        || (caps.inputs && manifest.inputs.is_empty())
         || caps.components
         || manifest.wasm.is_some()
-        || !manifest.inputs.is_empty()
         || !manifest.components.is_empty()
     {
         return ModSimImpact::SimAffecting;
@@ -670,6 +674,9 @@ pub enum ModInputKind {
     Cast { power: String },
     /// Sends `Action::Mod { mod_index, tag, payload: [] }` to the host.
     Action { tag: u16, during_pause: bool },
+    /// Client-only view input delivered to `[view_wasm]` via `read_view_inputs`
+    /// (`tag` in `0..64`, setting bit `1u64 << tag`). Never affects simulation.
+    View { tag: u16 },
 }
 
 /// One player input declared in `[inputs.<id>]` of `mod.toml` (Phase 2B.2).
@@ -678,6 +685,8 @@ pub struct ModInputSpec {
     pub id: String,
     pub name: String,
     pub default_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_gamepad: Option<String>,
     pub kind: ModInputKind,
 }
 
@@ -1239,7 +1248,13 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
         for (key, _) in sub.iter() {
             if !matches!(
                 key,
-                "name" | "default_key" | "kind" | "power" | "tag" | "during_pause"
+                "name"
+                    | "default_key"
+                    | "default_gamepad"
+                    | "kind"
+                    | "power"
+                    | "tag"
+                    | "during_pause"
             ) {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
@@ -1252,6 +1267,19 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
                 .ok_or_else(|| format!("mod.toml `{section}.default_key` must be a string"))?
                 .trim()
                 .to_string(),
+        };
+        let default_gamepad = match sub.get("default_gamepad") {
+            None => None,
+            Some(v) => {
+                let s = v
+                    .as_str()
+                    .ok_or_else(|| {
+                        format!("mod.toml `{section}.default_gamepad` must be a string")
+                    })?
+                    .trim()
+                    .to_string();
+                (!s.is_empty()).then_some(s)
+            }
         };
         let kind_str = required_str(sub, "kind", &section)?;
         let kind = match kind_str.as_str() {
@@ -1294,9 +1322,29 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
                 };
                 ModInputKind::Action { tag, during_pause }
             }
+            "view" => {
+                if sub.get("power").is_some() || sub.get("during_pause").is_some() {
+                    return Err(format!(
+                        "mod.toml `{section}` with kind = \"view\" cannot set `power` or `during_pause`"
+                    ));
+                }
+                let tag_raw = sub.get("tag").and_then(|v| v.as_integer()).ok_or_else(|| {
+                    format!(
+                        "mod.toml `{section}` with kind = \"view\" requires integer `tag` (0..64)"
+                    )
+                })?;
+                if !(0..64).contains(&tag_raw) {
+                    return Err(format!(
+                        "mod.toml `{section}.tag` for kind = \"view\" must be in 0..64, got {tag_raw}"
+                    ));
+                }
+                ModInputKind::View {
+                    tag: tag_raw as u16,
+                }
+            }
             other => {
                 return Err(format!(
-                    "mod.toml `{section}.kind` has unknown value {other:?} (expected \"held\", \"cast\", or \"action\")"
+                    "mod.toml `{section}.kind` has unknown value {other:?} (expected \"held\", \"cast\", \"action\", or \"view\")"
                 ));
             }
         };
@@ -1304,6 +1352,7 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
             id,
             name,
             default_key,
+            default_gamepad,
             kind,
         });
     }

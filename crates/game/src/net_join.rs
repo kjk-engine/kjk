@@ -728,7 +728,13 @@ pub(crate) fn advance(
         Option<Res<crate::bar_view::BarUse>>,
         Option<Res<crate::lifecycle_view::Picture>>,
     ),
-    (mut outgoing, mut told, mut shown, (mut heard, mut exploded, mut mod_notices), mut copies): (
+    (
+        mut outgoing,
+        mut told,
+        mut shown,
+        (mut heard, mut exploded, mut mod_notices, mod_look_steer),
+        mut copies,
+    ): (
         Option<ResMut<crate::loot::Outgoing>>,
         Option<ResMut<crate::loot::Told>>,
         Option<ResMut<crate::script_screens::Shown>>,
@@ -736,6 +742,7 @@ pub(crate) fn advance(
             Option<ResMut<crate::ambience::Heard>>,
             Option<ResMut<crate::made::Exploded>>,
             Option<ResMut<crate::view_mods::IncomingModNotices>>,
+            Option<Res<crate::view_mods::ModLookSteer>>,
         ),
         Option<ResMut<crate::save_view::Received>>,
     ),
@@ -1002,9 +1009,32 @@ pub(crate) fn advance(
     // The player's command for the ticks this frame predicts: held, as the
     // host's, while a movie the host plays for everyone is up.
     let Read { actions, turn } = input.read(own.presented.current(), joined.joining.seat);
-    if let (Some(degrees), Driver::Player(None)) = (turn, &joined.driver) {
+    let mod_steer = mod_look_steer.as_deref().and_then(|s| s.0);
+    let autopilot_active = autopilot.as_ref().is_some_and(|p| p.command.is_some());
+    let steer_protected = input.photo().is_some()
+        || authority.0.talk_for(joined.joining.seat).is_some()
+        || loading.active
+        || joined.level.friendly_fire() == sim::combat::FriendlyFire::Full;
+    let suppress_look = matches!(joined.driver, Driver::Player(None))
+        && !autopilot_active
+        && !steer_protected
+        && mod_steer
+            .is_some_and(|s| (s.flags & mod_abi::view::look_steer_flags::SUPPRESS_LOOK) != 0);
+    if let (Some(degrees), Driver::Player(None)) = (turn, &joined.driver)
+        && !suppress_look
+    {
         let held = crate::sim_host::held_pitch(own.presented.current(), joined.joining.seat);
         joined.look.turn(degrees, held);
+    }
+    if matches!(joined.driver, Driver::Player(None)) {
+        crate::sim_host::steer_look(
+            &mut joined.look,
+            mod_steer,
+            crate::sim_host::view_offset_deg(own.presented.current(), joined.joining.seat),
+            time.delta_secs(),
+            autopilot_active,
+            steer_protected,
+        );
     }
     // A scripted run's screens answer into the script's command, as the
     // host's do (`Controls::scripted`).

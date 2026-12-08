@@ -92,5 +92,9 @@ required-features = ["wasm"]
 name = "phase3_sample_view_mod"
 required-features = ["wasm"]
 
+[[test]]
+name = "mod_view_abi_v2"
+required-features = ["wasm"]
+
 [lints]
 workspace = true

@@ -46,6 +46,8 @@ pub struct ResolvedModInput {
     pub name: String,
     /// The default key binding string from `mod.toml`, if any.
     pub default_key: Option<String>,
+    /// The default gamepad binding string from `mod.toml`, if any.
+    pub default_gamepad: Option<String>,
     /// What pressing or holding this key does.
     pub kind: ResolvedModInputKind,
 }
@@ -59,6 +61,8 @@ pub enum ResolvedModInputKind {
     Cast { power: String },
     /// Sends `Action::Mod { mod_index, tag, payload: Vec::new() }`.
     Action { tag: u16, during_pause: bool },
+    /// Client-only view input delivered to `[view_wasm]` via `read_view_inputs`.
+    View { tag: u16 },
 }
 
 /// All mod inputs of a profile, resolved in load order and declaration order.
@@ -235,7 +239,7 @@ pub fn apply_mod_camera(
             let loc = wall_trace(base_loc, desired);
             let ang = [
                 lerp(base_ang[0], angles[0]).clamp(-89.0, 89.0),
-                lerp(base_ang[1], angles[1]),
+                base_ang[1] + sim::combat::mind::turn(angles[1], base_ang[1]) * t,
                 lerp(base_ang[2], angles[2]).clamp(-45.0, 45.0),
             ];
             let fov = lerp(base_fov, fov).clamp(20.0, 120.0);
@@ -304,6 +308,7 @@ pub fn resolve_inputs_with_indices(
                         during_pause: *during_pause,
                     }
                 }
+                record::ModInputKind::View { .. } => continue,
             };
             let default_key = (!spec.default_key.is_empty()).then(|| spec.default_key.clone());
             entries.push(ResolvedModInput {
@@ -314,6 +319,7 @@ pub fn resolve_inputs_with_indices(
                 setting_key: format!("modkey.{}.{}", solved_mod.manifest.id, spec.id),
                 name: spec.name.clone(),
                 default_key,
+                default_gamepad: spec.default_gamepad.clone(),
                 kind,
             });
         }
@@ -326,6 +332,28 @@ pub fn resolve_inputs_with_indices(
                     count: mod_held as u8,
                 });
             }
+        }
+    }
+
+    // Second pass over ALL solved mods (including client-only mods) for
+    // `ModInputKind::View`, never touching `sim_mod_index` or `input_ranges`.
+    for solved_mod in solved {
+        for spec in &solved_mod.manifest.inputs {
+            let record::ModInputKind::View { tag } = spec.kind else {
+                continue;
+            };
+            let default_key = (!spec.default_key.is_empty()).then(|| spec.default_key.clone());
+            entries.push(ResolvedModInput {
+                mod_id: solved_mod.manifest.id.clone(),
+                mod_name: solved_mod.manifest.name.clone(),
+                mod_index: u16::MAX,
+                input_id: spec.id.clone(),
+                setting_key: format!("modkey.{}.{}", solved_mod.manifest.id, spec.id),
+                name: spec.name.clone(),
+                default_key,
+                default_gamepad: spec.default_gamepad.clone(),
+                kind: ResolvedModInputKind::View { tag },
+            });
         }
     }
 

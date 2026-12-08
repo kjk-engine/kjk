@@ -171,7 +171,7 @@ impl OverPlay {
     pub fn floaty(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<DrawList> {
         self.follow_overrides(frame.assets);
         let vm = frame.vm;
-        if vm.floaties.is_empty() && vm.overhead.is_empty() {
+        if vm.floaties.is_empty() && vm.overhead.is_empty() && vm.world_markers.is_empty() {
             return None;
         }
         let marked = frame.brush.marks();
@@ -194,6 +194,10 @@ impl OverPlay {
         };
         let words = floaty::draw(&mut painter, &vm.floaties, window);
         out.quads.extend(words.quads);
+        if !vm.world_markers.is_empty() {
+            let markers = floaty::markers(&vm.world_markers, window);
+            out.quads.extend(markers.quads);
+        }
         Some(out)
     }
 

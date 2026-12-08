@@ -13,13 +13,15 @@ use std::sync::Arc;
 
 use mod_abi::view::{
     BREAKER_FAULT_THRESHOLD, BREAKER_MAX_TRIPS, EXPORT_VIEW_ABI_VERSION, EXPORT_VIEW_FRAME,
-    EXPORT_VIEW_INIT, EXPORT_VIEW_MEMORY, FUEL_BATCH_BASE, FUEL_SINGLE_OP,
+    EXPORT_VIEW_INIT, EXPORT_VIEW_MEMORY, FUEL_BATCH_BASE, FUEL_LOS_CHECK, FUEL_SINGLE_OP,
     MAX_ACTION_PAYLOAD_BYTES, MAX_ACTIONS_PER_TICK, MAX_AUDIO_GAIN, MAX_AUDIO_LOOPS_PER_MOD,
     MAX_AUDIO_PATH_BYTES, MAX_AUDIO_RATE, MAX_AUDIO_TRIGGERS_PER_FRAME, MAX_BURST_PARTICLES,
     MAX_BUS_KEYS_PER_MOD, MAX_BUS_TEXT_BYTES, MAX_CAMERA_DFOV, MAX_CAMERA_OFFSET_M,
-    MAX_LIGHT_PULSES_PER_FRAME, MAX_VFX_PER_FRAME, MIN_AUDIO_GAIN, MIN_AUDIO_RATE, MIN_CAMERA_DFOV,
-    VIEW_ABI_VERSION, VIEW_FRAME_FUEL, VIEW_IMPORT_MODULE, VIEW_INIT_FUEL, ViewCompHeader,
-    ViewEntity, ViewFrameInfo, ViewNoticeHeader, align4, imports, is_safe_mod_rel_path,
+    MAX_LIGHT_PULSES_PER_FRAME, MAX_LOS_CHECKS_PER_FRAME, MAX_VFX_PER_FRAME,
+    MAX_WORLD_MARKERS_PER_FRAME, MIN_AUDIO_GAIN, MIN_AUDIO_RATE, MIN_CAMERA_DFOV, VIEW_ABI_VERSION,
+    VIEW_ABI_VERSION_V1, VIEW_FRAME_FUEL, VIEW_IMPORT_MODULE, VIEW_INIT_FUEL, ViewCompHeader,
+    ViewEntity, ViewEntityExt, ViewFrameInfo, ViewInputState, ViewNoticeHeader, align4, imports,
+    is_safe_mod_rel_path, look_steer_flags,
 };
 use mod_abi::wasm::{IMPORT_ATAN2_DEG, IMPORT_MODULE, IMPORT_SIN_COS, IMPORT_SIN_COS_DEG};
 use wasmparser::types::{EntityType, TypesRef};
@@ -45,7 +47,7 @@ const TRIG_IMPORTS: [(&str, &[ValType], &[ValType]); 3] = [
 ];
 
 /// Allowed `"kjk_view"` hostcall imports and their exact signatures.
-const VIEW_IMPORTS: [(&str, &[ValType], &[ValType]); 24] = [
+const VIEW_IMPORTS: [(&str, &[ValType], &[ValType]); 29] = [
     // Reads
     (imports::READ_FRAME_INFO, &[ValType::I32], &[ValType::I32]),
     (
@@ -265,6 +267,46 @@ const VIEW_IMPORTS: [(&str, &[ValType], &[ValType]); 24] = [
         ],
         &[ValType::I32],
     ),
+    // View ABI v2: extended entity state, client view inputs, LOS, look steer, world markers
+    (
+        imports::READ_ENTITY_EXT,
+        &[ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (imports::READ_VIEW_INPUTS, &[ValType::I32], &[ValType::I32]),
+    (
+        imports::HAS_LOS,
+        &[
+            ValType::F32,
+            ValType::F32,
+            ValType::F32,
+            ValType::F32,
+            ValType::F32,
+            ValType::F32,
+        ],
+        &[ValType::I32],
+    ),
+    (
+        imports::SET_LOOK_STEER,
+        &[ValType::F32, ValType::F32, ValType::F32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        imports::SET_WORLD_MARKER,
+        &[
+            ValType::I32,
+            ValType::F32,
+            ValType::F32,
+            ValType::F32,
+            ValType::F32,
+            ValType::F32,
+            ValType::F32,
+            ValType::F32,
+            ValType::F32,
+            ValType::I32,
+        ],
+        &[ValType::I32],
+    ),
 ];
 
 /// Required guest function exports for a view WASM module.
@@ -420,19 +462,49 @@ pub fn validate_view(mod_id: &str, bytes: &[u8]) -> Result<ValidatedView, ModFau
     })
 }
 
+/// Line-of-sight predicate provided by the game host for `has_los` (units).
+pub type LosChecker = Arc<dyn Fn([f32; 3], [f32; 3]) -> bool + Send + Sync>;
+
 /// Shared read-only per-frame snapshot passed to every mounted view guest.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ViewFrameInput {
     /// Current presented simulation tick, used to limit `send_mod_input` per sim tick.
     pub sim_tick: u64,
     pub info: ViewFrameInfo,
     pub entities: Vec<ViewEntity>,
+    /// Extended per-entity state aligned 1:1 with `entities` (View ABI v2).
+    pub entities_ext: Vec<ViewEntityExt>,
+    /// Shared view input state (mouse/stick deltas + context flags, without
+    /// per-mod input tags).
+    pub view_inputs: ViewInputState,
+    /// Per-mod `ViewInputState` with that mod's own declared `kind = "view"`
+    /// tag bits populated (View ABI v2).
+    pub view_inputs_by_mod: BTreeMap<String, ViewInputState>,
+    /// Optional line-of-sight query against level geometry + closed doors
+    /// (`Level::sees`), billed via `FUEL_LOS_CHECK` and capped at
+    /// `MAX_LOS_CHECKS_PER_FRAME` per mod per frame.
+    pub los_checker: Option<LosChecker>,
     /// Public (`all_peers`) mod components keyed by `"<sim_mod_id>.<component_name>"`.
     /// Never contains `authority_components`.
     pub components: BTreeMap<String, Vec<(u32, Vec<u8>)>>,
     /// Discrete `ModNotice` records delivered since the last frame: `(sim_mod_id, tag, payload)`.
     /// Filtered per view mod against `[view_wasm].notices` before delivery.
     pub notices: Vec<(String, u16, Vec<u8>)>,
+}
+
+impl std::fmt::Debug for ViewFrameInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewFrameInput")
+            .field("sim_tick", &self.sim_tick)
+            .field("info", &self.info)
+            .field("entities", &self.entities.len())
+            .field("entities_ext", &self.entities_ext.len())
+            .field("view_inputs", &self.view_inputs)
+            .field("has_los_checker", &self.los_checker.is_some())
+            .field("components", &self.components.len())
+            .field("notices", &self.notices.len())
+            .finish()
+    }
 }
 
 /// One typed `UiDataBus` write emitted by a view guest.
@@ -537,6 +609,25 @@ pub enum ViewCameraOutput {
     },
 }
 
+/// Look-angle steering request emitted by a view guest (View ABI v2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewLookSteer {
+    pub yaw_deg: f32,
+    pub pitch_deg: f32,
+    pub blend: f32,
+    pub flags: u32,
+}
+
+/// World-space 3D marker projected to the screen by the host (View ABI v2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewWorldMarker {
+    pub id: u32,
+    pub pos: [f32; 3],
+    pub color: [f32; 4],
+    pub size_px: f32,
+    pub style: u32,
+}
+
 /// All presentation outputs emitted by one view guest in one frame.
 /// Discarded completely if `kjk_view_frame()` traps or exhausts fuel.
 #[derive(Debug, Clone, Default)]
@@ -552,6 +643,9 @@ pub struct ViewFrameOutput {
     pub bus_removals: BTreeSet<String>,
     pub actions: Vec<ViewModActionCall>,
     pub camera: Option<ViewCameraOutput>,
+    pub look_steer: Option<ViewLookSteer>,
+    pub world_markers: Vec<ViewWorldMarker>,
+    pub los_checks_used: u32,
     pub fuel_used: u64,
     pub hostcall_count: u32,
 }
@@ -756,10 +850,12 @@ impl ViewGuest {
         let version = abi_fn
             .call(&mut store, ())
             .map_err(|e| classify_error(&self.config.mod_id, &store, e))?;
-        if version != VIEW_ABI_VERSION {
+        if version != VIEW_ABI_VERSION_V1 && version != VIEW_ABI_VERSION {
             return Err(ModFault::invalid(
                 &self.config.mod_id,
-                format!("view ABI version {version} is unsupported (expected {VIEW_ABI_VERSION})"),
+                format!(
+                    "view ABI version {version} is unsupported (expected {VIEW_ABI_VERSION_V1} or {VIEW_ABI_VERSION})"
+                ),
             ));
         }
 
@@ -1853,6 +1949,164 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
                 fov: clamped_fov,
                 blend: clamped_blend,
             });
+            Ok(0)
+        },
+    )?;
+
+    // --- View ABI v2 ---
+    linker.func_wrap(
+        VIEW_IMPORT_MODULE,
+        imports::READ_ENTITY_EXT,
+        |mut caller: Caller<'_, ViewStoreData>,
+         entity_id: i32,
+         dst_ptr: i32|
+         -> wasmtime::Result<i32> {
+            debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
+            let id = entity_id as u32;
+            let found = caller.data().input.as_ref().and_then(|input| {
+                let idx = input.entities.iter().position(|e| e.id == id)?;
+                input.entities_ext.get(idx).copied()
+            });
+            let Some(ext) = found else {
+                return Ok(0);
+            };
+            Ok(
+                if write_guest_bytes(&mut caller, dst_ptr, struct_as_bytes(&ext)) {
+                    1
+                } else {
+                    -1
+                },
+            )
+        },
+    )?;
+
+    linker.func_wrap(
+        VIEW_IMPORT_MODULE,
+        imports::READ_VIEW_INPUTS,
+        |mut caller: Caller<'_, ViewStoreData>, dst_ptr: i32| -> wasmtime::Result<i32> {
+            debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
+            let state = {
+                let data = caller.data();
+                let Some(input) = data.input.as_ref() else {
+                    return Ok(-1);
+                };
+                input
+                    .view_inputs_by_mod
+                    .get(&data.config.mod_id)
+                    .copied()
+                    .unwrap_or(input.view_inputs)
+            };
+            let bytes = struct_as_bytes(&state);
+            Ok(if write_guest_bytes(&mut caller, dst_ptr, bytes) {
+                bytes.len() as i32
+            } else {
+                -1
+            })
+        },
+    )?;
+
+    linker.func_wrap(
+        VIEW_IMPORT_MODULE,
+        imports::HAS_LOS,
+        |mut caller: Caller<'_, ViewStoreData>,
+         ax: f32,
+         ay: f32,
+         az: f32,
+         bx: f32,
+         by: f32,
+         bz: f32|
+         -> wasmtime::Result<i32> {
+            debit_fuel(&mut caller, FUEL_LOS_CHECK)?;
+            let (Some(a), Some(b)) = (finite3(ax, ay, az), finite3(bx, by, bz)) else {
+                return Ok(-1);
+            };
+            let used = caller.data().output.los_checks_used;
+            if used as usize >= MAX_LOS_CHECKS_PER_FRAME {
+                return Ok(-1);
+            }
+            caller.data_mut().output.los_checks_used = used + 1;
+            let Some(checker) = caller
+                .data()
+                .input
+                .as_ref()
+                .and_then(|input| input.los_checker.clone())
+            else {
+                return Ok(-1);
+            };
+            let clear = checker(a, b);
+            Ok(i32::from(clear))
+        },
+    )?;
+
+    linker.func_wrap(
+        VIEW_IMPORT_MODULE,
+        imports::SET_LOOK_STEER,
+        |mut caller: Caller<'_, ViewStoreData>,
+         yaw_deg: f32,
+         pitch_deg: f32,
+         blend: f32,
+         flags: i32|
+         -> wasmtime::Result<i32> {
+            debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
+            if !yaw_deg.is_finite() || !pitch_deg.is_finite() || !blend.is_finite() {
+                return Ok(-1);
+            }
+            caller.data_mut().output.look_steer = Some(ViewLookSteer {
+                yaw_deg,
+                pitch_deg: pitch_deg.clamp(-89.0, 89.0),
+                blend: blend.clamp(0.0, 1.0),
+                flags: (flags as u32) & look_steer_flags::ALL,
+            });
+            Ok(0)
+        },
+    )?;
+
+    linker.func_wrap(
+        VIEW_IMPORT_MODULE,
+        imports::SET_WORLD_MARKER,
+        |mut caller: Caller<'_, ViewStoreData>,
+         id: i32,
+         x: f32,
+         y: f32,
+         z: f32,
+         r: f32,
+         g: f32,
+         b: f32,
+         a: f32,
+         size_px: f32,
+         style: i32|
+         -> wasmtime::Result<i32> {
+            debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
+            let Some(pos) = finite3(x, y, z) else {
+                return Ok(-1);
+            };
+            let rgb = clamp_rgb(r, g, b);
+            let alpha = if a.is_finite() {
+                a.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let size = if size_px.is_finite() {
+                size_px.clamp(4.0, 128.0)
+            } else {
+                20.0
+            };
+            let out = &mut caller.data_mut().output;
+            let marker = ViewWorldMarker {
+                id: id as u32,
+                pos,
+                color: [rgb[0], rgb[1], rgb[2], alpha],
+                size_px: size,
+                style: style as u32,
+            };
+            if let Some(existing) = out.world_markers.iter_mut().find(|m| m.id == marker.id) {
+                *existing = marker;
+                return Ok(0);
+            }
+            if out.world_markers.len() >= MAX_WORLD_MARKERS_PER_FRAME {
+                return Ok(-1);
+            }
+            out.world_markers.push(marker);
             Ok(0)
         },
     )?;

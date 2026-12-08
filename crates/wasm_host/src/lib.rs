@@ -43,7 +43,7 @@ pub use validate::{
     MOST_TABLES, Validated, validate,
 };
 pub use view::{
-    CompiledView, ValidatedView, ViewAudioLoop, ViewAudioTrigger, ViewBusValue, ViewCameraOutput,
-    ViewFrameInput, ViewFrameOutput, ViewGuest, ViewGuestConfig, ViewModActionCall, ViewStepResult,
-    ViewVfxCommand, validate_view,
+    CompiledView, LosChecker, ValidatedView, ViewAudioLoop, ViewAudioTrigger, ViewBusValue,
+    ViewCameraOutput, ViewFrameInput, ViewFrameOutput, ViewGuest, ViewGuestConfig, ViewLookSteer,
+    ViewModActionCall, ViewStepResult, ViewVfxCommand, ViewWorldMarker, validate_view,
 };
