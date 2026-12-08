@@ -35,6 +35,20 @@ pub struct OverPlay {
     /// Standalone replacement HUD layout (`ui/hud.toml`) when a mod declares
     /// `replaces = ["ui.hud"]`.
     custom_hud: Option<Option<Gui>>,
+    /// Standalone replacement dialogue layout (`ui/dialog.toml`) when a mod
+    /// declares `replaces = ["ui.dialog"]`.
+    custom_dialog: Option<Option<Gui>>,
+}
+
+/// What a pointer hover or click hit on the active conversation overlay
+/// (stock dialog list or replacement `ui/dialog.toml` surface).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogHit {
+    Reply(u8),
+    Skip,
+    Leave,
+    PageNext,
+    PagePrev,
 }
 
 /// The status summaries' layer and their OK as drawn (window pixels: left,
@@ -79,6 +93,7 @@ impl OverPlay {
             self.transition = None;
             self.console_bar = None;
             self.custom_hud = None;
+            self.custom_dialog = None;
         }
     }
 
@@ -340,10 +355,37 @@ impl OverPlay {
 
     /// The conversation screen for a window of `window` pixels, while the
     /// main character is in a cinematic conversation
-    /// (`crate::screens::dialog`).
+    /// (`crate::screens::dialog`). Uses a replacement `ui/dialog.toml` when
+    /// an active mod declares `replaces = ["ui.dialog"]`.
     fn dialog(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<DrawList> {
-        let placed = self.dialog_placed(frame, window)?;
         let view = frame.vm.dialog.as_ref()?;
+        if frame.assets.replaces(crate::assets::Surface::Dialog)
+            && let Some(gui) = self.custom_dialog(frame.assets).cloned()
+        {
+            let (width, height) = gui.frame();
+            let scale = fit(window, (width as f32, height as f32)).0;
+            let vm = frame.vm;
+            let brush = frame.brush;
+            let scale_factor = frame.scale_factor;
+            return sized(frame.assets, (window, scale_factor), scale, |assets, _| {
+                let mut list = DrawList::default();
+                let game = assets.game;
+                let mut painter = brush.painter(assets, Source::Skin);
+                painter.palette = dialog::palette(Some(game), brush.palette);
+                painter.bus = Some(&vm.bus);
+                painter.layout(
+                    &gui,
+                    &|control| {
+                        let mut st = crate::paint::ControlState::default();
+                        vm.bus.apply_bindings(control, &mut st);
+                        st
+                    },
+                    &mut list,
+                );
+                Some(list)
+            });
+        }
+        let placed = self.dialog_placed(frame, window)?;
         let source = self.dialog.as_ref()?.as_ref()?.source;
         let mut out = DrawList {
             fill: true,
@@ -354,6 +396,71 @@ impl OverPlay {
         painter.palette = palette;
         placed.draw(view, source, &mut painter, &mut out);
         Some(out)
+    }
+
+    fn custom_dialog(&mut self, assets: &GuiAssets) -> Option<&fmt_odyssey::gui::Gui> {
+        self.custom_dialog
+            .get_or_insert_with(|| match assets.mod_standalone_layout("dialog") {
+                Ok(gui) => gui,
+                Err(why) => {
+                    assets.warn_once(&format!(
+                        "replacement dialog layout failed ({why}); falling back to stock dialog"
+                    ));
+                    None
+                }
+            })
+            .as_ref()
+    }
+
+    /// Resolves a pointer position on the active conversation overlay (either a
+    /// replacement `ui/dialog.toml` surface or the stock dialog screen).
+    /// Never hit-tests hidden stock rows while a replacement dialog is active.
+    pub fn dialog_hit_at(
+        &mut self,
+        frame: &mut Frame<'_>,
+        window: (f32, f32),
+        point: [f32; 2],
+    ) -> Option<DialogHit> {
+        self.follow_overrides(frame.assets);
+        let _view = frame.vm.dialog.as_ref()?;
+        if frame.assets.replaces(crate::assets::Surface::Dialog)
+            && let Some(gui) = self.custom_dialog(frame.assets).cloned()
+        {
+            let at = crate::hud_layer::in_frame(&gui, window, point);
+            // Reverse draw order so top-most controls and components win.
+            for control in gui.controls.iter().rev() {
+                let mut st = crate::paint::ControlState::default();
+                frame.vm.bus.apply_bindings(control, &mut st);
+                if st.hidden {
+                    continue;
+                }
+                if let Some(action) = crate::components::hit_test(control, &frame.vm.bus, at)
+                    && let Some(hit) = parse_dialog_hit(&action)
+                {
+                    return Some(hit);
+                }
+                let e = control.extent;
+                let inside = at[0] >= e.left as f32
+                    && at[0] <= (e.left + e.width) as f32
+                    && at[1] >= e.top as f32
+                    && at[1] <= (e.top + e.height) as f32;
+                if inside
+                    && let Some(spec) = control.own.on_press.as_deref()
+                    && let Some(hit) = parse_dialog_hit(spec)
+                {
+                    return Some(hit);
+                }
+            }
+            return None;
+        }
+        let placed = self.dialog_placed(frame, window)?;
+        if let Some(nth) = placed.row_at(window, point) {
+            return Some(DialogHit::Reply(nth));
+        }
+        if placed.leave_at(window, point) {
+            return Some(DialogHit::Leave);
+        }
+        None
     }
 
     /// The host's request card for a window of `window` pixels while a
@@ -382,7 +489,10 @@ impl OverPlay {
     }
 
     fn card(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<DrawList> {
-        let talking = self.dialog_placed(frame, window);
+        let dialog_replaced = frame.assets.replaces(crate::assets::Surface::Dialog);
+        let talking = (!dialog_replaced)
+            .then(|| self.dialog_placed(frame, window))
+            .flatten();
         let requests = frame.vm.requests.as_ref()?;
         let brush = frame.brush;
         let assets = &mut *frame.assets;
@@ -465,6 +575,7 @@ impl OverPlay {
                 let layer = sized(frame.assets, (window, scale_factor), scale, |assets, _| {
                     let mut list = DrawList::default();
                     let mut painter = brush.painter(assets, Source::Skin);
+                    painter.bus = Some(&vm.bus);
                     painter.layout(
                         gui,
                         &|control| {
@@ -803,4 +914,18 @@ pub struct Shown {
     pub screen: String,
     pub layout: String,
     pub list: DrawList,
+}
+
+fn parse_dialog_hit(spec: &str) -> Option<DialogHit> {
+    let canonical = crate::bus::parse_builtin_action(spec)?;
+    match canonical.as_str() {
+        "@dialog:skip" => Some(DialogHit::Skip),
+        "@dialog:leave" => Some(DialogHit::Leave),
+        "@dialog:page_next" => Some(DialogHit::PageNext),
+        "@dialog:page_prev" => Some(DialogHit::PagePrev),
+        other => {
+            let idx = other.strip_prefix("@dialog:reply:")?.parse::<u8>().ok()?;
+            Some(DialogHit::Reply(idx))
+        }
+    }
 }

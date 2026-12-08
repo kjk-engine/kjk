@@ -885,6 +885,13 @@ impl ModManifest {
             ),
         };
         let replaces = optional_str_array(mod_tbl, "replaces", "[mod]", true)?;
+        for surface in &replaces {
+            if !matches!(surface.as_str(), "ui.hud" | "ui.dialog") {
+                return Err(format!(
+                    "mod.toml `[mod].replaces` names unknown surface {surface:?} (expected \"ui.hud\" or \"ui.dialog\")"
+                ));
+            }
+        }
 
         let (requires_mods, conflicts) = match doc.get("requires") {
             None => (Vec::new(), Vec::new()),

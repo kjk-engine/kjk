@@ -8,11 +8,13 @@
 use fmt_odyssey::gui::{Component as Placed, Control};
 use toml_edit::Item;
 
+use crate::bus::UiDataBus;
 use crate::draw::DrawList;
 use crate::layout_files::Tokens;
 use crate::paint::{ControlState, Painter};
 
 pub(crate) mod datapad;
+mod radial_wheel;
 mod scroll;
 pub(crate) mod slider;
 mod swatch;
@@ -65,6 +67,31 @@ pub trait Component: Sync {
         painter: &mut Painter,
         out: &mut DrawList,
     );
+
+    /// Bus-aware paint hook. Defaults to [`Component::paint`].
+    fn paint_with_bus(
+        &self,
+        control: &Control,
+        placed: &Placed,
+        state: &ControlState,
+        _bus: Option<&UiDataBus>,
+        painter: &mut Painter,
+        out: &mut DrawList,
+    ) {
+        self.paint(control, placed, state, painter, out);
+    }
+
+    /// Optional custom hit-test in layout coordinates, returning an `on_press`
+    /// action string (such as `"@dialog:reply:0"` or `"<mod>:<input>"`).
+    fn hit_test(
+        &self,
+        _control: &Control,
+        _placed: &Placed,
+        _bus: &UiDataBus,
+        _point: [f32; 2],
+    ) -> Option<String> {
+        None
+    }
 }
 
 /// An option of a component: its name in a layout file, what it sets, and
@@ -76,8 +103,9 @@ pub struct Opt {
 }
 
 /// Every component, by name.
-pub const ALL: [&dyn Component; 4] = [
+pub const ALL: [&dyn Component; 5] = [
     &datapad::Datapad,
+    &radial_wheel::RadialWheel,
     &scroll::Scroll,
     &slider::Slider,
     &swatch::Swatch,
@@ -92,10 +120,22 @@ pub fn names() -> String {
     ALL.map(|component| component.name()).join(", ")
 }
 
-/// Draws the component `control` is, if it is one.
+/// Draws the component `control` is without a [`UiDataBus`].
+#[allow(dead_code)]
 pub(crate) fn paint(
     control: &Control,
     state: &ControlState,
+    painter: &mut Painter,
+    out: &mut DrawList,
+) {
+    paint_with_bus(control, state, None, painter, out);
+}
+
+/// Draws the component `control` is with optional [`UiDataBus`] access.
+pub(crate) fn paint_with_bus(
+    control: &Control,
+    state: &ControlState,
+    bus: Option<&UiDataBus>,
     painter: &mut Painter,
     out: &mut DrawList,
 ) {
@@ -103,7 +143,7 @@ pub(crate) fn paint(
         return;
     };
     if let Some(component) = named(&placed.name) {
-        component.paint(control, placed, state, painter, out);
+        component.paint_with_bus(control, placed, state, bus, painter, out);
     }
 }
 
@@ -112,6 +152,13 @@ pub(crate) fn paint(
 pub(crate) fn draws_whole(control: &Control, state: &ControlState) -> bool {
     (control.component.as_deref())
         .is_some_and(|placed| named(&placed.name).is_some_and(|it| it.draws_whole(placed, state)))
+}
+
+/// Hit-tests the component `control` is against `point` (layout coordinates).
+pub fn hit_test(control: &Control, bus: &UiDataBus, point: [f32; 2]) -> Option<String> {
+    let placed = control.component.as_deref()?;
+    let component = named(&placed.name)?;
+    component.hit_test(control, placed, bus, point)
 }
 
 /// A colour as an option holds it: three numbers from 0 to 1.

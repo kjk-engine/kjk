@@ -222,6 +222,95 @@ impl UiDataBus {
         self.set_core("core.paused", BusValue::Bool(paused));
     }
 
+    /// Populates `core.dialog.*` keys from the active conversation view,
+    /// exposing up to [`MAX_DIALOG_REPLIES`] (30) replies plus speaker, tags,
+    /// focus, co-op peer marks, host-only flags, and leave availability.
+    pub fn populate_dialog(&mut self, dialog: Option<&crate::vm::DialogView>) {
+        let Some(dlg) = dialog else {
+            self.set_core("core.dialog.active", BusValue::Bool(false));
+            self.set_core("core.dialog.answering", BusValue::Bool(false));
+            self.set_core("core.dialog.reply_count", BusValue::Int(0));
+            self.set_core("core.dialog.focus", BusValue::Int(0));
+            self.set_core("core.dialog.page", BusValue::Int(0));
+            self.set_core("core.dialog.can_leave", BusValue::Bool(false));
+            self.set_core("core.dialog.leave_locked", BusValue::Bool(false));
+            self.set_core("core.dialog.line", BusValue::Text(String::new()));
+            self.set_core("core.dialog.speaker", BusValue::Text(String::new()));
+            self.set_core("core.dialog.leave_key", BusValue::Text(String::new()));
+            for i in 0..MAX_DIALOG_REPLIES {
+                self.set_core(
+                    &format!("core.dialog.reply.{i}.visible"),
+                    BusValue::Bool(false),
+                );
+            }
+            return;
+        };
+
+        let count = dlg.replies.len().min(MAX_DIALOG_REPLIES);
+        let line_str = fmt_odyssey::code_page(&dlg.said);
+        let speaker_str = dlg.speaker.clone().unwrap_or_default();
+        let leave_key_str = fmt_odyssey::code_page(&dlg.leave_key);
+
+        self.set_core("core.dialog.active", BusValue::Bool(true));
+        self.set_core("core.dialog.line", BusValue::Text(line_str));
+        self.set_core("core.dialog.speaker", BusValue::Text(speaker_str));
+        self.set_core("core.dialog.answering", BusValue::Bool(count > 0));
+        self.set_core("core.dialog.reply_count", BusValue::Int(count as i64));
+        self.set_core("core.dialog.focus", BusValue::Int(i64::from(dlg.focus)));
+        self.set_core("core.dialog.page", BusValue::Int(i64::from(dlg.focus / 6)));
+        self.set_core("core.dialog.can_leave", BusValue::Bool(dlg.leave.is_some()));
+        self.set_core(
+            "core.dialog.leave_locked",
+            BusValue::Bool(dlg.leave == Some(false)),
+        );
+        self.set_core("core.dialog.leave_key", BusValue::Text(leave_key_str));
+
+        for i in 0..MAX_DIALOG_REPLIES {
+            if i < count {
+                let raw = fmt_odyssey::code_page(&dlg.replies[i]);
+                let (tag, body) = match (dlg.reply_tags.get(i), dlg.reply_bodies.get(i)) {
+                    (Some(t), Some(b)) => (t.clone().unwrap_or_default(), b.clone()),
+                    _ => {
+                        // Strip leading "N. " prefix if present, then parse `[Tag]`.
+                        let stripped = strip_reply_number(&raw);
+                        let (t, b) = crate::vm::parse_reply_tag(stripped);
+                        (t.unwrap_or_default(), b)
+                    }
+                };
+                let host_only = dlg.host_only.get(i).copied().unwrap_or(false);
+                let mark = dlg
+                    .marks
+                    .as_ref()
+                    .and_then(|ms| ms.iter().find(|(nth, _)| usize::from(*nth) == i))
+                    .map(|(_, bytes)| fmt_odyssey::code_page(bytes))
+                    .unwrap_or_default();
+                self.set_core(
+                    &format!("core.dialog.reply.{i}.visible"),
+                    BusValue::Bool(true),
+                );
+                self.set_core(&format!("core.dialog.reply.{i}.text"), BusValue::Text(body));
+                self.set_core(&format!("core.dialog.reply.{i}.raw"), BusValue::Text(raw));
+                self.set_core(&format!("core.dialog.reply.{i}.tag"), BusValue::Text(tag));
+                self.set_core(
+                    &format!("core.dialog.reply.{i}.host_only"),
+                    BusValue::Bool(host_only),
+                );
+                self.set_core(
+                    &format!("core.dialog.reply.{i}.marks"),
+                    BusValue::Text(mark),
+                );
+                self.set_core(
+                    &format!("core.dialog.reply.{i}.focused"),
+                    BusValue::Bool(usize::from(dlg.focus) == i),
+                );
+            } else {
+                self.set_core(
+                    &format!("core.dialog.reply.{i}.visible"),
+                    BusValue::Bool(false),
+                );
+            }
+        }
+    }
     /// Sets a mod-namespaced key under `"mod:<mod_id>:<key>"`.
     ///
     /// Enforces namespace isolation, lowercased mod ID matching, the 64-key
@@ -365,6 +454,40 @@ pub fn normalize_mod_id(raw: &str) -> Option<String> {
 /// True when `raw` is accepted by [`normalize_mod_id`].
 pub fn is_valid_mod_id(raw: &str) -> bool {
     normalize_mod_id(raw).is_some()
+}
+
+/// Maximum number of dialogue replies published on `core.dialog.reply.<i>.*`
+/// (matching `sim::script::dialogue::REPLIES_MAX = 30`).
+pub const MAX_DIALOG_REPLIES: usize = 30;
+
+fn strip_reply_number(raw: &str) -> &str {
+    let trimmed = raw.trim_start();
+    if let Some(dot) = trimmed.find(". ") {
+        let prefix = &trimmed[..dot];
+        if !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_digit()) {
+            return trimmed[dot + 2..].trim_start();
+        }
+    }
+    trimmed
+}
+
+/// Validates and canonicalizes a reserved built-in `on_press` action starting
+/// with `@` (`@dialog:reply:0`..`@dialog:reply:29`, `@dialog:skip`,
+/// `@dialog:leave`, `@dialog:page_next`, `@dialog:page_prev`). Because mod IDs
+/// only allow `[a-z0-9._-]`, `@` actions can never collide with mod inputs.
+pub fn parse_builtin_action(spec: &str) -> Option<String> {
+    let normalized = spec.trim().to_ascii_lowercase();
+    let rest = normalized.strip_prefix('@')?;
+    match rest {
+        "dialog:skip" | "dialog:leave" | "dialog:page_next" | "dialog:page_prev" => {
+            Some(normalized)
+        }
+        _ => {
+            let idx_str = rest.strip_prefix("dialog:reply:")?;
+            let idx: usize = idx_str.parse().ok()?;
+            (idx < MAX_DIALOG_REPLIES).then(|| format!("@dialog:reply:{idx}"))
+        }
+    }
 }
 
 /// Parses and lowercases an `on_press` declared action input specification

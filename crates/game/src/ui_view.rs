@@ -214,6 +214,25 @@ impl Ui {
         let (over, mut frame) = over_parts(self)?;
         over.dialog_placed(&mut frame, window)
     }
+
+    /// Resolves a pointer position on the active conversation overlay (either a
+    /// replacement `ui/dialog.toml` surface or the stock dialog screen).
+    pub fn dialog_hit_at(
+        &mut self,
+        window: (f32, f32),
+        point: [f32; 2],
+    ) -> Option<ui::over_play::DialogHit> {
+        let (over, mut frame) = over_parts(self)?;
+        over.dialog_hit_at(&mut frame, window, point)
+    }
+
+    /// Whether an active mod replaces the stock conversation screen
+    /// (`replaces = ["ui.dialog"]`).
+    pub fn replaces_dialog(&self) -> bool {
+        self.assets
+            .as_ref()
+            .is_some_and(|a| a.replaces(ui::assets::Surface::Dialog))
+    }
 }
 
 /// Whether KOTOR's HUD is drawn this frame.

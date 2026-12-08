@@ -107,6 +107,8 @@ pub struct Placed {
     pub visible: usize,
     /// Largest `first` scroll index (`0` when all rows fit).
     pub max_scroll: usize,
+    /// Letterbox bar opacity/scale (`0.0..=1.0`) from `UiTokens::dialog_letterbox`.
+    pub letterbox: f32,
     heights: Vec<i32>,
     room: i32,
     padding: i32,
@@ -265,6 +267,15 @@ impl Dialog {
         ];
         list.proto = Some(Box::new(proto));
         let (wide_f, tall_f) = (wide as f32, tall as f32);
+        let letterbox = textures.tokens().dialog_letterbox.clamp(0.0, 1.0);
+        let bars = if letterbox <= 0.0 {
+            [[0.0, 0.0, wide_f, 0.0], [0.0, tall_f, wide_f, 0.0]]
+        } else {
+            [
+                [0.0, 0.0, wide_f, top as f32],
+                [0.0, floor as f32, wide_f, tall_f - floor as f32],
+            ]
+        };
         Some(Placed {
             gui: Gui {
                 extent: Rect {
@@ -277,16 +288,14 @@ impl Dialog {
                 controls: vec![message, list],
                 ..self.gui.clone()
             },
-            bars: [
-                [0.0, 0.0, wide_f, top as f32],
-                [0.0, floor as f32, wide_f, tall_f - floor as f32],
-            ],
+            bars,
             rows: spans,
             across,
             leave,
             first,
             visible,
             max_scroll,
+            letterbox,
             heights: rows,
             room,
             padding,
@@ -489,8 +498,14 @@ impl Placed {
         painter: &mut Painter,
         out: &mut DrawList,
     ) {
-        out.quads
-            .extend(self.bars.map(|bar| Quad::solid(bar, [0.0, 0.0, 0.0, 1.0])));
+        if self.letterbox > 0.0 {
+            for bar in self.bars {
+                if bar[3] > 0.0 {
+                    out.quads
+                        .push(Quad::solid(bar, [0.0, 0.0, 0.0, self.letterbox]));
+                }
+            }
+        }
         let words = painter.palette.base;
         painter.source = source;
         painter.layout(

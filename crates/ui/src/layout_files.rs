@@ -946,12 +946,15 @@ pub const FIELDS: &[Field] = &[
         read: |reader, _, spec| {
             let action = reader.text("on_press")?;
             if let Some(ref spec_str) = action {
-                let Some((mod_id, input_id)) = crate::bus::parse_mod_input(spec_str) else {
+                if let Some(builtin) = crate::bus::parse_builtin_action(spec_str) {
+                    spec.own.on_press = Some(builtin);
+                } else if let Some((mod_id, input_id)) = crate::bus::parse_mod_input(spec_str) {
+                    spec.own.on_press = Some(format!("{mod_id}:{input_id}"));
+                } else {
                     return Err(reader.fail(format!(
-                        "`on_press` is {spec_str:?}; expected \"<sim_mod_id>:<input_id>\""
+                        "`on_press` is {spec_str:?}; expected \"<sim_mod_id>:<input_id>\" or a built-in \"@dialog:*\" action"
                     )));
-                };
-                spec.own.on_press = Some(format!("{mod_id}:{input_id}"));
+                }
             } else {
                 spec.own.on_press = None;
             }

@@ -1,0 +1,63 @@
+layout = "dialog"
+frame = [800, 600]
+
+[root]
+color = "color.wheel.bg"
+
+# Speaker name banner floating cleanly above the subtitle card (no letterbox bars).
+[[control]]
+tag = "LBL_WHEEL_SPEAKER"
+kind = "label"
+left = 120
+top = 336
+width = 560
+height = 20
+font = "font.small"
+align = "centre bottom"
+text_color = "color.wheel.accent"
+bind_text = "core.dialog.speaker"
+bind_visible = "core.dialog.active"
+
+# Floating bottom subtitle card — click to skip non-answering lines.
+[[control]]
+tag = "LBL_WHEEL_SUBTITLE"
+kind = "label"
+left = 100
+top = 358
+width = 600
+height = 56
+font = "font.small"
+align = "centre top"
+text_color = "color.tsl-layout.hilight"
+bind_text = "core.dialog.line"
+bind_visible = "core.dialog.active"
+on_press = "@dialog:skip"
+
+# Six-wedge radial dialogue wheel with turning-ring pagination for up to 30 replies,
+# tone tinting ([Persuade], [Dark Side], [Light Side], skills), and co-op marks.
+[[control]]
+tag = "WHEEL_REPLIES"
+kind = "label"
+left = 260
+top = 414
+width = 280
+height = 172
+font = "font.small"
+component = "radial_wheel"
+options = { bind_prefix = "core.dialog", slots = 6, inner_radius = 28, fill_color = "color.wheel.bg", highlight_color = "color.wheel.accent" }
+bind_visible = "core.dialog.answering"
+
+# Optional co-op Leave Conversation button (only shown when the player may leave).
+[[control]]
+tag = "BTN_WHEEL_LEAVE"
+kind = "button"
+left = 656
+top = 560
+width = 128
+height = 26
+font = "font.small"
+align = "centre middle"
+text = "Leave"
+text_color = "color.wheel.accent"
+bind_visible = "core.dialog.can_leave"
+on_press = "@dialog:leave"

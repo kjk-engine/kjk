@@ -66,6 +66,9 @@ pub struct UiTokens {
     pub textures: BTreeMap<String, String>,
     pub borders: BTreeMap<String, NineSlice>,
     pub sounds: BTreeMap<String, String>,
+    /// Scale/opacity (`0.0..=1.0`) of the stock dialogue screen's top and bottom
+    /// letterbox bars (`dialog.letterbox` token; default `1.0`).
+    pub dialog_letterbox: f32,
 }
 
 impl Default for UiTokens {
@@ -212,6 +215,7 @@ impl UiTokens {
             textures,
             borders,
             sounds,
+            dialog_letterbox: read_dialog_letterbox(&json, "tokens.json")?,
         };
         out.rebuild_derived()?;
         Ok(out)
@@ -306,6 +310,23 @@ impl UiTokens {
                 _ => {}
             }
             record_write(format!("{group}.{key}"));
+        }
+        if let Some(dialog_val) = obj.get("dialog") {
+            let lb = &dialog_val["letterbox"]["$value"];
+            if !lb.is_null() {
+                let Some(val) = lb.as_f64() else {
+                    return Err(format!(
+                        "{mod_id}/ui/tokens.json: dialog.letterbox: `$value` must be a number in 0..=1"
+                    ));
+                };
+                if !val.is_finite() || !(0.0..=1.0).contains(&val) {
+                    return Err(format!(
+                        "{mod_id}/ui/tokens.json: dialog.letterbox: `$value` must be in 0..=1"
+                    ));
+                }
+                self.dialog_letterbox = val as f32;
+                record_write("dialog.letterbox".to_string());
+            }
         }
         self.rebuild_derived()
     }
@@ -559,6 +580,24 @@ pub mod border {
     pub fn rim() -> &'static NineSlice {
         UiTokens::embedded().border("rim")
     }
+}
+
+fn read_dialog_letterbox(json: &serde_json::Value, source: &str) -> Result<f32, String> {
+    let val = &json["dialog"]["letterbox"]["$value"];
+    if val.is_null() {
+        return Ok(1.0);
+    }
+    let Some(num) = val.as_f64() else {
+        return Err(format!(
+            "{source}: dialog.letterbox: `$value` must be a number in 0..=1"
+        ));
+    };
+    if !num.is_finite() || !(0.0..=1.0).contains(&num) {
+        return Err(format!(
+            "{source}: dialog.letterbox: `$value` must be in 0..=1"
+        ));
+    }
+    Ok(num as f32)
 }
 
 /// Runtime accessors for standard UI sound tokens.

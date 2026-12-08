@@ -21,6 +21,7 @@ pub mod over_play;
 pub mod paint;
 #[cfg(feature = "probes")]
 pub mod probes;
+pub mod radial;
 pub mod raster;
 pub mod render;
 pub mod screen;

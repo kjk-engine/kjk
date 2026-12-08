@@ -1005,11 +1005,18 @@ fn ui_assets_checked(
     }
     let layout_tokens = tokens.as_layout_tokens();
     let mut layout_count = 0usize;
-    let mut hud_replacers: Vec<&str> = Vec::new();
-    let mut hud_layout_mods: Vec<&str> = Vec::new();
+    let mut surface_replacers: std::collections::BTreeMap<ui::assets::Surface, Vec<&str>> =
+        std::collections::BTreeMap::new();
+    let mut surface_layout_mods: std::collections::BTreeMap<ui::assets::Surface, Vec<&str>> =
+        std::collections::BTreeMap::new();
     for &(manifest, dir) in mods {
-        if manifest.replaces.iter().any(|r| r == "ui.hud") {
-            hud_replacers.push(manifest.id.as_str());
+        for surface in ui::assets::Surface::ALL {
+            if manifest.replaces.iter().any(|r| r == surface.as_str()) {
+                surface_replacers
+                    .entry(surface)
+                    .or_default()
+                    .push(manifest.id.as_str());
+            }
         }
         let ui_dir = dir.join("ui");
         if !ui_dir.is_dir() {
@@ -1030,8 +1037,14 @@ fn ui_assets_checked(
         toml_files.sort();
         for path in toml_files {
             let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
-            if file_name.eq_ignore_ascii_case("hud.toml") {
-                hud_layout_mods.push(manifest.id.as_str());
+            for surface in ui::assets::Surface::ALL {
+                let stem = format!("{}.toml", surface.layout_name());
+                if file_name.eq_ignore_ascii_case(&stem) {
+                    surface_layout_mods
+                        .entry(surface)
+                        .or_default()
+                        .push(manifest.id.as_str());
+                }
             }
             let text = fs::read_to_string(&path)
                 .map_err(|e| format!("{}: read {}: {e}", manifest.id, path.display()))?;
@@ -1040,21 +1053,28 @@ fn ui_assets_checked(
             layout_count += 1;
         }
     }
-    if let Some((winner, earlier)) = hud_replacers.split_last() {
-        for prev in earlier {
-            if prev != winner {
-                warnings.push(format!(
-                    "HUD replacement conflict: `{winner}` overrides `{prev}` (both declare `replaces = [\"ui.hud\"]`)"
-                ));
+    for (surface, replacers) in &surface_replacers {
+        if let Some((winner, earlier)) = replacers.split_last() {
+            for prev in earlier {
+                if prev != winner {
+                    warnings.push(format!(
+                        "Surface replacement conflict: `{winner}` overrides `{prev}` (both declare `replaces = [\"{}\"]`)",
+                        surface.as_str()
+                    ));
+                }
             }
         }
     }
-    if let Some((winner, earlier)) = hud_layout_mods.split_last() {
-        for prev in earlier {
-            if prev != winner {
-                warnings.push(format!(
-                    "HUD layout conflict: `{winner}/ui/hud.toml` overrides `{prev}/ui/hud.toml`"
-                ));
+    for (surface, layout_mods) in &surface_layout_mods {
+        if let Some((winner, earlier)) = layout_mods.split_last() {
+            for prev in earlier {
+                if prev != winner {
+                    warnings.push(format!(
+                        "Surface layout conflict: `{winner}/ui/{}.toml` overrides `{prev}/ui/{}.toml`",
+                        surface.layout_name(),
+                        surface.layout_name(),
+                    ));
+                }
             }
         }
     }

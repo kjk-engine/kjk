@@ -595,6 +595,8 @@ pub struct Painter<'a> {
     /// The mark of the control being painted, which the words it sets are
     /// added to.
     marking: Option<usize>,
+    /// Optional UI data bus for bus-aware components (`radial_wheel`).
+    pub bus: Option<&'a crate::bus::UiDataBus>,
 }
 
 /// A texture name that means "none".
@@ -671,6 +673,7 @@ impl<'a> Painter<'a> {
             refusals: Vec::new(),
             marked: false,
             marking: None,
+            bus: None,
         }
     }
 
@@ -1312,7 +1315,8 @@ impl<'a> Painter<'a> {
             Kind::Slider if !whole => self.thumb(control, state, out),
             _ => {}
         }
-        crate::components::paint(control, state, self, out);
+        let bus = self.bus;
+        crate::components::paint_with_bus(control, state, bus, self, out);
         if control.kind != Kind::ListBox
             && let Some(text) = &control.text
         {

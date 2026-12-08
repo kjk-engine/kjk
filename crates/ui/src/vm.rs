@@ -1426,6 +1426,34 @@ pub struct DialogView {
     pub leave: Option<bool>,
     /// The key that leaves, as the row names it.
     pub leave_key: Vec<u8>,
+    /// The speaker's display name (UTF-8), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    /// Parsed leading `[Tag]` (e.g. `"Persuade"`, `"Dark Side"`) for each
+    /// reply in `replies`. Empty in older captures (`serde(default)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_tags: Vec<Option<String>>,
+    /// Clean reply body text (stripped of leading `"N. "` and `[Tag]`) for
+    /// each reply in `replies`. Empty in older captures (`serde(default)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_bodies: Vec<String>,
+}
+
+/// Strips a leading `[Tag]` prefix (such as `[Persuade]`, `[Awareness]`,
+/// `[Dark Side]`, `[Light Side]`, `[Force Persuade]`) from a dialogue reply,
+/// returning `(Some(tag), clean_body)` or `(None, trimmed_input)`.
+pub fn parse_reply_tag(text: &str) -> (Option<String>, String) {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+    {
+        let tag = rest[..end].trim();
+        if !tag.is_empty() && tag.len() <= 32 {
+            let body = rest[end + 1..].trim_start();
+            return (Some(tag.to_string()), body.to_string());
+        }
+    }
+    (None, trimmed.to_string())
 }
 
 /// The requests to join a guest's conversation (R5) as the host's card

@@ -642,13 +642,15 @@ pub fn set_campaign_with_profile(
         Ok((index, base, skin_base, digest)) => {
             info!(target: "ui", campaign = campaign.key(), "the screens read its data");
             assets.set_profile(campaign, index, base, Some(skin_base), digest);
-            let hud_replacers: Vec<String> = profile
-                .into_iter()
-                .flat_map(|loaded| loaded.solved_mods.iter())
-                .filter(|m| m.manifest.replaces.iter().any(|r| r == "ui.hud"))
-                .map(|m| m.manifest.id.clone())
-                .collect();
-            assets.set_hud_replacers(&hud_replacers);
+            for surface in ui::assets::Surface::ALL {
+                let replacers: Vec<String> = profile
+                    .into_iter()
+                    .flat_map(|loaded| loaded.solved_mods.iter())
+                    .filter(|m| m.manifest.replaces.iter().any(|r| r == surface.as_str()))
+                    .map(|m| m.manifest.id.clone())
+                    .collect();
+                assets.set_surface_replacers(surface, &replacers);
+            }
             ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), campaign);
             ui.vm.chargen = None;
             ui.vm.session.campaign = Some(campaign);
@@ -732,13 +734,15 @@ pub fn skinned_with_profile(
 ) -> Result<GuiAssets, String> {
     let overlays = assets.resolver().overlay_dirs.clone();
     let base = skin_resolver_with_profile(discovery, profile, &overlays)?;
-    let hud_replacers: Vec<String> = profile
-        .into_iter()
-        .flat_map(|loaded| loaded.solved_mods.iter())
-        .filter(|m| m.manifest.replaces.iter().any(|r| r == "ui.hud"))
-        .map(|m| m.manifest.id.clone())
-        .collect();
-    assets.set_hud_replacers(&hud_replacers);
+    for surface in ui::assets::Surface::ALL {
+        let replacers: Vec<String> = profile
+            .into_iter()
+            .flat_map(|loaded| loaded.solved_mods.iter())
+            .filter(|m| m.manifest.replaces.iter().any(|r| r == surface.as_str()))
+            .map(|m| m.manifest.id.clone())
+            .collect();
+        assets.set_surface_replacers(surface, &replacers);
+    }
     Ok(assets.with_skin(vfs::Game::Kotor2, base))
 }
 

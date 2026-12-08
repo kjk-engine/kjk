@@ -22,6 +22,46 @@ use fmt_odyssey::txi::Txi;
 use vfs::resolver::{Location, Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
+/// Built-in UI surfaces that a mod may replace via `[mod].replaces` in
+/// `mod.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Surface {
+    /// Play HUD (`replaces = ["ui.hud"]`, layout `ui/hud.toml`).
+    Hud,
+    /// Cinematic conversation overlay (`replaces = ["ui.dialog"]`, layout `ui/dialog.toml`).
+    Dialog,
+}
+
+impl Surface {
+    /// Every replaceable built-in surface.
+    pub const ALL: [Surface; 2] = [Surface::Hud, Surface::Dialog];
+
+    /// Parses a manifest `replaces` identifier (`"ui.hud"`, `"ui.dialog"`).
+    pub fn parse(raw: &str) -> Option<Surface> {
+        match raw {
+            "ui.hud" => Some(Surface::Hud),
+            "ui.dialog" => Some(Surface::Dialog),
+            _ => None,
+        }
+    }
+
+    /// Canonical manifest identifier for this surface.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Surface::Hud => "ui.hud",
+            Surface::Dialog => "ui.dialog",
+        }
+    }
+
+    /// Standalone mod layout stem (`ui/<layout_name>.toml`).
+    pub const fn layout_name(self) -> &'static str {
+        match self {
+            Surface::Hud => "hud",
+            Surface::Dialog => "dialog",
+        }
+    }
+}
+
 /// The textures each module has of its own, by these prefixes and its
 /// (or its area's) name: its loading screen and its map. Let go when
 /// another module is entered.
@@ -367,8 +407,10 @@ pub struct GuiAssets {
     token_warnings: Vec<String>,
     /// Deduplication set so every mod UI error or conflict is logged once per load.
     logged_warnings: std::sync::Mutex<std::collections::BTreeSet<String>>,
-    /// Whether an active mod declares `replaces = ["ui.hud"]`.
-    replaces_hud: bool,
+    /// Built-in UI surfaces replaced by enabled mods (for example `ui.hud`,
+    /// `ui.dialog`), mapping each replaced [`Surface`] to the mod IDs in load
+    /// order.
+    replaced_surfaces: BTreeMap<Surface, Vec<String>>,
 }
 
 type LoadedFont = (TextureId, Arc<Font>);
@@ -509,7 +551,7 @@ impl GuiAssets {
             token_errors: Vec::new(),
             token_warnings: Vec::new(),
             logged_warnings: Default::default(),
-            replaces_hud: false,
+            replaced_surfaces: BTreeMap::new(),
         };
         assets.load_mod_tokens();
         assets
@@ -629,29 +671,32 @@ impl GuiAssets {
         self.layout_generation
     }
 
-    /// Whether an active mod declares `replaces = ["ui.hud"]`.
-    pub fn replaces_hud(&self) -> bool {
-        self.replaces_hud
+    /// Whether an active mod declares `replaces` for `surface`.
+    pub fn replaces(&self, surface: Surface) -> bool {
+        self.replaced_surfaces
+            .get(&surface)
+            .is_some_and(|list| !list.is_empty())
     }
 
-    /// Sets whether an active mod replaces the stock HUD with `ui/hud.toml`.
-    pub fn set_replaces_hud(&mut self, replaces: bool) {
-        if self.replaces_hud != replaces {
-            self.replaces_hud = replaces;
+    /// Sets the list of active mods declaring `replaces` for `surface` in load
+    /// order, recording a layout conflict when more than one mod replaces the
+    /// same surface.
+    pub fn set_surface_replacers(&mut self, surface: Surface, replacers: &[String]) {
+        let was = self.replaces(surface);
+        let now = !replacers.is_empty();
+        if now {
+            self.replaced_surfaces.insert(surface, replacers.to_vec());
+        } else {
+            self.replaced_surfaces.remove(&surface);
+        }
+        if was != now {
             self.layout_generation = self.layout_generation.wrapping_add(1);
         }
-    }
-
-    /// Sets the list of active mods declaring `replaces = ["ui.hud"]` in load
-    /// order. Enables replacement HUD mode when non-empty and records a layout
-    /// conflict when more than one mod replaces the HUD.
-    pub fn set_hud_replacers(&mut self, replacers: &[String]) {
-        self.set_replaces_hud(!replacers.is_empty());
         if let Some((winner, earlier)) = replacers.split_last() {
             for prev in earlier {
                 if prev != winner {
                     self.record_layout_conflict(layout_files::LayoutConflict {
-                        layout: "hud".to_string(),
+                        layout: surface.layout_name().to_string(),
                         tag: "*".to_string(),
                         field: "replaces".to_string(),
                         earlier_mod: prev.clone(),
@@ -662,13 +707,38 @@ impl GuiAssets {
         }
     }
 
+    /// Whether an active mod declares `replaces = ["ui.hud"]`.
+    pub fn replaces_hud(&self) -> bool {
+        self.replaces(Surface::Hud)
+    }
+
+    /// Sets whether an active mod replaces the stock HUD with `ui/hud.toml`.
+    pub fn set_replaces_hud(&mut self, replaces: bool) {
+        if replaces {
+            if !self.replaces(Surface::Hud) {
+                self.replaced_surfaces
+                    .insert(Surface::Hud, vec!["<hud>".to_string()]);
+                self.layout_generation = self.layout_generation.wrapping_add(1);
+            }
+        } else if self.replaced_surfaces.remove(&Surface::Hud).is_some() {
+            self.layout_generation = self.layout_generation.wrapping_add(1);
+        }
+    }
+
+    /// Sets the list of active mods declaring `replaces = ["ui.hud"]` in load
+    /// order. Enables replacement HUD mode when non-empty and records a layout
+    /// conflict when more than one mod replaces the HUD.
+    pub fn set_hud_replacers(&mut self, replacers: &[String]) {
+        self.set_surface_replacers(Surface::Hud, replacers);
+    }
+
     /// Active profile digest, if set via [`Self::set_profile`].
     pub fn profile_digest(&self) -> Option<[u8; 32]> {
         self.profile_digest
     }
 
     /// True when any sim or client-only profile state (overlays, custom tokens,
-    /// `replaces_hud`, or a profile digest) is currently mounted on this asset
+    /// replaced surfaces, or a profile digest) is currently mounted on this asset
     /// store.
     pub fn has_active_profile(&self) -> bool {
         self.profile_digest.is_some()
@@ -677,7 +747,7 @@ impl GuiAssets {
                 .skin
                 .as_ref()
                 .is_some_and(|skin| !skin.resolver.overlay_dirs.is_empty())
-            || self.replaces_hud
+            || !self.replaced_surfaces.is_empty()
             || !Arc::ptr_eq(&self.tokens, crate::tokens::UiTokens::embedded())
     }
 

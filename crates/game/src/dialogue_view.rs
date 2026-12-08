@@ -881,19 +881,40 @@ fn show(
                 .as_ref()
                 .map_or_else(Vec::new, |(_, said)| said.clone()),
         };
+        let speaker = line
+            .as_ref()
+            .map(|(by, _)| name_of(snapshot, &objects, *by))
+            .filter(|who| !who.is_empty())
+            .map(|who| fmt_odyssey::code_page(&who));
+        let replies = if answering(talk) { offered } else { Vec::new() };
+        let mut reply_tags = Vec::with_capacity(replies.len());
+        let mut reply_bodies = Vec::with_capacity(replies.len());
+        for reply in &replies {
+            let full = fmt_odyssey::code_page(reply);
+            let stripped = full
+                .split_once(". ")
+                .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                .map_or(full.as_str(), |(_, rest)| rest);
+            let (tag, body) = ui::vm::parse_reply_tag(stripped);
+            reply_tags.push(tag);
+            reply_bodies.push(body);
+        }
         // Any second seat, not `together` as the Leave row: a watching seat
         // sees the players' marks too.
         let shared = snapshot.seats() > 1;
         let marks = shared.then(|| marks(&mut screen, talk, snapshot, &swap, &mut facts));
         DialogView {
             said,
-            replies: if answering(talk) { offered } else { Vec::new() },
+            replies,
             focus: input.focus,
             scroll: input.scroll,
             marks,
             host_only: input.host_only(talk).to_vec(),
             leave: leaves,
             leave_key: map.shown(KeyAction::LeaveTalk),
+            speaker,
+            reply_tags,
+            reply_bodies,
         }
     });
     let requests = requests(snapshot, own.0, &swap, &map);
@@ -974,8 +995,10 @@ fn show(
             None => *logged = None,
             Some(_) => {}
         }
-        ui.vm.dialog = view;
-        ui.vm.requests = requests;
+        let vm = &mut ui.vm;
+        vm.dialog = view;
+        vm.bus.populate_dialog(vm.dialog.as_ref());
+        vm.requests = requests;
     }
     let Some(talk) = talk else {
         if screen.showing.take().is_some() {
@@ -1320,17 +1343,26 @@ fn answer(
     let pointer = windows
         .iter()
         .find_map(|(window, _)| Some((window.cursor_position()?, window.size())));
-    let placed = window_size.and_then(|size| {
-        let placed = ui.as_deref_mut()?.dialog_placed((size.x, size.y))?;
-        Some((placed, (size.x, size.y)))
+    let custom_dialog = ui
+        .as_deref()
+        .is_some_and(crate::ui_view::Ui::replaces_dialog);
+    let placed = if custom_dialog {
+        None
+    } else {
+        window_size.and_then(|size| {
+            let placed = ui.as_deref_mut()?.dialog_placed((size.x, size.y))?;
+            Some((placed, (size.x, size.y)))
+        })
+    };
+    let pointer_hit = pointer.and_then(|(at, size)| {
+        ui.as_deref_mut()?
+            .dialog_hit_at((size.x, size.y), [at.x, at.y])
     });
-    // Leave (R6): its key at any time, or a click on its row, while the
+    // Leave (R6): its key at any time, or a click on its row/button, while the
     // conversation may be left.
     let map = map.as_deref().unwrap_or(KeyMap::defaults());
     let leave_key = map.key(KeyAction::LeaveTalk);
-    let on_leave = pointer
-        .zip(placed.as_ref())
-        .is_some_and(|((at, _), (placed, window))| placed.leave_at(*window, [at.x, at.y]));
+    let on_leave = pointer_hit == Some(ui::over_play::DialogHit::Leave);
     if snapshot.may_leave(own.0, talk) == Some(true)
         && (map.key_pressed(KeyAction::LeaveTalk, &keys)
             || pad.any(&[GamepadButton::East])
@@ -1347,7 +1379,8 @@ fn answer(
         input.focus = 0;
         input.scroll = 0;
         input.wheel_accum = 0.0;
-        if clicked || confirmed {
+        if clicked || confirmed || (clicked && pointer_hit == Some(ui::over_play::DialogHit::Skip))
+        {
             input.pick = Some(Pick::Skip);
             take(&mut swallowed);
         }
@@ -1386,6 +1419,27 @@ fn answer(
         }
     }
     let offered = talk.replies.len() as u8;
+    // Turning-ring pagination for replacement radial wheels (`0`, shoulder
+    // buttons, or clicking the centre hub when `offered > 6`).
+    let page_step = i32::from(
+        (clicked && pointer_hit == Some(ui::over_play::DialogHit::PageNext))
+            || (custom_dialog
+                && offered > 6
+                && (keys.just_pressed(KeyCode::Digit0)
+                    || keys.just_pressed(KeyCode::Numpad0)
+                    || pad.any(&[GamepadButton::RightTrigger]))),
+    ) - i32::from(
+        (clicked && pointer_hit == Some(ui::over_play::DialogHit::PagePrev))
+            || (custom_dialog && offered > 6 && pad.any(&[GamepadButton::LeftTrigger])),
+    );
+    if page_step != 0 && offered > 6 {
+        let pages = usize::from(offered).div_ceil(6);
+        let cur_page = usize::from(input.focus) / 6;
+        let next_page = (cur_page as i32 + page_step).rem_euclid(pages as i32) as usize;
+        input.focus = ((next_page * 6).min(usize::from(offered) - 1)) as u8;
+        take(&mut swallowed);
+        return;
+    }
     let step =
         i32::from(keys.just_pressed(KeyCode::ArrowDown) || pad.any(&[GamepadButton::DPadDown]))
             - i32::from(keys.just_pressed(KeyCode::ArrowUp) || pad.any(&[GamepadButton::DPadUp]))
@@ -1396,11 +1450,13 @@ fn answer(
     {
         input.scroll = placed.scroll_to(usize::from(input.focus));
     }
-    // The reply under the pointer; it takes the highlight when the pointer
-    // moves.
-    let pointed = pointer
-        .zip(placed.as_ref())
-        .and_then(|((at, _), (placed, window))| placed.row_at(*window, [at.x, at.y]));
+    // The reply under the pointer (from `OverPlay::dialog_hit_at`, which covers
+    // both stock rows and replacement `ui/dialog.toml` radial wheels without
+    // ever hit-testing hidden stock rows).
+    let pointed = match pointer_hit {
+        Some(ui::over_play::DialogHit::Reply(nth)) => Some(nth),
+        _ => None,
+    };
     let moved = pointer.map(|(at, _)| at) != *last;
     *last = pointer.map(|(at, _)| at);
     if let Some(nth) = pointed.filter(|nth| *nth < offered && moved) {
@@ -1415,26 +1471,9 @@ fn answer(
         .or(pointed.filter(|_| clicked))
         .or_else(|| confirmed.then_some(input.focus))
         .filter(|nth| *nth < offered);
-    let only_points = |nth: u8| {
-        let only = input.host_only(talk);
-        only.get(usize::from(nth)).copied().unwrap_or(false)
-    };
     if let Some(nth) = nth {
         take(&mut swallowed);
-        if only_points(nth) {
-            // A reply the host takes: this player suggests it; in its own
-            // conversation, where no player character stands, it picks it,
-            // which asks the host in (R5).
-            input.pick = Some(if snapshot.asks_host(own.0, talk) {
-                Pick::Reply(nth)
-            } else {
-                Pick::Point(nth)
-            });
-            input.pointed = Some((line, nth));
-        } else {
-            input.pick = Some(Pick::Reply(nth));
-            input.answered = Some(line);
-        }
+        commit_reply(&mut input, snapshot, own.0, talk, line, nth);
     } else if shared
         && (step != 0 || pointed.is_some() && moved)
         && input.pointed != Some((line, input.focus))
@@ -1442,6 +1481,38 @@ fn answer(
         // The highlight moved by hand: the others see where.
         input.pick = Some(Pick::Point(input.focus));
         input.pointed = Some((line, input.focus));
+    }
+}
+
+/// Commits a dialogue reply choice (from keyboard, gamepad, stock row click, or
+/// replacement `ui/dialog.toml` / `radial_wheel` click), preserving co-op
+/// `host_only` pointing and request-to-join parity.
+fn commit_reply(
+    input: &mut ReplyInput,
+    snapshot: &sim::Snapshot,
+    own: sim::Seat,
+    talk: &sim::script::dialogue::Conversation,
+    line: (u32, u64),
+    nth: u8,
+) {
+    let only_points = input
+        .host_only(talk)
+        .get(usize::from(nth))
+        .copied()
+        .unwrap_or(false);
+    if only_points {
+        // A reply the host takes: this player suggests it; in its own
+        // conversation, where no player character stands, it picks it,
+        // which asks the host in (R5).
+        input.pick = Some(if snapshot.asks_host(own, talk) {
+            Pick::Reply(nth)
+        } else {
+            Pick::Point(nth)
+        });
+        input.pointed = Some((line, nth));
+    } else {
+        input.pick = Some(Pick::Reply(nth));
+        input.answered = Some(line);
     }
 }
 
