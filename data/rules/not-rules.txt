@@ -979,3 +979,12 @@ crates/mod_abi/src/lib.rs MAX_MOTION_ACCEL  # host clamp on kjk_move_tick accele
 crates/mod_abi/src/lib.rs MAX_MOTION_IMPULSE  # host clamp on kjk_move_tick instantaneous velocity impulse (m/s), a sandbox bound
 crates/sim/src/combat/saber/mod.rs VANILLA  # ordered list of the five stock lightsaber styles (an enum's stock values)
 crates/sim/src/combat/saber/styles.rs MAX_STYLE_UNLOCKS  # u64 bitmask capacity in Kit::unlock_mask for feat-gated style unlocks, an ABI/layout limit
+crates/sim_core/src/cold_cx.rs MAX_KV_KEY_BYTES  # protocol/storage limit on UTF-8 byte length of a single mod KV key
+crates/sim_core/src/cold_cx.rs MAX_KV_VALUE_BYTES  # protocol/storage limit on UTF-8/byte length of a single mod KV value
+crates/sim_core/src/cold_cx.rs MAX_KV_KEYS_PER_MOD  # per-mod sandbox quota cap on KV key count
+crates/sim_core/src/cold_cx.rs MAX_KV_BYTES_PER_MOD  # per-mod sandbox quota cap on total KV bytes
+crates/sim_core/src/cold_cx.rs MAX_KV_BYTES_PROFILE  # profile-wide mount-checked quota ceiling on summed mod KV bytes
+crates/sim_core/src/cold_cx.rs MAX_ALL_PEERS_KV_BYTES_PER_MOD  # per-mod wire cap on replicated all_peers KV bytes
+crates/sim_core/src/cold_cx.rs MAX_ALL_PEERS_KV_BYTES_PROFILE  # profile-wide wire cap on summed all_peers KV bytes
+crates/sim_core/src/cold_cx.rs MAX_EVENT_TOPIC_BYTES  # protocol/storage limit on deferred mod event topic length
+crates/sim_core/src/cold_cx.rs MAX_EVENT_PAYLOAD_BYTES  # protocol/storage limit on deferred mod event payload length

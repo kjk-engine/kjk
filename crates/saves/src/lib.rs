@@ -323,6 +323,7 @@ pub fn read(root: &Path, id: &str) -> Result<(sim::Save, Meta), String> {
 ///   `backups/mod-strip-<id>-<YYYYMMDD>-<seq>/` BEFORE stripping or upgrading.
 ///   If creating the backup fails (e.g. full disk or unwritable target), the
 ///   load is aborted immediately with an error.
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
 pub fn load_for_level(
     root: &Path,
     backups: &Path,

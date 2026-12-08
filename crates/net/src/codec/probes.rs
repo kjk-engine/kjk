@@ -903,7 +903,7 @@ fn decoder_errors(probes: &mut Probes, base: &Parts) {
         refused(
             "trailing",
             "a byte after the stash: Trailing",
-            [0; 12].into_iter().chain([9]).collect(),
+            [0; 13].into_iter().chain([9]).collect(),
             true,
             "trailing",
         ),
