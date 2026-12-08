@@ -14,12 +14,15 @@ use sim::{
     TickRate, WorldConfig, canon_f32,
 };
 
+type UpgradeHookEntry = (u32, String, Arc<dyn SaveUpgradeHook>);
+type UpgradeOrderLog = Arc<Mutex<Vec<(String, u32, u32, Option<Vec<u8>>)>>>;
+
 struct TestProfileMods {
     digest: [u8; 32],
     components: Vec<ComponentDescriptor>,
     kv_specs: Vec<KvNamespaceSpec>,
     mod_records: Vec<SavedModRecord>,
-    upgrades: Arc<Vec<(u32, String, Arc<dyn SaveUpgradeHook>)>>,
+    upgrades: Arc<Vec<UpgradeHookEntry>>,
 }
 
 impl ModHooks for TestProfileMods {
@@ -569,8 +572,7 @@ fn save_lifecycle_fit_strict_downgrade_legacy_and_dormant_kv() {
     //    executed strictly in ascending sim_mod_index order BEFORE fit_components().
     let mut legacy_save = decoded_save.clone();
     legacy_save.mods.clear();
-    let order_log: Arc<Mutex<Vec<(String, u32, u32, Option<Vec<u8>>)>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    let order_log: UpgradeOrderLog = Arc::new(Mutex::new(Vec::new()));
     let log_a = Arc::clone(&order_log);
     let log_c = Arc::clone(&order_log);
     let mods_upgrade = Arc::new(TestProfileMods {
