@@ -4780,13 +4780,29 @@ impl Step<'_> {
                     .insert((pending.caller.0, last::PATTERN), bits);
             }
             let entered = hooked(Hook::Enter);
+            let exited = hooked(Hook::Exit);
+            let clicked = hooked(Hook::Click);
+            if pending.perception == 0
+                && let Some(who) = pending.entering
+            {
+                let caller = pending.caller.0;
+                if entered {
+                    self.state.last.insert((caller, last::ENTERED), who.0);
+                }
+                if exited {
+                    self.state.last.insert((caller, last::EXITED), who.0);
+                }
+                if clicked {
+                    self.state.last.insert((caller, last::CLICKED), who.0);
+                }
+            }
             let on_enter = kind == Some(ObjectKind::Trigger) && entered;
             let cue = pending.entering.filter(|_| on_enter).map(|entering| Cue {
                 trigger: pending.caller,
                 entering,
             });
             let comings = matches!(kind, Some(ObjectKind::Trigger | ObjectKind::Encounter))
-                && (entered || hooked(Hook::Exit));
+                && (entered || exited);
             let guest = pending
                 .entering
                 .filter(|&body| comings && self.view.guest_companion(&self.state.party, body));

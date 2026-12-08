@@ -630,11 +630,20 @@ fn hung_camera(
     body: usize,
     scene: &LoadedScene,
     models: &[Option<(Entity, Vec<Entity>)>],
-) -> Option<Entity> {
+) -> Option<(Entity, Vec3)> {
+    let body_ir = &scene.models.get(body)?.ir;
     scene.models.iter().enumerate().find_map(|(at, placed)| {
-        placed.hook.filter(|(on, _)| *on == body)?;
+        let (_, hook_node) = placed.hook.filter(|(on, _)| *on == body)?;
         let node = placed.ir.node_index(hooks::CAMERA_HOOK)?;
-        models.get(at)?.as_ref()?.1.get(node).copied()
+        let entity = models.get(at)?.as_ref()?.1.get(node).copied()?;
+        let hook_world = crate::scene::to_mat4(&body_ir.nodes.get(hook_node)?.world);
+        let attach = placed
+            .attach
+            .as_ref()
+            .map_or(Mat4::IDENTITY, crate::scene::to_mat4);
+        let cam_world = crate::scene::to_mat4(&placed.ir.nodes[node].world);
+        let rest = (hook_world * attach * cam_world).transform_point3(Vec3::ZERO);
+        Some((entity, rest))
     })
 }
 
@@ -2390,10 +2399,11 @@ impl Look {
 /// Where a body's `camerahook` comes from.
 #[derive(Clone, Copy)]
 enum CameraHook {
-    /// The body model's own node.
+    /// The body model's own node (stays at standing height on the body root).
     Own(Entity),
-    /// The hung head's node, which moves with the head.
-    Hung(Entity),
+    /// The hung head's node, paired with its rest-pose position in the body
+    /// root's space so dialog framing does not shake with head animations.
+    Hung { node: Entity, rest: Vec3 },
 }
 
 /// A character's body in the scene: its model's root and node entities,
@@ -2407,6 +2417,9 @@ struct Body {
     /// where the dialog camera finds its head (`play_view::head_point`);
     /// without one, how high its model stands (`model_height`).
     camera: Option<CameraHook>,
+    /// The yaw this body faces in game degrees (from +X, matching the root's
+    /// `yaw - FRAC_PI_2` KOTOR model rotation), updated each frame as posed.
+    facing: Option<f32>,
     /// Its own model's `rbullet` and `lbullet` nodes: where a creature with
     /// a built-in gun (a mining droid's lasers, T3-M4's) fires from with
     /// its right and left hand. Both games' executables fire a shot from
@@ -3410,19 +3423,43 @@ impl Cast {
     /// `id`'s body's `camerahook` node, if it is drawn and has one.
     pub fn camera_node(&self, id: SimId) -> Option<Entity> {
         match self.members.get(&id)?.as_ref()?.body.camera? {
-            CameraHook::Own(node) | CameraHook::Hung(node) => Some(node),
+            CameraHook::Own(node) | CameraHook::Hung { node, .. } => Some(node),
+        }
+    }
+
+    /// Stable world-space standing anchor for `id`'s `camerahook` (game space,
+    /// metres). For `Own` hooks this is the body node's drawn position; for
+    /// `Hung` hooks it is built from `feet` plus the hook's rest offset rotated
+    /// by the body's facing so breathing and head-look turns do not jitter the
+    /// dialog camera.
+    pub fn camera_anchor(
+        &self,
+        id: SimId,
+        feet: Vec3,
+        drawn: impl Fn(Entity) -> Option<Vec3>,
+    ) -> Option<Vec3> {
+        let member = self.members.get(&id)?.as_ref()?;
+        match member.body.camera? {
+            CameraHook::Own(node) => drawn(node),
+            CameraHook::Hung { node, rest } => {
+                if let Some(yaw) = member.body.facing.or_else(|| member.figure.yaw()) {
+                    // KOTOR models face +Y in model space, so game yaw 0 (+X)
+                    // rotates the model by -90 degrees around +Z (`cast::pose`).
+                    let turn =
+                        Quat::from_rotation_z(yaw.to_radians() - std::f32::consts::FRAC_PI_2);
+                    Some(feet + turn * rest)
+                } else {
+                    drawn(node)
+                }
+            }
         }
     }
 
     /// How far `id`'s drawn head has dropped below its height at rest
-    /// (metres), where its `camerahook` is the body's own and so stays at
-    /// the standing head height whatever the pose. `drawn` is where a node
-    /// of the body is drawn.
+    /// (metres). `drawn` is where a node of the body is drawn.
     pub fn head_drop(&self, id: SimId, drawn: impl Fn(Entity) -> Option<Vec3>) -> Option<f32> {
         let body = &self.members.get(&id)?.as_ref()?.body;
-        let Some(CameraHook::Own(_)) = body.camera else {
-            return None;
-        };
+        body.camera?;
         Some(drawn(body.root)?.z + body.head_height()? - drawn(body.head_node?)?.z)
     }
 
@@ -3708,6 +3745,7 @@ impl Cast {
             look,
             doll,
             camera: None,
+            facing: None,
             bullets: [None; 2],
             height: None,
             head_node: None,
@@ -3808,9 +3846,10 @@ impl Cast {
             Location::ALL.map(|location| spot(location).nodes.iter().find_map(|name| index(name))),
             index(UPPER_TORSO),
         );
-        body.camera = node(hooks::CAMERA_HOOK)
-            .map(CameraHook::Own)
-            .or_else(|| hung_camera(body.model, scene, models).map(CameraHook::Hung));
+        body.camera = node(hooks::CAMERA_HOOK).map(CameraHook::Own).or_else(|| {
+            hung_camera(body.model, scene, models)
+                .map(|(node, rest)| CameraHook::Hung { node, rest })
+        });
         body.bullets = BULLET_NODES.map(node);
         body.height = model_height(body.model, scene);
         let head = spot(Location::Head)
@@ -6123,8 +6162,10 @@ fn place<T: Transforms>(
             // the body turns at `body.root` instead.
             let turn_root = !shown.is_empty() || facing.is_some();
             let faces = facing.or(figure.yaw()).unwrap_or(0.0);
+            let facing_deg = faces + figure.rising_turn(ms);
+            body.facing = Some(facing_deg);
             let yaw = if turn_root {
-                (faces + figure.rising_turn(ms)).to_radians()
+                facing_deg.to_radians()
             } else {
                 0.0
             };
@@ -6573,6 +6614,7 @@ fn place<T: Transforms>(
             // KOTOR models face +Y: yaw 0 (+X) is a quarter turn back. One
             // that leans with the floor is turned to it (`ground_lean`).
             let faces = figure.yaw().unwrap_or(at.view[1]);
+            body.facing = Some(faces);
             let (stands, leans) = clips
                 .lean
                 .as_mut()

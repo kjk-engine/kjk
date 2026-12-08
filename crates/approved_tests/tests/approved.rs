@@ -882,7 +882,7 @@ fn held_node_straightened() {
     #[cfg(not(feature = "rig"))]
     println!("held_node_straightened skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("held node straightened", &kjk::probes::straightened(), 3);
+    probed("held node straightened", &kjk::probes::straightened(), 5);
 }
 
 /// A companion whose template no module of the session ships, drawn from
@@ -9178,10 +9178,11 @@ fn tsl_armour_body_letters() {
 /// which has a head. With a TSL install (else skipped), she wears these
 /// bodies. With nothing on she wears `p_handmaidenba` from row 638. In the
 /// basic clothes (`g_a_clothes01`, letter B) she wears her own clothes,
-/// `p_handmaidenbb`. In a Jedi robe (`a_robe_02`, letter I) she wears
-/// row 638's `pfbim`. In her mother's robe (`a_robe_x01`, letter N) her
-/// row names her own clothes, so she wears `p_handmaidenbb` (proposed
-/// 2026-11-19, issue 584).
+/// `p_handmaidenbb` (and dark-side row 669 wears `p_handmaidenbd`), because
+/// row 638's `modelb` redirects back to 454. In a Jedi robe (`a_robe_02`,
+/// letter I) she wears row 638's `pfbim`. In a Master robe (`a_robe_x01`,
+/// letter N) row 638's `modeln` is a plain model (`pfbnm`), so both row 454
+/// and row 669 follow `modela = &638` and wear `pfbnm`.
 #[test]
 fn tsl_appearance_redirects() {
     let discovery = discovery();
@@ -9191,15 +9192,17 @@ fn tsl_appearance_redirects() {
     }
     let install = module_source(&discovery, vfs::Game::Kotor2, "152har").expect("it opens");
     let mut tables = asset_odyssey::tables::Tables::default();
-    for (item, appearance, body) in [
-        (None, 638, "p_handmaidenba"),
-        (Some("g_a_clothes01"), 454, "p_handmaidenbb"),
-        (Some("a_robe_02"), 638, "pfbim"),
-        (Some("a_robe_x01"), 454, "p_handmaidenbb"),
+    for (start, item, appearance, body) in [
+        (454, None, 638, "p_handmaidenba"),
+        (454, Some("g_a_clothes01"), 454, "p_handmaidenbb"),
+        (454, Some("a_robe_02"), 638, "pfbim"),
+        (454, Some("a_robe_x01"), 638, "pfbnm"),
+        (669, Some("g_a_clothes01"), 669, "p_handmaidenbd"),
+        (669, Some("a_robe_x01"), 638, "pfbnm"),
     ] {
         let look = asset_odyssey::creature::resolve_appearance(
             &install,
-            454,
+            start,
             item.map(str::to_string),
             &mut tables,
         )
@@ -9207,7 +9210,7 @@ fn tsl_appearance_redirects() {
         assert_eq!(
             (look.appearance, look.body.as_str()),
             (appearance, body),
-            "{item:?}"
+            "row {start} + {item:?}"
         );
     }
 }

@@ -1377,3 +1377,95 @@ fn negative_and_utf8_safety_regressions() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn gff_add_field_path_and_empty_resref() {
+    let root = make_temp_root("gff_path_empty_resref");
+    let install_dir = root.join("install");
+    write_fixture_files(&install_dir, &[("chitin.key", &empty_chitin_key())]);
+    let index = DirIndex::build(&install_dir).expect("index");
+    let resolver = Resolver::base(Game::Kotor2, &index, TextureQuality::High).expect("resolver");
+    let world = BaseWorld {
+        index: &index,
+        resolver: &resolver,
+        mount: None,
+    };
+    let mod_dir = root.join("mod_path");
+    let gff = Gff {
+        file_type: *b"DLG ",
+        root: GffStruct {
+            id: 0xFFFF_FFFF,
+            fields: vec![
+                GffField {
+                    label: b"EntryList".to_vec(),
+                    value: GffValue::List(Vec::new()),
+                },
+                GffField {
+                    label: b"EndConversation".to_vec(),
+                    value: GffValue::ResRef(b"old_script".to_vec()),
+                },
+            ],
+        },
+    };
+    let gff_bytes = gff.write();
+    let ini = br#"[Settings]
+FileExists=1
+LookupGameNumber=2
+
+[GFFList]
+File0=test_path.dlg
+
+[test_path.dlg]
+!Destination=Override
+!ReplaceFile=1
+EndConversation=
+AddField0=add_entry
+
+[add_entry]
+FieldType=Struct
+Path=EntryList
+TypeId=0
+AddField0=child_resref
+
+[child_resref]
+FieldType=ResRef
+Path=EntryList
+Label=VO_ResRef
+Value=
+"#;
+    write_fixture_files(
+        &mod_dir,
+        &[
+            ("tslpatchdata/changes.ini", ini),
+            ("tslpatchdata/test_path.dlg", &gff_bytes),
+        ],
+    );
+    let out = run_mod(&world, &mod_dir, None).expect("Path= and empty ResRef patch succeeds");
+    let patched = Gff::parse(
+        out.files
+            .get("override/test_path.dlg")
+            .expect("patched dlg present"),
+    )
+    .expect("patched dlg parses");
+    let end_conv = patched
+        .root
+        .fields
+        .iter()
+        .find(|f| f.label == b"EndConversation")
+        .expect("EndConversation field");
+    assert_eq!(end_conv.value, GffValue::ResRef(Vec::new()));
+    let entry_list = patched
+        .root
+        .fields
+        .iter()
+        .find(|f| f.label == b"EntryList")
+        .expect("EntryList field");
+    let GffValue::List(items) = &entry_list.value else {
+        panic!("expected EntryList");
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].fields.len(), 1);
+    assert_eq!(items[0].fields[0].label, b"VO_ResRef");
+    assert_eq!(items[0].fields[0].value, GffValue::ResRef(Vec::new()));
+    let _ = fs::remove_dir_all(&root);
+}

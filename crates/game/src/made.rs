@@ -627,7 +627,8 @@ impl Made {
                     .ok_or(format!("{template}: no item model"))?;
             let parsed =
                 viewer::parsed(resolver, &model)?.ok_or(format!("{template}: no model {model}"))?;
-            let ir = asset_odyssey::model::ModelIr::from_model(&parsed);
+            let mut ir = asset_odyssey::model::ModelIr::from_model(&parsed);
+            strip_floor_saber_planes(&mut ir);
             let models = vec![Placed {
                 facing: lying.yaw.to_radians(),
                 attach: Some(asset_odyssey::item::ground_turn(turn)),
@@ -1799,4 +1800,19 @@ pub fn light_mines(
         }
         !found
     });
+}
+
+/// Drops saber-textured blade/slash planes from a weapon placed on the floor
+/// (`load_floor_item`) so dropped lightsabers and modded vibroweapons with
+/// `FLAG_SABER` slash planes lie unlit on the ground.
+fn strip_floor_saber_planes(ir: &mut asset_odyssey::model::ModelIr) {
+    let textures: Vec<String> = ir.saber_textures().map(str::to_string).collect();
+    if !textures.is_empty() {
+        ir.meshes.retain(|mesh| {
+            !mesh
+                .texture
+                .as_ref()
+                .is_some_and(|texture| textures.contains(texture))
+        });
+    }
 }

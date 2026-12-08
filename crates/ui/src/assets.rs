@@ -803,10 +803,17 @@ impl GuiAssets {
         Ok((gui, dock))
     }
 
-    /// The name the campaign's own layout for `name` has: `name` where the
-    /// campaign has a layout of that name, else the name KOTOR 2 gives it
-    /// (`skin::moved`).
+    /// The name the campaign's own layout for `name` has: in KOTOR 2 prefer
+    /// its `_p` layout (`skin::moved`) first so a stray bare layout cannot
+    /// hide KOTOR 2's own (e.g. `galaxymap_p.gui` with M4-78); otherwise `name`
+    /// where the campaign has one, else `skin::moved`.
     fn own_layout_name(&self, name: &str) -> String {
+        if self.game == Game::Kotor2 {
+            let moved = skin::moved(name);
+            if self.resolver.find(&moved, ResType::GUI).is_some() {
+                return moved;
+            }
+        }
         if self.resolver.find(name, ResType::GUI).is_some() {
             name.to_string()
         } else {
