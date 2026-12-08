@@ -438,8 +438,7 @@ engine_api = "0.2"
             chunk_index: 0,
             data: bad_data,
         })
-        .err()
-        .expect("tampered chunk must fail immediately");
+        .expect_err("tampered chunk must fail immediately");
     assert!(matches!(
         tamper_err,
         SyncTransferError::ChunkTampered { chunk_index: 0, .. }
