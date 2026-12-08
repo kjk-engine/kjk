@@ -732,6 +732,7 @@ impl CompiledView {
 
 /// Outcome of one [`ViewGuest::step`] call.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum ViewStepResult {
     Ok(ViewFrameOutput),
     Fault(ModFault),
