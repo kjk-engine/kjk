@@ -1,0 +1,477 @@
+//! The round clock (spec section 1.1).
+//!
+//! Each character in classic combat runs its own 3-second round. When a
+//! round begins, the module takes the front action of the queue and rolls
+//! every attack of the round at once. The blows then land at their hit
+//! moments, spread over the first 1.5 seconds. Two characters who fight
+//! each other in melee start their rounds 1.5 seconds apart, so their
+//! swings alternate.
+
+use mod_abi::NO_ID;
+use mod_abi::sim_v7::{
+    SimActorSummary, SimCmdDealCombatBlow, actor_flags, blow_flags, cc_flags, combatant_flags,
+    exchange_flags, feedback_kind, relation, sim_cmd,
+};
+
+use crate::ai_bridge;
+use crate::autopause::{self, Pending, Triggers};
+use crate::cmd;
+use crate::d20::{self, Mitigation, RoundInput, Side, outcome};
+use crate::host;
+use crate::state::{ActorState, Blow, MOST_BLOWS, Slot, blow_bits, flags, kind, slot_flags};
+
+/// A character who is stunned, paralyzed, asleep, knocked down, held or
+/// choked starts no round.
+const HELPLESS: u32 = cc_flags::STUNNED
+    | cc_flags::PARALYZED
+    | cc_flags::SLEEP
+    | cc_flags::FLOORED
+    | cc_flags::GRIPPED
+    | cc_flags::CHOKE
+    | cc_flags::WHIRLWIND;
+
+/// How long a stun from Critical Strike or Sniper Shot lasts: 6 seconds.
+const STUN_MS: u64 = 6000;
+
+/// What one step of the combat tick knows besides the characters.
+pub struct Cx {
+    pub now: u64,
+    pub game: u8,
+    pub difficulty: u8,
+    pub party_pct: u16,
+    pub enemy_pct: u16,
+    pub in_combat: bool,
+    pub triggers: Triggers,
+    pub auto_requeue: bool,
+    pub full_log: bool,
+}
+
+/// Runs one step of the character `id` with the side bits `side`.
+/// `others` lists every character of the area with its side bits.
+pub fn tick_actor(cx: &Cx, id: u32, side: u16, others: &[(u32, u16)], pause: &mut Pending) {
+    let Some(before) = ActorState::load(id) else {
+        return;
+    };
+    let Some(summary) = host::summary(id) else {
+        return;
+    };
+    let mut st = before;
+    step(cx, id, side, &summary, others, &mut st, pause);
+    st.store(id, Some(&before));
+}
+
+fn step(
+    cx: &Cx,
+    id: u32,
+    side: u16,
+    me: &SimActorSummary,
+    others: &[(u32, u16)],
+    st: &mut ActorState,
+    pause: &mut Pending,
+) {
+    let party = side & combatant_flags::PARTY != 0;
+    let player = side & combatant_flags::PLAYER_CONTROLLED != 0;
+    // A character who is down or dead loses its queue and its round.
+    if me.life != 0 {
+        if party && me.life == 2 && !st.has(flags::DOWN_SEEN) {
+            st.set(flags::DOWN_SEEN, true);
+            if cx.triggers.party_down {
+                pause.raise(autopause::PARTY_DOWN);
+            }
+        }
+        st.clear_queue();
+        st.set(flags::IN_ROUND, false);
+        st.blows_len = 0;
+        return;
+    }
+    st.set(flags::DOWN_SEEN, false);
+    let hostile = side & combatant_flags::HOSTILE != 0;
+    if hostile && !st.has(flags::SIGHTED) && spotted(id, side, others) {
+        st.set(flags::SIGHTED, true);
+        if cx.triggers.enemy_sighted {
+            pause.raise(autopause::ENEMY_SIGHTED);
+        }
+    }
+
+    // A move goes at once, also in the middle of a round. The character
+    // walks away, so the blows of its round that have not landed are lost.
+    if st.front().is_some_and(|slot| slot.kind == kind::MOVE) {
+        let slot = st.pop().unwrap_or_default();
+        cmd::walk_to(id, slot.point_m());
+        st.start_nav();
+        st.blows_len = 0;
+        return;
+    }
+    let moving = me.actor_flags & actor_flags::MOVING != 0;
+    st.follow_nav(moving);
+    // The player walking the leader by hand empties its queue.
+    if player && moving && !st.has(flags::NAV) && st.queue_len > 0 {
+        st.clear_queue();
+        st.set(flags::AUTO_ATTACK, false);
+    }
+    use_free_item(id, st);
+
+    let round_ms = crate::rules().round_ms;
+    if st.has(flags::IN_ROUND) {
+        deliver(cx, id, me, st);
+        if cx.now < st.round_start_ms + round_ms {
+            return;
+        }
+        end_round(cx, id, side, st, pause);
+    }
+    if cx.now < st.next_round_ms || me.cc_flags & HELPLESS != 0 {
+        return;
+    }
+    start_round(cx, id, side, me, others, st);
+}
+
+/// Uses an item from the inventory screen at once, if the character has
+/// not used one in this round yet. Otherwise the item waits for the next
+/// round.
+fn use_free_item(id: u32, st: &mut ActorState) {
+    let Some(slot) = st.front() else {
+        return;
+    };
+    if slot.kind != kind::ITEM
+        || slot.flags & slot_flags::FREE == 0
+        || st.has(flags::FREE_ITEM_USED)
+    {
+        return;
+    }
+    st.pop();
+    if let Some(item) = host::first_consumable(id, slot.row as u8) {
+        let target = if slot.target == NO_ID {
+            id
+        } else {
+            slot.target
+        };
+        cmd::use_item(id, target, item.item_id, item.spell_row);
+        st.set(flags::FREE_ITEM_USED, true);
+    }
+}
+
+/// Deals every blow whose hit moment has come.
+fn deliver(cx: &Cx, id: u32, me: &SimActorSummary, st: &mut ActorState) {
+    let elapsed = cx.now.saturating_sub(st.round_start_ms);
+    let mut kept = 0;
+    for i in 0..usize::from(st.blows_len) {
+        let blow = st.blows[i];
+        if u64::from(blow.due_ms) <= elapsed {
+            deal(cx, id, me, st.round_target, &blow);
+        } else {
+            st.blows[kept] = blow;
+            kept += 1;
+        }
+    }
+    for blow in &mut st.blows[kept..] {
+        *blow = Blow::default();
+    }
+    st.blows_len = kept as u8;
+}
+
+/// Deals one rolled blow. The module already applied the target's
+/// immunities, shield, resistances and the difficulty, so the host takes
+/// the damage as it is.
+fn deal(cx: &Cx, id: u32, me: &SimActorSummary, target: u32, blow: &Blow) {
+    let mut flags = blow_flags::WEAPON_LIKE
+        | blow_flags::TRIGGERS_SHIELDS
+        | blow_flags::STAGES_DEATH
+        | blow_flags::MITIGATED;
+    if blow.flags & blow_bits::CRIT != 0 {
+        flags |= blow_flags::CRIT_CONFIRMED;
+    }
+    if blow.flags & blow_bits::SNEAK != 0 {
+        flags |= blow_flags::SNEAK_APPLIED;
+    }
+    host::emit(&SimCmdDealCombatBlow {
+        kind: sim_cmd::DEAL_COMBAT_BLOW,
+        flags,
+        attacker: id,
+        target,
+        damage: i32::from(blow.damage).min(crate::rules().max_blow),
+        roll_bonus: blow.roll_bonus,
+        target_dc: i16::from(blow.defense),
+        damage_type: blow.damage_type,
+        outcome: blow.outcome,
+        delivery: if blow.hand == 0 {
+            me.main_delivery
+        } else {
+            me.off_delivery
+        },
+        roll_d20: blow.d20,
+        shield_drain: blow.shield_drain,
+        ..SimCmdDealCombatBlow::default()
+    });
+    let landed = matches!(
+        blow.outcome,
+        outcome::HIT | outcome::CRITICAL | outcome::AUTOMATIC
+    );
+    if landed && blow.flags & blow_bits::STUN != 0 {
+        cmd::stun(target, STUN_MS);
+    }
+    let shown = match blow.outcome {
+        outcome::MISS => Some(feedback_kind::MISS),
+        outcome::DEFLECTED => Some(feedback_kind::DEFLECT),
+        outcome::CRITICAL => Some(feedback_kind::CRIT),
+        _ => None,
+    };
+    if let Some(shown) = shown {
+        cmd::feedback(target, shown, i32::from(blow.damage));
+    }
+    if landed || cx.full_log {
+        cmd::log_attack(
+            id,
+            target,
+            [
+                i32::from(blow.d20),
+                i32::from(blow.roll_bonus),
+                i32::from(blow.defense),
+                i32::from(blow.outcome),
+                i32::from(blow.damage),
+                i32::from(blow.flags & blow_bits::CRIT != 0),
+            ],
+        );
+    }
+}
+
+/// Ends the round that began at `round_start_ms`. The character's next
+/// round may begin 3 seconds after this one began.
+fn end_round(cx: &Cx, id: u32, side: u16, st: &mut ActorState, pause: &mut Pending) {
+    let player = side & combatant_flags::PLAYER_CONTROLLED != 0;
+    st.set(flags::IN_ROUND, false);
+    st.set(flags::FREE_ITEM_USED, false);
+    st.blows_len = 0;
+    st.rounds = st.rounds.wrapping_add(1);
+    st.next_round_ms = st.round_start_ms + crate::rules().round_ms;
+    if st.has(flags::FROM_SCRIPT) {
+        // An attack from the script goes on until its target falls. Every
+        // other action from the script lasts one round.
+        let target_down = host::summary(st.round_target).is_none_or(|s| s.life != 0);
+        if st.round_kind != kind::ATTACK || target_down {
+            ai_bridge::completed(id);
+            st.set(flags::FROM_SCRIPT, false);
+        }
+    }
+    if !player {
+        ai_bridge::end_round(id);
+    }
+    if player && side & combatant_flags::PARTY != 0 && cx.in_combat && cx.triggers.round_end {
+        pause.raise(autopause::ROUND_END);
+    }
+}
+
+/// Whether a living party member can see the hostile character `id`
+/// within the distance of the "enemy sighted" pause.
+pub fn spotted(id: u32, side: u16, others: &[(u32, u16)]) -> bool {
+    ai_bridge::nearest_foe(id, side, others, crate::rules().sighted_cm).is_some()
+}
+
+/// Whether `target` is a living foe of `id`.
+fn living_foe(id: u32, target: u32) -> bool {
+    target != NO_ID
+        && target != id
+        && host::summary(target).is_some_and(|s| s.life == 0)
+        && host::relation(id, target) == relation::HOSTILE
+}
+
+/// The action the round runs: the front of the queue, then the action of
+/// the character's script, then another attack on its target.
+fn next_action(
+    cx: &Cx,
+    id: u32,
+    side: u16,
+    others: &[(u32, u16)],
+    st: &mut ActorState,
+) -> Option<Slot> {
+    if let Some(slot) = st.front() {
+        return Some(slot);
+    }
+    let player = side & combatant_flags::PLAYER_CONTROLLED != 0;
+    if !player && let Some(slot) = ai_bridge::script_action(id) {
+        st.push(slot);
+        return Some(slot);
+    }
+    let keeps_attacking = st.has(flags::AUTO_ATTACK) && (cx.auto_requeue || !player);
+    if !keeps_attacking && player {
+        return None;
+    }
+    if !living_foe(id, st.target) {
+        let reach = crate::rules().sighted_cm;
+        st.target = ai_bridge::nearest_foe(id, side, others, reach).unwrap_or(NO_ID);
+        if st.target == NO_ID {
+            return None;
+        }
+        st.set(flags::AUTO_ATTACK, true);
+    }
+    let slot = Slot {
+        flags: slot_flags::AUTO,
+        ..Slot::attack(st.target)
+    };
+    st.push(slot);
+    Some(slot)
+}
+
+fn start_round(
+    cx: &Cx,
+    id: u32,
+    side: u16,
+    me: &SimActorSummary,
+    others: &[(u32, u16)],
+    st: &mut ActorState,
+) {
+    let Some(slot) = next_action(cx, id, side, others, st) else {
+        return;
+    };
+    match slot.kind {
+        kind::ATTACK | kind::FEAT => attack_round(cx, id, side, me, slot, st),
+        kind::POWER => {
+            st.pop();
+            cmd::cast(id, slot.target, slot.point_m(), slot.row);
+            begin(cx, id, slot.target, kind::POWER, slot, st);
+        }
+        kind::ITEM if slot.flags & slot_flags::FREE == 0 => {
+            st.pop();
+            if let Some(item) = host::first_consumable(id, slot.row as u8) {
+                let target = if slot.target == NO_ID {
+                    id
+                } else {
+                    slot.target
+                };
+                cmd::use_item(id, target, item.item_id, item.spell_row);
+                begin(cx, id, NO_ID, kind::ITEM, slot, st);
+            }
+        }
+        kind::SWAP => {
+            st.pop();
+            cmd::swap_weapons(id);
+        }
+        _ => {}
+    }
+}
+
+/// Starts a round of the action `slot` at the current time.
+fn begin(cx: &Cx, id: u32, target: u32, round_kind: u8, slot: Slot, st: &mut ActorState) {
+    st.set(flags::IN_ROUND, true);
+    st.set(flags::FROM_SCRIPT, slot.flags & slot_flags::SCRIPT != 0);
+    st.round_start_ms = cx.now;
+    st.round_target = target;
+    st.round_kind = round_kind;
+    st.blows_len = 0;
+    cmd::combat_until(id, cx.now + crate::rules().combat_hold_ms);
+}
+
+/// A round of weapon attacks, with or without an active feat.
+fn attack_round(
+    cx: &Cx,
+    id: u32,
+    side: u16,
+    me: &SimActorSummary,
+    slot: Slot,
+    st: &mut ActorState,
+) {
+    let target = if slot.target == NO_ID {
+        st.target
+    } else {
+        slot.target
+    };
+    if !living_foe(id, target) {
+        st.pop();
+        if slot.flags & slot_flags::SCRIPT != 0 {
+            ai_bridge::failed(id);
+        }
+        if target == st.target {
+            st.target = NO_ID;
+        }
+        return;
+    }
+    let (Some(foe), Some(my_sheet), Some(foe_sheet)) =
+        (host::summary(target), host::sheet(id), host::sheet(target))
+    else {
+        return;
+    };
+    // Out of reach or out of sight: run to the target first.
+    let dist_cm = host::distance_cm(id, target).unwrap_or(i32::MAX);
+    let reach_cm = (me.main_range_m * 100.0) as i32 + 25;
+    if dist_cm > reach_cm || !host::los(id, target) {
+        if !st.has(flags::NAV) {
+            cmd::chase(id, target, (me.main_range_m * 0.9).max(0.5));
+            st.start_nav();
+        }
+        return;
+    }
+    if st.has(flags::NAV) {
+        cmd::stop(id);
+        st.set(flags::NAV | flags::MOVED, false);
+    }
+    // The melee stagger: the second fighter of a duel starts 1.5 seconds
+    // after the first.
+    let melee = !d20::wields_ranged(&my_sheet) && !d20::wields_ranged(&foe_sheet);
+    if melee && let Some(other) = ActorState::load(target) {
+        let start = other.round_start_ms + crate::rules().stagger_ms;
+        let dueling = other.has(flags::IN_ROUND) && other.round_target == id;
+        if dueling && other.round_start_ms <= cx.now && cx.now < start {
+            st.next_round_ms = start;
+            return;
+        }
+    }
+    st.pop();
+    let feat = (slot.kind == kind::FEAT)
+        .then(|| d20::feat_of(slot.row))
+        .flatten()
+        .filter(|feat| {
+            feat.ranged == d20::wields_ranged(&my_sheet) && host::has_feat(id, slot.row)
+        });
+    let target_party = foe.actor_flags & actor_flags::IN_PARTY != 0;
+    let pct = if target_party {
+        cx.party_pct
+    } else {
+        cx.enemy_pct
+    };
+    let att = Side {
+        id,
+        summary: me,
+        sheet: &my_sheet,
+    };
+    let def = Side {
+        id: target,
+        summary: &foe,
+        sheet: &foe_sheet,
+    };
+    let feat_row = if feat.is_some() { slot.row } else { u16::MAX };
+    let anim = host::round_anim(id, target, feat_row, (st.rounds & 0xFF) as u8);
+    let input = RoundInput {
+        game: cx.game,
+        feat,
+        dist_cm,
+        apr_cap: crate::rules().apr_cap[usize::from(cx.game.min(1))],
+        no_crits: target_party && cx.difficulty == 0,
+        unaware: foe.combat_until_ms <= cx.now,
+        first_hit_ms: anim.map_or(0, |a| a.hit_ms),
+    };
+    let mut mitigation = Mitigation::of(&def, cx.game, pct);
+    let round = d20::roll_round(&att, &def, &input, &mut mitigation);
+
+    begin(cx, id, target, slot.kind, slot, st);
+    st.blows[..round.len].copy_from_slice(&round.blows[..round.len]);
+    st.blows_len = round.len.min(MOST_BLOWS) as u8;
+    st.engaged_with = target;
+    st.target = target;
+    if side & combatant_flags::PARTY != 0 {
+        st.set(flags::AUTO_ATTACK, true);
+    }
+    if me.target_id != target {
+        cmd::set_target(id, target);
+    }
+    cmd::combat_until(target, cx.now + crate::rules().combat_hold_ms);
+    if round.mods.defense != 0 {
+        cmd::defense_penalty(id, round.mods.defense as i16, crate::rules().round_ms);
+    }
+    let first_hit = round.blows[0].due_ms;
+    let bolt = if d20::wields_ranged(&my_sheet) {
+        exchange_flags::RANGED_BOLT
+    } else {
+        0
+    };
+    let (swing, answer) = anim.map_or((u16::MAX, u16::MAX), |a| (a.swing_row, a.answer_row));
+    cmd::exchange(id, target, swing, answer, first_hit, bolt);
+}

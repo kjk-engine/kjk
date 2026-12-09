@@ -1,0 +1,81 @@
+# The HUD of classic KOTOR combat, as a layer on the game's own mipc28x6
+# HUD. The HUD already shows KOTOR's queue, its clear buttons and its pause
+# banner while a switchable combat mode is on. This layer fills them from
+# the mod's view module through the UI data bus.
+#
+# The layer edits only the tags that the HUD screen itself names for the
+# classic combat controls. A tag that the game's HUD does not have would
+# make the whole layer fail, so the action bar columns and the target
+# columns stay as the game draws them. PR 5.6 binds them after checking
+# their tags against the KOTOR 1 and KOTOR 2 files.
+
+override = "mipc28x6"
+
+# The 4 slots of the action queue. Each shows the icon of its queued action.
+# A click on a slot cancels that action, and the actions after it move up.
+[[repeat]]
+count = 4
+
+[[repeat.control]]
+tag = "LBL_QUEUE#"
+bind_icon = "mod:kjk.kotor.classic_rtwp:queue#"
+on_press = "view:rtwp_queue_cancel:#"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+# Clear One cancels the action at the front of the queue.
+[[control]]
+tag = "BTN_CLEARONE"
+on_press = "view:rtwp_queue_cancel:0"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+# Clear All empties the queue, drops the target and stops the automatic
+# attack.
+[[control]]
+tag = "BTN_CLEARALL"
+on_press = "kjk.kotor.classic_rtwp:queue_clear"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+# The banner over the HUD reads why the game paused.
+[[control]]
+tag = "LBL_CMBTMODEMSG"
+bind_text = "mod:kjk.kotor.classic_rtwp:banner"
+
+# How far the controlled character's current round has gone.
+[[control]]
+tag = "PB_RTWP_ROUND"
+kind = "progress"
+left = 300
+top = 486
+width = 200
+height = 6
+color = "color.rtwp.round"
+bind_progress = "mod:kjk.kotor.classic_rtwp:round"
+bind_visible = "mod:kjk.kotor.classic_rtwp:in_combat"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+# The marker over the character that the cursor is on. The view module
+# moves it each frame and picks its icon: attack, talk, use or move.
+[[control]]
+tag = "LBL_RTWP_RETICLE"
+kind = "label"
+left = 0
+top = 0
+width = 32
+height = 32
+bind_icon = "mod:kjk.kotor.classic_rtwp:reticle_icon"
+bind_pos = "mod:kjk.kotor.classic_rtwp:reticle"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+# The number of queued actions, written beside the queue.
+[[control]]
+tag = "LBL_RTWP_QUEUED"
+kind = "label"
+left = 270
+top = 470
+width = 24
+height = 16
+font = "font.small"
+align = "centre middle"
+text_color = "color.rtwp.round"
+bind_text = "mod:kjk.kotor.classic_rtwp:queue_count"
+when_mode_active = "kjk.kotor.classic_rtwp"

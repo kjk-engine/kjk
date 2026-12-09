@@ -1,0 +1,759 @@
+//! PR 5.5: the mod `kjk.kotor.classic_rtwp`, classic KOTOR combat with real
+//! time and pause, as a playable vertical slice that can be switched on and
+//! off in the middle of a fight.
+//!
+//! The tests build the mod's two WASM modules from `mods/kotor-classic-rtwp`
+//! and load the mod the way a profile loads it. Where the Rust target
+//! `wasm32-unknown-unknown` is missing, they pass without running
+//! (`approved_tests::build_wasm`).
+
+#![cfg(all(feature = "wasm", feature = "script-mods"))]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use fmt_odyssey::gui::{Control, Gui};
+use mod_abi::view::{
+    ViewEntity, ViewFrameInfo, ViewPointerState, ViewScreenPoint, ViewUiEvent, WorldPickResult,
+    cursor_icon, cursor_mode, entity_flags, frame_flags, pick_flags, pick_kind, pick_object_kind,
+    pointer_buttons, pointer_flags, screen_flags, ui_event_kind,
+};
+use record::pkg::{Compression, KjkmArchive, ModSource};
+use record::{ActionPausePolicy, ModInputKind, ModManifest, SolvedMod};
+use script_ncs::vm::ObjectId;
+use session::mod_hooks;
+use sim::action::Action;
+use sim::combat::Outcome;
+use sim::hooks::ModHooks;
+use sim::script::actions::{Action as ScriptAction, Queued};
+use sim::{Level, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput, TickRate, step};
+use wasm_host::{
+    CompiledView, Host, ViewBusValue, ViewFrameInput, ViewFrameOutput, ViewGuest, ViewGuestConfig,
+    ViewStepResult, validate_view,
+};
+
+const MOD_ID: &str = "kjk.kotor.classic_rtwp";
+
+/// The mod's files besides its two modules.
+const MOD_FILES: [&str; 6] = [
+    "mod.toml",
+    "rules/rtwp.toml",
+    "text/strings.toml",
+    "ui/mipc28x6.toml",
+    "ui/tokens.json",
+    "scripts/rtwp_events.rhai",
+];
+const SIM_MODULE: &str = "kotor_classic_rtwp.wasm";
+const VIEW_MODULE: &str = "kotor_classic_rtwp_view.wasm";
+
+/// The world's component tables of the mod, in the order `mod.toml`
+/// declares them.
+const COMP_ACTOR: usize = 0;
+const COMP_HUD: usize = 1;
+
+/// The input tags of `mod.toml`.
+const QUEUE_PUSH: u16 = 1;
+const QUEUE_CANCEL: u16 = 2;
+
+/// The `rtwp_actor` flag of a round that runs the front action of the
+/// character's NWScript queue.
+const FROM_SCRIPT: u32 = 1 << 5;
+
+/// The mod folder with both modules built and copied beside `mod.toml`,
+/// once per test binary.
+fn built() -> Option<&'static Path> {
+    static BUILT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let source = approved_tests::workspace().join("mods/kotor-classic-rtwp");
+            let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("classic-rtwp");
+            let target = scratch.join("target");
+            let modules = approved_tests::build_wasm(&source.join("wasm"), &target)?;
+            approved_tests::build_wasm(&source.join("view_wasm"), &target)?;
+            let root = scratch.join("mod");
+            let copies = MOD_FILES
+                .iter()
+                .map(|file| (source.join(file), root.join(file)))
+                .chain(
+                    [SIM_MODULE, VIEW_MODULE]
+                        .iter()
+                        .map(|module| (modules.join(module), root.join(module))),
+                );
+            for (from, to) in copies {
+                std::fs::create_dir_all(to.parent().expect("a folder")).expect("mod folder");
+                std::fs::copy(&from, &to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
+            }
+            Some(root)
+        })
+        .as_deref()
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn solved(root: &Path) -> Vec<SolvedMod> {
+    vec![SolvedMod {
+        manifest: ModManifest::from_file(&root.join("mod.toml")).expect("the manifest parses"),
+        root: root.to_path_buf(),
+        profile_index: None,
+    }]
+}
+
+/// The mod's hooks, components, inputs and settings, as a profile with only
+/// this mod builds them.
+fn profile(root: &Path) -> Arc<dyn ModHooks> {
+    let solved = solved(root);
+    let indices = record::sim_mod_indices(&solved);
+    let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices).expect("inputs");
+    let components =
+        mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
+    let modules = mod_hooks::wasm_mods_with_indices(&solved, &indices).expect("modules");
+    let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
+    let mut book = rules::RuleBook::defaults();
+    book.apply_mod_toml(&read(&root.join("rules/rtwp.toml")), MOD_ID)
+        .expect("the rules apply");
+    let mods =
+        mod_hooks::hooks_of_full(&book, &modules, &|_, _| None, [5; 32], &inputs, &components)
+            .expect("the modules load")
+            .with_state_metadata(kv, Vec::new())
+            .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices));
+    Arc::new(mods)
+}
+
+/// A world that steps on the authority at the default tick rate.
+struct Run {
+    world: SimWorld,
+    tick: u64,
+    last: Snapshot,
+}
+
+impl Run {
+    /// The crowd fight of `sim::timing::crowd`: 4 players who cannot die
+    /// and 2 hostile Jedi, with the mod loaded when `mods` is given.
+    fn crowd(level: &Level, start: &Snapshot, mods: Option<Arc<dyn ModHooks>>) -> Run {
+        let world = SimWorld::from_snapshot(start, level.clone().with_mods(mods)).expect("world");
+        Run {
+            world,
+            tick: start.tick,
+            last: start.clone(),
+        }
+    }
+
+    fn step(&mut self, input: &TickInput) -> &Snapshot {
+        self.tick += 1;
+        let dt = TickRate::default().msec(self.tick);
+        self.last = step(&mut self.world, self.tick, input, dt, StepReason::Authority);
+        &self.last
+    }
+
+    fn act(&mut self, action: Action) -> &Snapshot {
+        let mut input = TickInput::default();
+        input.act(Seat(0), action);
+        self.step(&input)
+    }
+
+    /// Steps `n` times without input. A pause from the mod ends at once,
+    /// so that the fight goes on.
+    fn idle(&mut self, n: usize) -> &Snapshot {
+        for _ in 0..n {
+            if self.last.paused_by.is_some() {
+                self.act(Action::Resume);
+            } else {
+                self.step(&TickInput::default());
+            }
+        }
+        &self.last
+    }
+
+    fn row(&self, id: SimId) -> Option<Vec<u8>> {
+        self.world
+            .mod_components()
+            .get(COMP_ACTOR, id)
+            .map(<[u8]>::to_vec)
+    }
+
+    fn rows(&self, table: usize) -> usize {
+        self.world.mod_components().table_len(table)
+    }
+}
+
+fn switch(active: bool) -> Action {
+    Action::SetModMode {
+        mod_index: 0,
+        active,
+    }
+}
+
+fn mod_action(tag: u16, payload: Vec<u8>) -> Action {
+    Action::Mod {
+        mod_index: 0,
+        tag,
+        payload,
+    }
+}
+
+/// The `queue_push` payload of an attack on `target`, for the party member
+/// `member` when one is given.
+fn attack(target: u32, member: Option<SimId>) -> Vec<u8> {
+    let mut payload = vec![0u8; 20];
+    payload[0] = 1;
+    payload[4..8].copy_from_slice(&target.to_le_bytes());
+    if let Some(member) = member {
+        payload.extend(member.0.to_le_bytes());
+    }
+    payload
+}
+
+fn u16_at(row: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([row[at], row[at + 1]])
+}
+
+fn u32_at(row: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([row[at], row[at + 1], row[at + 2], row[at + 3]])
+}
+
+/// The `rtwp_actor` fields the tests read (`mods/kotor-classic-rtwp/wasm/src/state.rs`).
+fn flags(row: &[u8]) -> u32 {
+    u32_at(row, 4)
+}
+fn target(row: &[u8]) -> u32 {
+    u32_at(row, 24)
+}
+fn rounds(row: &[u8]) -> u16 {
+    u16_at(row, 36)
+}
+/// The kind and the target of each queued action.
+fn queue(row: &[u8]) -> Vec<(u8, u32)> {
+    (0..usize::from(row[38]))
+        .map(|i| (row[40 + 16 * i], u32_at(row, 44 + 16 * i)))
+        .collect()
+}
+
+/// The 4 players' bodies and the 2 hostile Jedi of the crowd.
+fn sides(snapshot: &Snapshot) -> (Vec<SimId>, Vec<SimId>) {
+    let party: Vec<SimId> = (0..4)
+        .filter_map(|seat| snapshot.body(Seat(seat)).map(|body| body.id))
+        .collect();
+    let hostiles = snapshot
+        .entities
+        .iter()
+        .filter(|entity| entity.fighter.is_some() && !party.contains(&entity.id))
+        .map(|entity| entity.id)
+        .collect();
+    (party, hostiles)
+}
+
+fn hit_points(snapshot: &Snapshot) -> Vec<Option<i32>> {
+    snapshot
+        .entities
+        .iter()
+        .map(|entity| entity.fighter.map(|fighter| fighter.hp))
+        .collect()
+}
+
+/// The hit points of every fighter together.
+fn total_hit_points(snapshot: &Snapshot) -> i32 {
+    hit_points(snapshot).into_iter().flatten().sum()
+}
+
+/// The blows the game itself struck, parried or deflected after tick `since`.
+fn blows_since(snapshot: &Snapshot, since: u64) -> usize {
+    snapshot
+        .entities
+        .iter()
+        .filter_map(|entity| entity.fighter.as_ref())
+        .flat_map(|fighter| fighter.newest())
+        .filter(|event| {
+            event.tick > since
+                && matches!(
+                    event.result,
+                    Outcome::Hit
+                        | Outcome::Critical
+                        | Outcome::Automatic
+                        | Outcome::Parried
+                        | Outcome::Deflected
+                )
+        })
+        .count()
+}
+
+/// The manifest declares the switchable combat mode, its 10 zero-time
+/// inputs, its two components and its 6 settings. The mod packs into a
+/// `.kjkmod` and reads back the same. Its rules, its HUD layer and its Rhai
+/// script load. While the mode is off, the loaded mod changes nothing in
+/// the simulation: a crowd fight with the mod runs exactly as without it.
+#[test]
+fn manifest_package_and_no_change_while_off() {
+    let Some(root) = built() else {
+        return;
+    };
+    let manifest = ModManifest::from_file(&root.join("mod.toml")).expect("manifest");
+    assert_eq!(manifest.id, MOD_ID);
+    let solved = solved(root);
+    let indices = record::sim_mod_indices(&solved);
+    let modes = mod_hooks::resolve_sim_modes(&solved, &indices).expect("sim modes");
+    assert_eq!(modes.len(), 1);
+    let mode = modes[0];
+    assert!(mode.switchable && mode.combat_action && mode.combat_ai && mode.ground_nav);
+    assert_eq!(manifest.inputs.len(), 10);
+    for input in &manifest.inputs {
+        assert!(
+            matches!(
+                input.kind,
+                ModInputKind::Action {
+                    pause_policy: ActionPausePolicy::RunZeroDt,
+                    ..
+                }
+            ),
+            "{}",
+            input.id
+        );
+    }
+    let settings: BTreeSet<&str> = manifest.settings.iter().map(|s| s.key.as_str()).collect();
+    for key in [
+        "autopause_enemy_sighted",
+        "autopause_round_end",
+        "autopause_party_down",
+        "auto_requeue",
+        "combat_log",
+        "free_item_per_round",
+    ] {
+        assert!(settings.contains(key), "{key}");
+    }
+    let components =
+        mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
+    let names: Vec<&str> = components.iter().map(|c| c.component_id.as_str()).collect();
+    assert_eq!(names, ["rtwp_actor", "rtwp_hud_sync"]);
+
+    // The packed mod reads back the same manifest and modules.
+    let files: Vec<(String, Vec<u8>)> = MOD_FILES
+        .iter()
+        .chain(&[SIM_MODULE, VIEW_MODULE])
+        .map(|file| {
+            let bytes = std::fs::read(root.join(file)).expect("a mod file");
+            (file.to_string(), bytes)
+        })
+        .collect();
+    let packed = KjkmArchive::pack_entries(&files, Compression::Deflate).expect("pack");
+    let path = root.with_file_name("classic_rtwp.kjkmod");
+    std::fs::write(&path, packed).expect("write the package");
+    let package = ModSource::open(&path).expect("open the package");
+    assert_eq!(package.manifest().expect("packed manifest"), manifest);
+    for (file, bytes) in &files {
+        assert_eq!(
+            &package.read_file(file, 1 << 24).expect(file),
+            bytes,
+            "{file}"
+        );
+    }
+
+    // The rules reach the module's init numbers.
+    let mut book = rules::RuleBook::defaults();
+    let applied = book
+        .apply_mod_toml(&read(&root.join("rules/rtwp.toml")), MOD_ID)
+        .expect("rules");
+    assert_eq!(applied, 7);
+    assert_eq!(book.mod_number(MOD_ID, "round_ms"), Some(3000.0));
+    assert_eq!(book.mod_number(MOD_ID, "stagger_ms"), Some(1500.0));
+
+    // The HUD layer applies to KOTOR's controls and adds the round bar,
+    // the reticle and the queue count.
+    let mut ui_tokens = (**ui::tokens::UiTokens::embedded()).clone();
+    ui_tokens
+        .apply_override_json(
+            MOD_ID,
+            &read(&root.join("ui/tokens.json")),
+            &mut BTreeMap::new(),
+            &mut Vec::new(),
+        )
+        .expect("the mod's tokens");
+    let hud_tags = [
+        "LBL_QUEUE0",
+        "LBL_QUEUE1",
+        "LBL_QUEUE2",
+        "LBL_QUEUE3",
+        "BTN_CLEARONE",
+        "BTN_CLEARALL",
+        "LBL_CMBTMODEMSG",
+    ];
+    let mut gui = Gui {
+        tag: "mipc28x6".into(),
+        extent: Default::default(),
+        border: None,
+        color: None,
+        alpha: None,
+        controls: hud_tags
+            .iter()
+            .map(|tag| Control {
+                tag: tag.to_string(),
+                ..Control::default()
+            })
+            .collect(),
+        unread: Vec::new(),
+    };
+    let layer = root.join("ui/mipc28x6.toml");
+    let (conflicts, errors) = ui::layout_files::apply_mod_layers(
+        &mut gui,
+        "mipc28x6",
+        &[(MOD_ID, layer.as_path())],
+        &ui_tokens.as_layout_tokens(),
+        &mut |name| Err(format!("no part {name}")),
+    );
+    assert!(conflicts.is_empty(), "{conflicts:?}");
+    assert!(errors.is_empty(), "{errors:?}");
+    for tag in ["PB_RTWP_ROUND", "LBL_RTWP_RETICLE", "LBL_RTWP_QUEUED"] {
+        assert!(gui.controls.iter().any(|c| c.tag == tag), "{tag}");
+    }
+
+    script_host::ScriptModule::load(
+        MOD_ID,
+        &read(&root.join("scripts/rtwp_events.rhai")),
+        script_host::ScriptFilter::default(),
+    )
+    .expect("the Rhai script loads");
+
+    // While the mode is off, nothing differs from a game without the mod.
+    let (level, start) = sim::timing::crowd(6, true, 0);
+    let mut plain = Run::crowd(&level, &start, None);
+    let mut modded = Run::crowd(&level, &start, Some(profile(root)));
+    for _ in 0..300 {
+        let tick = plain.tick + 1;
+        let expected = plain.step(&TickInput::default()).first_party_hash();
+        let got = modded.step(&TickInput::default()).first_party_hash();
+        assert_eq!(got, expected, "tick {tick}");
+    }
+    assert_eq!(modded.rows(COMP_ACTOR) + modded.rows(COMP_HUD), 0);
+}
+
+/// While the game is paused, the player queues an attack for the leader
+/// and one for a companion, then cancels the leader's. Each order changes
+/// only the queues: no time passes and no character moves.
+#[test]
+fn paused_queue_edits_take_no_time() {
+    let Some(root) = built() else {
+        return;
+    };
+    let (level, start) = sim::timing::crowd(6, true, 0);
+    let mut run = Run::crowd(&level, &start, Some(profile(root)));
+    let (party, hostiles) = sides(&start);
+    run.act(switch(true));
+    run.idle(5);
+    let paused = run.act(Action::Break).clone();
+    assert!(paused.paused_by.is_some());
+    let still = |snapshot: &Snapshot| {
+        snapshot
+            .entities
+            .iter()
+            .map(|entity| (entity.id, entity.position))
+            .collect::<Vec<_>>()
+    };
+
+    let foe = hostiles[0];
+    let leader = party[0];
+    let companion = party[1];
+    let leader_before = queue(&run.row(leader).expect("the leader's row")).len();
+    let companion_before = queue(&run.row(companion).expect("a companion's row")).len();
+    let orders = [
+        mod_action(QUEUE_PUSH, attack(foe.0, None)),
+        mod_action(QUEUE_PUSH, attack(foe.0, Some(companion))),
+        mod_action(QUEUE_PUSH, attack(hostiles[1].0, None)),
+        mod_action(
+            QUEUE_CANCEL,
+            vec![u8::try_from(leader_before).expect("a slot")],
+        ),
+    ];
+    for order in orders {
+        let after = run.act(order);
+        assert_eq!(after.time_ms, paused.time_ms);
+        assert_eq!(still(after), still(&paused));
+        assert!(after.paused_by.is_some());
+    }
+    let leader_queue = queue(&run.row(leader).expect("the leader's row"));
+    assert_eq!(leader_queue.len(), leader_before + 1);
+    assert_eq!(leader_queue.last(), Some(&(1, hostiles[1].0)));
+    let companion_queue = queue(&run.row(companion).expect("a companion's row"));
+    assert_eq!(companion_queue.len(), companion_before + 1);
+    assert_eq!(companion_queue.last(), Some(&(1, foe.0)));
+    assert_eq!(target(&run.row(companion).expect("row")), foe.0);
+}
+
+/// With the mode on, every fighter runs 3-second rounds whose d20 attacks
+/// change hit points. Two worlds from the same start stay identical step
+/// by step, and a world loaded from a snapshot in the middle of the fight
+/// goes on exactly as the one it was saved from.
+#[test]
+fn rounds_roll_d20_and_replay_deterministically() {
+    let Some(root) = built() else {
+        return;
+    };
+    let (level, start) = sim::timing::crowd(6, true, 0);
+    let mods = profile(root);
+    let mut a = Run::crowd(&level, &start, Some(Arc::clone(&mods)));
+    let mut b = Run::crowd(&level, &start, Some(Arc::clone(&mods)));
+    let switched = a.act(switch(true)).clone();
+    b.act(switch(true));
+    for _ in 0..400 {
+        let tick = a.tick + 1;
+        let one = a.idle(1).hash();
+        assert_eq!(b.idle(1).hash(), one, "tick {tick}");
+    }
+    assert!(total_hit_points(&a.last) < total_hit_points(&switched));
+    let (_, hostiles) = sides(&start);
+    for foe in &hostiles {
+        let row = a.row(*foe).expect("a hostile's row");
+        assert!(rounds(&row) >= 1, "{foe:?} fought no round");
+    }
+
+    let saved = a.last.clone();
+    let mut loaded = Run::crowd(&level, &saved, Some(mods));
+    for _ in 0..200 {
+        let tick = a.tick + 1;
+        let one = a.idle(1).hash();
+        assert_eq!(loaded.idle(1).hash(), one, "tick {tick}");
+    }
+}
+
+/// A hostile character whose NWScript queue holds an attack fights the
+/// character that the script names, in rounds that come from its script.
+#[test]
+fn script_queue_drives_hostile_rounds() {
+    let Some(root) = built() else {
+        return;
+    };
+    let (level, start) = sim::timing::crowd(6, true, 0);
+    let mut run = Run::crowd(&level, &start, Some(profile(root)));
+    let (party, hostiles) = sides(&start);
+    let (foe, victim) = (hostiles[0], party[3]);
+    let mut scripts = run.world.script_state().clone();
+    scripts.actions.insert(
+        foe.0,
+        vec![Queued {
+            action: ScriptAction::Attack {
+                target: ObjectId(victim.0),
+                passive: false,
+            },
+            started_ms: None,
+        }],
+    );
+    run.world.set_script_state(scripts);
+    run.act(switch(true));
+    let mut from_script = false;
+    for _ in 0..300 {
+        run.idle(1);
+        let row = run.row(foe).expect("the hostile's row");
+        from_script |= flags(&row) & FROM_SCRIPT != 0;
+    }
+    assert!(from_script, "no round came from the script");
+    assert_eq!(target(&run.row(foe).expect("row")), victim.0);
+}
+
+/// One frame of the view module with the mode on, the game paused for an
+/// enemy sighting, the cursor over a hostile character and a click on the
+/// second queue slot.
+fn view_frame(mode_on: bool, paused: bool) -> ViewFrameInput {
+    let mut hud = vec![0u8; 32];
+    hud[0] = 1;
+    hud[1] = 1;
+    hud[2] = 2;
+    hud[4] = 1;
+    hud[5] = 3;
+    hud[20..24].copy_from_slice(&1000u32.to_le_bytes());
+    hud[24..26].copy_from_slice(&3000u16.to_le_bytes());
+    let hostile = 2;
+    let picker = move |_: f32, _: f32, _: f32| WorldPickResult {
+        hit_kind: pick_kind::ACTOR,
+        entity_id: hostile,
+        object_kind: pick_object_kind::CREATURE,
+        flags: pick_flags::HOSTILE,
+        world_pos: [3.0, 0.0, 1.0],
+        ..WorldPickResult::default()
+    };
+    let projector = |_: [f32; 3]| {
+        Some(ViewScreenPoint {
+            x: 320.0,
+            y: 200.0,
+            nx: 0.4,
+            ny: 0.33,
+            depth: 3.0,
+            flags: screen_flags::IN_FRONT | screen_flags::ON_SCREEN,
+        })
+    };
+    let entity = |id: u32, side: u32| ViewEntity {
+        id,
+        flags: entity_flags::ALIVE | entity_flags::FIGHTER | side,
+        ..ViewEntity::default()
+    };
+    ViewFrameInput {
+        sim_tick: 10,
+        info: ViewFrameInfo {
+            view_ms: 2500,
+            dt_secs: 0.016,
+            alpha: 1.0,
+            own_entity: 1,
+            target_entity: hostile,
+            entity_count: 2,
+            flags: if paused { frame_flags::PAUSED } else { 0 },
+        },
+        entities: vec![
+            entity(1, entity_flags::PARTY),
+            entity(hostile, entity_flags::HOSTILE),
+        ],
+        components: BTreeMap::from([(format!("{MOD_ID}:rtwp_hud_sync"), vec![(1, hud)])]),
+        notices: vec![(MOD_ID.to_string(), 0xFF03, vec![1, 0, 0xFF, 0])],
+        pointer: ViewPointerState {
+            cursor_x: 400.0,
+            cursor_y: 300.0,
+            window_w: 800.0,
+            window_h: 600.0,
+            scale_factor: 1.0,
+            buttons_held: pointer_buttons::LEFT,
+            buttons_pressed: pointer_buttons::LEFT,
+            flags: pointer_flags::IN_WINDOW | pointer_flags::CURSOR_VISIBLE,
+            ..ViewPointerState::default()
+        },
+        ui_events_by_mod: BTreeMap::from([(
+            MOD_ID.to_string(),
+            vec![ViewUiEvent::new(
+                ui_event_kind::CLICK,
+                "rtwp_queue_cancel",
+                1,
+            )],
+        )]),
+        world_picker: Some(Arc::new(picker)),
+        projector: Some(Arc::new(projector)),
+        mode_active_mods: if mode_on {
+            BTreeSet::from([MOD_ID.to_string()])
+        } else {
+            BTreeSet::new()
+        },
+        ..ViewFrameInput::default()
+    }
+}
+
+fn view_step(view: &mut ViewGuest, input: ViewFrameInput) -> ViewFrameOutput {
+    match view.step(Arc::new(input)) {
+        ViewStepResult::Ok(out) => out,
+        ViewStepResult::Fault(fault) => panic!("the view module failed: {fault}"),
+        ViewStepResult::Disabled => panic!("the view module is disabled"),
+    }
+}
+
+/// The view module frees the cursor and shows the attack cursor over a
+/// hostile character. A left click there queues an attack, and a click on
+/// a queue slot cancels it. The module fills the queue pictures, the
+/// queue count, the round bar, the reticle and the pause banner with its
+/// reason. With the mode off, it asks for nothing.
+#[test]
+fn view_module_cursor_clicks_and_hud() {
+    let Some(root) = built() else {
+        return;
+    };
+    let bytes = std::fs::read(root.join(VIEW_MODULE)).expect("the view module");
+    let host = Host::with_cache(None).expect("wasm host");
+    let validated = validate_view(MOD_ID, &bytes).expect("a valid view module");
+    let compiled = CompiledView::compile(&host, &validated).expect("compiled");
+    let mut view = ViewGuest::new(
+        compiled,
+        ViewGuestConfig {
+            mod_id: MOD_ID.into(),
+            components: vec![format!("{MOD_ID}:rtwp_hud_sync")],
+            targets: vec![MOD_ID.into()],
+            notices: vec![MOD_ID.into()],
+            ..ViewGuestConfig::default()
+        },
+    )
+    .expect("the view guest starts");
+
+    let out = view_step(&mut view, view_frame(true, true));
+    let cursor = out.cursor.as_ref().expect("a cursor request");
+    assert_eq!(cursor.mode, cursor_mode::FREE_RMB_ORBIT);
+    assert_eq!(cursor.icon.as_deref(), Some(cursor_icon::ATTACK));
+    let icon = |name: &str| ViewBusValue::Icon(Some(name.to_string()));
+    let text = |value: &str| ViewBusValue::Text(value.to_string());
+    let expected = [
+        ("queue0", icon(cursor_icon::ATTACK)),
+        ("queue1", icon(cursor_icon::USE)),
+        ("queue2", ViewBusValue::Icon(None)),
+        ("queue_count", text("2")),
+        ("round", ViewBusValue::Ratio(1500.0, 3000.0)),
+        ("in_combat", ViewBusValue::Bool(true)),
+        ("banner", text("PAUSED: Enemy Sighted")),
+        ("reticle_icon", icon(cursor_icon::ATTACK)),
+        (
+            "reticle",
+            ViewBusValue::Vec2 {
+                x: 320.0,
+                y: 200.0,
+                visible: true,
+            },
+        ),
+    ];
+    for (key, value) in &expected {
+        assert_eq!(out.bus_writes.get(*key), Some(value), "{key}");
+    }
+    let sent: Vec<(&str, &[u8])> = out
+        .actions
+        .iter()
+        .map(|call| {
+            assert_eq!(call.target_mod_id, MOD_ID);
+            (call.input_id.as_str(), call.payload.as_slice())
+        })
+        .collect();
+    let push = attack(2, None);
+    assert_eq!(
+        sent,
+        [
+            ("queue_cancel", &[1u8][..]),
+            ("queue_push", push.as_slice())
+        ]
+    );
+
+    let resumed = view_step(&mut view, view_frame(true, false));
+    assert_eq!(resumed.bus_writes.get("banner"), Some(&text("")));
+
+    let off = view_step(&mut view, view_frame(false, false));
+    assert!(off.cursor.is_none());
+    assert!(off.actions.is_empty());
+    assert!(off.bus_writes.is_empty());
+}
+
+/// In a running fight, the first player switches from the game's own
+/// combat to classic combat and back. Classic combat starts at once
+/// without an "enemy sighted" pause, gives every fighter a row, and its
+/// rounds change hit points while the game's own blows stop. Switched off,
+/// the module removes its rows and the game's own combat goes on.
+#[test]
+fn live_switch_between_game_combat_and_classic_combat() {
+    let Some(root) = built() else {
+        return;
+    };
+    let (level, start) = sim::timing::crowd(6, true, 0);
+    let mut run = Run::crowd(&level, &start, Some(profile(root)));
+    let fighting = loop {
+        let snapshot = run.idle(1).clone();
+        if blows_since(&snapshot, start.tick) > 0 {
+            break snapshot;
+        }
+        assert!(run.tick < start.tick + 4000, "the crowd never fought");
+    };
+
+    let switched = run.act(switch(true)).clone();
+    assert_eq!(switched.active_sim_modes, vec![0]);
+    assert_eq!(hit_points(&switched), hit_points(&fighting));
+    assert_eq!(run.rows(COMP_ACTOR), 6);
+    assert_eq!(run.rows(COMP_HUD), 6);
+    let first = run.step(&TickInput::default()).clone();
+    assert!(first.paused_by.is_none(), "the switch paused the game");
+
+    let classic = run.idle(500).clone();
+    assert!(total_hit_points(&classic) < total_hit_points(&switched));
+
+    let restored = run.act(switch(false)).clone();
+    assert!(restored.active_sim_modes.is_empty());
+    assert_eq!(run.rows(COMP_ACTOR) + run.rows(COMP_HUD), 0);
+    let restored_from = run.tick;
+    let fought_again = (0..4000).any(|_| blows_since(run.idle(1), restored_from) > 0);
+    assert!(fought_again, "the game's combat never came back");
+}

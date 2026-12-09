@@ -1,0 +1,201 @@
+# Classic KOTOR combat (real time with pause) for kjk, version 0.1.
+#
+# The mod replaces kjk's action combat and its combat AI with the rules of
+# the original games: 3-second rounds, a queue of up to 4 actions, d20
+# attack rolls and a tactical pause. The player turns it on and off from the
+# options screen, also in the middle of a fight. The rules follow
+# docs/rtwp-cleanroom-spec.md, which describes them in its own words.
+#
+# The plan also asks for `[presentation] anim_driver = "odyssey_native"`.
+# That section arrives with PR 5.4, and this version of the manifest reader
+# refuses a section it does not know. It is left out until then.
+#
+# The view module asks for a free cursor with `set_cursor_mode`. The
+# capability names `view_cursor` and `view_camera_rig` from the plan do not
+# exist. The host gives a free cursor to the view module of any switchable
+# `[sim]` mod while its mode is on, so the `view_wasm` capability is enough.
+
+[mod]
+id = "kjk.kotor.classic_rtwp"
+name = "Classic KOTOR Combat (Real Time with Pause)"
+version = "0.1.0"
+schema_version = 1
+redistributable = true
+# The manifest takes one game. A KOTOR 1 copy of this manifest, with the
+# 3-slot KOTOR 1 HUD layout, follows in PR 5.6. The module itself reads the
+# game from each call and plays the rules of either game.
+game = "tsl"
+tier = 3
+engine_api = "0.3"
+authors = ["kjk-engine"]
+description = "Classic KOTOR combat for kjk. Characters fight in 3-second rounds, the player queues up to 4 actions for each party member, attacks are rolled with a d20, and the game can pause automatically when an enemy is sighted or a round ends. The mode can be switched on or off in the middle of a fight."
+
+[capabilities]
+rules = true
+ui = true
+wasm = true
+view_wasm = true
+scripts = true
+inputs = true
+components = true
+kv = true
+sim_replace = true
+
+[sim]
+replaces = ["combat.action", "decide.combat_ai"]
+locomotion_mode = "ground_nav"
+switchable = true
+mode_title = "Classic KOTOR (RTwP)"
+
+# The state of one character in classic combat: its round clock, its action
+# queue and the blows of the current round. Only the host keeps it. The
+# module writes it in full each time, at most 192 bytes.
+[components.rtwp_actor]
+max = 192
+sync = "authority_only"
+
+# What the HUD shows for one character: the action queue, the target and how
+# far the round has gone. Every player receives it. The module writes it
+# together with `rtwp_actor`.
+[components.rtwp_hud_sync]
+size = 32
+sync = "all_peers"
+
+[kv]
+max_bytes = 2048
+max_keys = 32
+all_peers_max_bytes = 256
+exported_prefixes = ["rtwp.public."]
+
+[scripts]
+entry = "scripts/rtwp_events.rhai"
+priority = 50
+topics = ["rtwp.*"]
+
+[wasm]
+module = "kotor_classic_rtwp.wasm"
+rules = [
+    "round_ms",
+    "stagger_ms",
+    "combat_hold_ms",
+    "enemy_sighted_m",
+    "apr_cap_k1",
+    "apr_cap_tsl",
+    "max_blow_damage",
+]
+
+[wasm.hooks]
+kjk_on_action = 0
+kjk_combat_tick = 0
+kjk_on_mode_change = 0
+
+[view_wasm]
+module = "kotor_classic_rtwp_view.wasm"
+priority = 0
+components = ["kjk.kotor.classic_rtwp:rtwp_hud_sync"]
+targets = ["kjk.kotor.classic_rtwp"]
+notices = ["kjk.kotor.classic_rtwp"]
+
+# Every action below edits the queue or the target. The pause-safe ones run
+# while the game is paused, in a step in which no time passes, so the player
+# can plan the next round during a pause.
+
+[inputs.queue_push]
+name = "Queue Action"
+kind = "action"
+tag = 1
+pause_policy = "run_zero_dt"
+
+[inputs.queue_cancel]
+name = "Cancel Queued Action"
+default_key = "Backspace"
+kind = "action"
+tag = 2
+pause_policy = "run_zero_dt"
+
+[inputs.queue_clear]
+name = "Clear Action Queue"
+default_key = "Delete"
+kind = "action"
+tag = 3
+pause_policy = "run_zero_dt"
+
+[inputs.click_move]
+name = "Move to Point"
+kind = "action"
+tag = 4
+pause_policy = "run_zero_dt"
+
+[inputs.set_target]
+name = "Select Target"
+kind = "action"
+tag = 5
+pause_policy = "run_zero_dt"
+
+[inputs.toggle_pause]
+name = "Tactical Pause"
+default_key = "Space"
+kind = "action"
+tag = 6
+pause_policy = "run_zero_dt"
+
+[inputs.swap_weapons]
+name = "Swap Weapon Set"
+kind = "action"
+tag = 7
+pause_policy = "run_zero_dt"
+
+[inputs.use_consumable]
+name = "Use Item"
+kind = "action"
+tag = 8
+pause_policy = "run_zero_dt"
+
+[inputs.use_power]
+name = "Use Force Power"
+kind = "action"
+tag = 9
+pause_policy = "run_zero_dt"
+
+[inputs.use_feat]
+name = "Use Combat Feat"
+kind = "action"
+tag = 10
+pause_policy = "run_zero_dt"
+
+[settings.autopause_enemy_sighted]
+kind = "bool"
+default = true
+label = "Pause When an Enemy Is Sighted"
+description = "The game pauses when a hostile character first comes within sight of the party."
+
+[settings.autopause_round_end]
+kind = "bool"
+default = false
+label = "Pause at the End of Each Round"
+description = "The game pauses each time the party leader finishes a combat round."
+
+[settings.autopause_party_down]
+kind = "bool"
+default = true
+label = "Pause When a Party Member Falls"
+description = "The game pauses when a member of the party is knocked out."
+
+[settings.auto_requeue]
+kind = "bool"
+default = true
+label = "Keep Attacking"
+description = "A party member with an empty queue and a living target attacks that target again in the next round."
+
+[settings.combat_log]
+kind = "choice"
+default = "full"
+choices = ["brief", "full"]
+label = "Combat Log Detail"
+description = "Brief lists only the attacks that hit. Full lists every attack roll and its result, also the misses."
+
+[settings.free_item_per_round]
+kind = "bool"
+default = true
+label = "Free Item Each Round"
+description = "Each character may use one item from the inventory once per round without losing an attack."

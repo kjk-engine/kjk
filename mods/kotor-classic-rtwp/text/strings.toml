@@ -1,0 +1,20 @@
+# The text of classic KOTOR combat. All of it is written for kjk. The view
+# module shows the banner lines on the HUD, and the approved test checks that
+# its copies match these.
+
+[lines]
+mode_title = "Classic KOTOR (RTwP)"
+mode_on = "Classic combat is on. Characters fight in 3-second rounds."
+mode_off = "Classic combat is off. Characters fight in real time."
+banner_manual = "PAUSED"
+banner_enemy_sighted = "PAUSED: Enemy Sighted"
+banner_round_end = "PAUSED: End of Combat Round"
+banner_party_down = "PAUSED: Party Member Downed"
+queue_full = "The action queue is full."
+queue_cleared = "The action queue is empty."
+log_attack_hit = "attacks and hits"
+log_attack_miss = "attacks and misses"
+log_attack_crit = "scores a critical hit"
+log_damage = "damage"
+setting_enemy_sighted = "Pause When an Enemy Is Sighted"
+setting_round_end = "Pause at the End of Each Round"

@@ -1,0 +1,21 @@
+# The numbers of classic KOTOR combat. The module reads them once, when it
+# loads, in the order that `[wasm].rules` in mod.toml lists them. A rule
+# file of another mod can change them.
+
+[mods."kjk.kotor.classic_rtwp"]
+# A combat round lasts 3 seconds.
+round_ms = 3000
+# Two characters who fight each other in melee start their rounds 1.5
+# seconds apart, so their swings alternate.
+stagger_ms = 1500
+# A character stays in combat for 8 seconds after its last attack.
+combat_hold_ms = 8000
+# The game pauses for an enemy that comes within 20 metres of the party
+# and in sight of it.
+enemy_sighted_m = 20
+# The most attacks a character makes in one round: 5 in KOTOR 1 and 6 in
+# KOTOR 2.
+apr_cap_k1 = 5
+apr_cap_tsl = 6
+# The most damage one blow deals, in whole points.
+max_blow_damage = 999
