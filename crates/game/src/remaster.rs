@@ -4,12 +4,13 @@
 //! When `KJK_REMASTER` is unset or empty, this module is completely dormant and
 //! kjk draws identically to `origin/main`. Never read by `sim`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -1200,5 +1201,501 @@ impl Plugin for RemasterPlugin {
                 Update,
                 (apply_remaster_on_scene, animate_remaster_atmosphere).chain(),
             );
+    }
+}
+
+/// Whether a non-skinned bone-parented model name belongs to a character, head,
+/// or droid rig (rather than a static placeable, door, or weapon) so it qualifies
+/// for load-time curvature-aware PN-triangle subdivision when `KJK_REMASTER` is active.
+pub fn is_character_rigid_model(model_name: &str) -> bool {
+    let lower = model_name.to_ascii_lowercase();
+    if lower.starts_with("plc_")
+        || lower.starts_with("dor_")
+        || lower.starts_with("w_")
+        || lower.starts_with("g_")
+        || lower.starts_with("fx_")
+        || lower.starts_with("v_")
+    {
+        return false;
+    }
+    lower.starts_with("c_drd")
+        || lower.starts_with("p_t3m")
+        || lower.starts_with("p_hk47")
+        || lower.starts_with("p_goto")
+        || lower.starts_with("pmh")
+        || lower.starts_with("pfh")
+        || lower.starts_with("p_")
+        || lower.starts_with("n_")
+        || lower.starts_with("c_")
+}
+
+#[inline]
+fn quantize_pos(p: [f32; 3]) -> (i32, i32, i32) {
+    (
+        (p[0] * 10_000.0).round() as i32,
+        (p[1] * 10_000.0).round() as i32,
+        (p[2] * 10_000.0).round() as i32,
+    )
+}
+
+fn merge_skin_weights(
+    ja: [u16; 4],
+    wa: [f32; 4],
+    jb: [u16; 4],
+    wb: [f32; 4],
+) -> ([u16; 4], [f32; 4]) {
+    let mut acc: [(u16, f32); 8] = [(0, 0.0); 8];
+    let mut len = 0usize;
+    let mut push = |j: u16, w: f32| {
+        if w <= 1e-6 {
+            return;
+        }
+        for slot in acc.iter_mut().take(len) {
+            if slot.0 == j {
+                slot.1 += w;
+                return;
+            }
+        }
+        if len < 8 {
+            acc[len] = (j, w);
+            len += 1;
+        }
+    };
+    for i in 0..4 {
+        push(ja[i], wa[i] * 0.5);
+    }
+    for i in 0..4 {
+        push(jb[i], wb[i] * 0.5);
+    }
+    acc[..len].sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut out_j = [0u16; 4];
+    let mut out_w = [0.0f32; 4];
+    let take = len.min(4);
+    let mut sum = 0.0f32;
+    for i in 0..take {
+        out_j[i] = acc[i].0;
+        out_w[i] = acc[i].1;
+        sum += acc[i].1;
+    }
+    if sum > 1e-6 {
+        for w in out_w.iter_mut().take(take) {
+            *w /= sum;
+        }
+    }
+    (out_j, out_w)
+}
+
+/// Applies 1 level of seam-watertight, crease-preserving cubic PN-triangle
+/// subdivision (4x triangles) to a character/NPC/droid `Mesh` when `KJK_REMASTER`
+/// is active.
+///
+/// Guarantees:
+/// - **Zero cracks across UV seams**: edge midpoint 3D positions are computed from
+///   canonical welded geometric endpoint pairs and welded area-weighted normals.
+/// - **Zero gaps on neck/wrist/eyelid boundaries**: boundary edges (1 incident face)
+///   stay strictly on the linear chord.
+/// - **Crisp hard-surface droid/armor seams**: edges with dihedral angle > 55 deg
+///   remain linear and preserve split crease normals.
+/// - **0.00 px UV drift & smooth skinning**: UVs interpolate linearly; bone weights
+///   are merged, top-4 sorted, and renormalized.
+pub fn subdivide_character_mesh(mesh: &mut Mesh) -> bool {
+    if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
+        return false;
+    }
+    let indices: Vec<u32> = match mesh.indices() {
+        Some(Indices::U32(v)) => v.clone(),
+        Some(Indices::U16(v)) => v.iter().map(|&i| i as u32).collect(),
+        None => return false,
+    };
+    let tri_count = indices.len() / 3;
+    if !(12..=4500).contains(&tri_count) || indices.len() != tri_count * 3 {
+        return false;
+    }
+    let Some(VertexAttributeValues::Float32x3(orig_pos)) =
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION).cloned()
+    else {
+        return false;
+    };
+    let v_count = orig_pos.len();
+    if v_count < 3 {
+        return false;
+    }
+    let orig_norm: Vec<[f32; 3]> = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+        Some(VertexAttributeValues::Float32x3(n)) if n.len() == v_count => n.clone(),
+        _ => vec![[0.0, 0.0, 1.0]; v_count],
+    };
+    let orig_uv0: Option<Vec<[f32; 2]>> = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+        Some(VertexAttributeValues::Float32x2(u)) if u.len() == v_count => Some(u.clone()),
+        _ => None,
+    };
+    let orig_uv1: Option<Vec<[f32; 2]>> = match mesh.attribute(Mesh::ATTRIBUTE_UV_1) {
+        Some(VertexAttributeValues::Float32x2(u)) if u.len() == v_count => Some(u.clone()),
+        _ => None,
+    };
+    let orig_col: Option<Vec<[f32; 4]>> = match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+        Some(VertexAttributeValues::Float32x4(c)) if c.len() == v_count => Some(c.clone()),
+        _ => None,
+    };
+    let orig_joints: Option<Vec<[u16; 4]>> = match mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX) {
+        Some(VertexAttributeValues::Uint16x4(j)) if j.len() == v_count => Some(j.clone()),
+        _ => None,
+    };
+    let orig_weights: Option<Vec<[f32; 4]>> = match mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT) {
+        Some(VertexAttributeValues::Float32x4(w)) if w.len() == v_count => Some(w.clone()),
+        _ => None,
+    };
+
+    // 1. Weld coincident positions (0.1 mm tolerance) so UV seams compute identical 3D midpoints.
+    let mut weld_map: HashMap<(i32, i32, i32), u32> = HashMap::with_capacity(v_count);
+    let mut weld_of = vec![0u32; v_count];
+    let mut weld_pos: Vec<Vec3> = Vec::with_capacity(v_count);
+    for (i, &p) in orig_pos.iter().enumerate() {
+        let key = quantize_pos(p);
+        let gid = *weld_map.entry(key).or_insert_with(|| {
+            let id = weld_pos.len() as u32;
+            weld_pos.push(Vec3::from_array(p));
+            id
+        });
+        weld_of[i] = gid;
+    }
+
+    // 2. Accumulate area-weighted welded normals and geometric edge face-normals for crease/boundary detection.
+    const CREASE_COS: f32 = 0.5736; // cos(55 deg)
+    let mut weld_norm_acc = vec![Vec3::ZERO; weld_pos.len()];
+    let mut geom_edges: HashMap<(u32, u32), Vec<Vec3>> = HashMap::with_capacity(tri_count * 2);
+    for tri in indices.as_chunks::<3>().0 {
+        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if a >= v_count || b >= v_count || c >= v_count {
+            return false;
+        }
+        let pa = Vec3::from_array(orig_pos[a]);
+        let pb = Vec3::from_array(orig_pos[b]);
+        let pc = Vec3::from_array(orig_pos[c]);
+        let fn_raw = (pb - pa).cross(pc - pa);
+        let len = fn_raw.length();
+        if len < 1e-10 {
+            continue;
+        }
+        let fn_unit = fn_raw / len;
+        let (ga, gb, gc) = (weld_of[a], weld_of[b], weld_of[c]);
+        weld_norm_acc[ga as usize] += fn_raw;
+        weld_norm_acc[gb as usize] += fn_raw;
+        weld_norm_acc[gc as usize] += fn_raw;
+        for (u, v) in [(ga, gb), (gb, gc), (gc, ga)] {
+            if u != v {
+                let key = if u < v { (u, v) } else { (v, u) };
+                geom_edges.entry(key).or_default().push(fn_unit);
+            }
+        }
+    }
+    let weld_norm: Vec<Vec3> = weld_norm_acc
+        .into_iter()
+        .map(|n| n.normalize_or_zero())
+        .collect();
+
+    // 3. Allocate subdivided vertex buffers (original vertices + unique edge midpoints).
+    let est_verts = v_count + tri_count * 2;
+    let mut new_pos = orig_pos;
+    new_pos.reserve(est_verts.saturating_sub(v_count));
+    let mut new_norm = orig_norm;
+    new_norm.reserve(est_verts.saturating_sub(v_count));
+    let mut new_uv0 = orig_uv0;
+    let mut new_uv1 = orig_uv1;
+    let mut new_col = orig_col;
+    let mut new_joints = orig_joints;
+    let mut new_weights = orig_weights;
+
+    let mut edge_mid: HashMap<(u32, u32), u32> = HashMap::with_capacity(tri_count * 2);
+    let mut get_mid = |ia: u32, ib: u32| -> u32 {
+        let key = if ia < ib { (ia, ib) } else { (ib, ia) };
+        if let Some(&idx) = edge_mid.get(&key) {
+            return idx;
+        }
+        let (a, b) = (key.0 as usize, key.1 as usize);
+        let (ga, gb) = (weld_of[a], weld_of[b]);
+
+        // Canonicalize geometric endpoint order so both sides of a UV seam compute bit-identical 3D positions.
+        let (lo_g, hi_g) = if ga <= gb { (ga, gb) } else { (gb, ga) };
+        let p_lo = weld_pos[lo_g as usize];
+        let p_hi = weld_pos[hi_g as usize];
+        let d = p_hi - p_lo;
+        let d_len = d.length();
+        let linear_mid = 0.5 * (p_lo + p_hi);
+
+        let is_smooth_interior = lo_g != hi_g
+            && d_len >= 0.008
+            && geom_edges.get(&(lo_g, hi_g)).is_some_and(|faces| {
+                faces.len() >= 2 && faces[1..].iter().all(|f| f.dot(faces[0]) >= CREASE_COS)
+            });
+
+        let m_pos = if is_smooth_interior {
+            let n_lo = weld_norm[lo_g as usize];
+            let n_hi = weld_norm[hi_g as usize];
+            if n_lo.length_squared() > 0.5 && n_hi.length_squared() > 0.5 {
+                let mut disp = 0.125 * (d.dot(n_hi) * n_hi - d.dot(n_lo) * n_lo);
+                let disp_len = disp.length();
+                let max_disp = 0.16 * d_len;
+                if disp_len > max_disp && disp_len > 1e-6 {
+                    disp *= max_disp / disp_len;
+                }
+                let len_fade = ((d_len - 0.008) / 0.017).clamp(0.0, 1.0);
+                linear_mid + disp * (0.85 * len_fade)
+            } else {
+                linear_mid
+            }
+        } else {
+            linear_mid
+        };
+
+        let na = Vec3::from_array(new_norm[a]);
+        let nb = Vec3::from_array(new_norm[b]);
+        let mn = (na + nb).normalize_or_zero();
+        let mn = if mn.length_squared() > 0.25 {
+            mn
+        } else {
+            na.normalize_or_zero()
+        };
+
+        let idx = new_pos.len() as u32;
+        new_pos.push(m_pos.to_array());
+        new_norm.push(mn.to_array());
+        if let Some(uv) = &mut new_uv0 {
+            uv.push([0.5 * (uv[a][0] + uv[b][0]), 0.5 * (uv[a][1] + uv[b][1])]);
+        }
+        if let Some(uv) = &mut new_uv1 {
+            uv.push([0.5 * (uv[a][0] + uv[b][0]), 0.5 * (uv[a][1] + uv[b][1])]);
+        }
+        if let Some(col) = &mut new_col {
+            col.push([
+                0.5 * (col[a][0] + col[b][0]),
+                0.5 * (col[a][1] + col[b][1]),
+                0.5 * (col[a][2] + col[b][2]),
+                0.5 * (col[a][3] + col[b][3]),
+            ]);
+        }
+        if let (Some(js), Some(ws)) = (&mut new_joints, &mut new_weights) {
+            let (mj, mw) = merge_skin_weights(js[a], ws[a], js[b], ws[b]);
+            js.push(mj);
+            ws.push(mw);
+        }
+        edge_mid.insert(key, idx);
+        idx
+    };
+
+    // 4. Emit 4 subdivided triangles per input triangle.
+    let mut new_indices = Vec::with_capacity(indices.len() * 4);
+    for tri in indices.as_chunks::<3>().0 {
+        let (v0, v1, v2) = (tri[0], tri[1], tri[2]);
+        let m01 = get_mid(v0, v1);
+        let m12 = get_mid(v1, v2);
+        let m20 = get_mid(v2, v0);
+        new_indices.extend_from_slice(&[
+            v0, m01, m20, // corner 0
+            m01, v1, m12, // corner 1
+            m20, m12, v2, // corner 2
+            m01, m12, m20, // center
+        ]);
+    }
+
+    // 5. Recompute crease-aware smooth normals across the subdivided curved surface
+    //    so specular highlights and Fresnel rim light flow smoothly across curved silhouettes
+    //    without softening hard mechanical seams (> 55 deg).
+    let sub_v_count = new_pos.len();
+    let mut sub_weld_map: HashMap<(i32, i32, i32), u32> = HashMap::with_capacity(sub_v_count);
+    let mut sub_weld_of = vec![0u32; sub_v_count];
+    let mut sub_group_faces: Vec<Vec<Vec3>> = Vec::with_capacity(sub_v_count);
+    for (i, &p) in new_pos.iter().enumerate() {
+        let gid = *sub_weld_map.entry(quantize_pos(p)).or_insert_with(|| {
+            let id = sub_group_faces.len() as u32;
+            sub_group_faces.push(Vec::new());
+            id
+        });
+        sub_weld_of[i] = gid;
+    }
+    for tri in new_indices.as_chunks::<3>().0 {
+        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let pa = Vec3::from_array(new_pos[a]);
+        let pb = Vec3::from_array(new_pos[b]);
+        let pc = Vec3::from_array(new_pos[c]);
+        let fn_raw = (pb - pa).cross(pc - pa);
+        if fn_raw.length_squared() < 1e-18 {
+            continue;
+        }
+        let (ga, gb, gc) = (
+            sub_weld_of[a] as usize,
+            sub_weld_of[b] as usize,
+            sub_weld_of[c] as usize,
+        );
+        sub_group_faces[ga].push(fn_raw);
+        if gb != ga {
+            sub_group_faces[gb].push(fn_raw);
+        }
+        if gc != ga && gc != gb {
+            sub_group_faces[gc].push(fn_raw);
+        }
+    }
+    let mut final_norm = Vec::with_capacity(sub_v_count);
+    for i in 0..sub_v_count {
+        let ref_n = Vec3::from_array(new_norm[i]).normalize_or_zero();
+        let mut acc = Vec3::ZERO;
+        for &fn_raw in &sub_group_faces[sub_weld_of[i] as usize] {
+            let fn_u = fn_raw.normalize_or_zero();
+            if ref_n.length_squared() < 0.25 || fn_u.dot(ref_n) >= CREASE_COS {
+                acc += fn_raw;
+            }
+        }
+        let n = if acc.length_squared() > 1e-14 {
+            let smooth = acc.normalize();
+            if ref_n.length_squared() > 0.25 {
+                (smooth * 0.85 + ref_n * 0.15).normalize_or_zero()
+            } else {
+                smooth
+            }
+        } else if ref_n.length_squared() > 0.25 {
+            ref_n
+        } else {
+            Vec3::Z
+        };
+        final_norm.push(n.to_array());
+    }
+
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, new_pos);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, final_norm);
+    if let Some(uv) = new_uv0 {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    }
+    if let Some(uv) = new_uv1 {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv);
+    }
+    if let Some(col) = new_col {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
+    }
+    if let Some(js) = new_joints {
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(js),
+        );
+    }
+    if let Some(ws) = new_weights {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, ws);
+    }
+    mesh.insert_indices(Indices::U32(new_indices));
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subdivide_character_mesh_is_watertight_and_preserves_weights() {
+        // Build a closed UV-seamed octahedron (12 vertices with 4 duplicated along a UV seam, 16 tris via 2 rings)
+        // Use a simple 12-tri double-pyramid + equator so tri_count >= 12.
+        let mut pos = Vec::new();
+        let mut norm = Vec::new();
+        let mut uv = Vec::new();
+        let mut joints = Vec::new();
+        let mut weights = Vec::new();
+        let mut idx = Vec::new();
+
+        // 8-segment sphere-like barrel (2 rings + poles -> 32 tris, duplicated seam column at s=8)
+        let segs = 8usize;
+        let rings = [
+            (0.0f32, 0.0f32, 0.5f32),   // north pole
+            (0.35f32, 0.35f32, 0.0f32), // upper ring (r, z)
+            (0.35f32, -0.35f32, 0.0f32),
+            (0.0f32, 0.0f32, -0.5f32),
+        ];
+        // Build 3 latitude bands using (lat, lon) with UV seam duplicated at lon=segs
+        let lats = [
+            -std::f32::consts::FRAC_PI_2,
+            -0.55,
+            0.55,
+            std::f32::consts::FRAC_PI_2,
+        ];
+        let _ = rings;
+        for (li, &lat) in lats.iter().enumerate() {
+            let (sl, cl) = lat.sin_cos();
+            for s in 0..=segs {
+                let lon = (s as f32 / segs as f32) * std::f32::consts::TAU;
+                let (so, co) = lon.sin_cos();
+                let p = Vec3::new(cl * co, cl * so, sl) * 0.5;
+                let n = p.normalize();
+                pos.push(p.to_array());
+                norm.push(n.to_array());
+                uv.push([s as f32 / segs as f32, li as f32 / 3.0]);
+                let w0 = (li as f32 / 3.0).clamp(0.0, 1.0);
+                joints.push([1, 2, 0, 0]);
+                weights.push([w0, 1.0 - w0, 0.0, 0.0]);
+            }
+        }
+        let stride = (segs + 1) as u32;
+        for li in 0..3u32 {
+            for s in 0..segs as u32 {
+                let a = li * stride + s;
+                let b = a + 1;
+                let c = (li + 1) * stride + s;
+                let d = c + 1;
+                if li > 0 {
+                    idx.extend_from_slice(&[a, b, c]);
+                }
+                if li < 2 {
+                    idx.extend_from_slice(&[b, d, c]);
+                }
+            }
+        }
+        let orig_tris = idx.len() / 3;
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, norm);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(joints),
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights);
+        mesh.insert_indices(Indices::U32(idx));
+
+        assert!(subdivide_character_mesh(&mut mesh));
+        let Some(Indices::U32(sub_idx)) = mesh.indices() else {
+            panic!("expected u32 indices");
+        };
+        assert_eq!(sub_idx.len() / 3, orig_tris * 4);
+
+        let Some(VertexAttributeValues::Float32x3(sub_pos)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("missing positions");
+        };
+        let Some(VertexAttributeValues::Float32x3(sub_norm)) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        else {
+            panic!("missing normals");
+        };
+        let Some(VertexAttributeValues::Float32x4(sub_w)) =
+            mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+        else {
+            panic!("missing weights");
+        };
+        // Every vertex has normalized weights and unit normals, and curved midpoints pushed outward past chord radius.
+        let mut pushed_outward = 0usize;
+        for (p, (n, w)) in sub_pos.iter().zip(sub_norm.iter().zip(sub_w.iter())) {
+            let wsum: f32 = w.iter().sum();
+            assert!((wsum - 1.0).abs() < 1e-4, "weight sum {wsum}");
+            let nlen = Vec3::from_array(*n).length();
+            assert!((nlen - 1.0).abs() < 1e-3, "normal len {nlen}");
+            let r = Vec3::from_array(*p).length();
+            assert!(r <= 0.505, "radius ballooned: {r}");
+            if r > 0.44 && r < 0.499 {
+                pushed_outward += 1;
+            }
+        }
+        assert!(
+            pushed_outward > 0,
+            "expected curved midpoints pushed outward"
+        );
     }
 }

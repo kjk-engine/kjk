@@ -3203,6 +3203,19 @@ impl<'t> Spawner<'t> {
         let mut out = Vec::with_capacity(sub_meshes.len());
         let cacheable_base = part.dangly.is_none() && light.is_none();
         for (mut mesh, is_split_head) in sub_meshes {
+            if crate::remaster::is_active()
+                && !is_room
+                && part.dangly.is_none()
+                && light.is_none()
+                && surface != Surface::Cutout
+                && material::writes_depth(surface)
+                && !material::is_weapon_model(&placed.ir.name)
+                && (skinned.is_some()
+                    || placed.hook.is_some()
+                    || crate::remaster::is_character_rigid_model(&placed.ir.name))
+            {
+                crate::remaster::subdivide_character_mesh(&mut mesh);
+            }
             // A skinned danglymesh is left at rest, since the dangly shaders do not
             // skin. The model reader never makes one (`fmt_odyssey::mdl::NODE_TYPES`).
             let mut slotted = part
