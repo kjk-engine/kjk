@@ -563,16 +563,20 @@ fn use_bar(
     if !closed
         && let (Some(mod_actions), Some(mod_keys)) = (mod_actions.as_deref(), mod_keys.as_deref())
     {
+        let paused = presented
+            .as_ref()
+            .is_some_and(|presented| presented.0.current().paused_by.is_some());
         for &idx in &mod_actions.pressed {
             if let Some((entry, _)) = mod_keys.entries.get(idx)
-                && let session::mod_hooks::ResolvedModInputKind::Action { tag, .. } = entry.kind
+                && let session::mod_hooks::ResolvedModInputKind::Action { tag, pause_policy } =
+                    entry.kind
                 && let Some(outgoing) = outgoing.as_mut()
             {
-                outgoing.0.push(Action::Mod {
-                    mod_index: entry.mod_index,
-                    tag,
-                    payload: Vec::new(),
-                });
+                outgoing.0.extend(session::mod_hooks::mod_input_actions(
+                    (entry.mod_index, tag, pause_policy),
+                    Vec::new(),
+                    paused,
+                ));
             }
         }
         if let (Some(presented), Some(own), Some(swap)) =

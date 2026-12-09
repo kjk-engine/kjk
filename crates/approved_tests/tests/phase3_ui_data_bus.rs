@@ -236,6 +236,7 @@ on_press = "raw_tag_without_dot"
 
 #[test]
 fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
+    use record::ActionPausePolicy;
     use session::mod_hooks::{ModInputs, ResolvedModInput, ResolvedModInputKind};
 
     let inputs = ModInputs {
@@ -251,7 +252,7 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
                 default_gamepad: None,
                 kind: ResolvedModInputKind::Action {
                     tag: 7,
-                    during_pause: false,
+                    pause_policy: ActionPausePolicy::BufferUntilResume,
                 },
             },
             ResolvedModInput {
@@ -265,21 +266,22 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
                 default_gamepad: None,
                 kind: ResolvedModInputKind::Action {
                     tag: 9,
-                    during_pause: true,
+                    pause_policy: ActionPausePolicy::RunZeroDt,
                 },
             },
         ],
         input_ranges: Vec::new(),
         pause_actions: vec![(0, 9)],
+        sim_modes: Vec::new(),
     };
 
     assert_eq!(
         inputs.resolve_action("sith-bleed", "purge"),
-        Some((0, 7, false))
+        Some((0, 7, ActionPausePolicy::BufferUntilResume))
     );
     assert_eq!(
         inputs.resolve_action("sith-bleed", "inspect"),
-        Some((0, 9, true))
+        Some((0, 9, ActionPausePolicy::RunZeroDt))
     );
     assert_eq!(inputs.resolve_action("sith-bleed", "undeclared"), None);
     assert_eq!(inputs.resolve_action("other-mod", "purge"), None);

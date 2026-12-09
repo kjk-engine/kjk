@@ -13,7 +13,9 @@
 //!   (`Action::Break`), in combat too, unless one holds (a break called
 //!   during another is dropped); its caller or seat 0 ends it
 //!   (`Resume`). While it holds, a step moves its tick and nothing else
-//!   (`running` gates the rest).
+//!   (`running` gates the rest). A paused step that carries an action that
+//!   runs during a pause (`passes_break_with`) is a zero-time step: no time
+//!   passes, and only the pause-safe stages run (`stepping`, `zero_dt`).
 //! - **The ready check** (`ready`, after `interact`): a walk into an exit
 //!   (or a use of an exit door) proposes the move; a seat is ready by
 //!   walking into or using the exit, standing at it, or with `Ready`, and
@@ -47,9 +49,10 @@ use crate::world::Level;
 pub(super) struct PartyState {
     pub(super) paused_by: Option<Seat>,
     pub(super) ready: Option<ReadyCheck>,
-    /// This step runs whole although a break holds, because it carries a
-    /// leader or solo mode change (`passes_break`). Set by `breaks` each step.
-    pub(super) through: bool,
+    /// This step is a zero-time step: a break holds, and the step carries an
+    /// action that runs during a pause (`passes_break_with`). No time passes
+    /// in it, and only the pause-safe stages run. Set by `breaks` each step.
+    pub(super) zero_dt: bool,
 }
 
 /// A character as the in-combat test sees it.
@@ -287,22 +290,35 @@ pub fn may_resume(by: Seat, seat: Seat) -> bool {
 }
 
 /// Whether `seat`'s `action` is taken while a break holds, as KOTOR lets
-/// the player change the party leader and solo mode while the game is
-/// paused: the first seat's leader change (`Action::Lead`, the leader key
+/// the player change the party leader, solo mode and equipment while the game
+/// is paused: the first seat's leader change (`Action::Lead`, the leader key
 /// and the portrait clicks) and solo mode (`Action::Solo`). Another seat's
 /// portrait click and leader key take a free companion (`Action::Play`),
-/// and a break lets that through for the same reason. The step that
-/// carries one runs whole (`breaks`), and the break holds again after it.
+/// and a break lets that through for the same reason. The first seat can
+/// also turn a switchable `[sim]` mod on or off (`Action::SetModMode`).
+/// Any seat can also equip or unequip items and swap weapon sets while
+/// paused (`Action::Equip`, `Unequip`, `EquipOn`, `UnequipFrom`,
+/// `SwitchWeapons`, `SwitchWeaponsOn`), subject to normal ownership and
+/// equipment rules. The step that carries one is a zero-time step
+/// (`breaks`): no time passes, only the pause-safe stages run, and the
+/// break holds on.
 pub fn passes_break(seat: Seat, action: &Action) -> bool {
     match action {
-        Action::Lead(_) | Action::Solo(_) => seat == super::LEADER_SEAT,
+        Action::Lead(_) | Action::Solo(_) | Action::SetModMode { .. } => seat == super::LEADER_SEAT,
         Action::Play(_) => seat != super::LEADER_SEAT,
+        Action::Equip { .. }
+        | Action::Unequip(_)
+        | Action::EquipOn { .. }
+        | Action::UnequipFrom { .. }
+        | Action::SwitchWeapons
+        | Action::SwitchWeaponsOn { .. } => true,
         _ => false,
     }
 }
 
-/// As `passes_break`, also letting through `Action::Mod` when that mod
-/// declared `during_pause = true` in `mod.toml`.
+/// As `passes_break`, also letting through `Action::Mod` when that mod's
+/// input declared `pause_policy = "run_zero_dt"` (or the older
+/// `during_pause = true`) in `mod.toml`.
 pub fn passes_break_with(seat: Seat, action: &Action, hooks: &crate::hooks::Hooks) -> bool {
     match action {
         Action::Mod { mod_index, tag, .. } => hooks.action_passes_break(*mod_index, *tag),
@@ -310,17 +326,31 @@ pub fn passes_break_with(seat: Seat, action: &Action, hooks: &crate::hooks::Hook
     }
 }
 
-/// The step runs: no break holds, or the step carries an action that
-/// passes one (`passes_break`).
+/// The step runs whole: no break holds.
 pub(super) fn running(party: Res<PartyState>) -> bool {
-    party.paused_by.is_none() || party.through
+    party.paused_by.is_none()
+}
+
+/// The step runs the stages that also run in a zero-time step: no break
+/// holds, or the step is a zero-time step (`zero_dt`).
+pub(super) fn stepping(party: Res<PartyState>) -> bool {
+    party.paused_by.is_none() || party.zero_dt
+}
+
+/// The step is a zero-time step: a break holds, and the step carries an
+/// action that runs during a pause (`passes_break_with`).
+pub(super) fn zero_dt(party: Res<PartyState>) -> bool {
+    party.zero_dt
 }
 
 /// Breaks called and ended (the authority's actions, in seat order), in
 /// combat or out of it. While one holds, the step's clock
 /// stands still and the rest of the step does not run (`running`): a
 /// paused step changes its tick and nothing else, but that the module it
-/// asked for last step is asked no more (an ask lasts one step). A break
+/// asked for last step is asked no more (an ask lasts one step). A paused
+/// step that carries an action that runs during a pause is a zero-time
+/// step (`zero_dt`): its clock stands still too, and only the pause-safe
+/// stages run (`stepping`). A break
 /// called while one held when the step began (pressed during it, stepped
 /// with its resume) is dropped: the world runs on after the resume.
 pub(super) fn breaks(
@@ -332,7 +362,7 @@ pub(super) fn breaks(
     hooks: Res<crate::hooks::Hooks>,
 ) {
     let held = party.paused_by.is_some();
-    party.through = false;
+    party.zero_dt = false;
     if clock.reason != StepReason::Predict {
         for (seat, action) in inputs.0.actions() {
             let seat = *seat;
@@ -344,14 +374,14 @@ pub(super) fn breaks(
                 _ => {}
             }
         }
-        party.through = party.paused_by.is_some()
+        party.zero_dt = party.paused_by.is_some()
             && inputs
                 .0
                 .actions()
                 .iter()
                 .any(|(seat, action)| passes_break_with(*seat, action, &hooks));
     }
-    if party.paused_by.is_some() && !party.through {
+    if party.paused_by.is_some() {
         clock.time_ms -= u64::from(clock.msec);
         clock.msec = 0;
         module.pending = None;

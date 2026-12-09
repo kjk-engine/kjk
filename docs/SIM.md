@@ -139,57 +139,79 @@ of the host.
 | # | Stage ID | System | Phase | Authority only |
 |---|---|---|---|---|
 | 1 | `session.breaks` | `party::breaks` | SessionGate | |
-| 2 | `input.drivers` | `drivers::assign` | InputResolve | Yes |
-| 3 | `input.minigame` | `minigame::steer` | InputResolve | |
-| 4 | `input.scene_hold` | `scene::hold` | InputResolve | |
-| 5 | `input.remote_launch` | `remote::launch` | InputResolve | Yes |
-| 6 | `input.hold_talkers` | `hold_talkers` | InputResolve | |
-| 7 | `input.restrict_seats` | `restrict_seats` | InputResolve | |
-| 8 | `input.ready_grenades` | `ready_grenades` | InputResolve | |
-| 9 | `input.opening_doors` | `tick_opening_doors` | InputResolve | |
-| 10 | `decide.faces` | `made_faces` | Decision | |
-| 11 | `decide.minds` | `minds::think` | Decision | Yes |
-| 12 | `pre.force` | `powers::force` | PreMotion | |
-| 13 | `pre.stances` | `stances::picks` | PreMotion | |
-| 14 | `pre.feat_styles` | `feat_styles::feat_styles` | PreMotion | |
-| 15 | `move.actors` | `move_actors` | Locomotion | |
-| 16 | `move.remote_flight` | `remote::flight::fly` | Locomotion | |
-| 17 | `move.remote_kit` | `remote::kit::kit` | Locomotion | Yes |
-| 18 | `combat.fire` | `fire` | ActionCombat | |
-| 19 | `combat.sabers` | `sabers::sabers` | ActionCombat | |
-| 20 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
-| 21 | `combat.grapples` | `grapples::grapples` | ActionCombat | Yes |
-| 22 | `combat.bolts` | `fly` | ActionCombat | |
-| 23 | `hit.hurt` | `hurt` | HitResolution | |
-| 24 | `hit.objects` | `objects::objects` | HitResolution | |
-| 25 | `hit.party_combat` | `party::combat` | HitResolution | |
-| 26 | `hit.falls` | `falls::falls` | HitResolution | Yes |
-| 27 | `world.interact` | `interact` | WorldInteract | |
-| 28 | `world.party_ready` | `party::ready` | WorldInteract | |
-| 29 | `world.containers` | `containers::containers` | WorldInteract | |
-| 30 | `world.locks` | `locks::locks` | WorldInteract | Yes |
-| 31 | `world.covert` | `covert::covert` | WorldInteract | Yes |
-| 32 | `world.wander` | `wander` | WorldInteract | |
-| 33 | `world.spawn_wanderers` | `spawn_wanderers` | WorldInteract | Yes |
-| 34 | `post.integrate` | `integrate` | PostMotion | |
-| 35 | `post.explore` | `charting::explore` | PostMotion | Yes |
-| 36 | `post.expire` | `expire` | PostMotion | |
-| 37 | `post.history` | `history::remember` | PostMotion | Yes |
-| 38 | `story.scripts` | `scripts::scripts` | ScriptAndStory | Yes |
-| 39 | `story.scene_hold` | `scene::hold` (second run) | ScriptAndStory | Yes |
-| 40 | `story.apply` | `scripts::apply` | ScriptAndStory | Yes |
-| 41 | `story.locks_refused` | `locks::refused` | ScriptAndStory | Yes |
-| 42 | `story.free_shut_in` | `shut_in::free_shut_in` | ScriptAndStory | Yes |
-| 43 | `story.bars` | `bars::settle` | ScriptAndStory | Yes |
+| 2 | `session.mod_mode_switch` | `modes::mode_switch` | SessionGate | |
+| 3 | `session.mod_paused` | `modes::paused_actions` | SessionGate | Yes |
+| 4 | `input.drivers` | `drivers::assign` | InputResolve | Yes |
+| 5 | `input.minigame` | `minigame::steer` | InputResolve | |
+| 6 | `input.scene_hold` | `scene::hold` | InputResolve | |
+| 7 | `input.remote_launch` | `remote::launch` | InputResolve | Yes |
+| 8 | `input.hold_talkers` | `hold_talkers` | InputResolve | |
+| 9 | `input.restrict_seats` | `restrict_seats` | InputResolve | |
+| 10 | `input.ready_grenades` | `ready_grenades` | InputResolve | |
+| 11 | `input.opening_doors` | `tick_opening_doors` | InputResolve | |
+| 12 | `decide.faces` | `made_faces` | Decision | |
+| 13 | `decide.minds` | `minds::think` | Decision | Yes |
+| 14 | `pre.force` | `powers::force` | PreMotion | |
+| 15 | `pre.stances` | `stances::picks` | PreMotion | |
+| 16 | `pre.feat_styles` | `feat_styles::feat_styles` | PreMotion | |
+| 17 | `move.actors` | `move_actors` | Locomotion | |
+| 18 | `move.remote_flight` | `remote::flight::fly` | Locomotion | |
+| 19 | `move.remote_kit` | `remote::kit::kit` | Locomotion | Yes |
+| 20 | `combat.pre_reset` | `modes::pre_combat_reset` | ActionCombat | |
+| 21 | `combat.mod` | `modes::mod_combat` | ActionCombat | Yes |
+| 22 | `combat.fire` | `fire` | ActionCombat | |
+| 23 | `combat.sabers` | `sabers::sabers` | ActionCombat | |
+| 24 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
+| 25 | `combat.grapples` | `grapples::grapples` | ActionCombat | Yes |
+| 26 | `combat.bolts` | `fly` | ActionCombat | |
+| 27 | `hit.hurt` | `hurt` | HitResolution | |
+| 28 | `hit.objects` | `objects::objects` | HitResolution | |
+| 29 | `hit.party_combat` | `party::combat` | HitResolution | |
+| 30 | `hit.falls` | `falls::falls` | HitResolution | Yes |
+| 31 | `world.interact` | `interact` | WorldInteract | |
+| 32 | `world.party_ready` | `party::ready` | WorldInteract | |
+| 33 | `world.containers` | `containers::containers` | WorldInteract | |
+| 34 | `world.locks` | `locks::locks` | WorldInteract | Yes |
+| 35 | `world.covert` | `covert::covert` | WorldInteract | Yes |
+| 36 | `world.wander` | `wander` | WorldInteract | |
+| 37 | `world.spawn_wanderers` | `spawn_wanderers` | WorldInteract | Yes |
+| 38 | `post.integrate` | `integrate` | PostMotion | |
+| 39 | `post.explore` | `charting::explore` | PostMotion | Yes |
+| 40 | `post.expire` | `expire` | PostMotion | |
+| 41 | `post.history` | `history::remember` | PostMotion | Yes |
+| 42 | `story.scripts` | `scripts::scripts` | ScriptAndStory | Yes |
+| 43 | `story.scene_hold` | `scene::hold` (second run) | ScriptAndStory | Yes |
+| 44 | `story.apply` | `scripts::apply` | ScriptAndStory | Yes |
+| 45 | `story.locks_refused` | `locks::refused` | ScriptAndStory | Yes |
+| 46 | `story.free_shut_in` | `shut_in::free_shut_in` | ScriptAndStory | Yes |
+| 47 | `story.bars` | `bars::settle` | ScriptAndStory | Yes |
+| 48 | `story.mod_events` | `mod_events` | ScriptAndStory | Yes |
+| 49 | `story.mod_mirror` | `mod_mirror` | ScriptAndStory | Yes |
 
-Stages 2 to 43 run only while `party::running` is true. Stage 1 always
-runs. The condition `party::running` sits on the group of stages 2 to 43,
-so it is checked once per tick, after `party::breaks`. It must stay on the
-group. A script can pause the party in the middle of a tick, and a check
-before each system would then stop the systems after that script. The
-condition `on_authority` is checked before each authority-only system. The
-step's reason does not change during a tick, so every check in one tick has
-the same result.
+Stage 1 always runs. Stages 5 to 48 run only while `party::running` is
+true, that is while no player has paused the game. The condition
+`party::running` sits on the group of stages 5 to 48, so it is checked once
+per tick, after `party::breaks`. It must stay on the group. A script can
+pause the party in the middle of a tick, and a check before each system
+would then stop the systems after that script.
+
+A paused step that carries an action that may run during a pause is a
+zero-time step (`party::zero_dt`). These actions are the first player's
+leader change, solo mode change and `[sim]` mod switch
+(`Action::SetModMode`), another player's choice of a free companion
+(`Action::Play`), any player's equipment or weapon-set changes
+(`Action::Equip`, `Unequip`, `EquipOn`, `UnequipFrom`, `SwitchWeapons`,
+`SwitchWeaponsOn`), and a mod action whose input declares
+`pause_policy = "run_zero_dt"`. No time passes in a zero-time step. Stages
+2, 4 and 49 run under `party::stepping`, which is true in every step that
+runs and in every zero-time step. Stage 3 runs under `party::zero_dt` and
+runs only in zero-time steps. The game's own combat stages, 22 to 26, also
+run under `modes::combat_action_live`. They are skipped while an active
+`[sim]` mod replaces `"combat.action"` (`docs/MODS.md`).
+
+The condition `on_authority` is checked before each authority-only system.
+The step's reason does not change during a tick, so every check in one tick
+has the same result.
 
 The last phase, `Phase::SnapshotPack`, is `world.snapshot()` in `step()`. It
 runs after the schedule and has no system, so no stage belongs to it.
@@ -212,7 +234,8 @@ against `PINNED`. The test `built_schedule_matches_stages` reads the built
 schedule. It fails when a system has no stage or more than one, when a
 system's name differs from `PINNED`, when a system runs under `on_authority`
 and its stage is not authority only or the other way round, and when a
-system other than the first does not run under `party::running`.
+system runs under other pause or combat conditions than the ones the
+paragraphs above give it.
 
 The built schedule also has 5 points where `bevy_ecs` applies the commands
 that systems queued. They are not systems of the game. The same test pins

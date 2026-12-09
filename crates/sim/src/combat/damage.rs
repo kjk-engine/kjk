@@ -155,6 +155,41 @@ pub enum Source {
     /// or not: the story's death (I30 P13); never filtered. The player's
     /// own character goes down instead (`Member::Player`).
     Death,
+    /// A blow a `[sim]` mod resolved itself (PR 5.1): its own attack roll,
+    /// its own damage and its own outcome (`PreResolved`).
+    PreResolved(PreResolved),
+}
+
+/// A blow a `[sim]` mod resolved itself (`Source::PreResolved`, PR 5.1).
+///
+/// The game skips its own attack roll, its weapon damage and its scaling by
+/// the attack's pace and by where the blow struck. The target's damage
+/// resistances and immunities of the blow's type, the friendly-fire rules,
+/// the mods' damage hooks, the target's energy shield and the options'
+/// damage multipliers (when `scales_difficulty`) still apply. A blow whose
+/// outcome does not land (`Outcome::lands`: a miss, a dodge, a parry) deals
+/// no damage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreResolved {
+    /// Whole hit points the blow deals before the target's resistances.
+    pub damage: i32,
+    /// The damage type (a `sheet::DAMAGE_TYPES` row), if the blow is typed.
+    pub damage_type: Option<u8>,
+    /// What struck, for the view's sparks and sounds, if anything did.
+    pub delivery: Option<Delivery>,
+    /// How the blow came out.
+    pub outcome: Outcome,
+    /// Whether the blow counts as a weapon's attack: it reports its outcome
+    /// to the attacker's scripts (`GetLastAttackResult`), counts a kill for
+    /// Fury, breaks a mind trick and bashes doors and placeables.
+    pub weapon_like: bool,
+    /// Whether a damage shield on the target strikes back at the attacker.
+    pub triggers_shields: bool,
+    /// Whether the story stages the blow: a death by it plays the dying
+    /// clip where the body stands.
+    pub stages_death: bool,
+    /// Whether the options' damage multipliers scale the blow.
+    pub scales_difficulty: bool,
 }
 
 /// What each kind of blow does. Code outside this module asks these
@@ -166,7 +201,11 @@ impl Source {
     /// weapon's on-hit properties, report an attack result to the attacker's
     /// AI and count a kill for Fury.
     pub fn is_weapon_like(&self) -> bool {
-        matches!(self, Source::Weapon { .. })
+        match self {
+            Source::Weapon { .. } => true,
+            Source::PreResolved(blow) => blow.weapon_like,
+            _ => false,
+        }
     }
 
     /// The weapon of a weapon's attack, and `None` for any other blow.
@@ -180,14 +219,22 @@ impl Source {
     /// Whether a damage shield on the target strikes back at the attacker.
     /// Only a weapon's attack makes a shield strike back.
     pub fn triggers_shields(&self) -> bool {
-        self.is_weapon_like()
+        match self {
+            Source::Weapon { .. } => true,
+            Source::PreResolved(blow) => blow.triggers_shields,
+            _ => false,
+        }
     }
 
     /// Whether the blow is another character's attack: a weapon's attack or
     /// a grenade's blast. Such a blow breaks a mind trick even when it deals
     /// no damage, and it bashes doors and placeables.
     pub fn is_attack(&self) -> bool {
-        matches!(self, Source::Weapon { .. } | Source::Blast { .. })
+        match self {
+            Source::Weapon { .. } | Source::Blast { .. } => true,
+            Source::PreResolved(blow) => blow.weapon_like,
+            _ => false,
+        }
     }
 
     /// Whether the blow is a grenade's blast.
@@ -211,14 +258,22 @@ impl Source {
     /// `EffectDamage` or its `EffectDeath`. A death by such a blow plays the
     /// dying clip where the body stands.
     pub fn stages_death(&self) -> bool {
-        matches!(self, Source::Script { staged: true, .. } | Source::Death)
+        match self {
+            Source::Script { staged, .. } => *staged,
+            Source::Death => true,
+            Source::PreResolved(blow) => blow.stages_death,
+            _ => false,
+        }
     }
 
     /// Whether the options' damage multipliers scale the blow. They scale
     /// every blow except one the story stages, so that a scene plays out as
-    /// written.
+    /// written. A `[sim]` mod's blow says itself.
     pub fn scales_difficulty(&self) -> bool {
-        !self.stages_death()
+        match self {
+            Source::PreResolved(blow) => blow.scales_difficulty,
+            _ => !self.stages_death(),
+        }
     }
 
     /// What struck: a weapon's attack its weapon's delivery, a scripted
@@ -228,6 +283,7 @@ impl Source {
         match self {
             Source::Weapon { weapon, .. } => Some(weapon.delivery),
             Source::Script { shot, .. } => *shot,
+            Source::PreResolved(blow) => blow.delivery,
             _ => None,
         }
     }
@@ -240,6 +296,10 @@ impl Source {
             Source::Script { .. } => SourceKind::Script,
             Source::Blast { .. } => SourceKind::Blast,
             Source::Death => SourceKind::Death,
+            // The mods' ABI has no kind of its own for it (`mod_abi`): a
+            // weapon-like blow is a weapon's, any other a script's.
+            Source::PreResolved(blow) if blow.weapon_like => SourceKind::Weapon,
+            Source::PreResolved(_) => SourceKind::Script,
         }
     }
 }
@@ -987,6 +1047,25 @@ pub fn assess_with_rules(
             (hurt * 100, false)
         }
         Source::Death => (i64::from(DEATH_BLOW), false),
+        // A `[sim]` mod rolled the attack and sized the blow: only the
+        // target's guards of its type stand between it and the target.
+        Source::PreResolved(resolved) => {
+            outcome = resolved.outcome;
+            damage_type = resolved.damage_type;
+            let hurt = if resolved.outcome.lands() {
+                resolved
+                    .damage_type
+                    .map_or(i64::from(resolved.damage), |kind| {
+                        target
+                            .guards
+                            .take(usize::from(kind), i64::from(resolved.damage))
+                    })
+            } else {
+                0
+            };
+            guarded = hurt <= 0;
+            (hurt.max(0) * 100, false)
+        }
         Source::Blast { row } => match grenades::effect_with_rules(row, book) {
             Some(effect) => {
                 damage_type = Some(effect.damage_type);
@@ -1076,7 +1155,13 @@ pub fn assess_with_rules(
             )
         }
     };
-    let located = sized.saturating_mul(blow.location.per_mille_with_rules(book)) / 1000;
+    // Where the blow struck scales it, but for a `[sim]` mod's blow, which
+    // the mod sized whole.
+    let located = if matches!(blow.source, Source::PreResolved(_)) {
+        sized
+    } else {
+        sized.saturating_mul(blow.location.per_mille_with_rules(book)) / 1000
+    };
     let share = share_with_rules(blow.relation, &blow.source, target, mode, book);
     // Knockback by JA-equivalent points (damage × 100 / max HP), from the
     // damage before the share, capped (`rules::combat::knockback`); a hit
@@ -1107,7 +1192,7 @@ pub fn assess_with_rules(
         damage
     };
     let damage = i32::try_from(damage).unwrap_or(i32::MAX);
-    let (damage, status) = if hooked.runs_on(blow) && outcome != Outcome::Refused {
+    let (damage, status) = if hooked.runs_on(blow) && outcome.lands() {
         hooked.run(blow, damage, damage_type)
     } else {
         (damage, None)

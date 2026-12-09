@@ -8,10 +8,22 @@ type Pin = (&'static str, Phase, &'static str, bool);
 
 /// The stages in tick order. A pull request that adds, removes or moves a
 /// system in the tick edits this list, so the change shows in review.
-const PINNED: [Pin; 45] = {
+const PINNED: [Pin; 49] = {
     use Phase::*;
     [
         ("session.breaks", SessionGate, "party::breaks", false),
+        (
+            "session.mod_mode_switch",
+            SessionGate,
+            "modes::mode_switch",
+            false,
+        ),
+        (
+            "session.mod_paused",
+            SessionGate,
+            "modes::paused_actions",
+            true,
+        ),
         ("input.drivers", InputResolve, "drivers::assign", true),
         ("input.minigame", InputResolve, "minigame::steer", false),
         ("input.scene_hold", InputResolve, "scene::hold", false),
@@ -53,6 +65,13 @@ const PINNED: [Pin; 45] = {
             false,
         ),
         ("move.remote_kit", Locomotion, "remote::kit::kit", true),
+        (
+            "combat.pre_reset",
+            ActionCombat,
+            "modes::pre_combat_reset",
+            false,
+        ),
+        ("combat.mod", ActionCombat, "modes::mod_combat", true),
         ("combat.fire", ActionCombat, "fire", false),
         ("combat.sabers", ActionCombat, "sabers::sabers", false),
         ("combat.strikes", ActionCombat, "strikes::strikes", false),
@@ -104,6 +123,30 @@ const PINNED: [Pin; 45] = {
     ]
 };
 
+/// The stages that also run in a zero-time step: a paused step that carries
+/// a leader, solo, companion, `[sim]` mod mode or pause-safe mod action
+/// (PR 5.1). Every other stage but `session.breaks` runs only while the
+/// party is running.
+const ZERO_DT: [&str; 4] = [
+    "session.mod_mode_switch",
+    "session.mod_paused",
+    "input.drivers",
+    "story.mod_mirror",
+];
+
+/// The stages that run only in a zero-time step.
+const ZERO_DT_ONLY: [&str; 1] = ["session.mod_paused"];
+
+/// The stages that run only while no active `[sim]` mod replaces
+/// `"combat.action"` (PR 5.1).
+const COMBAT_ACTION: [&str; 5] = [
+    "combat.fire",
+    "combat.sabers",
+    "combat.strikes",
+    "combat.grapples",
+    "combat.bolts",
+];
+
 /// The stages after which `bevy_ecs` applies queued commands, in tick order.
 /// A change to the systems' order or parameters can move these points, and
 /// a moved point can change what the sim computes.
@@ -139,10 +182,13 @@ fn stages_are_pinned() {
     assert_eq!(Stage::from_id("combat.nothing"), None);
 }
 
-/// The built schedule has 42 systems. Each belongs to exactly one stage, has
-/// the pinned name, and runs under `on_authority` exactly when its stage is
-/// authority only. Every system but the first runs only while the party is
-/// running. The points where queued commands are applied are the pinned ones.
+/// The built schedule has one system for each pinned stage. Each belongs to
+/// exactly one stage, has the pinned name, and runs under `on_authority`
+/// exactly when its stage is authority only. The first system runs in every
+/// step. The systems of `ZERO_DT` also run in zero-time steps, and the rest
+/// run only while the party is running. The combat systems of
+/// `COMBAT_ACTION` run only while no `[sim]` mod replaces them. The points
+/// where queued commands are applied are the pinned ones.
 #[test]
 fn built_schedule_matches_stages() {
     let systems = scheduled_systems();
@@ -165,8 +211,20 @@ fn built_schedule_matches_stages() {
                 "has an `on_authority` condition that differs from its stage",
             ),
             (
-                system.while_running == (at > 0),
+                system.while_running == (at > 0 && !ZERO_DT.contains(&id)),
                 "has the wrong `party::running` condition",
+            ),
+            (
+                system.while_stepping == (ZERO_DT.contains(&id) && !ZERO_DT_ONLY.contains(&id)),
+                "has the wrong `party::stepping` condition",
+            ),
+            (
+                system.while_zero_dt == ZERO_DT_ONLY.contains(&id),
+                "has the wrong `party::zero_dt` condition",
+            ),
+            (
+                system.while_combat_action == COMBAT_ACTION.contains(&id),
+                "has the wrong `modes::combat_action_live` condition",
             ),
         ];
         wrong.extend(

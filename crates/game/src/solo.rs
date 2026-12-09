@@ -817,9 +817,11 @@ impl Solo {
 
     /// Whether a resume waits for the next tick: while a break holds, the
     /// host steps for it (its caller's or the host's ends the break,
-    /// another's is told no, `Notice::NotYourBreak`). A leader or solo mode
-    /// change from the first seat counts too (`sim::party::passes_break`):
-    /// the host steps one tick for it, and the break holds again after it.
+    /// another's is told no, `Notice::NotYourBreak`). An action that passes
+    /// a break counts too (`sim::party::passes_break`, and a mod action
+    /// whose input declared `pause_policy = "run_zero_dt"`). The host steps
+    /// one tick for it. No time passes in that tick, and the break holds
+    /// on after it.
     pub fn resume_waiting(&self) -> bool {
         let hosted = lock(&self.hosted);
         hosted
@@ -855,8 +857,12 @@ impl Solo {
     /// The commands the server has for `tick`, by seat, with the players'
     /// actions that came since the last tick. A tick the break `paused_by`
     /// holds after (no resume from its caller or the host) takes only the
-    /// resumes and the first seat's leader and solo mode changes
-    /// (`sim::party::passes_break`): the rest wait for the tick that ends it.
+    /// resumes and the actions that pass a break. Those are the first
+    /// seat's leader, solo mode and `[sim]` mod mode changes, another
+    /// seat's companion pick, any seat's equipment and weapon-set changes
+    /// (`sim::party::passes_break`), and the mod actions whose input
+    /// declared `pause_policy = "run_zero_dt"`. The rest wait for the tick
+    /// that ends the break.
     pub fn commands_for(&mut self, tick: u64, paused_by: Option<Seat>) -> TickInput {
         lock(&self.hosted).commands_for(tick, paused_by)
     }

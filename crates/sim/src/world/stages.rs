@@ -97,9 +97,17 @@ macro_rules! stages {
 }
 
 stages! {
-    /// `party::breaks`. The only stage that runs while the party is paused.
+    /// `party::breaks`. The only stage that runs in every step, also while
+    /// the party is paused.
     SessionBreaks => ("session.breaks", SessionGate, false),
-    /// `drivers::assign`.
+    /// `modes::mode_switch`: the first seat turns a switchable `[sim]` mod
+    /// on or off (PR 5.1). Runs in zero-time steps too.
+    ModModeSwitch => ("session.mod_mode_switch", SessionGate, false),
+    /// `modes::paused_actions`: the leader and solo orders and the mod
+    /// actions that run while the party is paused (PR 5.1). Runs in
+    /// zero-time steps only.
+    ModPausedActions => ("session.mod_paused", SessionGate, true),
+    /// `drivers::assign`. Runs in zero-time steps too.
     InputDrivers => ("input.drivers", InputResolve, true),
     /// `minigame::steer`.
     InputMinigame => ("input.minigame", InputResolve, false),
@@ -131,7 +139,13 @@ stages! {
     MoveRemoteFlight => ("move.remote_flight", Locomotion, false),
     /// `remote::kit::kit`.
     MoveRemoteKit => ("move.remote_kit", Locomotion, true),
-    /// `fire`.
+    /// `modes::pre_combat_reset`: the step's shared item-use list cleared
+    /// before combat, whoever runs it (PR 5.1).
+    PreCombatReset => ("combat.pre_reset", ActionCombat, false),
+    /// `modes::mod_combat`: the `[sim]` mods' combat stage (PR 5.1).
+    ModCombat => ("combat.mod", ActionCombat, true),
+    /// `fire`. This stage and the next four run only while no active
+    /// `[sim]` mod replaces `"combat.action"`.
     CombatFire => ("combat.fire", ActionCombat, false),
     /// `sabers::sabers`.
     CombatSabers => ("combat.sabers", ActionCombat, false),
@@ -185,7 +199,8 @@ stages! {
     StoryBars => ("story.bars", ScriptAndStory, true),
     /// `mod_events`: lossless bounded-wave authority-only `ModEventBus` dispatch (PR 4.5).
     ModEvents => ("story.mod_events", ScriptAndStory, true),
-    /// `mod_mirror`: deterministic authority-to-`all_peers` component mirroring.
+    /// `mod_mirror`: deterministic authority-to-`all_peers` component
+    /// mirroring. Runs in zero-time steps too.
     ModMirror => ("story.mod_mirror", ScriptAndStory, true),
 }
 
@@ -234,6 +249,16 @@ pub struct ScheduledSystem {
     /// Whether the system runs under the condition `party::running`, either
     /// its own or one of a set that contains it.
     pub while_running: bool,
+    /// Whether the system runs under the condition `party::stepping`: in
+    /// every step that runs and in every zero-time step.
+    pub while_stepping: bool,
+    /// Whether the system runs under the condition `party::zero_dt`: in
+    /// zero-time steps only.
+    pub while_zero_dt: bool,
+    /// Whether the system runs under the condition
+    /// `modes::combat_action_live`: only while no active `[sim]` mod
+    /// replaces `"combat.action"`.
+    pub while_combat_action: bool,
     /// How many points where `bevy_ecs` applies queued commands run right
     /// after this system and before the next one.
     pub syncs_after: usize,
@@ -278,6 +303,9 @@ pub fn scheduled_systems() -> Vec<ScheduledSystem> {
 
     let authority = IntoSystem::into_system(super::on_authority).system_type();
     let running = IntoSystem::into_system(super::party::running).system_type();
+    let stepping = IntoSystem::into_system(super::party::stepping).system_type();
+    let zero_dt = IntoSystem::into_system(super::party::zero_dt).system_type();
+    let combat_action = IntoSystem::into_system(super::modes::combat_action_live).system_type();
 
     // Building the schedule moves the conditions out of its graph, so the
     // sets and conditions of each system are read before the build.
@@ -331,6 +359,9 @@ pub fn scheduled_systems() -> Vec<ScheduledSystem> {
             stages,
             on_authority: conditions.contains(&authority),
             while_running: conditions.contains(&running),
+            while_stepping: conditions.contains(&stepping),
+            while_zero_dt: conditions.contains(&zero_dt),
+            while_combat_action: conditions.contains(&combat_action),
             syncs_after: 0,
         });
     }

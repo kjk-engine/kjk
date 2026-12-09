@@ -181,6 +181,12 @@ pub enum Outcome {
     Refused = 6,
     /// A script's visual effect on it (`Event::visual`): nothing struck.
     Visual = 7,
+    /// The attack roll did not beat the target's defence: nothing struck
+    /// (a `[sim]` mod's pre-resolved blow, PR 5.1).
+    Miss = 8,
+    /// The target dodged or evaded the blow: nothing struck (a `[sim]`
+    /// mod's pre-resolved blow, PR 5.1).
+    Dodged = 9,
 }
 
 /// A script's visual effect (`EffectVisualEffect`, `EffectBeam`): its
@@ -220,6 +226,13 @@ impl Visual {
 }
 
 impl Outcome {
+    /// Whether the blow struck the target: a hit, a critical hit or an
+    /// automatic hit. A parried, deflected, refused, missed or dodged blow,
+    /// and a visual effect, strike nothing.
+    pub fn lands(self) -> bool {
+        matches!(self, Outcome::Hit | Outcome::Critical | Outcome::Automatic)
+    }
+
     fn from_index(index: u8) -> Option<Outcome> {
         Some(match index {
             1 => Outcome::Hit,
@@ -229,6 +242,8 @@ impl Outcome {
             5 => Outcome::Deflected,
             6 => Outcome::Refused,
             7 => Outcome::Visual,
+            8 => Outcome::Miss,
+            9 => Outcome::Dodged,
             _ => return None,
         })
     }

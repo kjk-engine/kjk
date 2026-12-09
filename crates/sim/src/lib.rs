@@ -239,12 +239,12 @@ pub use world::uses;
 pub use world::weapon_set_probes;
 #[cfg(feature = "probes")]
 pub use world::workshop_probes;
+pub use world::{ActiveSimModes, LocomotionMode, Phase, Stage};
 pub use world::{
     BODY, Digests, Guests, HEARTBEAT_MS, KeyUse, Level, LevelId, MAX_SEATS, REWIND_MS, SHOT,
     SimWorld, StepReason, UseCame, UseHeard, WorkedOut, WorldConfig, bodies_pass, body, bulk_of,
     hand_muzzle, lent, muzzle, party_member, seen_cuts, step,
 };
-pub use world::{Phase, Stage};
 #[cfg(feature = "probes")]
 pub use world::{ScheduledSystem, scheduled_systems, stage_order};
 #[cfg(feature = "probes")]

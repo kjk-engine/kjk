@@ -53,7 +53,9 @@ pub(super) fn fire(
     let rulebook = &rulebook.0;
     let states = door_states(&level.0, &objects);
     let lent = super::lent(&scripts.state.party);
-    spent.0.clear();
+    // The step's spent items were cleared before this stage, whether the
+    // game's own combat runs or a `[sim]` mod replaces it
+    // (`modes::pre_combat_reset`).
     // An item whose row has an impact script is cast, its script doing what
     // it does (`combat::items::press`).
     let scripted = |row: u16| {

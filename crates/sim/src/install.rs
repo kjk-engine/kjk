@@ -907,6 +907,8 @@ pub(crate) fn assemble(
         authority: before.authority,
         next_id,
         next_cell,
+        // A switchable `[sim]` mode stays as the players left it.
+        active_sim_modes: before.active_sim_modes.clone(),
         mod_components: active_all,
         authority_components: active_auth,
         mod_kv: before.mod_kv.clone(),

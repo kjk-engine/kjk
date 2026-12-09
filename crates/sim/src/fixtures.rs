@@ -188,6 +188,8 @@ fn fill(save: &mut Save, ground: &Level) {
     // The proving ground has no stance sets. A made-up one gives a later
     // build a save that names a set to read.
     save.stances.push(("fixture_set".into(), [7; 32]));
+    // Two switchable `[sim]` mods turned on, at load indices 0 and 2.
+    snapshot.active_sim_modes = vec![0, 2];
     if let Some(first_id) = snapshot.entities.first().map(|e| e.id) {
         snapshot
             .mod_components
@@ -480,6 +482,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         authority: _,
         next_id: _,
         next_cell: _,
+        active_sim_modes: _,
         mod_components: _,
         authority_components: _,
         mod_kv: _,
@@ -492,7 +495,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
         targeted_blocks, waiting, damage_taken, cheats, shared, authority, next_id, next_cell,
-        mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
+        active_sim_modes, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
     );
     let State {
         numbers: _,

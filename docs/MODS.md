@@ -182,12 +182,66 @@ Each key has a player-facing `name`, an optional `default_key` (such as
   action hooks read only their own mod's bits, shifted down to bit 0.
 - `cast`: casts the power whose `spells.2da` label is named by `power`,
   using the same path as an action bar slot.
-- `action`: sends `Action::Mod` with an integer `tag` (and optional
-  `during_pause = true` to pass a tactical break; default `false`). A WASM
-  mod handles it in `kjk_on_action`.
+- `action`: sends `Action::Mod` with an integer `tag`. A WASM mod handles
+  it in `kjk_on_action`.
+
+An `action` key can say what happens when the player presses it while the
+game is paused. A mod with `engine_api = "0.3"` sets `pause_policy` to one
+of three values:
+
+- `"buffer"` is the default. The host keeps the action and runs it when the
+  game resumes.
+- `"run_zero_dt"` runs the action at once, in a step in which no time
+  passes. The game stays paused after that step.
+- `"resume"` ends the pause and runs the action in the next step. Only the
+  player who paused the game, or the host's player, can end a pause. When
+  another player presses the key, the action waits for the resume.
+
+Older mods write `during_pause = true` instead, which means the same as
+`pause_policy = "run_zero_dt"`. A key cannot set both.
 
 Bindings are stored in `settings.json` as `modkey.<mod>.<input>` and appear
 in the Controls screen under each mod's name.
+
+## Replacing combat (`[sim]`)
+
+A mod with `engine_api = "0.3"` can take over parts of the simulation. It
+sets `sim_replace = true` under `[capabilities]` and lists what it replaces
+in a `[sim]` table:
+
+```toml
+[capabilities]
+sim_replace = true
+
+[sim]
+replaces = ["combat.action", "decide.combat_ai"]
+locomotion_mode = "ground_nav"
+switchable = true
+mode_title = "Tactical combat"
+```
+
+- `replaces` lists one or both of two parts of the game.
+  `"combat.action"` turns off the game's own blaster fire, lightsaber
+  swings, strikes, grapples and blaster bolts. `"decide.combat_ai"` stops
+  the game's AI from picking targets and chasing them in combat. The rest
+  of the AI, such as walking and talking, still runs.
+- `locomotion_mode` is `"ja_default"` (the default) or `"ground_nav"`. In
+  `"ground_nav"`, characters cannot jump, and the attack, block, kick, grab
+  and feat buttons do nothing.
+- `switchable` is `false` by default. A switchable mod starts turned off.
+  The first player can turn it on and off during play, also while the game
+  is paused. Turning it on or off keeps every character's health, Force
+  points, items and place. When the mod replaces `"combat.action"`,
+  turning it on or off also removes every blaster bolt in flight and stops
+  every swing, grapple and lightsaber throw. That way the game's combat
+  never finishes an attack that the mod's combat started, and the other
+  way round.
+- `mode_title` is an optional name for the mode.
+
+Two mods cannot replace the same part at once. The game refuses a profile
+in which two mods replace the same part, unless both mods are switchable.
+When both are switchable, turning one on turns the other off. `kjk mod
+check` reports the same conflicts.
 
 ## Mod components (`[components.<id>]`)
 

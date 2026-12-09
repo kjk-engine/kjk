@@ -317,13 +317,14 @@ pub(super) fn think(
         ResMut<super::scripts::WeaponSwaps>,
         ResMut<super::scripts::MoveMeter>,
     ),
-    (talking, world_held, made_walls, rules, rulebook, hooks): (
+    (talking, world_held, made_walls, rules, rulebook, hooks, modes): (
         Res<super::Talking>,
         Res<super::scene::Held>,
         Res<super::MadeFaces>,
         Res<super::Rules>,
         Res<super::RuleBookRes>,
         Res<crate::hooks::Hooks>,
+        Res<super::modes::ActiveSimModes>,
     ),
     (objects, placed, bolts): (
         Query<&Object>,
@@ -340,6 +341,11 @@ pub(super) fn think(
     )>,
 ) {
     let rulebook = &rulebook.0;
+    // An active `[sim]` mod that replaces `"decide.combat_ai"` picks the
+    // combat targets and paces the fights (PR 5.1). The minds then pick no
+    // target, join no fight and chase no foe, but still walk, follow their
+    // leader and carry out their scripts' moves.
+    let combat_ai_replaced = modes.combat_ai_replaced();
     let scene_held = &*world_held;
     let talks = |id: SimId| scene_held.talks(&talking.0, id);
     // A conversation holding the world (S1) runs every mind of the area on
@@ -902,6 +908,7 @@ pub(super) fn think(
         // Star Forge freezer told to attack lost the player behind a
         // railing, stood idle, and the door it held stayed shut.
         let target = match known {
+            _ if combat_ai_replaced => None,
             Some(entry)
                 if !looking
                     || intent.is_some()
@@ -928,7 +935,9 @@ pub(super) fn think(
         // act, by its Awareness. A hit, or seeing its foe again after a
         // moment out of sight, gives no such moment.
         let spotted = fighter.target.is_none() && fighter.combat_until <= now;
-        fighter.target = target.map(|entry| entry.id);
+        if !combat_ai_replaced {
+            fighter.target = target.map(|entry| entry.id);
+        }
         let in_party = super::in_party(avatar, fighter);
         let opens_held = avatar.is_none_or(|a| a.0 != super::LEADER_SEAT)
             && crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), true);
@@ -1091,7 +1100,8 @@ pub(super) fn think(
         // A companion that sees no one joins the party's fight: the
         // nearest hostile fighting one of the party, within the fight's reach,
         // is where it goes until it sees it. Not while the world is held (S4).
-        let joining = ((own_choice && mind.leader.is_some()) || joins)
+        let joining = !combat_ai_replaced
+            && ((own_choice && mind.leader.is_some()) || joins)
             && target.is_none()
             && looking
             && !world_held;
@@ -1132,9 +1142,10 @@ pub(super) fn think(
         let leashed = leader.is_some_and(|leader| {
             ai::leashed_with_rules(was, math::flat_distance(leader.origin, ps.origin), rulebook)
         });
-        let chasing = mind
-            .last_seen
-            .is_some_and(|(_, when)| now < when + rulebook.combat.timing.combat_ms)
+        let chasing = !combat_ai_replaced
+            && mind
+                .last_seen
+                .is_some_and(|(_, when)| now < when + rulebook.combat.timing.combat_ms)
             && matches!(mind.task, Task::Engage | Task::Chase);
         mind.task = match (target, leader) {
             (Some(_), _) if !leashed => Task::Engage,

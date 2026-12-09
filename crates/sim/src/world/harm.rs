@@ -998,8 +998,9 @@ pub(super) fn hurt(
             continue;
         }
         let was_down = fighting.0.downed();
-        // A sneak attack: a weapon's hit on one who cannot answer it.
-        let sneak = match (hit.source.is_weapon_like(), attacker, attacker_origin) {
+        // A sneak attack: a weapon's hit on one who cannot answer it. A
+        // `[sim]` mod's blow (`Source::PreResolved`) rolled its own.
+        let sneak = match (hit.source.weapon().is_some(), attacker, attacker_origin) {
             (true, Some(by), Some(from)) if by != at => {
                 let force = &fighting.0.force;
                 let exposure = specials::Exposure {
@@ -1156,7 +1157,7 @@ pub(super) fn hurt(
             // weapon hit's budget (C2); an energy shield takes what it covers,
             // until spent; a battle stim's vitality goes before hit points;
             // protect turns its share of the rest (paid from FP); rage last.
-            if extra > 0 && hit.source.is_weapon_like() {
+            if extra > 0 && hit.source.weapon().is_some() {
                 assessed.damage =
                     effects::extra_attack_damage_with_rules(assessed.damage, extra, rulebook);
             }
@@ -1406,8 +1407,9 @@ pub(super) fn hurt(
         // The damage's types and what it took (`GetDamageDealtByType`):
         // both executables' `OnApplyDamage` keep, for each damage type, the
         // total the damage took after resistances if it was of that type,
-        // until the next damage. The story's death is no damage effect.
-        if !death {
+        // until the next damage. The story's death is no damage effect, and
+        // a missed, dodged, parried or refused blow dealt no damage.
+        if !death && resolved.outcome.lands() {
             let last = &mut scripts.state.last;
             let types = assessed.damage_type.map_or(0, |row| 1u32 << row);
             let whole =

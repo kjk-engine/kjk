@@ -83,6 +83,7 @@
       "world/state",
       "world/level",
       "world/stages",
+      "world/modes",
       "snapshot",
       "save",
       "replay",

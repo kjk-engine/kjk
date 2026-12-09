@@ -894,6 +894,7 @@ crates/mod_abi/src/lib.rs MOD_INPUT_BIT_OFFSET  # first bit of Command::extra re
 crates/mod_abi/src/lib.rs MOST_MOD_HELD_INPUTS  # capacity of Command::extra bits 16..64 for mod held inputs, an ABI limit
 crates/mod_abi/src/wasm.rs ABI_VERSION  # mod ABI version checked against kjk_abi_version, a format version
 crates/sim/src/action.rs MOD_ACTION  # a player action's wire tag
+crates/sim/src/action.rs SET_MOD_MODE  # a player action's wire tag
 crates/sim/src/replay.rs CONVERTING_OLDEST  # oldest replay format version the converting replay reader decodes, a format version
 crates/mod_abi/src/wasm.rs ABI_VERSION_V3  # previous mod ABI version still accepted for backward compatibility, a format version
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICE_PAYLOAD  # mod notice wire payload cap (bytes), an ABI limit

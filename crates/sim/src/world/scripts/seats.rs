@@ -100,6 +100,8 @@ pub(super) fn seat_actions(
             Action::Play(_) => continue,
             // The party's calls are `world::party`'s.
             Action::Break | Action::Resume | Action::Ready | Action::Force => continue,
+            // A switch of `[sim]` modes is `world::modes`'.
+            Action::SetModMode { .. } => continue,
             // A revive is `world::falls`'.
             // Traps' (`world::traps`).
             Action::Revive(_) | Action::Disarm(_) | Action::Recover(_) | Action::Mine { .. } => {

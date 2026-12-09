@@ -129,6 +129,35 @@ impl ModNoticeSink {
     }
 }
 
+/// One mod's `[sim]` section as the sim reads it (PR 5.1). The game makes
+/// one for each mod of a profile that replaces built-in stages
+/// (`session::mod_hooks`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SimModeSpec {
+    /// The mod's position among the profile's sim mods (`sim_mod_index`).
+    pub mod_index: u16,
+    /// Whether the mod replaces the game's firing, lightsaber, strike,
+    /// grapple and projectile stages (`"combat.action"`).
+    pub combat_action: bool,
+    /// Whether the mod replaces the game's choice of combat targets and its
+    /// combat pacing for computer-controlled characters
+    /// (`"decide.combat_ai"`).
+    pub combat_ai: bool,
+    /// Whether characters move on the ground only while the mod is active
+    /// (`locomotion_mode = "ground_nav"`).
+    pub ground_nav: bool,
+    /// Whether a player can turn the mod on and off (`switchable = true`).
+    /// A mod that is not switchable is always active.
+    pub switchable: bool,
+}
+
+impl SimModeSpec {
+    /// Whether this mod and `other` replace at least one stage in common.
+    pub fn overlaps(&self, other: &SimModeSpec) -> bool {
+        (self.combat_action && other.combat_action) || (self.combat_ai && other.combat_ai)
+    }
+}
+
 /// The hooks of a world, one ordered list for each kind.
 ///
 /// A world built in a level that has a profile's mods (`Level::with_mods`)
@@ -152,9 +181,13 @@ pub struct Hooks {
     pub mirrors: Vec<ComponentMirrorRule>,
     /// Bit slices of `Command::extra` allocated to each mod's `held` inputs.
     pub input_ranges: Vec<ModInputRange>,
-    /// `(mod_index, tag)` pairs for mod actions that declared
-    /// `during_pause = true` in `mod.toml`.
+    /// `(mod_index, tag)` pairs for mod actions that run while the party
+    /// is paused, in a step in which no time passes
+    /// (`pause_policy = "run_zero_dt"` or `during_pause = true`).
     pub pause_actions: std::collections::BTreeSet<(u16, u16)>,
+    /// The `[sim]` sections of the profile's mods, in `mod_index` order
+    /// (PR 5.1).
+    pub sim_modes: Vec<SimModeSpec>,
     /// Resolved `feat.2da` row indices for each mod's `[wasm].rows` entries
     /// (table == `"feat"`), keyed by `mod_index`, preserving positional bit
     /// slots (`None` when a feat label was unresolved) for `MotionCtx::feat_mask`.
@@ -254,9 +287,14 @@ pub trait ModHooks: Send + Sync {
     /// keeps (`Recording::profile`).
     fn digest(&self) -> [u8; 32];
 
-    /// `(mod_index, tag)` pairs of mod actions declared with
-    /// `during_pause = true` that pass a tactical break.
+    /// `(mod_index, tag)` pairs of mod actions that run while the party is
+    /// paused, in a step in which no time passes.
     fn pause_actions(&self) -> &[(u16, u16)] {
+        &[]
+    }
+
+    /// The `[sim]` sections of the profile's mods (PR 5.1).
+    fn sim_modes(&self) -> &[SimModeSpec] {
         &[]
     }
 

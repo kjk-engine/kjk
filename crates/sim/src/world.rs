@@ -205,6 +205,7 @@ mod jams;
 pub mod made_waypoint_probes;
 use jams::Jams;
 mod level;
+mod modes;
 mod movement;
 #[cfg(feature = "probes")]
 pub mod push_probes;
@@ -215,6 +216,7 @@ pub(crate) mod state;
 pub mod step_down_probes;
 #[cfg(feature = "probes")]
 pub mod tucked_probes;
+pub use modes::{ActiveSimModes, LocomotionMode};
 pub(crate) use movement::*;
 #[cfg(feature = "probes")]
 pub(crate) use sabers::parries_held;

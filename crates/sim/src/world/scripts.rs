@@ -287,6 +287,14 @@ pub(crate) struct Scripts {
     pub(super) things: Vec<Thing>,
 }
 
+impl Scripts {
+    /// Marks the cached goods and usable-item gathering as stale so the next
+    /// running step refreshes it (`modes::paused_actions`).
+    pub(super) fn invalidate_goods(&mut self) {
+        self.gathered = None;
+    }
+}
+
 /// All that the players' goods (`State::goods`) and the characters' usable
 /// items (`item_uses::usable`) are worked out from, beside the party's
 /// members and the open containers.
@@ -548,13 +556,14 @@ pub(super) fn scripts(
         Res<LetGo>,
         ResMut<super::traps::Shot>,
     ),
-    (area, mut cheats, rulebook, hooks, shaped, mut mod_components): (
+    (area, mut cheats, rulebook, hooks, shaped, mut mod_components, modes): (
         Res<super::Module>,
         ResMut<super::CheatState>,
         Res<super::RuleBookRes>,
         Res<crate::hooks::Hooks>,
         Res<ShapedCasts>,
         ResMut<crate::components::ModComponentTables>,
+        Res<super::modes::ActiveSimModes>,
     ),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
@@ -904,75 +913,23 @@ pub(super) fn scripts(
             },
         );
     }
-    // The first seat's player making a companion in the party its leader,
-    // or itself again (the party table is the host's, I30 P4), or turning
-    // solo mode on or off: the companions follow the first seat's leader,
-    // so only that seat's solo mode is theirs (a guest leads no one).
     let leader_own = own
         .iter()
         .find(|(seat, _)| *seat == super::LEADER_SEAT)
         .map(|(_, player)| player.0);
-    // The body the first seat leads with now, to hand its view on should
-    // the leader change (below).
-    let leading_before = super::lent(&scripts.state.party)
-        .map(|body| body.0)
-        .or(leader_own);
     let fighters: BTreeMap<u32, &crate::combat::Fighter> = things
         .iter()
         .filter_map(|(id, .., fighting, _, _, _)| Some((id.0.0, &fighting?.0)))
         .collect();
-    // A companion another seat plays is that seat's, so the first seat
-    // cannot lead through it.
-    let guests = |body: Option<u32>| {
-        body.and_then(|body| fighters.get(&body))
-            .and_then(|fighter| fighter.mind.driver)
-            .is_some_and(|seat| seat != super::LEADER_SEAT)
-    };
-    for (seat, action) in inputs.0.actions() {
-        let table = &mut scripts.state.party;
-        let leads = *seat == super::LEADER_SEAT;
-        match *action {
-            Action::SetLeader(u8::MAX) if leads => table.leader = None,
-            Action::SetLeader(npc)
-                if leads
-                    && table.has(npc)
-                    && !guests(table.available.get(&npc).and_then(|slot| slot.object)) =>
-            {
-                table.leader = Some(npc);
-            }
-            Action::Lead(body) if leads && !guests(Some(body.0)) => {
-                table.lead(body.0, leader_own);
-            }
-            Action::Solo(on) if leads => table.solo = on,
-            _ => {}
-        }
-    }
-    if let Some(next) = passes_on(&scripts.state.party, leader_own, &fighters) {
-        scripts.state.party.lead(next, leader_own);
-    }
-    let leading_after = super::lent(&scripts.state.party)
-        .map(|body| body.0)
-        .or(leader_own);
-    if !held.world
-        && leading_after != leading_before
-        && let Some(new_leader) = leading_after
-    {
-        // Drop stale companion AI follow moves (`force_ms: None`) and their
-        // active movement goal when leadership changes outside cutscenes so
-        // manual seat input takes control instead of being suppressed as driven.
-        if let Some(queue) = scripts.state.actions.get_mut(&new_leader) {
-            queue.retain(|queued| {
-                !matches!(
-                    queued.action,
-                    crate::script::actions::Action::Move { force_ms: None, .. }
-                )
-            });
-            if queue.is_empty() {
-                scripts.state.actions.remove(&new_leader);
-            }
-        }
-        scripts.state.goals.remove(&new_leader);
-    }
+    // The body the first seat leads with now, to hand its view on should
+    // the leader change (below).
+    let leading_before = party_orders(
+        &mut scripts.state,
+        inputs.0.actions(),
+        leader_own,
+        &fighters,
+        held.world,
+    );
     // Players closing the party selection screen, in seat order.
     let chosen: Vec<(ObjectId, Option<[u8; 2]>)> = inputs
         .0
@@ -1171,6 +1128,7 @@ pub(super) fn scripts(
         walks: &walks,
         minigame: game.0.as_ref().zip(level.minigame().map(|rules| &**rules)),
         held: held.world,
+        combat_ai_replaced: modes.combat_ai_replaced(),
     };
     let state = &mut scripts.state;
     if std::mem::take(&mut state.seed_seen_datapads) {
@@ -2078,6 +2036,79 @@ pub(super) fn scripts(
         tabled.0.clone_from(&scripts.state.pazaak);
     }
     scripts.things = list;
+}
+
+/// The first seat's player making a companion in the party its leader,
+/// or itself again (the party table is the host's, I30 P4), or turning
+/// solo mode on or off: the companions follow the first seat's leader,
+/// so only that seat's solo mode is theirs (a guest leads no one). Then
+/// control passes on from a fallen leader (`passes_on`). `leader_own` is
+/// the first seat's own character, and `fighters` every character's
+/// fighter by id. Returns the body the first seat led with before the
+/// orders, for the view hand-over (`Change::TakeView`).
+///
+/// The scripts' step runs it, and so does a zero-time step while the party
+/// is paused (`modes::paused_actions`), so a leader or solo change taken
+/// during a pause is the same as one taken while the game runs.
+pub(super) fn party_orders(
+    state: &mut State,
+    actions: &[(crate::input::Seat, Action)],
+    leader_own: Option<u32>,
+    fighters: &BTreeMap<u32, &crate::combat::Fighter>,
+    world_held: bool,
+) -> Option<u32> {
+    let leading_before = super::lent(&state.party).map(|body| body.0).or(leader_own);
+    // A companion another seat plays is that seat's, so the first seat
+    // cannot lead through it.
+    let guests = |body: Option<u32>| {
+        body.and_then(|body| fighters.get(&body))
+            .and_then(|fighter| fighter.mind.driver)
+            .is_some_and(|seat| seat != super::LEADER_SEAT)
+    };
+    for (seat, action) in actions {
+        let table = &mut state.party;
+        let leads = *seat == super::LEADER_SEAT;
+        match *action {
+            Action::SetLeader(u8::MAX) if leads => table.leader = None,
+            Action::SetLeader(npc)
+                if leads
+                    && table.has(npc)
+                    && !guests(table.available.get(&npc).and_then(|slot| slot.object)) =>
+            {
+                table.leader = Some(npc);
+            }
+            Action::Lead(body) if leads && !guests(Some(body.0)) => {
+                table.lead(body.0, leader_own);
+            }
+            Action::Solo(on) if leads => table.solo = on,
+            _ => {}
+        }
+    }
+    if let Some(next) = passes_on(&state.party, leader_own, fighters) {
+        state.party.lead(next, leader_own);
+    }
+    let leading_after = super::lent(&state.party).map(|body| body.0).or(leader_own);
+    if !world_held
+        && leading_after != leading_before
+        && let Some(new_leader) = leading_after
+    {
+        // Drop stale companion AI follow moves (`force_ms: None`) and their
+        // active movement goal when leadership changes outside cutscenes so
+        // manual seat input takes control instead of being suppressed as driven.
+        if let Some(queue) = state.actions.get_mut(&new_leader) {
+            queue.retain(|queued| {
+                !matches!(
+                    queued.action,
+                    crate::script::actions::Action::Move { force_ms: None, .. }
+                )
+            });
+            if queue.is_empty() {
+                state.actions.remove(&new_leader);
+            }
+        }
+        state.goals.remove(&new_leader);
+    }
+    leading_before
 }
 
 /// Control passing on from a fallen leader, as in K1 and TSL: when the body

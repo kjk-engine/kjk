@@ -299,6 +299,13 @@ pub enum Action {
         tag: u16,
         payload: Vec<u8>,
     },
+    /// The first seat's player turns the switchable `[sim]` mod at
+    /// `mod_index` on (`active = true`) or off (PR 5.1). Turning one on turns
+    /// off every other switchable mod that replaces one of the same stages.
+    /// The sim ignores it from any other seat, and for a mod that is not a
+    /// switchable `[sim]` mod. It runs while the party is paused too, in a
+    /// step in which no time passes.
+    SetModMode { mod_index: u16, active: bool },
 }
 
 /// A rebuild's second class byte when it has none (`ArenaOrder::Rebuild`).
@@ -662,6 +669,7 @@ const DIALOG_PICK: u8 = 74;
 const CHEAT: u8 = 75;
 // Tags 76..=80 are reserved for pull request 883 (Multi-PC co-op).
 const MOD_ACTION: u8 = 81;
+const SET_MOD_MODE: u8 = 82;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -1148,6 +1156,11 @@ impl Action {
                 out.u8(len as u8);
                 out.bytes(&payload[..len]);
             }
+            Action::SetModMode { mod_index, active } => {
+                out.u8(SET_MOD_MODE);
+                out.u16(*mod_index);
+                out.u8(u8::from(*active));
+            }
         }
     }
 
@@ -1401,6 +1414,10 @@ impl Action {
                     payload,
                 }
             }
+            SET_MOD_MODE => Action::SetModMode {
+                mod_index: input.u16()?,
+                active: input.u8()? != 0,
+            },
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -1469,7 +1486,8 @@ impl Action {
             | Action::JoinTalks(_)
             | Action::Screen(_)
             | Action::DialogPick(_)
-            | Action::Mod { .. } => None,
+            | Action::Mod { .. }
+            | Action::SetModMode { .. } => None,
         }
     }
 

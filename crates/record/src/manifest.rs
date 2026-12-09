@@ -10,10 +10,13 @@ use serde::Serialize;
 use toml_edit::{DocumentMut, Item, TableLike};
 use vfs::Game;
 
-/// Frozen Phase 4 engine API contract version (`engine_api = "0.2"`).
-pub const SUPPORTED_ENGINE_API: &str = "0.2";
-/// All accepted `engine_api` versions (`"0.1"` retained for Phase 1–3 mods).
-pub const SUPPORTED_ENGINE_APIS: &[&str] = &["0.1", "0.2"];
+/// The newest engine API contract version (`engine_api = "0.3"`, Phase 5).
+pub const SUPPORTED_ENGINE_API: &str = "0.3";
+/// All accepted `engine_api` versions. The game still loads `"0.1"` mods
+/// (Phases 1 to 3) and `"0.2"` mods (Phase 4).
+pub const SUPPORTED_ENGINE_APIS: &[&str] = &["0.1", "0.2", "0.3"];
+/// The first engine API version that allows `[sim]` and `pause_policy`.
+pub const SIM_REPLACE_ENGINE_API: &str = "0.3";
 /// Default mod tier number when `[mod].tier` is omitted.
 pub const SUPPORTED_TIER: u8 = 1;
 /// Supported mod tier numbers (Tier-1 data, Tier-2 cold scripts, Tier-3 WASM).
@@ -49,6 +52,8 @@ pub struct ModCapabilities {
     pub kv: bool,
     /// The mod ships host-only Tier-2 cold event scripts (`[scripts]`, PR 4.6).
     pub scripts: bool,
+    /// The mod replaces built-in simulation stages (`[sim]`, PR 5.1).
+    pub sim_replace: bool,
 }
 
 /// Optional `[scripts]` declaration for Tier-2 Rhai cold event scripts (PR 4.6).
@@ -259,6 +264,8 @@ pub fn classify_mod_sim_impact_with_stock(
         || caps.components
         || caps.kv
         || caps.scripts
+        || caps.sim_replace
+        || manifest.sim.is_some()
         || manifest.wasm.is_some()
         || !manifest.components.is_empty()
         || manifest.kv.is_some()
@@ -751,6 +758,118 @@ pub struct ModComponentSpec {
     pub mirror: Option<ModComponentMirror>,
 }
 
+/// What the game does with a mod action that a player sends while the game
+/// is paused (`[inputs.<id>].pause_policy`, PR 5.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+pub enum ActionPausePolicy {
+    /// The host keeps the action and runs it when the game resumes
+    /// (`pause_policy = "buffer"`). This is the default.
+    #[default]
+    BufferUntilResume,
+    /// The host runs the action at once in a step in which no time passes
+    /// (`pause_policy = "run_zero_dt"`, or the older `during_pause = true`).
+    /// Characters, projectiles, effects and scripts stay frozen.
+    RunZeroDt,
+    /// The game resumes and the host runs the action in the next step
+    /// (`pause_policy = "resume"`).
+    ResumeAndStep,
+}
+
+impl ActionPausePolicy {
+    /// The policy's byte in digests and on the wire.
+    pub fn index(self) -> u8 {
+        match self {
+            Self::BufferUntilResume => 0,
+            Self::RunZeroDt => 1,
+            Self::ResumeAndStep => 2,
+        }
+    }
+
+    /// The policy's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BufferUntilResume => "buffer",
+            Self::RunZeroDt => "run_zero_dt",
+            Self::ResumeAndStep => "resume",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "buffer" => Some(Self::BufferUntilResume),
+            "run_zero_dt" => Some(Self::RunZeroDt),
+            "resume" => Some(Self::ResumeAndStep),
+            _ => None,
+        }
+    }
+}
+
+/// A built-in simulation stage that a `[sim]` mod may replace (PR 5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+pub enum SimStageKey {
+    /// `"combat.action"`: the game's own firing, lightsaber, strike, grapple
+    /// and projectile systems.
+    CombatAction,
+    /// `"decide.combat_ai"`: the game's own choice of combat targets and
+    /// combat pacing for computer-controlled characters.
+    DecideCombatAi,
+}
+
+impl SimStageKey {
+    /// Every stage key a mod may replace, in a fixed order.
+    pub const ALL: [SimStageKey; 2] = [SimStageKey::CombatAction, SimStageKey::DecideCombatAi];
+
+    /// The key's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CombatAction => "combat.action",
+            Self::DecideCombatAi => "decide.combat_ai",
+        }
+    }
+
+    /// The key for a name in `mod.toml`.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|stage| stage.as_str() == key)
+    }
+}
+
+/// How characters move while a `[sim]` mod is active (PR 5.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+pub enum LocomotionMode {
+    /// Jedi Academy movement with jumps, crouches and combat buttons
+    /// (`locomotion_mode = "ja_default"`). This is the default.
+    #[default]
+    JaDefault,
+    /// Ground movement only (`locomotion_mode = "ground_nav"`). The game
+    /// ignores the jump, crouch, attack, block, kick and feat buttons.
+    GroundNav,
+}
+
+impl LocomotionMode {
+    /// The mode's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::JaDefault => "ja_default",
+            Self::GroundNav => "ground_nav",
+        }
+    }
+}
+
+/// A mod's `[sim]` section: the built-in stages it replaces (PR 5.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SimSection {
+    /// The stages the mod replaces, without repeats, in `SimStageKey::ALL`
+    /// order.
+    pub replaces: Vec<SimStageKey>,
+    /// How characters move while the mod is active.
+    pub locomotion_mode: LocomotionMode,
+    /// Whether a player can turn the mod on and off during play. A mod that
+    /// is not switchable is always active.
+    pub switchable: bool,
+    /// The name of the mode in the game's menus.
+    pub mode_title: Option<String>,
+}
+
 /// What a mod input declared in `[inputs.<id>]` does (Phase 2B.2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum ModInputKind {
@@ -759,7 +878,10 @@ pub enum ModInputKind {
     /// Casts a Force power identified by its `spells.2da` row label.
     Cast { power: String },
     /// Sends `Action::Mod { mod_index, tag, payload: [] }` to the host.
-    Action { tag: u16, during_pause: bool },
+    Action {
+        tag: u16,
+        pause_policy: ActionPausePolicy,
+    },
     /// Client-only view input delivered to `[view_wasm]` via `read_view_inputs`
     /// (`tag` in `0..64`, setting bit `1u64 << tag`). Never affects simulation.
     View { tag: u16 },
@@ -928,6 +1050,8 @@ pub struct ModManifest {
     pub kv: Option<ModKvSpec>,
     /// Optional Tier-2 cold event script configuration (`[scripts]`, PR 4.6).
     pub scripts: Option<ScriptsSection>,
+    /// The built-in simulation stages the mod replaces (`[sim]`, PR 5.1).
+    pub sim: Option<SimSection>,
 }
 
 impl ModManifest {
@@ -952,6 +1076,7 @@ impl ModManifest {
                     | "components"
                     | "kv"
                     | "scripts"
+                    | "sim"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -1029,7 +1154,12 @@ impl ModManifest {
         let engine_api = required_str(mod_tbl, "engine_api", "[mod]")?;
         if !SUPPORTED_ENGINE_APIS.contains(&engine_api.as_str()) {
             return Err(format!(
-                "unsupported `[mod].engine_api` {engine_api:?} (expected \"0.1\" or {SUPPORTED_ENGINE_API:?})"
+                "unsupported `[mod].engine_api` {engine_api:?} (expected one of {})",
+                SUPPORTED_ENGINE_APIS
+                    .iter()
+                    .map(|api| format!("{api:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
 
@@ -1151,6 +1281,7 @@ impl ModManifest {
                         "view_look_steer" => caps.view_look_steer = b,
                         "kv" => caps.kv = b,
                         "scripts" => caps.scripts = b,
+                        "sim_replace" => caps.sim_replace = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }
@@ -1177,9 +1308,10 @@ impl ModManifest {
             _ => {}
         }
 
+        let sim_api = engine_api.as_str() >= SIM_REPLACE_ENGINE_API;
         let inputs = match doc.get("inputs") {
             None => Vec::new(),
-            Some(item) => inputs_section(item)?,
+            Some(item) => inputs_section(item, sim_api)?,
         };
         match (capabilities.inputs, !inputs.is_empty()) {
             (true, false) => {
@@ -1328,6 +1460,31 @@ impl ModManifest {
             _ => {}
         }
 
+        let sim = match doc.get("sim") {
+            None => None,
+            Some(item) => Some(sim_section(item)?),
+        };
+        match (capabilities.sim_replace, sim.is_some()) {
+            (true, false) => {
+                return Err(
+                    "mod.toml has `capabilities.sim_replace = true` but no `[sim]` section"
+                        .to_string(),
+                );
+            }
+            (false, true) => {
+                return Err(
+                    "mod.toml has a `[sim]` section but `capabilities.sim_replace` is not true"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+        if sim.is_some() && !sim_api {
+            return Err(format!(
+                "mod.toml has a `[sim]` section, which needs `[mod].engine_api = \"{SIM_REPLACE_ENGINE_API}\"` or newer"
+            ));
+        }
+
         Ok(ModManifest {
             id,
             name,
@@ -1356,6 +1513,7 @@ impl ModManifest {
             components,
             kv,
             scripts,
+            sim,
         })
     }
 
@@ -1744,7 +1902,78 @@ fn view_wasm_section(item: &Item) -> Result<ViewWasmSection, String> {
     })
 }
 
-fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
+/// The `[sim]` section of a `mod.toml` (PR 5.1).
+fn sim_section(item: &Item) -> Result<SimSection, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[sim]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(
+            key,
+            "replaces" | "locomotion_mode" | "switchable" | "mode_title"
+        ) {
+            return Err(format!("unknown key `{key}` in `[sim]`"));
+        }
+    }
+    let mut replaces = Vec::new();
+    for name in optional_str_array(tbl, "replaces", "[sim]", true)? {
+        let stage = SimStageKey::from_key(&name).ok_or_else(|| {
+            format!(
+                "mod.toml `[sim].replaces` names unknown stage {name:?} (expected \"combat.action\" or \"decide.combat_ai\")"
+            )
+        })?;
+        if replaces.contains(&stage) {
+            return Err(format!(
+                "mod.toml `[sim].replaces` names the stage {name:?} twice"
+            ));
+        }
+        replaces.push(stage);
+    }
+    if replaces.is_empty() {
+        return Err("mod.toml `[sim].replaces` must name at least one stage".to_string());
+    }
+    replaces.sort();
+    let locomotion_mode = match tbl.get("locomotion_mode") {
+        None => LocomotionMode::JaDefault,
+        Some(v) => match v.as_str().map(str::trim) {
+            Some("ja_default") => LocomotionMode::JaDefault,
+            Some("ground_nav") => LocomotionMode::GroundNav,
+            _ => {
+                return Err(
+                    "mod.toml `[sim].locomotion_mode` must be \"ja_default\" or \"ground_nav\""
+                        .to_string(),
+                );
+            }
+        },
+    };
+    let switchable = match tbl.get("switchable") {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| "mod.toml `[sim].switchable` must be a boolean".to_string())?,
+    };
+    let mode_title = match tbl.get("mode_title") {
+        None => None,
+        Some(v) => {
+            let title = v
+                .as_str()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .ok_or_else(|| {
+                    "mod.toml `[sim].mode_title` must be a non-empty string".to_string()
+                })?;
+            Some(title.to_string())
+        }
+    };
+    Ok(SimSection {
+        replaces,
+        locomotion_mode,
+        switchable,
+        mode_title,
+    })
+}
+
+fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, String> {
     let tbl = item
         .as_table_like()
         .ok_or_else(|| "mod.toml `[inputs]` must be a table".to_string())?;
@@ -1765,6 +1994,7 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
                     | "power"
                     | "tag"
                     | "during_pause"
+                    | "pause_policy"
             ) {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
@@ -1792,6 +2022,11 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
             }
         };
         let kind_str = required_str(sub, "kind", &section)?;
+        if kind_str != "action" && sub.get("pause_policy").is_some() {
+            return Err(format!(
+                "mod.toml `{section}` with kind = {kind_str:?} cannot set `pause_policy`"
+            ));
+        }
         let kind = match kind_str.as_str() {
             "held" => {
                 if sub.get("power").is_some()
@@ -1825,12 +2060,36 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
                 let tag = u16::try_from(tag_raw)
                     .map_err(|_| format!("mod.toml `{section}.tag` out of u16 range: {tag_raw}"))?;
                 let during_pause = match sub.get("during_pause") {
-                    None => false,
-                    Some(v) => v.as_bool().ok_or_else(|| {
+                    None => None,
+                    Some(v) => Some(v.as_bool().ok_or_else(|| {
                         format!("mod.toml `{section}.during_pause` must be a boolean")
-                    })?,
+                    })?),
                 };
-                ModInputKind::Action { tag, during_pause }
+                let pause_policy = match (sub.get("pause_policy"), during_pause) {
+                    (Some(_), Some(_)) => {
+                        return Err(format!(
+                            "mod.toml `{section}` cannot set both `pause_policy` and `during_pause`"
+                        ));
+                    }
+                    (Some(v), None) => {
+                        if !sim_api {
+                            return Err(format!(
+                                "mod.toml `{section}.pause_policy` needs `[mod].engine_api = \"{SIM_REPLACE_ENGINE_API}\"` or newer"
+                            ));
+                        }
+                        v.as_str()
+                            .map(str::trim)
+                            .and_then(ActionPausePolicy::from_key)
+                            .ok_or_else(|| {
+                                format!(
+                                    "mod.toml `{section}.pause_policy` must be \"buffer\", \"run_zero_dt\" or \"resume\""
+                                )
+                            })?
+                    }
+                    (None, Some(true)) => ActionPausePolicy::RunZeroDt,
+                    (None, Some(false) | None) => ActionPausePolicy::BufferUntilResume,
+                };
+                ModInputKind::Action { tag, pause_policy }
             }
             "view" => {
                 if sub.get("power").is_some() || sub.get("during_pause").is_some() {

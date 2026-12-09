@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use sim::hooks::HookKey;
 use sim::hooks::{
     ComponentDescriptor, ComponentMirrorRule, ComponentSize, ComponentSync, Hooks, ModHooks,
-    ModInputRange,
+    ModInputRange, SimModeSpec,
 };
 
 /// One mod input resolved in load order at profile mount (`[inputs.<id>]`).
@@ -60,8 +60,12 @@ pub enum ResolvedModInputKind {
     Held { bit: u8 },
     /// Casts the mod's power with this `spells.2da` label.
     Cast { power: String },
-    /// Sends `Action::Mod { mod_index, tag, payload: Vec::new() }`.
-    Action { tag: u16, during_pause: bool },
+    /// Sends `Action::Mod { mod_index, tag, payload: Vec::new() }`. What
+    /// the game does with it while the party is paused is `pause_policy`.
+    Action {
+        tag: u16,
+        pause_policy: record::ActionPausePolicy,
+    },
     /// Client-only view input delivered to `[view_wasm]` via `read_view_inputs`.
     View { tag: u16 },
 }
@@ -73,31 +77,46 @@ pub struct ModInputs {
     pub entries: Vec<ResolvedModInput>,
     /// Each mod's assigned held bit range in `Command::extra`.
     pub input_ranges: Vec<ModInputRange>,
-    /// `(mod_index, tag)` pairs for mod actions with `during_pause = true`.
+    /// `(mod_index, tag)` pairs for mod actions that run while the party is
+    /// paused (`pause_policy = "run_zero_dt"` or `during_pause = true`).
     pub pause_actions: Vec<(u16, u16)>,
+    /// The `[sim]` sections of the profile's mods, in `mod_index` order
+    /// (PR 5.1). `resolve_sim_modes` checked that no two mods replace the
+    /// same stage at once.
+    pub sim_modes: Vec<SimModeSpec>,
 }
 
 impl ModInputs {
     /// BLAKE3 digest over the sim-relevant input layout (held bit assignments,
-    /// action tags, and pause-passing action tags) so co-op peers agree on
-    /// `Command::extra` and `Action::Mod` routing.
+    /// action tags, each action's pause policy, pause-passing action tags,
+    /// and the `[sim]` sections) so co-op peers agree on `Command::extra`,
+    /// `Action::Mod` routing and the stages the mods replace.
     pub fn digest(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"kjk-mod-inputs-v2\n");
+        hasher.update(b"kjk-mod-inputs-v3\n");
         for range in &self.input_ranges {
             hasher.update(&range.mod_index.to_le_bytes());
             hasher.update(&[range.start, range.count]);
         }
         for entry in &self.entries {
-            if let ResolvedModInputKind::Action { tag, during_pause } = entry.kind {
+            if let ResolvedModInputKind::Action { tag, pause_policy } = entry.kind {
                 hasher.update(&entry.mod_index.to_le_bytes());
                 hasher.update(&tag.to_le_bytes());
-                hasher.update(&[u8::from(during_pause)]);
+                hasher.update(&[pause_policy.index()]);
             }
         }
         for &(mod_index, tag) in &self.pause_actions {
             hasher.update(&mod_index.to_le_bytes());
             hasher.update(&tag.to_le_bytes());
+        }
+        for spec in &self.sim_modes {
+            hasher.update(&spec.mod_index.to_le_bytes());
+            hasher.update(&[
+                u8::from(spec.combat_action),
+                u8::from(spec.combat_ai),
+                u8::from(spec.ground_nav),
+                u8::from(spec.switchable),
+            ]);
         }
         *hasher.finalize().as_bytes()
     }
@@ -106,6 +125,7 @@ impl ModInputs {
     pub fn has_sim_inputs(&self) -> bool {
         !self.input_ranges.is_empty()
             || !self.pause_actions.is_empty()
+            || !self.sim_modes.is_empty()
             || self
                 .entries
                 .iter()
@@ -113,18 +133,53 @@ impl ModInputs {
     }
 
     /// Resolves a declared `Action` input (`"<sim_mod_id>:<input_id>"`) into
-    /// `(sim_mod_index, tag, during_pause)`. Returns `None` if undeclared or
+    /// `(sim_mod_index, tag, pause_policy)`. Returns `None` if undeclared or
     /// not an `Action` input.
-    pub fn resolve_action(&self, mod_id: &str, input_id: &str) -> Option<(u16, u16, bool)> {
+    pub fn resolve_action(
+        &self,
+        mod_id: &str,
+        input_id: &str,
+    ) -> Option<(u16, u16, record::ActionPausePolicy)> {
         self.entries.iter().find_map(|entry| {
             if entry.mod_id.eq_ignore_ascii_case(mod_id)
                 && entry.input_id.eq_ignore_ascii_case(input_id)
-                && let ResolvedModInputKind::Action { tag, during_pause } = entry.kind
+                && let ResolvedModInputKind::Action { tag, pause_policy } = entry.kind
             {
-                return Some((entry.mod_index, tag, during_pause));
+                return Some((entry.mod_index, tag, pause_policy));
             }
             None
         })
+    }
+}
+
+/// The actions the game sends for a mod action input `(mod_index, tag)`
+/// that the player pressed, with `payload`, while the party is `paused` or
+/// not (PR 5.1):
+///
+/// - While the game runs, the mod action alone.
+/// - While it is paused, with `pause_policy = "run_zero_dt"`, the mod action
+///   alone. The host runs it at once in a step in which no time passes.
+/// - While it is paused, with `pause_policy = "resume"`, a resume and then
+///   the mod action. The host ends the pause and runs it in the next step.
+///   Only the player who called the pause, or the host's player, may end
+///   it, so for another player the mod action waits for the resume.
+/// - While it is paused, with `pause_policy = "buffer"`, the mod action
+///   alone. The host keeps it and runs it when the game resumes.
+pub fn mod_input_actions(
+    (mod_index, tag, pause_policy): (u16, u16, record::ActionPausePolicy),
+    payload: Vec<u8>,
+    paused: bool,
+) -> Vec<sim::action::Action> {
+    let action = sim::action::Action::Mod {
+        mod_index,
+        tag,
+        payload,
+    };
+    match pause_policy {
+        record::ActionPausePolicy::ResumeAndStep if paused => {
+            vec![sim::action::Action::Resume, action]
+        }
+        _ => vec![action],
     }
 }
 
@@ -300,13 +355,15 @@ pub fn resolve_inputs_with_indices(
                 record::ModInputKind::Cast { power } => ResolvedModInputKind::Cast {
                     power: power.clone(),
                 },
-                record::ModInputKind::Action { tag, during_pause } => {
-                    if *during_pause && !pause_actions.contains(&(mod_index, *tag)) {
+                record::ModInputKind::Action { tag, pause_policy } => {
+                    if *pause_policy == record::ActionPausePolicy::RunZeroDt
+                        && !pause_actions.contains(&(mod_index, *tag))
+                    {
                         pause_actions.push((mod_index, *tag));
                     }
                     ResolvedModInputKind::Action {
                         tag: *tag,
-                        during_pause: *during_pause,
+                        pause_policy: *pause_policy,
                     }
                 }
                 record::ModInputKind::View { .. } => continue,
@@ -370,11 +427,72 @@ pub fn resolve_inputs_with_indices(
         ));
     }
 
+    let sim_modes = resolve_sim_modes(solved, sim_indices)?;
     Ok(ModInputs {
         entries,
         input_ranges,
         pause_actions,
+        sim_modes,
     })
+}
+
+/// The `[sim]` sections of `solved`'s sim mods (`sim_indices`, as
+/// `resolve_inputs_with_indices` takes them), in `mod_index` order (PR 5.1).
+///
+/// At most one active mod may replace a stage. Two mods that are not
+/// switchable and replace the same stage are refused, since both are always
+/// active. A mod that is not switchable and a switchable mod that replace the
+/// same stage are refused too, since turning the switchable one on would make
+/// two owners. Two switchable mods may replace the same stage: turning one on
+/// turns the other off (`sim::ActiveSimModes`).
+pub fn resolve_sim_modes(
+    solved: &[record::SolvedMod],
+    sim_indices: &[(u32, usize)],
+) -> Result<Vec<SimModeSpec>, String> {
+    let mut specs: Vec<(SimModeSpec, &str)> = Vec::new();
+    for &(load_index, pos) in sim_indices {
+        let manifest = &solved[pos].manifest;
+        let Some(section) = &manifest.sim else {
+            continue;
+        };
+        let mod_index = u16::try_from(load_index).map_err(|_| {
+            format!(
+                "Profile has more than {} sim mods, cannot assign a sim mode to {}",
+                u16::MAX,
+                manifest.id
+            )
+        })?;
+        let spec = SimModeSpec {
+            mod_index,
+            combat_action: section
+                .replaces
+                .contains(&record::SimStageKey::CombatAction),
+            combat_ai: section
+                .replaces
+                .contains(&record::SimStageKey::DecideCombatAi),
+            ground_nav: section.locomotion_mode == record::LocomotionMode::GroundNav,
+            switchable: section.switchable,
+        };
+        if let Some((other, other_id)) = specs
+            .iter()
+            .find(|(other, _)| other.overlaps(&spec) && !(other.switchable && spec.switchable))
+        {
+            let stage = record::SimStageKey::ALL
+                .into_iter()
+                .find(|stage| match stage {
+                    record::SimStageKey::CombatAction => other.combat_action && spec.combat_action,
+                    record::SimStageKey::DecideCombatAi => other.combat_ai && spec.combat_ai,
+                })
+                .map_or("", record::SimStageKey::as_str);
+            return Err(format!(
+                "The mods {other_id} and {} both replace the stage \"{stage}\". Only one active mod may replace a stage. Two mods may replace the same stage only when both declare `[sim].switchable = true`.",
+                manifest.id
+            ));
+        }
+        specs.push((spec, &manifest.id));
+    }
+    specs.sort_by_key(|(spec, _)| spec.mod_index);
+    Ok(specs.into_iter().map(|(spec, _)| spec).collect())
 }
 
 /// Maximum `all_peers` component bytes per character for any single mod (Phase 2B.4).
@@ -688,6 +806,7 @@ pub struct ProfileMods {
     digest: [u8; 32],
     input_ranges: Vec<ModInputRange>,
     pause_actions: Vec<(u16, u16)>,
+    sim_modes: Vec<SimModeSpec>,
     components: Vec<ComponentDescriptor>,
     mirrors: Vec<ComponentMirrorRule>,
     kv_specs: Vec<sim::KvNamespaceSpec>,
@@ -1033,6 +1152,7 @@ pub fn hooks_of_full_with_mirrors(
 ) -> Result<ProfileMods, String> {
     let input_ranges = inputs.input_ranges.clone();
     let pause_actions = inputs.pause_actions.clone();
+    let sim_modes = inputs.sim_modes.clone();
     let components = components.to_vec();
     let mirrors = mirrors.to_vec();
     let mut mod_feat_rows = std::collections::BTreeMap::new();
@@ -1070,6 +1190,7 @@ pub fn hooks_of_full_with_mirrors(
                 digest,
                 input_ranges,
                 pause_actions,
+                sim_modes,
                 components,
                 mirrors,
                 kv_specs: Vec::new(),
@@ -1097,6 +1218,7 @@ pub fn hooks_of_full_with_mirrors(
             digest,
             input_ranges,
             pause_actions,
+            sim_modes,
             components,
             mirrors,
             kv_specs: Vec::new(),
@@ -1116,6 +1238,7 @@ pub fn hooks_of_full_with_mirrors(
                 digest,
                 input_ranges,
                 pause_actions,
+                sim_modes,
                 components,
                 mirrors,
                 kv_specs: Vec::new(),
@@ -1139,6 +1262,7 @@ impl ModHooks for ProfileMods {
         let mut hooks = Hooks {
             input_ranges: self.input_ranges.clone(),
             pause_actions: self.pause_actions.iter().copied().collect(),
+            sim_modes: self.sim_modes.clone(),
             components: self.components.clone(),
             mirrors: self.mirrors.clone(),
             kv_specs: self.kv_specs.clone(),
@@ -1175,6 +1299,10 @@ impl ModHooks for ProfileMods {
 
     fn pause_actions(&self) -> &[(u16, u16)] {
         &self.pause_actions
+    }
+
+    fn sim_modes(&self) -> &[SimModeSpec] {
+        &self.sim_modes
     }
 
     fn components(&self) -> &[ComponentDescriptor] {

@@ -218,6 +218,7 @@ impl SimWorld {
             authority,
             next_id,
             next_cell: 0,
+            active_sim_modes: Vec::new(),
             mod_components: Vec::new(),
             authority_components: Vec::new(),
             mod_kv: Vec::new(),
@@ -356,6 +357,9 @@ impl SimWorld {
     pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
         let descriptors = hooks.components.clone();
         let kv_specs = hooks.kv_specs.clone();
+        self.world
+            .resource_mut::<modes::ActiveSimModes>()
+            .refresh(&hooks.sim_modes);
         self.world.insert_resource(hooks);
         self.world
             .resource_mut::<crate::components::ModComponentTables>()
@@ -475,6 +479,32 @@ impl SimWorld {
     /// The world's mod hooks.
     pub fn hooks(&self) -> &crate::hooks::Hooks {
         self.world.resource::<crate::hooks::Hooks>()
+    }
+
+    /// The switchable `[sim]` mods turned on, and the built-in stages the
+    /// active `[sim]` mods replace (PR 5.1).
+    pub fn active_sim_modes(&self) -> &modes::ActiveSimModes {
+        self.world.resource::<modes::ActiveSimModes>()
+    }
+
+    /// Queues a blow that a `[sim]` mod resolved itself (PR 5.1): `attacker`
+    /// strikes `target` with `blow`. It lands in the next step that runs, on
+    /// the authority, before that step's own hits, through the same damage
+    /// pipeline as every other blow (`hurt`). A client's predicted step
+    /// drops it, as it drops every hit.
+    pub fn queue_pre_resolved(
+        &mut self,
+        attacker: SimId,
+        target: SimId,
+        blow: crate::combat::PreResolved,
+    ) {
+        self.world.resource_mut::<Hits>().0.push(Hit {
+            attacker,
+            target,
+            source: Source::PreResolved(blow),
+            point: None,
+            direction: None,
+        });
     }
 
     /// The runtime [`rules::RuleBook`] bound to this world, shared.
@@ -784,6 +814,11 @@ impl SimWorld {
             authority,
             next_id,
             next_cell,
+            active_sim_modes: self
+                .world
+                .resource::<modes::ActiveSimModes>()
+                .active
+                .clone(),
             mod_components,
             authority_components,
             mod_kv,
@@ -900,6 +935,11 @@ fn populate_resources(
     });
     world.insert_resource(NextId(snapshot.next_id));
     world.insert_resource(NextCell(snapshot.next_cell));
+    let modes = modes::ActiveSimModes::new(
+        snapshot.active_sim_modes.clone(),
+        &world.resource::<crate::hooks::Hooks>().sim_modes,
+    );
+    world.insert_resource(modes);
     world.insert_resource(SeatsHeld(snapshot.seats_held));
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
     world.insert_resource(super::DamageTaken(snapshot.damage_taken));
@@ -949,7 +989,7 @@ fn populate_resources(
     world.insert_resource(party::PartyState {
         paused_by: snapshot.paused_by,
         ready: snapshot.ready.clone(),
-        through: false,
+        zero_dt: false,
     });
     world.insert_resource(drivers::Kept(snapshot.kept.clone()));
     world.insert_resource(drivers::Phantoms::default());
@@ -1140,8 +1180,10 @@ pub(super) fn build_schedule() -> Schedule {
     schedule.add_systems(
         (
             staged(party::breaks, Stage::SessionBreaks),
+            staged(modes::mode_switch, Stage::ModModeSwitch).run_if(party::stepping),
+            staged(modes::paused_actions, Stage::ModPausedActions).run_if(party::zero_dt),
+            staged(drivers::assign, Stage::InputDrivers).run_if(party::stepping),
             (
-                staged(drivers::assign, Stage::InputDrivers),
                 staged(minigame::steer, Stage::InputMinigame),
                 (
                     staged(scene::hold, Stage::InputSceneHold),
@@ -1166,14 +1208,20 @@ pub(super) fn build_schedule() -> Schedule {
                     staged(remote::kit::kit, Stage::MoveRemoteKit),
                 )
                     .chain(),
-                staged(fire, Stage::CombatFire),
-                staged(sabers::sabers, Stage::CombatSabers),
                 (
-                    staged(strikes::strikes, Stage::CombatStrikes),
-                    staged(grapples::grapples, Stage::CombatGrapples),
+                    staged(modes::pre_combat_reset, Stage::PreCombatReset),
+                    staged(modes::mod_combat, Stage::ModCombat),
+                    (
+                        staged(fire, Stage::CombatFire),
+                        staged(sabers::sabers, Stage::CombatSabers),
+                        staged(strikes::strikes, Stage::CombatStrikes),
+                        staged(grapples::grapples, Stage::CombatGrapples),
+                        staged(fly, Stage::CombatBolts),
+                    )
+                        .chain()
+                        .run_if(modes::combat_action_live),
                 )
                     .chain(),
-                staged(fly, Stage::CombatBolts),
                 (
                     staged(hurt, Stage::HitHurt),
                     staged(objects::objects, Stage::HitObjects),
@@ -1209,12 +1257,12 @@ pub(super) fn build_schedule() -> Schedule {
                     staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
                     staged(bars::settle, Stage::StoryBars),
                     staged(mod_events, Stage::ModEvents),
-                    staged(mod_mirror, Stage::ModMirror),
                 )
                     .chain(),
             )
                 .chain()
                 .run_if(party::running),
+            staged(mod_mirror, Stage::ModMirror).run_if(party::stepping),
         )
             .chain(),
     );
@@ -1253,6 +1301,7 @@ fn mod_events(
 /// mod state stays inside single-MTU deltas while keeping `Parts::hash() == Snapshot::hash()`.
 fn mod_mirror(
     clock: Res<Clock>,
+    party: Res<party::PartyState>,
     hooks: Res<crate::hooks::Hooks>,
     mut tables: ResMut<crate::components::ModComponentTables>,
 ) {
@@ -1260,6 +1309,9 @@ fn mod_mirror(
         return;
     }
     let dt_ms = u64::from(clock.msec.max(1));
+    // A zero-time step copies every mirror at once, so a pause-safe action's
+    // change reaches the other players before the game resumes.
+    let paused_step = party.zero_dt;
     for rule in &hooks.mirrors {
         let Some(from_idx) = tables.index_of(rule.mod_index, rule.from_local) else {
             continue;
@@ -1267,7 +1319,11 @@ fn mod_mirror(
         let Some(to_idx) = tables.index_of(rule.mod_index, rule.to_local) else {
             continue;
         };
-        let period_ticks = u64::from(rule.every_ms).div_ceil(dt_ms).max(1);
+        let period_ticks = if paused_step {
+            1
+        } else {
+            u64::from(rule.every_ms).div_ceil(dt_ms).max(1)
+        };
         tables.mirror_staggered(
             from_idx,
             to_idx,

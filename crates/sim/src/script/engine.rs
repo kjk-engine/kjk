@@ -1939,6 +1939,9 @@ impl Engine<'_> {
     fn leaves_talent_to_chooser(&self, who: ObjectId, talent: Use) -> bool {
         use crate::combat::bar::FeatLine;
         use crate::combat::{items, spells};
+        if self.view.combat_ai_replaced {
+            return false;
+        }
         if self.event.ai != Some(who) {
             return false;
         }
@@ -3153,7 +3156,9 @@ impl Engine<'_> {
             }
             // Its last blow's result as `ATTACK_RESULT_*` names it (a
             // parried or deflected one as the game counts them; none yet:
-            // ATTACK_RESULT_INVALID).
+            // ATTACK_RESULT_INVALID). The games have no dodge, so a blow
+            // a `[sim]` mod says was dodged reads as a miss, as the games'
+            // own scripts test for one.
             GetLastAttackResult => {
                 use crate::combat::Outcome;
                 let kept = state.last.get(&(object(args, 0).0, last::ATTACK_RESULT));
@@ -3164,6 +3169,9 @@ impl Engine<'_> {
                     Some(o) if o == Outcome::Parried as u32 => "ATTACK_RESULT_PARRIED",
                     Some(o) if o == Outcome::Deflected as u32 => "ATTACK_RESULT_DEFLECTED",
                     Some(o) if o == Outcome::Refused as u32 => "ATTACK_RESULT_ATTACK_RESISTED",
+                    Some(o) if o == Outcome::Miss as u32 || o == Outcome::Dodged as u32 => {
+                        "ATTACK_RESULT_MISS"
+                    }
                     _ => "ATTACK_RESULT_INVALID",
                 };
                 Value::Int(self.library.constant(name).unwrap_or(0))

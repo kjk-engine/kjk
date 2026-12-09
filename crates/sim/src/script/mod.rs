@@ -2477,6 +2477,11 @@ pub struct View<'a> {
     /// Whether a conversation holds the world this step (S1,
     /// `world::scene::Held`).
     pub held: bool,
+    /// Whether an active `[sim]` mod replaces `"decide.combat_ai"` (PR 5.1):
+    /// when true, generic combat AI scripts queue their talents directly
+    /// instead of leaving them to the game's real-time chooser
+    /// (`Engine::leaves_talent_to_chooser`).
+    pub combat_ai_replaced: bool,
 }
 
 /// A power cast this step (`world::powers`), for its impact script (I22

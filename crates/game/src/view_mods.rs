@@ -1767,17 +1767,13 @@ fn step_view_mods(
         // 4. Declared sim mod actions (`send_mod_input`).
         if let (Some(inputs), Some(out)) = (mod_inputs.as_deref(), outgoing.as_deref_mut()) {
             for call in output.actions {
-                if let Some((mod_index, tag, during_pause)) =
-                    inputs.0.resolve_action(&call.target_mod_id, &call.input_id)
+                if let Some(resolved) = inputs.0.resolve_action(&call.target_mod_id, &call.input_id)
                 {
-                    if paused && !during_pause {
-                        continue;
-                    }
-                    out.0.push(sim::action::Action::Mod {
-                        mod_index,
-                        tag,
-                        payload: call.payload,
-                    });
+                    out.0.extend(session::mod_hooks::mod_input_actions(
+                        resolved,
+                        call.payload,
+                        paused,
+                    ));
                 } else {
                     warn!(
                         target: "mods",

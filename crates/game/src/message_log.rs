@@ -86,6 +86,8 @@ fn combat(
                 }
                 (Outcome::Parried, _) => format!("{target} parried {by}'s attack"),
                 (Outcome::Deflected, _) => format!("{target} deflected {by}'s shot"),
+                (Outcome::Miss, _) => format!("{by} missed {target}"),
+                (Outcome::Dodged, _) => format!("{target} dodged {by}'s attack"),
                 (Outcome::Refused | Outcome::Visual, _) => continue,
             };
             push(&mut ui.vm.combat_log, line);

@@ -336,11 +336,12 @@ pub(super) fn ready_grenades(
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
     (module, clock): (Res<Module>, Res<Clock>),
-    (inputs, grenade_keys, hooks, mut mod_components): (
+    (inputs, grenade_keys, hooks, mut mod_components, modes): (
         Res<Inputs>,
         Res<GrenadeHolsterKeys>,
         Res<crate::hooks::Hooks>,
         ResMut<crate::components::ModComponentTables>,
+        Res<super::modes::ActiveSimModes>,
     ),
     level: Res<Static>,
     (mut bumped, mut sent, mut move_meter): (
@@ -807,6 +808,18 @@ pub(super) fn move_actors(
         // or runs along a wall. T3-M4 driven by its player is one.
         if appearance.is_some_and(|appearance| legless(&level.0, appearance, rulebook)) {
             command.up = 0;
+        }
+        // An active `[sim]` mod with `locomotion_mode = "ground_nav"` moves
+        // characters on the ground only (PR 5.1). The jump and crouch keys do
+        // nothing, and the attack, alternate attack, block, kick, grab and
+        // feat keys start no Jedi Academy move or animation.
+        if modes.ground_nav() {
+            command.up = 0;
+            command.buttons &= !(buttons::ATTACK | buttons::ALT_ATTACK);
+            command.holds &= !(crate::input::holds::BLOCK
+                | crate::input::holds::KICK
+                | crate::input::holds::GRAB
+                | crate::input::holds::FEAT);
         }
         // KOTOR's stealth disables the run (`world::covert`) unless its
         // character knows Stealth Run, and a worn item's Special Walk

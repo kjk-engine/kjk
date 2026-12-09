@@ -1799,6 +1799,12 @@ pub struct Snapshot {
     /// The next `CellId` to hand out when the party enters an unvisited
     /// module (Phase 2B.1).
     pub next_cell: u32,
+    /// The `sim_mod_index` of each switchable `[sim]` mod that is turned on
+    /// now, in ascending order with no repeats (PR 5.1). A `[sim]` mod that
+    /// is not switchable is always active and is never listed here.
+    /// `Action::SetModMode` changes the list. It is left out of
+    /// `first_party_hash`.
+    pub active_sim_modes: Vec<u16>,
     /// The active cell's `all_peers` mod component sections (Phase 2B.3).
     pub mod_components: Vec<crate::components::ComponentSection>,
     /// The active cell's `authority_only` mod component sections (Phase 2B.3).
@@ -1864,6 +1870,9 @@ impl Snapshot {
     /// - `Fighter::last_command.extra`: mod input bits (2B.2).
     /// - `mod_components`, `authority_components`, and stashed mod component
     ///   sections (2B.3).
+    /// - Head `active_sim_modes`: which switchable `[sim]` mods are turned
+    ///   on (PR 5.1). A world without such mods always has an empty list, so
+    ///   leaving it out keeps unmodded recordings equal to their base.
     pub fn first_party_hash(&self) -> SnapshotHash {
         SnapshotHash(*blake3::hash(&self.encode_first_party_state()).as_bytes())
     }
@@ -2694,6 +2703,10 @@ impl Snapshot {
         out.u32(self.next_id);
         if !first_party {
             out.u32(self.next_cell);
+            out.u16(self.active_sim_modes.len() as u16);
+            for &mod_index in &self.active_sim_modes {
+                out.u16(mod_index);
+            }
         }
         out.u8(self.seats_held);
         if first_party {
@@ -2859,6 +2872,21 @@ impl Snapshot {
         let next_id = input.u32()?;
         let has_cells = input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B);
         let mut next_cell = if has_cells { input.u32()? } else { 0 };
+        let mut active_sim_modes = Vec::new();
+        if input.since(crate::since::snapshot::PHASE5_1_STAGE_REPLACE_PAUSE) {
+            let at = input.at();
+            let count = input.u16()?;
+            for _ in 0..count {
+                let mod_index = input.u16()?;
+                if active_sim_modes
+                    .last()
+                    .is_some_and(|&last| last >= mod_index)
+                {
+                    return Err(input.invalid("active sim modes", at));
+                }
+                active_sim_modes.push(mod_index);
+            }
+        }
         let at = input.at();
         let seats_held = input.u8()?;
         if seats_held > crate::MAX_SEATS {
@@ -3163,6 +3191,7 @@ impl Snapshot {
             authority,
             next_id,
             next_cell,
+            active_sim_modes,
             mod_components,
             authority_components,
             mod_kv,
