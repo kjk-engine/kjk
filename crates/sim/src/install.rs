@@ -889,6 +889,7 @@ pub(crate) fn assemble(
         damage_taken: before.damage_taken,
         cheats: before.cheats,
         combat_exchanges: Vec::new(),
+        force_leaps: Vec::new(),
         // An arrival is never lost.
         lost: None,
         // A new area: no fight, no break, no proposal (`world::party`).

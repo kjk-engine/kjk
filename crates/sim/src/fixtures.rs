@@ -208,6 +208,19 @@ fn fill(save: &mut Save, ground: &Level) {
             bolt_style: 0,
             bolt_color: 0,
         });
+        // A `ForceLeap` in the air, started by the mod at load index 2.
+        snapshot.force_leaps.push(crate::ground_nav::ForceLeapArc {
+            actor: first_id,
+            target: snapshot.entities.get(1).map_or(first_id, |e| e.id),
+            start_origin: [1.0, 2.0, 3.0],
+            land_origin: [40.0, 2.0, 3.0],
+            start_ms: snapshot.time_ms,
+            duration_ms: 400,
+            apex_units: 60.0,
+            yaw_deg: 90.0,
+            defender_grip: crate::WeaponGripStyle::Rifle,
+            mod_index: 2,
+        });
     }
     if let Some(first_id) = snapshot.entities.first().map(|e| e.id) {
         snapshot
@@ -498,6 +511,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         damage_taken: _,
         cheats: _,
         combat_exchanges: _,
+        force_leaps: _,
         shared: _,
         authority: _,
         next_id: _,
@@ -514,7 +528,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, shared, authority, next_id, next_cell,
+        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, shared, authority, next_id, next_cell,
         active_sim_modes, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
     );
     let State {

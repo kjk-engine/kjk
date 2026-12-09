@@ -175,6 +175,21 @@ impl RigModeCrossFade {
         true
     }
 
+    /// Restarts a fade in flight at weight `0.0` at `now_ms`, for a caller
+    /// whose captured pose ([`Self::capture_from_pose`]) is the pose drawn on
+    /// screen at that moment rather than the outgoing mode's own pose.
+    ///
+    /// [`Self::set_target`] reverses a fade with the complementary weight,
+    /// which is right when both modes' poses are blended live. A captured
+    /// on-screen pose already shows the part of the fade that has played,
+    /// so starting it at the complementary weight would jump the pose
+    /// partway toward the target in one frame.
+    pub fn restart_from_capture(&mut self, now_ms: f64) {
+        if self.previous.is_some() {
+            self.transition_start_ms = Some(now_ms);
+        }
+    }
+
     /// Snapshots the outgoing bone local `(translation, rotation)` transforms
     /// at the exact instant a mode transition begins.
     pub fn capture_from_pose(&mut self, pose: Vec<BonePose>) {
@@ -289,10 +304,13 @@ pub fn quat_slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
             a[3] + (b[3] - a[3]) * t,
         ]);
     }
-    let theta = dot.clamp(-1.0, 1.0).acos();
-    let sin_theta = theta.sin().max(1e-6);
-    let w0 = ((1.0 - t) * theta).sin() / sin_theta;
-    let w1 = (t * theta).sin() / sin_theta;
+    // The angle between the two rotations comes from `atan2(sin, cos)`, because
+    // the platform's own `acos` and `sin` differ in their last bits between C
+    // libraries (see this crate's `clippy.toml`).
+    let theta = collision::trig::atan2_deg((1.0 - dot * dot).max(0.0).sqrt(), dot).to_radians();
+    let sin_theta = collision::trig::sin_cos(theta).0.max(1e-6);
+    let w0 = collision::trig::sin_cos((1.0 - t) * theta).0 / sin_theta;
+    let w1 = collision::trig::sin_cos(t * theta).0 / sin_theta;
     safe_normalize([
         a[0] * w0 + b[0] * w1,
         a[1] * w0 + b[1] * w1,
@@ -303,8 +321,8 @@ pub fn quat_slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
 
 /// Unit quaternion representing a rotation of `angle_rad` around `+Z`.
 pub fn quat_from_rotation_z(angle_rad: f32) -> [f32; 4] {
-    let half = 0.5 * angle_rad;
-    [0.0, 0.0, half.sin(), half.cos()]
+    let (sin_half, cos_half) = collision::trig::sin_cos(0.5 * angle_rad);
+    [0.0, 0.0, sin_half, cos_half]
 }
 
 /// Status-effect animation loop active on an actor in `OdysseyNative` mode.
@@ -1428,8 +1446,12 @@ impl OdysseyAnimRuntime {
         self.mode
     }
 
-    /// Captures an actor's outgoing pose and starts a 0.15 s cross-fade from
-    /// `prev_mode` to `next_mode` at `now_ms`.
+    /// Captures an actor's pose as drawn on screen (`from_pose`) and starts a
+    /// 0.15 s cross-fade from it to `next_mode` at `now_ms`.
+    ///
+    /// The fade starts at weight `0.0` even when it reverses a fade still in
+    /// flight, because the captured pose already shows the part of that fade
+    /// that played. The pose on screen therefore never jumps.
     pub fn begin_actor_pose_transition(
         &mut self,
         id: SimId,
@@ -1444,6 +1466,15 @@ impl OdysseyAnimRuntime {
             .or_insert_with(|| RigModeCrossFade::new(prev_mode));
         cf.capture_from_pose(from_pose);
         cf.set_target(next_mode, now_ms);
+        cf.restart_from_capture(now_ms);
+    }
+
+    /// Forgets the cross-fades and selected clips of characters no longer in
+    /// `present`, so a long session does not keep state for every character
+    /// it ever drew.
+    pub fn retain_actors(&mut self, present: impl Fn(SimId) -> bool) {
+        self.cross_fades.retain(|id, _| present(*id));
+        self.selected.retain(|id, _| present(*id));
     }
 
     /// Synchronizes rig mode from `snapshot` + `specs` and updates per-actor

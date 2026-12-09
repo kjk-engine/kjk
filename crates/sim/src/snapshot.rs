@@ -1797,6 +1797,11 @@ pub struct Snapshot {
     /// `ForceLeap` landings (PR 5.4). Synced to solo and co-op views; omitted
     /// from `first_party_hash()`.
     pub combat_exchanges: Vec<crate::world::ground_nav::CombatExchange>,
+    /// `ForceLeap` arcs in the air, in actor order (PR 5.4). A loaded save
+    /// and a co-op guest's prediction finish them as the authority does.
+    /// Only a `[sim]` mod starts one, so they are omitted from
+    /// `first_party_hash()` like `combat_exchanges`.
+    pub force_leaps: Vec<crate::world::ground_nav::ForceLeapArc>,
     pub(crate) shared: SimRng,
     pub(crate) authority: SimRng,
     pub(crate) next_id: u32,
@@ -1877,8 +1882,9 @@ impl Snapshot {
     /// - Head `active_sim_modes`: which switchable `[sim]` mods are turned
     ///   on (PR 5.1). A world without such mods always has an empty list, so
     ///   leaving it out keeps unmodded recordings equal to their base.
-    /// - Tail `combat_exchanges`: paired combat choreography exchanges (PR 5.4),
-    ///   empty in unmodded runs and left out so unmodded equivalence is unchanged.
+    /// - Tail `combat_exchanges` and `force_leaps`: paired combat choreography
+    ///   exchanges and `ForceLeap` arcs (PR 5.4), empty in unmodded runs and
+    ///   left out so unmodded equivalence is unchanged.
     pub fn first_party_hash(&self) -> SnapshotHash {
         SnapshotHash(*blake3::hash(&self.encode_first_party_state()).as_bytes())
     }
@@ -2821,6 +2827,7 @@ impl Snapshot {
         self.cheats.encode(out);
         if !first_party {
             crate::world::ground_nav::CombatExchange::encode_list(&self.combat_exchanges, out);
+            crate::world::ground_nav::ForceLeapArc::encode_list(&self.force_leaps, out);
         }
     }
 
@@ -2939,7 +2946,7 @@ impl Snapshot {
             waiting,
             damage_taken,
             cheats,
-            combat_exchanges,
+            (combat_exchanges, force_leaps),
         ) = if current {
             let lost = read_fixed(&mut input, &0, |input| input.u64(), "lost flag")?;
             let in_combat = decode_bool(&mut input, "in combat flag")?;
@@ -2971,11 +2978,15 @@ impl Snapshot {
             } else {
                 Default::default()
             };
-            let combat_exchanges = if input.since(crate::since::snapshot::PHASE5_4_ODYSSEY_ANIM_NAV)
-            {
-                crate::world::ground_nav::CombatExchange::decode_list(&mut input)?
+            // Older snapshots stored no mod choreography. After loading one,
+            // no exchange plays and no `ForceLeap` is in the air.
+            let choreography = if input.since(crate::since::snapshot::PHASE5_4_ODYSSEY_ANIM_NAV) {
+                (
+                    crate::world::ground_nav::CombatExchange::decode_list(&mut input)?,
+                    crate::world::ground_nav::ForceLeapArc::decode_list(&mut input)?,
+                )
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
             let spawned = Arc::new(decode_spawned(&mut input)?);
             let goods = Arc::new(Goods::decode(&mut input)?);
@@ -3011,7 +3022,7 @@ impl Snapshot {
                 waiting,
                 damage_taken,
                 cheats,
-                combat_exchanges,
+                choreography,
             )
         } else {
             let spawned = Arc::new(decode_spawned(&mut input)?);
@@ -3076,7 +3087,6 @@ impl Snapshot {
                 Default::default()
             };
             let cheats = Default::default();
-            let combat_exchanges = Vec::new();
             (
                 spawned,
                 goods,
@@ -3104,7 +3114,7 @@ impl Snapshot {
                 waiting,
                 damage_taken,
                 cheats,
-                combat_exchanges,
+                (Vec::new(), Vec::new()),
             )
         };
         let has_phase4_state = input.since(crate::since::snapshot::PHASE4_MOD_STATE_AND_MANIFEST);
@@ -3207,6 +3217,7 @@ impl Snapshot {
             damage_taken,
             cheats,
             combat_exchanges,
+            force_leaps,
             shared,
             authority,
             next_id,

@@ -136,6 +136,9 @@ pub struct PlayViewSetup {
     pub audit_log: Option<std::path::PathBuf>,
     /// The game's base items' wields (`stance::Wields`).
     pub wields: crate::stance::Wields,
+    /// Whether a mod of the profile sets `[presentation].anim_driver =
+    /// "odyssey_native"` (`installs::presentation_odyssey_driver`).
+    pub odyssey_driver: bool,
 }
 
 /// Its systems; a session comes in with `install`.
@@ -807,17 +810,19 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
         } else {
             CameraMode::Third
         });
+        let mut cast = Cast::new(
+            setup.rig,
+            cast::Bodies {
+                at: setup.bodies,
+                seats: setup.seats,
+                dressed: BTreeMap::new(),
+            },
+            setup.body_rigs,
+            setup.wields,
+        );
+        cast.set_force_odyssey_driver(setup.odyssey_driver);
         app.insert_resource(View {
-            cast: Cast::new(
-                setup.rig,
-                cast::Bodies {
-                    at: setup.bodies,
-                    seats: setup.seats,
-                    dressed: BTreeMap::new(),
-                },
-                setup.body_rigs,
-                setup.wields,
-            ),
+            cast,
             level: setup.level,
             camera_mode,
             history: Vec::new(),

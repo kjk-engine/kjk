@@ -1240,6 +1240,7 @@ crates/sim/src/world/ground_nav.rs FORCE_LEAP_SPEED_MPS  # ForceLeap horizontal 
 crates/sim/src/world/ground_nav.rs FORCE_LEAP_STANDOFF_M  # melee landing standoff distance from target centre for ForceLeap (metres)
 crates/sim/src/world/ground_nav.rs GROUND_NAV_MOVE_EPS  # floating-point zero threshold for horizontal movement steps
 crates/sim/src/world/ground_nav.rs GROUND_NAV_TURN_DEG_S  # smooth yaw turn speed in ground_nav mode (degrees/s)
+crates/sim/src/world/ground_nav.rs MAX_FORCE_LEAPS  # hard cap on ForceLeap arcs in the air and in Snapshot::force_leaps, a memory bound
 crates/sim/src/world/ground_nav.rs MAX_REPLICATED_EXCHANGES  # hard cap on active replicated CombatExchange entries in Snapshot
 crates/sim/src/world/sim_v7.rs CREATURE_SIZE_MEDIUM  # nwscript CREATURE_SIZE_MEDIUM, the size a body with no template reports
 crates/sim/src/world/sim_v7.rs DEFAULT_EXCHANGE_DURATION_MS  # Sim ABI v7 fallback exchange animation duration when guest passes 0, a host clamp

@@ -1,8 +1,10 @@
-# Replicated paired combat choreography exchanges in snapshots (`Snapshot::combat_exchanges`, PR 5.4).
-# Omitted from `Snapshot::first_party_hash()` so unmodded replay equivalence stays bit-exact.
+# Replicated paired combat choreography exchanges and `ForceLeap` arcs in
+# snapshots (`Snapshot::combat_exchanges`, `Snapshot::force_leaps`, PR 5.4).
+# Both are omitted from `Snapshot::first_party_hash()`, so unmodded replay
+# equivalence stays bit-exact.
 
 [formats]
-snapshot = "the tail carries active replicated paired combat exchanges (`Snapshot::combat_exchanges`), after `cheats`."
+snapshot = "after `cheats`, the tail stores the active replicated paired combat exchanges (`Snapshot::combat_exchanges`) and the `ForceLeap` arcs in the air (`Snapshot::force_leaps`)."
 
 [migrations]
-snapshot = "old saves read no active mod combat exchanges"
+snapshot = "old saves read no active mod combat exchanges and no `ForceLeap` in the air"

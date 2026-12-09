@@ -84,23 +84,38 @@ fn default_vpatch_store() -> store::Store {
         .unwrap_or_else(|_| store::Store::at(std::env::temp_dir().join("kjk-vpatch-store")))
 }
 
-/// Whether `loaded` requests Odyssey-native animation (either via
-/// `[presentation].anim_driver = "odyssey_native"` or `[sim].locomotion_mode =
-/// "ground_nav"`), making Jedi Academy optional.
-pub fn odyssey_native_profile(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
-    let Some(loaded) = loaded else {
-        return false;
-    };
-    loaded.solved_mods.iter().any(|solved| {
-        solved.manifest.presentation.as_ref().map(|p| p.anim_driver)
-            == Some(record::AnimDriver::OdysseyNative)
-            || solved.manifest.sim.as_ref().map(|s| s.locomotion_mode)
-                == Some(record::LocomotionMode::GroundNav)
+/// Whether a mod of `loaded` sets `[presentation].anim_driver =
+/// "odyssey_native"`. The cast then draws every character with the
+/// Odyssey-native driver, whichever locomotion mode is on.
+pub fn presentation_odyssey_driver(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
+    loaded.is_some_and(|loaded| {
+        loaded.solved_mods.iter().any(|solved| {
+            solved.manifest.presentation.as_ref().map(|p| p.anim_driver)
+                == Some(record::AnimDriver::OdysseyNative)
+        })
     })
 }
 
+/// Whether `loaded` requests Odyssey-native animation (either via
+/// `[presentation].anim_driver = "odyssey_native"` or `[sim].locomotion_mode =
+/// "ground_nav"`).
+///
+/// The startup does not call it yet. `play::load_for` still reads Jedi
+/// Academy's skeleton and animation table for every session, so no profile
+/// can run without Jedi Academy installed yet.
+pub fn odyssey_native_profile(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
+    presentation_odyssey_driver(loaded)
+        || loaded.is_some_and(|loaded| {
+            loaded.solved_mods.iter().any(|solved| {
+                solved.manifest.sim.as_ref().map(|s| s.locomotion_mode)
+                    == Some(record::LocomotionMode::GroundNav)
+            })
+        })
+}
+
 /// Whether Jedi Academy assets are required for `loaded`: `false` when the
-/// profile operates in Odyssey-native mode (allowing JA-absent standalone play).
+/// profile operates in Odyssey-native mode. See [`odyssey_native_profile`]
+/// for why the startup does not use it yet.
 pub fn ja_required_for_profile(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
     !odyssey_native_profile(loaded)
 }

@@ -16,7 +16,7 @@ use crate::combat::effects::{self, Modifies};
 use crate::combat::idle::Acting;
 use crate::combat::mind;
 use crate::combat::rounds::{self, Table as RoundsTable};
-use crate::combat::sheet::{Delivery, SaberShape, Sheet, build};
+use crate::combat::sheet::{Delivery, Sheet};
 use crate::input::{Command, buttons, holds};
 use crate::math::{self, Vec3};
 use crate::motion::{self, Anim, Ground, MotionState, motion_flags};
@@ -181,12 +181,7 @@ impl WeaponGripStyle {
             1 => Self::StunBaton,
             2 if main_saber => Self::SingleSaber,
             2 => Self::SingleMelee,
-            3 if main_saber
-                || matches!(main.delivery, Delivery::Saber(SaberShape::Staff))
-                || (main.build & build::DOUBLE != 0 && main_saber) =>
-            {
-                Self::DoubleSaber
-            }
+            3 if main_saber => Self::DoubleSaber,
             3 => Self::DoubleBladed,
             4 if main_saber || off_saber => Self::DualSaber,
             4 => Self::DualMelee,
@@ -357,22 +352,25 @@ impl CombatExchange {
 /// [`crate::snapshot::Snapshot::combat_exchanges`].
 #[derive(Resource, Debug, Clone, Default)]
 pub(crate) struct ActiveCombatExchanges {
-    next_id: u32,
     pub entries: Vec<CombatExchange>,
 }
 
 impl ActiveCombatExchanges {
     pub fn from_snapshot(entries: &[CombatExchange]) -> Self {
-        let max_id = entries.iter().map(|e| e.exchange_id).max().unwrap_or(0);
         Self {
-            next_id: max_id,
             entries: entries.to_vec(),
         }
     }
 
+    /// Adds `exchange` and returns the id it was given.
+    ///
+    /// The id is one above the highest id among the exchanges still active.
+    /// The snapshot stores those exchanges. A world restored from a snapshot
+    /// (a load, or a co-op guest's prediction) therefore numbers its next
+    /// exchange exactly as the world that made the snapshot does.
     pub fn push(&mut self, mut exchange: CombatExchange) -> u32 {
-        self.next_id = self.next_id.wrapping_add(1).max(1);
-        exchange.exchange_id = self.next_id;
+        let highest = self.entries.iter().map(|e| e.exchange_id).max();
+        exchange.exchange_id = highest.unwrap_or(0).wrapping_add(1).max(1);
         // Supersede any older exchange initiated by the same attacker so an
         // actor has at most one active outgoing choreography at a time.
         self.entries.retain(|e| e.attacker != exchange.attacker);
@@ -464,6 +462,10 @@ pub struct NavGoalEntry {
 }
 
 /// Active deterministic `ForceLeap` ballistic arc tracked by the authority.
+///
+/// The arc is stored in [`crate::snapshot::Snapshot::force_leaps`]. A loaded
+/// save or a co-op guest's prediction therefore finishes a leap that was in
+/// the air when the snapshot was taken.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ForceLeapArc {
     pub actor: SimId,
@@ -474,11 +476,101 @@ pub struct ForceLeapArc {
     pub duration_ms: u32,
     pub apex_units: f32,
     pub yaw_deg: f32,
+    /// The target's weapon grip when the leap started, for the landing
+    /// exchange.
+    pub defender_grip: WeaponGripStyle,
+    /// The `[sim]` mod that asked for the leap, for the landing exchange's
+    /// buffered record.
+    pub mod_index: u16,
 }
+
+impl ForceLeapArc {
+    fn encode(&self, out: &mut Writer) {
+        out.u32(self.actor.0);
+        out.u32(self.target.0);
+        for value in self.start_origin.into_iter().chain(self.land_origin) {
+            out.f32(value);
+        }
+        out.u64(self.start_ms);
+        out.u32(self.duration_ms);
+        out.f32(self.apex_units);
+        out.f32(self.yaw_deg);
+        out.u8(self.defender_grip as u8);
+        out.u16(self.mod_index);
+    }
+
+    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        let actor = SimId(input.u32()?);
+        let target = SimId(input.u32()?);
+        let start_origin = [input.f32()?, input.f32()?, input.f32()?];
+        let land_origin = [input.f32()?, input.f32()?, input.f32()?];
+        let start_ms = input.u64()?;
+        let duration_ms = input.u32()?;
+        let apex_units = input.f32()?;
+        let yaw_deg = input.f32()?;
+        let grip_at = input.at();
+        let defender_grip = WeaponGripStyle::from_u8(input.u8()?)
+            .ok_or_else(|| input.invalid("force leap defender grip", grip_at))?;
+        let mod_index = input.u16()?;
+        Ok(Self {
+            actor,
+            target,
+            start_origin,
+            land_origin,
+            start_ms,
+            duration_ms,
+            apex_units,
+            yaw_deg,
+            defender_grip,
+            mod_index,
+        })
+    }
+
+    pub(crate) fn encode_list(list: &[Self], out: &mut Writer) {
+        let count = list.len().min(MAX_FORCE_LEAPS);
+        out.u16(count as u16);
+        for arc in &list[..count] {
+            arc.encode(out);
+        }
+    }
+
+    pub(crate) fn decode_list(input: &mut Reader) -> Result<Vec<Self>, DecodeError> {
+        let at = input.at();
+        let count = usize::from(input.u16()?);
+        if count > MAX_FORCE_LEAPS {
+            return Err(input.invalid("force leaps count", at));
+        }
+        (0..count).map(|_| Self::decode(input)).collect()
+    }
+}
+
+/// Hard cap on `ForceLeap` arcs in the air at once. It is also the most arcs
+/// a snapshot stores in [`crate::snapshot::Snapshot::force_leaps`].
+pub const MAX_FORCE_LEAPS: usize = 64;
 
 /// Active `ForceLeap` arcs by actor `SimId.0`.
 #[derive(Resource, Debug, Clone, Default)]
 pub(crate) struct ActiveForceLeaps(pub BTreeMap<u32, ForceLeapArc>);
+
+impl ActiveForceLeaps {
+    pub fn from_snapshot(arcs: &[ForceLeapArc]) -> Self {
+        Self(arcs.iter().map(|arc| (arc.actor.0, *arc)).collect())
+    }
+
+    /// The arcs in actor order, which is the order a snapshot stores them in.
+    pub fn to_snapshot(&self) -> Vec<ForceLeapArc> {
+        self.0.values().copied().collect()
+    }
+}
+
+/// Whether `object` is drawn with a creature model rather than a humanoid
+/// body that holds weapons: it has a natural attack, or a body bulk of its
+/// own.
+pub(super) fn creature_model(object: Option<&Object>) -> bool {
+    object
+        .and_then(|o| o.facts.as_deref())
+        .is_some_and(|f| f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some()))
+}
 
 /// Strips JA shooter/saber controls when `LocomotionMode::GroundNav` is active:
 /// no jump, crouch, crouch-slide, roll, wallrun, ledge-vault, or JA combat holds.
@@ -727,9 +819,14 @@ fn try_ground_step(
 /// Produces a [`walk::Stepped`] fed directly into `motion::carry_with_rules`:
 /// - Authentic KOTOR walk/run speeds (respecting Force Speed, Fury, Slow,
 ///   walk-toggle, and stealth walk penalties).
-/// - Smooth yaw turning toward movement direction (or `face_yaw` when idle).
+/// - Smooth yaw turning toward the movement direction. An idle actor keeps
+///   the way it faces.
 /// - Walkmesh-clamped horizontal stepping with wall-slide and zero jump,
 ///   crouch-slide, roll, wallrun, ledge-vault, or air-control drift.
+///
+/// `ps.run_speed` must be the body's own run speed (its effects' and powers'),
+/// not a KOTOR pace written over it for the JA step: the speed multiplier is
+/// read from it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step_grounded_actor(
     level: &super::Level,
@@ -738,9 +835,7 @@ pub(crate) fn step_grounded_actor(
     fighter: &Fighter,
     command: &Command,
     rates: Option<(f32, f32)>,
-    msec: u32,
-    now: u64,
-    face_yaw: Option<f32>,
+    (msec, now): (u32, u64),
     book: &rules::RuleBook,
 ) -> walk::Stepped {
     let dt_s = msec as f32 / 1000.0;
@@ -785,14 +880,10 @@ pub(crate) fn step_grounded_actor(
 
     if input_mag < GROUND_NAV_MOVE_EPS || dt_s <= 0.0 {
         let clamped_z = floor_z_at(level, world, ps.origin, maxs_z, book).unwrap_or(ps.origin[2]);
-        let yaw = match face_yaw {
-            Some(target) => turn_yaw_toward(ps.view[1], target, dt_s),
-            None => ps.view[1],
-        };
         return walk::Stepped {
             origin: [ps.origin[0], ps.origin[1], clamped_z],
             velocity: [0.0; 3],
-            yaw,
+            yaw: ps.view[1],
             legs: Anim::BOTH_STAND1,
             bumped: None,
             door: None,
@@ -879,8 +970,7 @@ pub(crate) fn step_grounded_actor(
     let actual_speed = (vx * vx + vy * vy).sqrt();
 
     let move_yaw = math::atan2_deg(dir_y, dir_x);
-    let desired_yaw = face_yaw.unwrap_or(move_yaw);
-    let yaw = turn_yaw_toward(ps.view[1], desired_yaw, dt_s);
+    let yaw = turn_yaw_toward(ps.view[1], move_yaw, dt_s);
 
     let legs = if actual_speed <= 1.0 {
         Anim::BOTH_STAND1
@@ -908,6 +998,7 @@ pub(crate) fn step_grounded_actor(
 pub(crate) fn start_force_leap(
     world: &mut World,
     actors: &BTreeMap<u32, Entity>,
+    mod_index: u32,
     c: SimCmdForceLeap,
     now: u64,
 ) -> bool {
@@ -918,6 +1009,10 @@ pub(crate) fn start_force_leap(
         return false;
     };
     if c.actor == c.target {
+        return false;
+    }
+    let leaps = &world.resource::<ActiveForceLeaps>().0;
+    if leaps.len() >= MAX_FORCE_LEAPS && !leaps.contains_key(&c.actor) {
         return false;
     }
     let Some(att_f) = world.get::<Fighting>(att_ent) else {
@@ -954,7 +1049,7 @@ pub(crate) fn start_force_leap(
 
     let eye = mind::eye(&att_p.0);
     let chest = mind::chest_of(&tgt_p.0, super::object_bulk(world.get::<Object>(tgt_ent)));
-    let doors = collect_door_states(world);
+    let doors = super::sim_v7::collect_door_states(world);
     let level = world.resource::<Static>().0.clone();
     let book = std::sync::Arc::clone(&world.resource::<super::RuleBookRes>().0);
     if !level.sees(doors.as_deref(), eye, chest) {
@@ -1011,6 +1106,8 @@ pub(crate) fn start_force_leap(
         duration_ms,
         apex_units,
         yaw_deg,
+        defender_grip: grip_of_entity(world, tgt_ent, now, &book),
+        mod_index: mod_index.min(u32::from(u16::MAX)) as u16,
     };
 
     world
@@ -1040,31 +1137,8 @@ pub(crate) fn start_force_leap(
     true
 }
 
-fn collect_door_states(world: &mut World) -> Option<Vec<u8>> {
-    let mut states = Vec::new();
-    let mut q = world.query::<&Object>();
-    for object in q.iter(world) {
-        if object.kind == crate::module::ObjectKind::Door {
-            let idx = object.index as usize;
-            if idx >= states.len() {
-                states.resize(idx + 1, 0);
-            }
-            states[idx] = object.state.state;
-        }
-    }
-    (!states.is_empty()).then_some(states)
-}
-
-/// Output when a `ForceLeap` arc finishes landing on the walkmesh.
-pub(crate) struct ForceLeapLanded {
-    pub actor: SimId,
-    pub target: SimId,
-    pub actor_sheet: Sheet,
-    pub actor_creature: bool,
-}
-
-/// Advances one tick of an active `ForceLeapArc`. Returns `Some(ForceLeapLanded)`
-/// on the exact tick the leaper lands grounded on the walkmesh.
+/// Advances one tick of an active `ForceLeapArc`. Returns `true` on the exact
+/// tick the leaper lands grounded on the walkmesh.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn step_force_leap(
     arc: ForceLeapArc,
@@ -1072,12 +1146,10 @@ pub(crate) fn step_force_leap(
     world: &dyn CollisionWorld,
     ps: &mut MotionState,
     fighter: &mut Fighter,
-    actor_sheet: Sheet,
-    actor_creature: bool,
     now: u64,
     msec: u32,
     book: &rules::RuleBook,
-) -> Option<ForceLeapLanded> {
+) -> bool {
     let elapsed = now.saturating_sub(arc.start_ms);
     let dur = u64::from(arc.duration_ms.max(1));
     let t = (elapsed as f32 / dur as f32).clamp(0.0, 1.0);
@@ -1127,12 +1199,7 @@ pub(crate) fn step_force_leap(
         ps.legs.anim = Anim::BOTH_STAND1;
         ps.flags |= motion_flags::CARRIED;
         fighter.combat_until = fighter.combat_until.max(now + crate::combat::COMBAT_MS);
-        return Some(ForceLeapLanded {
-            actor: arc.actor,
-            target: arc.target,
-            actor_sheet,
-            actor_creature,
-        });
+        return true;
     }
 
     ps.velocity = [
@@ -1144,22 +1211,26 @@ pub(crate) fn step_force_leap(
     ps.ground = None;
     ps.in_air_anim = true;
     ps.legs.anim = Anim::BOTH_JUMP1;
-    None
+    false
 }
 
-/// Records the landing combat exchange and `Acting` event when a `ForceLeap`
-/// finishes landing on the walkmesh.
+/// Records the landing combat exchange and `Acting` event when the `ForceLeap`
+/// `arc` finishes landing on the walkmesh. If the leaper died in the air, no
+/// exchange is recorded.
 pub(crate) fn record_force_leap_landing(
-    landed: &ForceLeapLanded,
-    defender_grip: WeaponGripStyle,
+    arc: &ForceLeapArc,
+    attacker_grip: WeaponGripStyle,
     rounds_table: Option<&RoundsTable>,
     fighter: &mut Fighter,
-    active_exchanges: &mut ActiveCombatExchanges,
-    exchange_buf: &mut Vec<ModCombatExchangeEntry>,
-    now: u64,
-    tick: u64,
+    (active_exchanges, exchange_buf): (
+        &mut ActiveCombatExchanges,
+        &mut Vec<ModCombatExchangeEntry>,
+    ),
+    (now, tick): (u64, u64),
 ) {
-    let attacker_grip = WeaponGripStyle::from_sheet(&landed.actor_sheet, landed.actor_creature);
+    if !fighter.alive() {
+        return;
+    }
     let swing_row = rounds_table
         .and_then(|table| {
             rounds::feat_swing(
@@ -1170,7 +1241,7 @@ pub(crate) fn record_force_leap_landing(
         })
         .unwrap_or(rounds::NONE);
 
-    if swing_row < blows::ROWS && fighter.alive() {
+    if swing_row < blows::ROWS {
         fighter.acting = Some(Acting {
             animation: blows::SWING + swing_row,
             since: now,
@@ -1181,12 +1252,12 @@ pub(crate) fn record_force_leap_landing(
     let exchange = CombatExchange {
         exchange_id: 0,
         kind: CombatExchangeKind::ForceLeap,
-        attacker: landed.actor,
-        defender: Some(landed.target),
+        attacker: arc.actor,
+        defender: Some(arc.target),
         swing_row,
         answer_row: rounds::NONE,
         attacker_grip,
-        defender_grip,
+        defender_grip: arc.defender_grip,
         start_tick: tick,
         start_ms: now,
         hit_ms: FORCE_LEAP_HIT_MS,
@@ -1196,19 +1267,22 @@ pub(crate) fn record_force_leap_landing(
         bolt_color: 0,
     };
     active_exchanges.push(exchange);
-    exchange_buf.push(ModCombatExchangeEntry {
-        mod_index: 0,
-        at_ms: now,
-        attacker: landed.actor.0,
-        target: landed.target.0,
-        swing_row,
-        answer_row: rounds::NONE,
-        hit_ms: FORCE_LEAP_HIT_MS,
-        duration_ms: FORCE_LEAP_EXCHANGE_MS,
-        ranged_bolt: false,
-        bolt_style: 0,
-        bolt_color: 0,
-    });
+    super::sim_v7::push_capped_exchange(
+        exchange_buf,
+        ModCombatExchangeEntry {
+            mod_index: arc.mod_index,
+            at_ms: now,
+            attacker: arc.actor.0,
+            target: arc.target.0,
+            swing_row,
+            answer_row: rounds::NONE,
+            hit_ms: FORCE_LEAP_HIT_MS,
+            duration_ms: FORCE_LEAP_EXCHANGE_MS,
+            ranged_bolt: false,
+            bolt_style: 0,
+            bolt_color: 0,
+        },
+    );
 }
 
 /// Sanitizes physics and navigation state on a live mid-motion locomotion mode
@@ -1255,6 +1329,15 @@ pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: 
         ps.takeoff_z = 0.0;
         ps.hold_ms = 0;
         ps.jam = Default::default();
+        if !entering_ground_nav {
+            // In `ground_nav` the body turns (`view`) on its own, apart from
+            // the heading in its commands. Jedi Academy's step sets the view
+            // from the commands every tick, so without this the body would
+            // snap to the camera's heading on the first JA tick. Recomputing
+            // `view_offset` from the current view absorbs the difference, so
+            // the body keeps facing the same way.
+            ps.set_view(ps.view);
+        }
         fighting.0.mind.walker = None;
     }
 }
@@ -1279,9 +1362,5 @@ pub(crate) fn grip_of_entity(
         Some(f) => effects::sheet_now_with_rules(worn, &f.0, now, book),
         None => worn,
     };
-    let creature_model = world
-        .get::<Object>(entity)
-        .and_then(|o| o.facts.as_deref())
-        .is_some_and(|f| f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some()));
-    WeaponGripStyle::from_sheet(&effective, creature_model)
+    WeaponGripStyle::from_sheet(&effective, creature_model(world.get::<Object>(entity)))
 }

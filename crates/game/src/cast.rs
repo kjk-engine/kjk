@@ -4410,6 +4410,9 @@ impl Cast {
             None => prev_rig_mode,
         };
         if rig_mode != prev_rig_mode {
+            let members = &self.members;
+            self.odyssey_anim
+                .retain_actors(|id| members.get(&id).is_some_and(Option::is_some));
             for (&id, member) in &self.members {
                 let Some(member) = member else {
                     continue;

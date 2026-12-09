@@ -269,7 +269,7 @@ impl ActorSnap {
     }
 }
 
-fn collect_door_states(world: &mut World) -> Option<Vec<u8>> {
+pub(super) fn collect_door_states(world: &mut World) -> Option<Vec<u8>> {
     let mut states = Vec::new();
     let mut q = world.query::<&Object>();
     for object in q.iter(world) {
@@ -1341,7 +1341,7 @@ pub(crate) fn apply_sim_cmds(
                 }
             }
             ValidatedSimCmd::ForceLeap(c) => {
-                exec_force_leap(world, &actors_by_id, c, now);
+                super::ground_nav::start_force_leap(world, &actors_by_id, mod_index, c, now);
             }
             ValidatedSimCmd::AdvanceScriptAction(c) => {
                 exec_advance_script_action(world, c);
@@ -1471,6 +1471,15 @@ fn push_capped<T>(buf: &mut Vec<T>, item: T, cap: usize) {
         buf.remove(0);
     }
     buf.push(item);
+}
+
+/// Buffers a combat exchange record for the mods, dropping the oldest once
+/// the buffer has `MAX_BUFFERED_MOD_RECORDS` entries.
+pub(super) fn push_capped_exchange(
+    buf: &mut Vec<ModCombatExchangeEntry>,
+    entry: ModCombatExchangeEntry,
+) {
+    push_capped(buf, entry, MAX_BUFFERED_MOD_RECORDS);
 }
 
 fn exec_deal_combat_blow(
@@ -1636,16 +1645,15 @@ fn exec_play_combat_exchange(
     let defender_grip = tgt_ent.map_or(super::ground_nav::WeaponGripStyle::Unarmed, |e| {
         super::ground_nav::grip_of_entity(world, e, now, &book)
     });
-    let rounds_table = world
-        .resource::<Static>()
-        .0
-        .scripts()
-        .map(|lib| lib.rounds().clone());
     let kind = super::ground_nav::classify_exchange_kind(
         &c,
         attacker_grip,
         defender_grip,
-        rounds_table.as_ref(),
+        world
+            .resource::<Static>()
+            .0
+            .scripts()
+            .map(|lib| lib.rounds()),
     );
     let mut flags = c.flags;
     if kind == super::ground_nav::CombatExchangeKind::BlasterDeflect {
@@ -1945,15 +1953,6 @@ fn exec_set_nav_goal(
             face_target,
         },
     );
-}
-
-fn exec_force_leap(
-    world: &mut World,
-    actors: &BTreeMap<u32, Entity>,
-    c: sim_core::hooks::SimCmdForceLeap,
-    now: u64,
-) {
-    let _ = super::ground_nav::start_force_leap(world, actors, c, now);
 }
 
 fn exec_advance_script_action(world: &mut World, c: sim_core::hooks::SimCmdAdvanceScriptAction) {

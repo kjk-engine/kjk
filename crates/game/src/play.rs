@@ -1069,6 +1069,7 @@ pub fn load_for(
         .as_ref()
         .and_then(|installer| installer.loaded_profile().cloned().map(Arc::new))
         .or_else(|| options.profile.clone());
+    let odyssey_driver = crate::installs::presentation_odyssey_driver(resolved_profile.as_deref());
     let sim = SimSetup {
         setup: sim::determinism::Setup {
             world: sim::WorldConfig {
@@ -1118,6 +1119,7 @@ pub fn load_for(
         sim_blades: options.sim_blades,
         audit_log: None,
         wields: crate::stance::Wields::read(resolver.as_deref()),
+        odyssey_driver,
     };
     let hud = timed("hud", || {
         crate::hud::load(discovery, Game::Kotor1, stage.installer.clone())

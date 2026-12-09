@@ -173,6 +173,32 @@ impl ModHooks for ArcGroundNavMod {
     }
 }
 
+/// A world on `level` with `seats` seats playing `sheet`, its `ground_nav`
+/// mode (mod index 0) turned on at tick 1, and each seat's body id.
+fn ground_nav_world_on(
+    level: Level,
+    seats: u8,
+    sheet: Sheet,
+) -> (SimWorld, Arc<GroundNavMod>, Vec<SimId>) {
+    let mod_impl = GroundNavMod::new(true);
+    let level = level.with_mods(Some(Arc::new(ArcGroundNavMod(Arc::clone(&mod_impl)))));
+    let config = WorldConfig {
+        seats,
+        sheet,
+        ..WorldConfig::one_seat()
+    };
+    let mut world = SimWorld::new(config, level).expect("ground_nav world");
+    let snap = step_at(&mut world, 1, &toggle_mode_input(Seat(0), 0, true));
+    assert_eq!(
+        world.active_sim_modes().locomotion_mode(),
+        LocomotionMode::GroundNav
+    );
+    let ids = (0..seats)
+        .map(|s| snap.body(Seat(s)).expect("seat body").id)
+        .collect();
+    (world, mod_impl, ids)
+}
+
 fn arena_ground_nav_world(
     seats: u8,
     edit_sheet: impl FnOnce(&mut Sheet),
@@ -184,26 +210,8 @@ fn arena_ground_nav_world(
     sheet.items[0] = Some(sim::combat::items::Carried { row: 112, count: 3 }); // Medpac
     sheet.items[1] = Some(sim::combat::items::Carried { row: 132, count: 2 }); // Frag grenade
     edit_sheet(&mut sheet);
-    let mod_impl = GroundNavMod::new(true);
-    let level = Level::arena()
-        .with_friendly_fire(sim::combat::FriendlyFire::Full)
-        .with_mods(Some(Arc::new(ArcGroundNavMod(Arc::clone(&mod_impl)))));
-    let config = WorldConfig {
-        seats,
-        sheet,
-        ..WorldConfig::one_seat()
-    };
-    let mut world = SimWorld::new(config, level).expect("arena world");
-    // Activate ground_nav mode (mod_index = 0) on tick 1.
-    let snap = step_at(&mut world, 1, &toggle_mode_input(Seat(0), 0, true));
-    assert_eq!(
-        world.active_sim_modes().locomotion_mode(),
-        LocomotionMode::GroundNav
-    );
-    let ids = (0..seats)
-        .map(|s| snap.body(Seat(s)).expect("seat body").id)
-        .collect();
-    (world, mod_impl, ids)
+    let level = Level::arena().with_friendly_fire(sim::combat::FriendlyFire::Full);
+    ground_nav_world_on(level, seats, sheet)
 }
 
 /// Builds a walkable 5 m x 5 m NavMesh (`x, y in [-2.5, 2.5]`, `z = 0.0`) inside
@@ -222,27 +230,44 @@ fn synthetic_navmesh_world() -> (SimWorld, Arc<GroundNavMod>, SimId) {
         }
     }
     let nav = collision::nav::NavMesh::build(&tris, 0.38);
-    let mod_impl = GroundNavMod::new(true);
-    let level = Level::arena()
-        .with_nav(nav)
-        .with_mods(Some(Arc::new(ArcGroundNavMod(Arc::clone(&mod_impl)))));
-    let config = WorldConfig {
-        seats: 1,
-        sheet: Sheet::dev_soldier(),
-        ..WorldConfig::one_seat()
-    };
-    let mut world = SimWorld::new(config, level).expect("navmesh arena world");
-    let snap = step_at(&mut world, 1, &toggle_mode_input(Seat(0), 0, true));
-    assert_eq!(
-        world.active_sim_modes().locomotion_mode(),
-        LocomotionMode::GroundNav
-    );
-    let id = snap.body(Seat(0)).expect("seat 0 body").id;
-    (world, mod_impl, id)
+    let (world, mod_impl, ids) =
+        ground_nav_world_on(Level::arena().with_nav(nav), 1, Sheet::dev_soldier());
+    (world, mod_impl, ids[0])
+}
+
+/// `world` restored from its own snapshot with `a` standing at x = -4 m and
+/// `b` at x = +4 m, 8 m apart with a clear line of sight across the arena.
+fn placed_apart(world: &mut SimWorld, a: SimId, b: SimId) -> SimWorld {
+    let mut snap = world.snapshot();
+    for (id, x_m) in [(a, -4.0), (b, 4.0)] {
+        let ent = snap.entities.iter_mut().find(|e| e.id == id).unwrap();
+        ent.position[0] = x_m;
+        ent.position[1] = 0.0;
+        if let Some(ps) = ent.player.as_mut() {
+            ps.origin[0] = x_m / UNIT;
+            ps.origin[1] = 0.0;
+        }
+    }
+    SimWorld::from_snapshot(&snap, world.level().clone()).expect("from_snapshot")
+}
+
+fn force_leap(actor: SimId, target: SimId) -> ValidatedSimCmd {
+    ValidatedSimCmd::ForceLeap(SimCmdForceLeap {
+        kind: sim_cmd::FORCE_LEAP,
+        flags: 0,
+        actor: actor.0,
+        target: target.0,
+        range_m: 15.0,
+    })
 }
 
 fn horiz_speed_mps(vel_mps: [f32; 3]) -> f32 {
     (vel_mps[0] * vel_mps[0] + vel_mps[1] * vel_mps[1]).sqrt()
+}
+
+/// The unsigned shortest angle (degrees) between two yaws.
+fn yaw_gap(a_deg: f32, b_deg: f32) -> f32 {
+    ((a_deg - b_deg + 540.0).rem_euclid(360.0) - 180.0).abs()
 }
 
 fn dist_xy_m(a_m: [f32; 3], b_m: [f32; 3]) -> f32 {
@@ -381,7 +406,7 @@ fn ground_nav_suppresses_ja_jump_crouch_roll_and_turns_smoothly() {
         &move_input_yaw(Seat(0), pre_yaw, 0, 127, 0, 0),
     );
     let yaw_1 = snap_after_1.get(pc).unwrap().player.unwrap().view[1];
-    let delta_1 = ((yaw_1 - pre_yaw + 540.0).rem_euclid(360.0) - 180.0).abs();
+    let delta_1 = yaw_gap(yaw_1, pre_yaw);
     assert!(
         delta_1 > 0.5 && delta_1 < 25.0,
         "expected smooth per-tick yaw turn (0.5..25 deg), got {delta_1} deg"
@@ -533,46 +558,20 @@ fn ground_nav_force_leap_ballistic_arc_landing_and_rejection() {
     let (a, b) = (ids[0], ids[1]);
 
     // Position A and B 8 m apart with clear LOS inside the arena.
-    let mut snap = world.snapshot();
-    let start_z_m = snap.get(a).unwrap().position[2];
-    let start_z_u = snap.get(a).unwrap().player.unwrap().origin[2];
-    if let Some(ent) = snap.entities.iter_mut().find(|e| e.id == a) {
-        ent.position = [-4.0, 0.0, start_z_m];
-        if let Some(ps) = ent.player.as_mut() {
-            ps.origin = [-4.0 / UNIT, 0.0, start_z_u];
-        }
-    }
-    if let Some(ent) = snap.entities.iter_mut().find(|e| e.id == b) {
-        ent.position = [4.0, 0.0, start_z_m];
-        if let Some(ps) = ent.player.as_mut() {
-            ps.origin = [4.0 / UNIT, 0.0, start_z_u];
-        }
-    }
-    let mut world = SimWorld::from_snapshot(&snap, world.level().clone()).expect("from_snapshot");
+    let mut world = placed_apart(&mut world, a, b);
+    let start_z_m = world.snapshot().get(a).unwrap().position[2];
 
     // 1. Out-of-range / self leap rejected cleanly.
-    mod_impl.push_cmd(ValidatedSimCmd::ForceLeap(SimCmdForceLeap {
-        kind: sim_cmd::FORCE_LEAP,
-        flags: 0,
-        actor: a.0,
-        target: a.0,
-        range_m: 15.0,
-    }));
+    mod_impl.push_cmd(force_leap(a, a));
     let empty = TickInput::default();
     let snap = step_at(&mut world, 2, &empty);
     assert!(
-        snap.combat_exchanges.is_empty(),
+        snap.combat_exchanges.is_empty() && snap.force_leaps.is_empty(),
         "self/too-close ForceLeap must be rejected"
     );
 
     // 2. Valid clear-LOS ForceLeap across ~8 m.
-    mod_impl.push_cmd(ValidatedSimCmd::ForceLeap(SimCmdForceLeap {
-        kind: sim_cmd::FORCE_LEAP,
-        flags: 0,
-        actor: a.0,
-        target: b.0,
-        range_m: 15.0,
-    }));
+    mod_impl.push_cmd(force_leap(a, b));
 
     let mut saw_airborne = false;
     let mut peak_z = start_z_m;
@@ -653,8 +652,10 @@ fn ground_nav_live_mode_switch_preserves_pose_damps_velocity_and_clears_nav() {
         dist_xy_m(pre_pos, post_gn.position) < 0.35,
         "mode switch must preserve position without teleporting"
     );
-    let yaw_diff = ((post_gn_ps.view[1] - pre_yaw + 540.0).rem_euclid(360.0) - 180.0).abs();
-    assert!(yaw_diff < 5.0, "mode switch must preserve facing yaw");
+    assert!(
+        yaw_gap(post_gn_ps.view[1], pre_yaw) < 5.0,
+        "mode switch must preserve facing yaw"
+    );
     assert_eq!(
         post_gn_ps.maxs_z, STAND_HEIGHT,
         "entering GroundNav must clear JA crouch state"
@@ -1550,4 +1551,218 @@ fn odyssey_ja_absent_standalone_runtime_and_direct_clip_sampling() {
         sampled[1].1,
         expected_q
     );
+}
+
+// ============================================================================
+// 4. Table Run Speeds, Idle Facing, Leaps Across a Load & Drawn-Pose Fades
+// ============================================================================
+
+/// A seat out of a fight in a level with a `creaturespeed.2da` table runs at
+/// the table's `PLAYER` run rate. The JA step writes a KOTOR pace over the
+/// body's run speed, and the grounded step must not count that pace twice.
+#[test]
+fn ground_nav_runs_at_the_creaturespeed_table_rate() {
+    const TABLE_RUN_MPS: f32 = 5.0;
+    let library = sim::script::Library::new(
+        script_ncs::catalog::Catalog::default(),
+        BTreeMap::new(),
+        sim::script::Talents::default(),
+    )
+    .with_move_rates(sim::script::MoveRates {
+        player: Some((1.6, TABLE_RUN_MPS)),
+        default: Some((1.6, TABLE_RUN_MPS)),
+    });
+    let mut sheet = Sheet::dev_soldier();
+    sheet.weapons = [None, None];
+    let (mut world, _mod_impl, ids) =
+        ground_nav_world_on(Level::arena().with_scripts(library), 1, sheet);
+    let mut snap = world.snapshot();
+    for t in 2..=12 {
+        snap = step_at(&mut world, t, &move_input(Seat(0), 127, 0, 0, 0));
+    }
+    let run_mps = horiz_speed_mps(snap.get(ids[0]).unwrap().velocity);
+    assert!(
+        (run_mps - TABLE_RUN_MPS).abs() < 0.25,
+        "expected the table's run rate ~{TABLE_RUN_MPS} m/s, got {run_mps}"
+    );
+}
+
+/// A seat that stops keeps facing the way it ran, though its camera looks
+/// elsewhere, and keeps that facing when the mode switches back to JA.
+#[test]
+fn ground_nav_idle_seat_keeps_its_facing_through_a_switch_back_to_ja() {
+    let (mut world, _mod_impl, ids) = arena_ground_nav_world(1, |_| {});
+    let pc = ids[0];
+    let facing = |snap: &Snapshot| snap.get(pc).unwrap().player.unwrap().view[1];
+
+    // The camera looks along 0 degrees while the seat strafes right, so the
+    // body turns to face its run at -90 degrees.
+    let mut snap = world.snapshot();
+    for t in 2..=30 {
+        snap = step_at(&mut world, t, &move_input_yaw(Seat(0), 0.0, 0, 127, 0, 0));
+    }
+    let running_yaw = facing(&snap);
+    assert!(
+        yaw_gap(running_yaw, -90.0) < 5.0,
+        "the body faces its run, got {running_yaw}"
+    );
+
+    // Standing still with the camera unchanged, the body keeps its facing.
+    for t in 31..=50 {
+        snap = step_at(&mut world, t, &move_input_yaw(Seat(0), 0.0, 0, 0, 0, 0));
+        assert!(
+            yaw_gap(facing(&snap), running_yaw) < 1.0,
+            "tick {t}: the idle body turned to the camera, got {}",
+            facing(&snap)
+        );
+    }
+
+    // Back in JA mode the body still faces -90 degrees.
+    step_at(&mut world, 51, &toggle_mode_input(Seat(0), 0, false));
+    assert_eq!(
+        world.active_sim_modes().locomotion_mode(),
+        LocomotionMode::JaDefault
+    );
+    for t in 52..=60 {
+        snap = step_at(&mut world, t, &move_input_yaw(Seat(0), 0.0, 0, 0, 0, 0));
+        assert!(
+            yaw_gap(facing(&snap), running_yaw) < 1.0,
+            "tick {t}: the switch back to JA turned the body, got {}",
+            facing(&snap)
+        );
+    }
+}
+
+/// A save made while a Force Leap is in the air loads into a world that
+/// finishes the leap exactly as the world that saved it does. The landing
+/// exchange gets the same id in both, even after an earlier exchange expired,
+/// and it names the target's own weapon grip.
+#[test]
+fn force_leap_and_exchange_ids_continue_identically_after_a_load() {
+    let (mut world, mod_impl, ids) = arena_ground_nav_world(2, |_| {});
+    let (a, b) = (ids[0], ids[1]);
+    let mut live = placed_apart(&mut world, a, b);
+    let empty = TickInput::default();
+
+    // A short exchange plays and expires before the leap.
+    mod_impl.push_cmd(ValidatedSimCmd::PlayCombatExchange(
+        SimCmdPlayCombatExchange {
+            kind: sim_cmd::PLAY_COMBAT_EXCHANGE,
+            flags: 0,
+            attacker: b.0,
+            target: a.0,
+            swing_row: 1,
+            answer_row: 1,
+            hit_ms: 20,
+            duration_ms: 40,
+            bolt_style: 0,
+            bolt_color: 0,
+            pad: 0,
+        },
+    ));
+    let mut tick = 2;
+    let mut snap = step_at(&mut live, tick, &empty);
+    assert_eq!(snap.combat_exchanges.len(), 1);
+    while !snap.combat_exchanges.is_empty() {
+        tick += 1;
+        snap = step_at(&mut live, tick, &empty);
+    }
+
+    // Three ticks into the leap, the leaper is in the air.
+    mod_impl.push_cmd(force_leap(a, b));
+    for _ in 0..3 {
+        tick += 1;
+        snap = step_at(&mut live, tick, &empty);
+    }
+    assert_eq!(snap.force_leaps.len(), 1, "the leap is in the air");
+    assert!(snap.get(a).unwrap().player.unwrap().ground.is_none());
+
+    let decoded = Snapshot::decode(&snap.encode()).expect("decode a snapshot mid-leap");
+    assert_eq!(decoded.force_leaps, snap.force_leaps);
+    assert_eq!(decoded.first_party_hash(), {
+        let mut stripped = snap.clone();
+        stripped.force_leaps.clear();
+        stripped.first_party_hash()
+    });
+    let mut loaded = SimWorld::from_snapshot(&decoded, live.level().clone()).expect("load");
+
+    let mut landed = None;
+    for _ in 0..60 {
+        tick += 1;
+        let l = step_at(&mut live, tick, &empty);
+        let r = step_at(&mut loaded, tick, &empty);
+        assert_eq!(
+            r.get(a).unwrap().position,
+            l.get(a).unwrap().position,
+            "tick {tick}: the loaded leap left the saved one's path"
+        );
+        assert_eq!(r.force_leaps, l.force_leaps, "tick {tick}");
+        assert_eq!(r.combat_exchanges, l.combat_exchanges, "tick {tick}");
+        if let Some(ex) = l
+            .combat_exchanges
+            .iter()
+            .find(|ex| ex.kind == CombatExchangeKind::ForceLeap)
+        {
+            landed = Some((*ex, l));
+            break;
+        }
+    }
+    let (exchange, snap) = landed.expect("the leap lands");
+    assert!(snap.force_leaps.is_empty());
+    assert_eq!(
+        exchange.exchange_id, 1,
+        "numbering follows the active exchanges"
+    );
+    let target_sheet = snap.get(b).unwrap().sheet.unwrap();
+    assert_eq!(
+        exchange.defender_grip,
+        WeaponGripStyle::from_sheet(&target_sheet, false)
+    );
+    assert_ne!(exchange.defender_grip, WeaponGripStyle::Unarmed);
+}
+
+/// The cast captures the pose drawn on screen when a mode switch reverses a
+/// fade still in flight. The new fade starts from that pose at weight 0, so
+/// the drawn pose never jumps.
+#[test]
+fn runtime_reversal_fades_from_the_drawn_pose_at_weight_zero() {
+    let id = SimId(7);
+    let ja_pose = vec![([0.0, 0.0, 0.0], QUAT_IDENTITY)];
+    let drawn_mid_fade = vec![([0.0, 0.0, 0.3], quat_from_rotation_z(0.4))];
+    let mut runtime = OdysseyAnimRuntime::new(true, false);
+
+    runtime.set_mode(AnimationRigMode::OdysseyNative, 1000.0);
+    runtime.begin_actor_pose_transition(
+        id,
+        AnimationRigMode::JaHybrid,
+        AnimationRigMode::OdysseyNative,
+        1000.0,
+        ja_pose,
+    );
+    let fade = runtime.cross_fade(id).unwrap();
+    assert!((fade.blend_weight(1050.0) - 1.0 / 3.0).abs() < 1e-4);
+
+    // The mode switches back 50 ms in, as `Cast::draw` does it.
+    runtime.set_mode(AnimationRigMode::JaHybrid, 1050.0);
+    runtime.begin_actor_pose_transition(
+        id,
+        AnimationRigMode::OdysseyNative,
+        AnimationRigMode::JaHybrid,
+        1050.0,
+        drawn_mid_fade.clone(),
+    );
+    let fade = runtime.cross_fade(id).unwrap();
+    assert_eq!(fade.mode(), AnimationRigMode::JaHybrid);
+    assert_eq!(
+        fade.blend_weight(1050.0),
+        0.0,
+        "the drawn pose must not jump"
+    );
+    assert_eq!(fade.from_pose(), drawn_mid_fade.as_slice());
+    assert!((fade.blend_weight(1125.0) - 0.5).abs() < 1e-4);
+    assert_eq!(fade.blend_weight(1200.0), 1.0);
+
+    // Characters no longer drawn are forgotten.
+    runtime.retain_actors(|other| other != id);
+    assert!(runtime.cross_fade(id).is_none());
 }

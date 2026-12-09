@@ -1294,13 +1294,8 @@ pub(super) fn move_actors(
         }
         // Active deterministic `ForceLeap` ballistic arc (`SimCmd::ForceLeap`, PR 5.4).
         let active_leap = force_leaps.0.get(&id.0.0).copied();
-        let mut landed_leap: Option<super::ground_nav::ForceLeapLanded> = None;
+        let mut landed_leap = None;
         let touches = if let Some(arc) = active_leap {
-            let actor_creature = placed_object
-                .and_then(|o| o.facts.as_deref())
-                .is_some_and(|f| {
-                    f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some())
-                });
             let landed = level.0.with(states.as_deref(), |world| {
                 let world = Bodies::new(world, bodies).skipping(own);
                 super::ground_nav::step_force_leap(
@@ -1309,16 +1304,14 @@ pub(super) fn move_actors(
                     &world,
                     &mut player.0,
                     arms.fighter,
-                    actor_sheet,
-                    actor_creature,
                     clock.time_ms,
                     clock.msec,
                     rulebook,
                 )
             });
-            if let Some(done) = landed {
+            if landed {
                 force_leaps.0.remove(&id.0.0);
-                landed_leap = Some(done);
+                landed_leap = Some(arc);
             }
             Vec::new()
         } else if let Some(stepped) = &stepped {
@@ -1375,16 +1368,24 @@ pub(super) fn move_actors(
                     Some(entity) => world.skipping(entity),
                     None => world,
                 };
+                // The speed multiplier is read from the body's own run speed.
+                // The KOTOR pace written over `run_speed` above is only for
+                // the JA step. Reading the multiplier from it would apply the
+                // pace twice. A seat out of combat in a module with
+                // `creaturespeed.2da` would then run at about 79% of the
+                // table's rate.
+                let own_speed = motion::MotionState {
+                    run_speed,
+                    ..player.0
+                };
                 super::ground_nav::step_grounded_actor(
                     &level.0,
                     &world,
-                    &player.0,
+                    &own_speed,
                     arms.fighter,
                     &nav_cmd,
                     rates(),
-                    clock.msec,
-                    clock.time_ms,
-                    None,
+                    (clock.msec, clock.time_ms),
                     rulebook,
                 )
             });
@@ -1415,7 +1416,12 @@ pub(super) fn move_actors(
             }
             ground_step.door.into_iter().collect()
         } else {
-            level.0.with(states.as_deref(), |world| {
+            // `ground_nav` turns a seat's body apart from its camera's
+            // heading. JA's step sets the view from the command every tick,
+            // so without this a seat that stops would turn to face the
+            // camera's heading on its first idle tick.
+            let kept_yaw = (modes.ground_nav() && seat.is_some()).then_some(player.0.view[1]);
+            let touches = level.0.with(states.as_deref(), |world| {
                 // A body walking a planned route passes through placeables'
                 // drawn shapes and is stopped by the walls round their
                 // footprints, as KOTOR's walker meets only the walkmesh. A
@@ -1454,20 +1460,25 @@ pub(super) fn move_actors(
                     Some(&mut arms),
                     rulebook,
                 )
-            })
+            });
+            if let Some(yaw) = kept_yaw {
+                player.0.view[1] = yaw;
+            }
+            touches
         };
         player.0.run_speed = run_speed;
-        if let Some(done) = landed_leap {
-            let rounds_table = level.0.scripts().map(|lib| lib.rounds());
+        if let Some(arc) = landed_leap {
+            let attacker_grip = super::ground_nav::WeaponGripStyle::from_sheet(
+                &actor_sheet,
+                super::ground_nav::creature_model(placed_object),
+            );
             super::ground_nav::record_force_leap_landing(
-                &done,
-                super::ground_nav::WeaponGripStyle::Unarmed,
-                rounds_table,
+                &arc,
+                attacker_grip,
+                level.0.scripts().map(|lib| lib.rounds()),
                 &mut fighting.0,
-                &mut active_exchanges,
-                &mut exchange_buf.0,
-                clock.time_ms,
-                clock.tick,
+                (&mut *active_exchanges, &mut exchange_buf.0),
+                (clock.time_ms, clock.tick),
             );
         }
         // An attack that uses Flurry lowers the attacker's Defense for the
