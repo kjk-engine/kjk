@@ -4170,17 +4170,14 @@ fn finish_surface(
         let fog_dist = length(in.world_position.xyz - view.world_position);
         var fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
         if linear_output && params.remaster.z > 0.001 {
-            if fog_dist > 260.0 {
-                // Distant skybox ring (e.g. Nar Shaddaa skyline 301narl at ~700m): keep gentle
-                // atmospheric smog haze without erasing lit skyscraper windows and neon signs.
-                fog_amount = min(fog_amount, 0.28);
-            } else {
-                let pit_depth = max(params.remaster.w - in.world_position.y, 0.0);
-                let pit_t = clamp(pit_depth / 14.0, 0.0, 1.0);
-                let dist_t = smoothstep(24.0, 160.0, fog_dist);
-                let hf = 1.0 - exp(-params.remaster.z * (pit_t * pit_t * 2.6 + dist_t * 0.52));
-                fog_amount = max(fog_amount, clamp(hf, 0.0, 0.82));
-            }
+            let sky_t = smoothstep(220.0, 320.0, fog_dist);
+            let pit_depth = max(params.remaster.w - in.world_position.y, 0.0);
+            let pit_t = clamp(pit_depth / 14.0, 0.0, 1.0);
+            let dist_t = smoothstep(24.0, 160.0, fog_dist);
+            let hf = 1.0 - exp(-params.remaster.z * (pit_t * pit_t * 2.6 + dist_t * 0.52));
+            let near_fog = max(fog_amount, clamp(hf, 0.0, 0.82));
+            let sky_fog = min(fog_amount, 0.24);
+            fog_amount = mix(near_fog, sky_fog, sky_t);
         }
         if fog_amount > 0.0 {
             if linear_output {
@@ -4189,9 +4186,10 @@ fn finish_surface(
                 let base_lin = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
                 let over_lin = max(colour - vec3<f32>(1.0), vec3<f32>(0.0));
                 let fogged_gamma = mix(encode_22(base_lin), params.fog_color.rgb, fog_amount);
+                let sky_t_hdr = smoothstep(220.0, 320.0, fog_dist);
                 let hdr_keep = select(
                     1.0 - fog_amount,
-                    select(1.0 - fog_amount * 0.35, 1.0, fog_dist > 260.0),
+                    mix(1.0 - fog_amount * 0.35, 1.0, sky_t_hdr),
                     params.remaster.z > 0.001,
                 );
                 colour = decode_22(fogged_gamma) + over_lin * hdr_keep;

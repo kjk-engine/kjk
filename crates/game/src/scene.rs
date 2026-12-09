@@ -954,10 +954,15 @@ pub(crate) fn camera_view() -> impl Bundle {
 /// The scene camera's clip planes (`NEAR_M`, Bevy's far), which a view that
 /// set its own (a minigame's) puts back when it gives the camera up.
 pub(crate) fn view_clip() -> PerspectiveProjection {
-    PerspectiveProjection {
+    let mut proj = PerspectiveProjection {
         near: NEAR_M,
         ..default()
+    };
+    if crate::remaster::is_active() {
+        // Distant skyboxes (e.g. 301narl skytop at ~1,105 m) exceed Bevy's 1,000 m default far plane.
+        proj.far = 3000.0;
     }
+    proj
 }
 
 /// How every camera drawing onto the world's target draws: blending in
