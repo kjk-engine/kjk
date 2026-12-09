@@ -65,6 +65,18 @@ fn export(discovery: &Discovery, game: &str, module: &str, rooms: &[String], out
         );
         outln!("  {}", path.display());
         outln!("  {}", json_path.display());
+        // With KJK_REMASTER set: whether the installed override is accepted.
+        if kjk_game::remaster::is_active() {
+            match kjk_game::remaster::room_draw_meshes(&ir) {
+                Some(drawn) => outln!(
+                    "  remaster override accepted: {} meshes ({} added), {} triangles",
+                    drawn.len(),
+                    drawn.len().saturating_sub(ir.meshes.len()),
+                    drawn.iter().map(|m| m.indices.len() / 3).sum::<usize>()
+                ),
+                None => outln!("  remaster override: none installed or refused (see log)"),
+            }
+        }
     }
     Ok(())
 }
