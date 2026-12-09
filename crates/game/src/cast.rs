@@ -3795,13 +3795,14 @@ impl Cast {
             .map(Animator::clip)
             .chain(gaits);
         let standing = gait.and_then(|gait| gait.clips[0].as_ref());
-        let dead = (scene.creature_views.iter())
-            .find(|view| view.body == model)
-            .and_then(|view| view.clips.dead.as_ref());
+        let view = scene.creature_views.iter().find(|view| view.body == model);
+        let dead = view.and_then(|view| view.clips.dead.as_ref());
+        let head_unsafe = view.and_then(|view| view.head_unsafe.as_deref());
         crate::face::Face::new(
             (placed, nodes),
             clips,
             [standing, dead],
+            head_unsafe,
             crate::stance::phase(root),
         )
     }

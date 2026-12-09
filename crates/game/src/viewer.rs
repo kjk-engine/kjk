@@ -489,6 +489,11 @@ pub struct CreatureView {
     /// Its template is a hologram's (`CreatureLook::hologram`): it is drawn
     /// as one (`holo_view`).
     pub hologram: bool,
+    /// Lowercase node names on its hung head that carry a rigid (unskinned)
+    /// mesh whose rest frame diverges too far from a supermodel in the body's
+    /// chain (`Face::new` skips binding any borrowed clip that keys them);
+    /// `None` when none exist (the common case).
+    pub head_unsafe: Option<Arc<std::collections::HashSet<String>>>,
 }
 
 /// The KOTOR clips a creature's state picks, from its model or its
@@ -4285,10 +4290,18 @@ impl CreatureLoad {
             ..at(body)
         });
         self.placed += 1;
+        let mut head_unsafe = None;
         if let (Some(head), Some(hook), Some(hook_node)) = (&look.head, hook, hook_node) {
             match cached(loaded, resolver, head)? {
                 Some(mut ir) => {
                     retexture_head(&mut ir, look.head_texture.as_deref());
+                    head_unsafe = head_unsafe_nodes_in_chain(
+                        loaded,
+                        resolver,
+                        game,
+                        &models[body_index].ir,
+                        &ir,
+                    )?;
                     models.push(Placed {
                         attach: Some(hook),
                         hook: Some((body_index, hook_node)),
@@ -4347,6 +4360,7 @@ impl CreatureLoad {
             head_arc_v,
             aligned: look.head_row.map(|_| aligned),
             hologram: look.hologram,
+            head_unsafe,
         }))
     }
 
@@ -4646,34 +4660,108 @@ pub(crate) fn clip_in(
         let Some(parent) = cache.get_or_load(resolver, &super_name)? else {
             break;
         };
-        let found = find(parent).filter(|found| !talking || shares_rest_pose(model, parent, found));
-        if found.is_some() {
-            return Ok(found);
+        if let Some(adapted) =
+            find(parent).and_then(|found| adapt_borrowed_clip(game, model, parent, found, talking))
+        {
+            return Ok(Some(adapted));
         }
         next = next_supermodel(parent, &mut seen);
     }
     Ok(None)
 }
 
-const REST_TURN_TOLERANCE_DEGREES: f32 = 20.0;
+const UNSAFE_RIGID_CACHE_CAP: usize = 512;
 
-/// A clip keys absolute turns, so it only suits a body that rests as its
-/// supermodel does. A Rakata does not: its eye nodes rest at about 90 degrees,
-/// and the human `tlknorm` of `s_male02` turns them 86 to 178 degrees away.
-fn shares_rest_pose(body: &ModelIr, parent: &ModelIr, clip: &AnimationIr) -> bool {
-    clip.tracks
-        .iter()
-        .filter(|track| !track.orientations.is_empty())
-        .all(|track| {
-            let (Some(own), Some(shared)) = (body.node(&track.node), parent.node(&track.node))
-            else {
-                return true;
-            };
-            let turn = bevy::math::Quat::from_array(own.rotation)
-                .normalize()
-                .angle_between(bevy::math::Quat::from_array(shared.rotation).normalize());
-            turn.to_degrees() <= REST_TURN_TOLERANCE_DEGREES
-        })
+type UnsafeRigidCache = LruCache<String, Option<Arc<std::collections::HashSet<String>>>>;
+
+/// Per-`(game, target, parent)` cache of
+/// `asset_odyssey::anim::unsafe_rigid_nodes` (`None` when empty, so safe pairs
+/// allocate nothing and check in O(1)).
+static UNSAFE_RIGID_CACHE: Mutex<Option<UnsafeRigidCache>> = Mutex::new(None);
+
+fn unsafe_rigid_nodes_cached(
+    game: Game,
+    target: &ModelIr,
+    parent: &ModelIr,
+) -> Option<Arc<std::collections::HashSet<String>>> {
+    let key = format!(
+        "{game:?} {} {}",
+        target.name.to_ascii_lowercase(),
+        parent.name.to_ascii_lowercase()
+    );
+    {
+        let mut cache = UNSAFE_RIGID_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = cache
+            .get_or_insert_with(|| LruCache::new(UNSAFE_RIGID_CACHE_CAP, usize::MAX))
+            .get(&key)
+        {
+            return found.clone();
+        }
+    }
+    let nodes = asset_odyssey::anim::unsafe_rigid_nodes(target, parent);
+    let entry = (!nodes.is_empty()).then(|| Arc::new(nodes));
+    let mut cache = UNSAFE_RIGID_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .get_or_insert_with(|| LruCache::new(UNSAFE_RIGID_CACHE_CAP, usize::MAX))
+        .insert(key, entry.clone(), 0);
+    entry
+}
+
+/// Adapts a clip borrowed from `parent` for `target`:
+/// - When `target` has no unsafe rigid-mesh nodes relative to `parent` (or the
+///   clip does not turn any of them), returns the shared `Arc<AnimationIr>`
+///   untouched with zero allocation.
+/// - For talking clips (`tlk*`), vetoes the borrowed clip so models like
+///   `n_rakata` keep their upright speaking pose (#682).
+/// - For non-talking borrowed clips (`die`, `listen`, `hturnl`, `meditate`,
+///   etc.), clears orientation keys only on the unsafe rigid-mesh tracks so
+///   the body keeps its animation while rigid eye meshes stay at rest.
+fn adapt_borrowed_clip(
+    game: Game,
+    target: &ModelIr,
+    parent: &ModelIr,
+    clip: Arc<AnimationIr>,
+    talking: bool,
+) -> Option<Arc<AnimationIr>> {
+    let Some(unsafe_nodes) = unsafe_rigid_nodes_cached(game, target, parent) else {
+        return Some(clip);
+    };
+    if asset_odyssey::anim::clip_avoids_nodes(&clip, &unsafe_nodes) {
+        return Some(clip);
+    }
+    if talking {
+        return None;
+    }
+    Some(Arc::new(
+        asset_odyssey::anim::clip_without_node_orientations(&clip, &unsafe_nodes),
+    ))
+}
+
+/// Union of `unsafe_rigid_nodes_cached` for `head` against every supermodel in
+/// `body`'s supermodel chain (`None` when every supermodel in the chain is safe
+/// for `head`, the common case).
+fn head_unsafe_nodes_in_chain(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    game: Game,
+    body: &ModelIr,
+    head: &ModelIr,
+) -> Result<Option<Arc<std::collections::HashSet<String>>>, String> {
+    let mut combined: Option<std::collections::HashSet<String>> = None;
+    let mut seen = vec![body.name.to_ascii_lowercase()];
+    let mut next = next_supermodel(body, &mut seen);
+    while let Some(super_name) = next {
+        let Some(parent) = cached(cache, resolver, &super_name)? else {
+            break;
+        };
+        if let Some(nodes) = unsafe_rigid_nodes_cached(game, head, &parent) {
+            combined
+                .get_or_insert_with(std::collections::HashSet::new)
+                .extend(nodes.iter().cloned());
+        }
+        next = next_supermodel(&parent, &mut seen);
+    }
+    Ok(combined.map(Arc::new))
 }
 
 const MODEL_CLIPS_CAP: usize = 128;

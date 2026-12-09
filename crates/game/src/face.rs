@@ -48,11 +48,15 @@ pub(crate) struct Face {
 
 impl Face {
     /// The face of `head` with its body's `clips` and its standing and dead
-    /// clips (`idle`) bound; none when the head has no animated node.
+    /// clips (`idle`) bound; none when the head has no animated node. Any clip
+    /// that turns a node in `unsafe_nodes` (rigid head meshes whose rest frame
+    /// diverges from the body's supermodel) is skipped on the head while
+    /// preserving `Arc::ptr_eq` lookup for every safe clip.
     pub(crate) fn new<'a>(
         (head, nodes): (&Placed, &[Entity]),
         clips: impl IntoIterator<Item = &'a Arc<AnimationIr>>,
         idle: [Option<&Arc<AnimationIr>>; 2],
+        unsafe_nodes: Option<&std::collections::HashSet<String>>,
         phase: f32,
     ) -> Option<Face> {
         let rest: Vec<(Entity, Vec3, Quat)> = (head.ir.nodes.iter().zip(nodes))
@@ -69,9 +73,13 @@ impl Face {
         if rest.is_empty() {
             return None;
         }
+        let safe = |clip: &AnimationIr| {
+            unsafe_nodes.is_none_or(|nodes| asset_odyssey::anim::clip_avoids_nodes(clip, nodes))
+        };
         let mut bound: Vec<Animator> = Vec::new();
         for clip in clips {
-            if !bound.iter().any(|b| Arc::ptr_eq(b.clip(), clip))
+            if safe(clip)
+                && !bound.iter().any(|b| Arc::ptr_eq(b.clip(), clip))
                 && let Some(animator) = crate::scene::animator(head, clip, nodes)
             {
                 bound.push(animator);
@@ -80,7 +88,10 @@ impl Face {
         Some(Face {
             rest,
             clips: bound,
-            idle: idle.map(|clip| clip.and_then(|clip| crate::scene::animator(head, clip, nodes))),
+            idle: idle.map(|clip| {
+                clip.filter(|clip| safe(clip))
+                    .and_then(|clip| crate::scene::animator(head, clip, nodes))
+            }),
             phase,
         })
     }

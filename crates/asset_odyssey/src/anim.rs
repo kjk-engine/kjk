@@ -266,6 +266,150 @@ pub fn pose(model: &ModelIr, clip: &AnimationIr, scale: f32, at: f32) -> Vec<Mat
     worlds
 }
 
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+fn quat_abs_dot(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let a = normalised(a);
+    let b = normalised(b);
+    (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3])
+        .abs()
+        .clamp(0.0, 1.0)
+}
+
+fn rigid_subtree_flags(model: &ModelIr) -> Vec<bool> {
+    let mut rigid = vec![false; model.nodes.len()];
+    for mesh in &model.meshes {
+        if !mesh.skinned && mesh.node < rigid.len() {
+            let mut cur = Some(mesh.node);
+            while let Some(node) = cur {
+                if rigid[node] {
+                    break;
+                }
+                rigid[node] = true;
+                cur = model.nodes[node].parent;
+            }
+        }
+    }
+    rigid
+}
+
+fn world_rotation(model: &ModelIr, node: usize) -> [f32; 4] {
+    let mut chain = Vec::new();
+    let mut cur = Some(node);
+    while let Some(idx) = cur {
+        chain.push(idx);
+        cur = model.nodes[idx].parent;
+    }
+    chain
+        .into_iter()
+        .rev()
+        .fold([0.0, 0.0, 0.0, 1.0], |acc, idx| {
+            normalised(quat_mul(acc, normalised(model.nodes[idx].rotation)))
+        })
+}
+
+/// Cosine of half the maximum rest-pose orientation difference (`cos(60° / 2) =
+/// cos(30°) = sqrt(3) / 2`) tolerated on an animated node that drives a rigid
+/// (unskinned) mesh in its subtree before a borrowed supermodel clip is
+/// rejected or stripped (avoiding platform `libm` `acos`, matching
+/// `strip_rest_orientations`'s `REST_COS`).
+///
+/// Full-install census across all 473 bodies and 298 heads in KOTOR 1 and
+/// KOTOR 2 shows:
+/// - Largest legitimate rigid-mesh rest difference: 34.92° (`watersuit`
+///   fingers; Handmaiden `head_g` is 22.13°).
+/// - Smallest broken rigid-mesh rest difference: 90.14° (`n_rakata` /
+///   `l_rakata` `eyela` on eye stalks, followed by 117°–180° on Rakata eyes,
+///   `l_drdprot`/`l_drdprot02`, and `pmbtest`).
+/// - Skinned-only bones (Atton/Carth/Twi'lek/Sion brows, one-handed Kreia's
+///   116° forearms, Disciple/Walrusman thumbs) and unrendered body nodes
+///   (Mira's 180° body eye placeholders) are unaffected.
+pub const RIGID_REST_TURN_LIMIT_COS: f32 = 0.866_025_4;
+
+/// Animated node names (lowercase) of `target` that drive a rigid (unskinned)
+/// mesh in their subtree and whose rest coordinate frame diverges from
+/// `parent`'s matching node by more than 60° (`RIGID_REST_TURN_LIMIT_COS`,
+/// either in local rotation or, when parent names differ, in parent world
+/// rotation).
+pub fn unsafe_rigid_nodes(target: &ModelIr, parent: &ModelIr) -> std::collections::HashSet<String> {
+    let rigid = rigid_subtree_flags(target);
+    let mut unsafe_nodes = std::collections::HashSet::new();
+    for (idx, own) in target.nodes.iter().enumerate() {
+        if !own.animated || !rigid[idx] {
+            continue;
+        }
+        let Some(shared_idx) = parent.node_index(&own.name) else {
+            continue;
+        };
+        let shared = &parent.nodes[shared_idx];
+        let local_mismatch =
+            quat_abs_dot(own.rotation, shared.rotation) < RIGID_REST_TURN_LIMIT_COS;
+        let parent_mismatch = match (own.parent, shared.parent) {
+            (Some(0), Some(0)) | (None, None) => false,
+            (Some(bp), Some(sp))
+                if target.nodes[bp]
+                    .name
+                    .eq_ignore_ascii_case(&parent.nodes[sp].name) =>
+            {
+                false
+            }
+            (bp, sp) => {
+                let bw = bp.map_or([0.0, 0.0, 0.0, 1.0], |p| world_rotation(target, p));
+                let sw = sp.map_or([0.0, 0.0, 0.0, 1.0], |p| world_rotation(parent, p));
+                quat_abs_dot(bw, sw) < RIGID_REST_TURN_LIMIT_COS
+            }
+        };
+        if local_mismatch || parent_mismatch {
+            unsafe_nodes.insert(own.name.to_ascii_lowercase());
+        }
+    }
+    unsafe_nodes
+}
+
+/// Whether `clip` avoids turning any node in `unsafe_nodes`.
+pub fn clip_avoids_nodes(
+    clip: &AnimationIr,
+    unsafe_nodes: &std::collections::HashSet<String>,
+) -> bool {
+    !clip.tracks.iter().any(|track| {
+        !track.orientations.is_empty() && unsafe_nodes.contains(&track.node.to_ascii_lowercase())
+    })
+}
+
+/// Returns a copy of `clip` with orientation keys cleared on every track whose
+/// node is in `unsafe_nodes`, keeping the `NodeTrack` in place so `bind` and
+/// `local` hold those nodes at the target model's own rest orientation
+/// (mirroring `AnimationIr::strip_rest_orientations`).
+pub fn clip_without_node_orientations(
+    clip: &AnimationIr,
+    unsafe_nodes: &std::collections::HashSet<String>,
+) -> AnimationIr {
+    let mut stripped = clip.clone();
+    for track in &mut stripped.tracks {
+        if !track.orientations.is_empty() && unsafe_nodes.contains(&track.node.to_ascii_lowercase())
+        {
+            track.orientations.clear();
+        }
+    }
+    stripped
+}
+
+/// Whether a clip borrowed from `parent` is safe to play on `target` (a body
+/// or hung head): every animated node of `target` that drives a rigid
+/// (unskinned) mesh in its subtree and is turned by `clip` rests within 60°
+/// (`RIGID_REST_TURN_LIMIT_COS`) of `parent`'s matching node.
+pub fn clip_fits_model(target: &ModelIr, parent: &ModelIr, clip: &AnimationIr) -> bool {
+    let unsafe_nodes = unsafe_rigid_nodes(target, parent);
+    unsafe_nodes.is_empty() || clip_avoids_nodes(clip, &unsafe_nodes)
+}
+
 fn normalised(q: [f32; 4]) -> [f32; 4] {
     let length = q.iter().map(|v| v * v).sum::<f32>().sqrt();
     if length > f32::EPSILON {
