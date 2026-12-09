@@ -365,6 +365,10 @@ pub struct ProbeSample {
     pub sun: f32,
     pub sun2: f32,
     pub hybrid: bool,
+    /// True when this room's probes were rebuilt from a fallback/stored
+    /// lightmap (which already contains the area's vanilla lamps), so
+    /// `without_lamps` must still strip live lamps even in a baked area.
+    pub rescued: bool,
 }
 
 /// A probe the bake wrote (`probes.txt`, `probes-sun.txt`, or `probes-hybrid.txt`
@@ -405,6 +409,7 @@ pub struct ProbeSun {
 pub struct RoomProbes {
     pub probes: Vec<Probe>,
     pub hybrid: bool,
+    pub rescued: bool,
     grid: HashMap<(i32, i32), Vec<u32>>,
 }
 
@@ -426,12 +431,18 @@ impl RoomProbes {
         RoomProbes {
             probes,
             hybrid: false,
+            rescued: false,
             grid,
         }
     }
 
     fn with_hybrid(mut self, hybrid: bool) -> Self {
         self.hybrid = hybrid;
+        self
+    }
+
+    fn with_rescued(mut self, rescued: bool) -> Self {
+        self.rescued = rescued;
         self
     }
 
@@ -466,6 +477,7 @@ impl RoomProbes {
             sun: sun / weight,
             sun2: sun2 / weight,
             hybrid: self.hybrid,
+            rescued: self.rescued,
         })
     }
 
@@ -1265,7 +1277,7 @@ pub fn bake(
                     .collect();
                 let mut rebuilt = bake_rooms(&fallback_floors, &surfaces, &maps);
                 for (&room_idx, rp) in fallback_indices.iter().zip(rebuilt.drain(..)) {
-                    result[room_idx] = rp.with_hybrid(false);
+                    result[room_idx] = rp.with_hybrid(false).with_rescued(true);
                 }
             }
         }
@@ -1944,12 +1956,15 @@ fn light_objects(
                     entry.sun2_target = probed.sun2;
                     // Under the baked trial the lightmaps hold the fitted
                     // lights, the sun and the sky, and none of the game's
-                    // lamps, so no lamp is taken out. The game's lamp with
-                    // a reach of 5000 metres in unk_m44ac emptied the light
-                    // from above of every model, so a model in the floor's
-                    // shade stayed bright. The owner said on 21 November
-                    // 2026: "plasteel cylinder in the shade is too bright".
-                    entry.target = if loaded.baked {
+                    // lamps, so no lamp is taken out — except for rooms whose
+                    // probes were rebuilt from a fallback/stored lightmap
+                    // (`probed.rescued`), which already contains the vanilla
+                    // lamps. The game's lamp with a reach of 5000 metres in
+                    // unk_m44ac emptied the light from above of every model,
+                    // so a model in the floor's shade stayed bright. The owner
+                    // said on 21 November 2026: "plasteel cylinder in the shade
+                    // is too bright".
+                    entry.target = if loaded.baked && !probed.rescued {
                         probed.light
                     } else {
                         without_lamps(

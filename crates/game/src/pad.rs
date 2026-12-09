@@ -94,23 +94,24 @@ pub(crate) fn names_rb(chord: &str) -> bool {
 /// (Swap to previous and next interaction), as KOTOR's pad does. The right
 /// stick's click locks the camera onto an enemy, or lets go of it
 /// (`lock_on`). The camera's orbit, which the right stick's click used to
-/// hold, is LB with the D-pad's left, and Saber style LB with its right.
-/// Where a player binds both to one button, holding it orbits and its
-/// stick pushed up or down zooms, and tapping it changes the style as it
-/// is let go (`TAP_ON_ORBIT`).
+/// hold, is LB with the D-pad's left, and Saber style shares it, as both
+/// shared the stick's click: holding it orbits and its stick pushed up or
+/// down zooms, and tapping it changes the style as it is let go
+/// (`TAP_ON_ORBIT`). LB with the D-pad's right kicks.
 ///
 /// The left trigger is both the alternate attack and Aim. LB held with the
 /// right trigger is also the saber throw, kata and ranged feat action
 /// (`HELD_UNDER_BLOCK`). The weapon in hand picks which one counts, because
 /// a blaster aims and makes the feat attack, and a blade uses the alternate
 /// attack and attacks while blocking.
-const PAD: [(Action, Chord); 31] = {
+const PAD: [(Action, Chord); 32] = {
     use GamepadButton::*;
     [
         (Action::Attack, alone(RightTrigger2)),
         (Action::AltAttack, alone(LeftTrigger2)),
         (Action::Aim, alone(LeftTrigger2)),
         (Action::DuelAltAttack, shifted(RightTrigger2)),
+        (Action::Kick, shifted(DPadRight)),
         (Action::Jump, alone(South)),
         (Action::Crouch, alone(East)),
         (Action::LeaveTalk, alone(East)),
@@ -135,7 +136,7 @@ const PAD: [(Action, Chord); 31] = {
         (Action::Form, shifted(LeftThumb)),
         (Action::Follow, shifted(RightThumb)),
         (Action::Orbit, shifted(DPadLeft)),
-        (Action::SaberStyle, shifted(DPadRight)),
+        (Action::SaberStyle, shifted(DPadLeft)),
         (Action::QuickSave, shifted(Start)),
         (Action::Ready, shifted(Select)),
     ]
@@ -937,6 +938,16 @@ pub struct Actions {
     /// itself then. With a blaster in hand it makes the feat attack. With a
     /// blade it is only the attack under the block.
     pub feat_under_block: bool,
+    /// Held mod input bits currently down (bits 16..64 for `Command::extra`).
+    pub mod_extra: u64,
+}
+
+/// Mod inputs (`ModKeyMap::entries` indices) currently held or pressed this
+/// frame, sampled beside [`Actions`].
+#[derive(Resource, Debug, Clone, Default)]
+pub struct ModActions {
+    pub held: Vec<usize>,
+    pub pressed: Vec<usize>,
 }
 
 /// The bits `Actions` keeps its held and pressed actions in, one for each
@@ -1347,6 +1358,7 @@ pub(crate) struct Desk<'w, 's> {
 /// plays only what its script says).
 type Bound<'w> = (
     Option<Res<'w, KeyMap>>,
+    Option<Res<'w, crate::settings::ModKeyMap>>,
     Option<Res<'w, PadMap>>,
     Option<Res<'w, PadFeel>>,
     Res<'w, crate::scene::Headless>,
@@ -1479,16 +1491,22 @@ impl Pressed {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sample(
     desk: Desk,
-    (key_map, pad_map, feel, headless): Bound,
+    (key_map, mod_key_map, pad_map, feel, headless): Bound,
     mut gamepads: Query<(Entity, &mut Gamepad, &Sticks)>,
     taken: crate::leader_view::Busy,
     time: Res<Time>,
     mut actions: ResMut<Actions>,
+    mut mod_actions: ResMut<ModActions>,
     mut presses: ResMut<PadPresses>,
     (mut boost, mut was_busy, mut flicked, mut stepping, mut orbited, mut pressed, mut wheeled): Kept,
     (picking, wheel, photo): Overlays,
     scripted: Option<Res<ScriptedPad>>,
-    (mut kept_keys, mut crouched, mut roll_left): (Local<Bits>, Local<bool>, Local<f32>),
+    (mut kept_keys, mut kept_mods, mut crouched, mut roll_left): (
+        Local<Bits>,
+        Local<Vec<usize>>,
+        Local<bool>,
+        Local<f32>,
+    ),
 ) {
     if headless.0 {
         let pad = scripted.and_then(|scripted| scripted.0);
@@ -1504,6 +1522,8 @@ pub(crate) fn sample(
             turn: stick_turn(look, &feel, &mut boost, time.delta_secs()),
             ..Actions::default()
         };
+        mod_actions.held.clear();
+        mod_actions.pressed.clear();
         *presses = PadPresses::default();
         return;
     }
@@ -1538,8 +1558,13 @@ pub(crate) fn sample(
     // takes it (`swallow`) and one on a free pointer are the pointer's.
     let grabbed = crate::sim_host::grabbed(desk.cursors.iter());
     let mouse = desk.mouse.as_deref().filter(|_| grabbed);
+    let mod_bindings: Vec<crate::settings::Binding> =
+        mod_key_map.as_deref().map_or_else(Vec::new, |m| {
+            m.entries.iter().filter_map(|(_, b)| *b).collect()
+        });
     let (mut held, mut down) = (0, 0);
-    for (action, on, pressed) in key_map.read(desk.keys.as_deref(), mouse) {
+    for (action, on, pressed) in key_map.read_with_extra(desk.keys.as_deref(), mouse, &mod_bindings)
+    {
         held |= Bits::from(on) * bit(action);
         down |= Bits::from(pressed) * bit(action);
     }
@@ -1547,6 +1572,40 @@ pub(crate) fn sample(
     // crouches unless it is bound to Walk or Crouch.
     let open = open_keys(taken, key_map);
     (next.held, next.pressed) = gate_keys(open, &mut kept_keys, held, down);
+    mod_actions.held.clear();
+    mod_actions.pressed.clear();
+    if let Some(mod_keys) = mod_key_map.as_deref()
+        && !mod_keys.entries.is_empty()
+    {
+        let base_bindings = key_map.bindings();
+        let mut raw_held = Vec::new();
+        for (idx, on, went) in mod_keys.read_with_extra(desk.keys.as_deref(), mouse, &base_bindings)
+        {
+            if on {
+                raw_held.push(idx);
+            }
+            if open.is_none() && !kept_mods.contains(&idx) {
+                if on {
+                    if let session::mod_hooks::ResolvedModInputKind::Held { bit } =
+                        mod_keys.entries[idx].0.kind
+                    {
+                        next.mod_extra |= 1u64 << bit;
+                    }
+                    mod_actions.held.push(idx);
+                }
+                if went {
+                    mod_actions.pressed.push(idx);
+                }
+            }
+        }
+        if open.is_some() {
+            *kept_mods = raw_held;
+        } else {
+            kept_mods.retain(|idx| raw_held.contains(idx));
+        }
+    } else {
+        kept_mods.clear();
+    }
     let typed = desk
         .keys
         .as_deref()
@@ -1862,12 +1921,14 @@ fn connected(pads: Query<(Entity, &Gamepad, Option<&Name>), Added<Gamepad>>) {
     }
 }
 
-/// How many presses a run's log keeps (`heard`): separate budgets for pad
-/// buttons, keyboard keys, mouse clicks, and unmapped `GamepadButton::Other`
-/// presses so menu clicks or unmapped buttons cannot crowd out mapped pad input.
+/// How many presses a run's log keeps (`heard`): separate limits for pad
+/// buttons, keyboard keys, mouse clicks, unmapped `GamepadButton::Other`
+/// presses, and unmapped `GamepadAxis::Other` movements so menu clicks or
+/// unmapped inputs cannot crowd out mapped pad input.
 const PRESSES_LOGGED: u32 = 40;
 const MOUSE_LOGGED: u32 = 16;
 const OTHER_LOGGED: u32 = 8;
+const OTHER_AXES_LOGGED: usize = 8;
 
 #[derive(Default)]
 struct HeardLog {
@@ -1876,13 +1937,15 @@ struct HeardLog {
     mouse_presses: u32,
     other: u32,
     sticks: Vec<(Entity, bool)>,
+    other_axes: Vec<(Entity, u32)>,
 }
 
 /// The first presses (a pad's buttons, keys and mouse clicks) and each pad's
-/// first push of either stick, in the run's log: what a player's pad sends, by
-/// the names it arrives as.
+/// first push of either stick (plus unmapped `GamepadAxis::Other` axes), in
+/// the run's log: what a player's pad sends, by the names it arrives as.
 fn heard(
     pads: Query<(Entity, &Gamepad)>,
+    mut axis_changes: MessageReader<GamepadAxisChangedEvent>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
     mut logged: Local<HeardLog>,
@@ -1899,6 +1962,22 @@ fn heard(
         if logged.mouse_presses < MOUSE_LOGGED {
             logged.mouse_presses += 1;
             info!(target: "pad", ?button, "mouse pressed");
+        }
+    }
+    for change in axis_changes.read() {
+        if let GamepadAxis::Other(code) = change.axis
+            && change.value.abs() > 0.5
+            && logged.other_axes.len() < OTHER_AXES_LOGGED
+            && !logged.other_axes.contains(&(change.entity, code))
+        {
+            logged.other_axes.push((change.entity, code));
+            info!(
+                target: "pad",
+                entity = ?change.entity,
+                axis = ?change.axis,
+                value = change.value,
+                "unmapped axis moved"
+            );
         }
     }
     for (entity, pad) in &pads {
@@ -1981,6 +2060,7 @@ impl Plugin for PadPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(SticksPlugin)
             .init_resource::<Actions>()
+            .init_resource::<ModActions>()
             .init_resource::<ScriptedPad>()
             .init_resource::<PadPresses>()
             .add_message::<Rumble>()

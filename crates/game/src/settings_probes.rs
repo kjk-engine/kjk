@@ -11,6 +11,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("chords read", chords_read()),
         ("reversed mouse", reversed_mouse()),
         ("lock-on takes its buttons", lock_on_takes_buttons()),
+        ("layout 15 kick and saber style", layout_15()),
         ("bindings refused", refused()),
         ("pad reset", pad_reset()),
         ("feedback defaults", feedback_reset()),
@@ -226,6 +227,7 @@ fn aim_command() -> Result<String, String> {
             rules: DuelAdvanced,
             blade: matches!(hand, Hand::Lightsaber | Hand::Blade),
             blaster: matches!(hand, Hand::Blaster),
+            bare: false,
             single_blade: false,
         };
         let sent = player_command(&actions, look, uses, || in_hand);
@@ -1037,6 +1039,56 @@ fn chords_read() -> Result<String, String> {
     )
 }
 
+/// Files of layout 14. In one, Saber style still on its old default (LB with
+/// the D-pad's right) and Kick unbound both take layout 15's defaults: no
+/// setting left for them, so Saber style shares the orbit's LB with the
+/// D-pad's left and Kick takes LB with its right. In another, a Saber style
+/// the player moved keeps its chord and Kick still takes its default. In a
+/// third, a Kick the player bound keeps its chord.
+fn layout_15() -> Result<String, String> {
+    let file = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        let mut read: BTreeMap<String, String> = pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        relayout(&mut read);
+        read
+    };
+    let old = file(&[
+        ("keys.layout", "14"),
+        ("pad.saber_style", "LB+DPadRight"),
+        ("pad.kick", "none"),
+        ("pad.orbit", "LB+DPadLeft"),
+    ]);
+    let moved = file(&[
+        ("keys.layout", "14"),
+        ("pad.saber_style", "LB+RB"),
+        ("pad.kick", "none"),
+    ]);
+    let kick = file(&[
+        ("keys.layout", "14"),
+        ("pad.saber_style", "LB+DPadRight"),
+        ("pad.kick", "LB+RB"),
+    ]);
+    let got = |read: &BTreeMap<String, String>, key: &str| read.get(key).cloned();
+    let some = |value: &str| Some(value.to_string());
+    let defaults = crate::settings::Settings::defaults().pads();
+    check(
+        got(&old, "pad.saber_style").is_none()
+            && got(&old, "pad.kick").is_none()
+            && got(&old, "pad.orbit") == some("LB+DPadLeft")
+            && got(&old, "keys.layout") == some("15")
+            && got(&moved, "pad.saber_style") == some("LB+RB")
+            && got(&moved, "pad.kick").is_none()
+            && got(&kick, "pad.kick") == some("LB+RB")
+            && got(&kick, "pad.saber_style").is_none()
+            && defaults.chord(Action::SaberStyle) == defaults.chord(Action::Orbit)
+            && defaults.chord(Action::Kick).is_some()
+            && defaults.chord(Action::Kick) != defaults.chord(Action::SaberStyle),
+        format!("old {old:?}, moved {moved:?}, kick {kick:?}"),
+    )
+}
+
 /// A file of layout 10 with Lock-On unbound, its buttons still on the old
 /// actions: Lock-On takes the middle mouse button and the right stick's
 /// click, and Swap camera shoulder, Saber style and the orbit take layout
@@ -1372,22 +1424,50 @@ fn block_shares() -> Result<String, String> {
 fn shared_button() -> Result<String, String> {
     use crate::sim_host::{InHand, share_button};
     use sim::combat::saber::SaberRules::{DuelAdvanced as Mda, Ja};
-    let hand = |rules, blade: bool| InHand {
+    let hand = |rules, blade: bool, bare: bool| InHand {
         rules,
         blade,
-        blaster: !blade,
+        blaster: !blade && !bare,
+        bare,
         single_blade: false,
     };
     // A lightsaber, lit or put away, and a vibroblade are each a blade
     // (`InHand::of`), whether the player moves their own character or the
     // companion they lead.
     let rows = [
-        ("MDA, lightsaber", hand(Mda, true), true, (false, true)),
-        ("MDA, blaster", hand(Mda, false), true, (true, false)),
-        ("MDA, vibroblade", hand(Mda, true), true, (false, true)),
-        ("JA, lightsaber", hand(Ja, true), true, (true, false)),
-        ("MDA, Block rebound", hand(Mda, true), false, (true, true)),
-        ("JA, Block rebound", hand(Ja, true), false, (true, true)),
+        (
+            "MDA, lightsaber",
+            hand(Mda, true, false),
+            true,
+            (false, true),
+        ),
+        ("MDA, blaster", hand(Mda, false, false), true, (true, false)),
+        (
+            "MDA, vibroblade",
+            hand(Mda, true, false),
+            true,
+            (false, true),
+        ),
+        (
+            "MDA, bare hands",
+            hand(Mda, false, true),
+            true,
+            (false, true),
+        ),
+        ("JA, lightsaber", hand(Ja, true, false), true, (true, false)),
+        ("JA, bare hands", hand(Ja, false, true), true, (true, false)),
+        (
+            "MDA, Block rebound",
+            hand(Mda, true, false),
+            false,
+            (true, true),
+        ),
+        (
+            "JA, Block rebound",
+            hand(Ja, true, false),
+            false,
+            (true, true),
+        ),
     ];
     let pressed = sim::Command {
         buttons: sim::buttons::ALT_ATTACK,
@@ -1429,6 +1509,7 @@ fn next_feat_style() -> Result<String, String> {
             rules: sim::combat::saber::SaberRules::Ja,
             blade: single_blade,
             blaster: false,
+            bare: false,
             single_blade,
         };
         let sent = player_command(&actions, look, uses, || in_hand);

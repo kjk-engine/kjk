@@ -1489,7 +1489,7 @@ pub(crate) fn is_knockdown(anim: Anim) -> bool {
     FAMILIES.knockdown.has(anim)
 }
 
-pub(crate) fn is_kick(anim: Anim) -> bool {
+pub fn is_kick(anim: Anim) -> bool {
     FAMILIES.kicking.has(anim)
 }
 

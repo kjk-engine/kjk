@@ -1119,6 +1119,21 @@ fn workshop_subscriptions() -> Result<String, String> {
         }
         told.push(format!("{name}: {note}"));
     }
+    let reg_sample = "\r\nHKEY_CURRENT_USER\\Software\\Valve\\Steam\r\n    SteamPath    REG_SZ    d:/games/steam\r\n\r\n";
+    if crate::discover::parse_reg_steam_path(reg_sample)
+        != Some(std::path::PathBuf::from("d:/games/steam"))
+    {
+        return Err("failed to parse Windows registry SteamPath".into());
+    }
+    let reg_spaced = "    SteamPath    REG_SZ    E:\\Program Files\\Steam\n";
+    if crate::discover::parse_reg_steam_path(reg_spaced)
+        != Some(std::path::PathBuf::from(r"E:\Program Files\Steam"))
+    {
+        return Err("failed to parse Windows registry SteamPath with spaces".into());
+    }
+    if crate::discover::parse_reg_steam_path("ERROR: unable to find key").is_some() {
+        return Err("invalid registry output parsed as SteamPath".into());
+    }
     Ok(told.join("; "))
 }
 
@@ -1310,6 +1325,69 @@ fn movie_duels_incomplete() -> Result<String, String> {
     Ok(told.join("; "))
 }
 
+/// `Resolver::sound` lets `override/` (WAV or MP3) win over `streamsounds/`,
+/// lets `streamsounds/` win over lower archive layers (so sound-replacer mods
+/// in `streamsounds/` override copies in `sounds.bif`), and keeps
+/// `streammusic/` below the archives (so TSL's `mus_s_lightshort` /
+/// `mus_s_darkshort` alignment-shift jingles stay intact).
+fn sound_precedence() -> Result<String, String> {
+    let global_rim = archive(
+        b"RIM V1.0",
+        &[
+            ("c_tach_bat1", ResType::WAV, b"archive"),
+            ("c_over", ResType::WAV, b"archive"),
+            ("c_mp3", ResType::WAV, b"archive"),
+            ("mus_s_lightshort", ResType::WAV, b"archive-jingle"),
+        ],
+    );
+    let root = install(
+        "sound-precedence",
+        &[
+            ("rims/global.rim", global_rim),
+            ("streamsounds/c_tach_bat1.wav", b"streamsounds".to_vec()),
+            ("streamsounds/c_over.wav", b"streamsounds".to_vec()),
+            ("override/c_over.wav", b"override-wav".to_vec()),
+            ("streamsounds/c_mp3.wav", b"streamsounds".to_vec()),
+            ("override/c_mp3.mp3", b"override-mp3".to_vec()),
+            (
+                "streammusic/mus_s_lightshort.wav",
+                b"streammusic-track".to_vec(),
+            ),
+        ],
+    )?;
+    let got: Result<Vec<String>, String> = (|| {
+        let index = DirIndex::build(&root).map_err(|error| error.to_string())?;
+        let base = Resolver::base(Game::Kotor1, &index, TextureQuality::High)
+            .map_err(|error| error.to_string())?;
+        let text = |found: Option<&Location>| match found.map(Location::read) {
+            Some(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+            Some(Err(error)) => error.to_string(),
+            None => "-".into(),
+        };
+        Ok(vec![
+            format!("tach={}", text(base.sound("c_tach_bat1"))),
+            format!("over={}", text(base.sound("c_over"))),
+            format!("mp3={}", text(base.sound("c_mp3"))),
+            format!("sound_jingle={}", text(base.sound("mus_s_lightshort"))),
+            format!("music_track={}", text(base.music("mus_s_lightshort"))),
+        ])
+    })();
+    remove(&[root]);
+    let got = got?;
+    let expected = [
+        "tach=streamsounds",
+        "over=override-wav",
+        "mp3=override-mp3",
+        "sound_jingle=archive-jingle",
+        "music_track=streammusic-track",
+    ];
+    if got == expected {
+        Ok(got.join(", "))
+    } else {
+        Err(format!("got {got:?}, expected {expected:?}"))
+    }
+}
+
 /// Every probe: its name and what it found, or why it failed.
 pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     vec![
@@ -1331,6 +1409,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         ("override_conversations", override_conversations()),
         ("workshop_module_rims", workshop_module_rims()),
         ("workshop_talk_and_streams", workshop_talk_and_streams()),
+        ("sound_precedence", sound_precedence()),
         ("workshop_fingerprint", workshop_fingerprint()),
         ("workshop_subscriptions", workshop_subscriptions()),
         ("linux_tsl_steamassets", linux_tsl_steamassets()),

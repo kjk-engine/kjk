@@ -780,12 +780,12 @@ see = "sim::combat::saber::kick::kick"
 
 [kicks.spin_ms]
 name = "Spin Kick Timing"
-value = [400, 1200]
+value = [600, 1400]
 labels = ["from", "to"]
 unit = "ms"
 range = [0, 4000]
 summary = "The spin kick strikes from {saber_moves.kicks.spin_ms[0]:s} to {saber_moves.kicks.spin_ms[1]:s} after it starts."
-source = "JA: knock-back"
+source = "JA: knock-back (offset +200 ms to match leg sweep)"
 see = "sim::combat::saber::kick::kick"
 
 [kicks.spin_slice_ms]

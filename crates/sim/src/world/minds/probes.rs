@@ -85,6 +85,10 @@ pub fn probes() -> crate::probe::Checks {
                 "mind_ignores_hidden_and_invisible_foes",
                 mind_ignores_hidden_and_invisible_foes(),
             ),
+            (
+                "mind_grabs_past_no_ready_blade",
+                mind_grabs_past_no_ready_blade(),
+            ),
         ])
         .collect()
 }
@@ -632,7 +636,41 @@ fn seen_gun_target(id: u32, pos_m: [f32; 2], faction: u8) -> super::Seen {
         shot_at: 0,
         used_at: [0; 5],
         hurt: false,
+        parries: false,
     }
+}
+
+/// A bare-handed mind about to punch a hurt target grabs it instead
+/// (`grab_if_hurt`), unless the target faces it with a ready blade
+/// (`Seen::parries`). It still grabs such a target from behind.
+fn mind_grabs_past_no_ready_blade() -> Result<String, String> {
+    use crate::input::{Command, buttons, holds};
+    let punch = Command {
+        buttons: buttons::ATTACK,
+        ..Command::default()
+    };
+    // The mind stands at the origin, the target 1 m east of it.
+    let from = [0.0, 0.0, -SOLE_Z];
+    let target = |yaw: f32, parries: bool| super::Seen {
+        ps: MotionState::standing([1.0 / UNIT, 0.0, -SOLE_Z], yaw),
+        hurt: true,
+        parries,
+        ..seen_gun_target(2, [1.0, 0.0], 1)
+    };
+    let cases = [
+        ("bare hands", target(180.0, false), true),
+        ("a ready blade facing the mind", target(180.0, true), false),
+        ("a ready blade facing away", target(0.0, true), true),
+    ];
+    let seen: Vec<(&str, bool)> = (cases.iter())
+        .map(|(what, target, _)| {
+            let command = super::grab_if_hurt(punch, target, from, true);
+            (*what, command.holds & holds::GRAB != 0)
+        })
+        .collect();
+    let detail = format!("grabs {seen:?}");
+    let right = (cases.iter().zip(&seen)).all(|((.., want), (_, grabs))| grabs == want);
+    if right { Ok(detail) } else { Err(detail) }
 }
 
 /// `spots` never spots a creature hidden by `EnableRendering(FALSE)` or

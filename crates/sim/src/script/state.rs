@@ -582,6 +582,18 @@ pub struct Perceived {
 }
 
 impl State {
+    /// Whether a conversation has been requested (`talk.asked`) or queued via
+    /// `Action::Converse`, so a script-lit lightsaber on a party member is
+    /// kept lit across the gap tick before the conversation opens.
+    pub fn has_pending_talk(&self) -> bool {
+        !self.talk.asked.is_empty()
+            || self.actions.values().any(|queue| {
+                queue
+                    .iter()
+                    .any(|queued| matches!(queued.action, Action::Converse { .. }))
+            })
+    }
+
     /// Whether `who` turns to face whom it talks with: as a script's last
     /// `SetOrientOnClick` set it, else unless its file says
     /// `NotReorienting`.

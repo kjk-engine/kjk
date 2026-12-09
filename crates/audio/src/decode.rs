@@ -23,6 +23,8 @@ pub(crate) enum Coded {
     File(Arc<[u8]>),
     /// IMA ADPCM, which it does not (its blocks are decoded by `Ima`).
     Ima(Arc<[u8]>, Ima),
+    /// A valid silent sound with no audio payload (e.g., an empty-data PCM WAV).
+    Silent(u32),
 }
 
 impl Coded {
@@ -41,15 +43,17 @@ impl Coded {
     }
 
     /// A KOTOR WAV: its MP3 taken out of its RIFF, IMA ADPCM by its
-    /// blocks, a PCM file as it is.
+    /// blocks, a PCM file as it is (an empty-data PCM/IMA WAV as silence).
     pub(crate) fn kotor(bytes: &[u8]) -> Result<Coded, String> {
         let wav = Wav::parse(bytes).map_err(|error| error.to_string())?;
         match wav.coding {
             Coding::Mp3 => Ok(Coded::file(wav.data)),
+            Coding::Ima { rate, .. } if wav.data.is_empty() => Ok(Coded::Silent(rate.max(1))),
             Coding::Ima { .. } => wav
                 .ima()
                 .map(|ima| Coded::Ima(wav.data.into(), ima))
                 .ok_or_else(|| "an IMA ADPCM layout that does not read".into()),
+            Coding::Pcm { rate, .. } if wav.data.is_empty() => Ok(Coded::Silent(rate.max(1))),
             Coding::Pcm { .. } => Ok(Coded::file(wav.riff)),
         }
     }
@@ -58,6 +62,7 @@ impl Coded {
     pub(crate) fn len(&self) -> usize {
         match self {
             Coded::File(bytes) | Coded::Ima(bytes, _) => bytes.len(),
+            Coded::Silent(_) => 0,
         }
     }
 }
@@ -73,6 +78,10 @@ enum Source {
         data: Arc<[u8]>,
         ima: Ima,
         next: usize,
+    },
+    Silent {
+        frames: usize,
+        done: bool,
     },
 }
 
@@ -132,6 +141,15 @@ impl Decoder {
                     },
                 })
             }
+            Coded::Silent(rate) => Ok(Decoder {
+                rate: *rate,
+                source: Source::Silent {
+                    // ~50 ms of silence so looping silent beds don't spin on
+                    // reopen while silent one-shot clips stay brief.
+                    frames: (*rate as usize / 20).clamp(1, 4096),
+                    done: false,
+                },
+            }),
         }
     }
 
@@ -178,6 +196,13 @@ impl Decoder {
                             .map(|[left, right]| Frame::new(sample(left), sample(right)))
                             .collect(),
                     }
+                }
+                Source::Silent { frames, done } => {
+                    if *done {
+                        return Ok(None);
+                    }
+                    *done = true;
+                    vec![Frame::ZERO; *frames]
                 }
             };
             if !frames.is_empty() {

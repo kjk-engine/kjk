@@ -192,6 +192,83 @@ pub fn verdict(same: usize, diverged: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The folder holding kept checkpoint snapshots beside `recording` (relative
+/// to its entry folder): `<stem>.checkpoints`.
+pub fn checkpoints_dir(recording: &str) -> String {
+    match recording.strip_suffix(".kjkr") {
+        Some(stem) => format!("{stem}.checkpoints"),
+        None => format!("{recording}.checkpoints"),
+    }
+}
+
+/// The outcome of replaying one recording in `--converted` mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConvertedOutcome {
+    Same { ticks: u64, checkpoints: usize },
+    Diverged { tick: Option<u64>, detail: String },
+    MissingCheckpoints,
+}
+
+/// Classifies one `--converted` replay result. A run with no checkpoints
+/// checked counts as missing checkpoints rather than passing silently.
+pub fn judge_converted(
+    has_checkpoints: bool,
+    same: bool,
+    ticks: u64,
+    checkpoints_checked: usize,
+    divergence: Option<u64>,
+    output: &str,
+) -> ConvertedOutcome {
+    if !has_checkpoints {
+        return ConvertedOutcome::MissingCheckpoints;
+    }
+    if same && checkpoints_checked > 0 {
+        return ConvertedOutcome::Same {
+            ticks,
+            checkpoints: checkpoints_checked,
+        };
+    }
+    let detail = output
+        .lines()
+        .find(|line| line.contains("DIVERGED"))
+        .or_else(|| output.lines().find(|line| !line.trim().is_empty()))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if same && checkpoints_checked == 0 {
+        return ConvertedOutcome::MissingCheckpoints;
+    }
+    ConvertedOutcome::Diverged {
+        tick: divergence,
+        detail,
+    }
+}
+
+/// A `--converted` check's verdict: passes only when every recording had
+/// checkpoints, at least one was replayed, and none diverged.
+pub fn converted_verdict(
+    same: usize,
+    diverged: &[String],
+    missing: &[String],
+) -> Result<(), String> {
+    if !missing.is_empty() {
+        return Err(format!(
+            "check --converted: missing checkpoints: {}",
+            missing.join(", ")
+        ));
+    }
+    if !diverged.is_empty() {
+        return Err(format!(
+            "check --converted: diverged: {}",
+            diverged.join(", ")
+        ));
+    }
+    if same == 0 {
+        return Err("check --converted: no recording was replayed".into());
+    }
+    Ok(())
+}
+
 /// The entries of a manifest recorded again for only some entries
 /// (`record --only`): the old manifest's entries in their order, each named
 /// in `fresh` replaced by its new one, then the new entries it lacked.

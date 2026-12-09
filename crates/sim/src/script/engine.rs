@@ -351,6 +351,12 @@ pub mod last {
     /// begun since. Such a round ends with no `OnEndCombatRound`
     /// (`world::scripts::rounds`).
     pub const SCENE_ROUND: u8 = 38;
+    /// The last object to enter, exit, or click this object (`GetEnteringObject`,
+    /// `GetExitingObject`, `GetClickingObject`), persisted across `DelayCommand`
+    /// and `ExecuteScript` chains just as the original engine does.
+    pub const ENTERED: u8 = 39;
+    pub const EXITED: u8 = 40;
+    pub const CLICKED: u8 = 41;
 }
 
 /// The listen pattern number `who`'s last dialogue event matched, kept on
@@ -2583,11 +2589,28 @@ impl Engine<'_> {
             {
                 Value::Object(possessor(state, view, item))
             }
-            GetEnteringObject
-            | GetExitingObject
-            | GetModuleItemAcquired
-            | GetModuleItemLost
-            | GetClickingObject => maybe(self.event.entering),
+            GetEnteringObject => maybe(self.event.entering.or_else(|| {
+                state
+                    .last
+                    .get(&(caller.0, last::ENTERED))
+                    .copied()
+                    .map(ObjectId)
+            })),
+            GetExitingObject => maybe(self.event.entering.or_else(|| {
+                state
+                    .last
+                    .get(&(caller.0, last::EXITED))
+                    .copied()
+                    .map(ObjectId)
+            })),
+            GetClickingObject => maybe(self.event.entering.or_else(|| {
+                state
+                    .last
+                    .get(&(caller.0, last::CLICKED))
+                    .copied()
+                    .map(ObjectId)
+            })),
+            GetModuleItemAcquired | GetModuleItemLost => maybe(self.event.entering),
             GetLastOpenedBy | GetLastUsedBy | GetLastClosedBy | GetLastDisturbed
             | GetLastKiller | GetLastDamager | GetLastAttacker | GetLastUnlocked
             | GetLastLocked => {

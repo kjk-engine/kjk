@@ -61,11 +61,13 @@
 //! has bit 19, and its low 16 bits tell where its geometries' numbers start
 //! in the numbers buffer (`RayStructures::numbers`). Each geometry's number
 //! there is what the mesh's own instance would carry. A merged structure of
-//! rooms has bit 18. The characters, placeables and doors have the mask 1,
-//! and the rooms the mask 2. A lamp's or the sun's ray traces mask 1 alone,
-//! so it never meets a room. A fight's light traces mask 3, so a wall stops
-//! it (step 6e). The Odyssey material binds the top-level structure at
-//! binding 17 and the numbers buffer at binding 18 (`material`).
+//! rooms has bit 18. Characters have mask 1, placeables and doors have mask 5
+//! (`1 | 4`), and rooms have mask 2. A lamp's or the sun's ray traces mask 1
+//! alone (hitting characters, placeables, and doors, never rooms). A fight's
+//! light traces mask 3 so walls stop it (step 6e). DDGI probe rays trace mask
+//! 6 (`2 | 4`) to hit rooms, placeables, and doors while skipping characters.
+//! The Odyssey material binds the top-level structure at binding 17 and the
+//! numbers buffer at binding 18 (`material`).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -154,11 +156,17 @@ const ROOM: u32 = 1 << 18;
 /// in the numbers buffer.
 const MERGED: u32 = 1 << 19;
 
-/// The mask of the characters', placeables' and doors' instances.
+/// The mask of the characters' instances (and, combined with `PROP_MASK`,
+/// placeables and doors).
 const MASK: u8 = 1;
 
-/// The mask of the rooms' instances. Only a fight's light traces it.
+/// The mask of the rooms' instances.
 const ROOM_MASK: u8 = 2;
+
+/// Extra mask bit carried by placeables and doors (`MASK | PROP_MASK = 5`) so
+/// DDGI probe rays (`mask = 6`) trace rooms, placeables, and doors while
+/// skipping characters.
+const PROP_MASK: u8 = 4;
 
 /// What `KJK_RAYS` asks for: Some(true) for `on`, Some(false) for `off`,
 /// and None when it is unset.
@@ -1514,7 +1522,13 @@ pub(crate) fn build(
             *slot = None;
         }
         for (of, transform, number) in &instances {
-            let mask = if number & ROOM != 0 { ROOM_MASK } else { MASK };
+            let mask = if number & ROOM != 0 {
+                ROOM_MASK
+            } else if number & (PROP | DOOR | MERGED) != 0 {
+                MASK | PROP_MASK
+            } else {
+                MASK
+            };
             let blas = match of {
                 Of::Posed(at) => posed
                     .get(*at)

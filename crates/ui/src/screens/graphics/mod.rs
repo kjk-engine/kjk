@@ -86,7 +86,7 @@ const TABS: [(&str, &str, &str); 3] = [
 ];
 
 /// The row copies of the layouts and their parts.
-const COPIES: usize = 16;
+const COPIES: usize = 17;
 const ROWS: Numbered = Numbered::new("BTN_ROW#", COPIES);
 const NAMES: Numbered = Numbered::new("LBL_NAME#", COPIES);
 const SUBS: Numbered = Numbered::new("LBL_SUB#", COPIES);

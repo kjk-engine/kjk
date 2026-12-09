@@ -2585,7 +2585,7 @@ pub(super) fn display_options() -> Vec<Check> {
             .and_then(|()| {
                 expect(
                     &format!("the ray-traced rows show on a card that traces rays: {rows_counted:?}"),
-                    rows_counted == (Some(12.0), Some(16.0)),
+                    rows_counted == (Some(13.0), Some(17.0)),
                 )
             })
             .and_then(|()| {
@@ -2641,7 +2641,7 @@ fn graphics_layout() -> Gui {
             ..button("LB_ROWBOX", [80, 100, 600, 380], b"")
         },
     ];
-    for row in 0..16 {
+    for row in 0..17 {
         let top = 104 + row * 22;
         controls.extend([
             button(&format!("BTN_ROW{row}"), [84, top, 590, 20], b""),

@@ -49,6 +49,7 @@ pub fn probes() -> Checks {
         ("tsl: the prologue's workbench breaks down and makes a repair kit", run(&discovery)),
         ("tsl: T3-M4 starts the prologue with empty hands", t3_unarmed(&discovery)),
         ("tsl: the workbench uses the leading companion's skills", leader_makes(&discovery)),
+        ("tsl: 232tel Czerka salvager follows and triggers escape", czerka_escape(&discovery)),
     ]
 }
 
@@ -365,6 +366,157 @@ fn leader_makes(discovery: &vfs::Discovery) -> Result<String, String> {
              leading and the main character {}. {UPGRADE} needs {} in skill {skill}. The main \
              character has {main_rank} and Bao-Dur {his_rank}. Made {made}, told {told:?}",
             main.0, recipe.skill
+        ),
+    )
+}
+
+/// Underground Base (`232tel`): rescuing `Salvage` sets local bool 30 so his
+/// heartbeat (`k_userdef_czerka`) moves him toward the party leader; bringing
+/// him into `tr_czerka_escape` (`newgeneric002`) fires his thank-you line
+/// (`czerka` E12) and, when TSLRCM's `a_special_influence` is present with
+/// Bao-Dur in the party, sets `000_React = 2` and opens Bao-Dur's `000react`.
+fn czerka_escape(discovery: &vfs::Discovery) -> Result<String, String> {
+    let anims = Arc::new(sim::motion::AnimTable::stand_in());
+    let installer = Installer::new(discovery, Game::Kotor2, anims)?;
+    let run = Run {
+        seconds: 30,
+        talk: Some(crate::by_hand::Talk {
+            tag: "Salvage".into(),
+            dialog: None,
+        }),
+        party: vec!["p_baodur".into()],
+        picks: vec![1, 1],
+        ..Run::default()
+    };
+    let mut world = play(&installer, "232tel", &run)?.world;
+    let snapshot = world.snapshot();
+    let objects = sim::Instances::in_snapshot(world.level(), &snapshot);
+    let pc = snapshot
+        .entities
+        .iter()
+        .find(|e| e.kind == sim::Kind::Avatar(sim::Seat(0)))
+        .ok_or("no player")?
+        .id
+        .0;
+    let salvage = snapshot
+        .entities
+        .iter()
+        .find(|e| {
+            objects
+                .of_entity(e)
+                .is_some_and(|o| o.tag.eq_ignore_ascii_case("Salvage"))
+        })
+        .ok_or("no Salvage")?;
+    let salvage_id = salvage.id.0;
+    let salvage_start = salvage.position;
+    let bool30 = world
+        .script_state()
+        .locals
+        .get(&(salvage_id, 0, 30))
+        .copied()
+        .unwrap_or(0)
+        != 0;
+
+    // Move the player ~6m south of Salvage and step 7s so k_def_heartbt01 ->
+    // k_userdef_czerka runs at least once.
+    let mut state = world.script_state().clone();
+    state.actions.entry(pc).or_default().push(Queued {
+        action: actions::Action::Jump {
+            to: Target::Point(
+                [salvage_start[0], salvage_start[1] - 6.0, salvage_start[2]],
+                0.0,
+            ),
+        },
+        started_ms: None,
+    });
+    world.set_script_state(state);
+    for _ in 0..7 * sim::TICK_HZ {
+        step(&mut world, None);
+    }
+    let after_follow = world
+        .snapshot()
+        .get(sim::SimId(salvage_id))
+        .map(|e| e.position)
+        .ok_or("Salvage gone during follow")?;
+    let moved_m = (after_follow[0] - salvage_start[0]).hypot(after_follow[1] - salvage_start[1]);
+
+    // Move player & Bao-Dur near the entrance and Salvage into tr_czerka_escape
+    // (`newgeneric002`: X -7.54..-2.06, Y 6.73..8.17, Z 6.88).
+    let baodur_id = world.snapshot().entities.iter().find_map(|e| {
+        let obj = objects.of_entity(e)?;
+        obj.tag.eq_ignore_ascii_case("BaoDur").then_some(e.id.0)
+    });
+    let mut state = world.script_state().clone();
+    state.actions.entry(pc).or_default().push(Queued {
+        action: actions::Action::Jump {
+            to: Target::Point([-4.8, 5.2, 6.88], 90.0),
+        },
+        started_ms: None,
+    });
+    if let Some(bd) = baodur_id {
+        state.actions.entry(bd).or_default().push(Queued {
+            action: actions::Action::Jump {
+                to: Target::Point([-3.8, 5.2, 6.88], 90.0),
+            },
+            started_ms: None,
+        });
+    }
+    state.actions.entry(salvage_id).or_default().push(Queued {
+        action: actions::Action::Jump {
+            to: Target::Point([-4.8, 7.4, 6.88], 270.0),
+        },
+        started_ms: None,
+    });
+    world.set_script_state(state);
+
+    let mut saw_e12_bark = false;
+    let mut saw_000react = None;
+    let mut saw_bool40 = false;
+    for _ in 0..5 * sim::TICK_HZ {
+        step(&mut world, None);
+        let snap = world.snapshot();
+        if world
+            .script_state()
+            .locals
+            .get(&(salvage_id, 0, 40))
+            .copied()
+            .unwrap_or(0)
+            != 0
+        {
+            saw_bool40 = true;
+        }
+        if snap.talk.barks.iter().any(|b| {
+            matches!(
+                &b.text,
+                sim::script::dialogue::Said::Entry { dialog, entry }
+                    if dialog.eq_ignore_ascii_case("czerka") && *entry == 12
+            )
+        }) {
+            saw_e12_bark = true;
+        }
+        if let Some(talk) = snap
+            .talk
+            .conversations
+            .iter()
+            .find(|c| c.dialog.eq_ignore_ascii_case("000react"))
+        {
+            saw_000react = Some((talk.owner.0, talk.entry));
+            break;
+        }
+    }
+    let has_tslrcm_react = world
+        .level()
+        .scripts()
+        .is_some_and(|lib| lib.program("a_special_influence").is_some());
+    check(
+        bool30
+            && moved_m > 1.0
+            && saw_bool40
+            && saw_e12_bark
+            && (!has_tslrcm_react || saw_000react == baodur_id.map(|id| (id, 8))),
+        format!(
+            "bool30={bool30}, moved_m={moved_m:.2}, bool40={saw_bool40}, e12_bark={saw_e12_bark}, \
+             tslrcm_react={has_tslrcm_react}, 000react={saw_000react:?}, baodur={baodur_id:?}"
         ),
     )
 }

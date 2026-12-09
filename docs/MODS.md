@@ -157,6 +157,82 @@ mod and says so.
 
 The sample mod Sith Bleed adds its lightsaber bonus with such a module.
 
+## Mod keys and mod actions
+
+A mod can declare keys in `[inputs.<id>]` in its `mod.toml`, together with
+`capabilities.inputs = true`:
+
+```toml
+[capabilities]
+inputs = true
+
+[inputs.cast_bleed]
+name = "Cast Force Bleed"
+default_key = "KeyO"
+kind = "cast"
+power = "SITH_BLEED"
+```
+
+Each key has a player-facing `name`, an optional `default_key` (such as
+`"KeyO"` or `"Shift+KeyB"`), and one of three kinds:
+
+- `held`: allocates a bit in `Command::extra` (bits 16 to 63, up to 48 held
+  inputs across all mods in a profile). The mod's lightsaber-move and
+  action hooks read only their own mod's bits, shifted down to bit 0.
+- `cast`: casts the power whose `spells.2da` label is named by `power`,
+  using the same path as an action bar slot.
+- `action`: sends `Action::Mod` with an integer `tag` (and optional
+  `during_pause = true` to pass a tactical break; default `false`). A WASM
+  mod handles it in `kjk_on_action`.
+
+Bindings are stored in `settings.json` as `modkey.<mod>.<input>` and appear
+in the Controls screen under each mod's name.
+
+## Mod components (`[components.<id>]`)
+
+A mod that declares `components = true` under `[capabilities]` can attach
+per-entity byte payloads in `mod.toml`:
+
+```toml
+[components.bleed]
+size = 8
+sync = "all_peers"
+```
+
+Each component sets either `size = N` (fixed width, 1 to 64 bytes) or `max = N`
+(variable width, 1 to 512 bytes), and `sync = "all_peers"` or `"authority_only"`.
+
+- `all_peers` components are included in the snapshot, sent to co-op clients via
+  delta compression, restored on client rewind, and covered by each section's
+  8-byte BLAKE3 digest so desync reports name the mod, component, cell, and tick.
+- `authority_only` components stay on the host: they are saved and replayed,
+  never sent over the network, omitted from `Parts::hash`, and hidden from
+  client-predicted hooks (`SaberMove`).
+- A mod's hooks see only that mod's own components. Damage hooks read attacker
+  and target rows and can write target rows; `kjk_component_tick` runs once per
+  step on the host over the mod's non-empty tables in `SimId` order.
+- Rows move with entities into and out of module stashes and companion stashes,
+  and are deleted when an entity is removed. Loading a save in a profile that
+  lacks or resized a component logs a warning naming the mod and clears that
+  section so play continues.
+
+### Component bandwidth limits and design advice
+
+Profile mount and `kjk mod check` enforce per-character byte limits:
+
+- At most 32 bytes per character of `all_peers` components for one mod.
+- At most 96 bytes per character of `all_peers` components across all mods in a profile.
+- At most 512 bytes per character of `authority_only` components across a profile.
+
+Store **end timestamps** (`start_ms`, `end_ms`), not per-tick countdowns or
+counters, in `all_peers` components. Unchanged component bytes compress to a
+single `BLOB_SAME` flag bit on the wire. In 3-player LAN measurements
+(`docs/NET.md`), Sith Bleed's 8-byte timestamp component on 20 bleeding
+characters adds only **0.03 KB/s** per client (100% single-datagram frames).
+A 32-byte component on 160 characters changing once per second adds **11.2 KB/s**,
+whereas mutating all 32 bytes every tick adds **366.8 KB/s** (7.10 fragments per
+frame) and triggers the host's per-frame component budget warning (1,024 bytes).
+
 ## KOTOR 2's powers and feats in a modded KOTOR 1
 
 kjk adds KOTOR 2's Force powers and feats to KOTOR 1 when both games are

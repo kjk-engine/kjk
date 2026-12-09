@@ -4,6 +4,10 @@
 # neither a rule's alias nor listed here, and on a line that names none:
 # a number the game plays by belongs in the book (data/rules/README.md).
 crates/mod_abi/src/lib.rs ABSORB  # a bit flag: Force Absorb runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs COMP_WRITE_REMOVE  # wire opcode for removing a mod component row in kjk_on_damage output
+crates/mod_abi/src/lib.rs COMP_WRITE_SET  # wire opcode for setting a mod component row in kjk_on_damage output
+crates/mod_abi/src/lib.rs MAX_FIXED_COMPONENT_BYTES  # hard ABI limit on fixed-size mod component payload bytes
+crates/mod_abi/src/lib.rs MAX_VAR_COMPONENT_BYTES  # hard ABI limit on variable-size mod component payload bytes
 crates/mod_abi/src/lib.rs FLOORED  # a bit flag: a character an enemy tactic hook sees is knocked down
 crates/mod_abi/src/lib.rs LEAST_MOVE_PERMILLE  # a bound on what a mod hook may change
 crates/mod_abi/src/lib.rs MOST_AI_SEEN  # a buffer's size: the characters an enemy tactic hook sees
@@ -22,6 +26,7 @@ crates/mod_abi/src/lib.rs SLOWED  # a bit flag: Slow runs on a character an enem
 crates/mod_abi/src/lib.rs SPEED  # a bit flag: Burst of Speed runs on a character an enemy tactic hook sees
 crates/mod_abi/src/lib.rs STUNNED  # a bit flag: a character an enemy tactic hook sees is stunned
 crates/mod_abi/src/lib.rs VALOR  # a bit flag: Valor runs on a character an enemy tactic hook sees
+crates/mod_abi/src/wasm.rs COMP_FLAG_REMOVE  # row header flag bit marking a mod component row for removal
 crates/mod_abi/src/wasm.rs INIT_NUMBERS_AT  # an offset in the WASM mod interface: where the first init number is
 crates/mod_abi/src/wasm.rs IO_BYTES  # a buffer's size: the bytes a WASM mod sets aside for one hook call
 crates/mod_abi/src/wasm.rs MOST_INIT_NUMBERS  # a buffer's size: the numbers a WASM mod gets when it loads
@@ -123,7 +128,10 @@ crates/sim/src/combat/effects.rs SLEEP  # TSL executable's state number
 crates/sim/src/combat/effects.rs STUNNED  # TSL executable's state number
 crates/sim/src/combat/effects.rs WHIRLWIND  # a hold's state number
 crates/sim/src/combat/fighter.rs ALL  # every Location, a list
+crates/sim/src/combat/fighter.rs COUNTS  # a snapshot field's width: the plain punches a punch chain's two bits count
 crates/sim/src/combat/fighter.rs EVENTS  # a snapshot ring's size
+crates/sim/src/combat/fighter.rs FINISHERS  # a table's size: the three finisher clips KOTOR 2 has for each unarmed style (`duel::fists::FINISHER_HIT_MS`)
+crates/sim/src/combat/fighter.rs STYLES  # a table's size: the three styles bare hands punch in (`Melee::fist_style`)
 crates/sim/src/combat/force.rs FEAR  # IMMUNITY_TYPE_* script constant
 crates/sim/src/combat/force.rs GESTURES  # enum order for the wire encoding
 crates/sim/src/combat/force.rs MIND_SPELLS  # IMMUNITY_TYPE_* script constant
@@ -386,6 +394,7 @@ crates/sim/src/input.rs FORCE_DRAIN  # bit flag: a command button
 crates/sim/src/input.rs FORCE_GRIP  # bit flag: a command button
 crates/sim/src/input.rs FORCE_LIGHTNING  # bit flag: a command button
 crates/sim/src/input.rs FORCE_POWER  # bit flag: a command button
+crates/sim/src/input.rs GRAB  # bit flag: a held command button
 crates/sim/src/input.rs GRENADE  # bit flag: a command button
 crates/sim/src/input.rs KICK  # bit flag: a held command button
 crates/sim/src/input.rs LAUNCHER  # bit flag: a held command button
@@ -401,6 +410,7 @@ crates/sim/src/input.rs USE_HELD  # bit flag: a command button
 crates/sim/src/input.rs WALKING  # bit flag: a command button
 crates/sim/src/install.rs APART  # arrival placement: the spacing of players' candidate spots
 crates/sim/src/install.rs ARRIVAL_SEARCH_M  # arrival placement: the walkmesh search's depth
+crates/sim/src/install.rs COMPONENT_DIGESTS_SINCE  # format version threshold: install version that added component digests
 crates/sim/src/install.rs FLOOR_BELOW  # arrival placement: the floor search's depth
 crates/sim/src/install.rs JUMP_FLOOR_STEPS  # jump placement: the floor search's depth
 crates/sim/src/install.rs JUMP_LINE_DROP_M  # jump placement: the walk back's tolerance
@@ -566,6 +576,7 @@ crates/sim/src/script/engine.rs ATTACK_POWER  # a `last` kind id
 crates/sim/src/script/engine.rs ATTACK_RESULT  # a `last` kind id
 crates/sim/src/script/engine.rs BLOCKING_CREATURE  # a `last` kind id
 crates/sim/src/script/engine.rs BLOCKING_DOOR  # a `last` kind id
+crates/sim/src/script/engine.rs CLICKED  # a `last` kind id
 crates/sim/src/script/engine.rs CLOSED  # a `last` kind id
 crates/sim/src/script/engine.rs COMBAT_FEAT  # a `last` kind id
 crates/sim/src/script/engine.rs DAMAGE  # a `last` kind id
@@ -575,6 +586,8 @@ crates/sim/src/script/engine.rs DISARMED  # a `last` kind id
 crates/sim/src/script/engine.rs DISTURBED  # a `last` kind id
 crates/sim/src/script/engine.rs DISTURB_ITEM  # a `last` kind id
 crates/sim/src/script/engine.rs EFFECTS  # iterator kind id
+crates/sim/src/script/engine.rs ENTERED  # a `last` kind id
+crates/sim/src/script/engine.rs EXITED  # a `last` kind id
 crates/sim/src/script/engine.rs FACTION  # iterator kind id
 crates/sim/src/script/engine.rs FEAT_TALENTS  # a talent value's encoding
 crates/sim/src/script/engine.rs FORCE_POWER  # a `last` kind id
@@ -877,3 +890,9 @@ crates/sim/src/action.rs PLAY  # a player action's wire tag
 crates/sim/src/action.rs DIALOG_PICK  # a player action's wire tag
 crates/sim/src/script/party.rs NPC_AISTYLE_MELEE_ATTACK  # the scripts' own constant for an AI style, no number the game plays by
 crates/sim/src/combat/picks.rs SINGLE_BLADE_BIT  # a bit flag in Picks::player for a single blade's style, no number the game plays by
+crates/mod_abi/src/lib.rs MAX_MOD_ACTION_PAYLOAD  # mod action wire payload cap (bytes), an ABI limit, not a game rule
+crates/mod_abi/src/lib.rs MOD_INPUT_BIT_OFFSET  # first bit of Command::extra reserved for mods, an ABI layout constant
+crates/mod_abi/src/lib.rs MOST_MOD_HELD_INPUTS  # capacity of Command::extra bits 16..64 for mod held inputs, an ABI limit
+crates/mod_abi/src/wasm.rs ABI_VERSION  # mod ABI version checked against kjk_abi_version, a format version
+crates/sim/src/action.rs MOD_ACTION  # a player action's wire tag
+crates/sim/src/replay.rs CONVERTING_OLDEST  # oldest replay format version the converting replay reader decodes, a format version

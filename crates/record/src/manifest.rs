@@ -25,16 +25,67 @@ pub struct ModCapabilities {
     pub styles: bool,
     /// The mod has a WebAssembly module with hooks (`[wasm]`).
     pub wasm: bool,
+    /// The mod declares player inputs in `[inputs.<id>]` (Phase 2B.2).
+    pub inputs: bool,
+    /// The mod declares synced or authority-only character components in
+    /// `[components.<id>]` (Phase 2B.3).
+    pub components: bool,
 }
 
 /// The hook functions a WASM mod may export, as `[wasm.hooks]` names them.
-pub const WASM_HOOKS: [&str; 5] = [
+pub const WASM_HOOKS: [&str; 7] = [
     mod_abi::wasm::EXPORT_DAMAGE,
     mod_abi::wasm::EXPORT_STATUS,
     mod_abi::wasm::EXPORT_POWER,
     mod_abi::wasm::EXPORT_TACTIC,
     mod_abi::wasm::EXPORT_SABER_MOVE,
+    mod_abi::wasm::EXPORT_ACTION,
+    mod_abi::wasm::EXPORT_COMPONENT_TICK,
 ];
+
+/// Declared byte layout of a mod component (`[components.<id>]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum ModComponentSize {
+    /// Fixed number of bytes per row (`1..=64`).
+    Fixed(u16),
+    /// Variable buffer up to `max` bytes per row (`1..=512`).
+    Variable(u16),
+}
+
+/// Replication rule for a mod component (`[components.<id>].sync`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum ModComponentSync {
+    AllPeers,
+    AuthorityOnly,
+}
+
+/// One component declared in `[components.<id>]` of `mod.toml` (Phase 2B.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModComponentSpec {
+    pub id: String,
+    pub size: ModComponentSize,
+    pub sync: ModComponentSync,
+}
+
+/// What a mod input declared in `[inputs.<id>]` does (Phase 2B.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum ModInputKind {
+    /// Sets a bit in `Command::extra` (bits 16..64) while held.
+    Held,
+    /// Casts a Force power identified by its `spells.2da` row label.
+    Cast { power: String },
+    /// Sends `Action::Mod { mod_index, tag, payload: [] }` to the host.
+    Action { tag: u16, during_pause: bool },
+}
+
+/// One player input declared in `[inputs.<id>]` of `mod.toml` (Phase 2B.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModInputSpec {
+    pub id: String,
+    pub name: String,
+    pub default_key: String,
+    pub kind: ModInputKind,
+}
 
 /// The largest `.wasm` module a mod may have, in bytes (8 MiB). The game
 /// refuses a larger file before it reads it (`read_wasm_module`).
@@ -153,6 +204,10 @@ pub struct ModManifest {
     pub capabilities: ModCapabilities,
     /// The mod's `[wasm]` section, if it has one.
     pub wasm: Option<WasmSection>,
+    /// The mod's declared player inputs (`[inputs.<id>]`), in declaration order.
+    pub inputs: Vec<ModInputSpec>,
+    /// The mod's declared character components (`[components.<id>]`), in declaration order.
+    pub components: Vec<ModComponentSpec>,
 }
 
 impl ModManifest {
@@ -163,7 +218,10 @@ impl ModManifest {
             .map_err(|err| format!("invalid mod.toml syntax: {err}"))?;
 
         for (key, _) in doc.iter() {
-            if !matches!(key, "mod" | "requires" | "order" | "capabilities" | "wasm") {
+            if !matches!(
+                key,
+                "mod" | "requires" | "order" | "capabilities" | "wasm" | "inputs" | "components"
+            ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
         }
@@ -286,6 +344,8 @@ impl ModManifest {
                         "powers" => caps.powers = b,
                         "styles" => caps.styles = b,
                         "wasm" => caps.wasm = b,
+                        "inputs" => caps.inputs = b,
+                        "components" => caps.components = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }
@@ -312,6 +372,46 @@ impl ModManifest {
             _ => {}
         }
 
+        let inputs = match doc.get("inputs") {
+            None => Vec::new(),
+            Some(item) => inputs_section(item)?,
+        };
+        match (capabilities.inputs, !inputs.is_empty()) {
+            (true, false) => {
+                return Err(
+                    "mod.toml has `capabilities.inputs = true` but no `[inputs.<id>]` entries"
+                        .to_string(),
+                );
+            }
+            (false, true) => {
+                return Err(
+                    "mod.toml has `[inputs]` entries but `capabilities.inputs` is not true"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+
+        let components = match doc.get("components") {
+            None => Vec::new(),
+            Some(item) => components_section(item)?,
+        };
+        match (capabilities.components, !components.is_empty()) {
+            (true, false) => {
+                return Err(
+                    "mod.toml has `capabilities.components = true` but no `[components.<id>]` entries"
+                        .to_string(),
+                );
+            }
+            (false, true) => {
+                return Err(
+                    "mod.toml has `[components]` entries but `capabilities.components` is not true"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+
         Ok(ModManifest {
             id,
             name,
@@ -328,6 +428,8 @@ impl ModManifest {
             optional_after,
             capabilities,
             wasm,
+            inputs,
+            components,
         })
     }
 
@@ -441,6 +543,164 @@ fn wasm_section(item: &Item) -> Result<WasmSection, String> {
         rules,
         rows,
     })
+}
+
+fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[inputs]` must be a table".to_string())?;
+    let mut out = Vec::new();
+    for (raw_id, entry) in tbl.iter() {
+        let id = validate_mod_id(raw_id)?;
+        let section = format!("[inputs.{id}]");
+        let sub = entry
+            .as_table_like()
+            .ok_or_else(|| format!("mod.toml `{section}` must be a table"))?;
+        for (key, _) in sub.iter() {
+            if !matches!(
+                key,
+                "name" | "default_key" | "kind" | "power" | "tag" | "during_pause"
+            ) {
+                return Err(format!("unknown key `{key}` in `{section}`"));
+            }
+        }
+        let name = required_str(sub, "name", &section)?;
+        let default_key = match sub.get("default_key") {
+            None => String::new(),
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| format!("mod.toml `{section}.default_key` must be a string"))?
+                .trim()
+                .to_string(),
+        };
+        let kind_str = required_str(sub, "kind", &section)?;
+        let kind = match kind_str.as_str() {
+            "held" => {
+                if sub.get("power").is_some()
+                    || sub.get("tag").is_some()
+                    || sub.get("during_pause").is_some()
+                {
+                    return Err(format!(
+                        "mod.toml `{section}` with kind = \"held\" cannot set `power`, `tag`, or `during_pause`"
+                    ));
+                }
+                ModInputKind::Held
+            }
+            "cast" => {
+                if sub.get("tag").is_some() || sub.get("during_pause").is_some() {
+                    return Err(format!(
+                        "mod.toml `{section}` with kind = \"cast\" cannot set `tag` or `during_pause`"
+                    ));
+                }
+                let power = required_str(sub, "power", &section)?;
+                ModInputKind::Cast { power }
+            }
+            "action" => {
+                if sub.get("power").is_some() {
+                    return Err(format!(
+                        "mod.toml `{section}` with kind = \"action\" cannot set `power`"
+                    ));
+                }
+                let tag_raw = sub.get("tag").and_then(|v| v.as_integer()).ok_or_else(|| {
+                    format!("mod.toml `{section}` with kind = \"action\" requires integer `tag`")
+                })?;
+                let tag = u16::try_from(tag_raw)
+                    .map_err(|_| format!("mod.toml `{section}.tag` out of u16 range: {tag_raw}"))?;
+                let during_pause = match sub.get("during_pause") {
+                    None => false,
+                    Some(v) => v.as_bool().ok_or_else(|| {
+                        format!("mod.toml `{section}.during_pause` must be a boolean")
+                    })?,
+                };
+                ModInputKind::Action { tag, during_pause }
+            }
+            other => {
+                return Err(format!(
+                    "mod.toml `{section}.kind` has unknown value {other:?} (expected \"held\", \"cast\", or \"action\")"
+                ));
+            }
+        };
+        out.push(ModInputSpec {
+            id,
+            name,
+            default_key,
+            kind,
+        });
+    }
+    Ok(out)
+}
+
+fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[components]` must be a table".to_string())?;
+    let mut out = Vec::new();
+    for (raw_id, entry) in tbl.iter() {
+        let id = validate_mod_id(raw_id)?;
+        let section = format!("[components.{id}]");
+        let sub = entry
+            .as_table_like()
+            .ok_or_else(|| format!("mod.toml `{section}` must be a table"))?;
+        for (key, _) in sub.iter() {
+            if !matches!(key, "size" | "max" | "sync") {
+                return Err(format!("unknown key `{key}` in `{section}`"));
+            }
+        }
+        let size = match (sub.get("size"), sub.get("max")) {
+            (Some(_), Some(_)) => {
+                return Err(format!(
+                    "mod.toml `{section}` cannot specify both `size` and `max`"
+                ));
+            }
+            (None, None) => {
+                return Err(format!(
+                    "mod.toml `{section}` must specify either `size` (1..=64) or `max` (1..=512)"
+                ));
+            }
+            (Some(v), None) => {
+                let raw = v
+                    .as_integer()
+                    .ok_or_else(|| format!("mod.toml `{section}.size` must be an integer"))?;
+                let n = u16::try_from(raw)
+                    .ok()
+                    .filter(|&n| n >= 1 && usize::from(n) <= mod_abi::MAX_FIXED_COMPONENT_BYTES)
+                    .ok_or_else(|| {
+                        format!(
+                            "mod.toml `{section}.size` must be between 1 and {} bytes, got {raw}",
+                            mod_abi::MAX_FIXED_COMPONENT_BYTES
+                        )
+                    })?;
+                ModComponentSize::Fixed(n)
+            }
+            (None, Some(v)) => {
+                let raw = v
+                    .as_integer()
+                    .ok_or_else(|| format!("mod.toml `{section}.max` must be an integer"))?;
+                let n = u16::try_from(raw)
+                    .ok()
+                    .filter(|&n| n >= 1 && usize::from(n) <= mod_abi::MAX_VAR_COMPONENT_BYTES)
+                    .ok_or_else(|| {
+                        format!(
+                            "mod.toml `{section}.max` must be between 1 and {} bytes, got {raw}",
+                            mod_abi::MAX_VAR_COMPONENT_BYTES
+                        )
+                    })?;
+                ModComponentSize::Variable(n)
+            }
+        };
+        let sync_str = required_str(sub, "sync", &section)?;
+        let sync = match sync_str.as_str() {
+            "all_peers" => ModComponentSync::AllPeers,
+            "authority_only" => ModComponentSync::AuthorityOnly,
+            other => {
+                return Err(format!(
+                    "mod.toml `{section}.sync` has unknown value {other:?} (expected \"all_peers\" or \"authority_only\")"
+                ));
+            }
+        };
+        out.push(ModComponentSpec { id, size, sync });
+    }
+    Ok(out)
 }
 
 fn validate_id_list(items: Vec<String>) -> Result<Vec<String>, String> {

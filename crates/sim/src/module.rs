@@ -79,15 +79,17 @@ impl ObjectKind {
         }
     }
 
-    /// The `yaw` of a door or placeable a script makes at a location
-    /// facing `facing`: its bearing is that facing turned a quarter left,
-    /// so its model's -Y points there. This is not the reverse of
-    /// `facing`. KOTOR 1 makes the player's torture cage on the Leviathan
-    /// at a marker facing Saul Karath, and the cage's open side faces him
-    /// there (the cage's back column is on its model's +Y).
+    /// The `yaw` that turns an object of this kind to `facing`, the
+    /// reverse of `facing`: a door or placeable a script makes at a
+    /// location (or turns with `SetFacing`) gets a bearing of `facing`
+    /// turned a quarter right, so its model's +Y points at `facing`.
+    /// KOTOR 1's Leviathan torture scene makes the player's cage at a
+    /// marker facing Saul Karath and then calls `SetFacing(180.0)` on it,
+    /// turning its open side (-Y) towards him; a cockpit skybox made at
+    /// facing 90° keeps bearing 0° outside the cockpit.
     pub fn yaw_facing(self, facing: f32) -> f32 {
         if self.borne() {
-            facing + QUARTER_TURN
+            facing - QUARTER_TURN
         } else {
             facing
         }

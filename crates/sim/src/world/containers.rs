@@ -360,6 +360,7 @@ pub(super) fn containers(
                 }
                 continue;
             }
+            Action::Mod { .. } => continue,
         };
         if count == Some(0) {
             refuse(&mut notices, Notice::CannotUse);

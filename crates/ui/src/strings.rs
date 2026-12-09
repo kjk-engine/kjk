@@ -298,6 +298,9 @@ pub const BLOOM_HELP: &str = "Intensity of linear HDR bloom around bright lights
 pub const EXPOSURE_BIAS: &str = "Exposure Bias";
 pub const EXPOSURE_BIAS_HELP: &str =
     "Adjusts scene exposure under Enhanced lighting in EV stops (-1.0 EV to +1.0 EV).";
+pub const DARK_ROOM_LIGHT: &str = "Dark Room Light";
+pub const DARK_ROOM_LIGHT_HELP: &str =
+    "Adds extra light to dark and unlit rooms under Enhanced lighting.";
 pub const PBR: &str = "PBR & Normal Maps";
 pub const PBR_HELP: &str =
     "Enables physically-based specular response and normal mapping under Enhanced lighting.";

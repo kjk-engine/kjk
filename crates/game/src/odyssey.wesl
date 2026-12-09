@@ -314,10 +314,15 @@ const SOFT_PARTICLES_BIT: u32 = 64u;
 const RT_DIRECT_BIT: u32 = 128u;
 const RT_GI_BIT: u32 = 256u;
 const RT_REFLECTIONS_BIT: u32 = 512u;
-const DDGI_DIM_X: u32 = 16u;
-const DDGI_DIM_Y: u32 = 8u;
-const DDGI_DIM_Z: u32 = 16u;
-const DDGI_COUNT: u32 = 2048u;
+const DDGI_NEAR_DIM_X: u32 = 16u;
+const DDGI_NEAR_DIM_Y: u32 = 8u;
+const DDGI_NEAR_DIM_Z: u32 = 16u;
+const DDGI_NEAR_COUNT: u32 = 2048u;
+const DDGI_FAR_DIM_X: u32 = 16u;
+const DDGI_FAR_DIM_Y: u32 = 16u;
+const DDGI_FAR_DIM_Z: u32 = 16u;
+const DDGI_FAR_BASE: u32 = 2048u;
+const DDGI_TOTAL_COUNT: u32 = 6144u;
 const RT_DI_W: u32 = 960u;
 const RT_DI_H: u32 = 540u;
 const RT_DI_PIXELS: u32 = 518400u;
@@ -413,10 +418,14 @@ struct WaterSdfParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(18) var<storage, read> ray_numbers: array<u32>;
 
 struct DdgiHeader {
-    origin_flags: vec4<i32>,
-    spacing_frame: vec4<f32>,
+    near_origin_flags: vec4<i32>,
+    near_spacing_frame: vec4<f32>,
+    far_origin_unused: vec4<i32>,
+    far_spacing_maxd: vec4<f32>,
+    cam_center: vec4<f32>,
     sky_ambient: vec4<f32>,
     bounce_params: vec4<f32>,
+    far_params: vec4<f32>,
 }
 
 struct DdgiProbe {
@@ -429,7 +438,7 @@ struct DdgiProbe {
 
 struct DdgiVolume {
     header: DdgiHeader,
-    probes: array<DdgiProbe, 2048>,
+    probes: array<DdgiProbe, 6144>,
 }
 
 struct RtDirectHeader {
@@ -452,33 +461,76 @@ struct RtDirectGrid {
 @group(constants::MATERIAL_BIND_GROUP) @binding(30) var<storage, read> ddgi: DdgiVolume;
 @group(constants::MATERIAL_BIND_GROUP) @binding(31) var<storage, read> rt_direct: RtDirectGrid;
 
-fn ddgi_slot_of(cell: vec3<i32>) -> u32 {
+fn ddgi_near_slot_of(cell: vec3<i32>) -> u32 {
     let sx = u32(cell.x) & 15u;
     let sy = u32(cell.y) & 7u;
     let sz = u32(cell.z) & 15u;
     return sx | (sy << 4u) | (sz << 7u);
 }
 
-fn ddgi_chebyshev(dist: f32, mean: f32, mean_sq: f32) -> f32 {
+fn ddgi_far_slot_of(cell: vec3<i32>) -> u32 {
+    let sx = u32(cell.x) & 15u;
+    let sy = u32(cell.y) & 15u;
+    let sz = u32(cell.z) & 15u;
+    return DDGI_FAR_BASE + (sx | (sy << 4u) | (sz << 8u));
+}
+
+fn ddgi_chebyshev(dist: f32, mean: f32, mean_sq: f32, var_floor: f32) -> f32 {
     if dist <= mean {
         return 1.0;
     }
-    let variance = max(mean_sq - mean * mean, 0.05);
+    let variance = max(mean_sq - mean * mean, var_floor);
     let diff = dist - mean;
     let cheb = variance / (variance + diff * diff);
     return clamp(cheb * cheb, 0.0, 1.0);
 }
 
-fn ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>, view_dir: vec3<f32>, dynamic_only: bool) -> vec4<f32> {
-    if (ddgi.header.origin_flags.w & 1) == 0 {
-        return vec4<f32>(0.0);
+struct DdgiCascadeSample {
+    irr: vec3<f32>,
+    fade: f32,
+    valid: f32,
+}
+
+fn ddgi_sample_cascade(
+    is_far: bool,
+    world_pos: vec3<f32>,
+    n: vec3<f32>,
+    view_dir: vec3<f32>,
+    dynamic_only: bool,
+) -> DdgiCascadeSample {
+    let origin = select(ddgi.header.near_origin_flags.xyz, ddgi.header.far_origin_unused.xyz, is_far);
+    let spacing = max(
+        select(ddgi.header.near_spacing_frame.xyz, ddgi.header.far_spacing_maxd.xyz, is_far),
+        vec3<f32>(0.1),
+    );
+    let dims = select(
+        vec3<i32>(i32(DDGI_NEAR_DIM_X), i32(DDGI_NEAR_DIM_Y), i32(DDGI_NEAR_DIM_Z)),
+        vec3<i32>(i32(DDGI_FAR_DIM_X), i32(DDGI_FAR_DIM_Y), i32(DDGI_FAR_DIM_Z)),
+        is_far,
+    );
+    let cam_center = ddgi.header.cam_center.xyz;
+    let n_bias = select(0.12, 0.24, is_far);
+    let v_bias = select(0.06, 0.10, is_far);
+    let p_bias = world_pos + n * n_bias + view_dir * v_bias;
+
+    // Continuous cylindrical fade strictly inside the guaranteed scrolled margin
+    // (dim/2 - 1.25 cells with 0.25-cell origin hysteresis), keeping an outer warm-up ring
+    // so newly scrolled probes trace, relocate, and converge before contributing to pixels.
+    let fade_end_cells = select(vec3<f32>(5.75, 2.15, 5.75), vec3<f32>(5.75, 5.75, 5.75), is_far);
+    let d_rel = abs(p_bias - cam_center) / (fade_end_cells * spacing);
+    let r = max(length(d_rel.xz), d_rel.y);
+    if r >= 1.0 {
+        return DdgiCascadeSample(vec3<f32>(0.0), 0.0, 0.0);
     }
-    let origin = ddgi.header.origin_flags.xyz;
-    let spacing = max(ddgi.header.spacing_frame.xyz, vec3<f32>(0.1));
+    let fade_start = select(0.68, 0.65, is_far);
+    let edge_fade = 1.0 - smoothstep(fade_start, 1.0, r);
+
     let strength = ddgi.header.bounce_params.z;
-    let n = safe_normalize(surf_n, vec3<f32>(0.0, 1.0, 0.0));
+    let var_floor = select(0.05, 0.50, is_far);
     let nw = n * n;
-    let p_bias = world_pos + n * 0.12 + view_dir * 0.06;
+    let ax = select(1u, 0u, n.x > 0.0);
+    let ay = select(3u, 2u, n.y > 0.0);
+    let az = select(5u, 4u, n.z > 0.0);
     let grid_f = p_bias / spacing - vec3<f32>(0.5);
     let base_cell = vec3<i32>(floor(grid_f));
     let frac = grid_f - vec3<f32>(base_cell);
@@ -491,9 +543,9 @@ fn ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>, view_dir: vec3<f32>, dyn
         for (var dy = 0; dy <= 1; dy++) {
             for (var dx = 0; dx <= 1; dx++) {
                 let cell = base_cell + vec3<i32>(dx, dy, dz);
-                if cell.x < origin.x || cell.x >= origin.x + i32(DDGI_DIM_X)
-                    || cell.y < origin.y || cell.y >= origin.y + i32(DDGI_DIM_Y)
-                    || cell.z < origin.z || cell.z >= origin.z + i32(DDGI_DIM_Z)
+                if cell.x < origin.x || cell.x >= origin.x + dims.x
+                    || cell.y < origin.y || cell.y >= origin.y + dims.y
+                    || cell.z < origin.z || cell.z >= origin.z + dims.z
                 {
                     continue;
                 }
@@ -503,20 +555,19 @@ fn ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>, view_dir: vec3<f32>, dyn
                 if tri <= 1e-4 {
                     continue;
                 }
-                let slot = ddgi_slot_of(cell);
-                let p = ddgi.probes[min(slot, DDGI_COUNT - 1u)];
-                if p.cell_state.w <= 0 || any(p.cell_state.xyz != cell) {
+                let slot = select(ddgi_near_slot_of(cell), ddgi_far_slot_of(cell), is_far);
+                let cs = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].cell_state;
+                if cs.w <= 0 || any(cs.xyz != cell) {
                     continue;
                 }
-                // A probe that mostly sees back faces is skipped, and it does
-                // not count towards the coverage either. When every probe
-                // around the point is skipped, the coverage stays 0 and the
-                // caller falls back to the distant fill instead of black.
-                if p.vis[0].w > 0.35 {
+                let back_r = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].vis[0].w;
+                let valid_w = 1.0 - smoothstep(0.25, 0.45, back_r);
+                if valid_w <= 1e-4 {
                     continue;
                 }
-                cov_w = cov_w + tri;
-                let probe_pos = (vec3<f32>(cell) + vec3<f32>(0.5)) * spacing + p.reloc.xyz;
+                cov_w = cov_w + tri * valid_w;
+                let reloc = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].reloc.xyz;
+                let probe_pos = (vec3<f32>(cell) + vec3<f32>(0.5)) * spacing + reloc;
                 let to_p = probe_pos - p_bias;
                 let dist = length(to_p);
                 let dir_p = to_p / max(dist, 1e-4);
@@ -524,23 +575,26 @@ fn ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>, view_dir: vec3<f32>, dyn
 
                 let dir_out = -dir_p;
                 let dw = dir_out * dir_out;
-                let vx = select(p.vis[1], p.vis[0], dir_out.x > 0.0);
-                let vy = select(p.vis[3], p.vis[2], dir_out.y > 0.0);
-                let vz = select(p.vis[5], p.vis[4], dir_out.z > 0.0);
+                let vx_i = select(1u, 0u, dir_out.x > 0.0);
+                let vy_i = select(3u, 2u, dir_out.y > 0.0);
+                let vz_i = select(5u, 4u, dir_out.z > 0.0);
+                let vx = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].vis[vx_i].xy;
+                let vy = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].vis[vy_i].xy;
+                let vz = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].vis[vz_i].xy;
                 let vm = vx * dw.x + vy * dw.y + vz * dw.z;
-                let cheb_w = max(ddgi_chebyshev(dist, vm.x, vm.y), 0.05);
+                let cheb_w = max(ddgi_chebyshev(dist, vm.x, vm.y, var_floor), 0.05);
 
-                let w = tri * max(wrap_w, 0.04) * cheb_w;
+                let w = tri * valid_w * max(wrap_w, 0.04) * cheb_w;
                 var irr: vec3<f32>;
                 if dynamic_only {
-                    let x = select(p.dyn_irrad[1].rgb, p.dyn_irrad[0].rgb, n.x > 0.0);
-                    let y = select(p.dyn_irrad[3].rgb, p.dyn_irrad[2].rgb, n.y > 0.0);
-                    let z = select(p.dyn_irrad[5].rgb, p.dyn_irrad[4].rgb, n.z > 0.0);
+                    let x = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].dyn_irrad[ax].rgb;
+                    let y = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].dyn_irrad[ay].rgb;
+                    let z = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].dyn_irrad[az].rgb;
                     irr = x * nw.x + y * nw.y + z * nw.z;
                 } else {
-                    let x = select(p.irrad[1].rgb, p.irrad[0].rgb, n.x > 0.0);
-                    let y = select(p.irrad[3].rgb, p.irrad[2].rgb, n.y > 0.0);
-                    let z = select(p.irrad[5].rgb, p.irrad[4].rgb, n.z > 0.0);
+                    let x = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[ax].rgb;
+                    let y = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[ay].rgb;
+                    let z = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[az].rgb;
                     irr = x * nw.x + y * nw.y + z * nw.z;
                 }
                 sum_irr = sum_irr + irr * w;
@@ -548,12 +602,36 @@ fn ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>, view_dir: vec3<f32>, dyn
             }
         }
     }
-    let grid_min = vec3<f32>(origin);
-    let grid_max = grid_min + vec3<f32>(f32(DDGI_DIM_X), f32(DDGI_DIM_Y), f32(DDGI_DIM_Z)) - vec3<f32>(1.0);
-    let border_dist = min(grid_f - grid_min, grid_max - grid_f);
-    let edge_fade = smoothstep(0.0, 3.5, min(border_dist.x, min(border_dist.y, border_dist.z)));
     let out_irr = select(vec3<f32>(0.0), (sum_irr / max(sum_w, 1e-4)) * strength, sum_w > 1e-4);
-    return vec4<f32>(out_irr, clamp(cov_w * edge_fade, 0.0, 1.0));
+    let valid_cov = smoothstep(0.0, 0.25, cov_w);
+    return DdgiCascadeSample(out_irr, edge_fade, valid_cov);
+}
+
+fn ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>, view_dir: vec3<f32>, dynamic_only: bool) -> vec4<f32> {
+    let flags = ddgi.header.near_origin_flags.w;
+    if (flags & 1) == 0 {
+        return vec4<f32>(0.0);
+    }
+    let n = safe_normalize(surf_n, vec3<f32>(0.0, 1.0, 0.0));
+    if (flags & 64) != 0 {
+        if dynamic_only {
+            return vec4<f32>(0.0);
+        }
+        let c1 = ddgi_sample_cascade(true, world_pos, n, view_dir, false);
+        return vec4<f32>(c1.irr, clamp(c1.fade * c1.valid, 0.0, 1.0));
+    }
+    let c0 = ddgi_sample_cascade(false, world_pos, n, view_dir, dynamic_only);
+    // Dynamic combat bounce is near-cascade only, and pixels strictly inside C0's core
+    // skip C1 completely so near-field cost is unchanged and C1 never leaks into C0 wall gaps.
+    if dynamic_only || c0.fade >= 0.999 {
+        return vec4<f32>(c0.irr, clamp(c0.fade * c0.valid, 0.0, 1.0));
+    }
+    let c1 = ddgi_sample_cascade(true, world_pos, n, view_dir, false);
+    let w0 = c0.fade * c0.valid;
+    let w1 = (1.0 - c0.fade) * c1.fade * c1.valid;
+    let w_tot = w0 + w1;
+    let out_irr = select(vec3<f32>(0.0), (c0.irr * w0 + c1.irr * w1) / max(w_tot, 1e-4), w_tot > 1e-4);
+    return vec4<f32>(out_irr, clamp(w_tot, 0.0, 1.0));
 }
 
 struct RtDirectSample {
@@ -1835,6 +1913,40 @@ fn pbr_specular_scale() -> f32 {
 fn ao_strength_scale() -> f32 {
     let raw = (lights.visual_scales >> 16u) & 0xffffu;
     return select(f32(raw - 1u) * 0.001, 1.0, raw == 0u);
+}
+
+fn dark_room_light() -> f32 {
+    return max(lights.sun_color.w, 0.0);
+}
+
+// Smoothly lifts very dark and unlit indirect lighting in linear space when the
+// player raises `display.dark_room_light` (`0.0` = off, `1.0` = 100%). Bright
+// lit areas are untouched, and subtle hemisphere + AO modulation preserves 3D
+// form inside otherwise pitch-black rooms.
+fn apply_dark_room_lift(
+    lin: vec3<f32>,
+    normal: vec3<f32>,
+    has_normal: bool,
+    ao_lin: vec3<f32>,
+) -> vec3<f32> {
+    let lift = dark_room_light();
+    if lift <= 0.001 {
+        return lin;
+    }
+    let hemi = select(0.84, 0.72 + 0.28 * clamp(normal.y * 0.5 + 0.5, 0.0, 1.0), has_normal);
+    let ao_mod = mix(vec3<f32>(1.0), clamp(ao_lin, vec3<f32>(0.25), vec3<f32>(1.0)), 0.65);
+    let amb_lin = decode_22(params.world_ambient.rgb);
+    let amb_luma = dot(amb_lin, LUMA);
+    let tint = select(
+        vec3<f32>(1.0),
+        mix(vec3<f32>(1.0), clamp(amb_lin / max(amb_luma, 0.02), vec3<f32>(0.75), vec3<f32>(1.25)), 0.30),
+        amb_luma > 0.008,
+    );
+    let fill = vec3<f32>(0.10 * lift) * tint * hemi * ao_mod;
+    let cur_luma = dot(lin, LUMA);
+    let target_luma = dot(fill, LUMA);
+    let dark_w = 1.0 - smoothstep(0.0, max(target_luma * 3.0, 0.08), cur_luma);
+    return lin + fill * dark_w;
 }
 
 fn room_light_kept(open: f32, base: vec3<f32>) -> vec3<f32> {
@@ -4380,7 +4492,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     if is_linear_lm {
         // `.klm` stores true linear HDR radiance; apply AO linearly and keep HDR > 1.0 in `baked_linear_hdr`.
         let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
-        let lin = max(lightmap, vec3<f32>(0.0)) * ao_lin * select(dimmed, 1.0, baked_room) * dir_mod;
+        var lin = max(lightmap, vec3<f32>(0.0)) * ao_lin * select(dimmed, 1.0, baked_room) * dir_mod;
+        if enhanced && (params.flags & (OPAQUE_WATER | WATER | SHORE_WATER | ON_TOP)) == 0u {
+            lin = apply_dark_room_lift(lin, geom_normal, raw_has_normal, ao_lin);
+        }
         baked_linear_hdr = max(lin - vec3<f32>(1.0), vec3<f32>(0.0));
         baked = encode_22(min(lin, vec3<f32>(1.0)));
     } else {
@@ -4408,6 +4523,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 }
         baked = lm_rgb * mix(vec3<f32>(1.0), room_kept, LIGHTMAP_OCCLUDED)
             * select(dimmed, BAKED_GAIN, baked_room);
+        if enhanced && (params.flags & (OPAQUE_WATER | WATER | SHORE_WATER | ON_TOP)) == 0u && dark_room_light() > 0.001 {
+            let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+            let lifted = apply_dark_room_lift(decode_22(baked), geom_normal, raw_has_normal, ao_lin);
+            baked = encode_22(min(lifted, vec3<f32>(1.0)));
+        }
     }
 } @else {
     let baked_room = false;
@@ -4445,9 +4565,14 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         // one that `DARK_UNLIT` marks keeps `BAKED_UNLIT_LIGHT`.
         // Its bright texels, a strip's tubes, keep full light.
         let dark_kept = mix(BAKED_UNLIT_LIGHT, 1.0, smoothstep(0.6, 0.9, max3(texel.rgb)));
-        let unlit_kept = select(dimmed, dark_kept,
-            baked_trial && (params.flags & DARK_UNLIT) != 0u);
-        lighting = min(vec3<f32>(1.0), dull_glow + vec3<f32>(unlit_kept));
+        var unlit_kept = vec3<f32>(select(dimmed, dark_kept,
+            baked_trial && (params.flags & DARK_UNLIT) != 0u));
+        if enhanced && (params.flags & (OPAQUE_WATER | WATER | SHORE_WATER | ON_TOP)) == 0u && dark_room_light() > 0.001 {
+            let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+            let lifted = apply_dark_room_lift(decode_22(unlit_kept), geom_normal, raw_has_normal, ao_lin);
+            unlit_kept = encode_22(min(lifted, vec3<f32>(1.0)));
+        }
+        lighting = min(vec3<f32>(1.0), dull_glow + unlit_kept);
     }
     // The characters whose shadows may fall on this fragment.
 @if(SHADOWED_SURFACE) {
@@ -4528,6 +4653,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         } else if vertex_lit {
 @if(VERTEX_COLORS) {
             ambient_sum = in.color.rgb * mix(vec3<f32>(1.0), room_kept, LIGHTMAP_OCCLUDED);
+            if enhanced && dark_room_light() > 0.001 {
+                let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+                let lifted = apply_dark_room_lift(decode_22(ambient_sum), normal, has_normal, ao_lin);
+                ambient_sum = encode_22(min(lifted, vec3<f32>(1.0)));
+            }
 }
             from_probes = true;
         } else if hybrid_probe {
@@ -4539,6 +4669,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 indirect_raw = max(indirect_raw, sky_floor * (0.45 * hemi));
             }
             hybrid_ao = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+            if dark_room_light() > 0.001 {
+                indirect_raw = apply_dark_room_lift(indirect_raw, normal, has_normal, hybrid_ao);
+            }
             indirect_lin = indirect_raw * ambient_colour * hybrid_ao;
             from_probes = true;
             if probe_list.mode == 1u {
@@ -4564,6 +4697,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                         probe_only = vec4<f32>(probed.rgb, 1.0);
                     }
                 }
+            }
+            if enhanced && dark_room_light() > 0.001 {
+                let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+                let lifted = apply_dark_room_lift(decode_22(area_ambient), normal, has_normal, ao_lin);
+                area_ambient = encode_22(min(lifted, vec3<f32>(1.0)));
             }
             ambient_sum = ambient_sum + ambient_colour * area_ambient * room_kept;
         }
@@ -5279,13 +5417,13 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         let lit = (params.flags & ROOM) != 0u || (params.flags & UNLIT) == 0u;
         var rt_handled = false;
 @if(RAY_QUERIES) {
-        if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.origin_flags.w & 8) != 0 {
+        if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 8) != 0 {
             let dbg_gi = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, false);
-            return vec4<f32>(sanitize_hdr(dbg_gi.rgb), 1.0);
+            return vec4<f32>(sanitize_hdr(dbg_gi.rgb * dbg_gi.w), 1.0);
         }
-        if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.origin_flags.w & 16) != 0 {
+        if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 16) != 0 {
             let dbg_dyn = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, true);
-            return vec4<f32>(sanitize_hdr(dbg_dyn.rgb), 1.0);
+            return vec4<f32>(sanitize_hdr(dbg_dyn.rgb * dbg_dyn.w), 1.0);
         }
         let rt_direct_on = lit && linear_output
             && (lights.enhanced & RT_DIRECT_BIT) != 0u
@@ -5351,10 +5489,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 rt_dir_mod = clamp(s_ndotl / g_ndotl, 0.35, 1.85);
             }
             var ddgi_res = vec4<f32>(0.0);
-            if (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.origin_flags.w & 1) != 0 {
+            if (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 1) != 0 {
                 ddgi_res = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, false);
             }
-            let gi_cov = smoothstep(0.0, 0.4, ddgi_res.w);
+            let gi_cov = ddgi_res.w;
             let base_indirect = decode_22(lighting) * 0.48;
             let ddgi_lit = max(ddgi_res.rgb * decode_22(room_kept), base_indirect * 0.55);
             let gi_lin = mix(base_indirect, ddgi_lit, gi_cov);
@@ -5383,12 +5521,17 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
                 rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
             }
-            let rt_total_light = decode_22(self_lit) + rt_irrad * rt_dir_mod * contact_vis + gi_lin + decode_22(fight_added);
+            var rt_lit = rt_irrad * rt_dir_mod * contact_vis + gi_lin;
+            if dark_room_light() > 0.001 {
+                let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+                rt_lit = apply_dark_room_lift(rt_lit, geom_normal, raw_has_normal, ao_lin);
+            }
+            let rt_total_light = decode_22(self_lit) + rt_lit + decode_22(fight_added);
             colour = decode_22(base.rgb) * rt_total_light * diffuse_scale + rt_spec * pbr_specular_scale() + rt_ibl;
-        } else if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.origin_flags.w & 1) != 0 {
+        } else if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 33) == 33 {
             let dyn_gi = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, true);
-            if max3(dyn_gi.rgb) > 1e-4 {
-                extra = extra + decode_22(base.rgb) * diffuse_scale * dyn_gi.rgb * decode_22(room_kept);
+            if max3(dyn_gi.rgb) > 1e-4 && dyn_gi.w > 1e-4 {
+                extra = extra + decode_22(base.rgb) * diffuse_scale * dyn_gi.rgb * dyn_gi.w * decode_22(room_kept);
             }
         }
 }
@@ -5501,6 +5644,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                     let lip_band = (1.0 - smoothstep(0.02, 0.34, swash_depth)) * smoothstep(-0.14, 0.02, sdf.shore_dist - swash_reach_m);
 
                     var shore_out_lin = wet_sand_lin;
+                    var swash_lip_foam = 0.0;
                     if water_cover > 0.002 || lip_band > 0.002 {
                         let shore_w = water_modern_core(in, uv, dp1, dp2, duv1, duv2, true, lit_shore, true, true, sdf, true, warp_m);
                         let cam_dist_s = length(view.world_position - in.world_position.xyz);
@@ -5517,9 +5661,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                                 shore_w.rgb,
                                 smoothstep(0.45, 0.95, swash_depth),
                             );
-                            shore_out_lin = mix(wet_sand_lin, shallow_water_col, water_cover);
+                            let water_col = mix(shallow_water_col, shore_w.rgb, sea_tex_blend);
+                            shore_out_lin = mix(wet_sand_lin, water_col, water_cover);
+                            shore_out_lin = mix(shore_out_lin, shore_w.rgb, sea_tex_blend * smoothstep(0.0, 0.15, water_cover));
                         }
-                        var swash_lip_foam = 0.0;
                         if lip_band > 0.002 {
                             let cf_swash = sample_cellular_foam(in.world_position.xz, sdf.shore_dir, 0.80, globals.time, cam_dist_s);
                             swash_lip_foam = lip_band * smoothstep(0.18, 0.62, cf_swash.x * 0.68 + cf_swash.z * 0.45) * (0.55 + 0.45 * swash_up) * shore_active;
@@ -5527,7 +5672,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                         }
                         shore_foam = max(shore_w.foam * water_cover, swash_lip_foam);
                     }
+                    shore_edge_fade = shore_edge_fade * mix(1.0, max(water_cover, swash_lip_foam), sea_tex_blend);
                     colour = select(encode_22(clamp(shore_out_lin, vec3<f32>(0.0), vec3<f32>(1.0))), shore_out_lin, linear_output);
+                } else {
+                    // Pure-water shore overlays (e.g. Telos `TEL_sand02`) fade out inland over dry sand,
+                    // while Lehon's `LUN_sand02` sand pixels (`sea_tex_blend == 0`) remain untouched.
+                    shore_edge_fade = shore_edge_fade * (1.0 - sea_tex_blend);
                 }
             }
         }

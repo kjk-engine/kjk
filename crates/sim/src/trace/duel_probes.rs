@@ -1197,6 +1197,60 @@ fn kick_takes(kicker: &str) -> Result<i32, String> {
     Ok(victim.first().map_or(0, |f| f.hp) - least)
 }
 
+/// Seat 0, bare-handed under the Advanced rules at full Stamina, holds
+/// kick for `hold_ms` against a bare-handed fighter just in front. Whether
+/// seat 1 was knocked down, whether it staggered (`BOTH_PAIN1`), and how
+/// much Stamina seat 0 lost in all.
+fn bare_kick_held(hold_ms: i32) -> Result<(bool, bool, i32), String> {
+    use crate::motion::Anim::BOTH_PAIN1;
+    let ticks = play(&format!(
+        "scenario probe\nrules advanced\nseed 7\n\
+         fighter 0 fists x=0 defence=2 tiers=2 fp=100 hp=400\n\
+         fighter 1 fists x=30 yaw=180 defence=2 tiers=2 fp=100 hp=400\n\
+         begin\nduel 0 points={}\ntick 60\ntick {} h0=kick\ntick 200\n",
+        rules::duel::meters::POINTS_MAX,
+        ticks_for(hold_ms).max(1),
+    ))?;
+    let floored = fighters(&ticks, 1).iter().any(|f| f.saber.floored());
+    let staggered = (ticks.iter())
+        .filter_map(|tick| tick.own(crate::Seat(1))?.player)
+        .any(|ps| ps.legs.anim == BOTH_PAIN1 || ps.torso.anim == BOTH_PAIN1);
+    let points: Vec<i32> = (fighters(&ticks, 0).iter())
+        .map(|f| i32::from(f.saber.duel.points))
+        .collect();
+    let lost = points
+        .windows(2)
+        .map(|pair| (pair[0] - pair[1]).max(0))
+        .sum();
+    Ok((floored, staggered, lost))
+}
+
+/// A tapped bare-handed kick is the quick kick: it staggers its target and
+/// never knocks it down, and uses `kicks::BARE_USES` Stamina.
+fn bare_quick_kick_staggers() -> Result<String, String> {
+    let (floored, staggered, lost) = bare_kick_held(0)?;
+    let uses = rules::duel::kicks::BARE_USES;
+    check(
+        !floored && staggered && lost == uses,
+        format!(
+            "a tapped kick: floors {floored}, staggers {staggered}, Stamina {lost} (the rules ask {uses})"
+        ),
+    )
+}
+
+/// A bare-handed kick held to a full charge (`kicks::CHARGE_MS`) throws
+/// itself. It knocks its target down, and uses `kicks::CHARGE_MAX_USES`
+/// Stamina more than the quick kick.
+fn bare_charged_kick_floors() -> Result<String, String> {
+    let kicks = &rules::DEFAULTS.duel.kicks;
+    let (floored, _, lost) = bare_kick_held(i32::from(kicks.charge_ms[1]) + 50)?;
+    let uses = kicks.bare_uses + kicks.charge_max_uses;
+    check(
+        floored && lost == uses,
+        format!("a fully charged kick: floors {floored}, Stamina {lost} (the rules ask {uses})"),
+    )
+}
+
 /// A bare-handed kick also deals what the kicker's Strength and Unarmed
 /// Specialist add to a punch. A kicker with Strength 18 (+4) and Unarmed
 /// Specialist III (3 dice of 1-4) takes at least 7 hit points (700) more with one
@@ -1478,13 +1532,7 @@ const SPIN_PRESSES: [(&str, &str, &str, Press, bool); 5] = [
         Press::Late,
         false,
     ),
-    (
-        "no_spin_under_ja_rules",
-        "ja",
-        "fists",
-        Press::AfterHit,
-        false,
-    ),
+    ("spin_under_ja_rules", "ja", "fists", Press::AfterHit, true),
     (
         "no_spin_after_baton",
         "advanced",
@@ -1600,10 +1648,7 @@ fn punches_chain_on_clicks() -> Result<String, String> {
             let length = if n % 2 == 0 { left } else { right };
             (gap - i64::from(length)).abs() <= 8
         });
-        ok &= match rules {
-            "advanced" => at.len() >= 3 && chained,
-            _ => at.len() == 1,
-        };
+        ok &= at.len() >= 3 && chained;
         found.push(format!("{rules}: {} punches, gaps {gaps:?} ms", at.len()));
     }
     check(
@@ -1654,7 +1699,7 @@ fn chained_damage_per_round() -> Result<String, String> {
     };
     let ratio = f64::from(chained) / f64::from(round.max(1));
     check(
-        (0.8..=1.25).contains(&ratio) && many > few,
+        (0.8..=1.25).contains(&ratio) && many == few && many >= 60,
         format!(
             "90 s of attack held: advanced {many} punches dealt {} HP, JA {few} punches dealt {} HP (ratio {ratio:.2})",
             chained / 100,
@@ -2686,6 +2731,8 @@ pub fn probes() -> Checks {
             "unarmed_kick_adds_strength_and_feat",
             unarmed_kick_adds_strength_and_feat(),
         ),
+        ("bare_quick_kick_staggers", bare_quick_kick_staggers()),
+        ("bare_charged_kick_floors", bare_charged_kick_floors()),
         ("split_kick_posed_slowed", split_kick_posed_slowed()),
         ("split_kick_no_punch_blow", split_kick_no_punch_blow()),
         ("spin_kick_one_punch_blow", spin_kick_one_punch_blow()),

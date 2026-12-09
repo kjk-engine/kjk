@@ -36,6 +36,10 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("keys held through a screen", held_through_screen()),
         ("D-pad repeats in menus", dpad_repeats()),
         ("unmapped other button ignored", unmapped_other_ignored()),
+        (
+            "camera, triggers, and start from mapped pad",
+            emulated_controller_camera_triggers_start(),
+        ),
     ]
 }
 
@@ -341,9 +345,10 @@ impl PadWorld {
             .0
             .insert_resource(crate::scene::Headless(false))
             .init_resource::<Actions>()
+            .init_resource::<ModActions>()
             .init_resource::<PadPresses>()
             .init_resource::<Time>()
-            .add_systems(PreUpdate, sample.after(bevy::input::InputSystems));
+            .add_systems(PreUpdate, sample.after(Settled));
         let pad = world.0.world_mut().spawn_empty().id();
         world.plug(pad, true);
         (world, pad)
@@ -990,9 +995,10 @@ fn ads_default() -> Result<String, String> {
 }
 
 /// Through play's reading of the pad and the keys (`sample`), with the
-/// default bindings (key layout 12): LB with the D-pad's left holds the
-/// camera's orbit, and LB with its right changes the saber style, and
-/// neither steps the target's interaction. The D-pad's left alone steps it
+/// default bindings (key layout 15): LB with the D-pad's left holds the
+/// camera's orbit, and let go after a tap changes the saber style, which
+/// shares it; LB with its right kicks; and none of them steps the target's
+/// interaction. The D-pad's left alone steps it
 /// back and orbits nothing. On the keys, the left Ctrl swaps the camera's
 /// shoulder and does not crouch, and the right Shift does not walk: no key
 /// does what it is not bound to.
@@ -1003,6 +1009,7 @@ fn camera_chords() -> Result<String, String> {
         (
             actions.held(Action::Orbit),
             actions.pressed(Action::SaberStyle),
+            actions.held(Action::Kick),
             cycled(actions),
         )
     };
@@ -1010,8 +1017,9 @@ fn camera_chords() -> Result<String, String> {
     world.button(pad, DPadLeft, true);
     let orbit = read(&world.actions());
     world.button(pad, DPadLeft, false);
-    world.button(pad, DPadRight, true);
     let style = read(&world.actions());
+    world.button(pad, DPadRight, true);
+    let kick = read(&world.actions());
     world.button(pad, DPadRight, false);
     world.button(pad, SHIFT, false);
     world.button(pad, DPadLeft, true);
@@ -1062,16 +1070,18 @@ fn camera_chords() -> Result<String, String> {
     let held_tap = tap(&mut world, KeyCode::ControlLeft)[1];
     let toggle = [toggled_on, kept, toggled_off, jumped, held_tap];
     check(
-        orbit == (true, false, 0)
-            && style == (false, true, 0)
-            && step == (false, false, -1)
+        orbit == (true, false, false, 0)
+            && style == (false, true, false, 0)
+            && kick == (false, false, true, 0)
+            && step == (false, false, false, -1)
             && ctrl == [false, true, false]
             && caps == [true, false, false]
             && shift == [false, false, false]
             && walk == [false, false, true]
             && toggle == [true, true, false, false, false],
         format!(
-            "LB+left {orbit:?}, LB+right {style:?}, left alone {step:?} (orbit, style, step); \
+            "LB+left {orbit:?}, let go {style:?}, LB+right {kick:?}, left alone {step:?} \
+             (orbit, style, kick, step); \
              left Ctrl {ctrl:?}, Caps Lock {caps:?}, right Shift {shift:?}, left Shift {walk:?} \
              (shoulder, crouch, walk); C on, kept, C off, jump ends, Ctrl tap ends {toggle:?}"
         ),
@@ -1265,6 +1275,90 @@ fn unmapped_other_ignored() -> Result<String, String> {
             && raw_trigger == ["Pad:LeftTrigger2", "Released:Pad:LeftTrigger2"],
         format!(
             "device={device_after_other:?}, presses={presses_after_other:?}, raw_other={raw_other:?}, raw_trigger={raw_trigger:?}"
+        ),
+    )
+}
+
+/// Emulates a mapped controller (right stick X/Y, RT/LT triggers, Start, plus
+/// unmapped `GamepadAxis::Other`) through Bevy's `InputPlugin`, `SticksPlugin`,
+/// `sample`, and `ui_input::gather`: right stick X turns yaw alone, right stick
+/// Y turns pitch alone (non-inverted), RT attacks without turning the camera,
+/// unmapped axes do nothing, and Start registers in both play and screens.
+fn emulated_controller_camera_triggers_start() -> Result<String, String> {
+    let (mut world, pad) = PadWorld::sampling();
+    // Advance Time by one 60 Hz tick on each frame so `actions.turn` scales with dt.
+    let step_dt = |world: &mut PadWorld| {
+        world
+            .0
+            .world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+    };
+
+    // Sweep both right-stick axes gently from center through 0.1 (<= dead 0.15)
+    // as a real thumbstick does when leaving rest, so `Settle` marks them Live.
+    step_dt(&mut world);
+    world.axis(pad, GamepadAxis::RightStickX, 0.1);
+    world.axis(pad, GamepadAxis::RightStickY, 0.1);
+    world.axis(pad, GamepadAxis::RightStickX, 0.0);
+    world.axis(pad, GamepadAxis::RightStickY, 0.0);
+
+    // Push right stick X right (+0.9): yaw turns positive, pitch stays 0.
+    step_dt(&mut world);
+    world.axis(pad, GamepadAxis::RightStickX, 0.9);
+    let turn_x = world.actions().turn;
+
+    // Recenter X and push right stick Y up (+0.9): pitch turns negative (up), yaw stays 0.
+    step_dt(&mut world);
+    world.axis(pad, GamepadAxis::RightStickX, 0.0);
+    step_dt(&mut world);
+    world.axis(pad, GamepadAxis::RightStickY, 0.9);
+    let turn_y = world.actions().turn;
+
+    // Recenter Y, then pull RT (RightTrigger2): fires Attack and leaves turn at zero.
+    step_dt(&mut world);
+    world.axis(pad, GamepadAxis::RightStickY, 0.0);
+    step_dt(&mut world);
+    world.button(pad, GamepadButton::RightTrigger2, true);
+    let rt_actions = world.actions();
+    world.button(pad, GamepadButton::RightTrigger2, false);
+
+    // Unmapped `GamepadAxis::Other` must never move sticks or turn the camera.
+    step_dt(&mut world);
+    world.axis(pad, GamepadAxis::Other(0x0003_0002), 1.0);
+    let other_axis_turn = world.actions().turn;
+
+    // Press Start in play: recorded in `PadPresses`.
+    step_dt(&mut world);
+    world.button(pad, GamepadButton::Start, true);
+    let start_in_play = world
+        .0
+        .world()
+        .resource::<PadPresses>()
+        .pressed
+        .contains(&GamepadButton::Start);
+    world.button(pad, GamepadButton::Start, false);
+
+    // Press Start on a screen: mapped to `Key::Accept` by `ui_input::gather`.
+    let (mut screens, screen_pad) = PadWorld::screens();
+    screens.button(screen_pad, GamepadButton::Start, true);
+    let screen_keys = screens.screen_keys(1);
+    let start_on_screen = screen_keys.contains(&ui::input::Key::Accept);
+
+    check(
+        turn_x.x > 0.0
+            && turn_x.y == 0.0
+            && turn_y.x == 0.0
+            && turn_y.y < 0.0
+            && rt_actions.held(Action::Attack)
+            && rt_actions.turn == Vec2::ZERO
+            && other_axis_turn == Vec2::ZERO
+            && start_in_play
+            && start_on_screen,
+        format!(
+            "turn_x={turn_x:?}, turn_y={turn_y:?}, rt_attack={}, rt_turn={:?}, other_axis_turn={other_axis_turn:?}, start_in_play={start_in_play}, start_on_screen={start_on_screen}",
+            rt_actions.held(Action::Attack),
+            rt_actions.turn
         ),
     )
 }

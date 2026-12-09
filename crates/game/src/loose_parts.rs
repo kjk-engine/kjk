@@ -395,6 +395,15 @@ struct State {
     moved: bool,
     /// The puffs of air near the body this frame (`Blasts::near`).
     puffs: Vec<Puff>,
+    /// Pre-solve local transforms of bones overwritten by `wearing.turns()`,
+    /// restored before the next frame's bone posing so `held` bones (like
+    /// Kreia's hood) cannot feed the solver's own output back as clip keys.
+    saved: Vec<(Entity, Vec3, Quat)>,
+    /// Post-solve transforms swapped out by `undo_turns` at the start of this
+    /// frame: if `solve` does not step this body (e.g. a corpse went still or
+    /// moved out of posing range), these are written back so cloth never snaps
+    /// from its draped shape back to the clip pose.
+    prev_solved: Vec<(Entity, Vec3, Quat)>,
 }
 
 impl State {
@@ -409,6 +418,29 @@ impl State {
             stepped: false,
             moved: false,
             puffs: Vec::new(),
+            saved: Vec::new(),
+            prev_solved: Vec::new(),
+        }
+    }
+
+    fn undo(&mut self, transforms: &mut Query<&mut Transform>) {
+        self.prev_solved.clear();
+        for (entity, translation, rotation) in self.saved.drain(..) {
+            if let Ok(mut transform) = transforms.get_mut(entity) {
+                self.prev_solved
+                    .push((entity, transform.translation, transform.rotation));
+                transform.translation = translation;
+                transform.rotation = rotation;
+            }
+        }
+    }
+
+    fn restore_solved(&mut self, transforms: &mut Query<&mut Transform>) {
+        for (entity, translation, rotation) in self.prev_solved.drain(..) {
+            if let Ok(mut transform) = transforms.get_mut(entity) {
+                transform.translation = translation;
+                transform.rotation = rotation;
+            }
         }
     }
 
@@ -708,6 +740,17 @@ pub(crate) fn area_wind(wind: &Wind, at: Vec3) -> Vec3 {
     wind.at(at, 1.0) * gain
 }
 
+/// Restores every loose bone that `solve` overwrote last frame back to its
+/// pre-solve clip/rest transform before `PosesBones` runs, matching
+/// `figure.head.undo`. Prevents `held` bones (such as Kreia's hood, which
+/// `cast::at_rest` intentionally preserves across frames) from ratcheting
+/// into the solver's own previous output when cloth collisions push them.
+fn undo_turns(mut solving: ResMut<Solving>, mut transforms: Query<&mut Transform>) {
+    for state in solving.states.values_mut() {
+        state.undo(&mut transforms);
+    }
+}
+
 /// Steps the solver of every body the cast posed this frame that its tier
 /// moves (`tier`), and turns its loose bones by the body's weight. Bodies
 /// are solved in parallel on the compute pool from `PARALLEL_FROM` of
@@ -837,14 +880,28 @@ pub(crate) fn solve(
     }
     for (_, state) in jobs {
         let weight = state.weight;
+        state.saved.clear();
+        state.prev_solved.clear();
         for &(node, solved) in state.wearing.turns() {
             let Some(&entity) = state.wearer.nodes.get(node) else {
                 continue;
             };
             if let Ok(mut transform) = transforms.get_mut(entity) {
+                state
+                    .saved
+                    .push((entity, transform.translation, transform.rotation));
                 transform.rotation = transform.rotation.slerp(solved.rotation, weight);
                 transform.translation = transform.translation.lerp(solved.translation, weight);
             }
+        }
+    }
+    // Any body whose bones `undo_turns` restored before `PosesBones` but that
+    // was not stepped this frame (e.g. a ragdoll that came to rest or a body
+    // outside posing range) keeps its last solved cloth pose instead of
+    // snapping back to its clip pose.
+    for state in states.values_mut() {
+        if !state.stepped && !state.prev_solved.is_empty() {
+            state.restore_solved(&mut transforms);
         }
     }
     states.retain(|_, state| state.tier != Tier::Animated || state.weight > 0.0);
@@ -904,9 +961,12 @@ impl Plugin for LoosePartsPlugin {
             )
             .add_systems(
                 PostUpdate,
-                solve
-                    .after(PosesBones)
-                    .before(bevy::transform::TransformSystems::Propagate),
+                (
+                    undo_turns.before(PosesBones),
+                    solve
+                        .after(PosesBones)
+                        .before(bevy::transform::TransformSystems::Propagate),
+                ),
             );
     }
 }

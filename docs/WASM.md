@@ -88,8 +88,11 @@ The engine (`Host::with_cache`) is configured like this:
   call as after loading, and the host never resets it.
 - It does not have exactly one memory, exported as `memory`, that is not
   shared, is 32-bit, and declares a maximum of at most 256 pages (16 MiB).
-- It does not export `init_post_load: [] -> []` and
-  `io_buffer: [] -> [i32]`.
+- It does not export `init_post_load: [] -> []`,
+  `io_buffer: [] -> [i32]`, and `kjk_abi_version: [] -> [i32]`. A module
+  without `kjk_abi_version`, or whose version does not match
+  `mod_abi::wasm::ABI_VERSION`, is refused with `"rebuild this mod with the
+  current kjk"`.
 - It exports a hook function with a type other than
   `[i32, i32, i32, i32] -> [i32]`.
 
@@ -119,11 +122,14 @@ The names are constants in `mod_abi::wasm`.
 | `memory` | | The module's memory. |
 | `init_post_load` | `void init_post_load(void)` | Runs once after loading, with 100,000,000 units of fuel. The init numbers are in the I/O buffer while it runs (section "Init numbers"). The host saves the module's image after it. |
 | `io_buffer` | `uint8_t *io_buffer(void)` | Returns the address of the I/O buffer: 4,096 bytes (`IO_BYTES`), at an address that is a multiple of 8. `mod_abi::export_io_buffer!()` defines it. |
-| `kjk_on_damage` | `int32_t kjk_on_damage(const uint8_t *input, uint32_t input_len, uint8_t *output, uint32_t output_len)` | The input is a `DamageCtx` (24 bytes) followed by the target's running effects as `LastingView`s (32 bytes each, at most 126). The output is a `DamageMod` (16 bytes). |
+| `kjk_abi_version` | `uint32_t kjk_abi_version(void)` | Returns `mod_abi::wasm::ABI_VERSION`. `mod_abi::export_io_buffer!()` defines it. |
+| `kjk_on_damage` | `int32_t kjk_on_damage(const uint8_t *input, uint32_t input_len, uint8_t *output, uint32_t output_len)` | The input is a `DamageCtx` (32 bytes, including `spell`, `lasting_count`, `comp_count`) followed by `LastingView`s (32 bytes each) and packed `CompHeader` + aligned payload rows for attacker/target. The output is a `DamageMod` (16 bytes) followed by an optional target component write trailer (`u32 count`, then `CompWriteHeader` + payload). |
 | `kjk_tick` | the same | The input is a `StatusStep` (16 bytes): the step's end `now_ms`, its length `dt_ms`, and the number of entries `count`. The output is `count` `StatusEntry`s (40 bytes each) followed by `count` `StatDelta`s (8 bytes each), at most 85 of each (`MOST_STATUS_ENTRIES`). |
 | `kjk_apply` | the same | The input is a `CastCtx` (96 bytes). The output is an `EffectCmds` (164 bytes). |
 | `kjk_score` | the same | The input is an `AiView` (1,048 bytes). The output is a `TacticBids` (68 bytes). |
-| `kjk_eval_move` | the same | The input is a `MoveActor` (8 bytes). The output is a `MoveMod` (12 bytes). |
+| `kjk_eval_move` | the same | The input is a `MoveActor` (16 bytes, including `inputs: u64` with the mod's own held bits shifted to bit 0) followed by packed `all_peers` component rows for the actor (`authority_only` rows are never passed because this hook runs in client prediction). The output is a `MoveMod` (12 bytes). |
+| `kjk_on_action` | the same | The input is an `ActionCtx` (32 bytes, including `inputs: u64`, `tag: u16`, `payload_len: u16`) followed by up to 64 payload bytes. The output is an `EffectCmds` (164 bytes). |
+| `kjk_component_tick` | the same | Host-only per-step hook over one component table. The input is a `ComponentStep` (24 bytes: `now_ms`, `dt_ms`, `comp_index`, `count`, `stride`). The output holds `count` `(ComponentRowHeader, [u8; stride])` rows (set `COMP_FLAG_REMOVE` to delete a row) followed by `count` `StatDelta`s (8 bytes each), chunked to fit `IO_BYTES` (4,096 bytes). |
 
 For each call, the host writes the input at the start of the I/O buffer and
 the output at the first multiple of 8 bytes after the input

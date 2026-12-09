@@ -147,6 +147,18 @@ summary = "Every character loses {duel.costs.swing:bare} Stamina each time they 
 source = "docs/SABER-RULES.md 1.2, and the owner's call of 13 November 2026"
 see = "sim::combat::saber::duel::meter::started"
 
+[costs.punch]
+name = "Punch Cost"
+type = "i32"
+value = [1, 1, 2]
+labels = ["fast", "medium", "strong"]
+unit = "points"
+range = [0, 20]
+summary = "Under the Advanced rules, each chained bare-handed punch uses {duel.costs.punch[0]:bare} Stamina in the fast style, {duel.costs.punch[1]:bare} in the medium style, and {duel.costs.punch[2]:bare} in the strong style."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::world::strikes"
+applies = ["kind:unarmed"]
+
 [costs.pair_knockaway]
 name = "Two-Blade Knockaway"
 type = "i32"
@@ -807,6 +819,67 @@ summary = "A swing made by a tired character plays at a further {duel.speed.tire
 source = "docs/SABER-RULES.md 6.4 (attack fatigue)"
 see = "sim::combat::saber::duel::play_speed"
 
+[speed.fists]
+name = "Unarmed Style Speeds"
+type = "i32"
+value = [125, 100, 80]
+labels = ["fast", "medium", "strong"]
+unit = "%"
+range = [50, 200]
+summary = "A bare-handed character punches at {duel.speed.fists[0]:bare}% of the normal speed in the fast style (Flurry), {duel.speed.fists[1]:bare}% in the medium style (Critical Strike, or no style), and {duel.speed.fists[2]:bare}% in the strong style (Power Attack). The style's speed is the only speed a punch plays at. Flurry does not speed up punches a second time. A faster punch deals less damage, so a character deals the same damage over a round in every style."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::world::strikes"
+applies = ["kind:unarmed"]
+
+[fists]
+title = "Punch Chains"
+summary = "A bare-handed character who keeps punching throws two quick punches and then a finisher, as in Knights of the Old Republic II. The finisher is a longer blow. It plays one of Knights of the Old Republic II's three finisher animations for the character's style, at the style's speed. It strikes when the fist reaches the target in that animation."
+
+[fists.chain]
+name = "Punches Before a Finisher"
+type = "i32"
+value = 2
+unit = "punches"
+range = [1, 9]
+summary = "After {duel.fists.chain:bare} punches in a row, a bare-handed character's next punch is a finisher."
+source = "Knights of the Old Republic II's unarmed attack chain (jab, cross, finisher)"
+see = "sim::world::strikes"
+applies = ["kind:unarmed"]
+
+[fists.finisher_ms]
+name = "Finisher Length"
+type = "i32"
+value = 1467
+unit = "ms"
+range = [300, 3000]
+summary = "A finisher takes {duel.fists.finisher_ms} at the normal speed. It plays at the speed of the character's style, like the punches before it. A finisher in the fast style is over sooner, and one in the strong style takes longer. A longer finisher deals more damage, so a character deals the same damage over a round in every style."
+source = "the length of Knights of the Old Republic II's unarmed finisher animations (44 frames at 30 frames a second)"
+see = "sim::world::strikes"
+applies = ["kind:unarmed"]
+
+[fists.finisher_hit_ms]
+name = "Finisher Strike Times"
+type = "i32"
+value = [500, 500, 1167, 767, 933, 1167, 867, 833, 833]
+labels = ["fast 1", "fast 2", "fast 3", "medium 1", "medium 2", "medium 3", "strong 1", "strong 2", "strong 3"]
+unit = "ms"
+range = [0, 3000]
+summary = "Each finisher strikes when the fist reaches its target in its animation. At the normal speed, the fast style's three finishers strike {duel.fists.finisher_hit_ms[0]}, {duel.fists.finisher_hit_ms[1]} and {duel.fists.finisher_hit_ms[2]} into the finisher. The medium style's finishers strike {duel.fists.finisher_hit_ms[3]}, {duel.fists.finisher_hit_ms[4]} and {duel.fists.finisher_hit_ms[5]} in. The strong style's finishers strike {duel.fists.finisher_hit_ms[6]}, {duel.fists.finisher_hit_ms[7]} and {duel.fists.finisher_hit_ms[8]} in. The style's speed changes these times in the same proportion as the finisher's length."
+source = "the Hit events of Knights of the Old Republic II's animations g10a1, g10a2 and c10a4 (fast), c10a1, c10a2 and c10a3 (medium), and f10a3b, f10a3a and f10a3c (strong), in the S_Male02 and S_Male01 supermodels"
+see = "sim::world::strikes"
+applies = ["kind:unarmed"]
+
+[fists.chain_reset_ms]
+name = "Punch Chain Reset"
+type = "u64"
+value = 1800
+unit = "ms"
+range = [0, 10000]
+summary = "A bare-handed character who does not punch for {duel.fists.chain_reset_ms} starts the punch chain again from the first punch."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::world::strikes"
+applies = ["kind:unarmed"]
+
 [bolts]
 title = "Blaster Bolts"
 summary = "Under the Advanced rules, a character deflects a blaster bolt only with a lit lightsaber and the Jedi Defense feat. A player must also hold down the block button. A character with no feat, or with a sword, a vibroblade or a staff, does not deflect bolts. The tier of the feat decides from which side a bolt can be deflected, and every deflected bolt takes Stamina from the character. A bolt that arrives from behind always hits, whatever the tier. The one exception to the feat rule is a bolt that touches the blade of a character who is not blocking. That bolt is knocked away wildly, as the Wild Deflection rule says."
@@ -1157,9 +1230,65 @@ name = "Kick Stamina"
 type = "i32"
 value = 40
 unit = "points"
-summary = "A character who starts a kick loses {duel.kicks.uses:bare} Stamina, whether or not the kick hits. This counts the four kicks, the three special kicks and the four air kicks. A bash with the hilt uses no Stamina. A kick that turns into another kick move is one kick and uses Stamina only once. A character with less than {duel.kicks.uses:bare} Stamina cannot start a kick. The press of the kick key then does nothing, and no Stamina is lost."
+summary = "A character holding a weapon who starts a kick loses {duel.kicks.uses:bare} Stamina, whether or not the kick hits. This counts the four kicks, the three special kicks and the four air kicks. A bash with the hilt uses no Stamina. A kick that turns into another kick move is one kick and uses Stamina only once. A character with less than {duel.kicks.uses:bare} Stamina cannot start a weapon kick."
 source = "the owner's call of 15 November 2026"
 see = "sim::combat::saber::duel::meter::kicked"
+
+[kicks.bare_uses]
+name = "Unarmed Kick Stamina"
+type = "i32"
+value = 12
+unit = "points"
+range = [0, 100]
+summary = "Under the Advanced rules, a quick bare-handed kick or bare-handed air kick uses {duel.kicks.bare_uses:bare} Stamina."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::combat::saber::duel::meter::bare_kicked"
+applies = ["kind:unarmed"]
+
+[kicks.special_uses]
+name = "Unarmed Special Kick Stamina"
+type = "i32"
+value = 18
+unit = "points"
+range = [0, 100]
+summary = "Under the Advanced rules, a bare-handed spin kick or split kick uses {duel.kicks.special_uses:bare} Stamina."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::combat::saber::duel::meter::bare_kicked"
+applies = ["kind:unarmed"]
+
+[kicks.charge_max_uses]
+name = "Charged Kick Extra Stamina"
+type = "i32"
+value = 16
+unit = "points"
+range = [0, 100]
+summary = "Holding a bare-handed kick past the tap window drains up to {duel.kicks.charge_max_uses:bare} extra Stamina across a full charge."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::motion::weapon"
+applies = ["kind:unarmed"]
+
+[kicks.charge_ms]
+name = "Charged Kick Timing"
+type = "u16"
+value = [200, 800]
+labels = ["tap threshold", "full charge"]
+unit = "ms"
+range = [50, 3000]
+summary = "Releasing a bare-handed kick before {duel.kicks.charge_ms[0]} fires a quick kick. Holding up to {duel.kicks.charge_ms[1]} charges a heavy kick."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::motion::weapon"
+applies = ["kind:unarmed"]
+
+[kicks.stagger_guard_ms]
+name = "Kick Stagger Guard"
+type = "u64"
+value = 2000
+unit = "ms"
+range = [0, 10000]
+summary = "A character staggered by a quick bare-handed kick cannot be staggered by another quick kick for {duel.kicks.stagger_guard_ms}, under both rule sets."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::world::sabers"
+applies = ["kind:unarmed"]
 
 [kicks.split_speed_pct]
 name = "Split Kick Speed"
@@ -1170,6 +1299,75 @@ range = [20, 100]
 summary = "A character who kicks to one side while an enemy stands on each side does the split kick, which hits both. The split kick plays at {duel.kicks.split_speed_pct:bare}% of the speed Jedi Academy plays it."
 source = "the owner's call of 18 November 2026, from a preview"
 see = "sim::motion::clip_speed"
+applies = ["kind:unarmed"]
+
+[kicks.split_lift]
+name = "Split Kick Lift"
+type = "f32"
+value = 165.0
+unit = "units/s"
+range = [0.0, 500.0]
+summary = "Starting a split kick launches the kicker upward at {duel.kicks.split_lift:m} so the split happens in mid-air."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::motion::weapon"
+applies = ["kind:unarmed"]
+
+[kicks.split_window_pct]
+name = "Split Kick Hit Window"
+type = "i32"
+value = [52, 75]
+labels = ["from", "to"]
+unit = "%"
+range = [0, 100]
+summary = "The split kick strikes from {duel.kicks.split_window_pct[0]:bare}% to {duel.kicks.split_window_pct[1]:bare}% of its animation, when both legs are stretched out."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::combat::saber::kick::kick"
+applies = ["kind:unarmed"]
+
+[kicks.split_push]
+name = "Split Kick Knockback"
+type = "f32"
+value = [30.0, 50.0]
+labels = ["least", "most"]
+unit = "units/s"
+range = [0.0, 500.0]
+summary = "A split kick knocks each flanked target back at {duel.kicks.split_push[0]:m} to {duel.kicks.split_push[1]:m}."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::combat::saber::kick::kick"
+applies = ["kind:unarmed"]
+
+[kicks.bare_air_above]
+name = "Bare-Handed Air Kick Height"
+type = "f32"
+value = 16.0
+unit = "units"
+range = [0.0, 256.0]
+summary = "A bare-handed character in the air makes an air kick when more than {duel.kicks.bare_air_above:m} above the ground, reachable on a normal jump without Force Jump."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::motion::saber"
+applies = ["kind:unarmed"]
+
+[kicks.bare_air_reach]
+name = "Bare-Handed Air Kick Reach"
+type = "f32"
+value = 32.0
+unit = "units"
+range = [8.0, 128.0]
+summary = "A bare-handed air kick reaches {duel.kicks.bare_air_reach:m} ahead of the kicker so contact matches the extended foot."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::world::sabers"
+applies = ["kind:unarmed"]
+
+[kicks.bare_kick_height]
+name = "Bare-Handed Kick Height"
+type = "f32"
+value = [0.0, -0.25]
+labels = ["split", "air"]
+unit = "×"
+range = [-1.0, 1.0]
+summary = "A kick usually traces from the kicker's waist. A bare-handed split kick traces at {duel.kicks.bare_kick_height[0]:bare} of the kicker's height above the origin, which is level with the hips while the kicker is in the air. A bare-handed air kick traces at {duel.kicks.bare_kick_height[1]:bare} of that height, below the origin, where the kicking foot is."
+source = "unarmed combat overhaul (2026-12-06), measured against the clips' feet"
+see = "sim::world::sabers"
 applies = ["kind:unarmed"]
 
 [kicks.spin_window_ms]
@@ -1261,50 +1459,94 @@ see = "sim::world::sabers"
 
 [grab]
 title = "Grabs"
-summary = "Under the Advanced rules, a character with no weapon in hand grabs the enemy in front with the alternate attack button. A grab that holds plays one of Jedi Academy's three grapple finishers on both characters. Each blow of a finisher deals one unarmed hit's damage, and the finisher ends with the victim on the ground. While a finisher plays, no other attack, Force power or script knocks either character down, pushes them or plays another animation on them. Other attacks still deal their damage."
+summary = "Under both rule sets, a character with no weapon in hand grabs the enemy in front of them with the Saber throw/kata/ranged feat button. An enemy who faces the grabber with a ready blade parries the grab. A blade is ready when it is a lit lightsaber or another melee weapon, and its holder is not tired, staggered or in the middle of a swing. A grab from behind is never parried. An enemy who does not parry makes a Fortitude save, and breaks free if the save succeeds. A grab that holds plays one of Jedi Academy's three grapple finishers on both characters. The finisher's blows deal at most the damage of a clinch or of a finisher, measured in parts of a round's damage. While a finisher plays, no other attack, Force power or script knocks either character down, pushes them or plays another animation on them, and Stamina does not refill."
 
 [grab.hurt_below_pct]
-name = "Hurt Enough to Grab"
+name = "Hurt Enough for a Finisher"
 type = "i32"
 value = 40
 unit = "%"
 range = [0, 100]
-summary = "A grab is rolled as an attack: a d20 plus the grabber's melee attack bonus against the victim's Defense. A victim with less than {duel.grab.hurt_below_pct:bare}% of its maximum health counts its Defense {duel.grab.hurt_defence:bare} lower. A victim with {duel.grab.hurt_below_pct:bare}% or more counts it {duel.grab.healthy_defence:bare} higher. A natural 20 always holds, and a natural 1 always misses."
-source = "the owner's call of 18 November 2026"
-see = "sim::combat::grab::grab_roll"
+summary = "A victim with less than {duel.grab.hurt_below_pct:bare}% of its maximum health has an opening, and takes a -{duel.grab.opening_penalty:bare} penalty on its Fortitude save against the grab. If the grab holds, its blows deal up to the full finisher damage, which is {duel.grab.finisher_hundredths:bare} hundredths of a round's damage. A bare-handed enemy only tries to grab a victim below this health, and never one in front of it with a ready blade."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::world::grapples"
 applies = ["kind:unarmed"]
 
-[grab.hurt_defence]
-name = "Hurt Victim's Defense"
+[grab.miss_uses]
+name = "Grab Attempt Stamina"
 type = "i32"
-value = 10
+value = 12
 unit = "points"
-range = [0, 40]
-summary = "A victim below {duel.grab.hurt_below_pct:bare}% of its maximum health counts its Defense {duel.grab.hurt_defence:bare} lower against a grab."
-source = "the owner's call of 18 November 2026"
-see = "sim::combat::grab::grab_roll"
+range = [0, 100]
+summary = "Under the Advanced rules, starting a bare-handed grab uses {duel.grab.miss_uses:bare} Stamina, whether or not the grab holds."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::combat::saber::duel::meter::grabbed"
 applies = ["kind:unarmed"]
 
-[grab.healthy_defence]
-name = "Healthy Victim's Defense"
+[grab.hold_uses]
+name = "Grab Connect Stamina"
+type = "i32"
+value = 13
+unit = "points"
+range = [0, 100]
+summary = "Under the Advanced rules, a bare-handed grab that holds uses {duel.grab.hold_uses:bare} more Stamina (down to 0)."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::combat::saber::duel::meter::grab_held"
+applies = ["kind:unarmed"]
+
+[grab.guard_ms]
+name = "Grab Guard"
+type = "u64"
+value = 5000
+unit = "ms"
+range = [0, 60000]
+summary = "A character let go by a grapple finisher cannot be grabbed again for {duel.grab.guard_ms}, under both rule sets."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::world::grapples"
+applies = ["kind:unarmed"]
+
+[grab.opening_penalty]
+name = "Grab Opening Penalty"
 type = "i32"
 value = 5
 unit = "points"
-range = [0, 40]
-summary = "A victim with {duel.grab.hurt_below_pct:bare}% or more of its maximum health counts its Defense {duel.grab.healthy_defence:bare} higher against a grab."
-source = "the owner's call of 18 November 2026"
-see = "sim::combat::grab::grab_roll"
+range = [0, 20]
+summary = "A victim that is staggered, tired, below {duel.grab.hurt_below_pct:bare}% health, or grabbed from behind takes -{duel.grab.opening_penalty:bare} on its Fortitude save against the grab (non-stacking)."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::combat::grab::grab_resisted"
 applies = ["kind:unarmed"]
 
-[grab.uses]
-name = "Grab Stamina"
+[grab.flank_below_pct]
+name = "Grab Flank Threshold"
 type = "i32"
-value = 40
-unit = "points"
-range = [0, 200]
-summary = "A character who starts a grab loses {duel.grab.uses:bare} Stamina, whether or not the grab holds. A character with less than {duel.grab.uses:bare} Stamina cannot grab."
-source = "ours, the same as a kick's, until the Stamina balance pass"
-see = "sim::combat::saber::duel::meter::grabbed"
+value = 60
+unit = "%"
+range = [0, 100]
+summary = "A grab from behind against a victim at or below {duel.grab.flank_below_pct:bare}% health uses the full finisher damage cap."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::world::grapples"
+applies = ["kind:unarmed"]
+
+[grab.clinch_hundredths]
+name = "Healthy Clinch Damage Cap"
+type = "i32"
+value = 125
+unit = "hundredths"
+range = [25, 500]
+summary = "All blows of a grab against a healthy victim together deal {duel.grab.clinch_hundredths:bare} hundredths of one round's unarmed damage."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::world::grapples"
+applies = ["kind:unarmed"]
+
+[grab.finisher_hundredths]
+name = "Wounded Finisher Damage Cap"
+type = "i32"
+value = 225
+unit = "hundredths"
+range = [50, 600]
+summary = "All blows of a grab against a wounded or flanked victim together deal {duel.grab.finisher_hundredths:bare} hundredths of one round's unarmed damage."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::world::grapples"
 applies = ["kind:unarmed"]
 
 [grab.reach_left_ms]
@@ -1408,6 +1650,28 @@ unit = "units/s"
 range = [0.0, 600.0]
 summary = "The first and the third finisher throw the victim back from the grabber at {duel.grab.throw_speed:bare} units a second. The victim lands about 1.5 to 2 m away."
 source = "ours, lowered from Jedi Academy's 400 units a second (code/game/wp_saber.cpp:504) at the owner's request of 19 November 2026, so the victim lands about 1.5 to 2 m away rather than about 4 m"
+see = "sim::world::grapples"
+applies = ["kind:unarmed"]
+
+[grab.parry_push]
+name = "Parried Grab Recoil"
+type = "f32"
+value = 125.0
+unit = "units/s"
+range = [0.0, 600.0]
+summary = "A grabber whose grab is parried by a ready blade is pushed back at {duel.grab.parry_push:bare} units a second."
+source = "unarmed combat overhaul (2026-12-06), the same as the hardest kick's knockback"
+see = "sim::world::grapples"
+applies = ["kind:unarmed"]
+
+[grab.break_push]
+name = "Broken Grab Shove"
+type = "f32"
+value = 70.0
+unit = "units/s"
+range = [0.0, 600.0]
+summary = "A victim without the Force who breaks free of a grab shoves the grabber back at {duel.grab.break_push:bare} units a second. A victim with the Force pushes the grabber back and knocks them down instead."
+source = "unarmed combat overhaul (2026-12-06), half the finisher throw speed"
 see = "sim::world::grapples"
 applies = ["kind:unarmed"]
 
