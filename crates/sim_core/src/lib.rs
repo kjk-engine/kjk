@@ -11,6 +11,7 @@ pub mod hooks;
 mod id;
 pub mod math;
 pub mod rng;
+pub mod sim_v7;
 pub mod wire;
 
 pub use hash::SnapshotHash;

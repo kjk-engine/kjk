@@ -309,15 +309,24 @@ pub(super) fn think(
     clock: Res<Clock>,
     level: Res<Static>,
     scripts: Res<super::scripts::Scripts>,
-    (mut driven, mut item_talents, mut feat_talents, mut rounds, mut swaps, mut move_meter): (
+    (
+        mut driven,
+        mut item_talents,
+        mut feat_talents,
+        mut rounds,
+        mut swaps,
+        mut move_meter,
+        mut mod_nav_goals,
+    ): (
         ResMut<super::Driven>,
         ResMut<super::scripts::ItemTalents>,
         ResMut<super::scripts::FeatTalents>,
         ResMut<super::scripts::Rounds>,
         ResMut<super::scripts::WeaponSwaps>,
         ResMut<super::scripts::MoveMeter>,
+        ResMut<super::sim_v7::ModNavGoals>,
     ),
-    (talking, world_held, made_walls, rules, rulebook, hooks, modes): (
+    (talking, world_held, made_walls, rules, rulebook, hooks, modes, inputs): (
         Res<super::Talking>,
         Res<super::scene::Held>,
         Res<super::MadeFaces>,
@@ -325,6 +334,7 @@ pub(super) fn think(
         Res<super::RuleBookRes>,
         Res<crate::hooks::Hooks>,
         Res<super::modes::ActiveSimModes>,
+        Res<super::Inputs>,
     ),
     (objects, placed, bolts): (
         Query<&Object>,
@@ -372,7 +382,7 @@ pub(super) fn think(
     for (id, avatar, object, _, _, mut fighting) in &mut actors {
         let steered = avatar.is_some() && object.is_some() && steers(id.0);
         let who = id.0.0;
-        let moving = state.goals.contains_key(&who);
+        let moving = state.goals.contains_key(&who) || mod_nav_goals.0.contains_key(&who);
         let actions = state.actions.get(&who);
         let queued = moving
             || state.intents.contains_key(&who)
@@ -411,6 +421,47 @@ pub(super) fn think(
     rounds.0.clear();
     swaps.0.clear();
     let Some(module) = level.0.module.clone() else {
+        if !mod_nav_goals.0.is_empty() {
+            driven.0.clear();
+            let mut rows: Vec<_> = actors.iter_mut().collect();
+            rows.sort_by_key(|(id, ..)| id.0);
+            for (id, avatar, _, _, player, mut fighting) in rows {
+                let Some(goal) = mod_nav_goals.0.get(&id.0.0).copied() else {
+                    continue;
+                };
+                if !fighting.0.alive() {
+                    mod_nav_goals.0.remove(&id.0.0);
+                    continue;
+                }
+                if let Some(seat) = avatar
+                    && inputs
+                        .0
+                        .get(seat.0)
+                        .is_some_and(|c| c.forward != 0 || c.right != 0)
+                {
+                    mod_nav_goals.0.remove(&id.0.0);
+                    continue;
+                }
+                let dx = goal.point[0] - player.0.origin[0];
+                let dy = goal.point[1] - player.0.origin[1];
+                let dist_sq = dx * dx + dy * dy;
+                if dist_sq <= goal.range * goal.range {
+                    mod_nav_goals.0.remove(&id.0.0);
+                    fighting.0.last_command = Command {
+                        angles: player.0.command_angles,
+                        ..Command::default()
+                    };
+                    continue;
+                }
+                let yaw = math::atan2_deg(dy, dx);
+                let mut cmd = mind::looking(&player.0, yaw, 0.0);
+                cmd.forward = if goal.run { 127 } else { 64 };
+                fighting.0.last_command = cmd;
+                if avatar.is_some() {
+                    driven.0.push(id.0);
+                }
+            }
+        }
         return;
     };
     let now = clock.time_ms;
@@ -637,7 +688,7 @@ pub(super) fn think(
         })
         .collect();
     players.sort_by_key(|(id, ..)| id.0);
-    for (id, _, _, _, player, mut fighting) in players {
+    for (id, avatar, _, _, player, mut fighting) in players {
         // Back in its player's hands: what it was doing unmanned is over.
         if fighting.0.mind.task != Task::Idle {
             fighting.0.mind.task = Task::Idle;
@@ -645,7 +696,28 @@ pub(super) fn think(
         }
         let held_still = immobilized(&fighting.0, &player.0, now);
         let mind = &mut fighting.0.mind;
-        let Some(goal) = scripts.state.goals.get(&id.0.0) else {
+        let script_goal = scripts.state.goals.get(&id.0.0).copied();
+        let mod_goal = if script_goal.is_none()
+            && let Some(goal) = mod_nav_goals.0.get(&id.0.0).copied()
+        {
+            let manual = avatar.is_some_and(|seat| {
+                inputs
+                    .0
+                    .get(seat.0)
+                    .is_some_and(|c| c.forward != 0 || c.right != 0)
+            });
+            let dx = goal.point[0] - player.0.origin[0];
+            let dy = goal.point[1] - player.0.origin[1];
+            if manual || dx * dx + dy * dy <= goal.range * goal.range {
+                mod_nav_goals.0.remove(&id.0.0);
+                None
+            } else {
+                Some(goal)
+            }
+        } else {
+            None
+        };
+        let Some(goal) = script_goal.or(mod_goal) else {
             mind.walker = None;
             continue;
         };
@@ -671,7 +743,7 @@ pub(super) fn think(
             mind,
             &level.0,
             &player.0,
-            goal,
+            &goal,
             now,
             &ways,
             id.0,
@@ -1208,20 +1280,37 @@ pub(super) fn think(
                 .collect();
             walker.around(&level.0, ps, &bodies);
         }
-        // A script's move (`script::actions`) when it is not fighting: its
-        // mind routes there, walking unless told to run.
+        // A script's move (`script::actions`) or mod nav goal (`SimCmd::SetNavGoal`)
+        // when it is not fighting: its mind routes there, walking unless told to run.
+        let mod_goal = if mind.task != Task::Engage
+            && !scripts.state.goals.contains_key(&id.0.0)
+            && let Some(goal) = mod_nav_goals.0.get(&id.0.0).copied()
+        {
+            let dx = goal.point[0] - ps.origin[0];
+            let dy = goal.point[1] - ps.origin[1];
+            if dx * dx + dy * dy <= goal.range * goal.range {
+                mod_nav_goals.0.remove(&id.0.0);
+                None
+            } else {
+                Some(goal)
+            }
+        } else {
+            None
+        };
         let scripted = scripts
             .state
             .goals
             .get(&id.0.0)
-            .filter(|_| mind.task != Task::Engage);
+            .copied()
+            .filter(|_| mind.task != Task::Engage)
+            .or(mod_goal);
         // Route and act. A gunner with a passive attack (a scene's) fires
         // only the shots decided for it (`decides`).
         let mut decides = None;
         let mut paced_fight = false;
         let mut out_of_reach = false;
         let mut command = match mind.task {
-            _ if let Some(goal) = scripted => {
+            _ if let Some(ref goal) = scripted => {
                 let waits = crate::script::actions::walks_to_doors(
                     scripts.state.actions.get(&id.0.0),
                     false,

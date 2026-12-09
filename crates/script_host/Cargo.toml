@@ -10,6 +10,7 @@ description = "Hardened deterministic Tier-2 cold event script host (rhai =1.27.
 [dependencies]
 blake3.workspace = true
 collision.workspace = true
+mod_abi.workspace = true
 rhai.workspace = true
 sim_core.workspace = true
 tracing.workspace = true

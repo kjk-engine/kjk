@@ -89,6 +89,8 @@ impl Host {
             })
             .and_then(|linker| linker.func_wrap(IMPORT_MODULE, IMPORT_ATAN2_DEG, atan2_deg))
             .map_err(|error| format!("the WASM mods' imports: {error}"))?;
+        crate::sim_v7::register_sim_v7_imports(&mut linker)
+            .map_err(|error| format!("the WASM mods' kjk_sim imports: {error}"))?;
         let mut hasher = Blake3Hasher(blake3::Hasher::new());
         engine.precompile_compatibility_hash().hash(&mut hasher);
         let compatibility = *hasher.0.finalize().as_bytes();

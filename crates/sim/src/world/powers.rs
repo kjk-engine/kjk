@@ -2494,6 +2494,9 @@ impl Cast<'_, '_> {
             Some(AimTarget::Creature(them)) if self.authority => {
                 if self.scripted() {
                     self.cast_at(at, Some(them), &[them]);
+                    if level >= 2 {
+                        effects::end_mod_bonuses(&mut self.fighters[them]);
+                    }
                 } else {
                     effects::dispel_with_rules(
                         &mut self.fighters[them],

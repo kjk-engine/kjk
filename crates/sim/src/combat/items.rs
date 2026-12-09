@@ -484,6 +484,16 @@ impl Shielded {
     pub fn spent(&self) -> bool {
         self.left == 0 && !self.endless
     }
+
+    /// Takes `points` off what it has left. A `[sim]` mod drains a shield
+    /// this way when it sized the shield's part of a blow itself
+    /// (`damage::PreResolved::mitigated`). A shield with no end of points
+    /// loses nothing.
+    pub fn drain(&mut self, points: u16) {
+        if !self.endless {
+            self.left = self.left.saturating_sub(points);
+        }
+    }
 }
 
 /// A stim running: its row, and until when.

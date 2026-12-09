@@ -6338,6 +6338,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "collision",
+ "mod_abi",
  "rhai",
  "sim_core",
  "tracing",

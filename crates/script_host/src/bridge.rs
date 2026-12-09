@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rhai::{Dynamic, EvalAltResult, Position};
+use rhai::{Array, Dynamic, EvalAltResult, Map, Position};
 use sim_core::cold_cx::{ColdCx, KvSync, KvValue, canon_f32};
+use sim_core::sim_v7::{SimSettingValue, SimV7Host, ValidatedSimCmd};
 
 use crate::limits::{CALL_OPS_BUDGET, TIER2_OP_FUEL_WEIGHT};
 
@@ -45,6 +46,7 @@ struct ActiveBridge {
     cx: *mut ColdCx<'static>,
     rpc: Option<*const dyn ScriptRpcBridge>,
     records: Option<*const ScriptRecordTable>,
+    sim_v7: Option<(*mut (dyn SimV7Host + 'static), u32)>,
     ops_counter: Arc<AtomicU64>,
     ops_budget: u64,
 }
@@ -61,10 +63,11 @@ impl BridgeGuard {
     /// # Safety
     /// Caller must ensure `guard` is dropped before `cx`, `rpc`, or `records`
     /// cease to be valid (guaranteed by lexical scoping inside `call_hook`).
-    pub(crate) unsafe fn enter<'a>(
-        cx: &'a mut ColdCx<'_>,
-        rpc: Option<&'a dyn ScriptRpcBridge>,
-        records: Option<&'a ScriptRecordTable>,
+    pub(crate) unsafe fn enter(
+        cx: &mut ColdCx<'_>,
+        rpc: Option<&dyn ScriptRpcBridge>,
+        records: Option<&ScriptRecordTable>,
+        sim_v7: Option<(&mut dyn SimV7Host, u32)>,
         ops_counter: Arc<AtomicU64>,
         ops_budget: u64,
     ) -> Self {
@@ -80,6 +83,14 @@ impl BridgeGuard {
                 >(raw)
             }
         });
+        let sim_ptr = sim_v7.map(|(h, mod_index)| {
+            let raw: *mut dyn SimV7Host = h;
+            // SAFETY: Lifetime erased only for the synchronous stack frame guarded by `Self`.
+            let erased = unsafe {
+                std::mem::transmute::<*mut dyn SimV7Host, *mut (dyn SimV7Host + 'static)>(raw)
+            };
+            (erased, mod_index)
+        });
         let rec_ptr = records.map(|r| r as *const ScriptRecordTable);
         ACTIVE.with(|slot| {
             let mut borrow = slot.borrow_mut();
@@ -88,6 +99,7 @@ impl BridgeGuard {
                 cx: cx_ptr,
                 rpc: rpc_ptr,
                 records: rec_ptr,
+                sim_v7: sim_ptr,
                 ops_counter,
                 ops_budget,
             });
@@ -289,4 +301,301 @@ pub(crate) fn host_record_get(interface: &str, record_type: &str, key: &str) -> 
             None => Dynamic::UNIT,
         }
     })
+}
+
+fn with_sim_ref<R>(f: impl FnOnce(&dyn SimV7Host, u32) -> R) -> Result<R, Box<EvalAltResult>> {
+    ACTIVE.with(|slot| {
+        let borrow = slot.borrow();
+        let active = borrow
+            .as_ref()
+            .ok_or_else(|| rhai_err("sim ABI v7 host unavailable outside a hook call"))?;
+        let (ptr, mod_index) = active
+            .sim_v7
+            .ok_or_else(|| rhai_err("sim ABI v7 host not attached for this hook call"))?;
+        // SAFETY: `BridgeGuard` guarantees `ptr` is live on the caller's stack.
+        Ok(f(unsafe { &*ptr }, mod_index))
+    })
+}
+
+fn with_sim_mut<R>(f: impl FnOnce(&mut dyn SimV7Host, u32) -> R) -> Result<R, Box<EvalAltResult>> {
+    ACTIVE.with(|slot| {
+        let borrow = slot.borrow();
+        let active = borrow
+            .as_ref()
+            .ok_or_else(|| rhai_err("sim ABI v7 host unavailable outside a hook call"))?;
+        let (ptr, mod_index) = active
+            .sim_v7
+            .ok_or_else(|| rhai_err("sim ABI v7 host not attached for this hook call"))?;
+        // SAFETY: `BridgeGuard` guarantees exclusive stack-frame access to `ptr`.
+        Ok(f(unsafe { &mut *ptr }, mod_index))
+    })
+}
+
+fn u32_arg(v: i64, name: &str) -> Result<u32, Box<EvalAltResult>> {
+    u32::try_from(v).map_err(|_| rhai_err(format!("{name} must fit in u32")))
+}
+
+fn u16_arg(v: i64, name: &str) -> Result<u16, Box<EvalAltResult>> {
+    u16::try_from(v).map_err(|_| rhai_err(format!("{name} must fit in u16")))
+}
+
+pub(crate) fn host_list_active_combatants() -> Result<Array, Box<EvalAltResult>> {
+    with_sim_ref(|host, _| {
+        let mut entries = Vec::new();
+        host.list_active_combatants(&mut entries);
+        entries
+            .into_iter()
+            .map(|e| {
+                let mut m = Map::new();
+                m.insert("entity_id".into(), Dynamic::from(i64::from(e.entity_id)));
+                m.insert("side_flags".into(), Dynamic::from(i64::from(e.side_flags)));
+                m.insert("faction".into(), Dynamic::from(i64::from(e.faction)));
+                Dynamic::from_map(m)
+            })
+            .collect()
+    })
+}
+
+pub(crate) fn host_read_actor_summary(entity_id: i64) -> Result<Dynamic, Box<EvalAltResult>> {
+    let id = u32_arg(entity_id, "entity_id")?;
+    with_sim_ref(|host, _| match host.read_actor_summary(id) {
+        Some(s) => {
+            let mut m = Map::new();
+            m.insert("entity_id".into(), Dynamic::from(i64::from(s.entity_id)));
+            m.insert("target_id".into(), Dynamic::from(i64::from(s.target_id)));
+            m.insert("hp".into(), Dynamic::from(i64::from(s.hp)));
+            m.insert("max_hp".into(), Dynamic::from(i64::from(s.max_hp)));
+            m.insert("fp".into(), Dynamic::from(i64::from(s.fp)));
+            m.insert("max_fp".into(), Dynamic::from(i64::from(s.max_fp)));
+            m.insert(
+                "actor_flags".into(),
+                Dynamic::from(i64::from(s.actor_flags)),
+            );
+            m.insert("cc_flags".into(), Dynamic::from(i64::from(s.cc_flags)));
+            m.insert("life".into(), Dynamic::from(i64::from(s.life)));
+            m.insert("faction".into(), Dynamic::from(i64::from(s.faction)));
+            m.insert(
+                "script_queue_len".into(),
+                Dynamic::from(i64::from(s.script_queue_len)),
+            );
+            m.insert(
+                "x".into(),
+                Dynamic::from(f32::from_bits(canon_f32(s.pos_m[0]))),
+            );
+            m.insert(
+                "y".into(),
+                Dynamic::from(f32::from_bits(canon_f32(s.pos_m[1]))),
+            );
+            m.insert(
+                "z".into(),
+                Dynamic::from(f32::from_bits(canon_f32(s.pos_m[2]))),
+            );
+            m.insert(
+                "yaw_deg".into(),
+                Dynamic::from(f32::from_bits(canon_f32(s.yaw_deg))),
+            );
+            Dynamic::from_map(m)
+        }
+        None => Dynamic::UNIT,
+    })
+}
+
+pub(crate) fn host_read_combat_sheet(entity_id: i64) -> Result<Dynamic, Box<EvalAltResult>> {
+    let id = u32_arg(entity_id, "entity_id")?;
+    with_sim_ref(|host, _| match host.read_combat_sheet(id) {
+        Some(s) => {
+            let mut m = Map::new();
+            m.insert("defense".into(), Dynamic::from(i64::from(s.defense)));
+            m.insert("bab".into(), Dynamic::from(i64::from(s.bab)));
+            m.insert(
+                "shield_remaining".into(),
+                Dynamic::from(i64::from(s.shield_remaining)),
+            );
+            m.insert(
+                "level_total".into(),
+                Dynamic::from(i64::from(s.level_total)),
+            );
+            m.insert("size".into(), Dynamic::from(i64::from(s.size)));
+            m.insert("fort".into(), Dynamic::from(i64::from(s.saves[0])));
+            m.insert("reflex".into(), Dynamic::from(i64::from(s.saves[1])));
+            m.insert("will".into(), Dynamic::from(i64::from(s.saves[2])));
+            m.insert("str".into(), Dynamic::from(i64::from(s.abilities[0])));
+            m.insert("dex".into(), Dynamic::from(i64::from(s.abilities[1])));
+            m.insert("con".into(), Dynamic::from(i64::from(s.abilities[2])));
+            m.insert("int".into(), Dynamic::from(i64::from(s.abilities[3])));
+            m.insert("wis".into(), Dynamic::from(i64::from(s.abilities[4])));
+            m.insert("cha".into(), Dynamic::from(i64::from(s.abilities[5])));
+            m.insert(
+                "sheet_flags".into(),
+                Dynamic::from(i64::from(s.sheet_flags)),
+            );
+            m.insert("tsl_form".into(), Dynamic::from(i64::from(s.tsl_form)));
+            Dynamic::from_map(m)
+        }
+        None => Dynamic::UNIT,
+    })
+}
+
+pub(crate) fn host_has_feat(entity_id: i64, feat_row: i64) -> Result<bool, Box<EvalAltResult>> {
+    let id = u32_arg(entity_id, "entity_id")?;
+    let row = u16_arg(feat_row, "feat_row")?;
+    with_sim_ref(|host, _| host.has_feat(id, row).unwrap_or(false))
+}
+
+pub(crate) fn host_has_power(entity_id: i64, spell_row: i64) -> Result<bool, Box<EvalAltResult>> {
+    let id = u32_arg(entity_id, "entity_id")?;
+    let row = u16_arg(spell_row, "spell_row")?;
+    with_sim_ref(|host, _| host.has_power(id, row).unwrap_or(false))
+}
+
+pub(crate) fn host_check_relation(a: i64, b: i64) -> Result<i64, Box<EvalAltResult>> {
+    let a = u32_arg(a, "a")?;
+    let b = u32_arg(b, "b")?;
+    with_sim_ref(|host, _| i64::from(host.check_relation(a, b).unwrap_or(-1)))
+}
+
+pub(crate) fn host_has_los(a: i64, b: i64) -> Result<bool, Box<EvalAltResult>> {
+    let a = u32_arg(a, "a")?;
+    let b = u32_arg(b, "b")?;
+    with_sim_ref(|host, _| host.has_los(a, b).unwrap_or(false))
+}
+
+pub(crate) fn host_distance_m(a: i64, b: i64) -> Result<f32, Box<EvalAltResult>> {
+    let a = u32_arg(a, "a")?;
+    let b = u32_arg(b, "b")?;
+    with_sim_ref(|host, _| {
+        host.distance_m(a, b)
+            .map(|d| f32::from_bits(canon_f32(d)))
+            .unwrap_or(-1.0)
+    })
+}
+
+pub(crate) fn host_read_script_queue_head(entity_id: i64) -> Result<Dynamic, Box<EvalAltResult>> {
+    let id = u32_arg(entity_id, "entity_id")?;
+    with_sim_ref(|host, _| match host.read_script_queue_head(id) {
+        Some(head) => {
+            let mut m = Map::new();
+            m.insert("kind".into(), Dynamic::from(i64::from(head.kind)));
+            m.insert("target_id".into(), Dynamic::from(i64::from(head.target_id)));
+            m.insert(
+                "spell_or_feat_row".into(),
+                Dynamic::from(i64::from(head.spell_or_feat_row)),
+            );
+            m.insert("queue_len".into(), Dynamic::from(i64::from(head.queue_len)));
+            m.insert("flags".into(), Dynamic::from(i64::from(head.flags)));
+            Dynamic::from_map(m)
+        }
+        None => Dynamic::UNIT,
+    })
+}
+
+pub(crate) fn host_read_mod_setting(key: &str) -> Result<Dynamic, Box<EvalAltResult>> {
+    with_sim_ref(
+        |host, mod_index| match host.read_mod_setting(mod_index, key) {
+            Some(SimSettingValue::Bool(b)) => Dynamic::from(b),
+            Some(SimSettingValue::Int(i)) => Dynamic::from(i64::from(i)),
+            Some(SimSettingValue::Float(bits)) => Dynamic::from(f32::from_bits(bits)),
+            Some(SimSettingValue::String(s)) => Dynamic::from(s),
+            Some(SimSettingValue::Choice { value, .. }) => Dynamic::from(value),
+            None => Dynamic::UNIT,
+        },
+    )
+}
+
+fn emit_rhai_cmd(cmd: ValidatedSimCmd) -> Result<(), Box<EvalAltResult>> {
+    let res = with_sim_mut(|host, mod_index| host.emit_sim_cmd(mod_index, cmd))?;
+    res.map_err(|code| rhai_err(format!("emit_sim_cmd failed with code {code}")))
+}
+
+pub(crate) fn host_request_pause(reason_tag: i64) -> Result<(), Box<EvalAltResult>> {
+    let tag = u16_arg(reason_tag, "reason_tag")?;
+    emit_rhai_cmd(ValidatedSimCmd::RequestPause(mod_abi::SimCmdRequestPause {
+        kind: mod_abi::sim_cmd::REQUEST_PAUSE,
+        flags: 0,
+        reason_tag: tag,
+        caller_seat: 0,
+        pad: 0,
+    }))
+}
+
+pub(crate) fn host_emit_combat_log(
+    category: i64,
+    actor: i64,
+    target: i64,
+    strref_or_key: i64,
+) -> Result<(), Box<EvalAltResult>> {
+    let category = u16_arg(category, "category")?;
+    let actor = u32_arg(actor, "actor")?;
+    let target = u32_arg(target, "target")?;
+    let strref_or_key = u32_arg(strref_or_key, "strref_or_key")?;
+    emit_rhai_cmd(ValidatedSimCmd::EmitCombatLog(
+        mod_abi::SimCmdEmitCombatLog {
+            kind: mod_abi::sim_cmd::EMIT_COMBAT_LOG,
+            flags: 0,
+            actor,
+            target,
+            strref_or_key,
+            category,
+            pad: 0,
+            args: [0; 6],
+        },
+    ))
+}
+
+pub(crate) fn host_emit_floating_feedback(
+    entity: i64,
+    kind: i64,
+    value: i64,
+    strref_or_key: i64,
+) -> Result<(), Box<EvalAltResult>> {
+    let entity = u32_arg(entity, "entity")?;
+    let feedback_kind = u16_arg(kind, "kind")?;
+    let value = i32::try_from(value).map_err(|_| rhai_err("value must fit in i32"))?;
+    let strref_or_key = u32_arg(strref_or_key, "strref_or_key")?;
+    emit_rhai_cmd(ValidatedSimCmd::EmitFloatingFeedback(
+        mod_abi::SimCmdEmitFloatingFeedback {
+            kind: mod_abi::sim_cmd::EMIT_FLOATING_FEEDBACK,
+            flags: 0,
+            entity,
+            strref_or_key,
+            value,
+            feedback_kind,
+            pad: 0,
+        },
+    ))
+}
+
+pub(crate) fn host_fire_script_event(
+    actor: i64,
+    event_kind: i64,
+    user_event_number: i64,
+) -> Result<(), Box<EvalAltResult>> {
+    let actor = u32_arg(actor, "actor")?;
+    let event_kind = u16_arg(event_kind, "event_kind")?;
+    let user_event_number = i32::try_from(user_event_number)
+        .map_err(|_| rhai_err("user_event_number must fit in i32"))?;
+    emit_rhai_cmd(ValidatedSimCmd::FireScriptEvent(
+        mod_abi::SimCmdFireScriptEvent {
+            kind: mod_abi::sim_cmd::FIRE_SCRIPT_EVENT,
+            flags: 0,
+            actor,
+            event_kind,
+            user_event_number,
+            other: mod_abi::NO_ID,
+            ..Default::default()
+        },
+    ))
+}
+
+pub(crate) fn host_set_fighter_target(actor: i64, target: i64) -> Result<(), Box<EvalAltResult>> {
+    let actor = u32_arg(actor, "actor")?;
+    let target = u32_arg(target, "target")?;
+    emit_rhai_cmd(ValidatedSimCmd::SetFighterTarget(
+        mod_abi::SimCmdSetFighterTarget {
+            kind: mod_abi::sim_cmd::SET_FIGHTER_TARGET,
+            flags: 0,
+            actor,
+            target,
+        },
+    ))
 }

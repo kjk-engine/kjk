@@ -12,9 +12,16 @@ use sim_core::hooks::wasm::{
     ComponentRowHeader, ComponentStep, IO_BYTES, MOST_STATUS_ENTRIES, StatusStep, output_offset,
 };
 use sim_core::hooks::{
-    ActionCtx, AiSeen, AiView, CastCtx, CompHeader, CompWriteHeader, DamageCtx, DamageMod,
-    DeliveryKind, EffectCmd, EffectCmds, LastingView, MotionCtx, MotionOut, MoveActor, MoveMod,
-    SourceKind, StatDelta, StatusEntry, StatusRequest, TacticBid, TacticBids,
+    ActionCtx, AiSeen, AiView, CastCtx, CombatSheetView, CombatStepCtx, CombatantEntry, CompHeader,
+    CompWriteHeader, ConsumableEntry, DamageCtx, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
+    ExtraDamageView, LastingView, ModSettingHeader, ModeChangeCtx, MotionCtx, MotionOut, MoveActor,
+    MoveMod, OnHitView, RoundAnimResult, ScriptQueueHead, SimActorSummary,
+    SimCmdAdvanceScriptAction, SimCmdApplyTempRoundMod, SimCmdCancelNavGoal, SimCmdDealCombatBlow,
+    SimCmdEmitCombatLog, SimCmdEmitFloatingFeedback, SimCmdEmitModNotice, SimCmdFireScriptEvent,
+    SimCmdForceLeap, SimCmdHeader, SimCmdPlayCombatExchange, SimCmdRequestPause,
+    SimCmdSetCombatUntil, SimCmdSetFighterTarget, SimCmdSetNavGoal, SimCmdStartCastPower,
+    SimCmdSwitchWeaponSet, SimCmdUseConsumable, SourceKind, StatDelta, StatusEntry, StatusRequest,
+    TacticBid, TacticBids, WeaponView,
 };
 
 /// One value type: its name, its size and alignment in bytes, and the
@@ -110,6 +117,110 @@ fn value_types_keep_their_layout() {
             pressed_mask: 0, held_mask: 8, camera_pos: 16, camera_yaw: 28, camera_pitch: 32,
             camera_fov: 36, mouse_dx: 40, mouse_dy: 44, stick_rx: 48, stick_ry: 52,
             viewport_w: 56, viewport_h: 60,
+        ]),
+        // Sim ABI v7 structs (PR 5.2).
+        layout!(CombatStepCtx, 40, 8, [
+            now_ms: 0, tick: 8, dt_ms: 16, flags: 20, active_count: 24, game: 26, difficulty: 27,
+            friendly_fire: 28, pad: 29, party_damage_pct: 30, enemy_damage_pct: 32, pad2: 34,
+            reserved: 36,
+        ]),
+        layout!(ModeChangeCtx, 24, 8, [
+            now_ms: 0, tick: 8, mod_index: 16, is_active: 18, game: 19, flags: 20,
+        ]),
+        layout!(CombatantEntry, 8, 4, [entity_id: 0, side_flags: 4, faction: 6, pad: 7]),
+        layout!(SimActorSummary, 112, 8, [
+            pos_m: 0, vel_m: 12, yaw_deg: 24, personal_space_m: 28, combat_until_ms: 32,
+            aware_at_ms: 40, entity_id: 48, target_id: 52, hp: 56, max_hp: 60, fp: 64, max_fp: 68,
+            actor_flags: 72, cc_flags: 76, main_range_m: 80, off_range_m: 84, npc_ai_style: 88,
+            faction: 92, life: 93, driver_seat: 94, weapon_set_active: 95, main_delivery: 96,
+            off_delivery: 97, script_queue_len: 98, weapon_wait_ms: 100, reserved: 104,
+        ]),
+        layout!(ExtraDamageView, 4, 1, [damage_type: 0, dice: 1, die: 2, bonus: 3]),
+        layout!(OnHitView, 6, 1, [present: 0, kind: 1, chance: 2, seconds: 3, dc: 4, param: 5]),
+        layout!(WeaponView, 64, 4, [
+            base_item: 0, damage_types: 2, range_m: 4, extra_damage_types: 8, versus_race: 10,
+            versus_attack: 11, versus_damage: 12, dice: 13, die: 14, bonus_dice: 15, bonus_die: 16,
+            damage_bonus: 17, attack_bonus: 18, deflect: 19, crit_threat: 20, crit_mult: 21,
+            delivery: 22, wield_number: 23, enhancement: 24, weapon_flags: 25, weapon_flags_ext: 26,
+            targeting_rank: 27, massive_dice: 28, massive_die: 29, massive_bonus: 30,
+            versus_damage_type: 31, versus_dice: 32, versus_die: 33, pad: 34, extras: 36,
+            on_hits: 48, reserved: 60,
+        ]),
+        layout!(CombatSheetView, 248, 8, [
+            immunity_mask: 0, weapons: 8, abilities: 136, ability_mods: 142, saves: 148,
+            defense: 154, bab: 156, shield_remaining: 158, shield_damage_type_mask: 160,
+            tsl_form: 162, attack_effect_mod: 164, damage_effect_mod: 166, force_resistance: 168,
+            classes: 170, class_levels: 173, damage_resist: 176, damage_immunity_pct: 189,
+            level_total: 202, size: 203, race: 204, good_evil: 205, extra_attacks: 206,
+            armor_dex_cap: 207, sneak_attack_dice: 208, dual_strike_rank: 209,
+            close_combat_rank: 210, twf_rank: 211, superior_twf_rank: 212, dueling_rank: 213,
+            sheet_flags: 214, flanking_allies: 216, threatened_by: 217, weapon_master_level: 218,
+            mastery_mask: 219, defense_base: 220, defense_dex: 222, defense_effects: 224,
+            shield_vulnerable_mask: 226, shield_resist: 228, shield_row: 230,
+            shield_until_ms: 232, reserved: 240,
+        ]),
+        layout!(ConsumableEntry, 16, 4, [
+            item_id: 0, label_hash: 4, spell_row: 8, base_item: 10, stack_count: 12, kind: 14,
+            dc: 15,
+        ]),
+        layout!(RoundAnimResult, 16, 4, [
+            swing_row: 0, answer_row: 2, hit_ms: 4, round_kind: 6, anim_phase: 7,
+            acting_remaining_ms: 8, acting_row: 12, pad: 14,
+        ]),
+        layout!(ScriptQueueHead, 40, 8, [
+            target_id: 0, target_pos: 4, param_a: 16, param_b: 20, spell_or_feat_row: 24,
+            queue_len: 26, kind: 28, flags: 29, pad: 30, started_ms: 32,
+        ]),
+        layout!(ModSettingHeader, 16, 4, [
+            kind: 0, pad: 1, int_or_bits: 4, text_len: 8, reserved: 12,
+        ]),
+        layout!(SimCmdHeader, 4, 2, [kind: 0, flags: 2]),
+        layout!(SimCmdDealCombatBlow, 40, 4, [
+            kind: 0, flags: 2, attacker: 4, target: 8, damage: 12, roll_bonus: 16, target_dc: 18,
+            damage_type: 20, outcome: 21, delivery: 22, roll_d20: 23, shield_drain: 24, pad: 26,
+            reserved: 28,
+        ]),
+        layout!(SimCmdPlayCombatExchange, 24, 4, [
+            kind: 0, flags: 2, attacker: 4, target: 8, swing_row: 12, answer_row: 14, hit_ms: 16,
+            duration_ms: 18, bolt_style: 20, bolt_color: 21, pad: 22,
+        ]),
+        layout!(SimCmdStartCastPower, 28, 4, [
+            kind: 0, flags: 2, caster: 4, target: 8, target_pos: 12, spell_row: 24, pad: 26,
+        ]),
+        layout!(SimCmdUseConsumable, 20, 4, [
+            kind: 0, flags: 2, actor: 4, target: 8, item_id: 12, spell_row: 16, pad: 18,
+        ]),
+        layout!(SimCmdSetNavGoal, 28, 4, [
+            kind: 0, flags: 2, actor: 4, target: 8, point_m: 12, range_m: 24,
+        ]),
+        layout!(SimCmdCancelNavGoal, 8, 4, [kind: 0, flags: 2, actor: 4]),
+        layout!(SimCmdForceLeap, 16, 4, [kind: 0, flags: 2, actor: 4, target: 8, range_m: 12]),
+        layout!(SimCmdAdvanceScriptAction, 12, 4, [
+            kind: 0, flags: 2, actor: 4, status: 8, pad: 9,
+        ]),
+        layout!(SimCmdFireScriptEvent, 24, 4, [
+            kind: 0, flags: 2, actor: 4, event_kind: 8, spell_row: 10, user_event_number: 12,
+            other: 16, perception: 20, pad: 21,
+        ]),
+        layout!(SimCmdSetFighterTarget, 12, 4, [kind: 0, flags: 2, actor: 4, target: 8]),
+        layout!(SimCmdSetCombatUntil, 16, 8, [kind: 0, flags: 2, actor: 4, until_ms: 8]),
+        layout!(SimCmdSwitchWeaponSet, 8, 4, [kind: 0, flags: 2, actor: 4]),
+        layout!(SimCmdApplyTempRoundMod, 32, 8, [
+            kind: 0, flags: 2, actor: 4, expires_ms: 8, ac_delta: 16, attack_delta: 18,
+            save_delta: 20, shield_delta: 22, damage_delta: 24, attacks_delta: 26, reserved: 28,
+        ]),
+        layout!(SimCmdEmitCombatLog, 44, 4, [
+            kind: 0, flags: 2, actor: 4, target: 8, strref_or_key: 12, category: 16, pad: 18,
+            args: 20,
+        ]),
+        layout!(SimCmdEmitFloatingFeedback, 20, 4, [
+            kind: 0, flags: 2, entity: 4, strref_or_key: 8, value: 12, feedback_kind: 16, pad: 18,
+        ]),
+        layout!(SimCmdRequestPause, 8, 2, [
+            kind: 0, flags: 2, reason_tag: 4, caller_seat: 6, pad: 7,
+        ]),
+        layout!(SimCmdEmitModNotice, 12, 2, [
+            kind: 0, flags: 2, seat: 4, pad0: 5, tag: 6, payload_len: 8, pad1: 10,
         ]),
     ];
     for row in rows {

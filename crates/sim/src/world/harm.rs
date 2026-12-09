@@ -1180,12 +1180,24 @@ pub(super) fn hurt(
                     clock.time_ms,
                 );
             }
-            assessed.damage -= items::absorb_with_rules(
-                &mut fighting.0.pack,
-                assessed.damage_type.map(usize::from),
-                assessed.damage,
-                rulebook,
-            );
+            // A `[sim]` mod that applied the target's shield itself said how
+            // much the shield took. The shield loses that many points and
+            // the blow keeps its damage.
+            match hit.source.mod_mitigated() {
+                Some(drain) => {
+                    if let Some(shield) = fighting.0.pack.shield.as_mut() {
+                        shield.drain(drain);
+                    }
+                }
+                None => {
+                    assessed.damage -= items::absorb_with_rules(
+                        &mut fighting.0.pack,
+                        assessed.damage_type.map(usize::from),
+                        assessed.damage,
+                        rulebook,
+                    );
+                }
+            }
             assessed.damage -= fighting.0.pack.soak(assessed.damage);
             let guard = fighting.0.force;
             // JA's damage prevention stands in for Force Aura, Force Shield

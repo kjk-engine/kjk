@@ -71,12 +71,61 @@ pub const ABI_VERSION_V4: u32 = 4;
 /// Phase 3.5 / PR 4.1 sim ABI version (`kjk_move_tick`), accepted for backwards compatibility.
 pub const ABI_VERSION_V5: u32 = 5;
 
-/// Current sim mod ABI version (PR 4.5): adds `kjk_on_save_upgrade`,
-/// `kjk_service_call`, `kjk_on_event`, `service_io_buffer`, pure `record_get`,
-/// and cold-only `ColdCx` host imports.
-/// The host accepts `ABI_VERSION_V3` (3), `ABI_VERSION_V4` (4),
-/// `ABI_VERSION_V5` (5), and `ABI_VERSION` (6).
-pub const ABI_VERSION: u32 = 6;
+/// Phase 4.5 / PR 4.5 sim ABI version, accepted for backwards compatibility.
+pub const ABI_VERSION_V6: u32 = 6;
+
+/// Current sim mod ABI version (PR 5.2): adds `kjk_combat_tick`,
+/// `kjk_on_mode_change`, `"kjk_sim"` deterministic host query imports,
+/// per-mod sim PRNG, typed mod settings, and validated `SimCmd` emission.
+/// The host accepts `ABI_VERSION_V3` (3) through `ABI_VERSION` (7).
+pub const ABI_VERSION: u32 = 7;
+
+/// The module name for Sim ABI v7 deterministic host queries and `SimCmd`s.
+pub const SIM_IMPORT_MODULE: &str = "kjk_sim";
+
+/// `"kjk_sim"` deterministic host query & command imports (ABI v7).
+pub const IMPORT_LIST_ACTIVE_COMBATANTS: &str = "list_active_combatants";
+pub const IMPORT_READ_ACTOR_SUMMARY: &str = "read_actor_summary";
+pub const IMPORT_READ_COMBAT_SHEET: &str = "read_combat_sheet";
+pub const IMPORT_HAS_FEAT: &str = "has_feat";
+pub const IMPORT_HAS_POWER: &str = "has_power";
+pub const IMPORT_QUERY_INVENTORY_CONSUMABLES: &str = "query_inventory_consumables";
+pub const IMPORT_CHECK_RELATION: &str = "check_relation";
+pub const IMPORT_HAS_LOS: &str = "has_los";
+pub const IMPORT_DISTANCE_M: &str = "distance_m";
+pub const IMPORT_QUERY_ROUND_ANIM: &str = "query_round_anim";
+pub const IMPORT_READ_SCRIPT_QUEUE_HEAD: &str = "read_script_queue_head";
+pub const IMPORT_READ_COMPONENT: &str = "read_component";
+/// `write_component(entity_id, comp_index, bytes_ptr, len) -> i32` sets the
+/// calling mod's own component on a character. A `len` of 0 sets a
+/// zero-size component, and a negative `len` removes the row. It returns 0,
+/// or `SIM_ERR_NOT_FOUND` for an id that names no character.
+pub const IMPORT_WRITE_COMPONENT: &str = "write_component";
+pub const IMPORT_RNG_NEXT_U32: &str = "rng_next_u32";
+pub const IMPORT_READ_MOD_SETTING: &str = "read_mod_setting";
+pub const IMPORT_EMIT_SIM_CMD: &str = "emit_sim_cmd";
+
+/// Explicit high deterministic fuel budget for one `kjk_combat_tick` call (ABI v7).
+pub const COMBAT_TICK_FUEL: u64 = 4_000_000;
+/// Maximum validated `SimCmd`s one mod may emit in a single hook invocation.
+pub const MAX_SIM_CMDS_PER_TICK: usize = 128;
+/// Deterministic fuel charged per lightweight `"kjk_sim"` query hostcall.
+pub const FUEL_SIM_QUERY: u64 = 25;
+/// Deterministic fuel charged per sheet / inventory `"kjk_sim"` query hostcall.
+pub const FUEL_SIM_SHEET_QUERY: u64 = 100;
+/// Deterministic fuel charged per LOS raycast `"kjk_sim"` hostcall.
+pub const FUEL_SIM_LOS_QUERY: u64 = 75;
+/// Deterministic fuel charged per `emit_sim_cmd` hostcall.
+pub const FUEL_SIM_CMD: u64 = 50;
+
+/// Negative status codes returned by `"kjk_sim"` hostcalls.
+pub const SIM_ERR_UNAVAILABLE: i32 = -1;
+pub const SIM_ERR_NOT_FOUND: i32 = -2;
+pub const SIM_ERR_INVALID_PTR: i32 = -3;
+pub const SIM_ERR_PERMISSION: i32 = -4;
+pub const SIM_ERR_LIMIT: i32 = -5;
+pub const SIM_ERR_INVALID_CMD: i32 = -6;
+pub const SIM_ERR_PAUSED_FORBIDDEN: i32 = -7;
 
 /// Pure import (available in both hot and cold hooks): read an immutable
 /// custom record pack entry by 64-bit `TagId` + key string.
@@ -363,6 +412,15 @@ pub const EXPORT_ON_EVENT: &str = "kjk_on_event";
 
 /// Dedicated service RPC I/O buffer export returning `*mut u8` of `SERVICE_IO_BYTES` (8,320 B, ABI v6).
 pub const EXPORT_SERVICE_IO: &str = "service_io_buffer";
+
+/// Authority-only combat tick hook (`kjk_combat_tick(ctx_ptr, dt_ms) -> i32`, ABI v7).
+/// Runs in `Stage::ModCombat` only for loaded mods that declare `[capabilities].sim_replace`
+/// and whose `"combat.action"` stage is active in `ActiveSimModes`.
+pub const EXPORT_COMBAT_TICK: &str = "kjk_combat_tick";
+
+/// Authority-only mode switch hook (`kjk_on_mode_change(ctx_ptr, is_active) -> i32`, ABI v7).
+/// Runs in `Stage::ModModeSwitch` only when the mod transitions active <-> inactive.
+pub const EXPORT_ON_MODE_CHANGE: &str = "kjk_on_mode_change";
 
 /// The size of a mod's I/O buffer in bytes. A call of the enemy tactic hook
 /// takes 1,116 bytes, and a call of the status hook with

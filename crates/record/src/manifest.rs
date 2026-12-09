@@ -709,7 +709,7 @@ fn tsl_patch_option_affects_sim(
 }
 
 /// The hook functions a WASM mod may export, as `[wasm.hooks]` names them.
-pub const WASM_HOOKS: [&str; 11] = [
+pub const WASM_HOOKS: [&str; 13] = [
     mod_abi::wasm::EXPORT_DAMAGE,
     mod_abi::wasm::EXPORT_STATUS,
     mod_abi::wasm::EXPORT_POWER,
@@ -721,7 +721,60 @@ pub const WASM_HOOKS: [&str; 11] = [
     mod_abi::wasm::EXPORT_SAVE_UPGRADE,
     mod_abi::wasm::EXPORT_SERVICE_CALL,
     mod_abi::wasm::EXPORT_ON_EVENT,
+    mod_abi::wasm::EXPORT_COMBAT_TICK,
+    mod_abi::wasm::EXPORT_ON_MODE_CHANGE,
 ];
+
+/// Declared type of a mod setting (`[settings.<key>]`, PR 5.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModSettingKind {
+    Bool,
+    Int,
+    Float,
+    String,
+    Choice,
+}
+
+/// Default or configured value of a mod setting (`[settings.<key>]`, PR 5.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ModSettingValue {
+    Bool(bool),
+    Int(i32),
+    /// Canonical IEEE-754 `f32` bit pattern (`-0.0 -> +0.0`, NaN rejected at parse time).
+    Float(u32),
+    String(String),
+    Choice(String),
+}
+
+impl ModSettingValue {
+    /// Constructs a canonicalized `ModSettingValue::Float`.
+    pub fn float(v: f32) -> Self {
+        let bits = if v == 0.0 { 0 } else { v.to_bits() };
+        Self::Float(bits)
+    }
+
+    /// Returns the `f32` value when this is `ModSettingValue::Float`.
+    pub fn as_f32(&self) -> Option<f32> {
+        match *self {
+            Self::Float(bits) => Some(f32::from_bits(bits)),
+            _ => None,
+        }
+    }
+}
+
+/// One typed setting declared in `[settings.<key>]` of `mod.toml` (PR 5.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModSettingSpec {
+    pub key: String,
+    pub kind: ModSettingKind,
+    pub default: ModSettingValue,
+    pub choices: Vec<String>,
+    pub label: String,
+    pub description: String,
+    pub sim_relevant: bool,
+}
 
 /// Declared byte layout of a mod component (`[components.<id>]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -1052,6 +1105,8 @@ pub struct ModManifest {
     pub scripts: Option<ScriptsSection>,
     /// The built-in simulation stages the mod replaces (`[sim]`, PR 5.1).
     pub sim: Option<SimSection>,
+    /// Typed settings declared in `[settings.<key>]` in declaration order (PR 5.2).
+    pub settings: Vec<ModSettingSpec>,
 }
 
 impl ModManifest {
@@ -1077,6 +1132,7 @@ impl ModManifest {
                     | "kv"
                     | "scripts"
                     | "sim"
+                    | "settings"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -1485,6 +1541,11 @@ impl ModManifest {
             ));
         }
 
+        let settings = match doc.get("settings") {
+            None => Vec::new(),
+            Some(item) => settings_section(item)?,
+        };
+
         Ok(ModManifest {
             id,
             name,
@@ -1514,6 +1575,7 @@ impl ModManifest {
             kv,
             scripts,
             sim,
+            settings,
         })
     }
 
@@ -2239,6 +2301,197 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
         });
     }
     Ok(out)
+}
+
+/// The most `[settings.<key>]` tables one mod declares.
+pub const MAX_MOD_SETTINGS: usize = 64;
+/// The most `choices` one `[settings.<key>]` of kind `"choice"` lists.
+pub const MAX_SETTING_CHOICES: usize = 64;
+/// The longest text, in bytes, of a setting's string default or of one of
+/// its choices.
+pub const MAX_SETTING_TEXT_BYTES: usize = 256;
+
+fn settings_section(item: &Item) -> Result<Vec<ModSettingSpec>, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[settings]` must be a table".to_string())?;
+    if tbl.len() > MAX_MOD_SETTINGS {
+        return Err(format!(
+            "mod.toml `[settings]` declares {} settings, more than the {MAX_MOD_SETTINGS} allowed",
+            tbl.len()
+        ));
+    }
+    let mut out = Vec::new();
+    for (raw_key, entry) in tbl.iter() {
+        let key = validate_mod_id(raw_key)?;
+        let section = format!("[settings.{key}]");
+        let sub = entry
+            .as_table_like()
+            .ok_or_else(|| format!("mod.toml `{section}` must be a table"))?;
+        for (k, _) in sub.iter() {
+            if !matches!(
+                k,
+                "kind"
+                    | "type"
+                    | "default"
+                    | "choices"
+                    | "label"
+                    | "name"
+                    | "description"
+                    | "help"
+                    | "sim_relevant"
+            ) {
+                return Err(format!("unknown key `{k}` in `{section}`"));
+            }
+        }
+        for (key, alias) in [("kind", "type"), ("label", "name"), ("description", "help")] {
+            if sub.contains_key(key) && sub.contains_key(alias) {
+                return Err(format!(
+                    "mod.toml `{section}` sets both `{key}` and `{alias}`, which name the same value"
+                ));
+            }
+        }
+        let kind_raw = sub
+            .get("kind")
+            .or_else(|| sub.get("type"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .ok_or_else(|| format!("mod.toml `{section}` missing string `kind` (or `type`)"))?;
+        let kind = match kind_raw {
+            "bool" => ModSettingKind::Bool,
+            "int" | "i32" => ModSettingKind::Int,
+            "float" | "f32" => ModSettingKind::Float,
+            "string" | "str" => ModSettingKind::String,
+            "choice" | "enum" => ModSettingKind::Choice,
+            other => {
+                return Err(format!(
+                    "mod.toml `{section}.kind` has unknown value {other:?} (expected \"bool\", \"int\", \"float\", \"string\", or \"choice\")"
+                ));
+            }
+        };
+        let choices = optional_str_array(sub, "choices", &section, false)?;
+        if kind != ModSettingKind::Choice && !choices.is_empty() {
+            return Err(format!(
+                "mod.toml `{section}` specifies `choices`, which is only valid for kind = \"choice\""
+            ));
+        }
+        if kind == ModSettingKind::Choice && choices.is_empty() {
+            return Err(format!(
+                "mod.toml `{section}` with kind = \"choice\" requires a non-empty `choices` array"
+            ));
+        }
+        if choices.len() > MAX_SETTING_CHOICES {
+            return Err(format!(
+                "mod.toml `{section}` lists {} choices, more than the {MAX_SETTING_CHOICES} allowed",
+                choices.len()
+            ));
+        }
+        for (at, choice) in choices.iter().enumerate() {
+            setting_text(choice, &section, "choices")?;
+            if choices[..at].contains(choice) {
+                return Err(format!(
+                    "mod.toml `{section}.choices` lists {choice:?} more than once"
+                ));
+            }
+        }
+        let default_item = sub
+            .get("default")
+            .ok_or_else(|| format!("mod.toml `{section}` missing required `default` value"))?;
+        let default = match kind {
+            ModSettingKind::Bool => ModSettingValue::Bool(
+                default_item
+                    .as_bool()
+                    .ok_or_else(|| format!("mod.toml `{section}.default` must be a boolean"))?,
+            ),
+            ModSettingKind::Int => {
+                let raw = default_item
+                    .as_integer()
+                    .ok_or_else(|| format!("mod.toml `{section}.default` must be an integer"))?;
+                let val = i32::try_from(raw)
+                    .map_err(|_| format!("mod.toml `{section}.default` out of i32 range: {raw}"))?;
+                ModSettingValue::Int(val)
+            }
+            ModSettingKind::Float => {
+                let raw = default_item
+                    .as_float()
+                    .or_else(|| default_item.as_integer().map(|i| i as f64))
+                    .ok_or_else(|| format!("mod.toml `{section}.default` must be a number"))?;
+                let f = raw as f32;
+                if !f.is_finite() {
+                    return Err(format!(
+                        "mod.toml `{section}.default` must be a finite float"
+                    ));
+                }
+                ModSettingValue::float(f)
+            }
+            ModSettingKind::String => ModSettingValue::String(
+                setting_text(
+                    default_item
+                        .as_str()
+                        .ok_or_else(|| format!("mod.toml `{section}.default` must be a string"))?,
+                    &section,
+                    "default",
+                )?
+                .to_string(),
+            ),
+            ModSettingKind::Choice => {
+                let chosen = default_item
+                    .as_str()
+                    .ok_or_else(|| format!("mod.toml `{section}.default` must be a string"))?
+                    .to_string();
+                if !choices.iter().any(|c| c == &chosen) {
+                    return Err(format!(
+                        "mod.toml `{section}.default` ({chosen:?}) must be one of `choices`"
+                    ));
+                }
+                ModSettingValue::Choice(chosen)
+            }
+        };
+        let label = match sub.get("label").or_else(|| sub.get("name")) {
+            None => key.clone(),
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| format!("mod.toml `{section}.label` must be a string"))?
+                .trim()
+                .to_string(),
+        };
+        let description = match sub.get("description").or_else(|| sub.get("help")) {
+            None => String::new(),
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| format!("mod.toml `{section}.description` must be a string"))?
+                .trim()
+                .to_string(),
+        };
+        let sim_relevant = match sub.get("sim_relevant") {
+            None => true,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| format!("mod.toml `{section}.sim_relevant` must be a boolean"))?,
+        };
+        out.push(ModSettingSpec {
+            key,
+            kind,
+            default,
+            choices,
+            label,
+            description,
+            sim_relevant,
+        });
+    }
+    Ok(out)
+}
+
+/// `text` when it is no longer than `MAX_SETTING_TEXT_BYTES`, else the
+/// error for `section.field`.
+fn setting_text<'t>(text: &'t str, section: &str, field: &str) -> Result<&'t str, String> {
+    if text.len() > MAX_SETTING_TEXT_BYTES {
+        return Err(format!(
+            "mod.toml `{section}.{field}` is {} bytes long, more than the {MAX_SETTING_TEXT_BYTES} allowed",
+            text.len()
+        ));
+    }
+    Ok(text)
 }
 
 fn validate_id_list(items: Vec<String>) -> Result<Vec<String>, String> {

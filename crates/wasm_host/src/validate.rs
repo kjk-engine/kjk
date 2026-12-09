@@ -3,10 +3,16 @@
 use std::collections::BTreeSet;
 
 use mod_abi::wasm::{
-    EXPORT_ABI_VERSION, EXPORT_ACTION, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_INIT,
-    EXPORT_IO, EXPORT_MEMORY, EXPORT_MOVE_TICK, EXPORT_ON_EVENT, EXPORT_POWER, EXPORT_SABER_MOVE,
-    EXPORT_SAVE_UPGRADE, EXPORT_SERVICE_CALL, EXPORT_SERVICE_IO, EXPORT_STATUS, EXPORT_TACTIC,
-    IMPORT_ATAN2_DEG, IMPORT_MODULE, IMPORT_SIN_COS, IMPORT_SIN_COS_DEG,
+    EXPORT_ABI_VERSION, EXPORT_ACTION, EXPORT_COMBAT_TICK, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE,
+    EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY, EXPORT_MOVE_TICK, EXPORT_ON_EVENT,
+    EXPORT_ON_MODE_CHANGE, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_SAVE_UPGRADE,
+    EXPORT_SERVICE_CALL, EXPORT_SERVICE_IO, EXPORT_STATUS, EXPORT_TACTIC, IMPORT_ATAN2_DEG,
+    IMPORT_CHECK_RELATION, IMPORT_DISTANCE_M, IMPORT_EMIT_SIM_CMD, IMPORT_HAS_FEAT, IMPORT_HAS_LOS,
+    IMPORT_HAS_POWER, IMPORT_LIST_ACTIVE_COMBATANTS, IMPORT_MODULE,
+    IMPORT_QUERY_INVENTORY_CONSUMABLES, IMPORT_QUERY_ROUND_ANIM, IMPORT_READ_ACTOR_SUMMARY,
+    IMPORT_READ_COMBAT_SHEET, IMPORT_READ_COMPONENT, IMPORT_READ_MOD_SETTING,
+    IMPORT_READ_SCRIPT_QUEUE_HEAD, IMPORT_RNG_NEXT_U32, IMPORT_SIN_COS, IMPORT_SIN_COS_DEG,
+    IMPORT_WRITE_COMPONENT, SIM_IMPORT_MODULE,
 };
 use wasmparser::types::{EntityType, TypesRef};
 use wasmparser::{
@@ -43,7 +49,7 @@ pub const MOST_FUNCTIONS: u32 = 20_000;
 pub const MOST_EXPORTED_MUTABLE_GLOBALS: u32 = 16;
 
 /// The hook functions a module may export.
-pub(crate) const HOOK_EXPORTS: [&str; 11] = [
+pub(crate) const HOOK_EXPORTS: [&str; 13] = [
     EXPORT_DAMAGE,
     EXPORT_STATUS,
     EXPORT_POWER,
@@ -55,6 +61,8 @@ pub(crate) const HOOK_EXPORTS: [&str; 11] = [
     EXPORT_SAVE_UPGRADE,
     EXPORT_SERVICE_CALL,
     EXPORT_ON_EVENT,
+    EXPORT_COMBAT_TICK,
+    EXPORT_ON_MODE_CHANGE,
 ];
 
 /// The index of each hook function in `HOOK_EXPORTS`.
@@ -72,9 +80,11 @@ pub(crate) mod hook {
     pub const SERVICE_CALL: usize = 9;
     #[allow(dead_code)]
     pub const ON_EVENT: usize = 10;
+    pub const COMBAT_TICK: usize = 11;
+    pub const ON_MODE_CHANGE: usize = 12;
 }
 
-/// The imports a module may name, each with its parameters and results.
+/// The imports a module may name from `kjk`, each with its parameters and results.
 const IMPORTS: [(&str, &[ValType], &[ValType]); 3] = [
     (IMPORT_SIN_COS_DEG, &[ValType::F32], &[ValType::I64]),
     (IMPORT_SIN_COS, &[ValType::F32], &[ValType::I64]),
@@ -82,6 +92,93 @@ const IMPORTS: [(&str, &[ValType], &[ValType]); 3] = [
         IMPORT_ATAN2_DEG,
         &[ValType::F32, ValType::F32],
         &[ValType::F32],
+    ),
+];
+
+/// The deterministic `"kjk_sim"` imports an ABI v7 module may name.
+const SIM_IMPORTS: [(&str, &[ValType], &[ValType]); 16] = [
+    (
+        IMPORT_LIST_ACTIVE_COMBATANTS,
+        &[ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        IMPORT_READ_ACTOR_SUMMARY,
+        &[ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        IMPORT_READ_COMBAT_SHEET,
+        &[ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        IMPORT_HAS_FEAT,
+        &[ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        IMPORT_HAS_POWER,
+        &[ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        IMPORT_QUERY_INVENTORY_CONSUMABLES,
+        &[ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        IMPORT_CHECK_RELATION,
+        &[ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        IMPORT_HAS_LOS,
+        &[ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        IMPORT_DISTANCE_M,
+        &[ValType::I32, ValType::I32],
+        &[ValType::F32],
+    ),
+    (
+        IMPORT_QUERY_ROUND_ANIM,
+        &[
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+        ],
+        &[ValType::I32],
+    ),
+    (
+        IMPORT_READ_SCRIPT_QUEUE_HEAD,
+        &[ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        IMPORT_READ_COMPONENT,
+        &[ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        IMPORT_WRITE_COMPONENT,
+        &[ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (IMPORT_RNG_NEXT_U32, &[], &[ValType::I32]),
+    (
+        IMPORT_READ_MOD_SETTING,
+        &[ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        IMPORT_EMIT_SIM_CMD,
+        &[ValType::I32, ValType::I32],
+        &[ValType::I32],
     ),
 ];
 
@@ -98,8 +195,16 @@ const REQUIRED_FUNCTIONS: [(&str, &[ValType], &[ValType]); 3] = [
 /// and the output's address and length.
 pub(crate) const HOOK_PARAMS: [ValType; 4] = [ValType::I32; 4];
 
+/// The parameters of ABI v7 2-argument hooks (`kjk_combat_tick`, `kjk_on_mode_change`).
+pub(crate) const V7_HOOK_PARAMS: [ValType; 2] = [ValType::I32; 2];
+
 /// The result of every hook function: 0 for success.
 pub(crate) const HOOK_RESULTS: [ValType; 1] = [ValType::I32];
+
+/// Whether `name` is an ABI v7 2-argument hook (`(i32, i32) -> i32`).
+pub(crate) fn is_v7_two_arg_hook(name: &str) -> bool {
+    matches!(name, EXPORT_COMBAT_TICK | EXPORT_ON_MODE_CHANGE)
+}
 
 /// A module that passed `validate`.
 #[derive(Clone)]
@@ -108,6 +213,7 @@ pub struct Validated {
     pub(crate) bytes: Vec<u8>,
     pub(crate) digest: [u8; 32],
     pub(crate) hooks: Vec<&'static str>,
+    pub(crate) uses_sim_v7_imports: bool,
 }
 
 impl Validated {
@@ -163,13 +269,20 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
         .map_err(|error| invalid(format!("it is not valid WebAssembly: {error}")))?;
     let types = types.as_ref();
 
+    let mut uses_sim_v7_imports = false;
     for (module, name, ty) in types.core_imports().into_iter().flatten() {
-        let allowed = IMPORTS.iter().any(|(import, params, results)| {
+        let allowed_trig = IMPORTS.iter().any(|(import, params, results)| {
             module == IMPORT_MODULE && name == *import && is_func(&types, ty, params, results)
         });
-        if !allowed {
+        let allowed_sim = SIM_IMPORTS.iter().any(|(import, params, results)| {
+            module == SIM_IMPORT_MODULE && name == *import && is_func(&types, ty, params, results)
+        });
+        if allowed_sim {
+            uses_sim_v7_imports = true;
+        }
+        if !allowed_trig && !allowed_sim {
             return Err(invalid(format!(
-                "it imports `{module}.{name}`, and a mod may import only the trig functions of `{IMPORT_MODULE}`"
+                "it imports `{module}.{name}`, and a mod may import only the trig functions of `{IMPORT_MODULE}` or ABI v7 queries of `{SIM_IMPORT_MODULE}`"
             )));
         }
     }
@@ -280,12 +393,17 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
     }
     let mut hooks = Vec::new();
     for name in HOOK_EXPORTS {
+        let want_params: &[ValType] = if is_v7_two_arg_hook(name) {
+            &V7_HOOK_PARAMS
+        } else {
+            &HOOK_PARAMS
+        };
         match export(name) {
             None => {}
-            Some(ty) if is_func(&types, ty, &HOOK_PARAMS, &HOOK_RESULTS) => hooks.push(name),
+            Some(ty) if is_func(&types, ty, want_params, &HOOK_RESULTS) => hooks.push(name),
             Some(_) => {
                 return Err(invalid(format!(
-                    "its hook function `{name}` does not have the type {HOOK_PARAMS:?} -> {HOOK_RESULTS:?}"
+                    "its hook function `{name}` does not have the type {want_params:?} -> {HOOK_RESULTS:?}"
                 )));
             }
         }
@@ -308,6 +426,7 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
         bytes: bytes.to_vec(),
         digest: *blake3::hash(bytes).as_bytes(),
         hooks,
+        uses_sim_v7_imports,
     })
 }
 

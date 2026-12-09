@@ -24,7 +24,7 @@
 //!   combat runs or a mod replaces it, and the mods' combat stage runs after
 //!   that.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
@@ -61,18 +61,45 @@ pub struct ActiveSimModes {
     combat_action: bool,
     combat_ai: bool,
     ground_nav: bool,
+    /// `sim_mod_index` values for which `kjk_on_mode_change(is_active = 1)`
+    /// has already been delivered in this world lifetime. Not serialized:
+    /// restored worlds at `tick > 0` seed this to the already-active specs so
+    /// rollback/load never fires spurious transitions, while fresh worlds at
+    /// `tick == 0` start empty so initially-active mods receive their initial
+    /// `kjk_on_mode_change(1)` once.
+    notified_active: BTreeSet<u16>,
 }
 
 impl ActiveSimModes {
     /// The modes of a world whose snapshot lists `active`, with the
     /// profile's `[sim]` sections `specs`.
     pub fn new(active: Vec<u16>, specs: &[SimModeSpec]) -> Self {
+        Self::new_at_tick(active, specs, 0)
+    }
+
+    /// Like [`Self::new`], seeding `notified_active` from already-active specs
+    /// when `tick > 0` (snapshot restore / rollback) so `kjk_on_mode_change`
+    /// only fires on genuine active <-> inactive transitions.
+    pub fn new_at_tick(active: Vec<u16>, specs: &[SimModeSpec], tick: u64) -> Self {
         let mut modes = ActiveSimModes {
             active,
             ..ActiveSimModes::default()
         };
         modes.refresh(specs);
+        if tick > 0 {
+            modes.seed_notified(specs);
+        }
         modes
+    }
+
+    /// Marks every currently-active spec in `specs` as already notified.
+    pub fn seed_notified(&mut self, specs: &[SimModeSpec]) {
+        self.notified_active.clear();
+        for spec in specs {
+            if !spec.switchable || self.active.binary_search(&spec.mod_index).is_ok() {
+                self.notified_active.insert(spec.mod_index);
+            }
+        }
     }
 
     /// Works out again which stages the active mods replace. A listed
@@ -180,51 +207,102 @@ pub(super) fn combat_action_live(modes: Res<ActiveSimModes>) -> bool {
 /// module documentation). It runs in every step that runs and in every
 /// zero-time step. A client's predicted step takes no switch: the host's
 /// snapshot brings it.
-#[allow(clippy::type_complexity)]
-pub(super) fn mode_switch(
-    clock: Res<Clock>,
-    inputs: Res<Inputs>,
-    hooks: Res<Hooks>,
-    mut modes: ResMut<ActiveSimModes>,
-    mut fighters: Query<&mut Fighting>,
-    mut bolts: Query<&mut Lifetime, With<Bolt>>,
-) {
-    let specs = &hooks.sim_modes;
+pub(super) fn mode_switch(world: &mut World) {
+    let clock_reason = world.resource::<Clock>().reason;
+    let now = world.resource::<Clock>().time_ms;
+    let tick = world.resource::<Clock>().tick;
+    let paused = world
+        .resource::<super::party::PartyState>()
+        .paused_by
+        .is_some();
+    let specs: Vec<SimModeSpec> = world.resource::<Hooks>().sim_modes.clone();
     if specs.is_empty() {
+        let mut modes = world.resource_mut::<ActiveSimModes>();
         // No `[sim]` mod: nothing is replaced, whatever the snapshot lists.
         if modes.combat_action || modes.combat_ai || modes.ground_nav {
-            modes.refresh(specs);
+            modes.refresh(&specs);
         }
+        modes.notified_active.clear();
         return;
     }
-    let before = modes.combat_action;
-    if clock.reason != super::StepReason::Predict {
-        for (seat, action) in inputs.0.actions() {
-            let Action::SetModMode { mod_index, active } = *action else {
-                continue;
-            };
-            if *seat != super::LEADER_SEAT {
-                continue;
-            }
-            let Some(spec) = specs
+    let actions: Vec<(Seat, u16, bool)> = if clock_reason != super::StepReason::Predict {
+        world
+            .resource::<Inputs>()
+            .0
+            .actions()
+            .iter()
+            .filter_map(|(seat, action)| {
+                let Action::SetModMode { mod_index, active } = *action else {
+                    return None;
+                };
+                (*seat == super::LEADER_SEAT).then_some((*seat, mod_index, active))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let (combat_changed, transitions) = {
+        let mut modes = world.resource_mut::<ActiveSimModes>();
+        let before_combat = modes.combat_action;
+        let mut switched = BTreeSet::new();
+        for (_, mod_index, active) in actions {
+            if let Some(spec) = specs
                 .iter()
                 .find(|spec| spec.mod_index == mod_index && spec.switchable)
-            else {
-                continue;
-            };
-            modes.set(spec, active, specs);
+            {
+                modes.set(spec, active, &specs);
+                switched.insert(mod_index);
+            }
         }
-    }
-    modes.refresh(specs);
-    if modes.combat_action != before {
-        for mut fighting in &mut fighters {
+        modes.refresh(&specs);
+        let combat_changed = modes.combat_action != before_combat;
+        let mut transitions: Vec<(u16, bool, bool)> = Vec::new();
+        if clock_reason != super::StepReason::Predict {
+            let is_initial_tick = tick <= 1;
+            // First emit deactivations (active -> inactive), then activations
+            // (inactive -> active), in ascending `mod_index` order so switching
+            // between two mutually exclusive mods always cleans up the outgoing
+            // mod before initializing the incoming mod.
+            for spec in &specs {
+                let now_active = modes.spec_active(spec);
+                let was_notified = modes.notified_active.contains(&spec.mod_index);
+                if was_notified && !now_active {
+                    modes.notified_active.remove(&spec.mod_index);
+                    transitions.push((spec.mod_index, false, false));
+                }
+            }
+            for spec in &specs {
+                let now_active = modes.spec_active(spec);
+                let was_notified = modes.notified_active.contains(&spec.mod_index);
+                if !was_notified && now_active {
+                    modes.notified_active.insert(spec.mod_index);
+                    // A mode active as the world starts is initial: a mod
+                    // that is not switchable, or one the profile turned on.
+                    // A player's switch in the same step is not.
+                    let initial = is_initial_tick && !switched.contains(&spec.mod_index);
+                    transitions.push((spec.mod_index, true, initial));
+                }
+            }
+        }
+        (combat_changed, transitions)
+    };
+
+    if combat_changed {
+        let mut fighters = world.query::<&mut Fighting>();
+        for mut fighting in fighters.iter_mut(world) {
             drop_combat_moves(&mut fighting.0);
         }
         // The bolts in flight belong to the combat that stops: they are
         // gone at the next step that runs (`expire`).
-        for mut life in &mut bolts {
+        let mut bolts = world.query_filtered::<&mut Lifetime, With<Bolt>>();
+        for mut life in bolts.iter_mut(world) {
             life.left_ms = life.left_ms.min(1);
         }
+    }
+
+    if !transitions.is_empty() {
+        super::sim_v7::dispatch_mode_changes(world, &transitions, now, tick, paused);
     }
 }
 
@@ -378,57 +456,7 @@ pub(super) fn paused_actions(world: &mut World) {
     }
 
     // 3. Mod actions whose input declares `pause_policy = "run_zero_dt"`.
-    let has_pause_mod_actions = {
-        let hooks = world.resource::<Hooks>();
-        !hooks.action.is_empty() && !hooks.pause_actions.is_empty()
-    };
-    if !has_pause_mod_actions {
-        return;
-    }
-    let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
-    world.resource_scope(|world, hooks: Mut<Hooks>| {
-        world.resource_scope(|world, mut scripts: Mut<super::scripts::Scripts>| {
-            world.resource_scope(
-                |world, mut components: Mut<crate::components::ModComponentTables>| {
-                    let inputs = world.resource::<Inputs>();
-                    for (seat, action) in &actions {
-                        let Action::Mod {
-                            mod_index,
-                            tag,
-                            payload,
-                        } = action
-                        else {
-                            continue;
-                        };
-                        if !hooks.action_passes_break(*mod_index, *tag) {
-                            continue;
-                        }
-                        let Some(own) = seat_body(&rows, *seat) else {
-                            continue;
-                        };
-                        let actor = super::acting_body(*seat, own, lent);
-                        let target = rows
-                            .iter()
-                            .find(|row| row.id == actor)
-                            .and_then(|row| row.fighter.as_ref()?.target);
-                        let extra = inputs.0.get(*seat).map_or(0, |command| command.extra);
-                        crate::hooks::run_mod_action(
-                            &hooks,
-                            *mod_index,
-                            *tag,
-                            payload,
-                            ObjectId(actor.0),
-                            target.map(|target| ObjectId(target.0)),
-                            extra,
-                            &mut scripts.state,
-                            &mut components,
-                            now,
-                        );
-                    }
-                },
-            );
-        });
-    });
+    super::sim_v7::run_paused_mod_actions(world, &actions, now);
 }
 
 /// One entity as `paused_actions` snapshots it before mutating the world.
@@ -825,7 +853,9 @@ pub(super) fn pre_combat_reset(mut spent: ResMut<super::scripts::Spent>) {
     spent.0.clear();
 }
 
-/// The `[sim]` mods' combat stage (`Stage::ModCombat`). The mods' combat
-/// hooks arrive with the next ABI version (PR 5.2). Until then the stage
-/// does nothing.
-pub(super) fn mod_combat() {}
+/// The `[sim]` mods' combat stage (`Stage::ModCombat`, PR 5.2): dispatches
+/// live `Action::Mod` inputs and invokes `kjk_combat_tick` for active mods
+/// replacing `"combat.action"`.
+pub(super) fn mod_combat(world: &mut World) {
+    super::sim_v7::run_mod_combat_stage(world);
+}

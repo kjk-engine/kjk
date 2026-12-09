@@ -9,6 +9,10 @@
 //! order of their `HookKey`: the priority first, lowest first, then the
 //! mod's load index, then the entry ID.
 
+pub use crate::sim_v7::{
+    CombatTickHook, ModCombatExchangeEntry, ModCombatLogEntry, ModFloatingFeedbackEntry,
+    ModSettingDefault, ModeChangeHook, SimSettingValue, SimV7Host, ValidatedSimCmd,
+};
 pub use mod_abi::*;
 
 /// Where a hook stands in its list. Lists run their hooks in the order of
@@ -380,6 +384,20 @@ pub trait ModAction: Send + Sync {
         _comp_writes: &mut Vec<CompWrite>,
     ) {
         self.on_action(ctx, payload, out);
+    }
+
+    /// Extended ABI v7 variant also exposing deterministic `"kjk_sim"` queries
+    /// and validated `SimCmd` emission (including pause-safe `RunZeroDt` calls).
+    fn on_action_v7(
+        &self,
+        ctx: &ActionCtx,
+        payload: &[u8],
+        comp_rows: &[CompRowRef<'_>],
+        out: &mut EffectCmds,
+        comp_writes: &mut Vec<CompWrite>,
+        _host: &mut dyn SimV7Host,
+    ) {
+        self.on_action_with_components(ctx, payload, comp_rows, out, comp_writes);
     }
 
     /// Drains any discrete mod notices emitted during recent action hook calls.

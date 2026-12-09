@@ -277,7 +277,16 @@ impl SimWorld {
         mod_kv.replace_from_snapshot(&snapshot.mod_kv, &snapshot.authority_kv);
         let deferred_mod_events =
             crate::kv::DeferredModEvents(snapshot.deferred_mod_events.clone());
+        let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
+        mod_settings.register_mod_ids(&hooks.mod_ids);
         world.insert_resource(hooks);
+        world.insert_resource(mod_settings);
+        world.insert_resource(sim_v7::ModNavGoals::default());
+        world.insert_resource(sim_v7::ModWeaponSets::default());
+        world.insert_resource(sim_v7::ModCombatLogBuffer::default());
+        world.insert_resource(sim_v7::ModFloatingFeedbackBuffer::default());
+        world.insert_resource(sim_v7::ModCombatExchangeBuffer::default());
+        world.insert_resource(sim_v7::ModPauseState::default());
         world.insert_resource(mod_components);
         world.insert_resource(mod_kv);
         world.insert_resource(deferred_mod_events);
@@ -357,16 +366,66 @@ impl SimWorld {
     pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
         let descriptors = hooks.components.clone();
         let kv_specs = hooks.kv_specs.clone();
+        let mod_settings_defaults = hooks.mod_settings.clone();
+        let mod_ids = hooks.mod_ids.clone();
         self.world
             .resource_mut::<modes::ActiveSimModes>()
             .refresh(&hooks.sim_modes);
         self.world.insert_resource(hooks);
+        {
+            let mut settings = self.world.resource_mut::<sim_v7::ModSettings>();
+            settings.apply_defaults(&mod_settings_defaults);
+            settings.register_mod_ids(&mod_ids);
+        }
         self.world
             .resource_mut::<crate::components::ModComponentTables>()
             .set_descriptors(descriptors);
         self.world
             .resource_mut::<crate::kv::ModKvStore>()
             .set_specs(kv_specs);
+    }
+
+    /// Runtime typed mod settings (`[settings.<key>]`, PR 5.2).
+    pub fn mod_settings(&self) -> &sim_v7::ModSettings {
+        self.world.resource::<sim_v7::ModSettings>()
+    }
+
+    /// Mutable access to runtime typed mod settings, outside any step (PR 5.2).
+    pub fn mod_settings_mut(&mut self) -> &mut sim_v7::ModSettings {
+        self.world
+            .resource_mut::<sim_v7::ModSettings>()
+            .into_inner()
+    }
+
+    /// Drains structured combat log entries emitted by `SimCmd::EmitCombatLog` (PR 5.2).
+    pub fn take_mod_combat_logs(&mut self) -> Vec<sim_core::hooks::ModCombatLogEntry> {
+        std::mem::take(&mut self.world.resource_mut::<sim_v7::ModCombatLogBuffer>().0)
+    }
+
+    /// Drains structured floating feedback events emitted by `SimCmd::EmitFloatingFeedback` (PR 5.2).
+    pub fn take_mod_floating_feedback(&mut self) -> Vec<sim_core::hooks::ModFloatingFeedbackEntry> {
+        std::mem::take(
+            &mut self
+                .world
+                .resource_mut::<sim_v7::ModFloatingFeedbackBuffer>()
+                .0,
+        )
+    }
+
+    /// Drains combat choreography exchanges emitted by `SimCmd::PlayCombatExchange` (PR 5.2).
+    pub fn take_mod_exchanges(&mut self) -> Vec<sim_core::hooks::ModCombatExchangeEntry> {
+        std::mem::take(
+            &mut self
+                .world
+                .resource_mut::<sim_v7::ModCombatExchangeBuffer>()
+                .0,
+        )
+    }
+
+    /// Reason tag of the latest active mod-requested pause (`SimCmd::RequestPause`), if any.
+    pub fn mod_pause_reason(&self) -> Option<u16> {
+        self.world.resource::<party::PartyState>().paused_by?;
+        self.world.resource::<sim_v7::ModPauseState>().reason_tag
     }
 
     /// The world's mod component tables (Phase 2B.3).
@@ -546,7 +605,10 @@ impl SimWorld {
                 .map_or_else(Default::default, |mods| mods.hooks());
             let descriptors = hooks.components.clone();
             let kv_specs = hooks.kv_specs.clone();
+            let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
+            mod_settings.register_mod_ids(&hooks.mod_ids);
             self.world.insert_resource::<crate::hooks::Hooks>(hooks);
+            self.world.insert_resource(mod_settings);
             self.world
                 .resource_mut::<crate::components::ModComponentTables>()
                 .set_descriptors(descriptors);
@@ -935,11 +997,18 @@ fn populate_resources(
     });
     world.insert_resource(NextId(snapshot.next_id));
     world.insert_resource(NextCell(snapshot.next_cell));
-    let modes = modes::ActiveSimModes::new(
+    let modes = modes::ActiveSimModes::new_at_tick(
         snapshot.active_sim_modes.clone(),
         &world.resource::<crate::hooks::Hooks>().sim_modes,
+        snapshot.tick,
     );
     world.insert_resource(modes);
+    world.insert_resource(sim_v7::ModNavGoals::default());
+    world.insert_resource(sim_v7::ModWeaponSets::default());
+    world.insert_resource(sim_v7::ModCombatLogBuffer::default());
+    world.insert_resource(sim_v7::ModFloatingFeedbackBuffer::default());
+    world.insert_resource(sim_v7::ModCombatExchangeBuffer::default());
+    world.insert_resource(sim_v7::ModPauseState::default());
     world.insert_resource(SeatsHeld(snapshot.seats_held));
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
     world.insert_resource(super::DamageTaken(snapshot.damage_taken));

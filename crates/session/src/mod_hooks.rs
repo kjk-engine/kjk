@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use sim::hooks::HookKey;
 use sim::hooks::{
     ComponentDescriptor, ComponentMirrorRule, ComponentSize, ComponentSync, Hooks, ModHooks,
-    ModInputRange, SimModeSpec,
+    ModInputRange, ModSettingDefault, SimModeSpec, SimSettingValue,
 };
 
 /// One mod input resolved in load order at profile mount (`[inputs.<id>]`).
@@ -665,6 +665,45 @@ pub fn components_digest(components: &[ComponentDescriptor]) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
+/// BLAKE3 digest over the `[settings.<key>]` defaults that change the
+/// simulation (`sim_relevant`), so that co-op peers whose copies of a mod
+/// start with different settings refuse to play together. A setting marked
+/// `sim_relevant = false` only changes what a player sees, so it is left
+/// out. `None` when no setting changes the simulation, so that a profile
+/// without such settings keeps its digest.
+pub fn settings_digest(settings: &[ModSettingDefault]) -> Option<[u8; 32]> {
+    let mut relevant = settings.iter().filter(|s| s.sim_relevant).peekable();
+    relevant.peek()?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-mod-settings-v1\n");
+    let text = |hasher: &mut blake3::Hasher, text: &str| {
+        hasher.update(&(text.len() as u64).to_le_bytes());
+        hasher.update(text.as_bytes());
+    };
+    for s in relevant {
+        hasher.update(&s.mod_index.to_le_bytes());
+        text(&mut hasher, &s.mod_id);
+        text(&mut hasher, &s.key);
+        match &s.default {
+            SimSettingValue::Bool(b) => hasher.update(&[0, u8::from(*b)]),
+            SimSettingValue::Int(i) => hasher.update(&[1]).update(&i.to_le_bytes()),
+            SimSettingValue::Float(bits) => hasher.update(&[2]).update(&bits.to_le_bytes()),
+            SimSettingValue::String(_) => hasher.update(&[3]),
+            SimSettingValue::Choice { index, .. } => {
+                hasher.update(&[4]).update(&index.to_le_bytes())
+            }
+        };
+        if let SimSettingValue::String(value) | SimSettingValue::Choice { value, .. } = &s.default {
+            text(&mut hasher, value);
+        }
+        hasher.update(&(s.choices.len() as u64).to_le_bytes());
+        for choice in &s.choices {
+            text(&mut hasher, choice);
+        }
+    }
+    Some(*hasher.finalize().as_bytes())
+}
+
 /// One WASM mod of a profile, as its `[wasm]` section declares it.
 #[derive(Clone)]
 pub struct WasmMod {
@@ -811,6 +850,8 @@ pub struct ProfileMods {
     mirrors: Vec<ComponentMirrorRule>,
     kv_specs: Vec<sim::KvNamespaceSpec>,
     mod_records: Vec<sim::SavedModRecord>,
+    mod_ids: std::collections::BTreeMap<u32, String>,
+    mod_settings: Vec<ModSettingDefault>,
     mod_feat_rows: std::collections::BTreeMap<u32, Vec<Option<u16>>>,
     motion_require_feat: std::collections::BTreeMap<u32, Option<u16>>,
     motion_require_component: std::collections::BTreeMap<u32, u16>,
@@ -846,6 +887,59 @@ impl ProfileMods {
         self.mod_records = mod_records;
         self
     }
+
+    /// Attaches resolved `[settings.<key>]` defaults to this profile (PR 5.2).
+    pub fn with_mod_settings(mut self, settings: Vec<ModSettingDefault>) -> Self {
+        for s in &settings {
+            self.mod_ids
+                .entry(s.mod_index)
+                .or_insert_with(|| s.mod_id.clone());
+        }
+        self.mod_settings = settings;
+        self
+    }
+}
+
+/// Resolves all `[settings.<key>]` declarations across sim-affecting mods in
+/// `solved` using `sim_indices` (PR 5.2).
+pub fn resolve_settings_with_indices(
+    solved: &[record::SolvedMod],
+    sim_indices: &[(u32, usize)],
+) -> Vec<ModSettingDefault> {
+    let mut out = Vec::new();
+    for &(load_index, pos) in sim_indices {
+        let m = &solved[pos].manifest;
+        for spec in &m.settings {
+            let default = match &spec.default {
+                record::ModSettingValue::Bool(b) => SimSettingValue::Bool(*b),
+                record::ModSettingValue::Int(i) => SimSettingValue::Int(*i),
+                record::ModSettingValue::Float(bits) => SimSettingValue::Float(*bits),
+                record::ModSettingValue::String(s) => SimSettingValue::String(s.clone()),
+                record::ModSettingValue::Choice(val) => {
+                    let index = spec.choices.iter().position(|c| c == val).unwrap_or(0) as i32;
+                    SimSettingValue::Choice {
+                        index,
+                        value: val.clone(),
+                    }
+                }
+            };
+            out.push(ModSettingDefault {
+                mod_index: load_index,
+                mod_id: m.id.clone(),
+                key: spec.key.clone(),
+                default,
+                choices: spec.choices.clone(),
+                sim_relevant: spec.sim_relevant,
+            });
+        }
+    }
+    out
+}
+
+/// Resolves all `[settings.<key>]` declarations of `solved` in load order (PR 5.2).
+pub fn resolve_settings(solved: &[record::SolvedMod]) -> Vec<ModSettingDefault> {
+    let sim_indices = record::sim_mod_indices(solved);
+    resolve_settings_with_indices(solved, &sim_indices)
 }
 
 /// Resolves world-scoped KV namespace specs for every sim-affecting mod in
@@ -1155,10 +1249,12 @@ pub fn hooks_of_full_with_mirrors(
     let sim_modes = inputs.sim_modes.clone();
     let components = components.to_vec();
     let mirrors = mirrors.to_vec();
+    let mut mod_ids = std::collections::BTreeMap::new();
     let mut mod_feat_rows = std::collections::BTreeMap::new();
     let mut motion_require_feat = std::collections::BTreeMap::new();
     let mut motion_require_component = std::collections::BTreeMap::new();
     for wasm in mods {
+        mod_ids.insert(wasm.load_index, wasm.id.clone());
         let feat_rows: Vec<Option<u16>> = wasm
             .section
             .rows
@@ -1195,6 +1291,8 @@ pub fn hooks_of_full_with_mirrors(
                 mirrors,
                 kv_specs: Vec::new(),
                 mod_records: Vec::new(),
+                mod_ids,
+                mod_settings: Vec::new(),
                 mod_feat_rows,
                 motion_require_feat,
                 motion_require_component,
@@ -1223,6 +1321,8 @@ pub fn hooks_of_full_with_mirrors(
             mirrors,
             kv_specs: Vec::new(),
             mod_records: Vec::new(),
+            mod_ids,
+            mod_settings: Vec::new(),
             mod_feat_rows,
             motion_require_feat,
             motion_require_component,
@@ -1243,6 +1343,8 @@ pub fn hooks_of_full_with_mirrors(
                 mirrors,
                 kv_specs: Vec::new(),
                 mod_records: Vec::new(),
+                mod_ids,
+                mod_settings: Vec::new(),
                 mod_feat_rows,
                 motion_require_feat,
                 motion_require_component,
@@ -1267,6 +1369,8 @@ impl ModHooks for ProfileMods {
             mirrors: self.mirrors.clone(),
             kv_specs: self.kv_specs.clone(),
             mod_records: self.mod_records.clone(),
+            mod_ids: self.mod_ids.clone(),
+            mod_settings: self.mod_settings.clone(),
             mod_feat_rows: self.mod_feat_rows.clone(),
             motion_require_feat: self.motion_require_feat.clone(),
             motion_require_component: self.motion_require_component.clone(),
@@ -1320,6 +1424,10 @@ impl ModHooks for ProfileMods {
     fn mod_records(&self) -> &[sim::SavedModRecord] {
         &self.mod_records
     }
+
+    fn mod_settings(&self) -> &[ModSettingDefault] {
+        &self.mod_settings
+    }
 }
 
 /// Puts the adapter of `handle`'s hook function `export` into its list of
@@ -1328,8 +1436,8 @@ impl ModHooks for ProfileMods {
 #[cfg(feature = "wasm-mods")]
 fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::GuestHandle) {
     use sim::hooks::wasm::{
-        EXPORT_ACTION, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_MOVE_TICK, EXPORT_POWER,
-        EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
+        EXPORT_ACTION, EXPORT_COMBAT_TICK, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_MOVE_TICK,
+        EXPORT_ON_MODE_CHANGE, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
     };
     let added = match export {
         EXPORT_DAMAGE => wasm_host::WasmDamageHook::new(handle)
@@ -1347,7 +1455,7 @@ fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::Gue
         EXPORT_SABER_MOVE => wasm_host::WasmSaberMove::new(handle)
             .ok()
             .map(|hook| hooks.saber_move.insert(key, Box::new(hook))),
-        EXPORT_ACTION => wasm_host::WasmModAction::new(handle)
+        EXPORT_ACTION => wasm_host::WasmModAction::with_mod_index(handle, key.mod_index)
             .ok()
             .map(|hook| hooks.action.insert(key, Box::new(hook))),
         EXPORT_COMPONENT_TICK => wasm_host::WasmComponentTick::new(handle)
@@ -1356,6 +1464,12 @@ fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::Gue
         EXPORT_MOVE_TICK => wasm_host::WasmMotionHook::new(handle)
             .ok()
             .map(|hook| hooks.motion.insert(key, Box::new(hook))),
+        EXPORT_COMBAT_TICK => wasm_host::WasmCombatTick::new(handle, key.mod_index)
+            .ok()
+            .map(|hook| hooks.combat_tick.insert(key, Box::new(hook))),
+        EXPORT_ON_MODE_CHANGE => wasm_host::WasmModeChange::new(handle, key.mod_index)
+            .ok()
+            .map(|hook| hooks.mode_change.insert(key, Box::new(hook))),
         _ => None,
     };
     debug_assert!(matches!(added, Some(Ok(()))), "{export} at {key:?}");

@@ -9,7 +9,7 @@ use super::*;
 /// something, and the items' casts; a refusal is told to its player.
 pub(super) fn seat_actions(
     state: &mut State,
-    (library, hooks, mod_components, book): (
+    (library, _hooks, _mod_components, book): (
         &script::Library,
         &crate::hooks::Hooks,
         &mut crate::components::ModComponentTables,
@@ -223,34 +223,10 @@ pub(super) fn seat_actions(
                 state.queue(acting(view, seat.0, player), cast);
                 Ok(())
             }
-            // A mod action declared in `mod.toml` (`[inputs.<id>]`, kind =
-            // "action", Phase 2B.2): runs on the host and applies its effect
-            // commands through the same path as `run_power`.
-            Action::Mod {
-                mod_index,
-                tag,
-                payload,
-            } => {
-                let actor = acting(view, seat.0, player);
-                let target = view
-                    .thing(actor)
-                    .and_then(|thing| thing.character.as_ref())
-                    .and_then(|character| character.target);
-                let extra = inputs.get(*seat).map_or(0, |cmd| cmd.extra);
-                crate::hooks::run_mod_action(
-                    hooks,
-                    *mod_index,
-                    *tag,
-                    payload,
-                    actor,
-                    target,
-                    extra,
-                    state,
-                    mod_components,
-                    view.now_ms,
-                );
-                Ok(())
-            }
+            // Live `Action::Mod` runs in `Stage::ModCombat` with full ABI v7
+            // `SimV7Host` access (and paused `Action::Mod` runs in
+            // `Stage::ModPausedActions`).
+            Action::Mod { .. } => continue,
             // The upgrade bench a script showed, closed by the first seat:
             // what that script deferred after showing it runs on.
             Action::ScreenClosed => {

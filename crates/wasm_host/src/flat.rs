@@ -10,10 +10,16 @@ use std::mem::{offset_of, size_of};
 
 use mod_abi::wasm::{ComponentRowHeader, ComponentStep, StatusStep};
 use mod_abi::{
-    ActionCtx, AiSeen, AiView, CastCtx, CompHeader, CompWriteHeader, DamageCtx, DamageMod,
-    DeliveryKind, EffectCmd, EffectCmds, LastingView, MOST_EFFECT_CMDS, MOST_TACTIC_BIDS,
-    MotionCtx, MotionOut, MoveActor, MoveMod, SourceKind, StatDelta, StatusEntry, StatusRequest,
-    TacticBid, TacticBids,
+    ActionCtx, AiSeen, AiView, CastCtx, CombatSheetView, CombatStepCtx, CombatantEntry, CompHeader,
+    CompWriteHeader, ConsumableEntry, DamageCtx, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
+    ExtraDamageView, LastingView, MOST_EFFECT_CMDS, MOST_TACTIC_BIDS, ModSettingHeader,
+    ModeChangeCtx, MotionCtx, MotionOut, MoveActor, MoveMod, OnHitView, RoundAnimResult,
+    ScriptQueueHead, SimActorSummary, SimCmdAdvanceScriptAction, SimCmdApplyTempRoundMod,
+    SimCmdCancelNavGoal, SimCmdDealCombatBlow, SimCmdEmitCombatLog, SimCmdEmitFloatingFeedback,
+    SimCmdEmitModNotice, SimCmdFireScriptEvent, SimCmdForceLeap, SimCmdPlayCombatExchange,
+    SimCmdRequestPause, SimCmdSetCombatUntil, SimCmdSetFighterTarget, SimCmdSetNavGoal,
+    SimCmdStartCastPower, SimCmdSwitchWeaponSet, SimCmdUseConsumable, SourceKind, StatDelta,
+    StatusEntry, StatusRequest, TacticBid, TacticBids, WeaponView,
 };
 
 /// A value the host writes into a guest's memory.
@@ -394,3 +400,365 @@ impl Output for MotionOut {
         self.bounded()
     }
 }
+
+// ============================================================================
+// Sim ABI v7 flat marshaling (PR 5.2)
+// ============================================================================
+
+flat!(put CombatStepCtx {
+    now_ms,
+    tick,
+    dt_ms,
+    flags,
+    active_count,
+    game,
+    difficulty,
+    friendly_fire,
+    pad,
+    party_damage_pct,
+    enemy_damage_pct,
+    pad2,
+    reserved
+});
+
+flat!(put ModeChangeCtx {
+    now_ms,
+    tick,
+    mod_index,
+    is_active,
+    game,
+    flags
+});
+
+flat!(put CombatantEntry {
+    entity_id,
+    side_flags,
+    faction,
+    pad
+});
+
+flat!(put SimActorSummary {
+    pos_m,
+    vel_m,
+    yaw_deg,
+    personal_space_m,
+    combat_until_ms,
+    aware_at_ms,
+    entity_id,
+    target_id,
+    hp,
+    max_hp,
+    fp,
+    max_fp,
+    actor_flags,
+    cc_flags,
+    main_range_m,
+    off_range_m,
+    npc_ai_style,
+    faction,
+    life,
+    driver_seat,
+    weapon_set_active,
+    main_delivery,
+    off_delivery,
+    script_queue_len,
+    weapon_wait_ms,
+    reserved
+});
+
+flat!(put ExtraDamageView {
+    damage_type,
+    dice,
+    die,
+    bonus
+});
+
+flat!(put OnHitView {
+    present,
+    kind,
+    chance,
+    seconds,
+    dc,
+    param
+});
+
+flat!(put WeaponView {
+    base_item,
+    damage_types,
+    range_m,
+    extra_damage_types,
+    versus_race,
+    versus_attack,
+    versus_damage,
+    dice,
+    die,
+    bonus_dice,
+    bonus_die,
+    damage_bonus,
+    attack_bonus,
+    deflect,
+    crit_threat,
+    crit_mult,
+    delivery,
+    wield_number,
+    enhancement,
+    weapon_flags,
+    weapon_flags_ext,
+    targeting_rank,
+    massive_dice,
+    massive_die,
+    massive_bonus,
+    versus_damage_type,
+    versus_dice,
+    versus_die,
+    pad,
+    extras,
+    on_hits,
+    reserved
+});
+
+flat!(put CombatSheetView {
+    immunity_mask,
+    weapons,
+    abilities,
+    ability_mods,
+    saves,
+    defense,
+    bab,
+    shield_remaining,
+    shield_damage_type_mask,
+    tsl_form,
+    attack_effect_mod,
+    damage_effect_mod,
+    force_resistance,
+    classes,
+    class_levels,
+    damage_resist,
+    damage_immunity_pct,
+    level_total,
+    size,
+    race,
+    good_evil,
+    extra_attacks,
+    armor_dex_cap,
+    sneak_attack_dice,
+    dual_strike_rank,
+    close_combat_rank,
+    twf_rank,
+    superior_twf_rank,
+    dueling_rank,
+    sheet_flags,
+    flanking_allies,
+    threatened_by,
+    weapon_master_level,
+    mastery_mask,
+    defense_base,
+    defense_dex,
+    defense_effects,
+    shield_vulnerable_mask,
+    shield_resist,
+    shield_row,
+    shield_until_ms,
+    reserved
+});
+
+flat!(put ConsumableEntry {
+    item_id,
+    label_hash,
+    spell_row,
+    base_item,
+    stack_count,
+    kind,
+    dc
+});
+
+flat!(put RoundAnimResult {
+    swing_row,
+    answer_row,
+    hit_ms,
+    round_kind,
+    anim_phase,
+    acting_remaining_ms,
+    acting_row,
+    pad
+});
+
+flat!(put ScriptQueueHead {
+    target_id,
+    target_pos,
+    param_a,
+    param_b,
+    spell_or_feat_row,
+    queue_len,
+    kind,
+    flags,
+    pad,
+    started_ms
+});
+
+flat!(put ModSettingHeader {
+    kind,
+    pad,
+    int_or_bits,
+    text_len,
+    reserved
+});
+
+flat!(SimCmdDealCombatBlow {
+    kind,
+    flags,
+    attacker,
+    target,
+    damage,
+    roll_bonus,
+    target_dc,
+    damage_type,
+    outcome,
+    delivery,
+    roll_d20,
+    shield_drain,
+    pad,
+    reserved
+});
+
+flat!(SimCmdPlayCombatExchange {
+    kind,
+    flags,
+    attacker,
+    target,
+    swing_row,
+    answer_row,
+    hit_ms,
+    duration_ms,
+    bolt_style,
+    bolt_color,
+    pad
+});
+
+flat!(SimCmdStartCastPower {
+    kind,
+    flags,
+    caster,
+    target,
+    target_pos,
+    spell_row,
+    pad
+});
+
+flat!(SimCmdUseConsumable {
+    kind,
+    flags,
+    actor,
+    target,
+    item_id,
+    spell_row,
+    pad
+});
+
+flat!(SimCmdSetNavGoal {
+    kind,
+    flags,
+    actor,
+    target,
+    point_m,
+    range_m
+});
+
+flat!(SimCmdCancelNavGoal { kind, flags, actor });
+
+flat!(SimCmdForceLeap {
+    kind,
+    flags,
+    actor,
+    target,
+    range_m
+});
+
+flat!(SimCmdAdvanceScriptAction {
+    kind,
+    flags,
+    actor,
+    status,
+    pad
+});
+
+flat!(SimCmdFireScriptEvent {
+    kind,
+    flags,
+    actor,
+    event_kind,
+    spell_row,
+    user_event_number,
+    other,
+    perception,
+    pad
+});
+
+flat!(SimCmdSetFighterTarget {
+    kind,
+    flags,
+    actor,
+    target
+});
+
+flat!(SimCmdSetCombatUntil {
+    kind,
+    flags,
+    actor,
+    until_ms
+});
+
+flat!(SimCmdSwitchWeaponSet { kind, flags, actor });
+
+flat!(SimCmdApplyTempRoundMod {
+    kind,
+    flags,
+    actor,
+    expires_ms,
+    ac_delta,
+    attack_delta,
+    save_delta,
+    shield_delta,
+    damage_delta,
+    attacks_delta,
+    reserved
+});
+
+flat!(SimCmdEmitCombatLog {
+    kind,
+    flags,
+    actor,
+    target,
+    strref_or_key,
+    category,
+    pad,
+    args
+});
+
+flat!(SimCmdEmitFloatingFeedback {
+    kind,
+    flags,
+    entity,
+    strref_or_key,
+    value,
+    feedback_kind,
+    pad
+});
+
+flat!(SimCmdRequestPause {
+    kind,
+    flags,
+    reason_tag,
+    caller_seat,
+    pad
+});
+
+flat!(SimCmdEmitModNotice {
+    kind,
+    flags,
+    seat,
+    pad0,
+    tag,
+    payload_len,
+    pad1
+});

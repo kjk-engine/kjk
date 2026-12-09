@@ -163,12 +163,12 @@ pub enum Source {
 /// A blow a `[sim]` mod resolved itself (`Source::PreResolved`, PR 5.1).
 ///
 /// The game skips its own attack roll, its weapon damage and its scaling by
-/// the attack's pace and by where the blow struck. The target's damage
-/// resistances and immunities of the blow's type, the friendly-fire rules,
-/// the mods' damage hooks, the target's energy shield and the options'
-/// damage multipliers (when `scales_difficulty`) still apply. A blow whose
-/// outcome does not land (`Outcome::lands`: a miss, a dodge, a parry) deals
-/// no damage.
+/// the attack's speed and by where the blow struck. The friendly-fire
+/// rules, the mods' damage hooks and the options' damage multipliers (when
+/// `scales_difficulty`) still apply. The target's damage immunities and
+/// resistances of the blow's type and its energy shield apply too, unless
+/// the blow is `mitigated`. A blow whose outcome does not land
+/// (`Outcome::lands`: a miss, a dodge, a parry) deals no damage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreResolved {
     /// Whole hit points the blow deals before the target's resistances.
@@ -190,6 +190,14 @@ pub struct PreResolved {
     pub stages_death: bool,
     /// Whether the options' damage multipliers scale the blow.
     pub scales_difficulty: bool,
+    /// Whether the mod already took the target's damage immunities, damage
+    /// resistances and energy shield off `damage`. The game then skips
+    /// them, so that they do not reduce the blow a second time, and drains
+    /// `shield_drain` points from the target's shield instead.
+    pub mitigated: bool,
+    /// The points a `mitigated` blow drains from the target's energy
+    /// shield. A blow that is not `mitigated` ignores it.
+    pub shield_drain: u16,
 }
 
 /// What each kind of blow does. Code outside this module asks these
@@ -273,6 +281,16 @@ impl Source {
         match self {
             Source::PreResolved(blow) => blow.scales_difficulty,
             _ => !self.stages_death(),
+        }
+    }
+
+    /// The points to drain from the target's energy shield when a `[sim]`
+    /// mod already applied the target's immunities, resistances and shield
+    /// itself (`PreResolved::mitigated`), and `None` for every other blow.
+    pub fn mod_mitigated(&self) -> Option<u16> {
+        match self {
+            Source::PreResolved(blow) if blow.mitigated => Some(blow.shield_drain),
+            _ => None,
         }
     }
 
@@ -1047,21 +1065,17 @@ pub fn assess_with_rules(
             (hurt * 100, false)
         }
         Source::Death => (i64::from(DEATH_BLOW), false),
-        // A `[sim]` mod rolled the attack and sized the blow: only the
-        // target's guards of its type stand between it and the target.
+        // A `[sim]` mod rolled the attack and sized the blow. Only the
+        // target's guards of its type stand between it and the target, and
+        // not even those when the mod applied them itself.
         Source::PreResolved(resolved) => {
             outcome = resolved.outcome;
             damage_type = resolved.damage_type;
-            let hurt = if resolved.outcome.lands() {
-                resolved
-                    .damage_type
-                    .map_or(i64::from(resolved.damage), |kind| {
-                        target
-                            .guards
-                            .take(usize::from(kind), i64::from(resolved.damage))
-                    })
-            } else {
-                0
+            let damage = i64::from(resolved.damage);
+            let hurt = match resolved.damage_type {
+                _ if !resolved.outcome.lands() => 0,
+                Some(kind) if !resolved.mitigated => target.guards.take(usize::from(kind), damage),
+                _ => damage,
             };
             guarded = hurt <= 0;
             (hurt.max(0) * 100, false)

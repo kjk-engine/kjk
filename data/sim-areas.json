@@ -84,6 +84,7 @@
       "world/level",
       "world/stages",
       "world/modes",
+      "world/sim_v7",
       "snapshot",
       "save",
       "replay",

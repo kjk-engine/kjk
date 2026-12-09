@@ -20,8 +20,11 @@
 
 #![no_std]
 
+pub mod sim_v7;
 pub mod view;
 pub mod wasm;
+
+pub use sim_v7::*;
 
 /// The ID that stands for "no character" in a hook's value.
 pub const NO_ID: u32 = u32::MAX;

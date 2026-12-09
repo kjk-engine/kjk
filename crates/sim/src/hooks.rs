@@ -175,6 +175,15 @@ pub struct Hooks {
     pub action: HookList<dyn ModAction>,
     pub component_tick: HookList<dyn ComponentTick>,
     pub motion: HookList<dyn MotionHook>,
+    /// Authority-only combat tick hooks (`kjk_combat_tick`, ABI v7, PR 5.2).
+    pub combat_tick: HookList<dyn CombatTickHook>,
+    /// Authority-only mode switch hooks (`kjk_on_mode_change`, ABI v7, PR 5.2).
+    pub mode_change: HookList<dyn ModeChangeHook>,
+    /// Stable `sim_mod_index -> mod_id` mapping for deterministic per-mod RNG
+    /// namespaces and runtime setting lookups (PR 5.2).
+    pub mod_ids: std::collections::BTreeMap<u32, String>,
+    /// Declared `[settings.<key>]` defaults across mounted mods (PR 5.2).
+    pub mod_settings: Vec<ModSettingDefault>,
     /// Component descriptors registered by the profile's mods (Phase 2B.3).
     pub components: Vec<ComponentDescriptor>,
     /// Authority-to-`all_peers` staggered mirror rules run in `Stage::ModMirror` (PR 4.2).
@@ -241,6 +250,8 @@ impl Hooks {
             && self.action.is_empty()
             && self.component_tick.is_empty()
             && self.motion.is_empty()
+            && self.combat_tick.is_empty()
+            && self.mode_change.is_empty()
     }
 
     /// The `held` input bits from `extra` belonging to `mod_index`, shifted
@@ -315,6 +326,11 @@ pub trait ModHooks: Send + Sync {
 
     /// Sim-affecting mod manifest records embedded in saves (PR 4.3).
     fn mod_records(&self) -> &[sim_core::cold_cx::SavedModRecord] {
+        &[]
+    }
+
+    /// Declared `[settings.<key>]` defaults across mounted mods (PR 5.2).
+    fn mod_settings(&self) -> &[ModSettingDefault] {
         &[]
     }
 }
@@ -1220,6 +1236,110 @@ pub fn run_mod_action(
             let id = state.next_effect;
             state.next_effect = state.next_effect.wrapping_add(1);
             state.applied.push(Applied {
+                target: ObjectId(cmd.who),
+                by: actor,
+                effect,
+                until,
+                spell: u16::MAX,
+                id,
+                at: None,
+                save: None,
+                laid: false,
+            });
+        }
+    }
+}
+
+/// Runs `ModAction` hooks belonging to `mod_index` with a live ABI v7
+/// [`SimV7Host`] attached (PR 5.2), used by both live `Stage::ModCombat` and
+/// zero-dt `Stage::ModPausedActions`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_mod_action_v7(
+    hooks: &Hooks,
+    mod_index: u16,
+    tag: u16,
+    payload: &[u8],
+    actor: ObjectId,
+    target: Option<ObjectId>,
+    extra: u64,
+    next_effect: &mut u32,
+    applied_out: &mut Vec<Applied>,
+    removed_out: &mut Vec<(u32, Option<u32>, u32)>,
+    host: &mut dyn SimV7Host,
+    now: u64,
+) {
+    if hooks.action.is_empty() {
+        return;
+    }
+    let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
+    let target_id = target.map_or(NO_ID, |id| id.0);
+    let ctx = ActionCtx {
+        now_ms: now,
+        inputs: hooks.mod_inputs(u32::from(mod_index), extra),
+        actor: actor.0,
+        target: target_id,
+        tag,
+        payload_len: slice.len() as u16,
+        reserved: 0,
+    };
+    let mut comp_writes = Vec::new();
+    let target_allowed = |who: u32| who == actor.0 || (target_id != NO_ID && who == target_id);
+    for (key, hook) in hooks.action.keyed() {
+        if key.mod_index != u32::from(mod_index) {
+            continue;
+        }
+        let mut out = EffectCmds::default();
+        comp_writes.clear();
+        // Gather own-mod component rows for actor & target via `host.read_component`.
+        let mut owned_rows: Vec<(u32, u16, Vec<u8>)> = Vec::new();
+        for desc in hooks
+            .components
+            .iter()
+            .filter(|d| d.mod_index == key.mod_index)
+        {
+            for &eid in &[actor.0, target_id] {
+                if eid == NO_ID || (eid == target_id && target_id == actor.0) {
+                    continue;
+                }
+                if let Ok(Some(bytes)) = host.read_component(key.mod_index, eid, desc.local_index) {
+                    owned_rows.push((eid, desc.local_index, bytes));
+                }
+            }
+        }
+        let comp_rows: Vec<CompRowRef<'_>> = owned_rows
+            .iter()
+            .map(|(entity, comp_index, bytes)| CompRowRef {
+                entity: *entity,
+                comp_index: *comp_index,
+                bytes: bytes.as_slice(),
+            })
+            .collect();
+        hook.on_action_v7(&ctx, slice, &comp_rows, &mut out, &mut comp_writes, host);
+        for write in &comp_writes {
+            match write {
+                CompWrite::Set { comp_index, bytes } => {
+                    let _ = host.write_component(key.mod_index, actor.0, *comp_index, Some(bytes));
+                }
+                CompWrite::Remove { comp_index } => {
+                    let _ = host.write_component(key.mod_index, actor.0, *comp_index, None);
+                }
+            }
+        }
+        for cmd in out.given().iter().filter(|cmd| target_allowed(cmd.who)) {
+            if CmdKind::of(cmd.kind) == Some(CmdKind::RemoveLasting) {
+                if matches!(cmd.id, effects::POISON_ID | items::NO_EFFECT) {
+                    continue;
+                }
+                let after = applied_out.len() as u32;
+                removed_out.push((cmd.who, Some(cmd.id), after));
+                continue;
+            }
+            let Some((effect, until)) = cmd_effect(cmd, now) else {
+                continue;
+            };
+            let id = *next_effect;
+            *next_effect = next_effect.wrapping_add(1);
+            applied_out.push(Applied {
                 target: ObjectId(cmd.who),
                 by: actor,
                 effect,

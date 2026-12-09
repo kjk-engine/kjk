@@ -35,6 +35,7 @@ pub struct LoadedProfile {
     pub mirrors: Vec<sim::hooks::ComponentMirrorRule>,
     pub kv_specs: Vec<sim::KvNamespaceSpec>,
     pub mod_records: Vec<sim::SavedModRecord>,
+    pub mod_settings: Vec<sim::hooks::ModSettingDefault>,
     pub rules: Arc<RuleBook>,
     pub applied_rule_files: Vec<PathBuf>,
     pub applied_rule_count: usize,
@@ -75,6 +76,8 @@ impl LoadedProfile {
             &sim_mod_indices,
             &BTreeMap::new(),
         );
+        let mod_settings =
+            session::mod_hooks::resolve_settings_with_indices(&self.solved_mods, &sim_mod_indices);
         Ok(Self {
             sim_mod_indices,
             sim_mod_index_map,
@@ -84,6 +87,7 @@ impl LoadedProfile {
             mirrors,
             kv_specs,
             mod_records,
+            mod_settings,
             ..self.clone()
         })
     }
@@ -187,6 +191,8 @@ impl LoadedProfile {
         let kv_specs = session::mod_hooks::resolve_kv_specs(&solved_mods, &sim_mod_indices)?;
         let mod_records =
             session::mod_hooks::saved_mod_records(&solved_mods, &sim_mod_indices, &BTreeMap::new());
+        let mod_settings =
+            session::mod_hooks::resolve_settings_with_indices(&solved_mods, &sim_mod_indices);
 
         // Interleave plain folders (without mod.toml) back into solved mod order
         // at their original profile_index so `rules/*.toml` precedence honors the
@@ -285,6 +291,7 @@ impl LoadedProfile {
             mirrors,
             kv_specs,
             mod_records,
+            mod_settings,
             rules: Arc::new(book),
             applied_rule_files,
             applied_rule_count,
