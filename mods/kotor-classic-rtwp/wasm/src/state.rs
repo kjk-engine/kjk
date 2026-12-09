@@ -50,6 +50,9 @@ pub mod flags {
     pub const DOWN_SEEN: u32 = 1 << 6;
     /// The walk that `NAV` stands for has started.
     pub const MOVED: u32 = 1 << 7;
+    /// A toggle pause just resumed during a paused zero-dt step; suppresses
+    /// the same-tick re-dispatch in `Stage::ModCombat` from re-pausing.
+    pub const RESUMED_NOW: u32 = 1 << 8;
 }
 
 /// What a queue slot holds ([`Slot::kind`]).
@@ -302,9 +305,10 @@ impl ActorState {
     /// Writes the row and the HUD row that follows from it. Each is written
     /// only when it changed, so a quiet step sends nothing to the players.
     pub fn store(&self, entity: u32, before: Option<&ActorState>) {
-        if before != Some(self) {
-            host::write_component(entity, COMP_ACTOR, &self.encode());
+        if before == Some(self) {
+            return;
         }
+        host::write_component(entity, COMP_ACTOR, &self.encode());
         let hud = self.hud();
         let mut old = [0u8; HUD_BYTES];
         let n = host::read_component(entity, COMP_HUD, &mut old);

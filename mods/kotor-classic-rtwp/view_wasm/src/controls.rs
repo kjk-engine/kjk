@@ -5,7 +5,9 @@
 //! on a queue slot of the HUD cancels the action in that slot. The right
 //! mouse button turns the camera, so it gives no orders.
 
-use mod_abi::view::{ViewUiEvent, host, pick_kind, pointer_buttons, pointer_flags, ui_event_kind};
+use mod_abi::view::{
+    ViewFrameInfo, ViewUiEvent, host, pick_kind, pointer_buttons, pointer_flags, ui_event_kind,
+};
 
 use crate::cursor_pick::{self, Pointer};
 
@@ -15,7 +17,7 @@ const SIM_MOD: u32 = 0;
 /// The queue slot kind of an attack (the sim module's `kind::ATTACK`).
 const KIND_ATTACK: u8 = 1;
 
-pub fn update(pointer: Option<&Pointer>) {
+pub fn update(frame: &ViewFrameInfo, pointer: Option<&Pointer>) {
     cancel_clicked_slots();
     let Some(pointer) = pointer else {
         return;
@@ -29,7 +31,7 @@ pub fn update(pointer: Option<&Pointer>) {
     };
     if cursor_pick::hostile(&pick) {
         host::send_input(SIM_MOD, "queue_push", &attack(pick.entity_id));
-    } else if pick.hit_kind == pick_kind::GROUND && pick.walkable != 0 {
+    } else if frame.click_to_move() && pick.hit_kind == pick_kind::GROUND && pick.walkable != 0 {
         host::send_input(SIM_MOD, "click_move", &point(pick.world_pos));
     }
 }

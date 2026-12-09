@@ -20,12 +20,14 @@ count = 4
 tag = "LBL_QUEUE#"
 bind_icon = "mod:kjk.kotor.classic_rtwp:queue#"
 on_press = "view:rtwp_queue_cancel:#"
+unhide = true
 when_mode_active = "kjk.kotor.classic_rtwp"
 
 # Clear One cancels the action at the front of the queue.
 [[control]]
 tag = "BTN_CLEARONE"
 on_press = "view:rtwp_queue_cancel:0"
+unhide = true
 when_mode_active = "kjk.kotor.classic_rtwp"
 
 # Clear All empties the queue, drops the target and stops the automatic
@@ -33,12 +35,16 @@ when_mode_active = "kjk.kotor.classic_rtwp"
 [[control]]
 tag = "BTN_CLEARALL"
 on_press = "kjk.kotor.classic_rtwp:queue_clear"
+unhide = true
 when_mode_active = "kjk.kotor.classic_rtwp"
 
 # The banner over the HUD reads why the game paused.
 [[control]]
 tag = "LBL_CMBTMODEMSG"
 bind_text = "mod:kjk.kotor.classic_rtwp:banner"
+bind_visible = "core.paused"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
 
 # How far the controlled character's current round has gone.
 [[control]]

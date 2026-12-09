@@ -6,10 +6,6 @@
 # options screen, also in the middle of a fight. The rules follow
 # docs/rtwp-cleanroom-spec.md, which describes them in its own words.
 #
-# The plan also asks for `[presentation] anim_driver = "odyssey_native"`.
-# That section arrives with PR 5.4, and this version of the manifest reader
-# refuses a section it does not know. It is left out until then.
-#
 # The view module asks for a free cursor with `set_cursor_mode`. The
 # capability names `view_cursor` and `view_camera_rig` from the plan do not
 # exist. The host gives a free cursor to the view module of any switchable
@@ -46,6 +42,9 @@ replaces = ["combat.action", "decide.combat_ai"]
 locomotion_mode = "ground_nav"
 switchable = true
 mode_title = "Classic KOTOR (RTwP)"
+
+[presentation]
+anim_driver = "odyssey_native"
 
 # The state of one character in classic combat: its round clock, its action
 # queue and the blows of the current round. Only the host keeps it. The

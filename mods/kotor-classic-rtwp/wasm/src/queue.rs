@@ -65,17 +65,30 @@ impl ActorState {
         });
     }
 
-    /// Removes the attacks the module queued by itself from the front of the
-    /// queue, so that an action the player gives runs next. A walk to the
-    /// old target stops counting as the module's walk.
-    pub fn drop_auto(&mut self) {
+    /// Removes automatic and AI-scripted actions from the front of the queue
+    /// so that a command the player gives always runs next. A walk to the old
+    /// target stops counting as the module's walk. Returns `true` if any slot
+    /// was dropped.
+    pub fn drop_auto(&mut self) -> bool {
+        let mut dropped = false;
         while self
             .front()
-            .is_some_and(|slot| slot.flags & slot_flags::AUTO != 0)
+            .is_some_and(|slot| slot.flags & (slot_flags::AUTO | slot_flags::SCRIPT) != 0)
         {
             self.pop();
             self.set(flags::NAV | flags::MOVED, false);
+            dropped = true;
         }
+        dropped
+    }
+
+    /// Whether the queue holds at least one command explicitly queued by a
+    /// player (neither `AUTO` nor `SCRIPT`).
+    pub fn has_player_queue(&self) -> bool {
+        let len = usize::from(self.queue_len).min(QUEUE_SLOTS);
+        self.queue[..len]
+            .iter()
+            .any(|slot| slot.flags & (slot_flags::AUTO | slot_flags::SCRIPT) == 0)
     }
 
     /// Marks that the module just gave the character a navigation goal.

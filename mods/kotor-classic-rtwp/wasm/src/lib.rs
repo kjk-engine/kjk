@@ -23,7 +23,8 @@ mod state;
 
 use mod_abi::NO_ID;
 use mod_abi::sim_v7::{
-    CombatStepCtx, CombatantEntry, ModeChangeCtx, combat_ctx_flags, combatant_flags, relation,
+    CombatStepCtx, CombatantEntry, ModeChangeCtx, combat_ctx_flags, combatant_flags,
+    mode_change_flags, relation,
 };
 
 use crate::autopause::{Pending, Triggers};
@@ -107,6 +108,19 @@ fn fights(side: u16) -> bool {
         && side & (combatant_flags::PARTY | combatant_flags::HOSTILE) != 0
 }
 
+/// Returns an actor ID that holds an `rtwp_actor` component row while classic
+/// combat is active (fast path checks `actor` first), or `None` when the mode
+/// is off.
+pub fn mode_active_actor(actor: u32) -> Option<u32> {
+    if ActorState::load(actor).is_some() {
+        return Some(actor);
+    }
+    let mut list = [(NO_ID, 0); MOST_COMBATANTS];
+    combatants(&mut list)
+        .iter()
+        .find_map(|&(id, _)| ActorState::load(id).map(|_| id))
+}
+
 /// Runs one step of classic combat.
 ///
 /// # Safety
@@ -150,8 +164,10 @@ pub unsafe extern "C" fn kjk_combat_tick(ctx: *const u8, _dt_ms: i32) -> i32 {
 /// character the party can already see does not pause the game again.
 /// Every character may start its first round at once.
 ///
-/// When the mode turns off, the module removes its rows. The host removes
-/// the module's navigation goals, round modifiers and pause by itself.
+/// When the mode turns off, the module removes its rows and ends any active
+/// pause so switching back to real-time combat never leaves the game stuck
+/// paused. The host removes the module's navigation goals and round
+/// modifiers by itself.
 ///
 /// # Safety
 /// The host calls it with the address of a `ModeChangeCtx`.
@@ -167,6 +183,9 @@ pub unsafe extern "C" fn kjk_on_mode_change(ctx: *const u8, is_active: i32) -> i
         } else if fights(side) {
             switch_on(&ctx, id, side, others);
         }
+    }
+    if is_active == 0 && ctx.flags & mode_change_flags::PAUSED != 0 {
+        autopause::resume();
     }
     0
 }

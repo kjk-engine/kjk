@@ -111,16 +111,25 @@ pub fn los(a: u32, b: u32) -> bool {
 /// the module compares only the whole centimetres.
 pub fn distance_cm(a: u32, b: u32) -> Option<i32> {
     let metres = unsafe { import_distance_m(a as i32, b as i32) };
-    (metres >= 0.0).then_some((metres * 100.0) as i32)
+    (metres.is_finite() && metres >= 0.0)
+        .then_some((metres * 100.0).clamp(0.0, 2_000_000_000.0) as i32)
 }
 
-pub fn round_anim(attacker: u32, target: u32, feat: u16, seed: u8) -> Option<RoundAnimResult> {
+/// Queries the paired combat animation rows for an exchange.
+/// `answer`: `0 = Parry`, `1 = Dodge`, `2 = Damage`.
+pub fn round_anim(
+    attacker: u32,
+    target: u32,
+    feat: u16,
+    answer: u8,
+    seed: u8,
+) -> Option<RoundAnimResult> {
     read_struct(|out| unsafe {
         import_query_round_anim(
             attacker as i32,
             target as i32,
             i32::from(feat),
-            0,
+            i32::from(answer),
             i32::from(seed),
             out,
         )

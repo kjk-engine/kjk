@@ -72,7 +72,11 @@ impl Fields<'_> {
 /// Runs the input `ctx.tag` with its payload.
 pub fn run(ctx: &ActionCtx, payload: &[u8]) {
     if ctx.tag == tag::TOGGLE_PAUSE {
-        toggle_pause(ctx.actor);
+        // Space is also bound to Jump in stock Jedi Academy mode; while
+        // classic combat is off, ignore the input completely.
+        if let Some(state_actor) = crate::mode_active_actor(ctx.actor) {
+            toggle_pause(ctx.actor, state_actor, payload);
+        }
         return;
     }
     let mut fields = Fields(payload);
@@ -160,7 +164,10 @@ fn read(ctx: &ActionCtx, f: &mut Fields) -> Option<Command> {
 fn apply(actor: u32, command: Command, st: &mut ActorState) {
     match command {
         Command::Push(mut slot) => {
-            st.drop_auto();
+            let had_nav = st.has(flags::NAV);
+            if st.drop_auto() && had_nav {
+                cmd::stop(actor);
+            }
             if matches!(slot.kind, kind::ATTACK | kind::FEAT) {
                 if slot.target == NO_ID {
                     slot.target = st.target;
@@ -218,17 +225,49 @@ fn use_item(actor: u32, item_kind: u8, free: bool, target: u32, st: &mut ActorSt
     st.push(slot);
 }
 
-/// Pauses the game, or lets it go on when it is paused. Only a paused game
-/// refuses an order that takes game time (error -7), so the module tells a
-/// paused game apart by sending one that changes nothing.
-fn toggle_pause(actor: u32) {
-    let Some(summary) = host::summary(actor) else {
-        return;
-    };
-    if cmd::combat_until(actor, summary.combat_until_ms) == mod_abi::wasm::SIM_ERR_PAUSED_FORBIDDEN
-    {
-        autopause::resume();
-    } else {
-        autopause::request(autopause::MANUAL, 0);
+/// Pauses or resumes the game according to the optional first payload byte:
+/// `0` (or empty, as sent by the `Space` keyboard binding) toggles, `1`
+/// requests a manual pause, and `2` resumes.
+///
+/// `ActionCtx` carries no paused bit, so for a toggle the module tells a
+/// paused game apart by issuing a no-op non-pause-safe command
+/// (`SetCombatUntil` with the actor's own current value): the host rejects
+/// it with `SIM_ERR_PAUSED_FORBIDDEN` (`-7`) only while paused. When a
+/// paused step resumes, `Stage::ModCombat` can re-run the same tick's
+/// `Action::Mod` with `paused = false`; `flags::RESUMED_NOW` suppresses that
+/// same-tick re-dispatch from immediately re-pausing.
+fn toggle_pause(actor: u32, state_actor: u32, payload: &[u8]) {
+    match payload.first().copied().unwrap_or(0) {
+        1 => {
+            autopause::request(autopause::MANUAL, 0);
+        }
+        2 => {
+            autopause::resume();
+        }
+        _ => {
+            if let Some(before) = ActorState::load(state_actor)
+                && before.has(flags::RESUMED_NOW)
+            {
+                let mut st = before;
+                st.set(flags::RESUMED_NOW, false);
+                st.store(state_actor, Some(&before));
+                return;
+            }
+            let Some(summary) = host::summary(actor) else {
+                return;
+            };
+            if cmd::combat_until(actor, summary.combat_until_ms)
+                == mod_abi::wasm::SIM_ERR_PAUSED_FORBIDDEN
+            {
+                if let Some(before) = ActorState::load(state_actor) {
+                    let mut st = before;
+                    st.set(flags::RESUMED_NOW, true);
+                    st.store(state_actor, Some(&before));
+                }
+                autopause::resume();
+            } else {
+                autopause::request(autopause::MANUAL, 0);
+            }
+        }
     }
 }

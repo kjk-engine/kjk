@@ -46,6 +46,7 @@ const WOOKIEE_TOUGHNESS: [u16; 3] = [95, 224, 225];
 const IGNORE_PAIN: [u16; 3] = [150, 151, 152];
 const INNER_STRENGTH: [u16; 3] = [169, 170, 171];
 const JEDI_DEFENSE: [u16; 3] = [55, 1, 24];
+const FORCE_JUMP: [u16; 3] = [101, 102, 103];
 
 /// The conditions that leave a defender helpless: stunned, paralyzed,
 /// frightened, asleep, choked, knocked down, held or caught in a Force
@@ -168,6 +169,15 @@ fn ranged(w: &WeaponView) -> bool {
 
 pub fn wields_ranged(sheet: &CombatSheetView) -> bool {
     ranged(&sheet.weapons[0])
+}
+
+pub fn wields_lightsaber(sheet: &CombatSheetView) -> bool {
+    let w = &sheet.weapons[0];
+    present(w) && w.weapon_flags_ext & weapon_flags_ext::LIGHTSABER != 0
+}
+
+pub fn has_force_jump(entity: u32) -> bool {
+    rank_of(entity, &FORCE_JUMP) > 0
 }
 
 /// Whether the character fights with two weapons or a double-bladed one.
@@ -400,7 +410,7 @@ impl Mitigation {
             drain = if self.shield_endless {
                 0
             } else {
-                absorbed * rate
+                (absorbed * rate).min(self.shield_left)
             };
             if apply && !self.shield_endless {
                 self.shield_left = (self.shield_left - drain).max(0);
@@ -469,6 +479,23 @@ pub struct Round {
     pub blows: [Blow; MOST_BLOWS],
     pub len: usize,
     pub mods: FeatMods,
+}
+
+impl Round {
+    /// Updates every blow's `due_ms` using the queried animation's `first_hit_ms`.
+    pub fn retime(&mut self, first_hit_ms: u16) {
+        if self.len == 0 {
+            return;
+        }
+        let spacing = SWING_MS / self.len as u32;
+        let first = match u32::from(first_hit_ms) {
+            0 => spacing,
+            hit_ms => hit_ms.min(spacing),
+        };
+        for n in 0..self.len {
+            self.blows[n].due_ms = (first + spacing * n as u32) as u16;
+        }
+    }
 }
 
 /// The half of a round in which the attacker swings, in milliseconds.

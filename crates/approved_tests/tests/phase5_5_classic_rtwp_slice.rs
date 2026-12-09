@@ -20,7 +20,9 @@ use mod_abi::view::{
     pointer_buttons, pointer_flags, screen_flags, ui_event_kind,
 };
 use record::pkg::{Compression, KjkmArchive, ModSource};
-use record::{ActionPausePolicy, ModInputKind, ModManifest, SolvedMod};
+use record::{
+    ActionPausePolicy, AnimDriver, ModInputKind, ModManifest, PresentationSection, SolvedMod,
+};
 use script_ncs::vm::ObjectId;
 use session::mod_hooks;
 use sim::action::Action;
@@ -28,6 +30,9 @@ use sim::combat::Outcome;
 use sim::hooks::ModHooks;
 use sim::script::actions::{Action as ScriptAction, Queued};
 use sim::{Level, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput, TickRate, step};
+use ui::bus::BusValue;
+use ui::screens::hud;
+use ui::vm::ViewModel;
 use wasm_host::{
     CompiledView, Host, ViewBusValue, ViewFrameInput, ViewFrameOutput, ViewGuest, ViewGuestConfig,
     ViewStepResult, validate_view,
@@ -55,6 +60,7 @@ const COMP_HUD: usize = 1;
 /// The input tags of `mod.toml`.
 const QUEUE_PUSH: u16 = 1;
 const QUEUE_CANCEL: u16 = 2;
+const TOGGLE_PAUSE: u16 = 6;
 
 /// The `rtwp_actor` flag of a round that runs the front action of the
 /// character's NWScript queue.
@@ -291,6 +297,12 @@ fn manifest_package_and_no_change_while_off() {
     };
     let manifest = ModManifest::from_file(&root.join("mod.toml")).expect("manifest");
     assert_eq!(manifest.id, MOD_ID);
+    assert_eq!(
+        manifest.presentation,
+        Some(PresentationSection {
+            anim_driver: AnimDriver::OdysseyNative,
+        })
+    );
     let solved = solved(root);
     let indices = record::sim_mod_indices(&solved);
     let modes = mod_hooks::resolve_sim_modes(&solved, &indices).expect("sim modes");
@@ -407,6 +419,73 @@ fn manifest_package_and_no_change_while_off() {
         assert!(gui.controls.iter().any(|c| c.tag == tag), "{tag}");
     }
 
+    // Verify visibility across mode-off, mode-on unpaused, and mode-on paused
+    // (unhide + when_mode_active + core.paused on LBL_CMBTMODEMSG).
+    let eval_hidden = |gui: &Gui, tag: &str, vm: &ViewModel| {
+        let control = gui.find(tag).unwrap_or_else(|| panic!("missing {tag}"));
+        let mut st = hud::state(control, vm);
+        vm.bus.apply_bindings(control, &mut st);
+        st.hidden
+    };
+    let mut vm_off = ViewModel::default();
+    vm_off.bus.populate_modes([MOD_ID], std::iter::empty());
+    let mut vm_on = ViewModel::default();
+    vm_on.bus.populate_modes([MOD_ID], [MOD_ID]);
+    vm_on.bus.populate_core(None, None, false, false);
+    let mut vm_paused = ViewModel::default();
+    vm_paused.bus.populate_modes([MOD_ID], [MOD_ID]);
+    vm_paused.bus.populate_core(None, None, false, true);
+    vm_paused.bus.set_mod(
+        MOD_ID,
+        "banner",
+        BusValue::Text("PAUSED: Enemy Sighted".into()),
+    );
+    for tag in ["LBL_QUEUE0", "LBL_QUEUE3", "BTN_CLEARONE", "BTN_CLEARALL"] {
+        assert!(eval_hidden(&gui, tag, &vm_off), "{tag} hidden when off");
+        assert!(!eval_hidden(&gui, tag, &vm_on), "{tag} shown when on");
+    }
+    assert!(
+        eval_hidden(&gui, "LBL_CMBTMODEMSG", &vm_off),
+        "banner hidden when off"
+    );
+    assert!(
+        eval_hidden(&gui, "LBL_CMBTMODEMSG", &vm_on),
+        "banner hidden when unpaused"
+    );
+    assert!(
+        !eval_hidden(&gui, "LBL_CMBTMODEMSG", &vm_paused),
+        "banner shown when paused"
+    );
+
+    // If real K1 / TSL game installs are available, apply `ui/mipc28x6.toml`
+    // directly to each stock `mipc28x6` layout and require zero errors.
+    let discovery = approved_tests::discovery();
+    for (game, layout_resref) in [
+        (vfs::Game::Kotor1, "mipc28x6"),
+        (vfs::Game::Kotor2, "mipc28x6_p"),
+    ] {
+        if discovery.get(game).is_none() {
+            continue;
+        }
+        let assets = ui::assets::GuiAssets::open(&discovery, game).expect("open install");
+        let mut stock_gui = assets
+            .layout(layout_resref)
+            .unwrap_or_else(|e| panic!("{}: stock {layout_resref} failed: {e}", game.key()));
+        let (stock_conflicts, stock_errors) = ui::layout_files::apply_mod_layers(
+            &mut stock_gui,
+            "mipc28x6",
+            &[(MOD_ID, layer.as_path())],
+            &ui_tokens.as_layout_tokens(),
+            &mut |name| Err(format!("no part {name}")),
+        );
+        assert!(
+            stock_conflicts.is_empty(),
+            "{}: {stock_conflicts:?}",
+            game.key()
+        );
+        assert!(stock_errors.is_empty(), "{}: {stock_errors:?}", game.key());
+    }
+
     script_host::ScriptModule::load(
         MOD_ID,
         &read(&root.join("scripts/rtwp_events.rhai")),
@@ -505,6 +584,34 @@ fn rounds_roll_d20_and_replay_deterministically() {
         let row = a.row(*foe).expect("a hostile's row");
         assert!(rounds(&row) >= 1, "{foe:?} fought no round");
     }
+    // Verify the compact 32-byte `rtwp_hud_sync` rows are replicated in snapshots.
+    let hud_section = a
+        .last
+        .mod_components
+        .iter()
+        .find(|sec| sec.mod_id == MOD_ID && sec.component_id == "rtwp_hud_sync")
+        .expect("rtwp_hud_sync section replicated");
+    assert_eq!(hud_section.rows.len(), 6);
+    for (_, bytes) in &hud_section.rows {
+        assert_eq!(bytes.len(), 32);
+        assert_eq!(bytes[0], 1);
+    }
+
+    // Settle any transient in-flight `ModNavGoals` walk before testing snapshot
+    // restore determinism (`ModNavGoals` persistence is tracked for PR 5.7a).
+    for _ in 0..200 {
+        let any_moving = a
+            .last
+            .entities
+            .iter()
+            .any(|e| e.fighter.is_some_and(|f| f.mind.moving));
+        if !any_moving {
+            break;
+        }
+        let tick = a.tick + 1;
+        let one = a.idle(1).hash();
+        assert_eq!(b.idle(1).hash(), one, "settle tick {tick}");
+    }
 
     let saved = a.last.clone();
     let mut loaded = Run::crowd(&level, &saved, Some(mods));
@@ -547,6 +654,30 @@ fn script_queue_drives_hostile_rounds() {
     }
     assert!(from_script, "no round came from the script");
     assert_eq!(target(&run.row(foe).expect("row")), victim.0);
+
+    // Player-queued companion commands always take priority over the
+    // companion's NWScript queue and are never clobbered.
+    let companion = party[1];
+    let mut scripts = run.world.script_state().clone();
+    scripts.actions.insert(
+        companion.0,
+        vec![Queued {
+            action: ScriptAction::Attack {
+                target: ObjectId(hostiles[0].0),
+                passive: false,
+            },
+            started_ms: None,
+        }],
+    );
+    run.world.set_script_state(scripts);
+    run.act(Action::Break);
+    run.act(mod_action(
+        QUEUE_PUSH,
+        attack(hostiles[1].0, Some(companion)),
+    ));
+    let comp_row = run.row(companion).expect("companion row");
+    assert_eq!(target(&comp_row), hostiles[1].0);
+    assert_eq!(queue(&comp_row).first(), Some(&(1, hostiles[1].0)));
 }
 
 /// One frame of the view module with the mode on, the game paused for an
@@ -710,13 +841,106 @@ fn view_module_cursor_clicks_and_hud() {
         ]
     );
 
-    let resumed = view_step(&mut view, view_frame(true, false));
+    let mut resumed_in = view_frame(true, false);
+    resumed_in.sim_tick = 11;
+    let resumed = view_step(&mut view, resumed_in);
     assert_eq!(resumed.bus_writes.get("banner"), Some(&text("")));
 
-    let off = view_step(&mut view, view_frame(false, false));
+    // Left-clicking walkable ground respects `frame_flags::CLICK_TO_MOVE`:
+    // sends `click_move` only when the flag is set, and does nothing when off.
+    let ground_frame = |sim_tick: u64, click_to_move: bool| {
+        let mut frame = view_frame(true, false);
+        frame.sim_tick = sim_tick;
+        frame.ui_events_by_mod.clear();
+        if click_to_move {
+            frame.info.flags |= frame_flags::CLICK_TO_MOVE;
+        }
+        frame.world_picker = Some(Arc::new(|_: f32, _: f32, _: f32| WorldPickResult {
+            hit_kind: pick_kind::GROUND,
+            entity_id: mod_abi::NO_ID,
+            walkable: 1,
+            world_pos: [4.5, -2.0, 0.0],
+            ..WorldPickResult::default()
+        }));
+        frame
+    };
+    let no_move = view_step(&mut view, ground_frame(12, false));
+    assert!(
+        no_move.actions.is_empty(),
+        "ground click must not send click_move when CLICK_TO_MOVE is off"
+    );
+    let moved = view_step(&mut view, ground_frame(13, true));
+    let mut expected_point = Vec::with_capacity(12);
+    for axis in [4.5f32, -2.0, 0.0] {
+        expected_point.extend_from_slice(&axis.to_le_bytes());
+    }
+    assert_eq!(moved.actions.len(), 1);
+    assert_eq!(moved.actions[0].input_id, "click_move");
+    assert_eq!(moved.actions[0].payload, expected_point);
+
+    // A slightly ahead `round_start` clamps round progress to 0 rather than
+    // wrapping to 100%.
+    let mut ahead = view_frame(true, false);
+    ahead.sim_tick = 14;
+    ahead.info.view_ms = 900;
+    let ahead_out = view_step(&mut view, ahead);
+    assert_eq!(
+        ahead_out.bus_writes.get("round"),
+        Some(&ViewBusValue::Ratio(0.0, 3000.0))
+    );
+
+    let mut off_in = view_frame(false, false);
+    off_in.sim_tick = 15;
+    let off = view_step(&mut view, off_in);
     assert!(off.cursor.is_none());
     assert!(off.actions.is_empty());
     assert!(off.bus_writes.is_empty());
+}
+
+/// `toggle_pause` (`Space`) does nothing while classic combat is off (so
+/// stock Jedi Academy `Jump` on `Space` is never hijacked), and toggles or
+/// sets pause cleanly while classic combat is on.
+#[test]
+fn toggle_pause_respects_mode_and_payloads() {
+    let Some(root) = built() else {
+        return;
+    };
+    let (level, start) = sim::timing::crowd(6, true, 0);
+    let mut run = Run::crowd(&level, &start, Some(profile(root)));
+
+    // Mode off: pressing Space (TOGGLE_PAUSE) must not pause.
+    let still_live = run.act(mod_action(TOGGLE_PAUSE, Vec::new()));
+    assert!(
+        still_live.paused_by.is_none(),
+        "TOGGLE_PAUSE must be ignored while classic mode is off"
+    );
+
+    // Mode on: empty payload toggles pause -> resume, and explicit [1]/[2]
+    // set pause/resume directly.
+    run.act(switch(true));
+    run.idle(3);
+    assert!(run.last.paused_by.is_none());
+
+    assert!(
+        run.act(mod_action(TOGGLE_PAUSE, Vec::new()))
+            .paused_by
+            .is_some()
+    );
+    assert!(
+        run.act(mod_action(TOGGLE_PAUSE, Vec::new()))
+            .paused_by
+            .is_none()
+    );
+    assert!(
+        run.act(mod_action(TOGGLE_PAUSE, vec![1]))
+            .paused_by
+            .is_some()
+    );
+    assert!(
+        run.act(mod_action(TOGGLE_PAUSE, vec![2]))
+            .paused_by
+            .is_none()
+    );
 }
 
 /// In a running fight, the first player switches from the game's own
@@ -750,8 +974,18 @@ fn live_switch_between_game_combat_and_classic_combat() {
     let classic = run.idle(500).clone();
     assert!(total_hit_points(&classic) < total_hit_points(&switched));
 
+    // Pause in classic mode, then switch off: pause must be cleared cleanly
+    // (zero stuck pause) while HP/positions remain intact.
+    let paused_classic = run.act(mod_action(TOGGLE_PAUSE, vec![1])).clone();
+    assert!(paused_classic.paused_by.is_some());
+
     let restored = run.act(switch(false)).clone();
     assert!(restored.active_sim_modes.is_empty());
+    assert!(
+        restored.paused_by.is_none(),
+        "switching off classic combat while paused must clear the pause"
+    );
+    assert_eq!(hit_points(&restored), hit_points(&paused_classic));
     assert_eq!(run.rows(COMP_ACTOR) + run.rows(COMP_HUD), 0);
     let restored_from = run.tick;
     let fought_again = (0..4000).any(|_| blows_since(run.idle(1), restored_from) > 0);

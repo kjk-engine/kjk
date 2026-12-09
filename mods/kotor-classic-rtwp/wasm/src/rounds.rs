@@ -71,6 +71,7 @@ fn step(
 ) {
     let party = side & combatant_flags::PARTY != 0;
     let player = side & combatant_flags::PLAYER_CONTROLLED != 0;
+    st.set(flags::RESUMED_NOW, false);
     // A character who is down or dead loses its queue and its round.
     if me.life != 0 {
         if party && me.life == 2 && !st.has(flags::DOWN_SEEN) {
@@ -118,6 +119,7 @@ fn step(
             return;
         }
         end_round(cx, id, side, st, pause);
+        use_free_item(id, st);
     }
     if cx.now < st.next_round_ms || me.cc_flags & HELPLESS != 0 {
         return;
@@ -150,8 +152,20 @@ fn use_free_item(id: u32, st: &mut ActorState) {
     }
 }
 
-/// Deals every blow whose hit moment has come.
+/// Deals every blow whose hit moment has come. If the round's target has
+/// already fallen, drops remaining unlanded blows so dead targets never
+/// receive ghost feedback or combat log spam.
 fn deliver(cx: &Cx, id: u32, me: &SimActorSummary, st: &mut ActorState) {
+    if st.blows_len == 0 {
+        return;
+    }
+    if !living_foe(id, st.round_target) {
+        for blow in &mut st.blows[..usize::from(st.blows_len)] {
+            *blow = Blow::default();
+        }
+        st.blows_len = 0;
+        return;
+    }
     let elapsed = cx.now.saturating_sub(st.round_start_ms);
     let mut kept = 0;
     for i in 0..usize::from(st.blows_len) {
@@ -252,10 +266,11 @@ fn end_round(cx: &Cx, id: u32, side: u16, st: &mut ActorState, pause: &mut Pendi
             st.set(flags::FROM_SCRIPT, false);
         }
     }
-    if !player {
+    let party = side & combatant_flags::PARTY != 0;
+    if !player && !(party && st.has_player_queue()) {
         ai_bridge::end_round(id);
     }
-    if player && side & combatant_flags::PARTY != 0 && cx.in_combat && cx.triggers.round_end {
+    if player && party && cx.in_combat && cx.triggers.round_end {
         pause.raise(autopause::ROUND_END);
     }
 }
@@ -389,13 +404,24 @@ fn attack_round(
     else {
         return;
     };
-    // Out of reach or out of sight: run to the target first.
+    // Out of reach or out of sight: Force Jump if eligible, otherwise run to
+    // the target first.
     let dist_cm = host::distance_cm(id, target).unwrap_or(i32::MAX);
     let reach_cm = (me.main_range_m * 100.0) as i32 + 25;
-    if dist_cm > reach_cm || !host::los(id, target) {
+    let has_los = host::los(id, target);
+    if dist_cm > reach_cm || !has_los {
         if !st.has(flags::NAV) {
-            cmd::chase(id, target, (me.main_range_m * 0.9).max(0.5));
-            st.start_nav();
+            let can_leap = slot.kind == kind::ATTACK
+                && has_los
+                && (1000..=2500).contains(&dist_cm)
+                && d20::wields_lightsaber(&my_sheet)
+                && d20::has_force_jump(id);
+            if can_leap && cmd::force_leap(id, target, 25.0) == 0 {
+                st.start_nav();
+            } else {
+                cmd::chase(id, target, (me.main_range_m * 0.9).max(0.5));
+                st.start_nav();
+            }
         }
         return;
     }
@@ -438,7 +464,6 @@ fn attack_round(
         sheet: &foe_sheet,
     };
     let feat_row = if feat.is_some() { slot.row } else { u16::MAX };
-    let anim = host::round_anim(id, target, feat_row, (st.rounds & 0xFF) as u8);
     let input = RoundInput {
         game: cx.game,
         feat,
@@ -446,10 +471,20 @@ fn attack_round(
         apr_cap: crate::rules().apr_cap[usize::from(cx.game.min(1))],
         no_crits: target_party && cx.difficulty == 0,
         unaware: foe.combat_until_ms <= cx.now,
-        first_hit_ms: anim.map_or(0, |a| a.hit_ms),
+        first_hit_ms: 0,
     };
     let mut mitigation = Mitigation::of(&def, cx.game, pct);
-    let round = d20::roll_round(&att, &def, &input, &mut mitigation);
+    let mut round = d20::roll_round(&att, &def, &input, &mut mitigation);
+    let (answer_kind, answer_flag) = match round.blows[0].outcome {
+        outcome::HIT | outcome::CRITICAL | outcome::AUTOMATIC => (2, exchange_flags::ANSWER_HURT),
+        outcome::DEFLECTED => (0, exchange_flags::ANSWER_GUARD),
+        _ if melee => (0, exchange_flags::ANSWER_GUARD),
+        _ => (1, 0),
+    };
+    let anim = host::round_anim(id, target, feat_row, answer_kind, (st.rounds & 0xFF) as u8);
+    if let Some(a) = anim {
+        round.retime(a.hit_ms);
+    }
 
     begin(cx, id, target, slot.kind, slot, st);
     st.blows[..round.len].copy_from_slice(&round.blows[..round.len]);
@@ -473,5 +508,5 @@ fn attack_round(
         0
     };
     let (swing, answer) = anim.map_or((u16::MAX, u16::MAX), |a| (a.swing_row, a.answer_row));
-    cmd::exchange(id, target, swing, answer, first_hit, bolt);
+    cmd::exchange(id, target, swing, answer, first_hit, bolt | answer_flag);
 }

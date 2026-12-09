@@ -4,8 +4,8 @@
 use mod_abi::NO_ID;
 use mod_abi::sim_v7::{
     SimCmdApplyTempRoundMod, SimCmdCancelNavGoal, SimCmdEmitCombatLog, SimCmdEmitFloatingFeedback,
-    SimCmdPlayCombatExchange, SimCmdSetCombatUntil, SimCmdSetFighterTarget, SimCmdSetNavGoal,
-    SimCmdStartCastPower, SimCmdSwitchWeaponSet, SimCmdUseConsumable, cast_flags,
+    SimCmdForceLeap, SimCmdPlayCombatExchange, SimCmdSetCombatUntil, SimCmdSetFighterTarget,
+    SimCmdSetNavGoal, SimCmdStartCastPower, SimCmdSwitchWeaponSet, SimCmdUseConsumable, cast_flags,
     combat_log_category, nav_flags, sim_cmd, temp_mod_flags,
 };
 
@@ -58,6 +58,18 @@ pub fn stop(actor: u32) -> i32 {
         kind: sim_cmd::CANCEL_NAV_GOAL,
         flags: 0,
         actor,
+    })
+}
+
+/// Launches a deterministic ballistic Force Jump arc toward `target` up to
+/// `range_m` metres.
+pub fn force_leap(actor: u32, target: u32, range_m: f32) -> i32 {
+    emit(&SimCmdForceLeap {
+        kind: sim_cmd::FORCE_LEAP,
+        flags: 0,
+        actor,
+        target,
+        range_m,
     })
 }
 

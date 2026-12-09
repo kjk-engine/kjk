@@ -35,7 +35,7 @@ pub extern "C" fn kjk_view_frame() {
         return;
     }
     let pointer = cursor_pick::update(&frame);
-    controls::update(pointer.as_ref());
+    controls::update(&frame, pointer.as_ref());
     hud_vm::update(&frame);
 }
 

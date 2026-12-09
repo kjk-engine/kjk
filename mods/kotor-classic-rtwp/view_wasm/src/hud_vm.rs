@@ -63,9 +63,12 @@ fn show_queue(row: Option<[u8; HUD_BYTES]>, view_ms: u64) {
     let round_start = u32::from_le_bytes([row[20], row[21], row[22], row[23]]);
     let round_ms = u16::from_le_bytes([row[24], row[25]]).max(1);
     let passed = if in_round {
-        (view_ms as u32)
-            .wrapping_sub(round_start)
-            .min(u32::from(round_ms))
+        let delta = (view_ms as u32).wrapping_sub(round_start);
+        if delta > 0x8000_0000 {
+            0
+        } else {
+            delta.min(u32::from(round_ms))
+        }
     } else {
         0
     };
