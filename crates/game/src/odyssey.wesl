@@ -5681,9 +5681,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         // Subtle night-sky Fresnel sheen so organic rainwater puddle shores read crisply
         // even at steeper camera angles (e.g. s02) without opaque RT-fallback artifacts.
         let pd_ndotv = max(dot(geom_normal, view_dir), 0.0);
-        let pd_f = 0.16 + 0.84 * pow(1.0 - pd_ndotv, 3.0);
-        let sky_tint = mix(vec3<f32>(0.028, 0.036, 0.038), vec3<f32>(0.072, 0.082, 0.078), pd_f);
-        let local_vis = clamp(dot(decode_22(lighting), LUMA) * 2.2 + 0.28, 0.28, 1.35);
+        let pd_f = 0.12 + 0.88 * pow(1.0 - pd_ndotv, 3.6);
+        let sky_tint = mix(vec3<f32>(0.007, 0.010, 0.011), vec3<f32>(0.024, 0.028, 0.027), pd_f);
+        let local_vis = clamp(dot(decode_22(lighting), LUMA) * 2.0 + 0.22, 0.22, 1.25);
         colour = colour + sky_tint * (puddle_mask * pd_f * local_vis);
     }
     if linear_output && params.remaster.y > 0.001 {
