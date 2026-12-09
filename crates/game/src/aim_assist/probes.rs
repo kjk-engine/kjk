@@ -15,6 +15,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("tracking follows drift", tracking()),
         ("hip eases in", hip_eases_in()),
         ("snap decays", snap_decays()),
+        ("snap range", snap_range()),
         ("snap with a lagging camera", snap_lagging_camera()),
         ("turn across the yaw seam", yaw_seam()),
         ("snap same at any frame rate", snap_frame_rate()),
@@ -455,5 +456,45 @@ fn force_level() -> Result<String, String> {
     check(
         seen == (false, true, false) && preset == "default" && !in_preset(FORCE_LEVEL),
         format!("(unset, ads, hip) {seen:?}, preset {preset}"),
+    )
+}
+
+/// The sights' snap draws the view only onto an enemy within the snap range
+/// (`SNAP_RANGE`, 30 metres unset), while friction and magnetism still reach
+/// the ADS range (50 metres). The presets set it: High 40, Low 20, Default
+/// and Just Sensitivity 30.
+fn snap_range() -> Result<String, String> {
+    let tune = AimAssistTune {
+        magnetism: 0.0,
+        ..AimAssistTune::default()
+    };
+    let at = |distance: f32| {
+        let mut aim = locked(Vec2::new(2.0, 0.0), 1.0);
+        if let Some(lock) = aim.lock.as_mut() {
+            lock.distance = distance;
+        }
+        aim.snap_left = tune.snap_seconds;
+        assist(Vec2::ZERO, 0.0, true, &aim, &tune, 1.0 / 60.0)
+    };
+    let (near, edge, far) = (at(20.0), at(30.0), at(40.0));
+    let ranges: Vec<_> = ["default", "high", "low", "sensitivity"]
+        .iter()
+        .map(|name| {
+            preset_values(name).and_then(|values| {
+                values
+                    .iter()
+                    .find(|(key, _)| *key == SNAP_RANGE)
+                    .map(|(_, value)| *value)
+            })
+        })
+        .collect();
+    check(
+        tune.snap_range == 30.0
+            && tune.max_range_ads == 50.0
+            && near.x > 0.0
+            && edge.x > 0.0
+            && far == Vec2::ZERO
+            && ranges == [Some("30"), Some("40"), Some("20"), Some("30")],
+        format!("20 m {near:?}, 30 m {edge:?}, 40 m {far:?}, presets {ranges:?}"),
     )
 }

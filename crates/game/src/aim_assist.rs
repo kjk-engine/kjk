@@ -58,6 +58,9 @@ pub(crate) const FRICTION: &str = ui::screens::options::AIM_FRICTION;
 pub(crate) const MAGNETISM: &str = ui::screens::options::AIM_MAGNETISM;
 /// How long the sights' snap lasts (seconds, 0 for none).
 pub(crate) const SNAP: &str = ui::screens::options::AIM_SNAP;
+/// The farthest an enemy can be for the sights' snap to draw the view onto it
+/// (metres). Friction and magnetism reach as far as `ADS_RANGE`.
+pub(crate) const SNAP_RANGE: &str = ui::screens::options::AIM_SNAP_RANGE;
 /// Where on an enemy the assist aims, from the chest (0) to the head (1).
 pub(crate) const HEAD_BIAS: &str = ui::screens::options::AIM_HEAD_BIAS;
 /// Whether the cones, the friction zone and the enemy found are drawn.
@@ -90,6 +93,8 @@ pub struct AimAssistTune {
     pub magnetism: f32,
     /// Seconds, 0 for no snap (`SNAP`).
     pub snap_seconds: f32,
+    /// Metres (`SNAP_RANGE`).
+    pub snap_range: f32,
     /// 0 (the chest) to 1 (the head) (`HEAD_BIAS`).
     pub head_bias: f32,
     pub debug: bool,
@@ -110,8 +115,9 @@ pub struct AimAssistTune {
 /// (friction), a strong pull along with one that moves (magnetism, their
 /// sticky or rotational aim) and a firm snap down the sights. Aim assist is
 /// on. It helps with an enemy up to 10 metres away from the hip and up to
-/// 50 metres away down the sights.
-pub(crate) const DEFAULTS: [(&str, &str); 13] = [
+/// 50 metres away down the sights, and the sights' snap draws the view onto
+/// one up to 30 metres away.
+pub(crate) const DEFAULTS: [(&str, &str); 14] = [
     (ON, "true"),
     (APPLIES, "all"),
     (FORCE_LEVEL, "hip"),
@@ -123,6 +129,7 @@ pub(crate) const DEFAULTS: [(&str, &str); 13] = [
     (FRICTION, "0.5"),
     (MAGNETISM, "0.5"),
     (SNAP, "0.25"),
+    (SNAP_RANGE, "30"),
     (HEAD_BIAS, "0"),
     (DEBUG, "false"),
 ];
@@ -132,25 +139,31 @@ pub(crate) const DEFAULTS: [(&str, &str); 13] = [
 pub(crate) const PRESET: &str = ui::screens::options::AIM_PRESET;
 
 /// The settings a preset sets.
-const PRESET_KEYS: [&str; 7] = [
-    HIP_RANGE, ADS_RANGE, INNER_CONE, OUTER_CONE, FRICTION, MAGNETISM, SNAP,
+const PRESET_KEYS: [&str; 8] = [
+    HIP_RANGE, ADS_RANGE, INNER_CONE, OUTER_CONE, FRICTION, MAGNETISM, SNAP, SNAP_RANGE,
 ];
 
 /// Aim assist's presets, each its values of `PRESET_KEYS` in order.
 /// Default is `DEFAULTS`. High helps further away, in wider cones, with
-/// more friction, magnetism and a wider snap. Low helps nearer, in narrower
-/// cones, with less of each and a shorter snap. Just Sensitivity only slows
+/// more friction, magnetism and a farther snap. Low helps nearer, in narrower
+/// cones, with less of each and a shorter, nearer snap. Just Sensitivity only slows
 /// the stick over an enemy (the friction), with no magnetism and no snap.
-const PRESETS: [(&str, [&str; 7]); 4] = [
-    ("default", ["10", "50", "4", "12", "0.5", "0.5", "0.25"]),
-    ("high", ["15", "50", "6", "15", "0.4", "0.75", "0.25"]),
-    ("low", ["8", "30", "3", "10", "0.65", "0.25", "0.15"]),
-    ("sensitivity", ["10", "50", "4", "12", "0.5", "0", "0"]),
+const PRESETS: [(&str, [&str; 8]); 4] = [
+    (
+        "default",
+        ["10", "50", "4", "12", "0.5", "0.5", "0.25", "30"],
+    ),
+    ("high", ["15", "50", "6", "15", "0.4", "0.75", "0.25", "40"]),
+    ("low", ["8", "30", "3", "10", "0.65", "0.25", "0.15", "20"]),
+    (
+        "sensitivity",
+        ["10", "50", "4", "12", "0.5", "0", "0", "30"],
+    ),
 ];
 
 /// The settings preset `name` sets (none for `custom` or a name no preset
 /// has).
-pub(crate) fn preset_values(name: &str) -> Option<[(&'static str, &'static str); 7]> {
+pub(crate) fn preset_values(name: &str) -> Option<[(&'static str, &'static str); 8]> {
     let (_, values) = PRESETS.iter().find(|(preset, _)| *preset == name)?;
     Some(std::array::from_fn(|i| (PRESET_KEYS[i], values[i])))
 }
@@ -186,7 +199,7 @@ pub(crate) fn preset_named<'a>(value: impl Fn(&str) -> Option<&'a str>) -> &'sta
 }
 
 /// The settings the Aim Assist Tuning page's Default button puts back.
-pub(crate) const TUNING_KEYS: [&str; 12] = [
+pub(crate) const TUNING_KEYS: [&str; 13] = [
     APPLIES,
     FORCE_LEVEL,
     PRESET,
@@ -197,6 +210,7 @@ pub(crate) const TUNING_KEYS: [&str; 12] = [
     FRICTION,
     MAGNETISM,
     SNAP,
+    SNAP_RANGE,
     HEAD_BIAS,
     DEBUG,
 ];
@@ -244,6 +258,7 @@ impl AimAssistTune {
             friction: number(FRICTION, 0.1, 1.0),
             magnetism: number(MAGNETISM, 0.0, 1.0),
             snap_seconds: number(SNAP, 0.0, 1.0),
+            snap_range: number(SNAP_RANGE, 1.0, 200.0),
             head_bias: number(HEAD_BIAS, 0.0, 1.0),
             debug: text(DEBUG) == "true",
             blaster: applies.0,
@@ -453,7 +468,13 @@ pub(crate) fn assist(
             turn += lock.to * (1.0 - left / angle);
         }
     }
-    if aim.snap_left > 0.0 && tune.snap_seconds > 0.0 && angle <= tune.inner_cone {
+    // The snap draws the view only onto an enemy within its own range
+    // (`SNAP_RANGE`), nearer than friction and magnetism reach.
+    if aim.snap_left > 0.0
+        && tune.snap_seconds > 0.0
+        && angle <= tune.inner_cone
+        && lock.distance <= tune.snap_range
+    {
         let envelope = (aim.snap_left / tune.snap_seconds).clamp(0.0, 1.0);
         let rate = SNAP_RATE / tune.snap_seconds * envelope;
         turn += lock.to * (1.0 - (-rate * dt).exp());

@@ -1576,6 +1576,9 @@ pub const AIM_OUTER_CONE: &str = "aim_assist.outer_cone";
 pub const AIM_FRICTION: &str = "aim_assist.friction";
 pub const AIM_MAGNETISM: &str = "aim_assist.magnetism";
 pub const AIM_SNAP: &str = "aim_assist.snap";
+/// The farthest an enemy can be for the aim down sights snap
+/// (`game::aim_assist::SNAP_RANGE`, metres). 30 is the default.
+pub const AIM_SNAP_RANGE: &str = "aim_assist.snap_range";
 pub const AIM_HEAD_BIAS: &str = "aim_assist.head_bias";
 pub const AIM_DEBUG: &str = "aim_assist.debug";
 /// What aim assist helps (`game::aim_assist::APPLIES`): any mix of a blaster,
@@ -1669,6 +1672,17 @@ const AIM_MAGNETISMS: &[(&str, &str)] = &[
     ("1", "100%"),
 ];
 
+/// The aim down sights snap ranges offered (metres). 30 is the default.
+const AIM_SNAP_RANGES: &[(&str, &str)] = &[
+    ("10", "10 meters"),
+    ("15", "15 meters"),
+    ("20", "20 meters"),
+    ("25", "25 meters"),
+    ("30", "30 meters"),
+    ("40", "40 meters"),
+    ("50", "50 meters"),
+];
+
 /// The lengths of the aim down sights snap offered (seconds). 0.25 is the
 /// default.
 const AIM_SNAPS: &[(&str, &str)] = &[
@@ -1691,7 +1705,7 @@ const AIM_HEAD_BIASES: &[(&str, &str)] = &[
 /// The Aim Assist Tuning page's rows, which the controller page's Aim
 /// Assist Tuning button opens: the preset, what it applies to, the Force's
 /// tier, the ranges, the cones, friction, magnetism,
-/// the snap, the aim point and the debug drawing.
+/// the snap and its range, the aim point and the debug drawing.
 /// Aim assist's presets. Default is the default; Custom is what the tuning
 /// reads as when it matches none, and choosing it changes nothing.
 const AIM_PRESETS: &[(&str, &str)] = &[
@@ -1702,7 +1716,7 @@ const AIM_PRESETS: &[(&str, &str)] = &[
     ("custom", strings::AIM_PRESET_CUSTOM),
 ];
 
-const AIM_ASSIST_TUNING: [Line; 12] = [
+const AIM_ASSIST_TUNING: [Line; 13] = [
     stepped_with_arrows(
         strings::AIM_PRESET,
         strings::AIM_PRESET_HELP,
@@ -1762,6 +1776,12 @@ const AIM_ASSIST_TUNING: [Line; 12] = [
         strings::AIM_SNAP_HELP,
         AIM_SNAP,
         Values::Choice(AIM_SNAPS, "0.25"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_SNAP_RANGE,
+        strings::AIM_SNAP_RANGE_HELP,
+        AIM_SNAP_RANGE,
+        Values::Choice(AIM_SNAP_RANGES, "30"),
     ),
     stepped_with_arrows(
         strings::AIM_POINT,
