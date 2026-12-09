@@ -467,7 +467,13 @@ fn rt_reflection_fallback(
             if r <= 1e-4 {
                 continue;
             }
-            let to_l = lgt.position_radius.xyz - hit_pos;
+            let at = lgt.position_radius.xyz;
+            let half = lgt.way.w;
+            var l_pos = at;
+            if half > 0.0 {
+                l_pos = at + lgt.way.xyz * clamp(dot(hit_pos - at, lgt.way.xyz), -half, half);
+            }
+            let to_l = l_pos - hit_pos;
             let d2 = dot(to_l, to_l);
             if d2 < r * r {
                 let d = sqrt(d2);

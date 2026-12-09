@@ -1729,6 +1729,11 @@ pub struct ViewModel {
     /// FSR failed in this run, so the game draws with kjk's own upscaler
     /// instead. The anti-aliasing row says so beside each FSR choice.
     pub fsr_failed: bool,
+    /// This build and graphics card support FSR 3.1 frame generation.
+    pub frame_gen_available: bool,
+    /// FSR 3.1 frame generation failed in this run and fell back to normal
+    /// presentation.
+    pub frame_gen_failed: bool,
     /// What the area being played has of what some graphics settings show
     /// on, for the graphics menu's descriptions. None outside play.
     pub area_has: Option<AreaHas>,

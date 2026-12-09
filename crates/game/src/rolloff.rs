@@ -925,6 +925,7 @@ fn pass(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     mut fused: ResMut<FusedPostViews>,
+    active_fg: Option<Res<crate::frame_gen::ActiveFrameGen>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewRollOffCache>>,
     mut ctx: RenderContext,
 ) {
@@ -940,8 +941,9 @@ fn pass(
     // itself. Otherwise (Enhanced MSAA, or a sharpening strength of 0) this
     // pass draws them.
     let sharpen_active = !overdraw && sharpen.is_some_and(|s| s.strength > 0.0);
+    let fg_hudless = active_fg.as_deref().is_some_and(|fg| fg.hudless());
     let choice = merge_choice(
-        tonemap_draws_screens(merge_allowed(has_video_grade), sharpen_active),
+        tonemap_draws_screens(merge_allowed(has_video_grade, fg_hudless), sharpen_active),
         ui,
     );
     let drawn = match (choice, ui) {

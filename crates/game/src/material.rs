@@ -1931,9 +1931,18 @@ impl AsBindGroup for OdysseyMaterial {
             else {
                 return Err(AsBindGroupError::RetryNextUpdate);
             };
+            let can_trace = self.particles.id() == NO_PARTICLES.id()
+                && writes_depth(self.surface)
+                && !self.on_top
+                && !self.motion_only;
+            let tlas = if can_trace {
+                structures.tlas()
+            } else {
+                structures.empty_tlas()
+            };
             entries.push(BindGroupEntry {
                 binding: RAYS_BINDING,
-                resource: structures.tlas().as_binding(),
+                resource: tlas.as_binding(),
             });
             entries.push(BindGroupEntry {
                 binding: NUMBERS_BINDING,

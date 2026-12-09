@@ -537,6 +537,13 @@ pub const SHARPENING_LOW: &str = "Low";
 pub const SHARPENING_MEDIUM: &str = "Medium";
 pub const SHARPENING_HIGH: &str = "High";
 pub const SHARPENING_HELP: &str = "Sharpens the picture when TAA, FSR, DLAA or DLSS anti-aliasing is on. Sharpening has no effect with other anti-aliasing.";
+pub const FRAME_GEN: &str = "Frame Generation";
+pub const FRAME_GEN_OFF: &str = "Off";
+pub const FRAME_GEN_FSR3: &str = "FSR 3.1";
+pub const FRAME_GEN_HELP: &str = "Generates intermediate frames between rendered ones to raise the frame rate. Frame generation works best when the game runs at 60 frames per second or more without it. It adds about one frame of input delay.";
+pub const NEEDS_SINGLE_SAMPLE_AA: &str =
+    "Needs Off, TAA, FSR, DLAA or DLSS anti-aliasing (not 2x or 4x).";
+pub const NEEDS_FRAME_GEN_SUPPORT: &str = "Not supported on this graphics card or build.";
 pub const FRAME_LIMIT_HELP: &str = "Limits the frames per second the game draws. A lower limit keeps the graphics card cooler and quieter. With V-Sync off, Off still stops at 240.";
 pub const TAKE_ALL: &str = "Take all (A)";
 /// The same while a pad plays: its hint bar names its button.
@@ -623,6 +630,15 @@ pub fn fsr_failed_notice(at_start: bool, fallback: &str) -> String {
         format!("FSR could not start on this graphics card, so the game uses {fallback} instead.")
     } else {
         format!("FSR stopped working on this graphics card, so the game uses {fallback} instead.")
+    }
+}
+
+/// What the game tells the player when FSR 3.1 frame generation fails.
+pub fn frame_gen_failed_notice(at_start: bool) -> String {
+    if at_start {
+        "FSR 3.1 frame generation could not start on this graphics card, so the game uses normal presentation instead.".to_string()
+    } else {
+        "FSR 3.1 frame generation stopped working on this graphics card, so the game uses normal presentation instead.".to_string()
     }
 }
 

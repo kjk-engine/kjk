@@ -98,6 +98,8 @@ pub struct Display {
     pub gamma: f32,
     /// The area's grass is drawn (`grass::option`).
     pub grass: bool,
+    /// Frame generation mode (`frame_gen`).
+    pub frame_gen: crate::frame_gen::FrameGenMode,
 }
 
 impl Default for Display {
@@ -111,6 +113,7 @@ impl Default for Display {
             sharpening: crate::sharpen::MEDIUM,
             gamma: 1.0,
             grass: true,
+            frame_gen: crate::frame_gen::FrameGenMode::Off,
         }
     }
 }
@@ -366,6 +369,23 @@ fn paced_rate(display: &Display, resting: bool, ceilings: bool) -> Option<u32> {
     play
 }
 
+/// Effective real-frame pacer target when `fg_generating` is active: halves
+/// the play ceiling so the player's `frame_limit` (and `PLAY_CEILING`) caps
+/// **presented** output frames rather than real frames alone.
+pub fn paced_rate_for_fg(
+    display: &Display,
+    resting: bool,
+    ceilings: bool,
+    fg_generating: bool,
+) -> Option<u32> {
+    let base = paced_rate(display, resting, ceilings)?;
+    if fg_generating && !resting {
+        Some(base.div_ceil(2).max(1))
+    } else {
+        Some(base)
+    }
+}
+
 /// The most frames a second `pace` lets the game draw in this run, as the
 /// bug report tells them: in play, then while a screen is open or the window
 /// is in the background. None means no limit. `window` says whether the run has a
@@ -389,6 +409,7 @@ fn pace(
     display: Res<Display>,
     windows: Query<&Window, With<PrimaryWindow>>,
     screens: Option<Res<crate::ui_view::UiOpen>>,
+    fg_status: Option<Res<crate::frame_gen::FrameGenStatus>>,
     mut ceilings: Local<Option<bool>>,
     mut next: Local<Option<Instant>>,
 ) {
@@ -396,7 +417,10 @@ fn pace(
     let resting =
         window.is_some_and(|window| !window.focused) || screens.is_some_and(|open| open.0);
     let ceilings = window.is_some() && *ceilings.get_or_insert_with(|| !uncapped());
-    let Some(fps) = paced_rate(&display, resting, ceilings) else {
+    let fg_generating = fg_status
+        .as_deref()
+        .is_some_and(crate::frame_gen::FrameGenStatus::is_actively_generating);
+    let Some(fps) = paced_rate_for_fg(&display, resting, ceilings, fg_generating) else {
         *next = None;
         return;
     };

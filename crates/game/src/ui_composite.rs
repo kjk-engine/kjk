@@ -162,6 +162,9 @@ impl UiComposite {
     }
 }
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct UiCompositePass;
+
 pub struct UiCompositePlugin;
 
 impl Plugin for UiCompositePlugin {
@@ -178,6 +181,7 @@ impl Plugin for UiCompositePlugin {
             .add_systems(
                 Core3d,
                 composite
+                    .in_set(UiCompositePass)
                     .in_set(Core3dSystems::PostProcess)
                     .after(crate::video_effect::VideoEffectPass),
             );
@@ -278,11 +282,12 @@ pub(crate) enum Merge {
 }
 
 /// Whether a pass that runs before the screens' composite may draw the
-/// screens itself. It may not when `KJK_FUSE_POST=off`. It also may not when
-/// another pass runs between the two, which Video Grade and ReShade's depth
-/// view do.
-pub(crate) fn merge_allowed(has_video_grade: bool) -> bool {
+/// screens itself. It may not when `KJK_FUSE_POST=off`, when frame generation
+/// needs a HUD-less scene frame, or when another pass runs between the two
+/// (Video Grade or ReShade's depth view).
+pub(crate) fn merge_allowed(has_video_grade: bool, fg_hudless: bool) -> bool {
     crate::material::fuse_post_enabled()
+        && !fg_hudless
         && !has_video_grade
         && !crate::reshade::depth_debug_enabled()
 }
@@ -415,6 +420,8 @@ fn composite(
     view: ViewQuery<(&ExtractedView, &ViewTarget, &UiComposite, &PipelineId)>,
     pipeline: Res<Pipeline>,
     mut fused: Option<ResMut<crate::rolloff::FusedPostViews>>,
+    #[cfg(feature = "fsr")] active_fg: Option<Res<crate::frame_gen::ActiveFrameGen>>,
+    #[cfg(feature = "fsr")] fg_ui: Option<Res<crate::frame_gen::FgComposeSnapshot>>,
     cache: Res<PipelineCache>,
     compiled: Res<crate::warmup::Compiled>,
     images: Res<RenderAssets<GpuImage>>,
@@ -425,6 +432,8 @@ fn composite(
 ) {
     let (extracted, target, composite, id) = view.into_inner();
     let view_key = extracted.retained_view_entity;
+    #[cfg(feature = "fsr")]
+    let fg_hudless = active_fg.as_deref().is_some_and(|fg| fg.hudless());
     // The pass before this one has drawn the screens already.
     if fused
         .as_deref_mut()
@@ -433,6 +442,10 @@ fn composite(
         return;
     }
     if composite.held || composite.changes_nothing() {
+        #[cfg(feature = "fsr")]
+        if fg_hudless && let Some(fg_ui) = fg_ui.as_deref() {
+            fg_ui.set(None);
+        }
         return;
     }
     let (Some(render), Some(drawn)) = (
@@ -486,6 +499,17 @@ fn composite(
         }
     } else {
         entry.still = None;
+    }
+    #[cfg(feature = "fsr")]
+    if fg_hudless {
+        if let Some(fg_ui) = fg_ui.as_deref() {
+            fg_ui.set(Some(crate::frame_gen::ComposeUiInputs {
+                screens: wgpu::Texture::clone(&drawn.screens.texture),
+                previous: wgpu::Texture::clone(&drawn.previous.texture),
+                settings: composite.settings(0.0),
+            }));
+        }
+        return;
     }
     let post = target.post_process_write();
     let world = match entry.still.as_ref() {

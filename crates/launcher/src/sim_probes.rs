@@ -274,6 +274,7 @@ const GROUPS: &[Group] = &[
     ("seat models", kjk_game::play::seat_probes),
     ("held states", kjk_game::held_probes::probes),
     ("up again", kjk_game::rise_probes::probes),
+    ("cloth turns", kjk_game::loose_turn_probes::probes),
     ("aim pose", kjk_game::aim_pose_probes::probes),
     ("foot plant", kjk_game::foot_plant_probes::probes),
     ("head look", kjk_game::head_look_probes::probes),
