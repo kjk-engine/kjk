@@ -1,7 +1,8 @@
 //! One loaded WASM module, reset to the same image before every call.
 
 use mod_abi::wasm::{
-    EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY, IO_BYTES, output_offset, put_init_numbers,
+    ABI_VERSION, EXPORT_ABI_VERSION, EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY, IO_BYTES,
+    output_offset, put_init_numbers,
 };
 use wasmtime::{
     Extern, Global, InstancePre, Memory, Mutability, ResourceLimiter, Store, Trap, TypedFunc, Val,
@@ -339,6 +340,15 @@ fn start(
     let instance = pre
         .instantiate(&mut store)
         .map_err(|error| trap(mod_id, error))?;
+    let abi_version = instance
+        .get_typed_func::<(), i32>(&mut store, EXPORT_ABI_VERSION)
+        .and_then(|func| func.call(&mut store, ()))
+        .map_err(|error| trap(mod_id, error))? as u32;
+    if abi_version != ABI_VERSION {
+        return Err(invalid(format!(
+            "`{EXPORT_ABI_VERSION}` returned {abi_version}, expected {ABI_VERSION} (rebuild this mod with the current kjk)"
+        )));
+    }
     let io = instance
         .get_typed_func::<(), i32>(&mut store, EXPORT_IO)
         .and_then(|io_buffer| io_buffer.call(&mut store, ()))

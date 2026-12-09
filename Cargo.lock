@@ -296,6 +296,7 @@ dependencies = [
  "launcher",
  "level_edit",
  "loose",
+ "loose_wear",
  "net",
  "original_find",
  "patcher",
@@ -4414,6 +4415,7 @@ dependencies = [
  "image",
  "level_edit",
  "loose_wear",
+ "lz4_flex",
  "movie",
  "net",
  "original_hook",
@@ -8194,8 +8196,6 @@ dependencies = [
 [[package]]
 name = "wgpu-core"
 version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14c018fce9b6270aa203c2fdd56f3cce996713534bd757e4ea58c8560b121f14"
 dependencies = [
  "arrayvec",
  "bit-set",

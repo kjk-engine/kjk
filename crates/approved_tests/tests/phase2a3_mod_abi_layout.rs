@@ -7,11 +7,13 @@
 
 use std::mem::{align_of, offset_of, size_of};
 
-use sim_core::hooks::wasm::{IO_BYTES, MOST_STATUS_ENTRIES, StatusStep, output_offset};
+use sim_core::hooks::wasm::{
+    ComponentRowHeader, ComponentStep, IO_BYTES, MOST_STATUS_ENTRIES, StatusStep, output_offset,
+};
 use sim_core::hooks::{
-    AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
-    LastingView, MoveActor, MoveMod, SourceKind, StatDelta, StatusEntry, StatusRequest, TacticBid,
-    TacticBids,
+    ActionCtx, AiSeen, AiView, CastCtx, CompHeader, CompWriteHeader, DamageCtx, DamageMod,
+    DeliveryKind, EffectCmd, EffectCmds, LastingView, MoveActor, MoveMod, SourceKind, StatDelta,
+    StatusEntry, StatusRequest, TacticBid, TacticBids,
 };
 
 /// One value type: its name, its size and alignment in bytes, and the
@@ -48,10 +50,16 @@ fn value_types_keep_their_layout() {
         layout!(LastingView, 32, 8, [
             until: 0, by: 8, id: 12, third: 16, spell: 20, amount: 22, modifies: 24, of: 25,
         ]),
-        layout!(DamageCtx, 24, 8, [
-            now_ms: 0, attacker: 8, target: 12, damage: 16, source: 20, delivery: 21,
-            damage_type: 22,
+        layout!(DamageCtx, 32, 8, [
+            now_ms: 0, attacker: 8, target: 12, damage: 16, spell: 20, source: 22, delivery: 23,
+            damage_type: 24, lasting_count: 25, comp_count: 26, reserved: 27, pad: 28,
         ]),
+        layout!(CompHeader, 8, 4, [entity: 0, comp_index: 4, len: 6]),
+        layout!(CompWriteHeader, 8, 2, [comp_index: 0, len: 2, op: 4, pad: 5]),
+        layout!(ComponentStep, 24, 8, [
+            now_ms: 0, dt_ms: 8, comp_index: 12, count: 14, stride: 16, reserved: 18, pad: 20,
+        ]),
+        layout!(ComponentRowHeader, 8, 4, [entity: 0, len: 4, flags: 6]),
         layout!(StatusRequest, 12, 4, [
             duration_ms: 0, spell: 4, amount: 6, modifies: 8, of: 9, wanted: 10,
         ]),
@@ -74,9 +82,12 @@ fn value_types_keep_their_layout() {
         layout!(AiView, 1048, 8, [now_ms: 0, me: 8, target: 12, seen_count: 16, seen: 20]),
         layout!(TacticBid, 8, 4, [score_permille: 0, row: 4, tag: 6]),
         layout!(TacticBids, 68, 4, [len: 0, bids: 4]),
-        layout!(MoveActor, 8, 4, [id: 0, saber_move: 4, stance_set: 6, style: 7]),
+        layout!(MoveActor, 16, 8, [id: 0, saber_move: 4, stance_set: 6, style: 7, inputs: 8]),
         layout!(MoveMod, 12, 4, [
             damage_permille: 0, swing_time_permille: 4, block_cost_permille: 8,
+        ]),
+        layout!(ActionCtx, 32, 8, [
+            now_ms: 0, inputs: 8, actor: 16, target: 20, tag: 24, payload_len: 26, reserved: 28,
         ]),
     ];
     for row in rows {

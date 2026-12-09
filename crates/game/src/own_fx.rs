@@ -713,9 +713,14 @@ fn draw(
                     .map(|(clip, at, _)| (clip.clone(), *at)),
             );
         }
-        if body && shown && !ir.lights.is_empty() {
-            // A hidden body (gone, stealthed) lights nothing; nor does a
-            // light its clips leave dark.
+        let room_fx = matches!(own.plays, Plays::Room { .. });
+        if (shown || room_fx) && !ir.lights.is_empty() && (body || !own.fx.lights.is_empty()) {
+            // A hidden body or placeable lights nothing; a culled room still
+            // emits its animated lights so they do not pop off when reaching
+            // into a neighbouring visible room (`pick_lights` culls by reach
+            // and room linkage). A creature's body carries all its lights; a
+            // room or placeable carries only lights whose colour, radius, or
+            // multiplier is animated away from rest.
             let root = transforms
                 .get(mover.root)
                 .map_or(Mat4::IDENTITY, |t| t.to_matrix());
@@ -724,11 +729,17 @@ fn draw(
                 .collect();
             let lit = ir.lights.iter().zip(&mover.light_nodes);
             carried.extend(
-                lit.map(|(light, node)| {
-                    let at = root * model_fx::node_matrix((ir, &mover.nodes), light.node, local);
-                    body_light((&own.fx, node), light, &playing, at)
-                })
-                .filter(|light| light.color_multiplier.truncate() != Vec3::ZERO),
+                lit.filter(|(light, node)| body || own.fx.animates_light(node, light))
+                    .map(|(light, node)| {
+                        let at =
+                            root * model_fx::node_matrix((ir, &mover.nodes), light.node, local);
+                        body_light((&own.fx, node), light, &playing, at, !body)
+                    })
+                    .filter(|light| {
+                        light.color_multiplier.truncate() != Vec3::ZERO
+                            && light.color_multiplier.w != 0.0
+                            && light.position_radius.w > 0.0
+                    }),
             );
         }
         mover.spaces.clear();
@@ -1022,16 +1033,18 @@ fn script_room_clip_probe() -> Result<String, String> {
     )
 }
 
-/// Light `light` of a body (its node `node`, lowercase, in `fx`'s model)
-/// where `at` (game space, the node's transform) puts it, its colour,
-/// radius and multiplier as the last of the clips playing (`playing`, by
-/// lowercase name and moment) to key each leaves it, else at rest: the
-/// welding droid's `auroralight01` flickering under `weld`, dark at rest.
+/// Light `light` of a body, room, or placeable (its node `node`, lowercase,
+/// in `fx`'s model) where `at` (game space, the node's transform) puts it, its
+/// colour, radius and multiplier as the last of the clips playing (`playing`,
+/// by lowercase name and moment) to key each leaves it, else at rest: the
+/// welding droid's `auroralight01` flickering under `weld` or a room's
+/// flickering `animloop` lights.
 fn body_light(
     (fx, node): (&model_fx::ModelFx, &str),
     light: &asset_odyssey::model::LightIr,
     playing: &[(&str, f32)],
     at: Mat4,
+    lit_rooms: bool,
 ) -> crate::material::GpuLight {
     use fmt_odyssey::mdl::{
         CONTROLLER_LIGHT_COLOR, CONTROLLER_LIGHT_MULTIPLIER, CONTROLLER_LIGHT_RADIUS,
@@ -1045,10 +1058,15 @@ fn body_light(
     };
     let first = |kind: u32, rest: f32| keyed(kind).and_then(|v| v.first().copied()).unwrap_or(rest);
     let position = game_to_bevy() * at.transform_point3(Vec3::ZERO);
+    let kind = if lit_rooms {
+        crate::material::animated_lamp_kind(light.ambient_only, light.dynamic_type)
+    } else {
+        crate::material::lamp_kind(light.ambient_only, light.dynamic_type)
+    };
     crate::material::GpuLight {
         position_radius: position.extend(first(CONTROLLER_LIGHT_RADIUS, light.radius)),
         color_multiplier: colour.extend(first(CONTROLLER_LIGHT_MULTIPLIER, light.multiplier)),
-        kind: UVec4::new(u32::from(light.ambient_only), light.dynamic_type, 0, 0),
+        kind,
         ..Default::default()
     }
 }

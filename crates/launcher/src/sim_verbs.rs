@@ -205,18 +205,66 @@ pub fn record(setup: &Setup, ticks: u64, file: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Magic header for LZ4-compressed checkpoint snapshots written by
+/// `kjk sim replay --keep-checkpoints`.
+const CHECKPOINT_LZ4_MAGIC: &[u8; 4] = b"KJKZ";
+
+fn write_checkpoint_file(path: &Path, snapshot: &sim::Snapshot) -> Result<(), String> {
+    let raw = snapshot.encode();
+    let compressed = lz4_flex::compress_prepend_size(&raw);
+    let mut out = Vec::with_capacity(CHECKPOINT_LZ4_MAGIC.len() + compressed.len());
+    out.extend_from_slice(CHECKPOINT_LZ4_MAGIC);
+    out.extend_from_slice(&compressed);
+    std::fs::write(path, out).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn read_checkpoint_file(path: &Path) -> Result<sim::Snapshot, String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    if bytes.starts_with(CHECKPOINT_LZ4_MAGIC) {
+        let raw = lz4_flex::decompress_size_prepended(&bytes[CHECKPOINT_LZ4_MAGIC.len()..])
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        sim::Snapshot::decode_any(&raw).map_err(|error| format!("{}: {error}", path.display()))
+    } else {
+        sim::Snapshot::decode_any(&bytes).map_err(|error| format!("{}: {error}", path.display()))
+    }
+}
+
 /// Plays a recording back and compares it with the hashes it carries. Its
 /// levels are built with `profile`, and a recording made with another mod
 /// profile is refused (`Recording::check_profile`).
+///
+/// With `keep_checkpoints`, every `keep_every`th periodic checkpoint snapshot,
+/// every post-install snapshot and the final snapshot are written into that
+/// folder. With `converted`, the recording is decoded through
+/// `Recording::decode_converting` and compared by `Snapshot::first_party_hash`
+/// against converted snapshots in that folder (`docs/EQUIVALENCE.md`).
 pub fn replay(
     discovery: &vfs::Discovery,
     file: &Path,
     profile: Option<std::sync::Arc<kjk_game::profile::LoadedProfile>>,
+    keep_checkpoints: Option<&Path>,
+    keep_every: usize,
+    converted: Option<&Path>,
 ) -> ExitCode {
+    if keep_checkpoints.is_some() && converted.is_some() {
+        eprintln!("--keep-checkpoints and --converted cannot be used together");
+        return ExitCode::FAILURE;
+    }
+    if let Some(dir) = keep_checkpoints
+        && let Err(error) = std::fs::create_dir_all(dir)
+    {
+        eprintln!("{}: {error}", dir.display());
+        return ExitCode::FAILURE;
+    }
     let recording = match std::fs::read(file)
         .map_err(|error| error.to_string())
-        .and_then(|bytes| Recording::from_file(&bytes).map_err(|error| error.to_string()))
-    {
+        .and_then(|bytes| {
+            if converted.is_some() {
+                Recording::decode_converting(&bytes).map_err(|error| error.to_string())
+            } else {
+                Recording::from_file(&bytes).map_err(|error| error.to_string())
+            }
+        }) {
         Ok(recording) => recording,
         Err(error) => {
             eprintln!("{}: {error}", file.display());
@@ -268,23 +316,72 @@ pub fn replay(
         || std::sync::Arc::new(rules::RuleBook::defaults()),
         |loaded| std::sync::Arc::clone(&loaded.rules),
     );
-    let result = recording.play_checked(
-        &level,
-        &mut |announcement| {
-            installers
-                .get(discovery, &announcement.game)?
-                .level_for(announcement)
-        },
-        &mut |snapshot| {
-            if let Some((_, times)) = &mut times {
-                times.push((snapshot.tick, stepped.elapsed().as_micros()));
-            }
-            watch_seats(&mut seats, snapshot);
-            stepped = Instant::now();
-        },
-        true,
-        &rules,
-    );
+    let mut checkpoints_checked = 0usize;
+    let result = if let Some(dir) = converted {
+        recording
+            .play_converted(
+                &level,
+                &mut |announcement| {
+                    installers
+                        .get(discovery, &announcement.game)?
+                        .level_for(announcement)
+                },
+                &mut |snapshot| {
+                    if let Some((_, times)) = &mut times {
+                        times.push((snapshot.tick, stepped.elapsed().as_micros()));
+                    }
+                    watch_seats(&mut seats, snapshot);
+                    stepped = Instant::now();
+                },
+                &mut |point| {
+                    let path = dir.join(point.file_name());
+                    if !path.exists() {
+                        return Ok(None);
+                    }
+                    let base = read_checkpoint_file(&path)?;
+                    Ok(Some(base.first_party_hash()))
+                },
+                true,
+                &rules,
+            )
+            .map(|(last, count)| {
+                checkpoints_checked = count;
+                last
+            })
+    } else {
+        let stride = keep_every.max(1);
+        let mut tick_checkpoint_index = 0usize;
+        recording.play_keeping_checkpoints(
+            &level,
+            &mut |announcement| {
+                installers
+                    .get(discovery, &announcement.game)?
+                    .level_for(announcement)
+            },
+            &mut |snapshot| {
+                if let Some((_, times)) = &mut times {
+                    times.push((snapshot.tick, stepped.elapsed().as_micros()));
+                }
+                watch_seats(&mut seats, snapshot);
+                stepped = Instant::now();
+            },
+            &mut |point, snapshot| {
+                let Some(dir) = keep_checkpoints else {
+                    return Ok(());
+                };
+                if matches!(point, sim::CheckpointPoint::Tick(_)) {
+                    let keep = tick_checkpoint_index.is_multiple_of(stride);
+                    tick_checkpoint_index += 1;
+                    if !keep {
+                        return Ok(());
+                    }
+                }
+                write_checkpoint_file(&dir.join(point.file_name()), snapshot)
+            },
+            true,
+            &rules,
+        )
+    };
     if let Some((path, times)) = &times {
         let lines: String = times
             .iter()
@@ -332,10 +429,22 @@ pub fn replay(
             seen.held.len()
         );
     }
-    let (verdict, code) = match &result {
+    let (verdict, end_hash, code) = match &result {
         Ok(last) => {
-            outln!("  ends at {} as recorded; {seconds:.2} s", last.hash());
-            ("same", ExitCode::SUCCESS)
+            let hash = if converted.is_some() {
+                last.first_party_hash()
+            } else {
+                last.hash()
+            };
+            if converted.is_some() {
+                outln!(
+                    "  ends at {} (first-party, {checkpoints_checked} checkpoints); {seconds:.2} s",
+                    hash
+                );
+            } else {
+                outln!("  ends at {} as recorded; {seconds:.2} s", hash);
+            }
+            ("same", hash.to_string(), ExitCode::SUCCESS)
         }
         Err(divergence) => {
             outln!(
@@ -348,7 +457,7 @@ pub fn replay(
                     .as_ref()
                     .map_or_else(String::new, |reason| format!(" ({reason})"))
             );
-            ("diverged", ExitCode::FAILURE)
+            ("diverged", recording.end.to_string(), ExitCode::FAILURE)
         }
     };
     write_facts(serde_json::json!({
@@ -358,7 +467,9 @@ pub fn replay(
         "hz": recording.hz,
         "commands": commands,
         "result": verdict,
-        "end": recording.end.to_string(),
+        "end": end_hash,
+        "converted": converted.is_some(),
+        "checkpoints_checked": checkpoints_checked,
         "divergence_tick": result.as_ref().err().map(|divergence| divergence.tick),
         "seats": seats.iter().map(|(seat, seen)| serde_json::json!({
             "seat": seat, "lowest_hp": seen.lowest_hp, "lowest_bar": seen.lowest_bar,

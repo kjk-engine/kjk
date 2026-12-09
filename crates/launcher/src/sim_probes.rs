@@ -75,6 +75,7 @@ const GROUPS: &[Group] = &[
     ("kept on", kjk_game::acting::kept_probes),
     ("creature_attack", kjk_game::acting::attack_probes),
     ("baton swing view", kjk_game::acting::baton_swing_probes),
+    ("unarmed swing view", kjk_game::acting::unarmed_swing_probes),
     ("damage numbers", kjk_game::floaty_view::damage_probes),
     (
         "status summary option",
@@ -267,6 +268,7 @@ const GROUPS: &[Group] = &[
     ("seat models", kjk_game::play::seat_probes),
     ("held states", kjk_game::held_probes::probes),
     ("up again", kjk_game::rise_probes::probes),
+    ("cloth turns", kjk_game::loose_turn_probes::probes),
     ("aim pose", kjk_game::aim_pose_probes::probes),
     ("foot plant", kjk_game::foot_plant_probes::probes),
     ("head look", kjk_game::head_look_probes::probes),

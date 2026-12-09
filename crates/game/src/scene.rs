@@ -140,8 +140,8 @@ impl Culling {
     }
 
     /// The rooms the camera's eye at `eye` (game space) is in. Over a
-    /// walkable floor it is the room of the topmost floor under it
-    /// (`room_at`). The third-person camera often stops against a wall,
+    /// walkable floor it is the room of the topmost floor under `eye`
+    /// (`room_at_z`). The third-person camera often stops against a wall,
     /// where no walkable floor lies under it. It is then in every room with
     /// a floor whose model's bounds, grown by `EYE_ROOM_MARGIN`, hold it,
     /// so a camera inside the wall between two rooms is in both. A room
@@ -150,7 +150,7 @@ impl Culling {
     /// Outside every room it is in none (`None`), and then every room
     /// shows.
     fn eye_rooms(&self, rooms: &[RoomView], eye: Vec3) -> Option<Vec<usize>> {
-        if let Some(room) = room_at(rooms, eye.x, eye.y) {
+        if let Some(room) = room_at_z(rooms, eye) {
             return Some(vec![room]);
         }
         let held: Vec<usize> = (0..rooms.len())
@@ -449,8 +449,8 @@ impl Plugin for ScenePlugin {
                     crate::loose_view::orbit,
                     apply_camera_request,
                     fly,
-                    cull_rooms.in_set(RoomsCulled).before(console::ConsoleQueue),
                     find_controlled,
+                    cull_rooms.in_set(RoomsCulled).before(console::ConsoleQueue),
                     pick_lights
                         .in_set(LightsPicked)
                         .before(console::ConsoleQueue),
@@ -1510,12 +1510,13 @@ pub(crate) struct BodyLights(pub Vec<GpuLight>);
 #[derive(Resource, Default, PartialEq)]
 pub(crate) struct BladeLights(pub Vec<GpuLight>);
 
-/// A lit blade's light: points along it (fractions of its length from the
-/// hilt), each this far (metres) and this strong; its colour the blade's,
-/// this much of the way to white (a blade's core is white).
-const BLADE_LIGHT_AT: [f32; 2] = [0.3, 0.8];
+/// A lit blade's segment light spans from `0.3` to `0.8` of the blade length
+/// (`centre = 0.55`, `half = 0.25`), reaching this far (metres) at this
+/// strength, with its colour eased toward white (a blade's core is white).
+const BLADE_LIGHT_CENTRE: f32 = 0.55;
+const BLADE_LIGHT_HALF: f32 = 0.25;
 const BLADE_LIGHT_RADIUS: f32 = 4.5;
-const BLADE_LIGHT_STRENGTH: f32 = 0.5;
+const BLADE_LIGHT_STRENGTH: f32 = 0.95;
 const BLADE_LIGHT_WHITE: f32 = 0.08;
 /// How many times as bright a blade's core is drawn under the options'
 /// Enhanced lighting (`rolloff`). The core then passes white, and bloom
@@ -2672,6 +2673,7 @@ impl<'t> Spawner<'t> {
             .into_iter()
             .flatten()
             .collect();
+        let shore_water = material::is_shore_water(part.texture.as_deref(), diffuse);
         let surface_at = |alpha: f32, enhanced: bool, fading: bool| {
             let base = material::weapon_surface(
                 material::surface_for_lighting(
@@ -2689,17 +2691,29 @@ impl<'t> Spawner<'t> {
                 placed.envmap.is_some(),
                 part.transparency_hint,
             );
-            promoted_surface(
-                worn,
-                (
-                    part.transparency_hint,
-                    part.skin.is_some(),
-                    alpha,
-                    fading,
-                    enhanced,
-                ),
-                diffuse,
-            )
+            // A shore-water overlay (such as Telos's `tel_sand02`) needs alpha
+            // blending under Enhanced lighting so its dry-beach edge can fade
+            // smoothly even when a texture mod supplies an opaque replacement,
+            // and must never be promoted to a hard binary cutout.
+            if enhanced && shore_water {
+                if worn == Surface::Opaque {
+                    Surface::OpaqueAlpha
+                } else {
+                    worn
+                }
+            } else {
+                promoted_surface(
+                    worn,
+                    (
+                        part.transparency_hint,
+                        part.skin.is_some(),
+                        alpha,
+                        fading,
+                        enhanced,
+                    ),
+                    diffuse,
+                )
+            }
         };
         let classic_surface = surface_at(part.alpha, false, false);
         let enhanced_surface = surface_at(part.alpha, true, false);
@@ -3169,7 +3183,11 @@ impl<'t> Spawner<'t> {
         // is split into a body sub-mesh and a head sub-mesh so first-person
         // hiding can move only the head/mask triangles to `UNSEEN` while
         // keeping the torso visible looking down and the full shadow intact.
-        let split_head = (!is_room && skinned.is_some())
+        // Hung models (such as heads hung on `headhook`) are hidden as a whole
+        // in first-person (`first_person`), so splitting their skinned meshes
+        // (e.g. Twi'lek `*hair*` lekku) is unnecessary and would duplicate the
+        // mesh across two entities.
+        let split_head = (!is_room && placed.hook.is_none() && skinned.is_some())
             .then(|| crate::first_person::split_mixed_head_mesh(&placed.ir, part))
             .flatten();
         let mut base_mesh = odyssey_mesh(part, usage, lightmap.is_some(), None);
@@ -3426,9 +3444,10 @@ impl<'t> Spawner<'t> {
         let core = list(material(&spec.core, true, BLADE_CORE_GLOW), false);
         let trail_quads = list(material(&spec.trail_texture, false, 1.0), true);
         let trail_core_name = crate::viewer_ja::second_stage(&spec.trail_texture);
-        let trail_core = self
-            .textures
-            .contains_key(trail_core_name.as_str())
+        // Non-lightsaber melee weapons (`trail_only`) have no glowing plasma
+        // core; adding the un-faded white second stage turns vibroswords into
+        // blinding white lightsaber blades mid-swing.
+        let trail_core = (!spec.trail_only && self.textures.contains_key(trail_core_name.as_str()))
             .then(|| list(material(&trail_core_name, false, 1.0), true));
         let mut glow_parts = Vec::new();
         let mut trail_parts = Vec::new();
@@ -3548,7 +3567,14 @@ impl<'t> Spawner<'t> {
             trail: spec.trail.clone(),
             trail_quads,
             trail_core,
-            trail_color: own.unwrap_or(spec.trail_color),
+            trail_color: {
+                let raw = own.unwrap_or(spec.trail_color);
+                if spec.trail_only {
+                    raw.map(|c| c * 0.45)
+                } else {
+                    raw
+                }
+            },
             shown: spec.shown.clone(),
             glow_empty: true,
             trail_empty: true,
@@ -3685,10 +3711,19 @@ pub(crate) fn spawn_scene(
         {
             surfaces[room] = crate::shadows::surfaces(placed, game_to_bevy(), frame);
         }
-        // A creature's body carries its lights (`own_fx::BodyLights`).
-        let carried = (loaded.own_fx.iter())
+        // A creature's body carries all its lights (`own_fx::BodyLights`),
+        // and any room or placeable with animated light controllers drives
+        // those lights dynamically each frame in `own_fx`.
+        let carried_body = (loaded.own_fx.iter())
             .any(|own| own.model == index && matches!(own.plays, crate::viewer::Plays::Body));
-        for light in placed.ir.lights.iter().filter(|_| !carried) {
+        for light in placed.ir.lights.iter().filter(|light| {
+            if carried_body {
+                return false;
+            }
+            let node = placed.ir.nodes[light.node].name.to_ascii_lowercase();
+            !(loaded.own_fx.iter())
+                .any(|own| own.model == index && own.fx.animates_light(&node, light))
+        }) {
             let local = to_mat4(&placed.ir.nodes[light.node].world).transform_point3(Vec3::ZERO);
             let position = game_to_bevy() * frame.transform_point3(local);
             let key = format!(
@@ -4144,14 +4179,48 @@ fn room_at(rooms: &[RoomView], x: f32, y: f32) -> Option<usize> {
     floor_at(rooms, x, y).map(|(index, _)| index)
 }
 
+/// The room whose walkable floor lies under `at` in Z, preferring the
+/// vertical band `[at.z - 4.0, at.z + 0.5]` (matching `FightRooms::room_of`)
+/// and falling back to the highest floor at or below `at.z + 0.5` for high
+/// cameras (pulled-back orbits, tall rooms, cutscene cameras), so multi-story
+/// areas (e.g. `101per`, overlapping decks) never pick an upper floor overhead.
+fn room_at_z(rooms: &[RoomView], at: Vec3) -> Option<usize> {
+    floor_at_z(rooms, at).map(|(index, _)| index)
+}
+
+/// That room and its floor's height under `at`: prefers `[at.z - 4.0, at.z + 0.5]`,
+/// then falls back to the highest floor at or below `at.z + 0.5`.
+fn floor_at_z(rooms: &[RoomView], at: Vec3) -> Option<(usize, f32)> {
+    const BELOW: f32 = 4.0;
+    const ABOVE: f32 = 0.5;
+    floor_at_band(rooms, at.x, at.y, Some((at.z - BELOW, at.z + ABOVE)))
+        .or_else(|| floor_at_band(rooms, at.x, at.y, Some((f32::NEG_INFINITY, at.z + ABOVE))))
+}
+
 /// That room and its floor's height there.
 fn floor_at(rooms: &[RoomView], x: f32, y: f32) -> Option<(usize, f32)> {
+    floor_at_band(rooms, x, y, None)
+}
+
+/// The room of the highest walkable floor at `(x, y)` within `band` (`min..=max`),
+/// or across all Z when `band` is `None`.
+fn floor_at_band(
+    rooms: &[RoomView],
+    x: f32,
+    y: f32,
+    band: Option<(f32, f32)>,
+) -> Option<(usize, f32)> {
     let mut best: Option<(usize, f32)> = None;
     for (index, room) in rooms.iter().enumerate() {
         for [a, b, c] in &room.floor {
             let Some(z) = height_at(*a, *b, *c, x, y) else {
                 continue;
             };
+            if let Some((low, high)) = band
+                && (z < low || z > high)
+            {
+                continue;
+            }
             if best.is_none_or(|(_, top)| z > top) {
                 best = Some((index, z));
             }
@@ -4184,14 +4253,16 @@ fn find_controlled(
         });
     let under_eye = || {
         let eye = game_to_bevy().inverse() * cameras.iter().next()?.translation;
-        let floor = floor_at(rooms, eye.x, eye.y).map_or(eye.z - EYE_HEIGHT, |(_, z)| z);
+        let floor = floor_at_z(rooms, eye)
+            .or_else(|| floor_at(rooms, eye.x, eye.y))
+            .map_or(eye.z - EYE_HEIGHT, |(_, z)| z);
         Some(eye.with_z(floor))
     };
     let found = feet.or_else(under_eye);
     if at.set_if_neq(ControlledAt(found)) || scene.is_changed() {
-        room.set_if_neq(ControlledRoom(
-            found.and_then(|at| room_at(rooms, at.x, at.y)),
-        ));
+        room.set_if_neq(ControlledRoom(found.and_then(|at| {
+            room_at_z(rooms, at).or_else(|| room_at(rooms, at.x, at.y))
+        })));
     }
 }
 
@@ -4314,8 +4385,9 @@ fn cull_rooms(
         return;
     }
     let eye = game_to_bevy().inverse() * camera.translation;
-    // `find_controlled` runs after this system, so a new scene's first frame
-    // still holds the room of the scene before.
+    // `find_controlled` runs before this system, so `controlled` already holds
+    // the new scene's room; skip `see_controlled` only while the scene itself
+    // just changed and `culling.picked` is being rebuilt.
     let controlled_moved = !scene.is_changed() && culling.see_controlled(controlled.0, all.len());
     let moved = camera.is_changed() || controlled_moved || culling.picked.len() != all.len();
     let current = moved.then(|| culling.eye_rooms(all, eye));
@@ -4491,23 +4563,29 @@ fn pick_lights(
         .collect();
     // A fight's lights first: they come and go in a moment, and a lit
     // area's own would crowd them out. Suns come next so distant area suns
-    // are not evicted by nearby local lamps.
+    // are not evicted by nearby local lamps. Animated room/placeable lamps
+    // (`kind.w != 0`) rank alongside ordinary lamps so they never crowd out
+    // real fight lights or suns, then get grouped with leading `LIGHT_COMBAT`
+    // entries in `active` so `LightList::combat_light_count` stays contiguous.
     let combat = |index: usize| all[index].kind.z == material::LIGHT_COMBAT;
+    let priority_combat =
+        |index: usize| combat(index) && all[index].kind.w != material::LIGHT_SOURCE_ROOM_ANIMATED;
     let sun = |index: usize| {
         all[index].kind.x == 0 && all[index].position_radius.w >= crate::shadows::SUN_RADIUS
     };
     near.sort_by(|a, b| {
         let rank = |index: usize, d2: f32| d2.sqrt() - all[index].position_radius.w;
-        (!combat(a.0))
-            .cmp(&!combat(b.0))
+        (!priority_combat(a.0))
+            .cmp(&!priority_combat(b.0))
             .then((!sun(a.0)).cmp(&!sun(b.0)))
             .then(rank(a.0, a.1).total_cmp(&rank(b.0, b.1)))
     });
-    let active: Vec<usize> = near
+    let mut active: Vec<usize> = near
         .iter()
         .take(MAX_LIGHTS)
         .map(|(index, _)| *index)
         .collect();
+    active.sort_by_key(|&index| !combat(index));
     if lights.active.as_ref() == Some(&active) && !moved {
         return;
     }
@@ -4516,6 +4594,7 @@ fn pick_lights(
     let flash = (area.0.flash_at, area.0.flash_colour);
     let enhanced = area.0.enhanced;
     let visual_scales = area.0.visual_scales;
+    let dark_room_light = area.0.sun_color.w;
     // A fight's light keeps out of the rooms not linked with its own. Each
     // fight's light's room is looked up once, and both the list and the
     // facts use it.
@@ -4553,6 +4632,7 @@ fn pick_lights(
     (area.0.flash_at, area.0.flash_colour) = flash;
     area.0.enhanced = enhanced;
     area.0.visual_scales = visual_scales;
+    area.0.sun_color.w = dark_room_light;
     area.upload(&mut buffers);
     let round = |x: f32| (x * 100.0).round() / 100.0;
     let fights = fight_rooms.iter().map(|&(index, room)| {
@@ -6068,14 +6148,19 @@ fn draw_blades(
     lights.set_if_neq(BladeLights(lit));
 }
 
-/// A lit blade's lights (`BLADE_LIGHT_AT`): from `origin` along `blade`
-/// (Bevy space), in its `colour` eased toward white.
+/// A lit blade's segment light from `origin` along `blade` (Bevy space), in
+/// its `colour` eased toward white. Using one segment light in place of two
+/// point lights halves combat shadow ray work per lightsaber while matching
+/// brightness and giving line-shaped specular streaks.
 fn blade_lights(origin: Vec3, blade: Vec3, colour: [f32; 3]) -> impl Iterator<Item = GpuLight> {
     let colour = Vec3::from_array(colour).lerp(Vec3::ONE, BLADE_LIGHT_WHITE);
-    BLADE_LIGHT_AT.into_iter().map(move |along| GpuLight {
-        position_radius: (origin + blade * along).extend(BLADE_LIGHT_RADIUS),
+    let len = blade.length();
+    let dir = if len > 1e-4 { blade / len } else { Vec3::Y };
+    std::iter::once(GpuLight {
+        position_radius: (origin + blade * BLADE_LIGHT_CENTRE).extend(BLADE_LIGHT_RADIUS),
         color_multiplier: colour.extend(BLADE_LIGHT_STRENGTH),
         kind: material::fight_kind(false),
+        way: dir.extend(len * BLADE_LIGHT_HALF),
         ..Default::default()
     })
 }

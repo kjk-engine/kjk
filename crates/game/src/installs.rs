@@ -142,6 +142,19 @@ pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
         .unwrap_or(Game::Kotor1)
 }
 
+/// The KOTOR game for `module`, preferring `profile`'s declared game when a
+/// profile is loaded (so mod-added modules like M4-78's `801dro` open on the
+/// profile's game instead of falling back to K1).
+pub fn game_of_module_for(
+    discovery: &Discovery,
+    module: &str,
+    profile: Option<&crate::profile::LoadedProfile>,
+) -> Game {
+    profile
+        .map(|loaded| loaded.profile.game)
+        .unwrap_or_else(|| game_of_module(discovery, module))
+}
+
 fn opened(
     found: &vfs::Install,
     profile: Option<(
@@ -232,6 +245,33 @@ fn opened(
                 }
                 hasher.update(b"record_db\n");
                 hasher.update(&rec_digest);
+                profile_digest = Some(*hasher.finalize().as_bytes());
+            }
+            if !loaded.inputs.input_ranges.is_empty() || !loaded.inputs.pause_actions.is_empty() {
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"kjk-profile-with-inputs-v1\n");
+                if let Some(base_digest) = profile_digest {
+                    hasher.update(&base_digest);
+                }
+                hasher.update(&loaded.inputs.digest());
+                profile_digest = Some(*hasher.finalize().as_bytes());
+            }
+            if !loaded.components.is_empty() {
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"kjk-profile-with-components-v1\n");
+                if let Some(base_digest) = profile_digest {
+                    hasher.update(&base_digest);
+                }
+                hasher.update(&crate::mod_hooks::components_digest(&loaded.components));
+                profile_digest = Some(*hasher.finalize().as_bytes());
+            }
+            if profile_digest.is_none() && !wasm_mods.is_empty() {
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"kjk-profile-wasm-only-v1\n");
+                for wasm in &wasm_mods {
+                    hasher.update(wasm.id.as_bytes());
+                    hasher.update(&wasm.digest);
+                }
                 profile_digest = Some(*hasher.finalize().as_bytes());
             }
             (
@@ -789,8 +829,14 @@ impl Install {
                     let table = base?.two_da(table)?;
                     u16::try_from(table.find("label", label)?).ok()
                 };
-                let mods =
-                    crate::mod_hooks::hooks_of(&loaded.rules, &self.wasm_mods, &rows, digest)?;
+                let mods = crate::mod_hooks::hooks_of_full(
+                    &loaded.rules,
+                    &self.wasm_mods,
+                    &rows,
+                    digest,
+                    &loaded.inputs,
+                    &loaded.components,
+                )?;
                 Some(Arc::new(mods) as Arc<dyn sim::hooks::ModHooks>)
             }
             _ => None,

@@ -316,7 +316,7 @@ fn none_in_a_grapple() -> Result<String, String> {
 type Case = fn() -> Result<String, String>;
 
 pub fn probes() -> Checks {
-    let cases: [(&'static str, Case); 10] = [
+    let cases: [(&'static str, Case); 11] = [
         ("none_in_a_grapple", none_in_a_grapple),
         ("set_two_takes_set_one_rules", rules),
         ("hands_pair", hands),
@@ -327,6 +327,7 @@ pub fn probes() -> Checks {
         ("no_swap_in_a_conversation", talking),
         ("action_switch_weapons", routine),
         ("save_keeps_both_sets", saved),
+        ("force_pike_uses_staff_wield", force_pike_uses_staff_wield),
     ];
     cases.into_iter().map(|(name, run)| (name, run())).collect()
 }
@@ -645,5 +646,50 @@ fn saved() -> Result<String, String> {
     check(
         kept == before && queued && after == ["sword", "knife", "blaster", "-"],
         format!("saved {before:?}, loaded {kept:?} (swap queued {queued}), then {after:?}"),
+    )
+}
+
+/// TSL's Force Pike (`baseitems.2da` row 93, `weaponwield = 3`) and any custom
+/// `weaponwield = 3` (`build::DOUBLE`) melee weapon must resolve as a
+/// two-handed staff (`Blade::of` -> `double: true`, `Kit::forced_style` ->
+/// `Some(Style::Staff)`, `Sheet::right_class == 3`).
+fn force_pike_uses_staff_wield() -> Result<String, String> {
+    use crate::combat::saber::{Blade, Kit, Style};
+    let pike = Weapon {
+        base_item: 93,
+        delivery: Delivery::Melee,
+        build: Weapon::build_of(93),
+        ..Weapon::UNARMED
+    };
+    let pike_unbuilt = Weapon { build: 0, ..pike };
+    let custom_staff = Weapon {
+        base_item: 200,
+        delivery: Delivery::Melee,
+        build: build::of(Some(3), Some(4)),
+        ..Weapon::UNARMED
+    };
+    let check_one = |weapon: Weapon| {
+        let sheet = Sheet {
+            weapons: [Some(weapon), None],
+            ..Sheet::dev_soldier()
+        };
+        let blade = Blade::of(&weapon, &sheet);
+        let kit = Kit::of(&sheet);
+        (
+            blade.is_some_and(|b| b.double),
+            kit.forced_style(0),
+            sheet.right_class(),
+        )
+    };
+    let p1 = check_one(pike);
+    let p2 = check_one(pike_unbuilt);
+    let p3 = check_one(custom_staff);
+    let want = (true, Some(Style::Staff), 3);
+    check(
+        (pike.build & build::DOUBLE != 0) && p1 == want && p2 == want && p3 == want,
+        format!(
+            "build_of(93)={}, pike={p1:?}, pike_unbuilt={p2:?}, custom_staff={p3:?}",
+            pike.build
+        ),
     )
 }

@@ -2106,7 +2106,16 @@ fn apply_gff_add_field(
     }
 
     let result = (|| {
-        let path = sub.get("!FieldPath").unwrap_or("");
+        // TSLPatcher's documented key for an AddField path is `Path=` (with
+        // `!FieldPath=` as an alias). Nested AddField sections receive the new
+        // struct as `root`, so only top-level (depth 0) sections navigate.
+        let path = if depth == 0 {
+            sub.get("Path")
+                .or_else(|| sub.get("!FieldPath"))
+                .unwrap_or("")
+        } else {
+            ""
+        };
         let target = navigate_gff_path(file, root, path)?;
 
         match target {
@@ -2278,7 +2287,7 @@ fn build_gff_value(
         "resref" | "cresref" => {
             let resolved = tokens.resolve_bare(val_raw)?;
             let trimmed = resolved.trim();
-            validate_resref(trimmed)?;
+            validate_gff_resref(trimmed)?;
             Ok(GffValue::ResRef(trimmed.to_ascii_lowercase().into_bytes()))
         }
         "void" => {
@@ -2357,7 +2366,7 @@ fn assign_existing_gff_scalar(
         GffValue::ResRef(bytes) => {
             let resolved = tokens.resolve_bare(val_raw)?;
             let trimmed = resolved.trim();
-            validate_resref(trimmed)?;
+            validate_gff_resref(trimmed)?;
             *bytes = trimmed.to_ascii_lowercase().into_bytes();
         }
         GffValue::Void(bytes) => {
@@ -2997,6 +3006,15 @@ fn validate_resref(name: &str) -> Result<(), PatchError> {
         return Err(PatchError::ResRefTooLong(name.to_string()));
     }
     Ok(())
+}
+
+/// GFF `CResRef` field values may be empty (`""`) to clear a script/sound/VO
+/// reference, while labels and filenames remain non-empty via `validate_resref`.
+fn validate_gff_resref(name: &str) -> Result<(), PatchError> {
+    if name.is_empty() {
+        return Ok(());
+    }
+    validate_resref(name)
 }
 
 fn parse_hex_bytes(raw: &str) -> Result<Vec<u8>, String> {

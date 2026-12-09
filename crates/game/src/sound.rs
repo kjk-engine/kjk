@@ -421,6 +421,7 @@ fn install_menu(app: &mut World) {
         unknown: BTreeSet::new(),
         cued: Default::default(),
         started: Started::default(),
+        one_shot: OneShotSlot::default(),
         occlusion: HoldOcclusion::default(),
     });
 }
@@ -537,6 +538,7 @@ pub fn install(app: &mut World, bank: Bank) {
         unknown: BTreeSet::new(),
         cued: Default::default(),
         started: Started::default(),
+        one_shot: OneShotSlot::default(),
         occlusion: HoldOcclusion::default(),
     });
 }
@@ -556,6 +558,7 @@ struct Mixing {
     /// for dumps.
     cued: std::collections::VecDeque<(f32, String)>,
     started: Started,
+    one_shot: OneShotSlot,
     occlusion: HoldOcclusion,
 }
 
@@ -597,6 +600,45 @@ impl Started {
         if self.0.len() > Self::KEPT {
             self.0.retain(|_, last| (ms - *last).abs() < gap);
         }
+        true
+    }
+}
+
+/// Tracks the shared global `Channel::OneShot` slot (`m_pOneShotStream` in
+/// K1/TSL for `c_`/`p_`/`n_` 3D scripted `PlaySound` cues). A different sound
+/// cuts off the active one as the executables do; a duplicate of the same
+/// sound while it is still playing is dropped rather than stutter-restarted.
+#[derive(Default)]
+pub struct OneShotSlot {
+    playing: Option<(String, f64, f64)>,
+}
+
+impl OneShotSlot {
+    pub fn clear(&mut self) {
+        self.playing = None;
+    }
+
+    pub fn forget(&mut self, name: &str) {
+        if self
+            .playing
+            .as_ref()
+            .is_some_and(|(active, ..)| active == name)
+        {
+            self.playing = None;
+        }
+    }
+
+    /// Whether an audible `Channel::OneShot` cue `name` starting at `at_ms`
+    /// (lasting `duration_ms`) should play.
+    pub fn allow(&mut self, name: &str, at_ms: f64, duration_ms: f64) -> bool {
+        if let Some((ref active, start_ms, end_ms)) = self.playing
+            && active == name
+            && at_ms >= start_ms
+            && at_ms < end_ms
+        {
+            return false;
+        }
+        self.playing = Some((name.to_string(), at_ms, at_ms + duration_ms.max(0.0)));
         true
     }
 }
@@ -680,6 +722,7 @@ fn mix(
     }
     for name in forget.0.drain(..) {
         mixing.bank.clips.remove(&name);
+        mixing.one_shot.forget(&name);
     }
     let Some(mixer) = &mut mixing.mixer else {
         added.0.clear();
@@ -747,6 +790,7 @@ fn mix(
     }
     if jumped {
         mixing.started.0.clear();
+        mixing.one_shot.clear();
     }
     for cue in cues.0.drain(..) {
         let Some(clip) = mixing.bank.clips.get(&cue.name) else {
@@ -758,6 +802,22 @@ fn mix(
             && !mixing.started.first(entity.0, stem, cue.ms)
         {
             continue;
+        }
+        let emitter = Emitter {
+            at: cue.at,
+            entity: cue.entity.map(|id| id.0),
+            falloff: cue.falloff,
+        };
+        let at_ms = f64::from(cue.ms) + waited_ms;
+        if cue.channel == Channel::OneShot {
+            let (left, right) = audio::spatial::gains(mixer.listener(), &emitter);
+            if left == 0.0 && right == 0.0 {
+                continue;
+            }
+            let duration_ms = clip.seconds() * 1000.0 / cue.rate.max(0.1);
+            if !mixing.one_shot.allow(&cue.name, at_ms, duration_ms) {
+                continue;
+            }
         }
         let muffle = matches!(
             (&swap, listener_eye_m),
@@ -772,17 +832,13 @@ fn mix(
         );
         let sound = Sound {
             clip: clip.clone(),
-            emitter: Emitter {
-                at: cue.at,
-                entity: cue.entity.map(|id| id.0),
-                falloff: cue.falloff,
-            },
+            emitter,
             channel: cue.channel,
             follows: cue.follows,
             gain: cue.gain * if muffle { MUFFLED } else { 1.0 },
             rate: cue.rate,
         };
-        mixer.play_at(f64::from(cue.ms) + waited_ms, sound);
+        mixer.play_at(at_ms, sound);
         match mixing.asked.get_mut(stem) {
             Some(count) => *count += 1,
             None => {

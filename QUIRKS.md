@@ -2919,3 +2919,95 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   three still miss. The swoop jumped 6.2 m over one of them, passed 4.5 m
   off the middle of another, just past its drawn edge, and passed 9.5 m
   off the third.
+
+### Q-0767 — Orphaned unlocked `SetGlobalFadeOut` lifts when story work ends
+
+- Reference:  K1 and TSL (scripted fades via `SetGlobalFadeOut` /
+  `SetGlobalFadeIn` and dialogue exit).
+- Behaviour:  When a conversation ends, the retail executables lift only
+  fades set by a conversation node (`fade.conversation`). An unlocked
+  script fade (`SetGlobalFadeOut` without `SetFadeUntilScript`) stays
+  solid black forever if the script that was meant to call
+  `SetGlobalFadeIn` is missing (for example under mods) or if its caller
+  was destroyed before a delayed `SetGlobalFadeIn` fired, stranding the
+  player on an unrecoverable black screen.
+- Expected:   An unlocked covering fade (`fade.out && !fade.locked`)
+  should not strand play on a permanent black screen once the
+  conversation has ended (or a destroyed caller has dropped a non-AI
+  delayed command) and no further non-AI story work, conversation,
+  module transition, or `WorldFadeIn::AtDialog` hold remains.
+- Status:     fixed (approved 2026-12-07). When `world_fade_in == Done`,
+  no conversation is active or asked, no module transition or party loss
+  is pending, and `Step::story_work_pending()` is false (ignoring
+  `ai: true` ambient actions), `Step::finish` (when a node actually
+  played) and the due-delayed loop (when a destroyed caller drops a
+  non-AI delayed command) lift any unlocked covering fade via
+  `Fade::lifted`. Locked fades (`SetFadeUntilScript`), `AtDialog` holds,
+  and fades with pending non-AI delayed/queued work are left untouched.
+- Ours:       `sim::script::dialogue::Step::finish`,
+  `sim::script::Step::story_work_pending`, and the due-delayed loop in
+  `sim::script::step`.
+- Evidence:   GitHub issue https://github.com/kjk-engine/kjk/issues/1112
+  (Leviathan `lev_m40aa` Mission switch left an unlocked
+  `SetGlobalFadeOut` covering the screen for +24.5 s with empty
+  conversation/pending/delayed queues and only patrolling guard
+  `k_ai_master` `ai: true` actions remaining). Verified by
+  `kjk sim probes --only "scene"` (`orphaned_fade_lifts_on_end`,
+  `delayed_story_work_holds_fade_on_end`,
+  `dropped_delayed_lifts_orphaned_fade`, `empty_talk_lifts_held_fade`).
+
+### Q-0768 — Co-op guest companion passes through host during its private-conversation scripted walk
+
+- Reference:  kjk co-op extension over Q-0267 (no retail co-op
+  equivalent).
+- Behaviour:  In single-player (Q-0267), a companion moved by a script
+  outside a held conversation meets the player rather than walking
+  through them. In co-op, when a guest (`Seat(1+)`) initiates a
+  non-cutscene conversation (`party: false`, so the world is not held)
+  whose script walks the party through a narrow doorway (such as Taris
+  Undercity's gate rescue `tar04_outwom043` / `k_ptar_opengate`), the
+  guest's companion could be body-blocked by the host standing in the
+  doorway while the host walked straight through.
+- Expected:   A guest-driven companion following a scripted move goal
+  during its own active private conversation uses KOTOR's walker and
+  passes through the host's body (`outside`) so narrow doorways cannot
+  deadlock the scene, while single-player and free-play co-op keep
+  Q-0267 intact.
+- Status:     fixed (approved 2026-12-07). Scoped strictly to co-op
+  guest seats (`players.len() > 1`, `avatar != LEADER_SEAT`) executing a
+  scripted move during their own active conversation (`in_talk_move`),
+  paired with `driven` and `Talk::held_by` resume fallback.
+- Ours:       `sim::world::minds::think`, `sim::world::movement::move_actors`,
+  `sim::world::interaction::use_objects`, and
+  `sim::script::dialogue::Talk::held_by`.
+- Evidence:   Discord `#bug-reports` thread `1578487899375280269` (Taris
+  Undercity gate rescue in co-op). Verified by
+  `kjk sim probes --only "drivers"` (`guest_private_scene_walks_and_resumes`)
+  and `kjk sim probes --only "push"` (all 3 Q-0267 checks unchanged).
+
+### Q-0769 — `override/` sound replacers win over `streamsounds/` for `c_`/`p_`/`n_` sounds
+
+- Reference:  K1 (`CExoSoundInternal::PlayOneShotSoundAt`) and TSL
+  (`CExoSoundInternal::Play3DOneShotSound`).
+- Behaviour:  Both retail executables route 3D `PlaySound` one-shots whose
+  resref starts with `c_`, `p_`, or `n_` (and creature sound-set streams)
+  straight to `streamsounds/<resref>.wav`, bypassing `CExoResMan` (`override/`
+  and `sounds.bif`). Many KOTOR sound-replacer mods install to `streamsounds/`,
+  while others drop replacement `.wav`/`.mp3` files into `override/`.
+- Expected:   Both `override/` and `streamsounds/` sound-replacer mods should
+  override the vanilla copies in `chitin.key` (`sounds.bif`), with `override/`
+  (and mod overlays) checked first, then `streamsounds/`, then lower archive
+  layers (`patch.erf`, RIMs, ERFs, `chitin.key`), and finally `streammusic` /
+  `streamwaves` / `streamvoice`.
+- Status:     intentional improvement. `Resolver::sound` now checks
+  `Rank::Directory` layers (`override/` and mod overlays, WAV or MP3) first,
+  then `streamsounds/`, then lower archive layers, then other stream folders
+  (keeping `streammusic` below archives so TSL's `mus_s_lightshort` /
+  `mus_s_darkshort` alignment-shift jingles stay intact). A stale `c_*.wav`
+  in `override/` will therefore win over `streamsounds/`, matching player
+  expectations for `override/` mods.
+- Ours:       `vfs::resolver::Resolver::sound`
+- Evidence:   Discord `#feedback` thread `1577333364372013148` (Kashyyyk Tach
+  sound-replacer mods ignored because `chitin.key`/`sounds.bif` shadowed
+  `streamsounds/`). Verified by `kjk sim probes --only "vfs"` and
+  `kjk sim probes --only "sound"`.

@@ -127,7 +127,10 @@ pub(super) fn interact(
     // too, its link a player's use's, `walk::passable`), as its opener, away
     // from it; a party member not while the world is held.
     for &(by, entity) in &bumped.0 {
-        let opens_held = !is_avatar(by)
+        let is_leader_avatar = players
+            .iter()
+            .any(|(id, avatar, ..)| id.0 == by && avatar.0 == super::LEADER_SEAT);
+        let opens_held = !is_leader_avatar
             && crate::script::actions::walks_to_doors(scripts.state.actions.get(&by.0), true);
         if held && party_body(by) && !opens_held {
             continue;

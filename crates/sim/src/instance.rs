@@ -151,6 +151,18 @@ impl Instances {
         number
     }
 
+    /// Updates the bearing (`yaw`, degrees) of a made instance `number`
+    /// when a script turns it (`SetFacing`, `SetFacingPoint`).
+    pub fn set_yaw(&mut self, number: u32, yaw: f32) {
+        let Some(at) = self.made_at(number) else {
+            return;
+        };
+        Arc::make_mut(&mut self.made)[at].yaw = yaw;
+        if let Some(facts) = &mut Arc::make_mut(&mut self.made_facts)[at] {
+            Arc::make_mut(facts).yaw = yaw;
+        }
+    }
+
     /// Instance `number`: its kind and facts.
     fn entry(&self, number: u32) -> Option<(ObjectKind, Option<&Arc<ObjectData>>)> {
         match self.placed.get(number as usize) {

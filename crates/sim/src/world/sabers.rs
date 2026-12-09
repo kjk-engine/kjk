@@ -279,12 +279,13 @@ pub(super) fn sabers(
     mut spells: ResMut<super::scripts::SpellsAt>,
     mut cache: ResMut<Blades>,
     scripts: Res<super::scripts::Scripts>,
-    (scene, talking, rules, rulebook, hooks): (
+    (scene, talking, rules, rulebook, hooks, mod_components): (
         Res<super::scene::Held>,
         Res<super::Talking>,
         Res<super::Rules>,
         Res<super::RuleBookRes>,
         Res<crate::hooks::Hooks>,
+        Res<crate::components::ModComponentTables>,
     ),
     objects: Query<&Object>,
     placed: Query<(&Id, &Object)>,
@@ -405,6 +406,8 @@ pub(super) fn sabers(
         moves: crate::hooks::MoveSite {
             hooks: &hooks.saber_move,
             styles: level.0.styles(),
+            input_ranges: &hooks.input_ranges,
+            components: Some(&mod_components),
         },
     };
     step.pose();
@@ -638,8 +641,13 @@ impl Step<'_> {
             // change per-blow damage on chained swings.
             let swing_time_permille = (mv.attack() || mv.start())
                 .then(|| {
-                    self.moves
-                        .eval(man.id, man.f.saber.style, man.f.stance_set, mv)
+                    self.moves.eval(
+                        man.id,
+                        man.f.saber.style,
+                        man.f.stance_set,
+                        mv,
+                        man.f.last_command.extra,
+                    )
                 })
                 .flatten()
                 .map_or(1000, |moves| moves.swing_time_permille);
@@ -749,10 +757,13 @@ impl Step<'_> {
         let paced = man
             .kit
             .paced_with_rules(blow.style, blow.cadence_ms, self.book);
-        let paced = match self
-            .moves
-            .eval(blow.by, Some(blow.style), man.f.stance_set, blow.swung)
-        {
+        let paced = match self.moves.eval(
+            blow.by,
+            Some(blow.style),
+            man.f.stance_set,
+            blow.swung,
+            man.f.last_command.extra,
+        ) {
             Some(moves) => MoveMod::apply(i64::from(paced), moves.damage_permille) as u32,
             None => paced,
         };
@@ -1704,9 +1715,14 @@ impl Step<'_> {
             if !self.men[a].f.alive() {
                 continue;
             }
-            let Some(kick) =
-                kick::kick_with_rules(&self.men[a].ps, &self.level.anims, self.now, self.book)
-            else {
+            let man = &self.men[a];
+            let Some(kick) = kick::kick_with_rules(
+                &man.ps,
+                &self.level.anims,
+                self.now,
+                man.kit.bare,
+                self.book,
+            ) else {
                 continue;
             };
             self.land_kick(a, kick);
@@ -1718,13 +1734,35 @@ impl Step<'_> {
         let now = self.now;
         let kicks = &self.book.saber_moves.kicks;
         let ps = &self.men[a].ps;
-        let start = math::add(ps.origin, [0.0, 0.0, ps.maxs_z * 0.5]);
+        let bare = self.men[a].kit.bare;
+        let air_kick = matches!(
+            ps.legs.anim,
+            motion::Anim::BOTH_A7_KICK_F_AIR
+                | motion::Anim::BOTH_A7_KICK_B_AIR
+                | motion::Anim::BOTH_A7_KICK_L_AIR
+                | motion::Anim::BOTH_A7_KICK_R_AIR
+        );
+        // A kick traces from the middle of the kicker's box. A bare-handed
+        // kicker's split kick (in the air on its hop) and air kicks trace
+        // lower, where its feet are (`duel::kicks::BARE_KICK_HEIGHT`).
+        let [split_height, air_height] = self.book.duel.kicks.bare_kick_height;
+        let height = match (bare, ps.legs.anim) {
+            (true, motion::Anim::BOTH_A7_KICK_RL) => split_height,
+            (true, _) if air_kick => air_height,
+            _ => 0.5,
+        };
+        let reach = if air_kick && bare {
+            kick.reach.min(self.book.duel.kicks.bare_air_reach)
+        } else {
+            kick.reach
+        };
+        let start = math::add(ps.origin, [0.0, 0.0, ps.maxs_z * height]);
         let segment = sweep::Segment {
             from: start,
-            to: math::mad(start, kick.reach, kick.direction),
-            length: kick.reach,
+            to: math::mad(start, reach, kick.direction),
+            length: reach,
         };
-        let bodies = self.targets(a, kick.reach + 32.0);
+        let bodies = self.targets(a, reach + 32.0);
         let Some(&(victim, _, point, _)) = self.cut(&bodies, &[segment], kicks.r#box).first()
         else {
             return;
@@ -1761,11 +1799,9 @@ impl Step<'_> {
             point: Some(point),
             direction: Some(kick.direction),
         });
-        // Under the Advanced rules a kick with bare hands also deals what
-        // the kicker's Strength and Unarmed Specialist add to a punch.
-        if self.pair_rules(a, d).duel_kicks()
-            && let Some(weapon) = kick_bonus(&self.men[a], self.book)
-        {
+        // A kick with bare hands also deals what the kicker's Strength and
+        // Unarmed Specialist add to a punch, under both rule sets.
+        if let Some(weapon) = kick_bonus(&self.men[a], self.book) {
             self.hits.push(Hit {
                 attacker: self.men[a].id,
                 target: victim,
@@ -1799,15 +1835,20 @@ impl Step<'_> {
         if shove >= kicks.shove_from && roll_between(self.rng, 0, kicks.shove_one_in - 1) == 0 {
             shove = kicks.shove;
         }
+        let quick_bare = self.men[a].kit.bare && self.men[a].f.unarmed.kick_power_ms == 0;
         let kicker = self.men[a].id;
         let victim = &self.men[d];
-        let mut floored = kick::floors(
-            &victim.ps,
-            victim.f.weapon_wait_ms,
-            victim.saber_out(),
-            victim.f.saber.floored(),
-        );
-        if self.pair_rules(a, d).duel_kicks() && self.duel_kick_guard(d, floored) {
+        let mut floored = !quick_bare
+            && kick::floors(
+                &victim.ps,
+                victim.f.weapon_wait_ms,
+                victim.saber_out(),
+                victim.f.saber.floored(),
+            );
+        // Under the Advanced rules, and from bare hands under either rule
+        // set, a kick that floors guards its victim against the next.
+        let guarded = self.pair_rules(a, d).duel_kicks() || self.men[a].kit.bare;
+        if guarded && self.duel_kick_guard(d, floored) {
             floored = false;
         }
         let victim = &mut self.men[d];
@@ -1815,6 +1856,10 @@ impl Step<'_> {
         victim.ps.velocity[2] = kicks.lift;
         if victim.f.alive() && floored {
             victim.f.knock_down(now, kicks.down_ms);
+        } else if victim.f.alive() && quick_bare && victim.f.unarmed.stagger_guard_until <= now {
+            victim.f.unarmed.stagger_guard_until = now + self.book.duel.kicks.stagger_guard_ms;
+            let anims = &self.level.anims;
+            motion::react(&mut victim.ps, anims, motion::Anim::BOTH_PAIN1, false);
         }
         victim.f.last_attacker = Some((kicker, now));
     }

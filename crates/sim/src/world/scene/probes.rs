@@ -75,6 +75,14 @@ const PROBES: &[Probe] = &[
     ),
     ("explosion_deaths_fall_free", explosion_deaths_fall_free),
     ("lit_saber_one_act", lit_saber_one_act),
+    (
+        "saber_lit_before_conversation_stays_lit",
+        saber_lit_before_conversation_stays_lit,
+    ),
+    (
+        "cutscene_saber_ignites_on_anim_and_fake_combat",
+        cutscene_saber_ignites_on_anim_and_fake_combat,
+    ),
     ("party_sheathes_in_talk", party_sheathes_in_talk),
     ("equipped_in_talk_stays_out", equipped_in_talk_stays_out),
     ("drawn_put_away_in_talk", drawn_put_away_in_talk),
@@ -152,6 +160,15 @@ const PROBES: &[Probe] = &[
         "missing_script_lifts_fade_on_end",
         missing_script_lifts_fade_on_end,
     ),
+    ("orphaned_fade_lifts_on_end", orphaned_fade_lifts_on_end),
+    (
+        "delayed_story_work_holds_fade_on_end",
+        delayed_story_work_holds_fade_on_end,
+    ),
+    (
+        "dropped_delayed_lifts_orphaned_fade",
+        dropped_delayed_lifts_orphaned_fade,
+    ),
     (
         "talk_click_clears_ambient_queue",
         talk_click_clears_ambient_queue,
@@ -175,6 +192,14 @@ const PROBES: &[Probe] = &[
     (
         "looping_gesture_holds_its_entry",
         looping_gesture_holds_its_entry,
+    ),
+    (
+        "lying_gesture_lasts_through_lines",
+        lying_gesture_lasts_through_lines,
+    ),
+    (
+        "gesture_goes_back_to_script_loop",
+        gesture_goes_back_to_script_loop,
     ),
     ("walks_at_kotor_speed", walks_at_kotor_speed),
     (
@@ -397,6 +422,10 @@ void JumpToLocation(location lDestination);
 void SetOrientOnClick(object oCreature, int nState);
 // 42
 void SetGlobalFadeOut(float fWait=0.0, float fLength=0.0, float fR=0.0, float fG=0.0, float fB=0.0);
+// 43
+void SetLightsaberPowered(object oCreature, int nPowered, int nDraw=FALSE, int nFlash=TRUE);
+// 44
+void SetFakeCombatState(object oCreature, int bActive);
 "#;
 
 /// K1's `visualeffects.2da` row of `VFX_DUR_HOLD`, the stasis field's look
@@ -416,9 +445,12 @@ const ACQUIRED_BY_PC: &str = "probe_acquired_by_pc";
 const ACQUIRED_ITEM: &str = "probe_acquired_item";
 
 /// The `ANIMATION_…` constants the probes play: a looping talk, a looping
-/// sleep, a bow and a victory (fire and forget).
+/// forceful talk, a looping sleep, lying dead, a bow and a victory (fire
+/// and forget).
 const TALK: u16 = 5;
+const FORCEFUL: u16 = 7;
 const SLEEP: u16 = 22;
+const DEAD: u16 = 26;
 const BOW: u16 = 105;
 const VICTORY: u16 = 108;
 /// How long the talker's model plays its bow, its talk and its sleep (ms);
@@ -789,6 +821,65 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
                     Op::Const(Const::Int(RIGHT_HAND)),
                     call(35, 2),
                     call(36, 3),
+                ]),
+            ),
+            (
+                "probe_light_then_talk",
+                // SetLightsaberPowered(OBJECT_SELF, TRUE, TRUE, TRUE);
+                // BeginConversation("probe_talk", GetFirstPC());
+                program(&[
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Object(0)),
+                    call(43, 4),
+                    call(3, 0),
+                    Op::Const(Const::String(b"probe_talk".to_vec())),
+                    call(0, 2),
+                ]),
+            ),
+            (
+                "probe_anim_activate",
+                // ActionPlayAnimation(115, 1.0, 0.0)
+                program(&[
+                    Op::Const(Const::Float(0.0)),
+                    Op::Const(Const::Float(1.0)),
+                    Op::Const(Const::Int(115)),
+                    call(12, 3),
+                ]),
+            ),
+            (
+                "probe_anim_ready",
+                // ActionPlayAnimation(19, 1.0, 2.0)
+                program(&[
+                    Op::Const(Const::Float(2.0)),
+                    Op::Const(Const::Float(1.0)),
+                    Op::Const(Const::Int(19)),
+                    call(12, 3),
+                ]),
+            ),
+            (
+                "probe_anim_saber_off",
+                // ActionPlayAnimation(115, 1.0, 0.0); SetLightsaberPowered(OBJECT_SELF, FALSE, FALSE, TRUE)
+                program(&[
+                    Op::Const(Const::Float(0.0)),
+                    Op::Const(Const::Float(1.0)),
+                    Op::Const(Const::Int(115)),
+                    call(12, 3),
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Int(0)),
+                    Op::Const(Const::Int(0)),
+                    Op::Const(Const::Object(0)),
+                    call(43, 4),
+                ]),
+            ),
+            (
+                "probe_fake_combat_on",
+                // SetFakeCombatState(OBJECT_SELF, TRUE)
+                program(&[
+                    Op::Const(Const::Int(1)),
+                    Op::Const(Const::Object(0)),
+                    call(44, 2),
                 ]),
             ),
             ("probe_cutscene_shot", cutscene(SHOT_ROW, SCENE_DAMAGE)),
@@ -3107,6 +3198,70 @@ fn lit_saber_one_act() -> Found {
     ])
 }
 
+/// Calling `SetLightsaberPowered(..., TRUE, ...)` and starting a conversation
+/// in the same script (`ActionStartConversation` / `BeginConversation`, as
+/// Expanded Jedi Training's `m_train_convo` does) must keep the PC's blade lit
+/// across the pending-talk tick and into the conversation.
+fn saber_lit_before_conversation_stays_lit() -> Found {
+    let (mut ground, companion) = jedi_companion()?;
+    ground.run_by("probe_light_then_talk", companion);
+    ground.idle(200);
+    let talking = ground.last.talk.party().is_some();
+    let sheath = ground.fighter(companion, |f| f.sheath);
+    let on = ground.fighter(companion, |f| f.saber.on);
+    check(
+        talking && sheath == Some(crate::combat::Sheath::Lit) && on == Some(true),
+        format!("talking={talking}, sheath={sheath:?}, saber.on={on:?}"),
+    )
+}
+
+/// During a conversation, playing `ANIMATION_FIREFORGET_ACTIVATE` (115,
+/// `a_createpcsaber` in `262tel`) or `ANIMATION_LOOPING_READY` (19, training
+/// cutscenes) ignites an equipped lightsaber, unless the same script explicitly
+/// calls `SetLightsaberPowered(..., FALSE, ...)`. `SetFakeCombatState(TRUE)`
+/// also un-holsters a holstered fighter so their blade can draw.
+fn cutscene_saber_ignites_on_anim_and_fake_combat() -> Found {
+    let run_anim = |script: &str| -> Result<(Option<crate::combat::Sheath>, Option<bool>), String> {
+        let (mut ground, companion) = jedi_companion()?;
+        ground.run_by("probe_begin", companion);
+        ground.idle(200);
+        ground.run_by(script, companion);
+        ground.idle(200);
+        Ok((
+            ground.fighter(companion, |f| f.sheath),
+            ground.fighter(companion, |f| f.saber.on),
+        ))
+    };
+    let activate = run_anim("probe_anim_activate")?;
+    let ready = run_anim("probe_anim_ready")?;
+    let explicit_off = run_anim("probe_anim_saber_off")?;
+
+    let (mut ground, companion) = jedi_companion()?;
+    ground.fighter(companion, |f| {
+        f.sheath = crate::combat::Sheath::Holstered;
+        f.saber.on = false;
+    });
+    ground.run_by("probe_begin", companion);
+    ground.idle(100);
+    ground.run_by("probe_fake_combat_on", companion);
+    ground.idle(100);
+    let fake_sheath = ground.fighter(companion, |f| f.sheath);
+    let fake_on = ground.fighter(companion, |f| f.saber.on);
+
+    let lit = (Some(crate::combat::Sheath::Lit), Some(true));
+    check(
+        activate == lit
+            && ready == lit
+            && explicit_off.1 == Some(false)
+            && fake_sheath == Some(crate::combat::Sheath::Fight)
+            && fake_on == Some(true),
+        format!(
+            "activate={activate:?}, ready={ready:?}, explicit_off={explicit_off:?}, \
+             fake_combat=({fake_sheath:?}, {fake_on:?})"
+        ),
+    )
+}
+
 /// In a conversation holding the world a party member with its blade out
 /// and no fight of its own puts it away and draws it no more while the talk
 /// lasts, though its combat would hold it out (`Arms::at_rest`); out of
@@ -5073,6 +5228,172 @@ fn missing_script_lifts_fade_on_end() -> Found {
     )
 }
 
+/// Issue #1112: a conversation that calls an unlocked `SetGlobalFadeOut` and
+/// terminates with no further non-AI story work pending (even if ambient NPCs
+/// still have `ai: true` queued actions) lifts the orphaned black fade rather
+/// than leaving the player permanently on a black screen.
+fn orphaned_fade_lifts_on_end() -> Found {
+    use crate::snapshot::LIFT_MS;
+    let mut talk = in_turn(&["", ""]);
+    talk.replies[0].script.script = "probe_fade_out".into();
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk,
+            ..Stage::default()
+        },
+    )?;
+    // Queue an ambient AI action on an unrelated creature to verify AI work
+    // does not prevent lifting a dead-end story fade.
+    let dummy = ground.object(DUMMY)?;
+    ground
+        .world
+        .world
+        .resource_mut::<crate::world::scripts::Scripts>()
+        .state
+        .actions
+        .entry(dummy.0)
+        .or_default()
+        .push(crate::script::actions::Queued {
+            action: crate::script::actions::Action::Code {
+                script: "probe_wait_4s".into(),
+                deferred: script_ncs::vm::Deferred {
+                    resume: 0,
+                    globals: Vec::new(),
+                    locals: Vec::new(),
+                },
+                ai: true,
+                code: None,
+            },
+            started_ms: None,
+        });
+    ground.cutscene()?;
+    ground.idle(3000 + u64::from(LIFT_MS));
+    let ended = ground.last.talk.conversations.is_empty();
+    let fade = ground
+        .last
+        .fade
+        .map(|fade| (fade.out, fade.alpha(ground.last.time_ms)));
+    check(
+        ended && fade == Some((false, 0.0)),
+        format!("ended={ended}, fade={fade:?}"),
+    )
+}
+
+/// Negative check for `orphaned_fade_lifts_on_end`: if non-AI story work is
+/// still scheduled (e.g. a delayed `SetGlobalFadeIn`), ending the conversation
+/// must NOT lift the fade early.
+fn delayed_story_work_holds_fade_on_end() -> Found {
+    let mut talk = in_turn(&["", ""]);
+    talk.replies[0].script.script = "probe_fade_out".into();
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk,
+            ..Stage::default()
+        },
+    )?;
+    let dummy = ground.object(DUMMY)?;
+    ground
+        .world
+        .world
+        .resource_mut::<crate::world::scripts::Scripts>()
+        .state
+        .delayed
+        .push(crate::script::Delayed {
+            due_ms: 60_000,
+            order: 1,
+            caller: script_ncs::vm::ObjectId(dummy.0),
+            script: "probe_wait_4s".into(),
+            deferred: script_ncs::vm::Deferred {
+                resume: 0,
+                globals: Vec::new(),
+                locals: Vec::new(),
+            },
+            spell: None,
+            talk: None,
+            cue: None,
+            run: None,
+            ai: false,
+            code: None,
+            bench: false,
+        });
+    ground.cutscene()?;
+    ground.idle(3000);
+    let ended = ground.last.talk.conversations.is_empty();
+    let fade = ground
+        .last
+        .fade
+        .map(|fade| (fade.out, fade.alpha(ground.last.time_ms)));
+    check(
+        ended && fade == Some((true, 1.0)),
+        format!("ended={ended}, fade={fade:?}"),
+    )
+}
+
+/// When a destroyed caller drops a non-AI delayed command leaving no story work
+/// behind, an unlocked covering fade lifts only once `world_fade_in == Done`
+/// (never breaking `HoldWorldFadeInForDialog` / `WorldFadeIn::AtDialog`).
+fn dropped_delayed_lifts_orphaned_fade() -> Found {
+    use crate::snapshot::{Fade, LIFT_MS, WorldFadeIn};
+    let run = |held_at_dialog: bool| -> Result<(bool, f32), String> {
+        let mut ground = Ground::new(1)?;
+        let gone_caller = script_ncs::vm::ObjectId(99_999);
+        {
+            let mut module = ground.world.world.resource_mut::<super::super::Module>();
+            module.fade = Some(Fade {
+                start_ms: 0,
+                wait_ms: 0,
+                length_ms: 100,
+                colour: [0.0; 3],
+                out: true,
+                from: 0.0,
+                locked: false,
+                conversation: false,
+            });
+            module.world_fade_in = if held_at_dialog {
+                WorldFadeIn::AtDialog
+            } else {
+                WorldFadeIn::Done
+            };
+        }
+        ground.idle(200);
+        let due_ms = ground.last.time_ms + 8;
+        ground
+            .world
+            .world
+            .resource_mut::<crate::world::scripts::Scripts>()
+            .state
+            .delayed
+            .push(crate::script::Delayed {
+                due_ms,
+                order: 1,
+                caller: gone_caller,
+                script: "probe_wait_4s".into(),
+                deferred: script_ncs::vm::Deferred {
+                    resume: 0,
+                    globals: Vec::new(),
+                    locals: Vec::new(),
+                },
+                spell: None,
+                talk: None,
+                cue: None,
+                run: None,
+                ai: false,
+                code: None,
+                bench: false,
+            });
+        ground.idle(u64::from(LIFT_MS) + 200);
+        let fade = ground.last.fade.ok_or("no fade")?;
+        Ok((fade.out, fade.alpha(ground.last.time_ms)))
+    };
+    let (held, free) = (run(true)?, run(false)?);
+    check(
+        held == (true, 1.0) && free == (false, 0.0),
+        format!("held_at_dialog={held:?}, free={free:?}"),
+    )
+}
+
 /// Clicking a creature whose conversation opens directly without an `OnDialog`
 /// script (`seats::talk_to`) clears any stacked ambient actions on its queue
 /// so a subsequent `ActionPauseConversation` / `ActionWait` / `ActionResumeConversation`
@@ -5281,56 +5602,88 @@ fn loop_outlives_a_clear() -> Found {
     )
 }
 
-/// Starting a normal conversation clears any indefinite ambient loop (`u32::MAX`)
-/// on its speaker and listener so seated or meditating NPCs stand up, while
-/// leaving uninvolved bystanders' ambient loops undisturbed.
-fn dialog_stands_up_speaker_and_keeps_bystander() -> Found {
-    let stage = Stage {
-        talk: line("Hi.", None, 0, None).talk,
-        clips: [((0, TALK), TALK_MS)].into(),
-        ..Stage::default()
-    };
-    let mut ground = Ground::staged(1, stage)?;
+/// The host, the talker and the companion where the fight probes put them
+/// (`fight_ground`): the host near enough to click the talker, and the
+/// companion near the host, so it stands still. The talker's and the
+/// companion's ids.
+fn near_the_talker(ground: &mut Ground) -> Result<(SimId, SimId), String> {
+    let host = ground.body(0)?;
+    ground.put(host, HOST_AT);
+    let talker = ground.place(TALKER, TALKER_AT)?;
+    let buddy = ground.place(BUDDY, BUDDY_AT)?;
+    Ok((talker, buddy))
+}
+
+/// What the talker and the companion play before the talker's
+/// conversation, 300 ms into it, and after it.
+type Talkers = [(Option<Acting>, Option<Acting>); 3];
+
+/// `Talkers`, both talking on from a script (`probe_talk_on`) before the
+/// conversation. The player starts it by clicking the talker when
+/// `clicked`, else the talker's script does.
+fn talkers_through_a_conversation(clicked: bool) -> Result<Talkers, String> {
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk: line("Hi.", None, 0, None).talk,
+            clips: [((0, TALK), TALK_MS)].into(),
+            ..Stage::default()
+        },
+    )?;
+    let (talker, buddy) = near_the_talker(&mut ground)?;
     ground.run_script("probe_talk_on", TALKER)?;
     ground.run_script("probe_talk_on", BUDDY)?;
-    let talker = ground.object(TALKER)?;
-    let buddy = ground.object(BUDDY)?;
-    let acting = |ground: &Ground, id| ground.entity(id).and_then(|e| e.fighter?.acting);
+    let acting = |ground: &Ground| {
+        let of = |id| ground.entity(id).and_then(|e| e.fighter?.acting);
+        (of(talker), of(buddy))
+    };
     ground.idle(1500);
-    let before = (acting(&ground, talker), acting(&ground, buddy));
-    ground.cutscene()?;
+    let before = acting(&ground);
+    match clicked {
+        true => ground.click_talker(0)?,
+        false => ground.cutscene()?,
+    }
     ground.idle(300);
-    let during = (acting(&ground, talker), acting(&ground, buddy));
+    let during = acting(&ground);
     ground.goodbye()?;
     ground.step();
-    let after = (acting(&ground, talker), acting(&ground, buddy));
+    Ok([before, during, acting(&ground)])
+}
+
+/// A player who clicks a body sitting or meditating in a loop to talk to it
+/// stands it up (`ResetDialogPose`), and a companion beside it keeps its
+/// loop: a seated Ebon Hawk companion stands to talk. A conversation a
+/// script starts leaves its owner in the loop through to its end: Atton
+/// stays at the helm.
+fn dialog_stands_up_speaker_and_keeps_bystander() -> Found {
     let looping = |act: Option<Acting>| {
         act.is_some_and(|acting| acting.animation == TALK && acting.ms == u32::MAX)
     };
+    let clicked = talkers_through_a_conversation(true)?;
+    let scripted = talkers_through_a_conversation(false)?;
+    let [before, during, after] = clicked;
+    let stood = looping(before.0) && during.0.is_none() && after.0.is_none();
+    let kept = scripted.iter().all(|(talker, _)| looping(*talker));
+    let bystander = (clicked.iter().chain(&scripted)).all(|(_, buddy)| looping(*buddy));
     check(
-        looping(before.0)
-            && looping(before.1)
-            && during.0.is_none()
-            && looping(during.1)
-            && after.0.is_none()
-            && looping(after.1),
-        format!("before {before:?}, during {during:?}, after {after:?}"),
+        stood && kept && bystander,
+        format!("clicked (before, during, after) {clicked:?}; begun by a script {scripted:?}"),
     )
 }
 
-/// Resetting a speaker's ambient pose on entry runs before the entry script, so
-/// an animation started by the entry script is preserved.
+/// Resetting a clicked body's ambient pose on its first line runs before
+/// the line's script, so an animation that script starts is kept.
 fn dialog_keeps_entry_script_animation() -> Found {
     let mut stage = line("Hi.", None, 0, None);
     stage.talk.entries[0].script.script = "probe_victory".into();
     stage.clips = [((0, TALK), TALK_MS), ((0, VICTORY), BOW_MS)].into();
     let mut ground = Ground::staged(1, stage)?;
+    let (talker, _) = near_the_talker(&mut ground)?;
     ground.run_script("probe_talk_on", TALKER)?;
-    let talker = ground.object(TALKER)?;
     let acting = |ground: &Ground| ground.entity(talker).and_then(|e| e.fighter?.acting);
     ground.idle(1500);
     let before = acting(&ground);
-    ground.cutscene()?;
+    ground.click_talker(0)?;
     ground.step();
     let shown = acting(&ground);
     check(
@@ -5371,7 +5724,6 @@ fn wait_for_gestures() -> Found {
 /// the Orion pauses its conversation between lines that lay the player down,
 /// and the player stood up in each pause.
 fn looping_gesture_holds_its_entry() -> Found {
-    const DEAD: u16 = 26;
     let mut stage = line("Hi.", None, 0, None);
     stage.talk.entries[0].anims = vec![("OWNER".into(), 10_000)];
     stage.gestures = vec![Some(DEAD)];
@@ -5396,6 +5748,112 @@ fn looping_gesture_holds_its_entry() -> Found {
         format!(
             "a line of {line_ms} ms: the talker lies 3 s after it began {held}, after the conversation {after}"
         ),
+    )
+}
+
+/// What the talker and the companion each play at one moment.
+type TalkerAndBuddy = (Option<Acting>, Option<Acting>);
+
+/// What the talker and the companion play before the talker's script
+/// begins its conversation, as each of the conversation's three lines
+/// shows (`in_turn`), and after it ends. Each line lists the gestures that
+/// `anims` names for it, by tag and `dialoganimations.2da` row, and the stage
+/// plays row n as `rows[n]`. The talker runs `script` first, when there is
+/// one.
+fn through_three_lines(
+    anims: [&[(&str, u16)]; 3],
+    rows: &[u16],
+    script: Option<&str>,
+) -> Result<Vec<TalkerAndBuddy>, String> {
+    let mut talk = in_turn(&["", "", ""]);
+    for (entry, listed) in talk.entries.iter_mut().zip(anims) {
+        entry.anims = (listed.iter())
+            .map(|&(tag, row)| (tag.to_string(), 10_000 + row))
+            .collect();
+    }
+    let stage = Stage {
+        talk,
+        gestures: rows.iter().copied().map(Some).collect(),
+        clips: [((0, TALK), TALK_MS), ((0, BOW), BOW_MS)].into(),
+        ..Stage::default()
+    };
+    let mut ground = Ground::staged(1, stage)?;
+    let (talker, buddy) = (ground.object(TALKER)?, ground.object(BUDDY)?);
+    let acting = |ground: &Ground| {
+        let of = |id| ground.entity(id).and_then(|e| e.fighter?.acting);
+        (of(talker), of(buddy))
+    };
+    if let Some(script) = script {
+        ground.run_script(script, TALKER)?;
+        ground.idle(1500);
+    }
+    let mut seen = vec![acting(&ground)];
+    ground.cutscene()?;
+    ground.step();
+    seen.push(acting(&ground));
+    for entry in 1..3 {
+        ground.until_entry(entry)?;
+        seen.push(acting(&ground));
+    }
+    for _ in 0..steps(3000) {
+        if ground.last.talk.conversations.is_empty() {
+            break;
+        }
+        ground.step();
+    }
+    ground.step();
+    seen.push(acting(&ground));
+    Ok(seen)
+}
+
+/// Whether `acting` is `animation`.
+fn shows(acting: Option<Acting>, animation: u16) -> bool {
+    acting.is_some_and(|acting| acting.animation == animation)
+}
+
+/// A lying gesture lasts through the lines that leave its body out, and ends
+/// with the conversation. A looping talk gesture ends with its line. In
+/// Visquis's ambush on Nar Shaddaa (`visquis`), the lines list the shocked
+/// player as lying on some lines only, and the player stood up on the
+/// others.
+fn lying_gesture_lasts_through_lines() -> Found {
+    let anims: [&[(&str, u16)]; 3] = [&[("OWNER", 0), ("buddy", 1)], &[], &[]];
+    let seen = through_three_lines(anims, &[DEAD, FORCEFUL], None)?;
+    let [_, first, second, third, after] = seen[..] else {
+        return Err(format!("not five samples: {seen:?}"));
+    };
+    check(
+        shows(first.0, DEAD)
+            && shows(first.1, FORCEFUL)
+            && shows(second.0, DEAD)
+            && !shows(second.1, FORCEFUL)
+            && shows(third.0, DEAD)
+            && after.0.is_none(),
+        format!("before, at each line and after (talker, companion): {seen:?}"),
+    )
+}
+
+/// A gesture played over a loop that a script left its body in goes back
+/// to that loop. A looping gesture does so when its line has gone, and one
+/// played once when it has played out. The loop goes on after the
+/// conversation. Atton at the Ebon Hawk's helm (`003atton`) sits again
+/// after a line that has him talk forcefully.
+fn gesture_goes_back_to_script_loop() -> Found {
+    let anims: [&[(&str, u16)]; 3] = [&[("OWNER", 0)], &[("OWNER", 1)], &[]];
+    let seen = through_three_lines(anims, &[FORCEFUL, BOW], Some("probe_talk_on"))?;
+    let [before, first, second, third, after] = seen[..] else {
+        return Err(format!("not five samples: {seen:?}"));
+    };
+    let script_loop = before
+        .0
+        .filter(|acting| acting.animation == TALK && acting.ms == u32::MAX);
+    check(
+        script_loop.is_some()
+            && shows(first.0, FORCEFUL)
+            && shows(second.0, BOW)
+            && third.0 == script_loop
+            && after.0 == script_loop,
+        format!("before, at each line and after (talker, companion): {seen:?}"),
     )
 }
 

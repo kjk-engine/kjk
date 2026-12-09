@@ -603,6 +603,7 @@ impl Level {
             module: module.name.clone(),
             digest: self.digest(),
             players: module.players,
+            cell: crate::snapshot::CellId(0),
         })
     }
 

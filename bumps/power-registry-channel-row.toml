@@ -1,5 +1,0 @@
-[formats]
-snapshot = "a channelled power keeps the `spells.2da` row it started with (`Channel::row`)."
-
-[migrations]
-snapshot = "an old snapshot's channel reads the row it ran as then: the lowest row of its power and level that the caster knows, else the caster's best row of the power (`Channel::with_row_before`)."

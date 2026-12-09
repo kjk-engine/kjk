@@ -1511,19 +1511,32 @@ impl Resolver {
         })
     }
 
-    /// A sound by resref as the games look one up: a WAV of the layers,
-    /// else of any stream folder (music, sounds, voices), there a WAV or an
-    /// MP3 (`stream`; a mod's new tracks are MP3s, TSLRCM's
-    /// `mus_a_arriv.mp3`).
+    /// A sound by resref as the games look one up: `override/` (and mod
+    /// overlays, WAV or MP3) first, then `streamsounds/` (WAV or MP3,
+    /// where both games stream `c_`/`p_`/`n_` one-shots and creature sound
+    /// sets), then the lower archive layers (`patch.erf`, RIMs, ERFs,
+    /// `chitin.key`), and finally any other stream folder (`streammusic`,
+    /// `streamwaves`/`streamvoice`). Keeping `streammusic` below the
+    /// archives preserves TSL's `mus_s_lightshort` and `mus_s_darkshort`
+    /// archive jingles (`music`).
     pub fn sound(&self, resref: &str) -> Option<&Location> {
         let wav = ResType::WAV;
-        self.find(resref, wav)
-            .map(|found| found.location)
-            .or_else(|| {
-                self.streams
-                    .iter()
-                    .find_map(|layer| self.stream(&layer.name, resref, wav))
-            })
+        let found = self.find_any(resref, &SOUNDS).map(|(_, found)| found);
+        if let Some(ref found) = found
+            && found.layer.rank >= Rank::Directory
+        {
+            return Some(found.location);
+        }
+        if let Some(streamed) = self.stream("streamsounds", resref, wav) {
+            return Some(streamed);
+        }
+        if let Some(found) = found {
+            return Some(found.location);
+        }
+        self.streams
+            .iter()
+            .filter(|layer| !layer.name.eq_ignore_ascii_case("streamsounds"))
+            .find_map(|layer| self.stream(&layer.name, resref, wav))
     }
 
     /// A music track by resref as the games stream one: from `streammusic`
@@ -1680,6 +1693,44 @@ impl Resolver {
     /// does not read.
     pub fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
         self.find(resref, restype)?.location.read().ok()
+    }
+
+    /// Whether any copy of `(resref, restype)` in the stack comes from a mod
+    /// directory layer (`Resolved::is_mod`).
+    pub fn has_mod_copy(&self, resref: &str, restype: ResType) -> bool {
+        let Some(found) = self.find(resref, restype) else {
+            return false;
+        };
+        found.is_mod()
+            || found.shadowed.iter().any(|&(layer, location)| {
+                Resolved {
+                    layer,
+                    location,
+                    shadowed: Vec::new(),
+                }
+                .is_mod()
+            })
+    }
+
+    /// The resource's bytes from the base game archives alone (skipping
+    /// `override/`, Workshop, virtual mod folders, and synthetic layers built
+    /// on top of them); `None` when missing or unreadable.
+    pub fn read_base(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
+        resrefs(resref).find_map(|resref| {
+            let key = (resref, restype);
+            for layer in self.layers.iter().rev() {
+                if layer.rank >= Rank::Directory {
+                    continue;
+                }
+                if let Some(location) = layer.resources.get(&key) {
+                    return location.read().ok();
+                }
+                if layer.hidden.contains(&key) {
+                    return None;
+                }
+            }
+            None
+        })
     }
 
     /// The 2DA `name`, read and parsed; `None` when it is missing or does

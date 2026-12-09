@@ -458,7 +458,11 @@ pub fn rebuild(
     let base = base.filter(|_| header.baseline.is_some());
     let parts = decode(base, &unpack(packed)?)?;
     if Check::of(&parts.hash()) != header.check {
-        return Err(CodecError::Check { tick: header.tick });
+        let corrupt_components = sim::components::verify_sections_blob(&parts.mod_components);
+        return Err(CodecError::Check {
+            tick: header.tick,
+            corrupt_components,
+        });
     }
     let snapshot = Snapshot::join(&parts).map_err(CodecError::Snapshot)?;
     let ids_match = snapshot.entities.len() == parts.entities.len()

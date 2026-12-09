@@ -734,7 +734,21 @@ impl ModelFx {
                         .collect()
                 };
                 if fx.light_nodes.contains(&node_name) {
-                    let keys = keys();
+                    use fmt_odyssey::mdl::{
+                        CONTROLLER_LIGHT_COLOR, CONTROLLER_LIGHT_MULTIPLIER,
+                        CONTROLLER_LIGHT_RADIUS,
+                    };
+                    let keys: Vec<(u32, Keys)> = keys()
+                        .into_iter()
+                        .filter(|(kind, _)| {
+                            matches!(
+                                *kind,
+                                CONTROLLER_LIGHT_COLOR
+                                    | CONTROLLER_LIGHT_RADIUS
+                                    | CONTROLLER_LIGHT_MULTIPLIER
+                            )
+                        })
+                        .collect();
                     if !keys.is_empty() {
                         fx.lights
                             .entry(name.clone())
@@ -792,6 +806,37 @@ impl ModelFx {
                 }
             }
         }
+    }
+
+    /// Whether any clip of this model actually animates a light property
+    /// (colour, radius, or multiplier) of light node `node` (lowercase) away
+    /// from its rest values `rest`. Constant position/orientation or rest-only
+    /// keys on a light node do not count.
+    pub fn animates_light(&self, node: &str, rest: &asset_odyssey::model::LightIr) -> bool {
+        use fmt_odyssey::mdl::{
+            CONTROLLER_LIGHT_COLOR, CONTROLLER_LIGHT_MULTIPLIER, CONTROLLER_LIGHT_RADIUS,
+        };
+        const EPS: f32 = 1e-4;
+        self.lights.values().any(|by_node| {
+            by_node.get(node).is_some_and(|controllers| {
+                controllers.iter().any(|(kind, keys)| match *kind {
+                    CONTROLLER_LIGHT_COLOR => keys.iter().any(|(_, v)| {
+                        v.len() >= 3
+                            && ((v[0] - rest.color[0]).abs() > EPS
+                                || (v[1] - rest.color[1]).abs() > EPS
+                                || (v[2] - rest.color[2]).abs() > EPS)
+                    }),
+                    CONTROLLER_LIGHT_RADIUS => keys
+                        .iter()
+                        .any(|(_, v)| v.first().is_some_and(|&r| (r - rest.radius).abs() > EPS)),
+                    CONTROLLER_LIGHT_MULTIPLIER => keys.iter().any(|(_, v)| {
+                        v.first()
+                            .is_some_and(|&m| (m - rest.multiplier).abs() > EPS)
+                    }),
+                    _ => false,
+                })
+            })
+        })
     }
 
     /// What clip `clip` keys controller `kind` of light node `node` to at
@@ -1201,6 +1246,8 @@ impl Particles {
             target => (target, Vec3::Z),
         };
         let pull = values.or(emit::GRAV, 0.0);
+        let drag = values.or(emit::DRAG, 0.0).max(0.0);
+        let damp = if drag > 0.0 { (-drag * dt).exp() } else { 1.0 };
         let blur = values.or(emit::BLUR_LENGTH, 0.0);
         let follows = match blur > 0.0 {
             true => dt.min(blur) / blur,
@@ -1240,14 +1287,16 @@ impl Particles {
                     continue;
                 }
                 (Some(P2p::Gravity), Some(goal)) => {
-                    particle.velocity += (goal - particle.at).normalize_or_zero() * pull * dt;
+                    particle.velocity = (particle.velocity
+                        + (goal - particle.at).normalize_or_zero() * pull * dt)
+                        * damp;
                     particle.at += particle.velocity * dt;
                 }
                 _ if particle.rest => {}
                 // Moved, then falling faster (the executable's order).
                 _ => {
                     particle.at += particle.velocity * dt;
-                    particle.velocity += down * fall * dt;
+                    particle.velocity = (particle.velocity + down * fall * dt) * damp;
                 }
             }
             particle.turned += particle.spin * dt;
@@ -1552,11 +1601,18 @@ impl Particles {
             Facing::Camera | Facing::WorldZ | Facing::LocalZ | Facing::AlignedWorldZ
         );
         let can_trim = trim_facing && crate::material::particle_trim_enabled();
+        let has_size_y = [emit::SIZE_START_Y, emit::SIZE_MID_Y, emit::SIZE_END_Y]
+            .into_iter()
+            .any(|k| values.or(k, 0.0) > 0.0);
         for (particle, centre, f, rgba) in self.shown(emitter, values, space) {
-            let size = values.three([emit::SIZE_START, emit::SIZE_MID, emit::SIZE_END], f)
-                * self.grown(emitter)
-                / 2.0;
-            if can_trim && (size <= 1e-4 || rgba[3] <= 0.0) {
+            let grown = self.grown(emitter) / 2.0;
+            let size = values.three([emit::SIZE_START, emit::SIZE_MID, emit::SIZE_END], f) * grown;
+            let size_y = if has_size_y {
+                values.three([emit::SIZE_START_Y, emit::SIZE_MID_Y, emit::SIZE_END_Y], f) * grown
+            } else {
+                size
+            };
+            if can_trim && (size.max(size_y) <= 1e-4 || rgba[3] <= 0.0) {
                 continue;
             }
             // At its frames a second, round its run (the asteroids
@@ -1575,7 +1631,7 @@ impl Particles {
             let (sin, cos) = particle.turned.sin_cos();
             let spun = (axis_x * cos + axis_y * sin) * size;
             let (x, y) = match emitter.facing {
-                Facing::AlignedWorldZ => (spun, upright * size),
+                Facing::AlignedWorldZ => (spun, upright * size_y),
                 Facing::AlignedDirection => {
                     // K1's executable gives each particle the emitter's
                     // turn at its birth and lays the quad on that turn's x
@@ -1588,9 +1644,9 @@ impl Particles {
                         space.transform_vector3(particle.heading)
                     };
                     let along = heading.normalize_or(axis_y);
-                    (square_to(along, axis_x, axis_y) * size, along * size)
+                    (square_to(along, axis_x, axis_y) * size, along * size_y)
                 }
-                _ => (spun, (axis_y * cos - axis_x * sin) * size),
+                _ => (spun, (axis_y * cos - axis_x * sin) * size_y),
             };
             if emitter.facing == Facing::MotionBlur {
                 // A streak faces the camera, long from its tail to it.
@@ -1609,7 +1665,7 @@ impl Particles {
                     true => {
                         let along = seen.normalize();
                         let across = right * along.dot(up) - up * along.dot(right);
-                        (across * size, along * size, tail, centre)
+                        (across * size, along * size_y, tail, centre)
                     }
                     false => (x, y, centre, centre),
                 };
@@ -3103,6 +3159,14 @@ pub fn particle_trim_probes() -> Checks {
             coarsest_mip_covers_tilted_and_aniso(),
         ),
         ("blend_mode_activity_rules", blend_mode_activity_rules()),
+        (
+            "emitter_drag_brakes_p2p_waves",
+            emitter_drag_brakes_p2p_waves(),
+        ),
+        (
+            "emitter_size_y_makes_rectangular_quads",
+            emitter_size_y_makes_rectangular_quads(),
+        ),
     ]
 }
 
@@ -3282,4 +3346,130 @@ fn blend_mode_activity_rules() -> Result<String, String> {
         && (rl.u0 - 5.0 / 16.0).abs() < 1e-4
         && (rl.u1 - 8.0 / 16.0).abs() < 1e-4;
     sim::probe::check(ok, format!("normal={rn:?} lighten={rl:?}"))
+}
+
+/// `emit::DRAG` exponentially damps particle velocity each frame in both free
+/// emitters and `P2p::Gravity` (`231tel`'s `FX_Waves` surf emitters, which set
+/// `VELOCITY = 10`, `GRAV = 1.5`, `LIFE_EXP = 8`, `DRAG = 0.6` and a target
+/// 40 m out to sea). With `DRAG = 0.6` the waves brake near the shore instead
+/// of flying tens of metres inland over the beach.
+#[cfg(feature = "probes")]
+fn emitter_drag_brakes_p2p_waves() -> Result<String, String> {
+    let run = |drag: f32| -> f32 {
+        let rest = [
+            (emit::LIFE_EXP, 8.0),
+            (emit::BIRTHRATE, 10.0),
+            (emit::VELOCITY, 10.0),
+            (emit::GRAV, 1.5),
+            (emit::DRAG, drag),
+            (emit::SIZE_START, 1.0),
+            (emit::SIZE_MID, 1.0),
+            (emit::SIZE_END, 1.0),
+        ];
+        let emitter = Emitter {
+            update: Update::Single,
+            facing: Facing::AlignedDirection,
+            p2p: Some(P2p::Gravity),
+            ..limit_emitter(Update::Single, &rest, &[])
+        };
+        let values = Values::of(&emitter);
+        let mut particles = Particles::new(1, 8);
+        let target = Some(Vec3::new(0.0, 0.0, -40.0));
+        let mut max_z = 0.0_f32;
+        for _ in 0..80 {
+            particles.step(
+                &emitter,
+                &values,
+                (0.05, false, true),
+                (Mat4::IDENTITY, None),
+                target,
+            );
+            for p in &particles.list {
+                max_z = max_z.max(p.at.z);
+            }
+        }
+        max_z
+    };
+    let no_drag = run(0.0);
+    let with_drag = run(0.6);
+    sim::probe::check(
+        no_drag > 25.0 && with_drag < 15.0,
+        format!("max inland reach: drag=0 -> {no_drag:.2} m, drag=0.6 -> {with_drag:.2} m"),
+    )
+}
+
+/// Non-zero `emit::SIZE_START_Y`/`SIZE_MID_Y`/`SIZE_END_Y` scale a particle
+/// quad's Y axis independently of X (used by `FX_Waves` and rectangular glow
+/// sprites), while `0.0` falls back to square (`SIZE_*`).
+#[cfg(feature = "probes")]
+fn emitter_size_y_makes_rectangular_quads() -> Result<String, String> {
+    let measure = |size_y: f32| -> (f32, f32) {
+        let rest = [
+            (emit::LIFE_EXP, 1.0),
+            (emit::BIRTHRATE, 1.0),
+            (emit::SIZE_START, 4.0),
+            (emit::SIZE_MID, 4.0),
+            (emit::SIZE_END, 4.0),
+            (emit::SIZE_START_Y, size_y),
+            (emit::SIZE_MID_Y, size_y),
+            (emit::SIZE_END_Y, size_y),
+        ];
+        let emitter = Emitter {
+            update: Update::Single,
+            facing: Facing::Camera,
+            ..limit_emitter(Update::Single, &rest, &[])
+        };
+        let values = Values::of(&emitter);
+        let mut particles = Particles::new(1, 4);
+        particles.step(
+            &emitter,
+            &values,
+            (0.1, false, true),
+            (Mat4::IDENTITY, None),
+            None,
+        );
+        let mut shape = Shape::default();
+        let view = QuadView {
+            cam_in_parent: Vec3::new(0.0, 0.0, 1.0),
+            px_per_rad: 500.0,
+            mip_bias: 0.0,
+        };
+        particles.quads(
+            &emitter,
+            &values,
+            Mat4::IDENTITY,
+            (Vec3::X, Vec3::Y),
+            None,
+            Some(view),
+            &mut shape,
+        );
+        let min_x = shape
+            .positions
+            .iter()
+            .map(|p| p[0])
+            .fold(f32::INFINITY, f32::min);
+        let max_x = shape
+            .positions
+            .iter()
+            .map(|p| p[0])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let min_y = shape
+            .positions
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::INFINITY, f32::min);
+        let max_y = shape
+            .positions
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        (max_x - min_x, max_y - min_y)
+    };
+    let square = measure(0.0);
+    let rect = measure(1.0);
+    let ok = (square.0 - 4.0).abs() < 1e-3
+        && (square.1 - 4.0).abs() < 1e-3
+        && (rect.0 - 4.0).abs() < 1e-3
+        && (rect.1 - 1.0).abs() < 1e-3;
+    sim::probe::check(ok, format!("square={square:?}, rect={rect:?}"))
 }

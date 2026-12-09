@@ -1765,16 +1765,50 @@ fn upload(
     });
     // The lights about the casters nearest the camera, for the dump.
     let mut about: Vec<serde_json::Value> = Vec::new();
+    let ultra = settings == ShadowSettings::Ultra;
+    let mut merged_ultra: Vec<Caster> = Vec::new();
     let mut near: Vec<(&Caster, Vec3, f32)> = if settings.on() {
-        casters
-            .bodies
-            .iter()
-            .filter(|caster| !caster.capsules.is_empty())
-            .map(|caster| {
-                let (centre, radius) = bounds(&caster.capsules);
-                (caster, centre, radius)
-            })
-            .collect()
+        if ultra {
+            // Under Ultra no shadow tiles are drawn; merge severed limb casters
+            // back into their owner's model so a dismembered corpse never gets
+            // duplicated in `CasterSlots` and skinned/BLAS-built multiple times.
+            for caster in &casters.bodies {
+                if caster.capsules.is_empty() {
+                    continue;
+                }
+                if let Some(existing) = merged_ultra.iter_mut().find(|c| c.model == caster.model) {
+                    if existing.limb && !caster.limb {
+                        existing.root = caster.root;
+                        existing.limb = false;
+                    }
+                    existing.capsules.extend_from_slice(&caster.capsules);
+                } else {
+                    merged_ultra.push(Caster {
+                        root: caster.root,
+                        model: caster.model,
+                        capsules: caster.capsules.clone(),
+                        limb: caster.limb,
+                    });
+                }
+            }
+            merged_ultra
+                .iter()
+                .map(|caster| {
+                    let (centre, radius) = bounds(&caster.capsules);
+                    (caster, centre, radius)
+                })
+                .collect()
+        } else {
+            casters
+                .bodies
+                .iter()
+                .filter(|caster| !caster.capsules.is_empty())
+                .map(|caster| {
+                    let (centre, radius) = bounds(&caster.capsules);
+                    (caster, centre, radius)
+                })
+                .collect()
+        }
     } else {
         Vec::new()
     };
@@ -1786,9 +1820,18 @@ fn upload(
     let mut traced = Traced::default();
     plan.0.clear();
     slots.0.clear();
+    // Under Ultra, select nearest casters first and then sort by stable model
+    // index so characters swapping camera distance never reorder `CasterSlots`,
+    // which would churn `SkinOnce` offsets and drop/recreate character BLASes.
+    let mut ultra_chosen: Vec<(&Caster, Vec4, u32, UVec4, f32)> = Vec::new();
     for (caster, centre, radius) in near {
         let count = caster.capsules.len();
-        if list.count as usize >= CASTERS {
+        let chosen_len = if ultra {
+            ultra_chosen.len()
+        } else {
+            list.count as usize
+        };
+        if chosen_len >= CASTERS {
             break;
         }
         // A character with too many capsules for what is left is skipped.
@@ -1799,7 +1842,7 @@ fn upload(
         // With Shadows at Low, only the characters with tiles are listed.
         // Once they are, the rest are not tested.
         let (tile_casters, most_tiles) = settings.tiles();
-        let tiled = tiles_wanted().0 && (list.count as usize) < tile_casters;
+        let tiled = tiles_wanted().0 && chosen_len < tile_casters;
         if settings.low() && !tiled {
             break;
         }
@@ -1868,6 +1911,18 @@ fn upload(
         let mut tile_bits = 0u32;
         let first_tile = list.tile_count;
         let mut sphere = centre.extend(radius);
+        if ultra {
+            // Expand the caster's sphere under Ultra to cover held weapons,
+            // helmets, and robes (`HeldReach` + `HEM`) so conservative
+            // sphere-cone culling in `odyssey.wesl` never clips any shadow.
+            sphere = held
+                .0
+                .get(&caster.model)
+                .filter(|_| !caster.limb)
+                .map_or(centre.extend(radius + crate::shadow_tiles::HEM), |&held| {
+                    spheres_joined(centre.extend(radius + crate::shadow_tiles::HEM), held)
+                });
+        }
         if tiled {
             let fitted = held
                 .0
@@ -1927,21 +1982,51 @@ fn upload(
         let floor_y = casters.sight.as_ref().map_or(fallback_floor, |sight| {
             sight.floor_y(sphere.truncate(), fallback_floor)
         });
-        list.casters[list.count as usize] = GpuCaster {
-            sphere,
-            lights: UVec4::new(bits, placed as u32, count as u32, caster.model as u32),
-            unseen,
-            tiles: UVec4::new(first_tile, tile_bits, floor_y.to_bits(), 0),
-        };
-        for (slot, &(a, b, r)) in list.capsules[placed..].iter_mut().zip(&caster.capsules) {
-            *slot = GpuCapsule {
-                a: a.extend(r),
-                b: b.extend(0.0),
+        if ultra {
+            placed += count;
+            ultra_chosen.push((caster, sphere, bits, unseen, floor_y));
+        } else {
+            list.casters[list.count as usize] = GpuCaster {
+                sphere,
+                lights: UVec4::new(bits, placed as u32, count as u32, caster.model as u32),
+                unseen,
+                tiles: UVec4::new(first_tile, tile_bits, floor_y.to_bits(), 0),
             };
+            for (slot, &(a, b, r)) in list.capsules[placed..].iter_mut().zip(&caster.capsules) {
+                *slot = GpuCapsule {
+                    a: a.extend(r),
+                    b: b.extend(0.0),
+                };
+            }
+            placed += count;
+            list.count += 1;
+            slots.0.push(caster.model);
         }
-        placed += count;
-        list.count += 1;
-        slots.0.push(caster.model);
+    }
+    if ultra {
+        ultra_chosen.sort_unstable_by_key(|(caster, ..)| caster.model);
+        let mut ultra_placed = 0usize;
+        for (caster, sphere, bits, unseen, floor_y) in ultra_chosen {
+            let count = caster.capsules.len();
+            list.casters[list.count as usize] = GpuCaster {
+                sphere,
+                lights: UVec4::new(bits, ultra_placed as u32, count as u32, caster.model as u32),
+                unseen,
+                tiles: UVec4::new(0, 0, floor_y.to_bits(), 0),
+            };
+            for (slot, &(a, b, r)) in list.capsules[ultra_placed..]
+                .iter_mut()
+                .zip(&caster.capsules)
+            {
+                *slot = GpuCapsule {
+                    a: a.extend(r),
+                    b: b.extend(0.0),
+                };
+            }
+            ultra_placed += count;
+            list.count += 1;
+            slots.0.push(caster.model);
+        }
     }
     // The boxes nearest the camera, each with the lights that cast its
     // shadow.

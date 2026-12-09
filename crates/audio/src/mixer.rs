@@ -60,7 +60,8 @@ impl Bus {
 
 /// A character's sound slots: a new sound in a slot cuts off the one
 /// there (any voice slot cuts off another), except `Auto`, which only
-/// adds.
+/// adds. `OneShot` is shared globally across all entities (matching
+/// K1/TSL's `m_pOneShotStream` for `c_`/`p_`/`n_` 3D scripted sounds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     Auto,
@@ -68,11 +69,16 @@ pub enum Channel {
     Voice,
     Item,
     Body,
+    OneShot,
 }
 
 impl Channel {
     fn cuts_off(self, other: Channel) -> bool {
         self != Channel::Auto && self == other
+    }
+
+    fn is_global(self) -> bool {
+        self == Channel::OneShot
     }
 }
 
@@ -703,7 +709,8 @@ impl Mixer {
         }
         let own = sound.emitter.entity.is_some() && sound.emitter.entity == self.listener.entity;
         let taken = self.voices.iter().position(|voice| {
-            voice.emitter.entity == sound.emitter.entity && sound.channel.cuts_off(voice.channel)
+            sound.channel.cuts_off(voice.channel)
+                && (sound.channel.is_global() || voice.emitter.entity == sound.emitter.entity)
         });
         let freed =
             taken.or_else(|| (self.voices.len() >= MOST_VOICES).then(|| self.oldest(own))?);

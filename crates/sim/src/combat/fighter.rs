@@ -8,6 +8,7 @@
 use crate::combat::ai::Mind;
 use crate::combat::effects::Effects;
 use crate::combat::force::ForceState;
+use crate::combat::gesture::Gesture;
 use crate::combat::grab::Grapple;
 use crate::combat::idle::{Acting, Rest};
 use crate::combat::items::Pack;
@@ -390,25 +391,53 @@ fn decode_delivery(input: &mut Reader) -> Result<Delivery, DecodeError> {
     Delivery::from_index(input.u8()?).ok_or(input.invalid("event weapon", at))
 }
 
-/// The attack button as punches with bare hands read it under the Advanced
-/// rules (`world::strikes`): whether it was held on the step before, and
-/// whether it was pressed during a punch, so the next punch follows it.
+/// The attack button as bare hands read it (`world::strikes`): whether it
+/// was held on the step before, and whether it was pressed during a punch,
+/// so the next punch follows it. Also the chain the punches make: how many
+/// plain punches it has thrown since its last finisher (`count`), which of
+/// its style's finishers the punch under way is (`finisher`, 1 to
+/// `FINISHERS`, 0 for a plain punch, `rules::duel::fists`), and the style it
+/// is thrown in (`style`, `Melee::fist_style`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Fists {
     pub held: bool,
     pub queued: bool,
+    pub finisher: u8,
+    pub style: u8,
+    pub count: u8,
 }
 
 impl Fists {
+    /// The styles a punch is thrown in (`Melee::fist_style`).
+    pub const STYLES: u8 = 3;
+    /// The finishers each style throws (two bits).
+    pub const FINISHERS: u8 = 3;
+    /// The most plain punches a chain counts (two bits).
+    const COUNTS: u8 = 4;
+
+    /// Whether the punch under way is a finisher.
+    pub fn finishing(self) -> bool {
+        self.finisher > 0
+    }
+
     fn code(self) -> u8 {
-        u8::from(self.held) | u8::from(self.queued) << 1
+        let flags = u8::from(self.held) | u8::from(self.queued) << 1;
+        flags | self.style << 2 | self.count << 4 | self.finisher << 6
     }
 
     fn decode(code: u8) -> Option<Fists> {
-        (code < 4).then_some(Fists {
-            held: code & 1 != 0,
-            queued: code & 2 != 0,
-        })
+        let style = (code >> 2) & 0b11;
+        let count = (code >> 4) & 0b11;
+        let finisher = code >> 6;
+        (style < Self::STYLES && count < Self::COUNTS && finisher <= Self::FINISHERS).then_some(
+            Fists {
+                held: code & 1 != 0,
+                queued: code & 2 != 0,
+                finisher,
+                style,
+                count,
+            },
+        )
     }
 }
 
@@ -505,6 +534,9 @@ pub struct Fighter {
     pub rest: Rest,
     /// What a script has it play (`combat::idle::Acting`).
     pub acting: Option<Acting>,
+    /// The conversation line's gesture it plays in `acting`, and what it
+    /// goes back to when the gesture ends (`combat::gesture`).
+    pub gesture: Option<Gesture>,
     /// Down, if it is (`Life::Downed`, I30 P11): since when, and who
     /// revives it.
     pub fallen: Option<Fallen>,
@@ -529,6 +561,58 @@ pub struct Fighter {
     /// Whether Bao-Dur's Shield Breaker is armed for his next melee or unarmed
     /// strike, collapsing the target's active energy shield on hit.
     pub shield_breaker: bool,
+    /// Unarmed kick/grab state shared across both Jedi Academy and Advanced
+    /// rules (kept off `Duel` so JA rules never touch duel state).
+    pub unarmed: Unarmed,
+}
+
+/// Unarmed kick and grab state carried on `Fighter` so both Jedi Academy and
+/// Advanced rules can track kick presses, repeat guards, and kick charges
+/// without touching `Duel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Unarmed {
+    /// Whether the kick input was held on the previous step.
+    pub kick_held: bool,
+    /// Direction remembered during a bare-handed kick charge (`0` F, `1` B, `2` L, `3` R).
+    pub kick_dir: u8,
+    /// Sim ms until which a kick does not knock this fighter down.
+    pub kick_guard_until: u64,
+    /// Sim ms until which a quick kick does not stagger this fighter.
+    pub stagger_guard_until: u64,
+    /// Sim ms until which this fighter cannot be grabbed again.
+    pub grab_guard_until: u64,
+    /// How long (ms) the current kick wind-up has been held.
+    pub kick_charge_ms: u16,
+    /// The charge (ms) of the kick currently playing (`0` for a quick tap).
+    pub kick_power_ms: u16,
+}
+
+impl Unarmed {
+    fn encode(&self, out: &mut Writer) {
+        out.u8(u8::from(self.kick_held) | ((self.kick_dir & 0b11) << 1));
+        out.u64(self.kick_guard_until);
+        out.u64(self.stagger_guard_until);
+        out.u64(self.grab_guard_until);
+        out.u16(self.kick_charge_ms);
+        out.u16(self.kick_power_ms);
+    }
+
+    fn decode(input: &mut Reader) -> Result<Unarmed, DecodeError> {
+        let at = input.at();
+        let flags = input.u8()?;
+        if flags > 0b111 {
+            return Err(input.invalid("unarmed flags", at));
+        }
+        Ok(Unarmed {
+            kick_held: flags & 1 != 0,
+            kick_dir: (flags >> 1) & 0b11,
+            kick_guard_until: input.u64()?,
+            stagger_guard_until: input.u64()?,
+            grab_guard_until: input.u64()?,
+            kick_charge_ms: input.u16()?,
+            kick_power_ms: input.u16()?,
+        })
+    }
 }
 
 /// What scripts made of a body for good (I35): TSL's `ChangeObjectAppearance`
@@ -681,6 +765,7 @@ impl Fighter {
             grace: [None; grace::HELD],
             rest: Rest::default(),
             acting: None,
+            gesture: None,
             fallen: None,
             covert: Covert::default(),
             sheath: Sheath::Fight,
@@ -689,6 +774,7 @@ impl Fighter {
             look: Look::default(),
             hidden: false,
             shield_breaker: false,
+            unarmed: Unarmed::default(),
         }
     }
 
@@ -936,6 +1022,8 @@ impl Fighter {
         out.u64(self.swung_at);
         out.u8(u8::from(self.hidden));
         out.u8(u8::from(self.shield_breaker));
+        self.unarmed.encode(out);
+        Gesture::encode_on(self.gesture.as_ref(), out);
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Fighter, DecodeError> {
@@ -1060,6 +1148,17 @@ impl Fighter {
         } else {
             false
         };
+        let unarmed = if input.since(crate::since::snapshot::FEAT_UNARMED_CONTROLS) {
+            Unarmed::decode(input)?
+        } else {
+            Unarmed::default()
+        };
+        // Older snapshots: no gesture told from the script's animation.
+        let gesture = if input.since(crate::since::snapshot::FIX_SEATED_LYING_SCENES) {
+            Gesture::decode_on(input)?
+        } else {
+            None
+        };
         Ok(Fighter {
             hp,
             fp,
@@ -1094,6 +1193,7 @@ impl Fighter {
             grace,
             rest,
             acting,
+            gesture,
             fallen,
             covert,
             sheath,
@@ -1102,6 +1202,7 @@ impl Fighter {
             look,
             hidden,
             shield_breaker,
+            unarmed,
         })
     }
 }
@@ -1129,6 +1230,7 @@ pub(crate) fn encode_command(command: &Command, out: &mut Writer) {
         out.i8(step);
     }
     out.u8(command.holds);
+    out.varint(command.extra);
 }
 
 pub(crate) fn decode_command(input: &mut Reader) -> Result<Command, DecodeError> {
@@ -1153,6 +1255,10 @@ pub(crate) fn decode_command(input: &mut Reader) -> Result<Command, DecodeError>
         aim: [input.i8()?, input.i8()?, input.i8()?],
         holds: match input.since(crate::since::snapshot::SABER_MODES) {
             true => input.u8()?,
+            false => 0,
+        },
+        extra: match input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B) {
+            true => input.varint()?,
             false => 0,
         },
     })

@@ -22,6 +22,13 @@
 //!   its ragdoll falls, so its robe falls with it toward its rest pose. Once
 //!   it lies still, the cast stops posing it and its robe keeps its last
 //!   shape.
+//! - Every turned bone goes back to the pose its clips gave it before the
+//!   cast poses the bodies again (`Turned`), on every frame, a body's
+//!   frames out of the cast's posing included. A held bone, which no clip
+//!   keys this frame, such as Kreia's hood, therefore starts each frame from
+//!   the last clip that keyed it, never from the solver's own turn. A solver
+//!   that read its own turn back as a clip's key would follow it further
+//!   each time, until the hood hung over the face.
 //! - A body's points go back to their target pose when it was not posed the
 //!   frame before, when its model changes, when it moves more than 5 m in
 //!   one frame (the solver's own test), and when a cutscene cuts to its
@@ -69,6 +76,8 @@ use crate::wind::Wind;
 
 mod comb;
 mod drape;
+#[cfg(feature = "probes")]
+pub mod probes;
 pub(crate) use drape::Draping;
 
 pub(crate) fn wanted() -> bool {
@@ -395,6 +404,69 @@ struct State {
     moved: bool,
     /// The puffs of air near the body this frame (`Blasts::near`).
     puffs: Vec<Puff>,
+    /// The loose bones' clip poses under the solver's turns.
+    turned: Turned,
+}
+
+/// A body's loose bones as the clips posed them, under the solver's turns.
+/// While a solved turn is on a bone, `clips` holds the bone's pose from the
+/// clips, and `undo` puts it back before the cast poses the bodies again.
+/// A held bone (`cast::held_nodes`) that no clip keys this frame then starts
+/// from the last clip's key, not from the solver's last turn.
+#[derive(Default)]
+struct Turned {
+    /// Each turned bone and its pose from the clips.
+    clips: Vec<(Entity, Vec3, Quat)>,
+    /// Each turned bone and its solved pose, as `undo` took it off this
+    /// frame.
+    solved: Vec<(Entity, Vec3, Quat)>,
+}
+
+impl Turned {
+    /// Puts every turned bone back on its pose from the clips, and keeps its
+    /// solved pose for `keep`.
+    fn undo(&mut self, transforms: &mut Query<&mut Transform>) {
+        self.solved.clear();
+        for &(entity, translation, rotation) in &self.clips {
+            if let Ok(mut transform) = transforms.get_mut(entity) {
+                (self.solved).push((entity, transform.translation, transform.rotation));
+                transform.translation = translation;
+                transform.rotation = rotation;
+            }
+        }
+    }
+
+    /// Turns each bone of `turns` `weight` of the way from its pose from the
+    /// clips to its solved pose. Its pose from the clips is kept for `undo`.
+    fn turn(
+        &mut self,
+        turns: impl Iterator<Item = (Entity, Frame)>,
+        weight: f32,
+        transforms: &mut Query<&mut Transform>,
+    ) {
+        self.clips.clear();
+        self.solved.clear();
+        for (entity, solved) in turns {
+            if let Ok(mut transform) = transforms.get_mut(entity) {
+                (self.clips).push((entity, transform.translation, transform.rotation));
+                transform.rotation = transform.rotation.slerp(solved.rotation, weight);
+                transform.translation = transform.translation.lerp(solved.translation, weight);
+            }
+        }
+    }
+
+    /// Puts back the solved poses `undo` took off this frame, for a body the
+    /// solver did not step: a ragdoll lying still, or a body out of the
+    /// cast's posing. Its robe keeps its shape instead of snapping to the
+    /// clips. The poses from the clips stay for the next frame's `undo`.
+    fn keep(&mut self, transforms: &mut Query<&mut Transform>) {
+        for (entity, translation, rotation) in self.solved.drain(..) {
+            if let Ok(mut transform) = transforms.get_mut(entity) {
+                transform.translation = translation;
+                transform.rotation = rotation;
+            }
+        }
+    }
 }
 
 impl State {
@@ -409,7 +481,14 @@ impl State {
             stepped: false,
             moved: false,
             puffs: Vec::new(),
+            turned: Turned::default(),
         }
+    }
+
+    /// Whether the body's solver is kept: it is moved, or it still blends
+    /// back to its clips.
+    fn kept(&self) -> bool {
+        self.tier != Tier::Animated || self.weight > 0.0
     }
 
     /// Moves the body to `tier` for the frame posed at `ms`, and its weight
@@ -430,7 +509,7 @@ impl State {
         if self.wearing.rate() != rate {
             self.wearing.set_rate(rate);
         }
-        tier != Tier::Animated || self.weight > 0.0
+        self.kept()
     }
 
     /// A step to the game time of `worn` in frame `frame`. The points go
@@ -708,6 +787,15 @@ pub(crate) fn area_wind(wind: &Wind, at: Vec3) -> Vec3 {
     wind.at(at, 1.0) * gain
 }
 
+/// Puts every loose bone the solver turned back on its pose from the clips
+/// before the cast poses the bodies (`Turned::undo`), as `figure.head.undo`
+/// does for the head's look.
+fn undo_turns(mut solving: ResMut<Solving>, mut transforms: Query<&mut Transform>) {
+    for state in solving.states.values_mut() {
+        state.turned.undo(&mut transforms);
+    }
+}
+
 /// Steps the solver of every body the cast posed this frame that its tier
 /// moves (`tier`), and turns its loose bones by the body's weight. Bodies
 /// are solved in parallel on the compute pool from `PARALLEL_FROM` of
@@ -836,18 +924,20 @@ pub(crate) fn solve(
         debug_view.root = Some(one.root);
     }
     for (_, state) in jobs {
-        let weight = state.weight;
-        for &(node, solved) in state.wearing.turns() {
-            let Some(&entity) = state.wearer.nodes.get(node) else {
-                continue;
-            };
-            if let Ok(mut transform) = transforms.get_mut(entity) {
-                transform.rotation = transform.rotation.slerp(solved.rotation, weight);
-                transform.translation = transform.translation.lerp(solved.translation, weight);
-            }
-        }
+        let nodes = &state.wearer.nodes;
+        let turns = (state.wearing.turns().iter())
+            .filter_map(|&(node, solved)| Some((*nodes.get(node)?, solved)));
+        (state.turned).turn(turns, state.weight, &mut transforms);
     }
-    states.retain(|_, state| state.tier != Tier::Animated || state.weight > 0.0);
+    // A body the solver did not step keeps its last solved shape. A body
+    // whose solver is dropped stays on its clips.
+    states.retain(|_, state| {
+        let kept = state.kept();
+        if kept && !state.stepped {
+            state.turned.keep(&mut transforms);
+        }
+        kept
+    });
 
     totals.ms += started.elapsed().as_secs_f64() * 1000.0;
     totals.frames += 1;
@@ -904,9 +994,12 @@ impl Plugin for LoosePartsPlugin {
             )
             .add_systems(
                 PostUpdate,
-                solve
-                    .after(PosesBones)
-                    .before(bevy::transform::TransformSystems::Propagate),
+                (
+                    undo_turns.before(PosesBones),
+                    solve
+                        .after(PosesBones)
+                        .before(bevy::transform::TransformSystems::Propagate),
+                ),
             );
     }
 }

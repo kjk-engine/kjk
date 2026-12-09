@@ -1,5 +1,7 @@
 //! The scripts' changes put into the world.
 
+use std::sync::Arc;
+
 use super::*;
 
 /// Puts the scripts' changes into the world (jumps, facings, doors,
@@ -124,7 +126,7 @@ pub(in crate::world) fn apply(
             )
         })
         .collect();
-    for made in std::mem::take(&mut scripts.made) {
+    for mut made in std::mem::take(&mut scripts.made) {
         // One a script destroyed at once in the step that made it is never
         // put in (the entity would come after this step's changes, and the
         // destroy find nothing): TSL's Bao-Dur spawned twice as he joins
@@ -137,6 +139,22 @@ pub(in crate::world) fn apply(
             continue;
         }
         let kind = made.facts.kind;
+        // A script that makes a placeable or door and turns it in the same
+        // step (`AssignCommand(oCage, SetFacing(180.0))` in KOTOR 1's
+        // Leviathan `k_plev_escsetup`) turns it before it enters the world.
+        if kind != ObjectKind::Creature
+            && let Some(turned) = scripts
+                .changes
+                .iter()
+                .rev()
+                .find_map(|change| match change {
+                    Change::Face { who, yaw } if *who == made.id => Some(kind.yaw_facing(*yaw)),
+                    _ => None,
+                })
+        {
+            made.yaw = turned;
+            Arc::make_mut(&mut made.facts).yaw = turned;
+        }
         let index = area.instances.make(
             &level.0,
             crate::snapshot::Spawned {
@@ -437,6 +455,14 @@ pub(in crate::world) fn apply(
             Change::Face { who, yaw } => {
                 if let Some((_, mut player)) = players.iter_mut().find(|(id, _)| id.0.0 == who.0) {
                     player.0.face(yaw);
+                } else if let Some((_, mut object)) =
+                    objects.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                {
+                    let bearing = object.kind.yaw_facing(yaw);
+                    area.instances.set_yaw(object.index, bearing);
+                    if let Some(facts) = &mut object.facts {
+                        Arc::make_mut(facts).yaw = bearing;
+                    }
                 }
             }
             Change::TakeView { who, angles, view } => {
@@ -473,20 +499,30 @@ pub(in crate::world) fn apply(
                     }
                 }
             }
+            Change::Gesture { who, play, talk } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && !fighting.0.dead()
+                {
+                    fighting.0.gesture(play, talk, clock.time_ms);
+                }
+            }
             Change::StopAnimating { who, animation } => {
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                     && fighting.0.acting.is_some_and(|acting| {
                         acting.animation == animation && acting.ms == u32::MAX
                     })
                 {
-                    fighting.0.acting = None;
+                    fighting.0.end_gesture(false);
                 }
             }
             Change::ResetDialogPose { who } => {
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                     && !fighting.0.debilitated(clock.time_ms)
+                    && !(fighting.0.acting)
+                        .is_some_and(|acting| crate::combat::gesture::lying(acting.animation))
                 {
                     fighting.0.acting = None;
+                    fighting.0.gesture = None;
                 }
             }
             // A creature keeps the flag on its fighter, a door or a
@@ -951,6 +987,9 @@ pub(in crate::world) fn apply(
                     let fighter = &mut fighting.0;
                     let real = fighter.combat_until > clock.time_ms;
                     if on && !real {
+                        if !matches!(fighter.sheath, Sheath::Lit | Sheath::Drawn) {
+                            fighter.sheath = Sheath::Fight;
+                        }
                         fighter.fake_until = crate::combat::fighter::HELD;
                     } else if !on && fighter.faking(clock.time_ms) {
                         fighter.fake_until = 0;
@@ -1068,6 +1107,22 @@ pub(in crate::world) fn apply(
                     fighting.0.covert.stealth = false;
                 }
             }
+        }
+    }
+    // A gesture played once ends when it has played out, and every gesture
+    // of a conversation ends with it: the body goes back to what the
+    // gesture went over (`combat::gesture`).
+    for (_, mut fighting) in &mut fighters {
+        let Some(gesture) = fighting.0.gesture else {
+            continue;
+        };
+        let over = !(scripts.state.talk.conversations.iter()).any(|c| c.id == gesture.talk);
+        let acting = fighting.0.acting;
+        if over
+            || !gesture.shows(acting)
+            || !acting.is_some_and(|acting| acting.playing(clock.time_ms))
+        {
+            fighting.0.end_gesture(over);
         }
     }
     // Out of the world after `ms`, drawn going; one going sooner already

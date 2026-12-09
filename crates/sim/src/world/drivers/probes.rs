@@ -53,6 +53,10 @@ const LED: &str = "probe_led";
 /// The area's OnEnter counting who enters (`ENTERED`, a global).
 const ENTERED_SCRIPT: &str = "probe_area_enter";
 const ENTERED: &str = "probe_entered";
+/// A trigger script calling `AssignCommand(GetFirstPC(), ActionResumeConversation())`,
+/// modeling Taris Undercity's `k_ptar_opengate` resuming a guest's paused
+/// private conversation.
+const RESUME_FIRST_PC: &str = "probe_resume_first_pc";
 /// A trigger's OnEnter and OnExit: the global `CAME`, `WENT` set to
 /// `GetIsPC(who) + 2 * (GetPartyMemberByIndex(0) == who)` for the one
 /// entering, leaving (`guest_comings`).
@@ -88,6 +92,10 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     checks.push(("guest_leads_its_acts", guest_leads()));
     checks.push(("guest_comings_are_a_pcs", guest_comings()));
     checks.push(("guest_companion_pushes_in_scenes", guest_pushes()));
+    checks.push((
+        "guest_private_scene_walks_and_resumes",
+        guest_private_scene_walks_and_resumes(),
+    ));
     checks.extend(kept_for_seats());
     checks.extend(takes::takes());
     match scenario() {
@@ -193,6 +201,10 @@ object SpawnAvailableNPC(int nNPC, location lPosition);
 int AddPartyMember(int nNPC, object oCreature);
 // 20
 int RemovePartyMember(int nNPC);
+// 21
+void ActionResumeConversation();
+// 22
+void AssignCommand(object oActionSubject, action aActionToAssign);
 "#;
     let call = |routine: u16, args: u8| Op::Action { routine, args };
     let icon = || Op::Const(Const::String(Vec::new()));
@@ -300,6 +312,18 @@ int RemovePartyMember(int nNPC);
             .op(Op::Retn);
         asm.build()
     };
+    // `AssignCommand(GetFirstPC(), ActionResumeConversation())`: models a
+    // gate trigger resuming a guest's paused private conversation.
+    let mut resume_first_pc = script_ncs::probes::Asm::default();
+    resume_first_pc
+        .op(Op::StoreState { bp: 0, sp: 0 })
+        .to(Op::Jmp, "assign")
+        .op(call(21, 0))
+        .op(Op::Retn)
+        .label("assign")
+        .op(call(4, 0))
+        .op(call(22, 2))
+        .op(Op::Retn);
     crate::probe::library(
         CATALOG,
         [
@@ -316,6 +340,7 @@ int RemovePartyMember(int nNPC);
             (AI_DELAY, delays.build()),
             (STORY_DELAY, delays.build()),
             (SHOUT, shout.build()),
+            (RESUME_FIRST_PC, resume_first_pc.build()),
         ],
     )
 }
@@ -1354,6 +1379,130 @@ fn guest_pushes() -> Result<String, String> {
         format!(
             "no one's companion pushed the bystander {:.2} m and came within {:.2} m; seat {:?}'s {:.2} m and {:.2} m (conversations held {} and {})",
             alone.1, alone.2, guest.0, guest.1, guest.2, alone.3, guest.3
+        ),
+    )
+}
+
+/// Co-op private conversation (`party: false`, so the world is not held):
+/// a guest's companion (`Seat(1)`) given a scripted walk through a narrow lane
+/// blocked by both the host (`Seat(0)`) and an unpushable bystander still
+/// drives through via `kotor_step` (stage-2 crowd pass-through, no host
+/// body-block), and a trigger script calling
+/// `AssignCommand(GetFirstPC(), ActionResumeConversation())` resumes the
+/// guest's paused conversation cleanly (Taris Undercity gate rescue).
+fn guest_private_scene_walks_and_resumes() -> Result<String, String> {
+    const FROM: [f32; 2] = [-2.5, -3.5];
+    const HOST_BLOCK: [f32; 2] = [-2.5, -1.5];
+    const BYSTANDER: [f32; 2] = [-2.5, 0.0];
+    const GOAL: [f32; 2] = [-2.5, 3.5];
+    const STEPS: usize = 600;
+    let at = |[x, y]: [f32; 2]| crate::determinism::ground_point(x, y, 0.0);
+    let body = crate::module::Body {
+        appearance: 0,
+        size: 3,
+        movement: 4,
+        walk_mps: 1.7,
+        run_mps: 5.4,
+        head_arc_h: 0.0,
+        bag: 0,
+        destroy_ms: 0,
+        fade_ms: None,
+        bulk: None,
+    };
+    let immobile_body = crate::module::Body {
+        movement: crate::module::Body::NOMOVE,
+        ..body
+    };
+    let (level, numbers) = ground()?;
+    let mut data = (**level.module().ok_or("no module")?).clone();
+    if let Some(Placement::Own(first)) = data.placements.get_mut(numbers[0] as usize) {
+        first.body = Some(body);
+    }
+    let tag = "probe_unpushable_bystander";
+    let sheet = Sheet {
+        faction: crate::combat::sheet::factions::NEUTRAL,
+        ..Sheet::dev_soldier()
+    };
+    data.placements.push(Placement::Own(ObjectData {
+        body: Some(immobile_body),
+        ..ObjectData::creature(tag, tag, at(BYSTANDER), sheet)
+    }));
+    let nav = lane_nav(&level);
+    let level = level.with_module(data).with_nav(nav);
+    let (mut world, _, [a, b]) = party_on((level, numbers), Guests::Companions, 2)?;
+    let stand = [(0u8, 0i8), (1, 0)];
+    let first = run(&mut world, &stand);
+    let own = first
+        .own(Seat(0))
+        .map(|entity| entity.id)
+        .ok_or("seat 0 has no own character")?;
+    for (who, spot) in [(a, FROM), (own, HOST_BLOCK), (b, GOAL)] {
+        let [x, y, _] = at(spot);
+        poke(&mut world, who, |_, ps| {
+            ps.origin[0] = x / collision::UNIT;
+            ps.origin[1] = y / collision::UNIT;
+        });
+    }
+    let first = run(&mut world, &stand);
+    let driver = first
+        .get(a)
+        .and_then(|entity| entity.fighter)
+        .and_then(|f| f.mind.driver);
+    let mut state = world.script_state().clone();
+    let talk = &mut state.talk;
+    let owner = script_ncs::vm::ObjectId(b.0);
+    let pc = script_ncs::vm::ObjectId(own.0);
+    let guest_listener = script_ncs::vm::ObjectId(a.0);
+    talk.conversations
+        .push(crate::script::dialogue::Conversation {
+            id: talk.next,
+            dialog: "probe_private_gate".into(),
+            owner,
+            pc,
+            speaker: owner,
+            listener: guest_listener,
+            party: false,
+            paused: true,
+            until_ms: u64::MAX,
+            ..Default::default()
+        });
+    talk.next += 1;
+    world.set_script_state(state);
+    scripts_of(&mut world)
+        .state
+        .pending
+        .push(Pending::new(STORY, guest_listener));
+    let mut last = first.clone();
+    for _ in 0..STEPS {
+        last = run(&mut world, &stand);
+    }
+    let short = last.get(a).zip(last.get(b)).map_or(f32::MAX, |(a, b)| {
+        crate::math::flat_distance(a.position, b.position)
+    });
+    // Now run the gate trigger's `AssignCommand(GetFirstPC(), ActionResumeConversation())`.
+    scripts_of(&mut world)
+        .state
+        .pending
+        .push(Pending::new(RESUME_FIRST_PC, owner));
+    let mut after_resume = last.clone();
+    for _ in 0..4 {
+        after_resume = run(&mut world, &stand);
+    }
+    let resumed = after_resume
+        .talk
+        .conversations
+        .first()
+        .is_some_and(|c| !c.paused);
+    check(
+        driver == Some(Seat(1)) && short < 2.0 && resumed,
+        format!(
+            "driver={driver:?}, guest distance to goal={short:.2} m, resumed={resumed} (convs={:?})",
+            after_resume
+                .talk
+                .conversations
+                .iter()
+                .map(|c| (c.id, c.paused))
+                .collect::<Vec<_>>()
         ),
     )
 }

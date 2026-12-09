@@ -46,7 +46,7 @@ pub const TERMINAL_NAME: &str = "Debug Terminal";
 /// it turns from facing the way the player faces (degrees).
 const TERMINAL_AHEAD: f32 = -2.5;
 const TERMINAL_LEFT: f32 = 3.0;
-const TERMINAL_TURN: f32 = 180.0;
+const TERMINAL_TURN: f32 = 0.0;
 
 /// Where the Debug Mode terminal stands and the way it faces, for an
 /// arrival at `at` facing `yaw` (`Stage::with_debug_terminal`).

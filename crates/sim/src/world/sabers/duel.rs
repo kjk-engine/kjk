@@ -161,6 +161,16 @@ impl Step<'_> {
             }
             let saber = &man.f.saber;
             let mv = saber.current_move;
+            let unarmed_busy = man.f.grapple.is_some()
+                || man.f.unarmed.kick_charge_ms > 0
+                || crate::motion::anim::is_kick(man.ps.legs.anim)
+                || crate::motion::anim::is_kick(man.ps.torso.anim)
+                || crate::motion::is_grapple(man.ps.torso.anim)
+                || (man.ps.torso.timer > 0
+                    && matches!(
+                        man.ps.torso.anim,
+                        crate::motion::Anim::BOTH_MELEE1 | crate::motion::Anim::BOTH_MELEE2
+                    ));
             let rest = meter::Rest {
                 player: man.keyed,
                 cap: man.cap(book),
@@ -169,7 +179,12 @@ impl Step<'_> {
                 stance: meter::Stance::of_with_rules(&man.ps, book),
                 floored: saber.floored(),
                 locked: saber.locked(now),
-                busy: mv.attack() || mv.in_between() || mv.parry() || mv.bounce() || mv.broken(),
+                busy: mv.attack()
+                    || mv.in_between()
+                    || mv.parry()
+                    || mv.bounce()
+                    || mv.broken()
+                    || unarmed_busy,
                 thrown: saber.thrown.is_some(),
                 shaken: mv.broken()
                     || mv.bounce()
@@ -608,6 +623,7 @@ impl Step<'_> {
                 Some(man.style()),
                 man.f.stance_set,
                 man.f.saber.current_move,
+                man.f.last_command.extra,
             )
             .map_or(exchange::PLAIN_BLOCK_COST, |moves| {
                 moves.block_cost_permille
@@ -907,14 +923,15 @@ impl Step<'_> {
         let man = &self.men[d];
         let state = man.f.saber.duel;
         let npc = !man.keyed;
-        let kicked = if !npc {
+        let quick_bare = self.men[a].kit.bare && self.men[a].f.unarmed.kick_power_ms == 0;
+        let mut kicked = if !npc {
             let held = state.block_held
                 && !man.running()
                 && duel::in_front_with_rules(man.ps.origin, man.ps.view[1], from, book)
                 && i32::from(state.points) >= k.least
                 && man.blade().is_some()
                 && man.ps.ground.is_some();
-            if held || state.kick_guard_until > now {
+            if held || man.f.unarmed.kick_guard_until > now {
                 Kicked::Absorbed
             } else {
                 Kicked::Down
@@ -922,7 +939,7 @@ impl Step<'_> {
         } else {
             let tired = exchange::tired_with_rules(i32::from(state.points), book);
             let guards = exchange::guards_kick(man.guards(now), tired, man.f.saber.current_move);
-            let kick_guard = state.kick_guard_until > now;
+            let kick_guard = man.f.unarmed.kick_guard_until > now;
             let rng = &mut *self.rng;
             exchange::npc_kicked_with_rules(
                 kick_guard,
@@ -932,18 +949,27 @@ impl Step<'_> {
                 book,
             )
         };
+        if quick_bare && kicked == Kicked::Down {
+            kicked = Kicked::Absorbed;
+        }
         let (absorbed, guard_broken) = (kicked == Kicked::Absorbed, kicked == Kicked::GuardBroken);
         let [absorbed_points, taken_points] = k.drains;
         let staggers = man.meter() > k.stagger_above;
+        let stagger_guarded = quick_bare && man.f.unarmed.stagger_guard_until > now;
         if guard_broken {
             self.duel_took(d, Took::HeavyStagger, None);
         } else if absorbed {
-            if staggers {
-                self.duel_took(d, Took::Stagger, None);
-            } else {
-                let anim = pick(self.rng, &STUMBLES);
-                let anims = &self.level.anims;
-                motion::react(&mut self.men[d].ps, anims, anim, false);
+            if !stagger_guarded {
+                if quick_bare {
+                    self.men[d].f.unarmed.stagger_guard_until = now + k.stagger_guard_ms;
+                }
+                if staggers {
+                    self.duel_took(d, Took::Stagger, None);
+                } else {
+                    let anim = pick(self.rng, &STUMBLES);
+                    let anims = &self.level.anims;
+                    motion::react(&mut self.men[d].ps, anims, anim, false);
+                }
             }
             if npc && chance(self.rng, k.saber_off) {
                 self.men[d].f.saber.on = false;
@@ -956,7 +982,7 @@ impl Step<'_> {
             man.f.saber.on = false;
             man.ps.velocity = math::scale(kick.direction, kick.push.0);
             man.ps.velocity[2] = kicks.lift;
-            man.f.saber.duel.kick_guard_until = now + kick_guard_ms(npc, book);
+            man.f.unarmed.kick_guard_until = now + kick_guard_ms(npc, book);
         }
         let kicker = self.men[a].id;
         let (kicked_cap, kicker_cap) = (self.men[d].cap(book), self.men[a].cap(book));
@@ -979,11 +1005,11 @@ impl Step<'_> {
     pub(super) fn duel_kick_guard(&mut self, d: usize, floors: bool) -> bool {
         let book = self.book;
         let man = &mut self.men[d];
-        if man.f.saber.duel.kick_guard_until > self.now {
+        if man.f.unarmed.kick_guard_until > self.now {
             return true;
         }
         if floors {
-            man.f.saber.duel.kick_guard_until = self.now + kick_guard_ms(!man.keyed, book);
+            man.f.unarmed.kick_guard_until = self.now + kick_guard_ms(!man.keyed, book);
         }
         false
     }

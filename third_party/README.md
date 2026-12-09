@@ -71,6 +71,9 @@ The copy is sp-fidelity-wgpu 0.3.4 from crates.io, under the MIT licence in
    - Accepts an optional `Arc<wgpu::PipelineCache>` (`set_pipeline_cache`) and
      passes it to every `create_compute_pipeline` call so compiled FSR shaders
      reuse the persistent Vulkan pipeline cache across launches.
+   - Raises `KEPT_GROUPS` from `2` to `16` so multi-mip optical-flow pyramid
+     passes and triple-buffered frame-generation slots hit cached bind groups
+     instead of recreating views and descriptor sets every frame.
 
 The copy can be removed once upstream `sp-fidelity-wgpu` leaves backend
 selection to the caller, exposes pipeline cache wiring, and batches CB uploads /
@@ -98,20 +101,73 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      `shader module` around each shader module's compilation. A trace
      (`KJK_PERF=1`) then shows which pipelines a frame compiled and how long
      each took. On macOS a pipeline is compiled whole inside its span.
+3. `bevy_render/src/view/window/frame_gen.rs` (plus call-site hooks in
+   `view/window/mod.rs` and `renderer/mod.rs`):
+   - Adds the `WindowPresenter` trait and `PrimaryWindowPresenter` resource so
+     FSR 3.1 Frame Generation can redirect the primary window to a
+     double-buffered HUD-less offscreen target, configure the surface for paced
+     dual-frame presentation (non-sRGB view alias, `COPY_DST` when supported,
+     at least 2 frames of swapchain latency, banning `PresentMode::Mailbox`), and
+     drain presentation threads cleanly across resizes and surface rebuilds.
+   - Keeps Wayland's `needs_initial_present` commit and `Screenshot` captures
+     working, and leaves Bevy's normal direct swapchain path untouched when no
+     presenter is active.
 
-The copies can be removed once upstream Bevy supports persistent
-`wgpu::PipelineCache` and parallel `ShaderCache` compilation.
+The `pipeline_cache` and `shader_cache` patches can be removed once upstream
+Bevy supports persistent `wgpu::PipelineCache` and parallel `ShaderCache`
+compilation; the `view/window/frame_gen.rs` seam is maintained as a small
+isolated submodule across Bevy upgrades.
+
+## wgpu-core 30.0.1
+
+The copy is `wgpu-core` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
+`LICENSE.APACHE` and `LICENSE.MIT` from upstream):
+
+1. `src/command/pass.rs`: in `flush_bindings_helper`, skips pushing a duplicate
+   `AsAction::UseTlas` entry when the same `Arc<Tlas>` is already present in the
+   trailing `UseTlas` run of `state.base.as_actions` (scanning back until any
+   `AsAction::Build`). Without this change, every material draw call in a pass
+   that binds a TLAS appends another `UseTlas` action (hundreds per frame), and
+   queue submission re-locks and walks every BLAS dependency for each duplicate
+   entry, adding several milliseconds of CPU time to `graph_ms` in scenes with
+   many TLAS instances.
+
+The copy can be removed once upstream `wgpu-core` deduplicates repeated
+`AsAction::UseTlas` tracking within a command encoder.
 
 ## gilrs 0.11.2 & gilrs-core 0.6.8
 
 The copies are `gilrs` 0.11.2 and `gilrs-core` 0.6.8 from crates.io
 (`Apache-2.0/MIT`, with `LICENSE-APACHE` and `LICENSE-MIT` from upstream):
 
-1. `gilrs/src/mapping/mod.rs` & `gilrs/src/gamepad.rs`: honours the trailing
-   `~` inversion modifier in `SDL_GameControllerDB` mappings for stick axes
-   (backport of upstream `9949d168`, unreleased after 0.11.2) and extends it to
-   analog trigger mappings (`1.0 - val`, per SDL's convention), fixing inverted
-   stick axes and triggers on controllers whose SDL entry uses `~`.
+1. `gilrs/src/mapping/mod.rs` & `gilrs/src/gamepad.rs`:
+   - Honours the trailing `~` inversion modifier in `SDL_GameControllerDB`
+     mappings for stick axes (backport of upstream `9949d168`, unreleased after
+     0.11.2) and extends it to analog trigger mappings (`1.0 - val`, per SDL's
+     convention), fixing inverted stick axes and triggers on controllers whose
+     SDL entry uses `~`.
+   - Implements half-axis SDL mappings (`+aN` / `-aN`, including output half
+     ranges) so split-trigger axes (e.g. DirectInput-style raw pads with
+     `lefttrigger:+a2,righttrigger:-a2`) and axis-based D-pads
+     (`dpdown:+a1,dpup:-a1`) no longer overwrite each other on the same
+     `EvCode`.
+   - Strips SDL 2.26+ CRC16 bytes (bytes 2–3) on hardware GUIDs and adds
+     unambiguous version-blind `(bustype, vendor, product)` fallback in
+     `MappingDb` (refusing to guess when sibling versions disagree), so Steam's
+     CRC-bearing `SDL_GAMECONTROLLERCONFIG` lines and controllers with different
+     firmware/kernel versions still match their mappings instead of falling back
+     to `Mapping::default`.
+   - Honours `SDL_GAMECONTROLLER_IGNORE_DEVICES` and
+     `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT` (matching SDL's precedence rules)
+     so Steam Input's hidden raw physical controller does not stay open
+     alongside `Steam Virtual Gamepad`.
+   - Overrides the Windows WGI (`feature = "wgi"`) mapping for Google Stadia
+     Controller (`18d1:9400`) to use its HID-ordered axes and buttons (matching
+     Linux/macOS/Chromium HID descriptors) instead of the DirectInput-ordered
+     `platform:Windows` entry (which left right-stick X unmapped, mapped RT to
+     `RightStickY`, and broke Start).
+   - Logs each connected gamepad's name, VID:PID, UUID, matched mapping source,
+     and axis/button counts at `info` level for bug-report diagnostics.
 2. `gilrs/SDL_GameControllerDB/gamecontrollerdb.txt`: refreshed from upstream
    `mdqinc/SDL_GameControllerDB` (adds mappings published after May 2026).
 3. `gilrs/src/ff/server.rs`: skips redundant zero-magnitude force-feedback

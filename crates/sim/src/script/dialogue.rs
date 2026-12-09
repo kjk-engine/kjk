@@ -711,6 +711,12 @@ fn reply_own(dlg: &Dlg, reply: u32) -> u32 {
 }
 
 impl Conversation {
+    /// Whether no entry has shown yet: the first one sets the angles' walk
+    /// (`cursor`).
+    pub fn before_first_entry(&self) -> bool {
+        self.cursor < 0
+    }
+
     /// The next default angle (S6): the sequence's at its place, the place
     /// then moved by its step, past the end back to the start and before
     /// the start to the end (not round). The first call sets the walk from
@@ -776,7 +782,7 @@ impl Conversation {
     /// the sequence once, whatever its own angle, and the first takes
     /// `FIRST_DEFAULT_ANGLE`.
     fn entry_angle(&mut self, entry: u32, node: &Node) -> u8 {
-        let first = self.cursor < 0;
+        let first = self.before_first_entry();
         let drawn = self.next_default();
         let default = if first { FIRST_DEFAULT_ANGLE } else { drawn };
         self.resolve(entry as u16, node.camera_angle, default)
@@ -866,7 +872,10 @@ impl Talk {
     /// The conversation `who`'s pause or resume (`ActionPauseConversation`,
     /// `ActionResumeConversation`) acts on: the one whose script called it
     /// (`talk`) where `who` takes part in it or is its PC (a guest's line
-    /// pausing `GetPCSpeaker`'s); else the one `who` takes part in.
+    /// pausing `GetPCSpeaker`'s); else the one `who` takes part in; else a
+    /// paused conversation whose `pc` is `who` (e.g. a trigger calling
+    /// `AssignCommand(GetFirstPC(), ActionResumeConversation())` to resume a
+    /// guest's paused non-cutscene conversation).
     pub(super) fn held_by(
         &self,
         who: ObjectId,
@@ -880,6 +889,7 @@ impl Talk {
                 c.pc == who || c.takes_part(who, host)
             })
             .or_else(|| conversations.iter().position(|c| c.takes_part(who, host)))
+            .or_else(|| conversations.iter().position(|c| c.pc == who && c.paused))
     }
 
     /// The conversation under way `id` takes part in, if any
@@ -1563,32 +1573,8 @@ impl Step<'_> {
         let Some(at) = self.state.talk.index(id) else {
             return;
         };
-        // Its last entry's looping gestures end with it, before its end
-        // script, which may play its own.
-        let player = self.player(&self.state.talk.conversations[at]);
-        let owner = self.state.talk.conversations[at].owner;
-        let staged_or_cut = self
-            .library
-            .dialogue(&self.state.talk.conversations[at].dialog)
-            .is_some_and(|dlg| dlg.animated_cut || dlg.staged());
-        if !staged_or_cut {
-            let pair = self.state.talk.conversations[at].pair;
-            if pair.0 != ObjectId::INVALID {
-                self.out
-                    .changes
-                    .push(super::Change::ResetDialogPose { who: pair.0 });
-            }
-            if pair.1 != ObjectId::INVALID && pair.1 != pair.0 {
-                self.out
-                    .changes
-                    .push(super::Change::ResetDialogPose { who: pair.1 });
-            }
-        }
-        for (who, animation) in self.held_gestures(at, (owner, player)) {
-            self.out
-                .changes
-                .push(super::Change::StopAnimating { who, animation });
-        }
+        // Its gestures end with it, once it is gone (`combat::gesture`),
+        // unless its end script plays something else on their bodies.
         let c = self.state.talk.conversations.remove(at);
         self.state.talk.pending_entry.remove(&id);
         // The screen goes back with it: TSL's `CGuiInGame::CloseDialog`
@@ -1597,7 +1583,7 @@ impl Step<'_> {
         // Its end script's store opens for whoever asked, as its nodes' do.
         self.state.talk.ending = Some(c.asker);
         let user = self.state.talk.user.replace(c.listener);
-        self.finish(id, (c.owner, c.pc), &c.dialog, (aborted, Heard::Area));
+        self.finish(id, (c.owner, c.pc), &c.dialog, (aborted, Heard::Area), true);
         (self.state.talk.ending, self.state.talk.user) = (None, user);
         if !aborted {
             super::pazaak::watch_after_talk(self.view, self.state, &c);
@@ -1610,6 +1596,7 @@ impl Step<'_> {
         (owner, pc): (ObjectId, ObjectId),
         dialog: &str,
         (aborted, heard): (bool, Heard),
+        had_node: bool,
     ) {
         let now = self.view.now_ms;
         self.line(Line::Ended {
@@ -1637,20 +1624,31 @@ impl Step<'_> {
         if !aborted {
             self.heard_end(owner, heard);
         }
-        if let Some(script) = self.state.talk.missed_script.remove(&id)
-            && !self.out.lost
+        let missed = self.state.talk.missed_script.remove(&id);
+        let dead_end = !self.out.lost
             && self.out.new_module.is_none()
             && self.state.talk.conversations.is_empty()
-            && self.state.talk.asked.is_empty()
+            && self.state.talk.asked.is_empty();
+        if dead_end
+            && self.out.world_fade_in(self.view) == crate::snapshot::WorldFadeIn::Done
             && let Some(fade) = self
                 .out
                 .fade(self.view)
                 .filter(|fade| fade.out && !fade.locked)
         {
-            self.out.fade = Some(fade.lifted(now));
-            self.report.line(format!(
-                "dialogue {dialog}: lifted fade after missing script {script}"
-            ));
+            if let Some(script) = missed {
+                self.out.fade = Some(fade.lifted(now));
+                self.report.line(format!(
+                    "dialogue {dialog}: lifted fade after missing script {script}"
+                ));
+            } else if had_node && !self.story_work_pending() {
+                // QUIRKS.md Q-0767: lift an orphaned unlocked fade when no
+                // non-AI story work remains after the conversation ends.
+                self.out.fade = Some(fade.lifted(now));
+                self.report.line(format!(
+                    "dialogue {dialog}: lifted orphaned fade with no pending work"
+                ));
+            }
         }
     }
 

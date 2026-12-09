@@ -56,7 +56,16 @@ const MAGIC: &[u8; 4] = b"KJKT";
 /// 26: a creature template carries its `NotReorienting`
 /// (`ObjectData::not_reorienting`). Old saves: old packs read `not_reorienting
 /// = false`; the import step writes the store's packs again.
-pub const VERSION: u32 = 26 + crate::pending::PACK;
+/// 27: a creature template carries TSL's WillNotRender
+/// (`ObjectData::will_not_render`). Old saves: old packs read `will_not_render
+/// = false`: no kept companion starts unrendered.
+/// 28: a creature template's head arc is 0 when its appearance.2da row sets
+/// headtrack to 0 (`module::Body::head_arc_h`,
+/// `asset_odyssey::creature::head_arc_h`). Old saves: an old save's kept
+/// companion templates keep the head arc they were saved with. Every
+/// companion's appearance row sets headtrack to 1 in both games, so their arcs
+/// are the same either way; the import step writes the store's packs again..
+pub const VERSION: u32 = 28 + crate::pending::PACK;
 
 /// The oldest version read in a save's companions' templates: v0.1.0's
 /// (`crate::since::pack`, `bumps/README.md`).

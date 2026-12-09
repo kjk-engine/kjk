@@ -9,10 +9,13 @@ use crate::input::TickInput;
 use crate::install::{Announcement, InstallError};
 use crate::save::ScriptVmState;
 use crate::snapshot::{Snapshot, SnapshotHash};
-use crate::wire::{DecodeError, Reader, Writer};
+use crate::wire::{DecodeError, Reader, Versions, Writer};
 use crate::world::{Level, LevelId, SimWorld, StepReason, step};
 
 const MAGIC: &[u8; 4] = b"KJKR";
+/// The oldest `KJKR` version `Recording::decode_converting` accepts for the
+/// converted replay corpus check (Phase 2B.0's baseline).
+pub const CONVERTING_OLDEST: u32 = 60;
 /// 2: commands carry view angles (I13). 3: the level it starts in, module
 /// installs (I14). 4: a tick's command count takes two bytes (every seat
 /// fits). 5: announcements carry their seats. 6: commands carry the weapon
@@ -95,7 +98,9 @@ const MAGIC: &[u8; 4] = b"KJKR";
 /// (`Action::Cheat`, action code 75, cheat order codes 0 to 9).
 /// 60: a feat attack action may name Shield Breaker
 /// (`FeatLine::ShieldBreaker`).
-const VERSION: u32 = 60 + crate::pending::REPLAY;
+/// 61: Phase 2B: mod input bits (`Command::extra`) and mod actions
+/// (`Action::Mod`, tag 81).
+const VERSION: u32 = 61 + crate::pending::REPLAY;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedTick {
@@ -237,6 +242,31 @@ pub struct Divergence {
     pub reason: Option<String>,
 }
 
+/// Which point of a replay a kept checkpoint snapshot belongs to, for
+/// `kjk sim replay --keep-checkpoints` and `--converted` (`docs/EQUIVALENCE.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointPoint {
+    /// A periodic checkpoint recorded at `tick`.
+    Tick(u64),
+    /// Right after module install `index` (0-based) at `tick`.
+    Install { index: usize, tick: u64 },
+    /// The final snapshot at the end of the recording at `tick`.
+    End(u64),
+}
+
+impl CheckpointPoint {
+    /// The file name under a recording's checkpoints directory.
+    pub fn file_name(self) -> String {
+        match self {
+            CheckpointPoint::Tick(tick) => format!("tick-{tick:010}.kjks"),
+            CheckpointPoint::Install { index, tick } => {
+                format!("install-{index:04}-{tick:010}.kjks")
+            }
+            CheckpointPoint::End(tick) => format!("end-{tick:010}.kjks"),
+        }
+    }
+}
+
 impl Recording {
     /// Whether the world `start` makes in `level` plays exactly the stance
     /// sets this recording names. That world plays the level's sets when
@@ -345,6 +375,20 @@ impl Recording {
         check_data: bool,
         rules: &std::sync::Arc<rules::RuleBook>,
     ) -> Result<Snapshot, Divergence> {
+        self.play_keeping_checkpoints(level, levels, watch, &mut |_, _| Ok(()), check_data, rules)
+    }
+
+    /// As `play_checked`, and calls `keep` with the snapshot at every
+    /// checkpoint it compares, after every module install, and at the end.
+    pub fn play_keeping_checkpoints(
+        &self,
+        level: &Level,
+        levels: &mut dyn FnMut(&Announcement) -> Result<Level, String>,
+        watch: &mut dyn FnMut(&Snapshot),
+        keep: &mut dyn FnMut(CheckpointPoint, &Snapshot) -> Result<(), String>,
+        check_data: bool,
+        rules: &std::sync::Arc<rules::RuleBook>,
+    ) -> Result<Snapshot, Divergence> {
         let failed = |tick: u64, reason: String| Divergence {
             tick,
             recorded: SnapshotHash([0; 32]),
@@ -365,7 +409,7 @@ impl Recording {
             .map_err(|error| failed(self.start.tick, error.to_string()))?;
         world.set_script_state(self.script.clone());
         let mut checkpoints = self.checkpoints.iter().peekable();
-        let mut installs = self.installs.iter().peekable();
+        let mut installs = self.installs.iter().enumerate().peekable();
         let mut last = self.start.clone();
         // The start's installs (made before any tick), then each tick's
         // step and the installs made after it.
@@ -391,9 +435,11 @@ impl Recording {
                             reason: None,
                         });
                     }
+                    keep(CheckpointPoint::Tick(number), &last)
+                        .map_err(|reason| failed(number, reason))?;
                 }
             }
-            while let Some(announcement) = installs.next_if(|a| a.tick == number) {
+            while let Some((index, announcement)) = installs.next_if(|(_, a)| a.tick == number) {
                 let next = levels(announcement).map_err(|reason| failed(number, reason))?;
                 if check_data {
                     announcement
@@ -411,6 +457,14 @@ impl Recording {
                         reason: Some(format!("installing {}", announcement.module)),
                     });
                 }
+                keep(
+                    CheckpointPoint::Install {
+                        index,
+                        tick: number,
+                    },
+                    &last,
+                )
+                .map_err(|reason| failed(number, reason))?;
                 // The world as the module's entry left it, as its host
                 // sees it after the install (a recording ending there).
                 last = world.snapshot();
@@ -425,7 +479,122 @@ impl Recording {
                 reason: None,
             });
         }
+        keep(CheckpointPoint::End(last.tick), &last).map_err(|reason| failed(last.tick, reason))?;
         Ok(last)
+    }
+
+    /// Steps a recording decoded through `decode_converting` and compares
+    /// each kept checkpoint, module install and the end by
+    /// `Snapshot::first_party_hash` against the hashes returned by
+    /// `expected`. Used only by the converted replay corpus check
+    /// (`docs/EQUIVALENCE.md`).
+    pub fn play_converted(
+        &self,
+        level: &Level,
+        levels: &mut dyn FnMut(&Announcement) -> Result<Level, String>,
+        watch: &mut dyn FnMut(&Snapshot),
+        expected: &mut dyn FnMut(CheckpointPoint) -> Result<Option<SnapshotHash>, String>,
+        check_data: bool,
+        rules: &std::sync::Arc<rules::RuleBook>,
+    ) -> Result<(Snapshot, usize), Divergence> {
+        let failed = |tick: u64, reason: String| Divergence {
+            tick,
+            recorded: SnapshotHash([0; 32]),
+            replayed: SnapshotHash([0; 32]),
+            reason: Some(reason),
+        };
+        if check_data {
+            self.check_level(level)
+                .map_err(|error| failed(self.start.tick, error))?;
+        }
+        let level = crate::install::with_party_templates(level.clone(), &self.script.party);
+        let mut world = SimWorld::from_snapshot_with_rules(&self.start, level, rules.clone())
+            .map_err(|error| failed(self.start.tick, error.to_string()))?;
+        world.set_script_state(self.script.clone());
+        let mut checkpoints = self.checkpoints.iter().peekable();
+        let mut installs = self.installs.iter().enumerate().peekable();
+        let mut last = self.start.clone();
+        let mut checked = 0usize;
+        let first = self.start.tick;
+        for number in first..=first + self.ticks.len() as u64 {
+            if number > first {
+                let tick = &self.ticks[(number - first - 1) as usize];
+                last = step(
+                    &mut world,
+                    number,
+                    &tick.input,
+                    tick.msec,
+                    StepReason::Replay,
+                );
+                watch(&last);
+                if checkpoints.next_if(|(at, _)| *at == number).is_some()
+                    && let Some(recorded) = expected(CheckpointPoint::Tick(number))
+                        .map_err(|reason| failed(number, reason))?
+                {
+                    let replayed = last.first_party_hash();
+                    if replayed != recorded {
+                        return Err(Divergence {
+                            tick: number,
+                            recorded,
+                            replayed,
+                            reason: None,
+                        });
+                    }
+                    checked += 1;
+                }
+            }
+            while let Some((index, announcement)) = installs.next_if(|(_, a)| a.tick == number) {
+                let next = levels(announcement).map_err(|reason| failed(number, reason))?;
+                if check_data {
+                    announcement
+                        .check(&next)
+                        .map_err(|mismatch| failed(number, mismatch.to_string()))?;
+                }
+                last = world
+                    .install(next, announcement.arrival())
+                    .map_err(|error| failed(number, error.to_string()))?;
+                if let Some(recorded) = expected(CheckpointPoint::Install {
+                    index,
+                    tick: number,
+                })
+                .map_err(|reason| failed(number, reason))?
+                {
+                    let replayed = last.first_party_hash();
+                    if replayed != recorded {
+                        return Err(Divergence {
+                            tick: number,
+                            recorded,
+                            replayed,
+                            reason: Some(format!("installing {}", announcement.module)),
+                        });
+                    }
+                    checked += 1;
+                }
+                last = world.snapshot();
+            }
+        }
+        let end_expected = expected(CheckpointPoint::End(last.tick))
+            .map_err(|reason| failed(last.tick, reason))?
+            .ok_or_else(|| {
+                failed(
+                    last.tick,
+                    format!(
+                        "missing end checkpoint {}",
+                        CheckpointPoint::End(last.tick).file_name()
+                    ),
+                )
+            })?;
+        let replayed = last.first_party_hash();
+        if replayed != end_expected {
+            return Err(Divergence {
+                tick: last.tick,
+                recorded: end_expected,
+                replayed,
+                reason: None,
+            });
+        }
+        checked += 1;
+        Ok((last, checked))
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -482,19 +651,48 @@ impl Recording {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        Self::decode_inner(bytes, false)
+    }
+
+    /// Decodes a recording made by an older build (back to
+    /// `CONVERTING_OLDEST`), converting its start snapshot through the
+    /// stored-format decoder and reading ticks according to the recording's
+    /// version. Used only by the converted replay corpus check
+    /// (`docs/EQUIVALENCE.md`).
+    pub fn decode_converting(bytes: &[u8]) -> Result<Self, DecodeError> {
+        Self::decode_inner(bytes, true)
+    }
+
+    fn decode_inner(bytes: &[u8], converting: bool) -> Result<Self, DecodeError> {
         let mut input = Reader::new("recording", bytes);
-        input.header(MAGIC, VERSION)?;
+        let replay_version = if converting {
+            input.check(MAGIC, CONVERTING_OLDEST, VERSION)?
+        } else {
+            input.header(MAGIC, VERSION)?;
+            VERSION
+        };
         let hz = input.u32()?;
         let level = LevelId::read(&mut input)?;
         let stances = crate::world::stances::read_ids(&mut input)?;
-        let start = Snapshot::decode(input.section()?)?;
-        let mut section = Reader::new("recording's scripts", input.section()?);
+        let mut versions = Versions::THIS_BUILD;
+        let start = if converting {
+            Snapshot::decode_stored(input.section()?, &mut versions)?
+        } else {
+            Snapshot::decode(input.section()?)?
+        };
+        let mut section =
+            Reader::new("recording's scripts", input.section()?).with_versions(versions);
         let script = ScriptVmState::decode(&mut section)?;
         section.finish()?;
+        let mut input = input.with_versions(versions);
         let count = input.u64()?;
         let mut ticks = Vec::new();
         for _ in 0..count {
-            ticks.push(decode_tick(&mut input)?);
+            ticks.push(if converting {
+                decode_tick_converting(&mut input, replay_version)?
+            } else {
+                decode_tick(&mut input)?
+            });
         }
         let mut checkpoints = Vec::new();
         for _ in 0..input.u32()? {
@@ -503,7 +701,11 @@ impl Recording {
         let end = SnapshotHash(input.array()?);
         let mut installs = Vec::new();
         for _ in 0..input.u32()? {
-            installs.push(Announcement::read(&mut input)?);
+            installs.push(if converting {
+                Announcement::read_converting(&mut input)?
+            } else {
+                Announcement::read(&mut input)?
+            });
         }
         let profile = match input.at() < bytes.len() {
             true => {
@@ -550,4 +752,11 @@ pub(crate) fn decode_tick(input: &mut Reader) -> Result<RecordedTick, DecodeErro
         msec,
         input: TickInput::decode(input)?,
     })
+}
+
+fn decode_tick_converting(
+    input: &mut Reader,
+    _replay_version: u32,
+) -> Result<RecordedTick, DecodeError> {
+    decode_tick(input)
 }

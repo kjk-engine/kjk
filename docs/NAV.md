@@ -199,7 +199,16 @@ over it, so no body stands under a floor drawn over the walkmesh or over
 nothing (K1's swoop track draws its floor half a metre above its
 walkmesh). The party's and the arena's places also need room for the whole
 body, so they stand on that drawn floor where it lies a little over the
-walkmesh. A level with no walkmesh has its floor looked for in the level
+walkmesh. Any other body stands on a drawn top over its place too, with
+two exceptions. It stays at the walkmesh's height when its place is inside
+a placeable's drawn shape. It also stays there when the top is part of the
+room, the top is narrower than a body, and the walkmesh's height has room
+for the walker's column. A top counts as narrower than a body unless it
+also lies under at least three of the body's four edges, 0.38 m out along
+x and along y (`install::wide_top`). A chair's seat is narrower than a
+body, so a character seated in a chair drawn as part of the room stays at
+the walkmesh's height, and its sitting animation puts it on the seat (the
+bridge crew of the Republic cruiser in 222tel). A level with no walkmesh has its floor looked for in the level
 drawn round it. A creature that stands still out of a fight keeps the place
 the level gave it (`world::movement::tucked`) when its box is inside drawn
 geometry, as long as the walkmesh has a floor within a step of its soles and

@@ -1403,6 +1403,9 @@ fn scripted(
         }
         let channel = match sound.sound_set_line() {
             Some(_) => audio::Channel::Voice,
+            None if sound.resref() != sim::notice::LOCKED_SOUND && is_one_shot_stream(&file) => {
+                audio::Channel::OneShot
+            }
             None => audio::Channel::Auto,
         };
         let cue = match current.get(id) {
@@ -1426,6 +1429,16 @@ fn scripted(
         cues.0.push(cue);
         ambience.scripted += 1;
     }
+}
+
+/// Whether `resref` is a `c_`/`p_`/`n_` one-shot stream (`PlayOneShotSoundAt`
+/// in K1 and `Play3DOneShotSound` in TSL): both games route these 3D scripted
+/// one-shots through a single shared stream slot (`m_pOneShotStream`).
+pub(crate) fn is_one_shot_stream(resref: &str) -> bool {
+    let bytes = resref.as_bytes();
+    bytes.len() >= 2
+        && matches!(bytes[0].to_ascii_uppercase(), b'C' | b'P' | b'N')
+        && bytes[1] == b'_'
 }
 
 /// The placeable appearances of the placeables play made (`current`'s,

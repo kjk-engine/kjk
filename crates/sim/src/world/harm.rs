@@ -25,7 +25,16 @@ pub(super) fn hurt(
     mut battering: ResMut<objects::Battering>,
     mut notices: ResMut<crate::notice::Notices>,
     mut module: ResMut<Module>,
-    (scene_held, talking, saber_rules, damage_taken, rulebook, mut progressed, hooks): (
+    (
+        scene_held,
+        talking,
+        saber_rules,
+        damage_taken,
+        rulebook,
+        mut progressed,
+        hooks,
+        mut mod_components,
+    ): (
         Res<scene::Held>,
         Res<Talking>,
         Res<super::Rules>,
@@ -33,6 +42,7 @@ pub(super) fn hurt(
         Res<super::RuleBookRes>,
         ResMut<super::Progressed>,
         Res<crate::hooks::Hooks>,
+        ResMut<crate::components::ModComponentTables>,
     ),
     mut states_ended: ResMut<scripts::StatesEnded>,
     // A benched character is out of the area in TSL (`Away`): found here too.
@@ -88,6 +98,7 @@ pub(super) fn hurt(
     // the slices of earlier strikes due now (already assessed).
     let mut streamed = Vec::new();
     let mut sliced: Vec<(usize, i32)> = Vec::new();
+    let mut hit_spells: Vec<(usize, u16)> = Vec::new();
     module.visuals.retain(|visual| visual.kept(now));
     let removed = std::mem::take(&mut scripts.state.removed);
     let remove = |actors: &mut Vec<_>, from: u32, to: u32| {
@@ -558,6 +569,9 @@ pub(super) fn hurt(
                 if channelled && matches!(source, Source::Script { .. }) {
                     streamed.push(hits.len());
                 }
+                if applied.spell != 0 {
+                    hit_spells.push((hits.len(), applied.spell));
+                }
                 hits.push(Hit {
                     attacker: by,
                     target,
@@ -645,6 +659,26 @@ pub(super) fn hurt(
             let effective = effects::sheet_now_with_rules(worn, &fighting.0, now, rulebook);
             let most = (effective.max_hp, effective.pool_with_rules(rulebook));
             batch.settle(&ticked, &mut fighting.0, most);
+        }
+    }
+    // Host-only per-step mod component hooks (Phase 2B.3), settled through
+    // the same vitality/FP clamping path as status hooks.
+    if !hooks.component_tick.is_empty() && !mod_components.is_empty() {
+        for (entity, delta) in crate::hooks::run_component_ticks(
+            &hooks.component_tick,
+            &mut mod_components,
+            now,
+            clock.msec,
+        ) {
+            if let Some(at) = find(&actors, entity) {
+                let (.., object, sheet, _, fighting) = &mut actors[at];
+                if fighting.0.alive() {
+                    let worn = sheet_of(*sheet, *object);
+                    let effective = effects::sheet_now_with_rules(worn, &fighting.0, now, rulebook);
+                    let most = (effective.max_hp, effective.pool_with_rules(rulebook));
+                    crate::hooks::apply_stat_delta(&mut fighting.0, delta, most);
+                }
+            }
         }
     }
     for (id, .., fighting) in actors.iter_mut() {
@@ -1030,6 +1064,11 @@ pub(super) fn hurt(
                 defending.gear.immune |= 1 << kind;
             }
         }
+        let hit_spell = hit_spells
+            .iter()
+            .find_map(|&(at, sp)| (at == index).then_some(sp))
+            .unwrap_or(0);
+        let mut comp_writes = Vec::new();
         let assessed = match (slice, hit.source) {
             (Some(damage), Source::Script { damage_type, .. }) => damage::Assessed {
                 outcome: crate::combat::Outcome::Hit,
@@ -1054,6 +1093,9 @@ pub(super) fn hurt(
                     target: hit.target,
                     effects: Some(&fighting.0.effects),
                     now: clock.time_ms,
+                    spell: hit_spell,
+                    components: Some(&mod_components),
+                    writes: Some(&mut comp_writes),
                 },
             ),
         };
@@ -1256,6 +1298,11 @@ pub(super) fn hurt(
                 &mut scripts.state.next_effect,
                 clock.time_ms,
             );
+        }
+        if !parried && fighting.0.alive() && !comp_writes.is_empty() {
+            for (mod_index, write) in comp_writes {
+                mod_components.apply_writes(mod_index, hit.target, &[write]);
+            }
         }
         // A creature with Min1HP takes a blow's damage, but its hit points
         // stop at 1. Its damaged script still runs for the part the floor

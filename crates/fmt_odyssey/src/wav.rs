@@ -104,7 +104,9 @@ impl<'a> Wav<'a> {
                     };
                     return Ok(match pcm {
                         Some((0x55, _)) => wav(Coding::Mp3, data),
-                        _ if len == 0 || is_mp3(rest) => wav(Coding::Mp3, rest),
+                        _ if is_mp3(rest) || (len == 0 && mp3_duration_ms(rest).is_some()) => {
+                            wav(Coding::Mp3, rest)
+                        }
                         Some((1 | 0x11, coding)) => wav(coding, data),
                         _ => {
                             return Err(FormatError::Unsupported {

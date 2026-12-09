@@ -301,6 +301,15 @@ pub fn passes_break(seat: Seat, action: &Action) -> bool {
     }
 }
 
+/// As `passes_break`, also letting through `Action::Mod` when that mod
+/// declared `during_pause = true` in `mod.toml`.
+pub fn passes_break_with(seat: Seat, action: &Action, hooks: &crate::hooks::Hooks) -> bool {
+    match action {
+        Action::Mod { mod_index, tag, .. } => hooks.action_passes_break(*mod_index, *tag),
+        _ => passes_break(seat, action),
+    }
+}
+
 /// The step runs: no break holds, or the step carries an action that
 /// passes one (`passes_break`).
 pub(super) fn running(party: Res<PartyState>) -> bool {
@@ -320,6 +329,7 @@ pub(super) fn breaks(
     mut party: ResMut<PartyState>,
     mut module: ResMut<super::Module>,
     mut notices: ResMut<crate::notice::Notices>,
+    hooks: Res<crate::hooks::Hooks>,
 ) {
     let held = party.paused_by.is_some();
     party.through = false;
@@ -339,7 +349,7 @@ pub(super) fn breaks(
                 .0
                 .actions()
                 .iter()
-                .any(|(seat, action)| passes_break(*seat, action));
+                .any(|(seat, action)| passes_break_with(*seat, action, &hooks));
     }
     if party.paused_by.is_some() && !party.through {
         clock.time_ms -= u64::from(clock.msec);

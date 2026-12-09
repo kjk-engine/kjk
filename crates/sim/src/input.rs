@@ -45,6 +45,10 @@ pub struct Command {
     /// Bits held beyond `buttons` (`holds`): the duel modes' block and
     /// kick (`saber::duel`), and a blaster's aim and feat attack.
     pub holds: u8,
+    /// Extra held input bits (Phase 2B.2): bits 0..16 are reserved for
+    /// first-party inputs (Phase 2C vehicles), and bits 16..64 (48 bits) are
+    /// assigned to mods' `held` inputs at profile mount.
+    pub extra: u64,
 }
 
 impl Command {
@@ -68,17 +72,18 @@ impl Command {
         self.holds |= holds::FEAT;
     }
 
-    /// Whether this command holds an attack: [Attack], [Alt attack], or a
-    /// blaster's [Feat attack].
+    /// Whether this command holds an attack: [Attack], [Alt attack], a
+    /// blaster's [Feat attack], or a bare-handed [Grab].
     pub fn attacks(&self) -> bool {
-        self.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0 || self.holds & holds::FEAT != 0
+        self.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
+            || self.holds & (holds::FEAT | holds::GRAB) != 0
     }
 
     /// Lets go of every attack: [Attack] and [Alt attack], a blaster's
-    /// [Feat attack], and [Aim], which raises the gun.
+    /// [Feat attack], a bare-handed [Grab], and [Aim], which raises the gun.
     pub fn drop_attacks(&mut self) {
         self.buttons &= !(buttons::ATTACK | buttons::ALT_ATTACK);
-        self.holds &= !(holds::FEAT | holds::AIM);
+        self.holds &= !(holds::FEAT | holds::AIM | holds::GRAB);
     }
 
     /// Turns this command into a walk. It holds the walking button, and its
@@ -162,6 +167,8 @@ pub mod holds {
     pub const FEAT: u8 = 1 << 3;
     /// Fire a wrist launcher's dart or rocket.
     pub const LAUNCHER: u8 = 1 << 4;
+    /// Grab the enemy in front with bare hands.
+    pub const GRAB: u8 = 1 << 5;
 }
 
 /// How many seats there can be: every value of a `Seat`.
@@ -256,6 +263,7 @@ impl TickInput {
                 reply,
                 aim,
                 holds,
+                extra,
             } = *command;
             for angle in angles {
                 out.u16(angle as u16);
@@ -271,6 +279,7 @@ impl TickInput {
                 out.i8(step);
             }
             out.u8(holds);
+            out.varint(extra);
         }
         out.u16(self.views.len() as u16);
         for (seat, lag) in &self.views {
@@ -316,6 +325,11 @@ impl TickInput {
                 reply: input.u8()?,
                 aim: [input.i8()?, input.i8()?, input.i8()?],
                 holds: input.u8()?,
+                extra: if input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B) {
+                    input.varint()?
+                } else {
+                    0
+                },
             };
             commands.insert(Seat(seat), command);
         }

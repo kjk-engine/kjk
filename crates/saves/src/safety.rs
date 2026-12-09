@@ -59,6 +59,9 @@ pub fn write_auto(
     meta: &Meta,
     story: Option<&crate::Story>,
 ) -> Result<String, String> {
+    let _io = crate::SAVE_IO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let game = meta
         .game
         .as_deref()
@@ -72,11 +75,12 @@ pub fn write_auto(
             continue;
         }
         if to.exists() {
-            std::fs::remove_dir_all(&to).map_err(crate::failed(&to))?;
+            crate::fs_retry(|| std::fs::remove_dir_all(&to)).map_err(crate::failed(&to))?;
         }
-        std::fs::rename(&from, &to).map_err(crate::failed(&from))?;
+        crate::fs_retry(|| std::fs::rename(&from, &to)).map_err(crate::failed(&from))?;
     }
-    crate::write_encoded(root, Some(slots[0]), world, meta, story)
+    crate::write_files_unlocked(root, slots[0], world, meta, story, None)?;
+    Ok(slots[0].to_string())
 }
 
 /// Before `version` (`build`) first touches the saves in `root`: when the

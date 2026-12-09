@@ -28,6 +28,7 @@ fmt_ja.workspace = true
 fmt_odyssey.workspace = true
 level_edit.workspace = true
 loose = { workspace = true, features = ["probes"] }
+loose_wear.workspace = true
 net = { workspace = true, features = ["probes"] }
 original_find.workspace = true
 patcher.workspace = true
