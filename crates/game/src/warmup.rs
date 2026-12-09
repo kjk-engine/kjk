@@ -355,7 +355,7 @@ fn canonical_surface(surface: Surface) -> Surface {
 
 /// How many flags an `odyssey` pair line has between its surface and its
 /// shape. Each flag is written as 0 or 1.
-const ODYSSEY_FLAGS: usize = 17;
+const ODYSSEY_FLAGS: usize = 18;
 
 /// A `WarmupSpec`'s flags, in the order an `odyssey` pair line writes them.
 fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
@@ -365,6 +365,7 @@ fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
         spec.listed_quads,
         spec.cut,
         spec.motion_only,
+        spec.wound_cap,
         spec.on_top,
         spec.glowing,
         spec.water,
@@ -388,6 +389,7 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         listed_quads,
         cut,
         motion_only,
+        wound_cap,
         on_top,
         glowing,
         water,
@@ -408,6 +410,7 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         listed_quads,
         cut,
         motion_only,
+        wound_cap,
         on_top,
         glowing,
         water,
@@ -696,6 +699,23 @@ fn collect_pairs<'a>(
         };
         let spec = mat.warmup_spec();
         push(format_odyssey_pair(spec, &shape));
+        if spec.culled
+            && !spec.motion_only
+            && !spec.wound_cap
+            && skin.is_some()
+            && matches!(
+                spec.surface,
+                Surface::Opaque | Surface::OpaqueEnvMasked | Surface::Cutout
+            )
+        {
+            push(format_odyssey_pair(
+                WarmupSpec {
+                    culled: false,
+                    ..spec
+                },
+                &shape,
+            ));
+        }
         if mat.wants_proxy() {
             push(format_odyssey_pair(
                 WarmupSpec {
@@ -784,6 +804,12 @@ fn collect_pairs<'a>(
     // A blade drawn as a capsule (`saber_capsule`) may light in any scene.
     if crate::saber_capsule::enabled() {
         push("capsule".into());
+    }
+    // Dismemberment pipelines (`wound_cap`, two-sided `sliced_body`, and HDR
+    // cut sparks/flashes) can trigger mid-fight on any enemy; prewarm them at
+    // scene load so the first cut never compiles late or flashes black for 1 frame.
+    for pair in DISMEMBER_PAIRS {
+        push(pair.into());
     }
     out
 }
@@ -1290,26 +1316,45 @@ const PAIRS: &str = "warmup/pairs";
 
 fn pairs_key(module: &str) -> store::Key {
     let normalized = module.to_ascii_lowercase();
-    store::Key::of("warmup-pairs-v10", &[normalized.as_bytes()])
+    store::Key::of("warmup-pairs-v11", &[normalized.as_bytes()])
 }
+
+/// Core dismemberment pipelines warmed on every scene so the first planar cut
+/// never hits a late pipeline compile or 1-frame prepass/opaque black flash.
+const DISMEMBER_PAIRS: [&str; 9] = [
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
+];
 
 /// Small core set used on a completely cold store before any area pairs have
 /// been learned.
-const CORE_PAIRS: [&str; 14] = [
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 1 0 1 0 1 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour,dangly",
-    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+const CORE_PAIRS: [&str; 19] = [
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 1 0 1 0 1 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour,dangly",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
 ];
 
 /// A triangle with the screens' vertex layout (`ui_view::run_mesh`).

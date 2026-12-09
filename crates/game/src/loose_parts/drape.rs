@@ -82,6 +82,30 @@ impl Draping {
         None
     }
 
+    /// Detaches a body's draped cloth entries for planar severing without
+    /// calling `undrape` (which would overwrite the freshly sliced meshes on
+    /// the same frame). Returns `(mesh_entity, original_whole_handle,
+    /// first_sway_slot, latest_bevy_world_positions)` for each draped mesh.
+    pub(crate) fn detach_for_sever(
+        &mut self,
+        root: Entity,
+    ) -> Vec<(Entity, Handle<Mesh>, u32, Vec<Vec3>)> {
+        let Some(draped) = self.draped.remove(&root) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (sheet, swapped) in draped.swapped.into_iter().enumerate() {
+            let Some(swapped) = swapped else {
+                continue;
+            };
+            let world_pos = draped.was.get(sheet).cloned().unwrap_or_else(Vec::new);
+            for (entity, own, _) in swapped.entities {
+                out.push((entity, own, swapped.first, world_pos.clone()));
+            }
+        }
+        out
+    }
+
     /// Whether `entity` is currently draped with swapped mesh asset `mesh_id`.
     pub(crate) fn is_draped_mesh(&self, entity: Entity, mesh_id: AssetId<Mesh>) -> bool {
         self.draped.values().any(|draped| {

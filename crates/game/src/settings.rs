@@ -1309,7 +1309,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 86] = [
+const DEFAULTS: [(&str, &str); 89] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1395,6 +1395,9 @@ const DEFAULTS: [(&str, &str); 86] = [
     (DUEL_BARS, "false"),
     (DUEL_WARNING, "false"),
     (DUEL_SLOW_MOTION, "true"),
+    (DISMEMBERMENT, "full"),
+    (DISMEMBER_HITSTOP, "true"),
+    (CAMERA_SHAKE, "true"),
     (ui::screens::options::JOIN_TALKS, "true"),
     (ui::screens::options::SHOW_REPLIES, "true"),
     (HILT_SINGLE, ""),
@@ -1443,6 +1446,28 @@ const SABER_RULES: &str = "game.saber_rules";
 const DUEL_BARS: &str = "game.duel_bars";
 const DUEL_WARNING: &str = "game.duel_warning";
 const DUEL_SLOW_MOTION: &str = "game.duel_slow_motion";
+const DISMEMBERMENT: &str = "game.dismemberment";
+const DISMEMBER_HITSTOP: &str = "game.dismember_hitstop";
+const CAMERA_SHAKE: &str = "game.camera_shake";
+
+/// How often slashing killing blows dismember enemies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DismemberMode {
+    Off,
+    Classic,
+    #[default]
+    Full,
+}
+
+impl DismemberMode {
+    pub fn named(value: &str) -> Self {
+        match value {
+            "off" => Self::Off,
+            "classic" => Self::Classic,
+            _ => Self::Full,
+        }
+    }
+}
 /// Whether characters use Movie Duels' stances and guards
 /// (`stance_sets::wanted`): `true` or `false`, true while unset.
 pub(crate) const STANCE_SETS: &str = "game.stance_sets";
@@ -1504,6 +1529,12 @@ pub struct DuelOptions {
     pub warning: bool,
     /// A perfect block slows the world for a moment (alone only).
     pub slow_motion: bool,
+    /// How often slashing killing blows slice enemies along the swing plane.
+    pub dismemberment: DismemberMode,
+    /// Brief impact hit-stop on dramatic dismemberments (alone only).
+    pub dismember_hitstop: bool,
+    /// Camera impact shakes on perfect blocks and dismemberments.
+    pub camera_shake: bool,
 }
 
 /// Fixes the collision of the session about to start (`session::collision`)
@@ -1698,6 +1729,9 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             DUEL_BARS,
             DUEL_WARNING,
             DUEL_SLOW_MOTION,
+            DISMEMBERMENT,
+            DISMEMBER_HITSTOP,
+            CAMERA_SHAKE,
             HILT_SINGLE,
             HILT_DOUBLE,
             STANCE_SETS,
@@ -2558,6 +2592,11 @@ impl Settings {
             bars: self.on(DUEL_BARS),
             warning: self.on(DUEL_WARNING),
             slow_motion: self.on(DUEL_SLOW_MOTION),
+            dismemberment: self
+                .value(DISMEMBERMENT)
+                .map_or(DismemberMode::Full, DismemberMode::named),
+            dismember_hitstop: self.on(DISMEMBER_HITSTOP),
+            camera_shake: self.on(CAMERA_SHAKE),
         }
     }
 

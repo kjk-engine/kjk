@@ -529,11 +529,53 @@ fn cast_shadows(
         casters.sight = None;
         return;
     };
-    for (root, model, body, doll, severed) in view.cast.shadow_bodies() {
+    for (sim_id, root, model, body, doll, severed) in view.cast.shadow_bodies() {
         let Ok((placed, shown)) = globals.get(root) else {
             continue;
         };
         if !shown.get() {
+            continue;
+        }
+        // Planar-sliced bodies emit per-island shadow casters directly from
+        // live split solids in `ragdoll::World` so both halves cast accurate
+        // shadows (even across straddling split torso/droid solids!).
+        if let Some(id) = sim_id
+            && let Some(doll_ref) = doll
+            && let Some((solids, pos_nodes)) = view.cast.ragdolls.shadow_solids(id)
+        {
+            let to_bevy = game_to_bevy();
+            let mut by_island: Vec<(u8, Entity, Vec<Capsule>)> = Vec::new();
+            for (island, orig_part, side, frame, solid) in solids {
+                let (a, b, radius) = crate::shadows::capsule_of(&solid);
+                let wa = to_bevy * frame.point(a);
+                let wb = to_bevy * frame.point(b);
+                let radius = radius * SHADOW_WIDER + SHADOW_WIDER_BY;
+                let capsule = (wa, wb, radius);
+                let caster_root = if island == 0 {
+                    root
+                } else {
+                    let node_idx = doll_ref.template.parts[orig_part].node;
+                    match side {
+                        ragdoll::Side::Pos => pos_nodes
+                            .and_then(|pn| pn.get(node_idx).copied().flatten())
+                            .or_else(|| body.get(node_idx).copied())
+                            .unwrap_or(root),
+                        ragdoll::Side::Neg => body.get(node_idx).copied().unwrap_or(root),
+                    }
+                };
+                match by_island.iter_mut().find(|(isl, ..)| *isl == island) {
+                    Some((_, _, caps)) => caps.push(capsule),
+                    None => by_island.push((island, caster_root, vec![capsule])),
+                }
+            }
+            for (island, caster_root, capsules) in by_island {
+                casters.bodies.push(crate::shadows::Caster {
+                    root: caster_root,
+                    model,
+                    capsules,
+                    limb: island != 0,
+                });
+            }
             continue;
         }
         let capsules = match doll {
@@ -620,7 +662,7 @@ fn wielders(view: Res<View>, mut wielders: ResMut<crate::blade_fx::Wielders>) {
 
 #[derive(Resource)]
 pub(crate) struct View {
-    cast: Cast,
+    pub(crate) cast: Cast,
     level: sim::Level,
     camera_mode: CameraMode,
     /// Recent snapshots, oldest first, and the last one followed.
@@ -905,6 +947,9 @@ impl Plugin for PlayViewPlugin {
             .init_resource::<Cues>()
             .init_resource::<crate::severing::Cuts>()
             .init_resource::<crate::severing::Smoulders>()
+            .init_resource::<crate::severing::ReboundWeapons>()
+            .init_resource::<crate::sever_fx::SeverFx>()
+            .init_resource::<crate::sever_fx::DismemberPunch>()
             .init_resource::<OwnBody>()
             .init_resource::<ShotTaken>()
             .init_resource::<OwnRemote>()
@@ -945,7 +990,7 @@ impl Plugin for PlayViewPlugin {
                     follow_keys,
                     view_keys,
                     draw.in_set(Drawn),
-                    crate::severing::apply,
+                    crate::severing::apply.in_set(crate::severing::Severed),
                 )
                     .chain()
                     .run_if(resource_exists::<View>)
@@ -967,9 +1012,13 @@ impl Plugin for PlayViewPlugin {
                     crate::going_view::fade,
                 )
                     .run_if(resource_exists::<View>)
-                    .after(Drawn),
+                    .after(Drawn)
+                    .after(crate::severing::Severed),
             )
-            .add_systems(Update, crate::severing::cool)
+            .add_systems(
+                Update,
+                (crate::severing::cool, crate::sever_fx::ensure_audio_clips),
+            )
             // A mine's blast, seen and heard as the sim tells of it.
             .add_systems(
                 Update,
@@ -981,10 +1030,15 @@ impl Plugin for PlayViewPlugin {
             )
             .add_systems(
                 PostUpdate,
-                crate::severing::smoulder
-                    .run_if(resource_exists::<crate::sim_host::PresentedSnapshot>)
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .before(crate::combat_fx::FightDrawn),
+                (
+                    crate::severing::smoulder
+                        .run_if(resource_exists::<crate::sim_host::PresentedSnapshot>)
+                        .after(bevy::transform::TransformSystems::Propagate)
+                        .before(crate::combat_fx::FightDrawn),
+                    crate::sever_fx::step_and_draw
+                        .after(bevy::transform::TransformSystems::Propagate)
+                        .before(bevy::asset::AssetEventSystems),
+                ),
             )
             .add_systems(
                 PostUpdate,
@@ -2404,7 +2458,7 @@ fn draw(
         mut facts,
         dump_due,
         mut cues,
-        mut cuts,
+        (mut cuts, mut punch, duel_opts),
         mut hooks,
         (mut body_clips, mut staged_models, mut posed_feet, mut clip_step_walkers),
         mut steps,
@@ -2414,7 +2468,11 @@ fn draw(
         ResMut<DumpFacts>,
         Res<DumpDue>,
         ResMut<Cues>,
-        ResMut<crate::severing::Cuts>,
+        (
+            ResMut<crate::severing::Cuts>,
+            ResMut<crate::sever_fx::DismemberPunch>,
+            Option<Res<crate::settings::DuelOptions>>,
+        ),
         Option<ResMut<crate::script_fx::HookVisuals>>,
         (
             Option<ResMut<crate::own_fx::BodyClips>>,
@@ -2712,6 +2770,11 @@ fn draw(
     // The own gun held up before the eyes the player looked through last
     // frame (`first_person`).
     view.cast.eye = view.first.shown();
+    // Sync dismemberment settings & own player id for swing-accurate severing.
+    view.cast.ragdolls.dismember_mode = duel_opts
+        .as_deref()
+        .map_or(crate::settings::DismemberMode::Full, |o| o.dismemberment);
+    view.cast.ragdolls.own_player = view.me;
     // The bolts that struck bodies lately: the bodies flinch from them.
     view.cast.bolt_hits = bolt_hits.map_or_else(Vec::new, |hits| hits.0.clone());
     let posed = view.cast.draw(
@@ -2880,17 +2943,32 @@ fn draw(
     let roll = crate::view_rng::mix32_salted(ms.to_bits() as u32, 0x5ac3);
     // A script's shake runs on the world's clock, the perfect block's on the
     // real one, so that the perfect block's slow motion does not stretch it.
-    let real_ms = time.elapsed().as_secs_f64() * 1000.0;
+    let real_s = time.elapsed().as_secs_f64();
+    let real_ms = real_s * 1000.0;
+    let shake_on = duel_opts.as_deref().is_none_or(|o| o.camera_shake);
     let shakes = [
         (screen.as_ref().and_then(|screen| screen.shake), ms),
-        (clash.and_then(|clash| clash.0), real_ms),
+        (
+            clash.filter(|_| shake_on).and_then(|clash| clash.0),
+            real_ms,
+        ),
     ];
-    let shaken = (shakes.into_iter()).fold([0.0; 2], |[pitch, yaw], (shake, now)| {
+    let mut shaken = (shakes.into_iter()).fold([0.0; 2], |[pitch, yaw], (shake, now)| {
         let [p, y] = shake.map_or([0.0; 2], |shake| {
             shake.angles(now, [roll & 1 == 1, roll & 2 == 2])
         });
         [pitch + p, yaw + y]
     });
+    if shake_on {
+        let cam_rot = cameras
+            .single()
+            .ok()
+            .and_then(|(e, _)| globals.get(e).ok())
+            .map_or(Quat::IDENTITY, |gt| gt.to_scale_rotation_translation().1);
+        let (py, pp) = punch.angles(cam_rot * Vec3::X, cam_rot * Vec3::Y, real_s);
+        shaken[0] += pp;
+        shaken[1] += py;
+    }
     let talk = (!view.fixed)
         .then(|| {
             talk_camera(

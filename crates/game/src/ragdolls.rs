@@ -1,14 +1,15 @@
-//! Deaths as active ragdolls (`ragdoll`). The moment a character's
-//! snapshots say it died, its body becomes solids joined at its bones, in
-//! the pose drawn that frame and moving as its character moved, struck by
-//! the blow that killed it. Its death animation keeps playing as the
-//! target (a humanoid's JA death, `combat::death` picked it for the hit; a
-//! beast's or droid's own KOTOR dying clip): at first the body is held to
-//! it and its muscles pull its joints after it, so it staggers and falls
-//! as the animation says; then the hold lets go, the muscles tire, and by
-//! the time it is down the body is limp and lies as the floor, the stairs
-//! and the walls let it. A droid is metal: stiff joints whose servos lock
-//! where they stop. Bodies at rest sleep and cost nothing.
+//! Deaths as active ragdolls (`ragdoll`) with swing-accurate planar
+//! dismemberment (`severing`).
+//!
+//! The moment a character's snapshots say it died, its body becomes solids
+//! joined at its bones, in the pose drawn that frame and moving as its
+//! character moved, struck by the blow that killed it. When a killing slash
+//! cuts through the body, the exact 3D plane of the blade's sweep (`pass`)
+//! splits the ragdoll into articulated `-` and `+` halves (`ragdoll::World::slice`),
+//! waiting up to `DEFER_MAX_MS` if the visual blade has not yet crossed the
+//! plane. After a waist/torso bisection, the pelvis side drops `hold` to zero
+//! within `WAIST_COLLAPSE_MS` so the legs buckle naturally. Bodies at rest
+//! sleep and cost nothing.
 //!
 //! View-side only: the sim's corpse (its origin, its hits) does not move
 //! with it.
@@ -19,21 +20,22 @@ use std::sync::Arc;
 use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
 use collision::{Contents, UNIT};
-use ragdoll::{Frame, Material, Muscles, Solid, Template};
+use ragdoll::{Frame, Material, Muscles, Side, SlicePlane, Solid, Template};
 use sim::combat::fighter::Outcome;
+use sim::combat::saber::Move;
 use sim::combat::{Delivery, Fighter};
 use sim::{SimId, Snapshot};
 
 use crate::bolt_hits::BoltHit;
 use crate::cast::{self, Blended, BodyRig, Rest};
+use crate::settings::DismemberMode;
 use crate::severing;
 
-/// The level's faces are taken in around a falling body's pelvis, in a
-/// box (metres). The box reaches 6 m below the pelvis and 3 m above it. To
-/// each side, it reaches as far as the body does plus `REGATHER`, and at
-/// least 5 m.
+/// The level's faces are taken in around each falling island's root, in a
+/// box (metres). The box reaches 6 m below and 3 m above. To each side, it
+/// reaches as far as the body does plus `REGATHER`, and at least 5 m.
 const GATHER: [f32; 3] = [5.0, 6.0, 3.0];
-/// A falling body takes in the faces around it again once its pelvis has
+/// A falling island takes in the faces around it again once its root has
 /// moved this far (metres) from where they were last taken in.
 const REGATHER: f32 = 2.5;
 /// A death animation of unknown length is taken to last this long (ms).
@@ -48,6 +50,12 @@ const HOLD_GONE: f32 = 0.6;
 const TONE_TIRES: f32 = 0.45;
 const TONE_DOWN: f32 = 0.3;
 const LIMP_MS: f64 = 700.0;
+/// After a waist/torso cut separates pelvis from chest, `hold` on the pelvis
+/// half ramps to zero over this many ms so the legs buckle immediately.
+const WAIST_COLLAPSE_MS: f64 = 120.0;
+/// Maximum wait (ms) for the blade to visually cross the slice plane before
+/// firing a deferred cut anyway.
+const DEFER_MAX_MS: f64 = 150.0;
 /// How much of the killing blow (`blow`) is upward.
 const BLOW_LIFT: f32 = 0.15;
 
@@ -81,81 +89,370 @@ fn blow(weapon: Option<Delivery>) -> f32 {
     }
 }
 
-/// How far back from its hit a killing stroke's pass by a joint is looked
-/// for (ms), how near the joint a blade must have passed to have cut there
-/// (metres), and the most a severed limb is put on its way for being seen
-/// late (s).
+/// How far back from its hit a killing stroke's pass is searched (ms), how
+/// near any body solid a blade must have passed (metres), and the most a
+/// severed half is put ahead for being seen late (s).
 const PASS_MS: f64 = 250.0;
-const PASS_NEAR: f32 = 0.5;
-const AHEAD: f64 = 0.05;
+const PASS_NEAR: f32 = 0.65;
+const AHEAD: f64 = 0.03;
+/// Minimum blade sweep speed (m/s) required for a genuine slashing cut.
+const MIN_SWING_SPEED: f32 = 1.15;
+/// Minimum `|blade_axis x swing_dir|` to distinguish a slash from a thrust/stab.
+const MIN_SLASH_CROSS: f32 = 0.22;
+/// Minimum solid extent (m) required on each side of a cut plane (anti-sliver).
+const MIN_HALF_EXTENT: f32 = 0.075;
 /// How much history the view keeps (ms): what a moment is blended from, and
-/// a killing stroke's pass before its hit. A hit older than this cuts
-/// nothing (a body first seen dead long after, by a player joining).
+/// a killing stroke's pass before its hit.
 pub const KEPT_MS: f64 = PASS_MS + 100.0;
 
-/// A blade's pass by a joint: when it was nearest (sim ms), how the blade
-/// there moved (m/s) and which way it lay (hilt to tip).
+/// A blade's swept pass through a victim's solids (Game Z-up metres).
 #[derive(Debug, Clone, Copy)]
-struct Pass {
+struct SwingPass {
     ms: f64,
-    velocity: Vec3,
+    point: Vec3,
     blade: Vec3,
+    velocity: Vec3,
+    speed: f32,
 }
 
-/// Where `striker`'s blade passed nearest `joint` (game space, metres) in
-/// the snapshots of the `PASS_MS` up to its hit at `ms`, if near enough to
-/// have cut it there.
-fn pass(
+/// Closest points between two 3D segments `(p1, q1)` and `(p2, q2)`.
+fn closest_seg_seg(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3, f32) {
+    let d1 = q1 - p1;
+    let d2 = q2 - p2;
+    let r = p1 - p2;
+    let a = d1.length_squared();
+    let e = d2.length_squared();
+    let f = d2.dot(r);
+    let (s, t) = if a <= 1.0e-10 && e <= 1.0e-10 {
+        (0.0, 0.0)
+    } else if a <= 1.0e-10 {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = d1.dot(r);
+        if e <= 1.0e-10 {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = d1.dot(d2);
+            let denom = a * e - b * b;
+            let mut s = if denom.abs() > 1.0e-10 {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let t_nom = b * s + f;
+            let t = if t_nom < 0.0 {
+                s = (-c / a).clamp(0.0, 1.0);
+                0.0
+            } else if t_nom > e {
+                s = ((b - c) / a).clamp(0.0, 1.0);
+                1.0
+            } else {
+                t_nom / e
+            };
+            (s, t)
+        }
+    };
+    let c1 = p1 + d1 * s;
+    let c2 = p2 + d2 * t;
+    (c1, c2, s)
+}
+
+/// Closest point on `solid` (at world `place`) to blade segment `(hilt, tip)`:
+/// returns `(distance_to_surface, point_on_solid_center, blade_t)`.
+fn blade_to_solid(hilt: Vec3, tip: Vec3, solid: &Solid, place: Frame) -> (f32, Vec3, f32) {
+    match *solid {
+        Solid::Capsule {
+            ends: [a, b],
+            radius,
+        } => {
+            let wa = place.point(a);
+            let wb = place.point(b);
+            let (on_blade, on_cap, s) = closest_seg_seg(hilt, tip, wa, wb);
+            let dist = (on_blade.distance(on_cap) - radius).max(0.0);
+            (dist, on_cap, s)
+        }
+        Solid::Cuboid { centre, turn, half } => {
+            let wc = place.point(centre);
+            let ab = tip - hilt;
+            let s = ((wc - hilt).dot(ab) / ab.length_squared().max(1.0e-10)).clamp(0.0, 1.0);
+            let on_blade = hilt + ab * s;
+            // Transform blade point into cuboid local space and clamp to box surface.
+            let inv_rot = (place.rotation * turn).inverse();
+            let local = inv_rot * (on_blade - wc);
+            let clamped = local.clamp(-half, half);
+            let dist = local.distance(clamped);
+            let on_box = wc + (place.rotation * turn) * clamped;
+            (dist, on_box, s)
+        }
+    }
+}
+
+/// Extends snapshot blade tracking (`blade_fx::blade_segments`) across every
+/// solid of the victim's body, interpolating between the two snapshots around
+/// the closest pass for smooth, co-op-deterministic swing-plane reconstruction.
+fn find_swing_pass(
     history: &[Arc<Snapshot>],
     level: &sim::Level,
     striker: SimId,
-    joint: Vec3,
-    ms: f64,
-) -> Option<Pass> {
-    // The striker's blade at each moment (metres), nearest the joint.
-    let blades: Vec<(f64, Vec3, Vec3)> = history
+    (template, places): (&Template, &[Frame]),
+    hit_ms: f64,
+    prefer_part: usize,
+) -> Option<SwingPass> {
+    // Collect striker's blade segments over `[hit_ms - PASS_MS, hit_ms + 30 ms]`, grouped by blade slot.
+    let mut by_slot: BTreeMap<usize, Vec<(f64, Vec3, Vec3)>> = BTreeMap::new();
+    for s in history
         .iter()
-        .filter(|s| (ms - PASS_MS..=ms).contains(&(s.time_ms as f64)))
-        .filter_map(|s| {
-            let objects = sim::Instances::in_snapshot(level, s);
-            let striker = cast::entity(s, striker)?;
-            let segments = crate::blade_fx::blade_segments(striker, (&objects, s.time_ms), level);
-            segments
-                .into_iter()
-                .map(|(_, hilt, tip)| (s.time_ms as f64, hilt * UNIT, tip * UNIT))
-                .min_by(|a, b| off(a, joint).1.total_cmp(&off(b, joint).1))
-        })
-        .collect();
-    let nearest = (0..blades.len()).min_by(|&a, &b| {
-        off(&blades[a], joint)
-            .1
-            .total_cmp(&off(&blades[b], joint).1)
-    })?;
-    let (along, distance) = off(&blades[nearest], joint);
-    let (before, after) = (
-        nearest.saturating_sub(1),
-        (nearest + 1).min(blades.len() - 1),
-    );
-    if distance > PASS_NEAR || before == after {
-        return None;
+        .filter(|s| (hit_ms - PASS_MS..=hit_ms + 30.0).contains(&(s.time_ms as f64)))
+    {
+        let objects = sim::Instances::in_snapshot(level, s);
+        let Some(entity) = cast::entity(s, striker) else {
+            continue;
+        };
+        for (slot, hilt, tip) in
+            crate::blade_fx::blade_segments(entity, (&objects, s.time_ms), level)
+        {
+            by_slot
+                .entry(slot)
+                .or_default()
+                .push((s.time_ms as f64, hilt * UNIT, tip * UNIT));
+        }
     }
-    // The blade's point at that place along it, a moment either side.
-    let at = |(_, hilt, tip): (f64, Vec3, Vec3)| hilt.lerp(tip, along);
-    let seconds = ((blades[after].0 - blades[before].0) / 1000.0) as f32;
-    let (_, hilt, tip) = blades[nearest];
-    Some(Pass {
-        ms: blades[nearest].0,
-        velocity: (at(blades[after]) - at(blades[before])) / seconds,
-        blade: (tip - hilt).normalize_or_zero(),
-    })
+
+    let prefer_pos = places.get(prefer_part).map_or(places[0].translation, |f| {
+        f.point(template.parts[prefer_part].solid.centre())
+    });
+
+    let mut best: Option<(f32, SwingPass)> = None;
+    for samples in by_slot.values() {
+        if samples.len() < 2 {
+            continue;
+        }
+        // Test sub-interpolated steps between each consecutive pair of snapshots.
+        const SUBS: usize = 4;
+        for i in 0..(samples.len() - 1) {
+            let (t0, h0, e0) = samples[i];
+            let (t1, h1, e1) = samples[i + 1];
+            let dt = ((t1 - t0) / 1000.0) as f32;
+            if dt <= 1.0e-4 {
+                continue;
+            }
+            for step in 0..=SUBS {
+                let f = step as f32 / SUBS as f32;
+                let ms = t0 + (t1 - t0) * f64::from(f);
+                let hilt = h0.lerp(h1, f);
+                let tip = e0.lerp(e1, f);
+                let blade = (tip - hilt).normalize_or_zero();
+                if blade.length_squared() < 0.5 {
+                    continue;
+                }
+                for (pi, (part, &place)) in template.parts.iter().zip(places).enumerate() {
+                    let (surf_dist, solid_pt, along) =
+                        blade_to_solid(hilt, tip, &part.solid, place);
+                    if surf_dist > PASS_NEAR {
+                        continue;
+                    }
+                    // Multi-snapshot chord velocity at `along` to eliminate single-frame jitter.
+                    let before = i.saturating_sub(1);
+                    let after = (i + 2).min(samples.len() - 1);
+                    let chord_dt = ((samples[after].0 - samples[before].0) / 1000.0) as f32;
+                    let vel = if chord_dt > 1.0e-4 {
+                        let pb = samples[before].1.lerp(samples[before].2, along);
+                        let pa = samples[after].1.lerp(samples[after].2, along);
+                        (pa - pb) / chord_dt
+                    } else {
+                        let pb = h0.lerp(e0, along);
+                        let pa = h1.lerp(e1, along);
+                        (pa - pb) / dt
+                    };
+                    let speed = vel.length();
+                    let time_penalty = ((ms - hit_ms).abs() as f32) * 0.0008;
+                    let loc_penalty = if pi == prefer_part {
+                        0.0
+                    } else {
+                        solid_pt.distance(prefer_pos) * 0.12
+                    };
+                    let score = surf_dist + time_penalty + loc_penalty;
+                    let candidate = SwingPass {
+                        ms,
+                        point: solid_pt,
+                        blade,
+                        velocity: vel,
+                        speed,
+                    };
+                    if best.is_none_or(|(bs, _)| score < bs) {
+                        best = Some((score, candidate));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, pass)| pass)
 }
 
-/// How far along a blade (0 hilt, 1 tip) its point nearest `p` is, and how
-/// far that point is from `p`.
-fn off(&(_, hilt, tip): &(f64, Vec3, Vec3), p: Vec3) -> (f32, f32) {
-    let line = tip - hilt;
-    let along = ((p - hilt).dot(line) / line.length_squared().max(f32::EPSILON)).clamp(0.0, 1.0);
-    (along, hilt.lerp(tip, along).distance(p))
+/// Builds a validated, anti-sliver-guarded Game-Z-up [`SlicePlane`] from a
+/// swing pass (or a deterministic angled fallback when no blade pass was found).
+fn build_slice_plane(
+    template: &Template,
+    places: &[Frame],
+    pass: Option<SwingPass>,
+    prefer_part: usize,
+    way: Vec3,
+    (id, tick): (SimId, u64),
+) -> Option<(SlicePlane, Vec3, Vec3)> {
+    let (mut point, normal_raw, blade_axis, swing_vel) = match pass {
+        Some(p) => {
+            if p.speed < MIN_SWING_SPEED {
+                return None;
+            }
+            let vel_dir = p.velocity / p.speed;
+            let cross = p.blade.cross(vel_dir);
+            if cross.length() < MIN_SLASH_CROSS {
+                // Pure stab/thrust along blade axis — do not bisect.
+                return None;
+            }
+            (p.point, cross.normalize(), p.blade, p.velocity)
+        }
+        None => {
+            // Deterministic angled fallback plane through the struck part.
+            let pt = places.get(prefer_part).map_or(places[0].translation, |f| {
+                f.point(template.parts[prefer_part].solid.centre())
+            });
+            let roll = crate::view_rng::mix64(
+                u64::from(id.0)
+                    .wrapping_mul(crate::view_rng::GOLDEN_64)
+                    .wrapping_add(tick),
+            );
+            let tilt = (((roll & 0xff) as f32 / 255.0) - 0.5) * 0.9;
+            let side = way.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
+            let normal = (Vec3::Z + side * tilt).normalize();
+            let blade = way.try_normalize().unwrap_or(Vec3::Y);
+            let vel = side * 5.0;
+            (pt, normal, blade, vel)
+        }
+    };
+
+    // Orient normal so root/pelvis stays on `-` side (or if plane cuts right
+    // through the pelvis, `+` points upward so legs stay grounded on `-`).
+    let pelvis = places[0].point(template.parts[0].solid.centre());
+    let mut normal = normal_raw;
+    let pelvis_d = (pelvis - point).dot(normal);
+    if pelvis_d > 0.02 || (pelvis_d.abs() <= 0.02 && normal.z < 0.0) {
+        normal = -normal;
+    }
+
+    // Anti-sliver guard: ensure both `-` and `+` sides have >= MIN_HALF_EXTENT
+    // of real solid extent along `normal`, nudging `point` minimally along `normal`
+    // while keeping the exact swing tilt angle!
+    let mut d_min = f32::MAX;
+    let mut d_max = f32::MIN;
+    for (part, &place) in template.parts.iter().zip(places) {
+        match part.solid {
+            Solid::Capsule {
+                ends: [a, b],
+                radius,
+            } => {
+                for end in [a, b] {
+                    let d = (place.point(end) - point).dot(normal);
+                    d_min = d_min.min(d - radius);
+                    d_max = d_max.max(d + radius);
+                }
+            }
+            Solid::Cuboid { centre, turn, half } => {
+                for corner in 0..8 {
+                    let s = |bit: i32| if corner & bit == 0 { -1.0 } else { 1.0 };
+                    let p = place.point(centre + turn * (Vec3::new(s(1), s(2), s(4)) * half));
+                    let d = (p - point).dot(normal);
+                    d_min = d_min.min(d);
+                    d_max = d_max.max(d);
+                }
+            }
+        }
+    }
+    let total_span = d_max - d_min;
+    if total_span < MIN_HALF_EXTENT * 2.2 {
+        return None;
+    }
+    if d_max < MIN_HALF_EXTENT {
+        let shift = d_max - MIN_HALF_EXTENT * 1.25;
+        point += normal * shift;
+    } else if -d_min < MIN_HALF_EXTENT {
+        let shift = d_min + MIN_HALF_EXTENT * 1.25;
+        point += normal * shift;
+    }
+
+    Some((SlicePlane::new(point, normal), blade_axis, swing_vel))
+}
+
+/// Checks whether the striker's current attack move/animation is a thrust/stab.
+fn is_stab_attack(striker: Option<&sim::EntityState>) -> bool {
+    let Some(f) = striker.and_then(|e| e.fighter) else {
+        return false;
+    };
+    if matches!(
+        f.saber.current_move,
+        Move::A_BACKSTAB
+            | Move::A_BACK
+            | Move::A_BACK_CR
+            | Move::ROLL_STAB
+            | Move::A_LUNGE
+            | Move::A_FLIP_STAB
+            | Move::STABDOWN
+            | Move::STABDOWN_STAFF
+            | Move::STABDOWN_DUAL
+            | Move::PULL_ATTACK_STAB
+    ) {
+        return true;
+    }
+    if let Some(p) = striker.and_then(|e| e.player) {
+        let name = p.torso.anim.name();
+        if name.contains("STAB") || name.contains("IMPALE") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a killing blow qualifies as a guaranteed heavy/dramatic cut
+/// (critical hit, strong-style or special saber move, or last enemy).
+fn is_dramatic_kill(
+    hit: &sim::combat::fighter::Event,
+    striker: Option<&sim::EntityState>,
+    newest: Option<&Snapshot>,
+    victim: SimId,
+) -> (bool, bool) {
+    let crit = hit.result == Outcome::Critical;
+    let power_move = striker.and_then(|e| e.fighter).is_some_and(|f| {
+        f.saber.style == Some(sim::combat::saber::Style::Strong)
+            || (f.saber.current_move.special() && !f.saber.current_move.kick())
+    });
+    let last_enemy = newest.is_some_and(|s| {
+        let victim_faction = cast::entity(s, victim)
+            .and_then(|e| e.fighter)
+            .map(|f| f.faction);
+        let Some(vf) = victim_faction else {
+            return false;
+        };
+        !s.entities.iter().any(|e| {
+            e.id != victim
+                && e.fighter
+                    .is_some_and(|f| f.hp > 0 && f.faction == vf && f.in_combat(s.time_ms))
+        })
+    });
+    (crit || power_move || last_enemy, last_enemy)
+}
+
+/// A cut deferred briefly until the visual blade sweeps across the plane (up
+/// to `DEFER_MAX_MS`).
+struct PendingSlice {
+    plane: SlicePlane,
+    blade_axis: Vec3,
+    swing_vel: Vec3,
+    edge: severing::Edge,
+    striker: Option<SimId>,
+    hit_tick: u64,
+    own_player: bool,
+    last_enemy: bool,
+    deadline_ms: f64,
 }
 
 /// One body falling (or fallen).
@@ -167,10 +464,17 @@ struct Fall {
     /// The body's root where it fell (game space): its nodes are placed
     /// from there on.
     root: Frame,
-    /// Where the level's faces were last taken in around it.
-    around: Around,
+    /// Where the level's faces were last taken in around each island.
+    arounds: Vec<Around>,
     /// At rest, and drawn so: nothing to do until something wakes it.
     still: bool,
+    /// Pending blade-crossing cut waiting up to `DEFER_MAX_MS`.
+    pending_slice: Option<PendingSlice>,
+    /// When a waist/torso cut separated pelvis from chest (for fast leg buckle).
+    waist_cut_ms: Option<f64>,
+    /// Sibling `+`-side bone entities (one `Option<Entity>` per skeleton node),
+    /// registered by `severing::apply` and posed every frame by `ragdolls::draw`.
+    pos_nodes: Option<Vec<Option<Entity>>>,
 }
 
 /// A body model's ragdoll: its template, and its skeleton's rest pose (each
@@ -216,15 +520,18 @@ pub struct Ragdolls {
     stepped_ms: Option<f64>,
     /// The last step's cost (ms).
     pub step_ms: f64,
-    /// Parts cut off since the scene last took them (`severing`): whose,
-    /// and the cut.
+    /// Cuts ready for `severing::apply` this frame.
     pub severed: Vec<(SimId, severing::Sever)>,
+    /// Active dismemberment mode from settings (defaults to `Full`).
+    pub dismember_mode: DismemberMode,
+    /// The local player's `SimId` (for selective hit-stop and camera punch).
+    pub own_player: Option<SimId>,
+    /// Timestamp (ms) of the striker's previous cut in the same swing (multi-kill detect).
+    last_cut_by: BTreeMap<SimId, f64>,
 }
 
 /// The first part of the piece that `part` is on, when a cut took the
-/// parts in `severed` off their parents (`Ragdolls::severed`): the nearest
-/// part at or above it whose joint was cut, or the body's root part.
-/// `parent` gives each part's parent.
+/// parts in `severed` off their parents (`Ragdolls::severed`).
 pub fn piece_of(parent: impl Fn(usize) -> Option<usize>, severed: u64, mut part: usize) -> usize {
     loop {
         match parent(part) {
@@ -259,9 +566,7 @@ fn parts_at(template: &Template, root: Frame, pose: &[Frame]) -> Vec<Frame> {
         .collect()
 }
 
-/// Where the level's faces are taken in around a falling body. `pelvis`
-/// is the pelvis's place when they were taken in (world, metres). `reach`
-/// is how far to each side of it they were taken in (metres).
+/// Where the level's faces are taken in around a falling island.
 #[derive(Debug, Clone, Copy)]
 struct Around {
     pelvis: Vec3,
@@ -350,9 +655,7 @@ pub(crate) fn humanoid_radius(ir: &ModelIr, node: usize) -> Option<f32> {
         })
 }
 
-/// Whether body model `ir` falls as a ragdoll when it dies, or why not: a
-/// humanoid by KOTOR's humanoid plan, any other body fitted to its mesh
-/// (of metal for a droid), as the views fit them (`kjk clips` counts them).
+/// Whether body model `ir` falls as a ragdoll when it dies, or why not.
 pub fn doll_fits(ir: &ModelIr, humanoid: bool, droid: bool) -> Result<(), String> {
     let rest = cast::rest_of(ir);
     let material = if droid {
@@ -368,23 +671,52 @@ pub fn doll_fits(ir: &ModelIr, humanoid: bool, droid: bool) -> Result<(), String
 }
 
 impl Ragdolls {
-    /// Whether `id` has fallen and lies still, drawn so: its body needs
-    /// neither posing nor placing.
+    /// Read-only access to the underlying ragdoll physics world (for spark
+    /// bounce rays against the gathered level cell grid).
+    pub fn world(&self) -> &ragdoll::World {
+        &self.world
+    }
+
+    /// Whether `id` has fallen and lies still, drawn so.
     pub fn still(&self, id: SimId) -> bool {
         self.falls.get(&id).is_some_and(|fall| fall.still)
     }
 
-    /// Lets `id`'s fall go, if it has one: its character is up again, its
-    /// body posed as the living are.
+    /// Registers the `+`-side sibling node entities spawned by `severing::apply`
+    /// so `ragdolls::draw` updates both halves every frame until sleep.
+    pub fn register_pos_nodes(&mut self, id: SimId, pos_nodes: Vec<Option<Entity>>) {
+        if let Some(fall) = self.falls.get_mut(&id) {
+            fall.pos_nodes = Some(pos_nodes);
+            fall.still = false;
+        }
+    }
+
+    /// Returns the live per-island solids `(island, orig_part, side, world_frame, solid)`
+    /// plus the `+`-side sibling node entities (if planar-sliced) for accurate
+    /// dual-half dynamic shadow casting.
+    #[allow(clippy::type_complexity)]
+    pub fn shadow_solids(
+        &self,
+        id: SimId,
+    ) -> Option<(
+        Vec<(u8, usize, Side, Frame, Solid)>,
+        Option<&[Option<Entity>]>,
+    )> {
+        let fall = self.falls.get(&id)?;
+        if !self.world.is_sliced(fall.id) {
+            return None;
+        }
+        Some((self.world.active_solids(fall.id), fall.pos_nodes.as_deref()))
+    }
+
+    /// Lets `id`'s fall go, if it has one.
     pub fn rise(&mut self, id: SimId) {
         if let Some(fall) = self.falls.remove(&id) {
             self.world.remove(fall.id);
         }
     }
 
-    /// The parts a cut took off `id`'s body, each the first part of its
-    /// own piece (`ragdoll::World::severed`). It is 0 for a body that was
-    /// never cut.
+    /// The parts a cut took off `id`'s body (`ragdoll::World::severed`).
     pub fn severed(&self, id: SimId) -> u64 {
         self.falls
             .get(&id)
@@ -396,8 +728,7 @@ impl Ragdolls {
         (self.falls.len(), self.world.counts().1)
     }
 
-    /// Each fall, for dumps: whose, when, where its pelvis is (game
-    /// space, metres), whether it has come to rest.
+    /// Each fall, for dumps.
     pub fn facts(&self) -> serde_json::Value {
         let rows = self.falls.iter().map(|(id, fall)| {
             let pelvis = self
@@ -419,22 +750,29 @@ impl Ragdolls {
                 "died_ms": fall.died_ms,
                 "pelvis_m": pelvis,
                 "resting": self.world.resting(fall.id),
+                "sliced": self.world.is_sliced(fall.id),
                 "cut": cut,
             })
         });
         serde_json::Value::Array(rows.collect())
     }
 
-    /// A humanoid body's doll, by KOTOR's humanoid plan, fitted once per
-    /// model.
+    /// Attaches an extra zero-mass floor collider (e.g. a held gun or blade)
+    /// to a live part body of character `id`'s ragdoll.
+    pub fn add_extra_solid(&mut self, id: SimId, orig_part: usize, side: Side, solid: Solid) {
+        if let Some(fall) = self.falls.get(&id) {
+            self.world.add_extra_solid(fall.id, orig_part, side, solid);
+        }
+    }
+
+    /// A humanoid body's doll, by KOTOR's humanoid plan, fitted once per model.
     pub fn humanoid(&mut self, rig: &BodyRig) -> Option<Arc<Doll>> {
         self.doll(rig.model(), &rig.rest, "humanoid", |skeleton| {
             Template::fit(&ragdoll::humanoid::PLAN, skeleton)
         })
     }
 
-    /// A creature's doll fitted to its skeleton alone (beasts; droids of
-    /// metal), once per model.
+    /// A creature's doll fitted to its skeleton alone (beasts; droids of metal).
     pub fn creature(&mut self, ir: &ModelIr, material: Material) -> Option<Arc<Doll>> {
         let rest = cast::rest_of(ir);
         let kind = match material {
@@ -468,9 +806,6 @@ impl Ragdolls {
             .clone()
     }
 
-    /// The level's faces around `at` (game space) taken in, solid as the
-    /// doors in `snapshot` are when first taken in; under a level with none,
-    /// a floor at `soles` (the height the body stood at).
     fn gather(
         &mut self,
         (level, snapshot): (&sim::Level, Option<&Snapshot>),
@@ -493,8 +828,6 @@ impl Ragdolls {
         let across = Vec3::new(reach, reach, 0.0);
         let min = at - across - Vec3::Z * GATHER[1];
         let max = at + across + Vec3::Z * GATHER[2];
-        // Placeables' drawn shapes too, so a body thrown dead into a swoop
-        // bike falls against it rather than through it.
         let faces = built.faces_in(
             (min.to_array(), max.to_array()),
             Contents::SOLID | Contents::SHAPE,
@@ -507,9 +840,9 @@ impl Ragdolls {
         );
     }
 
-    /// The dying this frame: each new one becomes a ragdoll, each falling
-    /// one follows its death animation; then the world runs on to `ms`. A
-    /// new one killed by a bolt in `bolt_hits` is thrown along the bolt.
+    /// Updates all falling ragdolls, fires newly ready or deferred blade-crossing
+    /// planar cuts, steps physics, and regathers level triangles around every
+    /// active island.
     pub fn update(
         &mut self,
         (dying, bolt_hits): (&[Dying], &[BoltHit]),
@@ -518,82 +851,223 @@ impl Ragdolls {
     ) {
         let started = std::time::Instant::now();
         let newest = history.last().map(|newest| &**newest);
+        let mut ready_slices: Vec<(SimId, PendingSlice, Vec<Frame>, f32)> = Vec::new();
+
         for d in dying {
             let since = ms - d.died_ms;
-            let fall = match self.falls.get_mut(&d.id) {
-                Some(fall) => fall,
-                None => {
-                    let template = d.doll.template.clone();
-                    let places = parts_at(&template, d.root, &d.pose);
-                    let pelvis = places[0].translation;
-                    let around = Around {
-                        pelvis,
-                        reach: GATHER[0].max(span_across(&template, &places) + REGATHER),
-                    };
-                    self.gather((level, newest), around, d.root.translation.z);
-                    let velocity = Vec3::from_array(d.at.state.velocity) * UNIT;
-                    let length_ms = d.length_ms.unwrap_or(DEATH_MS);
-                    let settled = muscles(since, length_ms) == Muscles::LIMP;
-                    let id = self
-                        .world
-                        .spawn(template.clone(), &places, velocity, settled);
-                    if let Some(fighter) = &d.at.fighter {
-                        let seen = (level, history, ms);
-                        let struck = (fighter, bolt_hits);
-                        self.strike(id, (&template, &places), struck, (d, seen));
+            let is_new = !self.falls.contains_key(&d.id);
+            if is_new {
+                let template = d.doll.template.clone();
+                let places = parts_at(&template, d.root, &d.pose);
+                let pelvis = places[0].translation;
+                let around = Around {
+                    pelvis,
+                    reach: GATHER[0].max(span_across(&template, &places) + REGATHER),
+                };
+                self.gather((level, newest), around, d.root.translation.z);
+                let velocity = Vec3::from_array(d.at.state.velocity) * UNIT;
+                let length_ms = d.length_ms.unwrap_or(DEATH_MS);
+                let settled = muscles(since, length_ms) == Muscles::LIMP;
+                let id = self
+                    .world
+                    .spawn(template.clone(), &places, velocity, settled);
+                let mut pending = None;
+                let mut immediate = None;
+                if let Some(fighter) = &d.at.fighter {
+                    let seen = (level, history, ms);
+                    let struck = (fighter, bolt_hits);
+                    let outcome = self.strike(id, (&template, &places), struck, (d, seen));
+                    match outcome {
+                        StrikeCut::Immediate(slice, ahead) => {
+                            immediate = Some((slice, ahead));
+                        }
+                        StrikeCut::Deferred(slice) => {
+                            pending = Some(slice);
+                        }
+                        StrikeCut::None => {}
                     }
-                    self.falls.entry(d.id).or_insert(Fall {
+                }
+                self.falls.insert(
+                    d.id,
+                    Fall {
                         id,
                         doll: d.doll.clone(),
                         died_ms: d.died_ms,
                         length_ms,
                         root: d.root,
-                        around,
+                        arounds: vec![around],
                         still: false,
-                    })
+                        pending_slice: pending,
+                        waist_cut_ms: None,
+                        pos_nodes: None,
+                    },
+                );
+                if let Some((slice, ahead)) = immediate {
+                    ready_slices.push((d.id, slice, d.pose.clone(), ahead));
                 }
+            } else if let Some(fall) = self.falls.get_mut(&d.id) {
+                // Check if a deferred blade-crossing slice is now ready to fire.
+                let fire = fall.pending_slice.as_ref().is_some_and(|p| {
+                    ms >= p.deadline_ms
+                        || newest.is_some_and(|s| {
+                            p.striker
+                                .and_then(|st| cast::entity(s, st))
+                                .is_some_and(|st_ent| {
+                                    let objects = sim::Instances::in_snapshot(level, s);
+                                    crate::blade_fx::blade_segments(
+                                        st_ent,
+                                        (&objects, s.time_ms),
+                                        level,
+                                    )
+                                    .into_iter()
+                                    .any(|(_, hilt, tip)| {
+                                        let h = hilt * UNIT;
+                                        let t = tip * UNIT;
+                                        let dh = p.plane.signed_distance(h);
+                                        let dt = p.plane.signed_distance(t);
+                                        (dh * dt <= 0.0 || dh.abs().min(dt.abs()) < 0.14)
+                                            && h.lerp(t, 0.5).distance(p.plane.point) < 0.85
+                                    })
+                                })
+                        })
+                });
+                if fire && let Some(slice) = fall.pending_slice.take() {
+                    let pre_pose = self
+                        .world
+                        .places(fall.id)
+                        .map(|w| pose_from_world_parts(&fall.doll, fall.root, &w))
+                        .unwrap_or_else(|| d.pose.clone());
+                    ready_slices.push((d.id, slice, pre_pose, 0.0));
+                }
+            }
+
+            if let Some(fall) = self.falls.get(&d.id) {
+                let mut m = muscles(since, fall.length_ms);
+                if fall.still && fall.pending_slice.is_none() && m == Muscles::LIMP {
+                    continue;
+                }
+                let template = &fall.doll.template;
+                let targets = parts_at(template, d.root, &d.pose);
+                // After a waist/torso cut, drop BOTH `hold` AND `tone` to 0 over 120 ms
+                // so the legs go completely limp and buckle flat instead of locking stiffly
+                // in a bent mid-fall posture. For other sliced bodies, relax `tone` gently
+                // alongside `hold` so severed limbs never freeze tilted in mid-air.
+                if let Some(cut_ms) = fall.waist_cut_ms {
+                    let remain = (1.0 - ((ms - cut_ms) / WAIST_COLLAPSE_MS) as f32).clamp(0.0, 1.0);
+                    m.hold *= remain;
+                    m.tone *= remain;
+                } else if self.world.is_sliced(fall.id) {
+                    m.tone *= (m.hold / HOLD).clamp(0.0, 1.0);
+                }
+                self.world.drive(fall.id, &targets, m, ms / 1000.0);
+            }
+        }
+
+        // Execute all ready planar slices BEFORE stepping physics so pre-step poses
+        // are snapshotted cleanly, then step physics once, then fill post-step frames!
+        let mut fired: Vec<(SimId, severing::Sever)> = Vec::new();
+        for (victim, slice, cut_pose, ahead) in ready_slices {
+            let Some(fall) = self.falls.get_mut(&victim) else {
+                continue;
             };
-            let template = &fall.doll.template;
-            let targets = parts_at(template, d.root, &d.pose);
-            let muscles = muscles(since, fall.length_ms);
-            self.world.drive(fall.id, &targets, muscles, ms / 1000.0);
+            let Some(res) = self.world.slice(
+                fall.id,
+                slice.plane,
+                slice.blade_axis,
+                slice.swing_vel,
+                ahead,
+            ) else {
+                continue;
+            };
+            if res.separated_pelvis_from_chest {
+                fall.waist_cut_ms = Some(ms);
+            }
+            let multi_kill = slice.striker.is_some_and(|st| {
+                let prev = self.last_cut_by.insert(st, ms);
+                prev.is_some_and(|p| ms - p <= 280.0)
+            });
+            let wants_hitstop =
+                slice.own_player && (res.heavy_bisection || multi_kill || slice.last_enemy);
+            let hitstop_s = if slice.last_enemy { 0.095 } else { 0.055 };
+            fired.push((
+                victim,
+                severing::Sever {
+                    victim,
+                    doll: fall.doll.clone(),
+                    plane: slice.plane,
+                    blade_axis: slice.blade_axis,
+                    swing_vel: slice.swing_vel,
+                    edge: slice.edge,
+                    cut_root: fall.root,
+                    cut_pose,
+                    slice_result: res,
+                    post_body_frames: Vec::new(),
+                    post_rider_frames: Vec::new(),
+                    floor_z: fall.root.translation.z,
+                    hit_tick: slice.hit_tick,
+                    ms,
+                    own_player: slice.own_player,
+                    wants_hitstop,
+                    hitstop_s,
+                    heavy_bisection: false,
+                },
+            ));
         }
-        // Bodies that went far take in the faces where they are now.
-        let moved: Vec<Around> = self
-            .falls
-            .values_mut()
-            .filter_map(|fall| {
-                let pelvis = self.world.places(fall.id)?.first()?.translation;
-                (pelvis.distance(fall.around.pelvis) > REGATHER).then(|| {
-                    fall.around.pelvis = pelvis;
-                    fall.around
-                })
-            })
-            .collect();
-        for around in moved {
-            self.gather((level, newest), around, around.pelvis.z);
+
+        // Regather level triangles around EVERY active island (prevents sliding
+        // torsos from leaving the gathered box and falling through stairs!).
+        // Resting corpses (`fall.still`) are already asleep and skip all work.
+        let mut regather: Vec<(Around, f32)> = Vec::new();
+        for fall in self.falls.values_mut() {
+            if fall.still {
+                continue;
+            }
+            let roots = self.world.island_roots(fall.id);
+            let reach = fall.arounds.first().map_or(GATHER[0], |a| a.reach);
+            for (idx, pos) in roots.into_iter().enumerate() {
+                if let Some(around) = fall.arounds.get_mut(idx) {
+                    if pos.distance(around.pelvis) > REGATHER {
+                        around.pelvis = pos;
+                        regather.push((*around, pos.z));
+                    }
+                } else {
+                    let around = Around { pelvis: pos, reach };
+                    fall.arounds.push(around);
+                    regather.push((around, pos.z));
+                }
+            }
         }
+        for (around, z) in regather {
+            self.gather((level, newest), around, z);
+        }
+
         let seconds = self
             .stepped_ms
             .map_or(0.0, |was| (ms - was).max(0.0) / 1000.0);
         self.stepped_ms = Some(ms);
         self.world.step(seconds as f32);
+
+        // Attach post-step body & rider frames so `severing::apply` initializes
+        // `+`-side sibling node `Transform`s cleanly on frame 0!
+        for (victim, mut sever) in fired {
+            if let Some(fall) = self.falls.get(&victim) {
+                sever.heavy_bisection = sever.slice_result.heavy_bisection;
+                sever.post_body_frames = self.world.body_frames(fall.id).unwrap_or_else(Vec::new);
+                sever.post_rider_frames = self.world.rider_frames(fall.id).unwrap_or_else(Vec::new);
+                self.severed.push((victim, sever));
+            }
+        }
+
         self.step_ms = started.elapsed().as_secs_f64() * 1000.0;
     }
 
-    /// The blow that killed: the newest hit on `fighter`, at its location's
-    /// part, from where its striker stood (or along the body's way). A
-    /// blaster's bolt with a record in `bolt_hits` throws the body along the
-    /// bolt's way instead (`bolt_hits::blow_way`). A blade's recent one may
-    /// cut a limb off (`severing`), thrown the way the blade went through it
-    /// and as far on as it would be at `ms`.
     fn strike(
         &mut self,
         id: ragdoll::Id,
         (template, places): (&Template, &[Frame]),
         (fighter, bolt_hits): (&Fighter, &[BoltHit]),
         (d, (level, history, ms)): (&Dying, (&sim::Level, &[Arc<Snapshot>], f64)),
-    ) {
+    ) -> StrikeCut {
         let newest = history.last().map(|newest| &**newest);
         let Some(hit) = fighter.newest().find(|e| {
             e.damage > 0
@@ -602,10 +1076,9 @@ impl Ragdolls {
                     Outcome::Hit | Outcome::Critical | Outcome::Automatic
                 )
         }) else {
-            return;
+            return StrikeCut::None;
         };
         let strength = blow(hit.weapon);
-        // A body fitted without a plan takes it at its root.
         let name = crate::cast::spot(hit.location).struck;
         let part = template
             .parts
@@ -617,7 +1090,6 @@ impl Ragdolls {
             .by
             .and_then(|by| cast::entity(newest?, by))
             .map(|striker| victim - Vec3::from_array(striker.position));
-        // A blaster's killing bolt throws the body along its own way.
         let bolt = matches!(hit.weapon, Some(Delivery::Blaster(_)))
             .then(|| {
                 bolt_hits
@@ -628,57 +1100,88 @@ impl Ragdolls {
             .map(|record| record.way);
         let velocity = Vec3::from_array(d.at.state.velocity);
         let Some(way) = crate::bolt_hits::blow_way(bolt, from, velocity) else {
-            return;
+            return StrikeCut::None;
         };
         let point = places[part].point(template.parts[part].solid.centre());
         let impulse = (way + Vec3::Z * BLOW_LIFT).normalize() * strength;
         self.world.strike(id, part, impulse, point);
-        // When the hit landed: the first snapshot from its tick on, if the
-        // history kept reaches back to it.
+
+        if self.dismember_mode == DismemberMode::Off {
+            return StrikeCut::None;
+        }
         let Some(hit_ms) = history
             .first()
             .filter(|first| first.tick <= hit.tick)
             .and_then(|_| history.iter().find(|s| s.tick >= hit.tick))
             .map(|s| s.time_ms as f64)
         else {
-            return;
+            return StrikeCut::None;
         };
         let striker = hit.by.and_then(|by| cast::entity(newest?, by));
         let sheet = striker.zip(newest).map(|(striker, newest)| {
             cast::sheet(striker, &sim::Instances::in_snapshot(level, newest))
         });
         let Some(edge) = severing::edge(hit, sheet.as_ref()) else {
-            return;
+            return StrikeCut::None;
         };
-        let Some(limb) = severing::limb(template, hit, d.id) else {
-            return;
+        if is_stab_attack(striker) {
+            return StrikeCut::None;
+        }
+
+        let (dramatic, last_enemy) = is_dramatic_kill(hit, striker, newest, d.id);
+        let multi_kill = hit
+            .by
+            .and_then(|st| self.last_cut_by.get(&st))
+            .is_some_and(|&prev| ms - prev <= 280.0);
+        let should_cut = match self.dismember_mode {
+            DismemberMode::Off => false,
+            DismemberMode::Full => match edge {
+                severing::Edge::Saber => true,
+                severing::Edge::Blade => {
+                    dramatic || multi_kill || severing::roll_percent(d.id, hit.tick, 1) < 50
+                }
+            },
+            DismemberMode::Classic => {
+                dramatic || multi_kill || severing::roll_percent(d.id, hit.tick, 1) < 33
+            }
         };
+        if !should_cut {
+            return StrikeCut::None;
+        }
+
         let pass = hit
             .by
-            .and_then(|by| pass(history, level, by, places[limb].translation, hit_ms));
-        let blade = pass.map(|p| (p.velocity, p.blade));
-        let (kick, spin) = severing::throw(template, places, (limb, way, blade), (d.id, hit.tick));
-        let at = places[limb].point(template.parts[limb].solid.centre());
-        let ahead = pass.map_or(0.0, |p| ((ms - p.ms) / 1000.0).clamp(0.0, AHEAD) as f32);
-        if self.world.sever(id, limb, (kick, at, spin), ahead) {
-            self.severed.push((
-                d.id,
-                severing::Sever {
-                    doll: d.doll.clone(),
-                    part: limb,
-                    edge,
-                    at: places[limb].translation,
-                    way: kick.normalize_or_zero(),
-                    ms,
-                },
-            ));
+            .and_then(|by| find_swing_pass(history, level, by, (template, places), hit_ms, part));
+        let Some((plane, blade_axis, swing_vel)) =
+            build_slice_plane(template, places, pass, part, way, (d.id, hit.tick))
+        else {
+            return StrikeCut::None;
+        };
+
+        let own_player = hit.by.is_some() && hit.by == self.own_player;
+        let pending = PendingSlice {
+            plane,
+            blade_axis,
+            swing_vel,
+            edge,
+            striker: hit.by,
+            hit_tick: hit.tick,
+            own_player,
+            last_enemy,
+            deadline_ms: ms + DEFER_MAX_MS,
+        };
+        // If no pass was observed yet and the hit is fresh, wait briefly for the
+        // drawn blade to cross the plane (up to DEFER_MAX_MS) so bodies never
+        // fall apart before contact!
+        if pass.is_none() && (ms - hit_ms).abs() < 35.0 && hit.by.is_some() {
+            return StrikeCut::Deferred(pending);
         }
+        let ahead = pass.map_or(0.0, |p| ((ms - p.ms) / 1000.0).clamp(0.0, AHEAD) as f32);
+        StrikeCut::Immediate(pending, ahead)
     }
 
-    /// Places the fallen bodies (at `ms`) as their ragdolls lie. Each root
-    /// is placed where it fell. Each part's node is turned as its body is,
-    /// and the pelvis is also moved. Each rider is placed on its part. The
-    /// nodes between and below stay as they were drawn.
+    /// Places all fallen bodies (both original `-`-side nodes and `+`-side
+    /// sibling nodes) as their ragdolls lie.
     pub fn draw<'a>(
         &mut self,
         bodies: impl Iterator<Item = (SimId, Entity, &'a [Entity])>,
@@ -691,59 +1194,109 @@ impl Ragdolls {
             };
             let Doll { template, rest } = &*fall.doll;
             let resting = self.world.resting(fall.id)
-                && muscles(ms - fall.died_ms, fall.length_ms) == Muscles::LIMP;
+                && muscles(ms - fall.died_ms, fall.length_ms) == Muscles::LIMP
+                && fall.pending_slice.is_none();
             if fall.still && resting {
                 continue;
             }
-            let Some(places) = self.world.places(fall.id) else {
+            let Some(body_frames) = self.world.body_frames(fall.id) else {
                 continue;
             };
+            let rider_frames = self.world.rider_frames(fall.id).unwrap_or_else(Vec::new);
             if let Ok(mut t) = transforms.get_mut(root) {
                 *t = Transform::from_translation(fall.root.translation)
                     .with_rotation(fall.root.rotation);
             }
             let to_model = fall.root.inverse();
-            let mut parts = vec![None; rest.len()];
-            for (index, (part, place)) in template.parts.iter().zip(&places).enumerate() {
-                // Some parts are placed, not only turned, because the nodes
-                // in between would carry them away from their body. One is
-                // a part whose node does not hang straight from the node of
-                // its ragdoll parent. A humanoid's thigh nodes do not hang
-                // from its pelvis node, and a droid's legs hang from a groin
-                // node it may not have. The other is a part whose joint is
-                // not at its node. The bantha's horns are one, because they
-                // hang where their skin meets the head's.
+
+            // Pose original `-`-side skeleton nodes.
+            let mut neg_parts = vec![None; rest.len()];
+            let mut pos_parts = vec![None; rest.len()];
+            for &(orig_part, side, place) in &body_frames {
+                let part = &template.parts[orig_part];
                 let straight = part
                     .parent
                     .is_some_and(|parent| rest[part.node].0 == Some(template.parts[parent].node))
                     && part
                         .joint
                         .is_some_and(|joint| joint.on_child.translation.length() < JOINT_AT_NODE);
-                let placed = !straight || self.world.cut_off(fall.id, index);
-                parts[part.node] = Some((placed, to_model.then(*place)));
-            }
-            for rider in &template.riders {
-                if let Some(place) = places.get(rider.part) {
-                    parts[rider.node] = Some((true, to_model.then(*place).then(rider.on_part)));
+                let placed =
+                    !straight || side == Side::Pos || self.world.cut_off(fall.id, orig_part);
+                let target = (placed, to_model.then(place));
+                match side {
+                    Side::Neg => neg_parts[part.node] = Some(target),
+                    Side::Pos => pos_parts[part.node] = Some(target),
                 }
             }
-            model_space(rest, |index, above, rest| {
+            for (rider, &(_, side, place)) in template.riders.iter().zip(&rider_frames) {
+                let target = (true, to_model.then(place).then(rider.on_part));
+                match side {
+                    Side::Neg => neg_parts[rider.node] = Some(target),
+                    Side::Pos => pos_parts[rider.node] = Some(target),
+                }
+            }
+
+            // Write `-` hierarchy.
+            model_space(rest, |index, above, rest_local| {
                 let transform = nodes.get(index).and_then(|&e| transforms.get_mut(e).ok());
-                match (parts[index], transform) {
+                match (neg_parts[index], transform) {
                     (Some((placed, model)), Some(mut t)) => {
                         t.rotation = (above.rotation.inverse() * model.rotation).normalize();
                         t.translation = if placed {
                             above.inverse().point(model.translation)
                         } else {
-                            rest.translation
+                            rest_local.translation
                         };
                         Frame::new(t.translation, t.rotation)
                     }
                     (_, Some(t)) => Frame::new(t.translation, t.rotation),
-                    (_, None) => rest,
+                    (_, None) => rest_local,
                 }
             });
+
+            // Write `+` sibling nodes (all direct children of `body.root`, so
+            // their local Transform IS their model-space `Frame`!).
+            if let Some(pos_nodes) = &fall.pos_nodes {
+                let pos_model =
+                    model_space(rest, |index, above, rest_local| match pos_parts[index] {
+                        Some((_, model)) => above.inverse().then(model),
+                        None => rest_local,
+                    });
+                for (index, &opt_entity) in pos_nodes.iter().enumerate() {
+                    if let Some(e) = opt_entity
+                        && let Ok(mut t) = transforms.get_mut(e)
+                    {
+                        let m = pos_model[index];
+                        t.translation = m.translation;
+                        t.rotation = m.rotation;
+                    }
+                }
+            }
             fall.still = resting;
         }
     }
+}
+
+enum StrikeCut {
+    None,
+    Immediate(PendingSlice, f32),
+    Deferred(PendingSlice),
+}
+
+/// Reconstructs model-space node poses from world-space ragdoll part frames
+/// (used when a deferred blade-crossing slice fires a few frames after spawn).
+pub(crate) fn pose_from_world_parts(doll: &Doll, root: Frame, places: &[Frame]) -> Vec<Frame> {
+    let to_model = root.inverse();
+    let mut overrides = vec![None; doll.rest.len()];
+    for (part, &place) in doll.template.parts.iter().zip(places) {
+        overrides[part.node] = Some(to_model.then(place));
+    }
+    for rider in &doll.template.riders {
+        if let Some(&place) = places.get(rider.part) {
+            overrides[rider.node] = Some(to_model.then(place).then(rider.on_part));
+        }
+    }
+    model_space(&doll.rest, |index, above, rest_local| {
+        overrides[index].map_or(rest_local, |model| above.inverse().then(model))
+    })
 }

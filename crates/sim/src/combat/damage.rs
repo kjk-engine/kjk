@@ -832,6 +832,52 @@ fn weapon_attack(
     }
 }
 
+/// Guaranteed minimum damage (centi-HP) a weapon hit delivers to `target`
+/// at `cadence_ms` and `share` (thousandths), assuming every die rolls 1,
+/// no critical hit, and no sneak attack bonus (zero RNG consumption).
+/// Used by `world::sabers` to deliver already-lethal saber passes right as
+/// the blade cleaves across a target rather than waiting for exit (Option A).
+#[allow(clippy::too_many_arguments)]
+pub fn min_weapon_centi(
+    weapon: &Weapon,
+    attacker: Option<&Sheet>,
+    target: &Sheet,
+    cadence_ms: u32,
+    share: u16,
+    location: Location,
+    game: Game,
+    book: &rules::RuleBook,
+) -> i64 {
+    let mighty = attacker.is_some_and(|sheet| sheet.flags & flags::MIGHTY != 0);
+    let odds = attacker.map(|sheet| odds_with_rules(sheet, weapon, target, game, book));
+    let p = match odds {
+        Some((attack, defence)) => margin_with_rules(attack, defence, book),
+        None => 1000,
+    };
+    let p = if mighty && game == Game::Tsl {
+        p.max(book.combat.margin.most)
+    } else {
+        p
+    };
+    let mut one = |_: u8| 1i64;
+    let roll = weapon_roll_with_rules(weapon, attacker, &mut one, book);
+    let roll = if mighty {
+        roll.saturating_mul(book.combat.damage.mighty_times)
+    } else {
+        roll
+    };
+    let (hurt, _) = weapon_damage_with_rules(
+        weapon, attacker, target, roll, false, 0, game, &mut one, book,
+    );
+    if hurt <= 0 {
+        return 0;
+    }
+    let centi = (hurt * 100 * p / 1000).saturating_mul(pace_with_rules(cadence_ms, book)) / 1000;
+    let sized = centi.saturating_mul(i64::from(share)) / 1000;
+    let located = sized.saturating_mul(location.per_mille_with_rules(book)) / 1000;
+    located.max(book.combat.damage.least)
+}
+
 /// What a death effect (`EffectDeath`, `Source::Death`) takes, in
 /// hundredths of an HP: more than any body has, so it always kills. No
 /// damage roll comes near it, so an HP loss this large was a death effect's.

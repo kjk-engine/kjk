@@ -710,6 +710,13 @@ impl Solving {
         self.seen = seen;
     }
 
+    /// Stops the cloth/strand solver for a severed body so its robe freezes
+    /// in its cut-frame billowed shape and never re-drapes over sliced meshes.
+    pub(crate) fn freeze_severed(&mut self, root: Entity) {
+        self.states.remove(&root);
+        self.worn.retain(|w| w.root != root);
+    }
+
     /// Each body with a cloth sheet that the solvers keep: its root, its
     /// skirt, its node entities, its cloth, whether the solvers stepped it
     /// this frame, and whether it moved without going back to its target

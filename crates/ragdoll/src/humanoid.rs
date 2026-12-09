@@ -37,14 +37,14 @@ const fn arm(side: Group, names: [&'static str; 5]) -> [PartPlan; 2] {
             parent: Some(upper),
             shape: Shape::To {
                 node: hand,
-                past: 0.09,
+                past: 0.14,
             },
             joint: JointPlan::Hinge {
                 toward: [0.0, 1.0, 0.0],
                 max: 145.0,
             },
             mass: 0.022,
-            thickness: [0.03, 0.05],
+            thickness: [0.042, 0.062],
             group: side,
         },
     ]

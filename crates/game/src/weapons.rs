@@ -1743,6 +1743,7 @@ pub struct Wielded {
     /// no weapon nodes), kept hidden for the next body the character is
     /// drawn in (`into_arms`).
     unhung: [Option<Armed>; 2],
+
     /// The slot of the hand out, as last drawn.
     out: usize,
     /// What the last frame drew, for dumps.
@@ -1965,6 +1966,71 @@ pub struct Props<'a, 'w, 's, 'v, 'pw, 'ps, 'cw, 'cs> {
 }
 
 impl Wielded {
+    /// Returns the root entities of all currently equipped weapon models on this
+    /// character so planar dismemberment skips slicing weapon subtrees.
+    pub fn weapon_roots(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.slots.iter().flatten().map(|w| w.root)
+    }
+
+    /// Returns `(hand_node, [end_a, end_b], radius)` in the hand node's local
+    /// space for each weapon currently held in hand (not stowed on belt or thrown),
+    /// so dismembered ragdolls can add zero-mass floor colliders that keep guns
+    /// and blades from clipping underground.
+    pub fn held_weapon_capsules(&self) -> Vec<(Entity, [Vec3; 2], f32)> {
+        let mut out = Vec::new();
+        for wield in self.slots.iter().flatten() {
+            if wield.away || wield.hung == Hung::Belt {
+                continue;
+            }
+            let (hand, local) = match wield.hung {
+                Hung::Rest => wield.rest.unwrap_or((wield.hand, wield.local)),
+                _ => (wield.hand, wield.local),
+            };
+            let (a, b, radius) = if let Some(gun) = &wield.gun {
+                (gun.butt, gun.muzzle, 0.048)
+            } else if !wield.blades.is_empty() {
+                // Dead lightsabers extinguish their blades, leaving only the hilt.
+                (Vec3::new(0.0, 0.0, -0.14), Vec3::new(0.0, 0.0, 0.16), 0.038)
+            } else {
+                // Vibroblades, swords, batons: grip + lower/mid blade so it rests on
+                // the floor without propping the corpse awkwardly upright.
+                (Vec3::new(0.0, 0.0, -0.14), Vec3::new(0.0, 0.0, 0.52), 0.042)
+            };
+            out.push((
+                hand,
+                [local.transform_point(a), local.transform_point(b)],
+                radius,
+            ));
+        }
+        out
+    }
+
+    /// Rebinds any held/stowed weapon anchor referencing `old` onto `new`
+    /// (e.g. a severed `+`-side hand sibling entity), returning `true` if any
+    /// slot was updated.
+    pub fn rebind_node(&mut self, old: Entity, new: Entity) -> bool {
+        let mut changed = false;
+        for wield in self.slots.iter_mut().flatten() {
+            if wield.hand == old {
+                wield.hand = new;
+                changed = true;
+            }
+            if let Some((e, _)) = &mut wield.belt
+                && *e == old
+            {
+                *e = new;
+                changed = true;
+            }
+            if let Some((e, _)) = &mut wield.rest
+                && *e == old
+            {
+                *e = new;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// `sheet`'s weapons in `arms`, each hung from the hand it is held in
     /// (`hands`).
     pub fn new(

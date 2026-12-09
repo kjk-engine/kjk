@@ -126,6 +126,12 @@ pub const STANCE_SETS: &str = "Movie Duels stances";
 pub const DUEL_BARS: &str = "Overhead Stamina bars";
 pub const DUEL_WARNING: &str = "Unblockable warning";
 pub const DUEL_SLOW_MOTION: &str = "Perfect block slow motion";
+pub const DISMEMBERMENT: &str = "Lightsaber dismemberment";
+pub const DISMEMBERMENT_OFF: &str = "Off";
+pub const DISMEMBERMENT_CLASSIC: &str = "Classic";
+pub const DISMEMBERMENT_FULL: &str = "Full";
+pub const DISMEMBER_HITSTOP: &str = "Dismemberment hit-stop";
+pub const CAMERA_SHAKE: &str = "Combat camera shake";
 pub const HILT: &str = "Hilt";
 pub const STAFF: &str = "Double-bladed hilt";
 pub const HILT_KOTOR: &str = "KOTOR";
@@ -286,6 +292,10 @@ pub const DUEL_WARNING_HELP: &str =
     "Highlights attacks that only a perfect block can stop in red. Advanced rules only.";
 pub const DUEL_SLOW_MOTION_HELP: &str =
     "Slows time briefly after your perfect block. Advanced rules only, and not in co-op.";
+pub const DISMEMBERMENT_HELP: &str = "Controls how often killing slashes slice enemies along the blade's swing plane. Off disables dismemberment; Classic cuts on heavy kills and about one in three ordinary kills; Full cuts on every fast slashing kill.";
+pub const DISMEMBER_HITSTOP_HELP: &str = "Adds a brief impact freeze on heavy dismemberments, decapitations, multi-kills and the final kill of a fight. Solo play only.";
+pub const CAMERA_SHAKE_HELP: &str =
+    "Adds brief camera impact shakes on perfect blocks and lightsaber dismemberments.";
 /// What the sabers' page says of the saber rules while a game runs.
 pub const SABER_RULES_FIXED: &str =
     "The combat rules are chosen before a game starts. Change them from the main menu.";

@@ -230,6 +230,7 @@ pub mod settings;
 pub mod setup;
 pub use settings::{key_bindings, key_rows};
 pub use warmup::LATE_PIPELINE;
+mod sever_fx;
 mod severing;
 pub mod shader_checks;
 pub(crate) mod shader_data;

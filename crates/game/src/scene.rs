@@ -546,8 +546,9 @@ pub(crate) fn placement(placed: &Placed) -> Mat4 {
 pub(crate) fn mesh_usage(
     placed: &Placed,
     part: &asset_odyssey::model::MeshIr,
+    creature: bool,
 ) -> RenderAssetUsages {
-    if part.skin.is_some() || placed.attach.is_some() {
+    if creature || part.skin.is_some() || placed.attach.is_some() {
         RenderAssetUsages::default()
     } else {
         RenderAssetUsages::RENDER_WORLD
@@ -2724,7 +2725,7 @@ impl<'t> Spawner<'t> {
     ) -> Vec<(Entity, AssetId<Mesh>, Handle<OdysseyMaterial>, bool)> {
         let tally = &mut self.tally;
         let textures = &self.textures;
-        let usage = mesh_usage(placed, part);
+        let usage = mesh_usage(placed, part, self.bakes);
         let texture = part
             .texture
             .as_deref()

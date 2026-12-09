@@ -2100,7 +2100,13 @@ pub const SHOW_REPLIES: &str = "game.show_replies";
 /// without it installed (`JA_OWN`). The combat rules' row is greyed while a
 /// session runs (`FIXED_IN_SESSION`). Targeted blocks are switched off, so
 /// the page has no row for them (`Settings::targeted_blocks`).
-const SABERS: [Line; 10] = [
+const DISMEMBERMENT_VALUES: &[(&str, &str)] = &[
+    ("full", strings::DISMEMBERMENT_FULL),
+    ("classic", strings::DISMEMBERMENT_CLASSIC),
+    ("off", strings::DISMEMBERMENT_OFF),
+];
+
+const SABERS: [Line; 13] = [
     stepped(
         strings::SABER_RULES,
         strings::SABER_RULES_HELP,
@@ -2152,6 +2158,22 @@ const SABERS: [Line; 10] = [
         Values::Percents(&DAMAGE_PERCENTS, DAMAGE_NORMAL),
     ),
     ticked_on_by(JOIN_TALKS, strings::JOIN_TALKS, strings::JOIN_TALKS_HELP),
+    stepped(
+        strings::DISMEMBERMENT,
+        strings::DISMEMBERMENT_HELP,
+        "game.dismemberment",
+        Values::Named(DISMEMBERMENT_VALUES),
+    ),
+    ticked_on_by(
+        "game.dismember_hitstop",
+        strings::DISMEMBER_HITSTOP,
+        strings::DISMEMBER_HITSTOP_HELP,
+    ),
+    ticked_on_by(
+        "game.camera_shake",
+        strings::CAMERA_SHAKE,
+        strings::CAMERA_SHAKE_HELP,
+    ),
 ];
 
 /// A stepped row of kjk's own, with its name and its help.

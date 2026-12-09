@@ -3113,24 +3113,51 @@ impl Cast {
         Some(&self.members.get(&id)?.as_ref()?.figure)
     }
 
-    /// Every character's body that may be drawn, for its shadow: the root,
-    /// its model in the scene's models, the node entities, the ragdoll it
-    /// is fitted with, and the ragdoll's parts that a cut took off
+    /// Returns all currently equipped weapon model root entities on character `id`
+    /// so planar dismemberment skips slicing held/stowed weapons.
+    pub fn weapon_roots(&self, id: SimId) -> Vec<Entity> {
+        self.holdings
+            .wielded(id)
+            .map(|w| w.weapon_roots().collect())
+            .unwrap_or_else(Vec::new)
+    }
+
+    /// Returns `(hand_node, [end_a, end_b], radius)` in hand-node space for each
+    /// weapon currently held in hand on character `id`, for ragdoll floor collision.
+    pub fn held_weapon_capsules(&self, id: SimId) -> Vec<(Entity, [Vec3; 2], f32)> {
+        self.holdings
+            .wielded(id)
+            .map(weapons::Wielded::held_weapon_capsules)
+            .unwrap_or_else(Vec::new)
+    }
+
+    /// Rebinds any held/stowed weapon anchor on character `id` from `old` to
+    /// `new` (e.g. a severed `+`-side hand sibling entity).
+    pub fn rebind_weapon_node(&mut self, id: SimId, old: Entity, new: Entity) -> bool {
+        self.holdings
+            .wielded_mut(id)
+            .is_some_and(|w| w.rebind_node(old, new))
+    }
+
+    /// Every character's body that may be drawn, for its shadow: the sim id,
+    /// the root, its model in the scene's models, the node entities, the
+    /// ragdoll it is fitted with, and the ragdoll's parts that a cut took off
     /// (`Ragdolls::severed`). A disguised character gives both its bodies,
     /// and only the one shown casts. Only the body that fell can be cut.
     pub fn shadow_bodies(
         &self,
-    ) -> impl Iterator<Item = (Entity, usize, &[Entity], Option<&Doll>, u64)> {
+    ) -> impl Iterator<Item = (Option<SimId>, Entity, usize, &[Entity], Option<&Doll>, u64)> {
         self.members
             .iter()
             .filter_map(|(&id, member)| Some((id, member.as_ref()?)))
             .flat_map(|(id, member)| {
                 let severed = self.ragdolls.severed(id);
-                std::iter::once((&member.body, severed))
-                    .chain(member.own.iter().map(|own| (own, 0)))
+                std::iter::once((Some(id), &member.body, severed))
+                    .chain(member.own.iter().map(|own| (None, own, 0)))
             })
-            .map(|(body, severed)| {
+            .map(|(id, body, severed)| {
                 (
+                    id,
                     body.root,
                     body.model,
                     body.nodes.as_slice(),
@@ -4874,7 +4901,8 @@ impl Cast {
             .update((&dying, &self.bolt_hits), (level, history), ms);
         for (id, sever) in self.ragdolls.severed.drain(..) {
             if let Some(Some(member)) = self.members.get(&id) {
-                self.cuts.push((member.body.nodes.clone(), sever));
+                self.cuts
+                    .push((member.body.root, member.body.nodes.clone(), sever));
             }
         }
         let fallen = self.members.iter().filter_map(|(&id, member)| {

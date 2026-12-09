@@ -4598,7 +4598,7 @@ pub(super) fn saber_options() -> Vec<Check> {
             })
             .collect()
     };
-    let rows = |rows: [(&str, bool, bool, bool); 10]| {
+    let rows = |rows: [(&str, bool, bool, bool); 13]| {
         rows.map(|(words, checked, unmarked, greyed)| {
             (words.to_string(), checked, unmarked, greyed)
         })
@@ -4652,13 +4652,16 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Damage taken by party: 100%", false, true, false),
         ("Damage taken by enemies: 100%", false, true, false),
         ("Join nearby conversations", true, false, false),
+        ("Lightsaber dismemberment: Full", false, true, false),
+        ("Dismemberment hit-stop", true, false, false),
+        ("Combat camera shake", true, false, false),
     ]);
     // Only the damage rows have minus and plus arrows.
     let arrows: Vec<bool> = option_rows(&page, &with)
         .iter()
         .map(|row| row.arrows)
         .collect();
-    let activated: Vec<_> = (0..10)
+    let activated: Vec<_> = (0..13)
         .flat_map(|row| on_row(&with, row, Key::Activate))
         .collect();
     let wanted = set(&[
@@ -4672,6 +4675,9 @@ pub(super) fn saber_options() -> Vec<Check> {
         (DAMAGE_PARTY, "150"),
         (DAMAGE_ENEMIES, "150"),
         (JOIN_TALKS, "false"),
+        ("game.dismemberment", "classic"),
+        ("game.dismember_hitstop", "false"),
+        ("game.camera_shake", "false"),
     ]);
     let back = [
         on_row(&with, 0, Key::Left),
@@ -4695,6 +4701,9 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Damage taken by party: 100%", false, true, false),
         ("Damage taken by enemies: 100%", false, true, false),
         ("Join nearby conversations", true, false, false),
+        ("Lightsaber dismemberment: Full", false, true, false),
+        ("Dismemberment hit-stop", true, false, false),
+        ("Combat camera shake", true, false, false),
     ]);
     let both_offered = [on_row(&bare, 0, Key::Activate), on_row(&bare, 0, Key::Left)].concat();
     let still = on_row(&bare, 6, Key::Activate);
@@ -4775,7 +4784,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("only the two damage rows have arrows: {arrows:?}"),
-                arrows == [[false; 7].as_slice(), &[true; 2], &[false]].concat(),
+                arrows == [[false; 7].as_slice(), &[true; 2], &[false; 4]].concat(),
             )
         })
         .and_then(|()| {

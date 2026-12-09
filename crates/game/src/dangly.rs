@@ -387,6 +387,11 @@ pub struct Dangly {
 }
 
 impl Dangly {
+    /// Latest local-space animated vertex positions (for baking into a sliced mesh).
+    pub(crate) fn shown(&self) -> &[Vec3] {
+        &self.shown
+    }
+
     pub fn new(ir: &DanglyIr, Slotted { mesh, first, shown }: Slotted) -> Dangly {
         let rest: Vec<Vec3> = ir.rest.iter().copied().map(Vec3::from_array).collect();
         Dangly {

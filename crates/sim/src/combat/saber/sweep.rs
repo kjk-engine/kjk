@@ -596,6 +596,19 @@ impl Swing {
         ending: bool,
         book: &rules::RuleBook,
     ) -> Vec<Delivery> {
+        self.due_with_early(now, ending, book, |_, _| false)
+    }
+
+    /// [`Swing::due_with_rules`], also allowing contacts still in progress to
+    /// deliver immediately when `early(contact, share)` returns `true` (e.g.,
+    /// an already-lethal saber pass crossing the target's centerline).
+    pub fn due_with_early(
+        &mut self,
+        now: u64,
+        ending: bool,
+        book: &rules::RuleBook,
+        mut early: impl FnMut(&Contact, u16) -> bool,
+    ) -> Vec<Delivery> {
         let (cadence_ms, pay) = (self.cadence_ms, self.pay_with_rules(book));
         let gap_ms = if pay.several {
             book.sabers.sweep.pass_gap_ms
@@ -604,15 +617,26 @@ impl Swing {
         };
         let mut out = Vec::new();
         for contact in self.contacts.iter_mut().flatten() {
-            if !ending && contact.touched_ms + gap_ms >= now {
-                continue;
-            }
+            let left = ending || contact.touched_ms + gap_ms < now;
             let due = contact.due_share_with_rules(pay, book);
-            contact.pending = 0.0;
             let Some(share) = due else {
+                if left {
+                    contact.pending = 0.0;
+                }
                 continue;
             };
-            contact.delivered += share;
+            let is_early = !left && early(contact, share);
+            if !left && !is_early {
+                continue;
+            }
+            contact.pending = 0.0;
+            // On a single-swing early lethal delivery, spend the swing's full
+            // budget so the same swing can never double-hit if a hook reduces damage.
+            contact.delivered = if is_early && !pay.several {
+                pay.budget
+            } else {
+                contact.delivered.saturating_add(share)
+            };
             out.push(Delivery {
                 victim: contact.victim,
                 share,

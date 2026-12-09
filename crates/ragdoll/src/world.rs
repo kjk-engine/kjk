@@ -10,6 +10,7 @@ use rapier3d::prelude::*;
 
 use crate::Frame;
 use crate::body::{Joint, JointKind, Part, Solid, Template};
+use crate::slice::{Side, SlicePlane};
 
 /// The physics step (s): 120 a second.
 const STEP: f32 = 1.0 / 120.0;
@@ -177,12 +178,62 @@ fn shared(a: (&Mass, Quat), b: (&Mass, Quat), axis: Vec3) -> f32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Id(u32);
 
+/// How an original template part was partitioned by [`World::slice`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartSplit {
+    Neg,
+    Pos,
+    Split { neg_body: usize, pos_body: usize },
+}
+
+/// Summary returned by [`World::slice`] describing the dual-half ragdoll partition.
+#[derive(Debug, Clone)]
+pub struct SliceResult {
+    /// Per original template part: whether it stays on `-`, moves to `+`, or split into both.
+    pub part_split: Vec<PartSplit>,
+    /// Per original template part: `(neg_body_idx, pos_body_idx)`.
+    pub part_bodies: Vec<(Option<usize>, Option<usize>)>,
+    /// Per template rider: `(live_body_idx, side)`.
+    pub rider_bodies: Vec<(usize, Side)>,
+    /// `true` when the cut separated the pelvis from the chest (legs should buckle fast).
+    pub separated_pelvis_from_chest: bool,
+    /// `true` for high-impact cuts (torso/waist bisection, decapitation, or heavy piece).
+    pub heavy_bisection: bool,
+    /// Number of disconnected `+`-side islands created.
+    pub pos_islands: usize,
+    /// Per live Rapier body index `0..total_bodies`: connected-component island ID
+    /// (`0` for `-`-side bodies, `1..` for each independent `+`-side island).
+    pub body_islands: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+struct BodyMeta {
+    orig_part: usize,
+    side: Side,
+    island: u8,
+    solid: Solid,
+    grace_until_step: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveJoint {
+    parent_body: usize,
+    child_body: usize,
+    handle: ImpulseJointHandle,
+    hung: Joint,
+}
+
 struct Ragdoll {
     template: Arc<Template>,
     bodies: Vec<RigidBodyHandle>,
     masses: Vec<Mass>,
+    body_meta: Vec<BodyMeta>,
+    /// Each original part's `(neg_body, pos_body)` indices in `bodies`.
+    part_bodies: Vec<(Option<usize>, Option<usize>)>,
+    /// Per template rider: `(live_body_idx, side)`.
+    rider_bodies: Vec<(usize, Side)>,
     /// Each body's target (world) and the target's linear and angular
-    /// velocity, and when they were set (s).
+    /// velocity, and when they were set (s) — indexed by original template part.
     targets: Vec<Frame>,
     moving: Vec<(Vec3, Vec3)>,
     targets_at: Option<f64>,
@@ -197,18 +248,24 @@ struct Ragdoll {
     slow_for: f32,
     /// How long it has been let go and awake (s).
     limp_for: f32,
-    /// Each part's joint to its parent, while the joint holds.
-    joints: Vec<Option<ImpulseJointHandle>>,
-    /// Each part's joint as it was hung, after `eased`.
-    hung: Vec<Option<Joint>>,
-    /// The parts cut off the body (bit per part): limp, and touching what
-    /// they were cut from.
-    cut_off: u64,
+    /// Live impulse joints between bodies in `bodies`.
+    active_joints: Vec<ActiveJoint>,
+    /// Physics step counter for inter-island grace-period collision filtering.
+    step_count: u32,
+    /// Whether this ragdoll has been planar-sliced.
+    sliced: bool,
 }
 
 impl Ragdoll {
     fn cut(&self, part: usize) -> bool {
-        self.cut_off & 1 << part != 0
+        self.part_bodies
+            .get(part)
+            .is_some_and(|&(neg, pos)| neg.is_none() && pos.is_some())
+            || self.body_meta.get(part).is_some_and(|m| m.island != 0)
+    }
+
+    fn body_is_cut(&self, body_idx: usize) -> bool {
+        self.body_meta.get(body_idx).is_some_and(|m| m.island != 0)
     }
 }
 
@@ -236,7 +293,8 @@ impl Default for World {
     }
 }
 
-/// Which pairs collide: a ragdoll's own parts only as its template says.
+/// Which pairs collide: a ragdoll's own parts only as its template says,
+/// and separated islands collide after a brief anti-pop grace period.
 struct Touching<'a>(&'a [Option<Ragdoll>]);
 
 impl PhysicsHooks for Touching<'_> {
@@ -247,8 +305,13 @@ impl PhysicsHooks for Touching<'_> {
             return Some(SolverFlags::COMPUTE_RIGID_IMPULSES);
         }
         let ragdoll = self.0.get((a >> 8) as usize)?.as_ref()?;
-        let (a, b) = ((a & 0xff) as usize, (b & 0xff) as usize);
-        (ragdoll.cut(a) != ragdoll.cut(b) || ragdoll.template.touches(a, b))
+        let (ia, ib) = ((a & 0xff) as usize, (b & 0xff) as usize);
+        let (ma, mb) = (ragdoll.body_meta.get(ia)?, ragdoll.body_meta.get(ib)?);
+        if ma.island != mb.island {
+            let grace = ma.grace_until_step.max(mb.grace_until_step);
+            return (ragdoll.step_count >= grace).then_some(SolverFlags::COMPUTE_RIGID_IMPULSES);
+        }
+        (ma.orig_part != mb.orig_part && ragdoll.template.touches(ma.orig_part, mb.orig_part))
             .then_some(SolverFlags::COMPUTE_RIGID_IMPULSES)
     }
 }
@@ -385,8 +448,9 @@ impl World {
             .unwrap_or(self.ragdolls.len());
         let mut bodies: Vec<RigidBodyHandle> = Vec::with_capacity(template.parts.len());
         let mut masses = Vec::with_capacity(template.parts.len());
-        let mut joints = Vec::with_capacity(template.parts.len());
-        let mut hung = Vec::with_capacity(template.parts.len());
+        let mut body_meta = Vec::with_capacity(template.parts.len());
+        let mut part_bodies = Vec::with_capacity(template.parts.len());
+        let mut active_joints = Vec::with_capacity(template.parts.len());
         for (index, (part, place)) in template.parts.iter().zip(places).enumerate() {
             let held = settled && self.buried(part, *place, top);
             let body = if held {
@@ -401,19 +465,7 @@ impl World {
                 .angular_damping(ANGULAR_DAMPING)
                 .ccd_enabled(true);
             let part_mass = part.mass * template.mass;
-            let (shape, at) = match part.solid {
-                Solid::Capsule {
-                    ends: [a, b],
-                    radius,
-                } => (
-                    ColliderBuilder::capsule_from_endpoints(vector(a), vector(b), radius),
-                    pose(Frame::IDENTITY),
-                ),
-                Solid::Cuboid { centre, turn, half } => (
-                    ColliderBuilder::cuboid(half.x, half.y, half.z),
-                    pose(Frame::new(centre, turn)),
-                ),
-            };
+            let (shape, at) = collider_of(&part.solid);
             let mass = Mass::of(part_mass, &part.solid);
             // Rapier takes a collider's mass properties in the collider's
             // own frame.
@@ -426,44 +478,34 @@ impl World {
                 .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS);
             let (handle, _) = self.physics.insert(body, collider);
             masses.push(mass);
+            body_meta.push(BodyMeta {
+                orig_part: index,
+                side: Side::Neg,
+                island: 0,
+                solid: part.solid,
+                grace_until_step: 0,
+            });
+            part_bodies.push((Some(index), None));
             let joint = part
                 .parent
                 .zip(part.joint)
                 .map(|(parent, joint)| eased(joint, (places[parent], *place)));
-            hung.push(joint);
             if let (Some(parent), Some(joint)) = (part.parent, joint) {
-                let data = match joint.kind {
-                    JointKind::Ball { cone, twist } => {
-                        let ball = GenericJointBuilder::new(JointAxesMask::LOCKED_SPHERICAL_AXES)
-                            .coupled_axes(JointAxesMask::ANG_Y | JointAxesMask::ANG_Z)
-                            .limits(JointAxis::AngY, [0.0, cone])
-                            .limits(JointAxis::AngZ, [0.0, cone]);
-                        if wide(cone) {
-                            ball
-                        } else {
-                            ball.limits(JointAxis::AngX, [-twist, twist])
-                        }
-                    }
-                    JointKind::Hinge { max } => {
-                        GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
-                            .limits(JointAxis::AngX, [0.0, max])
-                    }
-                };
-                let data = data
-                    .local_frame1(pose(joint.on_parent))
-                    .local_frame2(pose(joint.on_child))
-                    .contacts_enabled(false)
-                    .build();
-                joints.push(Some(self.physics.insert_impulse_joint(
-                    bodies[parent],
-                    handle,
-                    data,
-                )));
-            } else {
-                joints.push(None);
+                let joint_handle = insert_joint(&mut self.physics, bodies[parent], handle, joint);
+                active_joints.push(ActiveJoint {
+                    parent_body: parent,
+                    child_body: index,
+                    handle: joint_handle,
+                    hung: joint,
+                });
             }
             bodies.push(handle);
         }
+        let rider_bodies = template
+            .riders
+            .iter()
+            .map(|r| (r.part, Side::Neg))
+            .collect();
         let ragdoll = Ragdoll {
             targets: places.to_vec(),
             moving: vec![(thrown(velocity), Vec3::ZERO); places.len()],
@@ -473,13 +515,16 @@ impl World {
             template,
             bodies,
             masses,
+            body_meta,
+            part_bodies,
+            rider_bodies,
             muscles: Muscles::LIMP,
             still: None,
             slow_for: 0.0,
             limp_for: 0.0,
-            joints,
-            hung,
-            cut_off: 0,
+            active_joints,
+            step_count: 0,
+            sliced: false,
         };
         if slot == self.ragdolls.len() {
             self.ragdolls.push(Some(ragdoll));
@@ -694,44 +739,702 @@ impl World {
         else {
             return false;
         };
-        // A part already cut, or hanging from one, keeps its joint.
         if ragdoll.cut(part) {
             return false;
         }
-        let Some(joint) = ragdoll.joints.get_mut(part).and_then(Option::take) else {
+        let Some(joint_idx) = ragdoll
+            .active_joints
+            .iter()
+            .position(|j| j.child_body == part)
+        else {
             return false;
         };
-        self.physics.remove_impulse_joint(joint);
-        // The parts below: those whose chain of parents reaches it.
+        let removed = ragdoll.active_joints.swap_remove(joint_idx);
+        self.physics.remove_impulse_joint(removed.handle);
         let parts = &ragdoll.template.parts;
-        let mut loose = 0u64;
+        let next_island = ragdoll
+            .body_meta
+            .iter()
+            .map(|m| m.island)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let mut loose = Vec::new();
         for index in 0..parts.len() {
             let mut at = Some(index);
             while let Some(p) = at {
                 if p == part {
-                    loose |= 1 << index;
+                    loose.push(index);
                     break;
                 }
                 at = parts[p].parent;
             }
         }
-        ragdoll.cut_off |= loose;
+        for &idx in &loose {
+            if let Some(meta) = ragdoll.body_meta.get_mut(idx) {
+                meta.side = Side::Pos;
+                meta.island = next_island;
+            }
+            if let Some(pb) = ragdoll.part_bodies.get_mut(idx) {
+                *pb = (None, Some(idx));
+            }
+        }
+        for (ri, rider) in ragdoll.template.riders.iter().enumerate() {
+            if loose.contains(&rider.part) {
+                ragdoll.rider_bodies[ri] = (rider.part, Side::Pos);
+            }
+        }
         let Some(body) = self.physics.bodies.get_mut(ragdoll.bodies[part]) else {
             return true;
         };
         body.apply_impulse_at_point(vector(impulse), vector(point), true);
         body.apply_torque_impulse(vector(spin), true);
-        // The limb and all that hangs on it moved on together.
         let shift = vector(vec3(body.linvel()) * ahead);
-        for (index, &handle) in ragdoll.bodies.iter().enumerate() {
-            if loose & 1 << index != 0
-                && let Some(body) = self.physics.bodies.get_mut(handle)
-            {
+        for &idx in &loose {
+            if let Some(body) = self.physics.bodies.get_mut(ragdoll.bodies[idx]) {
                 let to = body.translation() + shift;
                 body.set_translation(to, true);
             }
         }
         true
+    }
+
+    /// Slices the ragdoll along an arbitrary 3D Game-Z-up [`SlicePlane`],
+    /// splitting any straddling capsules or cuboids into independent `-` and
+    /// `+` Rapier bodies, rewiring same-side joints so both halves remain
+    /// articulated, classifying `Template::auto` riders, and launching each
+    /// disconnected `+`-side island with weighty blade-aligned momentum.
+    pub fn slice(
+        &mut self,
+        id: Id,
+        plane: SlicePlane,
+        blade_axis: Vec3,
+        swing_vel: Vec3,
+        ahead: f32,
+    ) -> Option<SliceResult> {
+        let slot = id.0 as usize;
+        let ragdoll = self.ragdolls.get_mut(slot).and_then(Option::as_mut)?;
+        if ragdoll.sliced || plane.normal.length_squared() < 0.5 {
+            return None;
+        }
+        let template = ragdoll.template.clone();
+        let n_parts = template.parts.len();
+        let places: Vec<Frame> = (0..n_parts)
+            .map(|i| {
+                let b = self.physics.bodies.get(ragdoll.bodies[i])?;
+                Some(frame(b.position()))
+            })
+            .collect::<Option<Vec<_>>>()?;
+
+        let (friction, bounce) = template.material.surface();
+        let mut part_split = vec![PartSplit::Neg; n_parts];
+        let mut part_bodies: Vec<(Option<usize>, Option<usize>)> = vec![(None, None); n_parts];
+        let mut any_neg = false;
+        let mut any_pos = false;
+
+        // First classify every part solid against the plane.
+        let mut classes = Vec::with_capacity(n_parts);
+        for (i, part) in template.parts.iter().enumerate() {
+            let class = classify_and_split_solid(&part.solid, places[i], plane);
+            match class {
+                SolidClass::Neg => any_neg = true,
+                SolidClass::Pos => any_pos = true,
+                SolidClass::Split { .. } => {
+                    any_neg = true;
+                    any_pos = true;
+                }
+            }
+            classes.push(class);
+        }
+        if !any_neg || !any_pos {
+            return None;
+        }
+
+        // Apply solid splits & spawn new `+`-side Rapier bodies for straddling parts.
+        for (i, class) in classes.into_iter().enumerate() {
+            let orig_mass = template.parts[i].mass * template.mass;
+            match class {
+                SolidClass::Neg => {
+                    part_split[i] = PartSplit::Neg;
+                    part_bodies[i] = (Some(i), None);
+                    ragdoll.body_meta[i].side = Side::Neg;
+                }
+                SolidClass::Pos => {
+                    part_split[i] = PartSplit::Pos;
+                    part_bodies[i] = (None, Some(i));
+                    ragdoll.body_meta[i].side = Side::Pos;
+                }
+                SolidClass::Split {
+                    neg_solid,
+                    pos_solid,
+                    neg_frac,
+                } => {
+                    if ragdoll.bodies.len() >= 254 {
+                        // Safety cap for 8-bit body index in Rapier user_data.
+                        if neg_frac >= 0.5 {
+                            part_split[i] = PartSplit::Neg;
+                            part_bodies[i] = (Some(i), None);
+                            ragdoll.body_meta[i].side = Side::Neg;
+                        } else {
+                            part_split[i] = PartSplit::Pos;
+                            part_bodies[i] = (None, Some(i));
+                            ragdoll.body_meta[i].side = Side::Pos;
+                        }
+                        continue;
+                    }
+                    let neg_mass_kg = (orig_mass * neg_frac).max(0.4);
+                    let pos_mass_kg = (orig_mass * (1.0 - neg_frac)).max(0.4);
+                    let neg_mass = Mass::of(neg_mass_kg, &neg_solid);
+                    let pos_mass = Mass::of(pos_mass_kg, &pos_solid);
+
+                    // Replace `-` body's collider shape & mass properties in place.
+                    let neg_handle = ragdoll.bodies[i];
+                    let (old_linvel, old_angvel) = self
+                        .physics
+                        .bodies
+                        .get(neg_handle)
+                        .map_or((Vec3::ZERO, Vec3::ZERO), |b| {
+                            (vec3(b.linvel()), vec3(b.angvel()))
+                        });
+                    if let Some(body) = self.physics.bodies.get(neg_handle) {
+                        let old_colliders: Vec<ColliderHandle> = body.colliders().to_vec();
+                        for ch in old_colliders {
+                            self.physics.remove_collider(ch);
+                        }
+                    }
+                    let (neg_shape, neg_at) = collider_of(&neg_solid);
+                    let neg_col = neg_shape
+                        .position(neg_at)
+                        .mass_properties(neg_mass.props.transform_by(&neg_at.inverse()))
+                        .friction(friction)
+                        .restitution(bounce)
+                        .user_data((slot as u128) << 8 | i as u128)
+                        .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS);
+                    self.physics.insert_collider(neg_col, Some(neg_handle));
+                    ragdoll.masses[i] = neg_mass;
+                    ragdoll.body_meta[i].solid = neg_solid;
+                    ragdoll.body_meta[i].side = Side::Neg;
+
+                    // Spawn new dynamic `+` body at the same frame.
+                    let pos_idx = ragdoll.bodies.len();
+                    let pos_body = RigidBodyBuilder::dynamic()
+                        .pose(pose(places[i]))
+                        .linvel(vector(old_linvel))
+                        .angvel(vector(old_angvel))
+                        .linear_damping(LINEAR_DAMPING)
+                        .angular_damping(ANGULAR_DAMPING)
+                        .ccd_enabled(true);
+                    let (pos_shape, pos_at) = collider_of(&pos_solid);
+                    let pos_col = pos_shape
+                        .position(pos_at)
+                        .mass_properties(pos_mass.props.transform_by(&pos_at.inverse()))
+                        .friction(friction)
+                        .restitution(bounce)
+                        .user_data((slot as u128) << 8 | pos_idx as u128)
+                        .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS);
+                    let (pos_handle, _) = self.physics.insert(pos_body, pos_col);
+                    ragdoll.bodies.push(pos_handle);
+                    ragdoll.masses.push(pos_mass);
+                    ragdoll.body_meta.push(BodyMeta {
+                        orig_part: i,
+                        side: Side::Pos,
+                        island: 1,
+                        solid: pos_solid,
+                        grace_until_step: 0,
+                    });
+                    part_split[i] = PartSplit::Split {
+                        neg_body: i,
+                        pos_body: pos_idx,
+                    };
+                    part_bodies[i] = (Some(i), Some(pos_idx));
+                }
+            }
+        }
+
+        // Rewire impulse joints: keep same-side joints whose anchor lies on that side.
+        // When a vertical/steep cleave splits BOTH parent and child laterally near the
+        // joint anchor, rewire the joint on BOTH `-` and `+` sides so both halves stay
+        // articulated as coherent left/right halves instead of exploding apart.
+        const DUAL_JOINT_BAND: f32 = 0.06;
+        let old_joints = std::mem::take(&mut ragdoll.active_joints);
+        for old in old_joints {
+            self.physics.remove_impulse_joint(old.handle);
+            let orig_p = ragdoll.body_meta[old.parent_body].orig_part;
+            let orig_c = ragdoll.body_meta[old.child_body].orig_part;
+            let anchor_w = places[orig_p].then(old.hung.on_parent).translation;
+            let anchor_d = plane.signed_distance(anchor_w);
+            let both_split = part_bodies[orig_p].0.is_some()
+                && part_bodies[orig_p].1.is_some()
+                && part_bodies[orig_c].0.is_some()
+                && part_bodies[orig_c].1.is_some();
+            if both_split && anchor_d.abs() <= DUAL_JOINT_BAND {
+                for (pb, cb) in [
+                    (
+                        part_bodies[orig_p].0.unwrap(),
+                        part_bodies[orig_c].0.unwrap(),
+                    ),
+                    (
+                        part_bodies[orig_p].1.unwrap(),
+                        part_bodies[orig_c].1.unwrap(),
+                    ),
+                ] {
+                    let handle = insert_joint(
+                        &mut self.physics,
+                        ragdoll.bodies[pb],
+                        ragdoll.bodies[cb],
+                        old.hung,
+                    );
+                    ragdoll.active_joints.push(ActiveJoint {
+                        parent_body: pb,
+                        child_body: cb,
+                        handle,
+                        hung: old.hung,
+                    });
+                }
+                continue;
+            }
+            let anchor_side = if anchor_d >= 0.0 {
+                Side::Pos
+            } else {
+                Side::Neg
+            };
+            let p_body = match anchor_side {
+                Side::Neg => part_bodies[orig_p].0,
+                Side::Pos => part_bodies[orig_p].1,
+            };
+            let c_body = match anchor_side {
+                Side::Neg => part_bodies[orig_c].0,
+                Side::Pos => part_bodies[orig_c].1,
+            };
+            if let (Some(pb), Some(cb)) = (p_body, c_body) {
+                let handle = insert_joint(
+                    &mut self.physics,
+                    ragdoll.bodies[pb],
+                    ragdoll.bodies[cb],
+                    old.hung,
+                );
+                ragdoll.active_joints.push(ActiveJoint {
+                    parent_body: pb,
+                    child_body: cb,
+                    handle,
+                    hung: old.hung,
+                });
+            }
+        }
+
+        // Classify Template::auto riders against the plane.
+        let mut rider_bodies = Vec::with_capacity(template.riders.len());
+        for rider in &template.riders {
+            let world_at = places[rider.part].then(rider.on_part).translation;
+            let side = if plane.signed_distance(world_at) >= 0.0 {
+                Side::Pos
+            } else {
+                Side::Neg
+            };
+            let chosen = match side {
+                Side::Neg => part_bodies[rider.part]
+                    .0
+                    .map(|b| (b, Side::Neg))
+                    .or_else(|| part_bodies[rider.part].1.map(|b| (b, Side::Pos))),
+                Side::Pos => part_bodies[rider.part]
+                    .1
+                    .map(|b| (b, Side::Pos))
+                    .or_else(|| part_bodies[rider.part].0.map(|b| (b, Side::Neg))),
+            }
+            .unwrap_or((rider.part, Side::Neg));
+            rider_bodies.push(chosen);
+        }
+
+        // BFS connected components on BOTH sides to assign islands:
+        // - Primary Neg component (containing pelvis/root if Neg, else heaviest Neg) = 0
+        // - Secondary disconnected Neg components (e.g. a severed arm below a waist cut) = 128, 129, ...
+        // - Pos connected components = 1, 2, ..., 127
+        let total_bodies = ragdoll.bodies.len();
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); total_bodies];
+        for j in &ragdoll.active_joints {
+            adj[j.parent_body].push(j.child_body);
+            adj[j.child_body].push(j.parent_body);
+        }
+        let mut visited = vec![false; total_bodies];
+        let grace = ragdoll.step_count.saturating_add(5);
+        for m in &mut ragdoll.body_meta {
+            m.grace_until_step = grace;
+            if m.side == Side::Neg {
+                m.island = 0;
+            }
+        }
+        let pelvis_idx = template
+            .parts
+            .iter()
+            .position(|p| p.name == "pelvis")
+            .unwrap_or(0);
+        let mut neg_comps: Vec<Vec<usize>> = Vec::new();
+        for start in 0..total_bodies {
+            if visited[start] || ragdoll.body_meta[start].side != Side::Neg {
+                continue;
+            }
+            let mut comp = Vec::new();
+            let mut queue = vec![start];
+            visited[start] = true;
+            while let Some(u) = queue.pop() {
+                comp.push(u);
+                for &v in &adj[u] {
+                    if !visited[v] && ragdoll.body_meta[v].side == Side::Neg {
+                        visited[v] = true;
+                        queue.push(v);
+                    }
+                }
+            }
+            neg_comps.push(comp);
+        }
+        let primary_neg = neg_comps
+            .iter()
+            .position(|c| c.contains(&pelvis_idx))
+            .or_else(|| {
+                neg_comps
+                    .iter()
+                    .enumerate()
+                    .max_by(|(_, a), (_, b)| {
+                        let ma: f32 = a.iter().map(|&i| ragdoll.masses[i].mass).sum();
+                        let mb: f32 = b.iter().map(|&i| ragdoll.masses[i].mass).sum();
+                        ma.total_cmp(&mb)
+                    })
+                    .map(|(i, _)| i)
+            })
+            .unwrap_or(0);
+        let mut extra_neg_id = 128u8;
+        let mut detached_neg_islands: Vec<Vec<usize>> = Vec::new();
+        for (ci, comp) in neg_comps.into_iter().enumerate() {
+            let isl = if ci == primary_neg {
+                0u8
+            } else {
+                let id = extra_neg_id;
+                extra_neg_id = extra_neg_id.saturating_add(1);
+                id
+            };
+            for &b in &comp {
+                ragdoll.body_meta[b].island = isl;
+            }
+            if isl != 0 {
+                detached_neg_islands.push(comp);
+            }
+        }
+        let mut pos_islands: Vec<Vec<usize>> = Vec::new();
+        for start in 0..total_bodies {
+            if visited[start] || ragdoll.body_meta[start].side != Side::Pos {
+                continue;
+            }
+            let island_id = (pos_islands.len() + 1).min(127) as u8;
+            let mut comp = Vec::new();
+            let mut queue = vec![start];
+            visited[start] = true;
+            while let Some(u) = queue.pop() {
+                ragdoll.body_meta[u].island = island_id;
+                comp.push(u);
+                for &v in &adj[u] {
+                    if !visited[v] && ragdoll.body_meta[v].side == Side::Pos {
+                        visited[v] = true;
+                        queue.push(v);
+                    }
+                }
+            }
+            pos_islands.push(comp);
+        }
+
+        // Weighty blade impulses per Pos island (with lateral peel for vertical overhead cleaves).
+        let swing_dir = swing_vel.normalize_or_zero();
+        let vertical_cleave = plane.normal.z.abs() < 0.45 && swing_dir.z < -0.35;
+        let effective_swing = if vertical_cleave {
+            swing_dir.with_z(swing_dir.z.max(-0.18))
+        } else {
+            swing_dir
+        };
+        let (swing_w, normal_w) = if vertical_cleave {
+            (0.35, 0.88)
+        } else {
+            (0.72, 0.42)
+        };
+        let spin_axis = blade_axis
+            .try_normalize()
+            .unwrap_or_else(|| plane.normal.cross(swing_dir).normalize_or_zero());
+        let mut total_pos_mass = 0.0f32;
+        for island in &pos_islands {
+            let mut mass = 0.0f32;
+            let mut com = Vec3::ZERO;
+            for &b in island {
+                if let Some(rigid) = self.physics.bodies.get(ragdoll.bodies[b]) {
+                    let m = ragdoll.masses[b].mass;
+                    let p = frame(rigid.position()).point(ragdoll.body_meta[b].solid.centre());
+                    mass += m;
+                    com += p * m;
+                }
+            }
+            if mass > 1e-4 {
+                com /= mass;
+            }
+            total_pos_mass += mass;
+            // Smooth weight curve: light limbs (<5 kg) zip off briskly; heavy torsos (>12 kg)
+            // cleave heavily and drop/slide under gravity without floating or twisting violently.
+            let heavy_t = ((mass - 4.0) / 12.0).clamp(0.0, 1.0);
+            let speed = 4.6 * (1.0 - heavy_t) + 1.85 * heavy_t;
+            let tumble = 5.2 * (1.0 - heavy_t) + 2.2 * heavy_t;
+            let lift = 0.24 * (1.0 - heavy_t) + 0.05 * heavy_t;
+            let raw_dir = (effective_swing * swing_w + plane.normal * normal_w + Vec3::Z * lift)
+                .try_normalize()
+                .unwrap_or(plane.normal);
+            let mut v_push = raw_dir * speed;
+            // Cap upward pop on heavy pieces so bisected torsos slide/fall naturally.
+            let max_z = 2.0 * (1.0 - heavy_t) + 0.50 * heavy_t;
+            v_push.z = v_push.z.min(max_z);
+            let w_push = spin_axis * tumble;
+            let shift = vector(plane.normal * 0.004 + v_push * ahead.clamp(0.0, 0.03));
+
+            // Apply coherent rigid-body velocity (`v_push + w_push × r`) across all
+            // jointed bodies of the island so limbs tumble smoothly together instead
+            // of fighting their joints in opposite directions.
+            for &b in island {
+                if let Some(rigid) = self.physics.bodies.get_mut(ragdoll.bodies[b]) {
+                    let p = frame(rigid.position()).point(ragdoll.body_meta[b].solid.centre());
+                    let lin = vec3(rigid.linvel()) + v_push + w_push.cross(p - com);
+                    let ang = vec3(rigid.angvel()) + w_push;
+                    rigid.set_linvel(vector(lin), true);
+                    rigid.set_angvel(vector(ang), true);
+                    let to = rigid.translation() + shift;
+                    rigid.set_translation(to, true);
+                }
+            }
+        }
+
+        // Subtle opposing recoil on the primary `-` body (`island == 0`), plus clean
+        // separation + tumble on any detached secondary `-` limbs (`island >= 128`,
+        // such as a severed forearm hanging below a horizontal torso slice).
+        let recoil_speed = if vertical_cleave { 0.95 } else { 0.45 };
+        let neg_recoil =
+            (-plane.normal * recoil_speed).with_z((-plane.normal.z * recoil_speed).max(-0.15));
+        for b in 0..total_bodies {
+            if ragdoll.body_meta[b].side == Side::Neg
+                && ragdoll.body_meta[b].island == 0
+                && let Some(rigid) = self.physics.bodies.get_mut(ragdoll.bodies[b])
+            {
+                let lin = vec3(rigid.linvel()) + neg_recoil;
+                rigid.set_linvel(vector(lin), true);
+            }
+        }
+        for island in &detached_neg_islands {
+            let mut mass = 0.0f32;
+            let mut com = Vec3::ZERO;
+            for &b in island {
+                if let Some(rigid) = self.physics.bodies.get(ragdoll.bodies[b]) {
+                    let m = ragdoll.masses[b].mass;
+                    let p = frame(rigid.position()).point(ragdoll.body_meta[b].solid.centre());
+                    mass += m;
+                    com += p * m;
+                }
+            }
+            if mass > 1e-4 {
+                com /= mass;
+            }
+            let v_sep = (-plane.normal * 0.75 + effective_swing * 0.45).with_z(-0.25);
+            let w_sep = -spin_axis * 2.8;
+            let shift = vector(-plane.normal * 0.004);
+            for &b in island {
+                if let Some(rigid) = self.physics.bodies.get_mut(ragdoll.bodies[b]) {
+                    let p = frame(rigid.position()).point(ragdoll.body_meta[b].solid.centre());
+                    let lin = vec3(rigid.linvel()) + v_sep + w_sep.cross(p - com);
+                    let ang = vec3(rigid.angvel()) + w_sep;
+                    rigid.set_linvel(vector(lin), true);
+                    rigid.set_angvel(vector(ang), true);
+                    let to = rigid.translation() + shift;
+                    rigid.set_translation(to, true);
+                }
+            }
+        }
+
+        // Check whether pelvis was separated from chest or vertically bisected (legs buckle quickly).
+        let chest_idx = template
+            .parts
+            .iter()
+            .position(|p| p.name == "chest")
+            .or_else(|| template.parts.iter().position(|p| p.name == "belly"));
+        let pelvis_split =
+            part_bodies[pelvis_idx].0.is_some() && part_bodies[pelvis_idx].1.is_some();
+        let separated_pelvis_from_chest = pelvis_split
+            || chest_idx.is_some_and(|ci| {
+                part_bodies[pelvis_idx].0.is_some()
+                    && (part_bodies[ci].0.is_none() || part_bodies[ci].1.is_some())
+            });
+        let head_severed = template
+            .parts
+            .iter()
+            .position(|p| p.name == "head")
+            .is_some_and(|hi| part_bodies[hi].1.is_some());
+        let heavy_bisection = separated_pelvis_from_chest || head_severed || total_pos_mass >= 5.0;
+
+        let body_islands: Vec<u8> = ragdoll.body_meta.iter().map(|m| m.island).collect();
+        ragdoll.part_bodies = part_bodies.clone();
+        ragdoll.rider_bodies = rider_bodies.clone();
+        ragdoll.sliced = true;
+
+        Some(SliceResult {
+            part_split,
+            part_bodies,
+            rider_bodies,
+            separated_pelvis_from_chest,
+            heavy_bisection,
+            pos_islands: pos_islands.len(),
+            body_islands,
+        })
+    }
+
+    /// Whether ragdoll `id` has already been planar-sliced.
+    pub fn is_sliced(&self, id: Id) -> bool {
+        self.ragdolls
+            .get(id.0 as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|r| r.sliced)
+    }
+
+    /// Attaches an auxiliary zero-mass collider (e.g. a held weapon capsule)
+    /// to the live rigid body for `(orig_part, side)` so held guns and blades
+    /// collide with the floor and walls instead of clipping underground.
+    pub fn add_extra_solid(&mut self, id: Id, orig_part: usize, side: Side, solid: Solid) {
+        let slot = id.0 as usize;
+        let Some(ragdoll) = self.ragdolls.get(slot).and_then(Option::as_ref) else {
+            return;
+        };
+        let Some(&(neg, pos)) = ragdoll.part_bodies.get(orig_part) else {
+            return;
+        };
+        let body_idx = match side {
+            Side::Neg => neg.or(pos),
+            Side::Pos => pos.or(neg),
+        };
+        let Some(body_idx) = body_idx else {
+            return;
+        };
+        let Some(&handle) = ragdoll.bodies.get(body_idx) else {
+            return;
+        };
+        let (friction, bounce) = ragdoll.template.material.surface();
+        let (shape, at) = collider_of(&solid);
+        let collider = shape
+            .position(at)
+            .density(0.0)
+            .friction(friction)
+            .restitution(bounce)
+            .user_data((slot as u128) << 8 | body_idx as u128)
+            .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS);
+        self.physics.insert_collider(collider, Some(handle));
+    }
+
+    /// World-space translation of one representative body per active island
+    /// (for multi-island level triangle gathering so sliding halves never clip
+    /// through stairs or distant floors).
+    pub fn island_roots(&self, id: Id) -> Vec<Vec3> {
+        let Some(ragdoll) = self.ragdolls.get(id.0 as usize).and_then(Option::as_ref) else {
+            return Vec::new();
+        };
+        let mut seen = BTreeSet::new();
+        let mut roots = Vec::new();
+        for (i, meta) in ragdoll.body_meta.iter().enumerate() {
+            if seen.insert(meta.island)
+                && let Some(body) = self.physics.bodies.get(ragdoll.bodies[i])
+            {
+                roots.push(vec3(body.position().translation));
+            }
+        }
+        roots
+    }
+
+    /// Every live body's `(orig_part, side, world_frame)` for dual-half posing.
+    pub fn body_frames(&self, id: Id) -> Option<Vec<(usize, Side, Frame)>> {
+        let ragdoll = self.ragdolls.get(id.0 as usize)?.as_ref()?;
+        ragdoll
+            .bodies
+            .iter()
+            .zip(&ragdoll.body_meta)
+            .map(|(&handle, meta)| {
+                let body = self.physics.bodies.get(handle)?;
+                Some((meta.orig_part, meta.side, frame(body.position())))
+            })
+            .collect()
+    }
+
+    /// Per template rider: `(orig_part, live_body_idx, side, world_frame)`.
+    pub fn rider_frames(&self, id: Id) -> Option<Vec<(usize, Side, Frame)>> {
+        let ragdoll = self.ragdolls.get(id.0 as usize)?.as_ref()?;
+        ragdoll
+            .rider_bodies
+            .iter()
+            .map(|&(body_idx, side)| {
+                let body = self.physics.bodies.get(*ragdoll.bodies.get(body_idx)?)?;
+                let orig_part = ragdoll.body_meta.get(body_idx)?.orig_part;
+                Some((orig_part, side, frame(body.position())))
+            })
+            .collect()
+    }
+
+    /// Every live body's `(island, orig_part, side, world_frame, solid)` for
+    /// dual-half shadow casting.
+    pub fn active_solids(&self, id: Id) -> Vec<(u8, usize, Side, Frame, Solid)> {
+        let Some(ragdoll) = self.ragdolls.get(id.0 as usize).and_then(Option::as_ref) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(ragdoll.bodies.len());
+        for (&handle, meta) in ragdoll.bodies.iter().zip(&ragdoll.body_meta) {
+            if let Some(body) = self.physics.bodies.get(handle) {
+                out.push((
+                    meta.island,
+                    meta.orig_part,
+                    meta.side,
+                    frame(body.position()),
+                    meta.solid,
+                ));
+            }
+        }
+        out
+    }
+
+    /// Fast ray segment hit against the level faces already gathered in this
+    /// world's spatial grid: returns `(hit_point, unit_normal)` in Game Z-up metres.
+    /// Zero heap allocations in the common single-cell ray case (e.g. spark bounces).
+    pub fn ray_hit(&self, from: Vec3, to: Vec3) -> Option<(Vec3, Vec3)> {
+        let margin = Vec3::splat(1e-3);
+        let (low, high) = cells_over([from.min(to) - margin, from.max(to) + margin].into_iter());
+        let mut best: Option<(f32, &[Vec3; 3])> = None;
+        let mut test_idx = |index: u32| {
+            let corners = &self.corners[index as usize];
+            if let Some(share) = crossing(from, to, corners)
+                && best.is_none_or(|(b, _)| share < b)
+            {
+                best = Some((share, corners));
+            }
+        };
+        if low == high {
+            for &idx in &self.wide {
+                test_idx(idx);
+            }
+            if let Some(cell) = self.cells.get(&low) {
+                for &idx in cell {
+                    test_idx(idx);
+                }
+            }
+        } else {
+            for (share, corners) in self.crossings(from, to) {
+                if best.is_none_or(|(b, _)| share < b) {
+                    best = Some((share, corners));
+                }
+            }
+        }
+        let (share, corners) = best?;
+        let hit = from.lerp(to, share);
+        let mut normal = (corners[1] - corners[0])
+            .cross(corners[2] - corners[0])
+            .normalize_or_zero();
+        if normal.dot(to - from) > 0.0 {
+            normal = -normal;
+        }
+        Some((hit, normal))
     }
 
     /// Takes the ragdoll out of the world, its bodies and joints with it:
@@ -761,18 +1464,27 @@ impl World {
             return 0;
         };
         let parts = &ragdoll.template.parts;
-        (0..parts.len())
-            .filter(|&part| parts[part].parent.is_some() && ragdoll.joints[part].is_none())
+        (0..parts.len().min(64))
+            .filter(|&part| {
+                parts[part].parent.is_some()
+                    && !ragdoll
+                        .active_joints
+                        .iter()
+                        .any(|j| ragdoll.body_meta[j.child_body].orig_part == part)
+            })
             .fold(0, |severed, part| severed | 1 << part)
     }
 
-    /// Each body of the ragdoll (world, by part).
+    /// Each original part's primary body (world, by part).
     pub fn places(&self, id: Id) -> Option<Vec<Frame>> {
         let ragdoll = self.ragdolls.get(id.0 as usize)?.as_ref()?;
-        ragdoll
-            .bodies
-            .iter()
-            .map(|&handle| Some(frame(self.physics.bodies.get(handle)?.position())))
+        let n = ragdoll.template.parts.len();
+        (0..n)
+            .map(|i| {
+                Some(frame(
+                    self.physics.bodies.get(ragdoll.bodies[i])?.position(),
+                ))
+            })
             .collect()
     }
 
@@ -801,7 +1513,8 @@ impl World {
         self.behind = (self.behind + seconds.max(0.0)).min(STEP * MAX_STEPS as f32);
         while self.behind >= STEP {
             self.behind -= STEP;
-            for ragdoll in self.ragdolls.iter().flatten() {
+            for ragdoll in self.ragdolls.iter_mut().flatten() {
+                ragdoll.step_count = ragdoll.step_count.wrapping_add(1);
                 if asleep(&self.physics.bodies, ragdoll) {
                     continue;
                 }
@@ -879,17 +1592,44 @@ fn settle(bodies: &mut RigidBodySet, ragdoll: &mut Ragdoll) -> bool {
     ragdoll.limp_for += STEP;
     let slow = slow(bodies, ragdoll);
     ragdoll.slow_for = if slow { ragdoll.slow_for + STEP } else { 0.0 };
-    let (linear, angular) = if slow {
-        RESTING_DAMPING
-    } else {
-        (LINEAR_DAMPING, ANGULAR_DAMPING)
-    };
     let mut places = Vec::with_capacity(ragdoll.bodies.len());
-    for &handle in &ragdoll.bodies {
-        if let Some(body) = bodies.get_mut(handle) {
-            body.set_linear_damping(linear);
-            body.set_angular_damping(angular);
-            places.push(frame(body.position()));
+    if ragdoll.sliced {
+        // Apply resting damping per island so a still-tipping or airborne half
+        // never gets slowed down in mid-air because another island has landed.
+        let mut island_moving = [false; 256];
+        for (idx, &handle) in ragdoll.bodies.iter().enumerate() {
+            if let Some(body) = bodies.get(handle)
+                && (body.linvel().length() >= SLOW || body.angvel().length() >= 0.45)
+            {
+                let isl = usize::from(ragdoll.body_meta[idx].island);
+                island_moving[isl] = true;
+            }
+        }
+        for (idx, &handle) in ragdoll.bodies.iter().enumerate() {
+            let isl = usize::from(ragdoll.body_meta[idx].island);
+            let (linear, angular) = if island_moving[isl] {
+                (LINEAR_DAMPING, ANGULAR_DAMPING)
+            } else {
+                RESTING_DAMPING
+            };
+            if let Some(body) = bodies.get_mut(handle) {
+                body.set_linear_damping(linear);
+                body.set_angular_damping(angular);
+                places.push(frame(body.position()));
+            }
+        }
+    } else {
+        let (linear, angular) = if slow {
+            RESTING_DAMPING
+        } else {
+            (LINEAR_DAMPING, ANGULAR_DAMPING)
+        };
+        for &handle in &ragdoll.bodies {
+            if let Some(body) = bodies.get_mut(handle) {
+                body.set_linear_damping(linear);
+                body.set_angular_damping(angular);
+                places.push(frame(body.position()));
+            }
         }
     }
     let still = |then: &[Frame]| {
@@ -915,13 +1655,16 @@ fn settle(bodies: &mut RigidBodySet, ragdoll: &mut Ragdoll) -> bool {
     settling
 }
 
-/// Whether every body of the ragdoll is all but down (slower than `SLOW`).
+/// Whether every body of the ragdoll is all but down (slower than `SLOW`,
+/// and for sliced ragdolls not still tipping over under gravity).
 fn slow(bodies: &RigidBodySet, ragdoll: &Ragdoll) -> bool {
     ragdoll
         .bodies
         .iter()
         .filter_map(|&handle| bodies.get(handle))
-        .all(|body| body.linvel().length() < SLOW)
+        .all(|body| {
+            body.linvel().length() < SLOW && (!ragdoll.sliced || body.angvel().length() < 0.45)
+        })
 }
 
 fn sleep(bodies: &mut RigidBodySet, ragdoll: &mut Ragdoll) {
@@ -968,10 +1711,8 @@ fn rub(bodies: &mut RigidBodySet, ragdoll: &Ragdoll) {
         return;
     }
     let (share, fast) = ragdoll.template.material.joint_friction();
-    for (index, part) in ragdoll.template.parts.iter().enumerate() {
-        let Some(parent) = part.parent.filter(|_| ragdoll.joints[index].is_some()) else {
-            continue;
-        };
+    for joint in &ragdoll.active_joints {
+        let (index, parent) = (joint.child_body, joint.parent_body);
         let (Some(child), Some(held)) = (
             bodies.get(ragdoll.bodies[index]),
             bodies.get(ragdoll.bodies[parent]),
@@ -982,8 +1723,16 @@ fn rub(bodies: &mut RigidBodySet, ragdoll: &Ragdoll) {
         let Some(axis) = spin.try_normalize() else {
             continue;
         };
-        // Held fast: all of a slow spin, at once.
-        let taken = if spin.length() < fast { 1.0 } else { share };
+        // On sliced ragdolls, never lock slow joints at 100% (`taken = 1.0`):
+        // a severed leg or half-torso tipping down under gravity starts below
+        // `fast` and would otherwise weld itself stuck at 45° in mid-air!
+        let taken = if ragdoll.sliced {
+            (share * 1.5).min(0.18)
+        } else if spin.length() < fast {
+            1.0
+        } else {
+            share
+        };
         let inertia = shared(
             (&ragdoll.masses[index], quat(*child.rotation())),
             (&ragdoll.masses[parent], quat(*held.rotation())),
@@ -1082,12 +1831,8 @@ fn wide(cone: f32) -> bool {
 /// way.
 fn limit_twists(bodies: &RigidBodySet, ragdoll: &Ragdoll) -> Vec<(usize, usize, Vec3)> {
     let mut pulls = Vec::new();
-    for (index, part) in ragdoll.template.parts.iter().enumerate() {
-        let (Some(parent), Some(joint), Some(_)) =
-            (part.parent, ragdoll.hung[index], ragdoll.joints[index])
-        else {
-            continue;
-        };
+    for active in &ragdoll.active_joints {
+        let (index, parent, joint) = (active.child_body, active.parent_body, active.hung);
         let JointKind::Ball { twist: limit, cone } = joint.kind else {
             continue;
         };
@@ -1186,22 +1931,27 @@ fn thrown(velocity: Vec3) -> Vec3 {
 /// momentum, gravity and what it hits carry it, the drives being internal.
 fn launch(bodies: &mut RigidBodySet, ragdoll: &Ragdoll) {
     let (mut mass, mut wanted) = (0.0, Vec3::ZERO);
-    for ((&handle, body), (target, _)) in ragdoll
-        .bodies
-        .iter()
-        .zip(&ragdoll.masses)
-        .zip(&ragdoll.moving)
-    {
+    for (index, (&handle, body)) in ragdoll.bodies.iter().zip(&ragdoll.masses).enumerate() {
+        if ragdoll.body_is_cut(index) {
+            continue;
+        }
+        let orig = ragdoll.body_meta[index].orig_part;
+        let Some(&(target, _)) = ragdoll.moving.get(orig) else {
+            continue;
+        };
         if bodies.get(handle).is_some() {
             mass += body.mass;
-            wanted += *target * body.mass;
+            wanted += target * body.mass;
         }
     }
     if mass <= 0.0 {
         return;
     }
     let change = thrown(wanted / mass) - ragdoll.spawned;
-    for &handle in &ragdoll.bodies {
+    for (index, &handle) in ragdoll.bodies.iter().enumerate() {
+        if ragdoll.body_is_cut(index) {
+            continue;
+        }
         if let Some(rigid) = bodies.get_mut(handle) {
             let linvel = vec3(rigid.linvel()) + change;
             rigid.set_linvel(vector(linvel), true);
@@ -1232,33 +1982,59 @@ fn drive(bodies: &mut RigidBodySet, ragdoll: &Ragdoll) {
         })
         .collect();
     let mut pushes = vec![Vec3::ZERO; state.len()];
-    for (index, part) in ragdoll.template.parts.iter().enumerate() {
-        let Some((place, linvel, angvel)) = state[index].filter(|_| !ragdoll.cut(index)) else {
-            continue;
-        };
-        let target = ragdoll.targets[index];
-        let (target_linvel, target_angvel) = ragdoll.moving[index];
-        let body = &ragdoll.masses[index];
-        let mut push = Vec3::ZERO;
-        let mut twist = Vec3::ZERO;
-        if hold > 0.0 {
+    if hold > 0.0 {
+        for index in 0..state.len() {
+            if ragdoll.body_is_cut(index) {
+                continue;
+            }
+            let Some((place, linvel, angvel)) = state[index] else {
+                continue;
+            };
+            let orig = ragdoll.body_meta[index].orig_part;
+            let (Some(&target), Some(&(target_linvel, target_angvel))) =
+                (ragdoll.targets.get(orig), ragdoll.moving.get(orig))
+            else {
+                continue;
+            };
+            let body = &ragdoll.masses[index];
             let wanted = target_linvel + (target.translation - place.translation) / HOLD_TIME;
-            push = ((wanted - linvel) * body.mass * GAIN * hold)
+            let push = ((wanted - linvel) * body.mass * GAIN * hold)
                 .clamp_length_max(MAX_HOLD * body.mass * STEP * hold);
             let wanted = target_angvel + turn(place.rotation, target.rotation) / HOLD_TIME;
-            twist = body.turning(place.rotation, (wanted - angvel) * GAIN * hold);
+            let twist = body.turning(place.rotation, (wanted - angvel) * GAIN * hold);
+            pushes[index] = push;
+            if let Some(rigid) = bodies.get_mut(ragdoll.bodies[index]) {
+                rigid.apply_torque_impulse(vector(twist), true);
+            }
         }
-        // The muscle about the parent's joint.
-        if let (true, Some(parent)) = (tone > 0.0, part.parent)
-            && let Some((parent_place, _, parent_angvel)) = state[parent]
-        {
-            let parent_target = ragdoll.targets[parent];
-            let (_, parent_target_angvel) = ragdoll.moving[parent];
+    }
+    // The muscle about each active joint on the uncut `-` side.
+    if tone > 0.0 {
+        for active in &ragdoll.active_joints {
+            let (index, parent) = (active.child_body, active.parent_body);
+            if ragdoll.body_is_cut(index) || ragdoll.body_is_cut(parent) {
+                continue;
+            }
+            let (Some((place, _, angvel)), Some((parent_place, _, parent_angvel))) =
+                (state[index], state[parent])
+            else {
+                continue;
+            };
+            let orig_c = ragdoll.body_meta[index].orig_part;
+            let orig_p = ragdoll.body_meta[parent].orig_part;
+            let (Some(&target), Some(&parent_target)) =
+                (ragdoll.targets.get(orig_c), ragdoll.targets.get(orig_p))
+            else {
+                continue;
+            };
+            let (_, target_angvel) = ragdoll.moving[orig_c];
+            let (_, parent_target_angvel) = ragdoll.moving[orig_p];
             let wanted_relative = parent_target.rotation.inverse() * target.rotation;
             let wanted = parent_place.rotation * wanted_relative;
             let error = turn(place.rotation, wanted);
             let wanted_spin = (target_angvel - parent_target_angvel) + error / TONE_TIME;
             let change = wanted_spin - (angvel - parent_angvel);
+            let body = &ragdoll.masses[index];
             let inertia = change.try_normalize().map_or(0.0, |axis| {
                 shared(
                     (body, place.rotation),
@@ -1270,22 +2046,259 @@ fn drive(bodies: &mut RigidBodySet, ragdoll: &Ragdoll) {
                 (change * inertia * GAIN * tone).clamp_length_max(MAX_TORQUE * STEP * tone);
             turn_apart(bodies, ragdoll, (index, parent), muscle);
         }
-        pushes[index] = push;
-        if let Some(body) = bodies.get_mut(ragdoll.bodies[index]) {
-            body.apply_torque_impulse(vector(twist), true);
+    }
+    if hold > 0.0 {
+        // Netted over the body still whole: what was cut off goes its own way.
+        let whole = |index: &usize| !ragdoll.body_is_cut(*index);
+        let mass: f32 = (0..pushes.len())
+            .filter(whole)
+            .map(|i| ragdoll.masses[i].mass)
+            .sum();
+        if mass > 1e-3 {
+            let net = pushes.iter().sum::<Vec3>() / mass;
+            for index in (0..pushes.len()).filter(whole) {
+                if let Some(rigid) = bodies.get_mut(ragdoll.bodies[index]) {
+                    let push = pushes[index] - net * ragdoll.masses[index].mass;
+                    rigid.apply_impulse(vector(push), true);
+                }
+            }
         }
     }
-    // Netted over the body still whole: what was cut off goes its own way.
-    let whole = |index: &usize| !ragdoll.cut(*index);
-    let mass: f32 = (0..pushes.len())
-        .filter(whole)
-        .map(|i| ragdoll.masses[i].mass)
-        .sum();
-    let net = pushes.iter().sum::<Vec3>() / mass.max(1e-3);
-    for index in (0..pushes.len()).filter(whole) {
-        if let Some(rigid) = bodies.get_mut(ragdoll.bodies[index]) {
-            let push = pushes[index] - net * ragdoll.masses[index].mass;
-            rigid.apply_impulse(vector(push), true);
+}
+
+fn collider_of(solid: &Solid) -> (ColliderBuilder, Pose) {
+    match *solid {
+        Solid::Capsule {
+            ends: [a, b],
+            radius,
+        } => (
+            ColliderBuilder::capsule_from_endpoints(vector(a), vector(b), radius),
+            pose(Frame::IDENTITY),
+        ),
+        Solid::Cuboid { centre, turn, half } => (
+            ColliderBuilder::cuboid(half.x.max(0.01), half.y.max(0.01), half.z.max(0.01)),
+            pose(Frame::new(centre, turn)),
+        ),
+    }
+}
+
+fn insert_joint(
+    physics: &mut PhysicsWorld,
+    parent: RigidBodyHandle,
+    child: RigidBodyHandle,
+    joint: Joint,
+) -> ImpulseJointHandle {
+    let data = match joint.kind {
+        JointKind::Ball { cone, twist } => {
+            let ball = GenericJointBuilder::new(JointAxesMask::LOCKED_SPHERICAL_AXES)
+                .coupled_axes(JointAxesMask::ANG_Y | JointAxesMask::ANG_Z)
+                .limits(JointAxis::AngY, [0.0, cone])
+                .limits(JointAxis::AngZ, [0.0, cone]);
+            if wide(cone) {
+                ball
+            } else {
+                ball.limits(JointAxis::AngX, [-twist, twist])
+            }
+        }
+        JointKind::Hinge { max } => GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES)
+            .limits(JointAxis::AngX, [0.0, max]),
+    };
+    let data = data
+        .local_frame1(pose(joint.on_parent))
+        .local_frame2(pose(joint.on_child))
+        .contacts_enabled(false)
+        .build();
+    physics.insert_impulse_joint(parent, child, data)
+}
+
+enum SolidClass {
+    Neg,
+    Pos,
+    Split {
+        neg_solid: Solid,
+        pos_solid: Solid,
+        neg_frac: f32,
+    },
+}
+
+/// Classifies `solid` placed at `place` against `plane`, splitting straddling
+/// capsules and cuboids into valid `-` and `+` sub-solids with a small clearance gap.
+fn classify_and_split_solid(solid: &Solid, place: Frame, plane: SlicePlane) -> SolidClass {
+    const STRADDLE_MARGIN: f32 = 0.015;
+    match *solid {
+        Solid::Capsule {
+            ends: [a, b],
+            radius,
+        } => {
+            let wa = place.point(a);
+            let wb = place.point(b);
+            let da = plane.signed_distance(wa);
+            let db = plane.signed_distance(wb);
+            if da <= STRADDLE_MARGIN && db <= STRADDLE_MARGIN {
+                // Check for lateral split (e.g. vertical overhead chop cleaving straight
+                // down the spine/head parallel to the capsule axis).
+                let mid_d = 0.5 * (da + db);
+                if radius >= 0.055 && mid_d > -radius * 0.78 && da.max(db) > -radius * 0.85 {
+                    let local_n = (place.rotation.inverse() * plane.normal).normalize_or_zero();
+                    let w_neg = (radius - mid_d).max(0.03);
+                    let w_pos = (radius + mid_d).max(0.03);
+                    let off_neg = mid_d - 0.5 * w_neg - 0.003;
+                    let off_pos = mid_d + 0.5 * w_pos + 0.003;
+                    let r_neg = (w_neg * 0.5).clamp(0.035, radius * 0.90);
+                    let r_pos = (w_pos * 0.5).clamp(0.035, radius * 0.90);
+                    let neg_frac = (w_neg / (w_neg + w_pos)).clamp(0.2, 0.8);
+                    return SolidClass::Split {
+                        neg_solid: Solid::Capsule {
+                            ends: [a + local_n * off_neg, b + local_n * off_neg],
+                            radius: r_neg,
+                        },
+                        pos_solid: Solid::Capsule {
+                            ends: [a + local_n * off_pos, b + local_n * off_pos],
+                            radius: r_pos,
+                        },
+                        neg_frac,
+                    };
+                }
+                return SolidClass::Neg;
+            }
+            if da >= -STRADDLE_MARGIN && db >= -STRADDLE_MARGIN {
+                let mid_d = 0.5 * (da + db);
+                if radius >= 0.055 && mid_d < radius * 0.78 && da.min(db) < radius * 0.85 {
+                    let local_n = (place.rotation.inverse() * plane.normal).normalize_or_zero();
+                    let w_neg = (radius - mid_d).max(0.03);
+                    let w_pos = (radius + mid_d).max(0.03);
+                    let off_neg = mid_d - 0.5 * w_neg - 0.003;
+                    let off_pos = mid_d + 0.5 * w_pos + 0.003;
+                    let r_neg = (w_neg * 0.5).clamp(0.035, radius * 0.90);
+                    let r_pos = (w_pos * 0.5).clamp(0.035, radius * 0.90);
+                    let neg_frac = (w_neg / (w_neg + w_pos)).clamp(0.2, 0.8);
+                    return SolidClass::Split {
+                        neg_solid: Solid::Capsule {
+                            ends: [a + local_n * off_neg, b + local_n * off_neg],
+                            radius: r_neg,
+                        },
+                        pos_solid: Solid::Capsule {
+                            ends: [a + local_n * off_pos, b + local_n * off_pos],
+                            radius: r_pos,
+                        },
+                        neg_frac,
+                    };
+                }
+                return SolidClass::Pos;
+            }
+            let raw_t = (da / (da - db)).clamp(0.0, 1.0);
+            if raw_t < 0.12 {
+                return if da < 0.0 {
+                    SolidClass::Pos
+                } else {
+                    SolidClass::Neg
+                };
+            }
+            if raw_t > 0.88 {
+                return if da < 0.0 {
+                    SolidClass::Neg
+                } else {
+                    SolidClass::Pos
+                };
+            }
+            let c = a.lerp(b, raw_t);
+            let (neg_end, pos_end, neg_frac) = if da < 0.0 {
+                (a, b, raw_t)
+            } else {
+                (b, a, 1.0 - raw_t)
+            };
+            let tuck = |far: Vec3, cut: Vec3| -> [Vec3; 2] {
+                let seg = cut - far;
+                let len = seg.length();
+                if len < 1.0e-4 {
+                    return [far, far];
+                }
+                let back = (radius * 0.30).min(len * 0.35);
+                [far, cut - (seg / len) * back]
+            };
+            let r_sub = (radius * 0.96).max(0.035);
+            SolidClass::Split {
+                neg_solid: Solid::Capsule {
+                    ends: tuck(neg_end, c),
+                    radius: r_sub,
+                },
+                pos_solid: Solid::Capsule {
+                    ends: tuck(pos_end, c),
+                    radius: r_sub,
+                },
+                neg_frac,
+            }
+        }
+        Solid::Cuboid { centre, turn, half } => {
+            let mut d_min = f32::MAX;
+            let mut d_max = f32::MIN;
+            for corner in 0..8 {
+                let s = |bit: i32| if corner & bit == 0 { -1.0 } else { 1.0 };
+                let p = place.point(centre + turn * (Vec3::new(s(1), s(2), s(4)) * half));
+                let d = plane.signed_distance(p);
+                d_min = d_min.min(d);
+                d_max = d_max.max(d);
+            }
+            if d_max <= STRADDLE_MARGIN {
+                return SolidClass::Neg;
+            }
+            if d_min >= -STRADDLE_MARGIN {
+                return SolidClass::Pos;
+            }
+            // Split cuboid along the local axis most aligned with the slice normal.
+            let box_rot = place.rotation * turn;
+            let local_n = box_rot.inverse() * plane.normal;
+            let abs_n = local_n.abs();
+            let axis_idx = if abs_n.x >= abs_n.y && abs_n.x >= abs_n.z {
+                0
+            } else if abs_n.y >= abs_n.z {
+                1
+            } else {
+                2
+            };
+            let mut axis_vec = Vec3::ZERO;
+            axis_vec[axis_idx] = if local_n[axis_idx] >= 0.0 { 1.0 } else { -1.0 };
+            let h = half[axis_idx];
+            if h < 0.02 {
+                return if (d_min + d_max) * 0.5 < 0.0 {
+                    SolidClass::Neg
+                } else {
+                    SolidClass::Pos
+                };
+            }
+            // Signed coordinate of plane along `axis_vec` relative to cuboid centre.
+            let center_d = plane.signed_distance(place.point(centre));
+            let denom = local_n[axis_idx].abs().max(0.25);
+            let cut_coord = (-center_d / denom).clamp(-h, h);
+            let neg_frac = ((cut_coord + h) / (2.0 * h)).clamp(0.0, 1.0);
+            if neg_frac < 0.15 {
+                return SolidClass::Pos;
+            }
+            if neg_frac > 0.85 {
+                return SolidClass::Neg;
+            }
+            let gap = 0.005f32.min(h * 0.1);
+            let neg_len = (cut_coord + h - gap).max(0.015);
+            let pos_len = (h - cut_coord - gap).max(0.015);
+            let mut neg_half = half;
+            let mut pos_half = half;
+            neg_half[axis_idx] = neg_len * 0.5;
+            pos_half[axis_idx] = pos_len * 0.5;
+            let neg_off = -h + neg_len * 0.5;
+            let pos_off = h - pos_len * 0.5;
+            SolidClass::Split {
+                neg_solid: Solid::Cuboid {
+                    centre: centre + turn * (axis_vec * neg_off),
+                    turn,
+                    half: neg_half,
+                },
+                pos_solid: Solid::Cuboid {
+                    centre: centre + turn * (axis_vec * pos_off),
+                    turn,
+                    half: pos_half,
+                },
+                neg_frac,
+            }
         }
     }
 }

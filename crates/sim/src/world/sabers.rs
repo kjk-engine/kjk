@@ -857,15 +857,144 @@ impl Step<'_> {
         }
     }
 
-    /// End of the tick: what every swing owes for contacts the blade left.
+    /// End of the tick: what every swing owes for contacts the blade left, plus
+    /// mid-swing early lethal delivery when a blade has crossed an unshielded
+    /// enemy's centerline with guaranteed-lethal minimum damage (Option A).
     fn deliver(&mut self) {
         let mut due = Vec::new();
-        for man in &mut self.men {
-            due.extend(owed(man, self.now, false, self.book));
+        for a in 0..self.men.len() {
+            let pay = self.men[a].f.swing.pay_with_rules(self.book);
+            let mut early_victims = [None; sweep::CONTACTS];
+            let mut n_early = 0usize;
+            for contact in self.men[a].f.swing.contacts.iter().flatten() {
+                if let Some(share) = contact.due_share_with_rules(pay, self.book)
+                    && self.early_lethal(a, contact, share)
+                {
+                    early_victims[n_early] = Some(contact.victim);
+                    n_early += 1;
+                }
+            }
+            let man = &mut self.men[a];
+            let swung = man.f.swing.saber_move;
+            for delivery in man
+                .f
+                .swing
+                .due_with_early(self.now, false, self.book, |c, _| {
+                    early_victims[..n_early].contains(&Some(c.victim))
+                })
+            {
+                due.push((man.id, delivery, swung));
+            }
         }
         for (by, delivery, swung) in due {
             self.strike(by, delivery, swung);
         }
+    }
+
+    /// Whether an in-progress contact from `a` onto `contact.victim` is
+    /// guaranteed lethal right now at `share` and has reached mid-body (or full
+    /// `NOMINAL` sweep), so delivering immediately slices on contact instead of
+    /// waiting for blade exit (preserving C5 for all non-lethal & graced hits).
+    fn early_lethal(&self, a: usize, contact: &sweep::Contact, share: u16) -> bool {
+        if contact.delivered > 0 || contact.turned {
+            return false;
+        }
+        let Some(d) = self.find(contact.victim) else {
+            return false;
+        };
+        let (att, def) = (&self.men[a], &self.men[d]);
+        if !def.f.alive() || def.f.hp <= 0 || def.party || self.graced(d) || !self.foes(a, d) {
+            return false;
+        }
+        // Skip plot/immortal/shielded/vitality/Force-Protected/DR targets so
+        // early delivery never triggers on a blow that won't actually kill.
+        if def.sheet.flags & (flags::PLOT | flags::MIN_ONE_HP | flags::IMMORTAL) != 0
+            || def.f.pack.shield.is_some()
+            || def.f.pack.vitality > 0
+            || def.f.force.protect_until > self.now
+            || def
+                .f
+                .effects
+                .sum(crate::combat::effects::Modifies::DamageReduction, self.now)
+                > 0
+        {
+            return false;
+        }
+        // Require the blade to have crossed the victim's centerline along the
+        // swing direction (or already reached full `NOMINAL` sweep travel), so
+        // deep swings cleave right through the torso rather than at outer skin.
+        let body = super::body_with(def.id, &def.ps, def.bulk.as_ref(), self.book);
+        let min = scale(body.min, 1.0 / UNIT);
+        let max = scale(body.max, 1.0 / UNIT);
+        let center = [
+            (min[0] + max[0]) * 0.5,
+            (min[1] + max[1]) * 0.5,
+            (min[2] + max[2]) * 0.5,
+        ];
+        let full_sweep = contact.pending >= self.book.sabers.sweep.nominal;
+        let dir_sq = math::dot(contact.direction, contact.direction);
+        let passed_center = dir_sq > 0.0
+            && self.placed[a].iter().flatten().any(|sweep| {
+                let p0 = sweep.now.muzzle;
+                let ab = math::sub(sweep.now.tip, p0);
+                let ab_sq = math::dot(ab, ab);
+                let t = if ab_sq > 0.0 {
+                    (math::dot(math::sub(center, p0), ab) / ab_sq).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let closest = math::mad(p0, t, ab);
+                math::dot(math::sub(closest, center), contact.direction) >= 0.0
+            });
+        if !full_sweep && !passed_center {
+            return false;
+        }
+        // Compute guaranteed minimum damage (all dice = 1, no crit/sneak/second)
+        // with zero RNG consumption.
+        let style = att.style();
+        let game = self.level.game();
+        let weapon = att.kit.swing_with_rules(
+            style,
+            in_hand_with_rules(&att.sheet, &att.f, att.f.hand, self.book),
+            game,
+            self.book,
+        );
+        let paced = att
+            .kit
+            .paced_with_rules(style, att.f.swing.cadence_ms, self.book);
+        let paced = match self.moves.eval(
+            att.id,
+            Some(style),
+            att.f.stance_set,
+            att.f.swing.saber_move,
+            att.f.last_command.extra,
+        ) {
+            Some(moves) => MoveMod::apply(i64::from(paced), moves.damage_permille) as u32,
+            None => paced,
+        };
+        let location = crate::combat::location::locate_with_rules(
+            contact.point,
+            min,
+            max,
+            def.ps.view[1],
+            self.book,
+        );
+        let defending = crate::combat::forms::defending_with_rules(
+            &def.sheet,
+            def.f.target == Some(att.id),
+            self.book,
+        );
+        let min_centi = damage::min_weapon_centi(
+            &weapon,
+            Some(&att.sheet),
+            &defending,
+            paced,
+            share,
+            location,
+            game,
+            self.book,
+        );
+        min_centi >= i64::from(def.f.hp)
     }
 
     /// The tick `a` saw the others at: a player's view, rewound within

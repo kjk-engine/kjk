@@ -1119,13 +1119,29 @@ impl StepMetrics {
     }
 }
 
+/// A view-side request for a brief dismemberment impact hit-stop (real
+/// seconds, solo only, gated by `game.dismember_hitstop`).
+#[derive(Resource, Default)]
+pub struct DismemberSlowRequest {
+    pub duration_s: Option<f64>,
+}
+
+/// Slow-motion time-dilation scale for dismemberment hit-stop.
+const DISMEMBER_SLOW_SCALE: f32 = 0.18;
+/// Minimum real-time gap (s) between dismemberment hit-stops so multi-kills
+/// feel fluid instead of double-stuttering.
+const DISMEMBER_SLOW_COOLDOWN_S: f64 = 0.30;
+
 /// A perfect block's slow motion (`rules::duel::slow_motion`, the option
-/// on, a game played alone): when the player's last perfect block was seen
-/// (sim ms), and until when (real seconds) the world's clock runs slow.
+/// on, a game played alone), and selective dismemberment hit-stop: when the
+/// player's last perfect block was seen (sim ms), and until when (real
+/// seconds) the world's clock runs slow.
 #[derive(Default)]
 pub(crate) struct Slowed {
     seen: Option<(sim::SimId, u64)>,
     until: f64,
+    scale: f32,
+    dismember_cooldown: f64,
 }
 
 impl Slowed {
@@ -1144,14 +1160,32 @@ impl Slowed {
         });
         if on && snapshot.saber_rules.perfect_blocks() && blocked {
             self.until = now + f64::from(slow_motion::MS) / 1000.0;
+            self.scale = slow_motion::SCALE;
         }
         self.seen = seen;
+    }
+
+    /// Triggers a brief dismemberment hit-stop (`duration_s` real seconds)
+    /// when enabled and off cooldown.
+    fn trigger_dismember(&mut self, duration_s: f64, on: bool, now: f64) {
+        if on && duration_s > 0.0 && now >= self.dismember_cooldown {
+            let until = now + duration_s;
+            if until > self.until {
+                self.until = until;
+                self.scale = DISMEMBER_SLOW_SCALE;
+            }
+            self.dismember_cooldown = now + DISMEMBER_SLOW_COOLDOWN_S;
+        }
     }
 
     /// What the clock's time is scaled by at `now` (real seconds).
     fn scale(&self, now: f64) -> f32 {
         if now < self.until {
-            slow_motion::SCALE
+            if self.scale > 0.0 {
+                self.scale
+            } else {
+                slow_motion::SCALE
+            }
         } else {
             1.0
         }
@@ -1185,6 +1219,7 @@ fn duel(
     options: Option<Res<crate::settings::DuelOptions>>,
     (here, own): (Option<Res<WorldHere>>, Option<Res<OwnSeat>>),
     settings: Option<Res<crate::settings::Settings>>,
+    dismember_slow: Option<ResMut<DismemberSlowRequest>>,
     time: Res<Time<Real>>,
     mut authority: ResMut<Authority>,
 ) {
@@ -1199,13 +1234,18 @@ fn duel(
     }
     let alone = here.is_some_and(|here| here.alone);
     let seat = own.map_or(Seat(0), |own| own.0);
+    let now = time.elapsed_secs_f64();
     let authority = &mut *authority;
-    authority.slowed.follow(
-        &authority.last,
-        seat,
-        alone && options.slow_motion,
-        time.elapsed_secs_f64(),
-    );
+    authority
+        .slowed
+        .follow(&authority.last, seat, alone && options.slow_motion, now);
+    if let Some(mut req) = dismember_slow
+        && let Some(dur) = req.duration_s.take()
+    {
+        authority
+            .slowed
+            .trigger_dismember(dur, alone && options.dismember_hitstop, now);
+    }
 }
 
 /// The music's volume a script set (`SetMusicVolume`): the music bus plays
@@ -1232,6 +1272,7 @@ impl Plugin for SimHostPlugin {
             .init_resource::<Frozen>()
             .init_resource::<crate::swallow::Swallowed>()
             .init_resource::<PresentedDoors>()
+            .init_resource::<DismemberSlowRequest>()
             .init_resource::<crate::net_graph::HostGraph>()
             .add_systems(
                 Update,

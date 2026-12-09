@@ -43,7 +43,7 @@ fn rest_meshes(models: &[Placed], meshes: &mut Assets<Mesh>) -> (Vec<Posed>, Vec
     for (model, placed) in models.iter().enumerate() {
         let root = placement(placed);
         for part in &placed.ir.meshes {
-            let usage = mesh_usage(placed, part);
+            let usage = mesh_usage(placed, part, true);
             let kept = usage.contains(RenderAssetUsages::MAIN_WORLD);
             let node = &placed.ir.nodes[part.node];
             facts.push(RestMesh {
