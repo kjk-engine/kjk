@@ -5721,6 +5721,55 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         let em_srgb = textureSampleBias(emissive_texture, base_sampler, uv, view.mip_bias).rgb;
         colour = colour + decode_22(em_srgb) * params.remaster.y;
     }
+@if(!ROOM_SURFACE) {
+    // Next-gen character shading (strictly gated behind KJK_REMASTER on dynamic probed actors):
+    // warm skin subsurface wrap across shadow terminators, environment-tinted grazing rim light,
+    // and subtle woven cloth microfiber sheen.
+    if linear_output
+        && (params.remaster.x > 0.001 || params.remaster.y > 0.001)
+        && (params.flags & UNLIT) == 0u
+        && raw_has_normal
+        && (params.flags & PROBED) != 0u
+        && (params.flags & ROOM) == 0u
+        && (params.flags & VERTEX_LIGHT) == 0u
+    {
+        let base_lin = decode_22(base.rgb);
+        let ndotv = max(dot(shade_normal, view_dir), 0.0);
+        let char_owner = mesh_owner(in.instance_index);
+        let rl = probe_list.room_lights[min(char_owner, PROBE_SLOTS - 1u)];
+        let has_rl = rl.w > 0.01 && dot(rl.xyz, rl.xyz) > 1e-4;
+        let key_dir = select(normalize(vec3<f32>(0.22, 0.90, 0.35)), normalize(rl.xyz), has_rl);
+        let local_irrad = max(decode_22(lighting), vec3<f32>(0.025));
+
+        // 1. Warm subsurface wrap across shadow terminators for non-metallic organic skin
+        let skin_chroma = smoothstep(0.05, 0.18, base.r - base.b) * smoothstep(-0.02, 0.08, base.r - base.g);
+        let skin_val = smoothstep(0.14, 0.35, dot(base.rgb, LUMA));
+        let skin_mask = skin_chroma * skin_val * (1.0 - smoothstep(0.08, 0.22, pbr.metalness));
+        if skin_mask > 0.01 {
+            let ndotl = dot(shade_normal, key_dir);
+            let sss_band = smoothstep(-0.45, 0.18, ndotl) * (1.0 - smoothstep(0.16, 0.78, ndotl));
+            let sss_col = vec3<f32>(1.0, 0.42, 0.24) * base_lin * local_irrad;
+            colour = colour + sss_col * (sss_band * skin_mask * 0.38);
+        }
+
+        // 2. Environment-tinted Fresnel rim highlight (separates characters from dark corridors)
+        let refl_dir = reflect(-view_dir, shade_normal);
+        let env_probe = probe_light(char_owner, refl_dir);
+        let env_col = select(local_irrad * 1.15, decode_22(env_probe.rgb) * 1.35, env_probe.w > 0.5);
+        let up_bias = smoothstep(-0.45, 0.55, shade_normal.y * 0.55 + 0.35);
+        let rim_f = pow(1.0 - ndotv, 3.2) * up_bias;
+        let rim_tint = mix(base_lin * 0.65 + vec3<f32>(0.18), vec3<f32>(0.95), pbr.metalness);
+        let rim_str = mix(0.24, 0.42, pbr.metalness);
+        colour = colour + env_col * rim_tint * (rim_f * rim_str);
+
+        // 3. Subtle woven cloth microfiber sheen on matte fabrics
+        let cloth_mask = smoothstep(0.45, 0.72, pbr.roughness) * (1.0 - smoothstep(0.08, 0.22, pbr.metalness));
+        if cloth_mask > 0.01 {
+            let sheen = pow(1.0 - ndotv, 4.2) * cloth_mask * 0.16;
+            colour = colour + base_lin * local_irrad * sheen;
+        }
+    }
+}
 }
     var shore_foam = 0.0;
     var shore_edge_fade = 1.0;
