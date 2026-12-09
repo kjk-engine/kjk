@@ -174,6 +174,133 @@ pub fn room_glb_path(room: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+type RoomDrawCache = std::collections::HashMap<
+    String,
+    (
+        Option<std::time::SystemTime>,
+        Option<std::sync::Arc<Vec<asset_odyssey::model::MeshIr>>>,
+    ),
+>;
+
+/// The meshes a room is drawn with when `<KJK_REMASTER>/rooms/<room>.glb`
+/// exists: the room's own meshes with geometry replaced per `kjk_index`, and
+/// `kjk_add` meshes appended after them (so every original index stays).
+/// Draw-only: lights, probes, walkmesh, collision, emitters and clips keep
+/// reading the original model. `None` (draw the original) when
+/// `KJK_REMASTER` is unset, the file is absent, or it does not fit.
+pub fn room_draw_meshes(
+    ir: &asset_odyssey::model::ModelIr,
+) -> Option<std::sync::Arc<Vec<asset_odyssey::model::MeshIr>>> {
+    let path = room_glb_path(&ir.name)?;
+    static CACHE: OnceLock<std::sync::Mutex<RoomDrawCache>> = OnceLock::new();
+    let key = ir.name.to_ascii_lowercase();
+    let stamp = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+    let cache = CACHE.get_or_init(Default::default);
+    if let Ok(cache) = cache.lock()
+        && let Some((when, hit)) = cache.get(&key)
+        && *when == stamp
+    {
+        return hit.clone();
+    }
+    let built = std::fs::read(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| build_room_draw(ir, &bytes));
+    let result = match built {
+        Ok(meshes) => {
+            info!(
+                "KJK_REMASTER: {} draws {} meshes from {}",
+                ir.name,
+                meshes.len(),
+                path.display()
+            );
+            Some(std::sync::Arc::new(meshes))
+        }
+        Err(why) => {
+            warn!("KJK_REMASTER: {}: {why}; drawing the original room", path.display());
+            None
+        }
+    };
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(key, (stamp, result.clone()));
+    }
+    result
+}
+
+fn build_room_draw(
+    ir: &asset_odyssey::model::ModelIr,
+    bytes: &[u8],
+) -> Result<Vec<asset_odyssey::model::MeshIr>, String> {
+    use crate::remaster_glb::{read_glb, transform_dir, transform_point};
+    use asset_odyssey::model::invert_rigid;
+    let glb = read_glb(bytes)?;
+    let original: usize = ir.meshes.iter().map(|m| m.indices.len() / 3).sum();
+    let cap = (original * 4).min(60_000);
+    let mut out = ir.meshes.clone();
+    let mut added = Vec::new();
+    let opt = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    for g in &glb {
+        if g.extras["kjk_walkmesh"].as_bool() == Some(true) || g.name == "WALKMESH" {
+            continue;
+        }
+        let n = g.positions.len();
+        if g.indices.iter().any(|&i| i as usize >= n) || !g.indices.len().is_multiple_of(3) {
+            return Err(format!("{}: bad indices", g.name));
+        }
+        let is_add = g.extras["kjk_add"].as_bool() == Some(true);
+        let slot = if is_add {
+            g.extras["template"].as_u64()
+        } else {
+            g.extras["kjk_index"].as_u64()
+        }
+        .map(|i| i as usize)
+        .ok_or_else(|| format!("{}: no kjk_index/template", g.name))?;
+        let template = ir
+            .meshes
+            .get(slot)
+            .ok_or_else(|| format!("{}: mesh {slot} out of range", g.name))?;
+        if template.skin.is_some() || template.dangly.is_some() || template.referenced {
+            return Err(format!("{}: mesh {slot} is skinned, dangly or referenced", g.name));
+        }
+        let (texture, lightmap) = g.material.split_once('|').unwrap_or((g.material.as_str(), ""));
+        if !is_add
+            && (opt(texture) != template.texture || opt(lightmap) != template.lightmap)
+        {
+            return Err(format!("{}: material {} does not match mesh {slot}", g.name, g.material));
+        }
+        let inv = ir
+            .nodes
+            .get(template.node)
+            .map_or(asset_odyssey::model::IDENTITY, |node| invert_rigid(&node.world));
+        let mut mesh = template.clone();
+        mesh.positions = g.positions.iter().map(|p| transform_point(&inv, *p)).collect();
+        mesh.normals = (0..n)
+            .map(|i| transform_dir(&inv, g.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0])))
+            .collect();
+        let uv = |src: &[[f32; 2]]| (0..n).map(|i| src.get(i).copied().unwrap_or([0.0; 2])).collect();
+        mesh.uv1 = if template.uv1.is_empty() && !is_add { Vec::new() } else { uv(&g.uv1) };
+        mesh.uv2 = if template.uv2.is_empty() && !is_add { Vec::new() } else { uv(&g.uv2) };
+        if template.lightmap.is_some() && !is_add && g.uv2.len() != n {
+            return Err(format!("{}: lightmapped mesh without UV2", g.name));
+        }
+        mesh.indices = g.indices.clone();
+        if is_add {
+            mesh.texture = opt(texture);
+            mesh.lightmap = opt(lightmap);
+            mesh.self_illum = [0.0; 3];
+            mesh.uv_scroll = None;
+            added.push(mesh);
+        } else {
+            out[slot] = mesh;
+        }
+    }
+    out.extend(added);
+    let total: usize = out.iter().map(|m| m.indices.len() / 3).sum();
+    if total > cap {
+        return Err(format!("{total} triangles over the cap of {cap}"));
+    }
+    Ok(out)
+}
+
 /// View-only steam billboard puff driven purely in the render/view world.
 #[derive(Component)]
 struct RemasterSteamPuff {

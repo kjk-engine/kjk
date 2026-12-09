@@ -199,6 +199,7 @@ mod particle_surfaces;
 mod pass_times;
 pub mod ray_structures;
 pub mod remaster;
+pub mod remaster_glb;
 mod remote_view;
 pub mod render_facts;
 pub mod reshade;

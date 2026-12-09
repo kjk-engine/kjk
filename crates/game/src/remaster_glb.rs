@@ -1,0 +1,410 @@
+//! A small, dependency-free binary glTF (`.glb`) reader and writer for the
+//! `KJK_REMASTER` room geometry round trip (`kjk export-room` out to Blender,
+//! `<KJK_REMASTER>/rooms/<room>.glb` back in as a draw-only override).
+//!
+//! Layout: one glTF mesh per KOTOR `MeshIr`, one triangle-list primitive each,
+//! with `POSITION`, `NORMAL`, `TEXCOORD_0` (UV1), `TEXCOORD_1` (UV2, the
+//! lightmap UVs) and `u32` indices. Positions are in model space (rest pose,
+//! raw KOTOR Z-up); a root node `KJK_ZUP_ROOT` rotates the scene upright for
+//! ordinary glTF viewers, and our own readers ignore node transforms.
+//! Materials are named `texture|lightmap`; mesh extras carry `kjk_index`.
+
+use asset_odyssey::model::{Matrix, ModelIr};
+use serde_json::{Value, json};
+
+/// One triangle-list mesh as stored in the `.glb`.
+#[derive(Debug, Clone, Default)]
+pub struct GlbMesh {
+    pub name: String,
+    /// `texture|lightmap` (either side may be empty).
+    pub material: String,
+    pub extras: Value,
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uv1: Vec<[f32; 2]>,
+    pub uv2: Vec<[f32; 2]>,
+    pub indices: Vec<u32>,
+}
+
+const GLB_MAGIC: u32 = 0x4654_6C67;
+const CHUNK_JSON: u32 = 0x4E4F_534A;
+const CHUNK_BIN: u32 = 0x004E_4942;
+
+fn push_f32s(bin: &mut Vec<u8>, values: impl Iterator<Item = f32>) {
+    for v in values {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+fn align4(bin: &mut Vec<u8>, pad: u8) {
+    while !bin.len().is_multiple_of(4) {
+        bin.push(pad);
+    }
+}
+
+/// Writes `meshes` as one `.glb`.
+pub fn write_glb(meshes: &[GlbMesh], asset_extras: Value) -> Vec<u8> {
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut gl_meshes = Vec::new();
+    let mut materials: Vec<String> = Vec::new();
+    let mut nodes = vec![json!({})];
+    let mut view = |bin: &mut Vec<u8>, start: usize, target: u32| -> usize {
+        views.push(json!({"buffer": 0, "byteOffset": start, "byteLength": bin.len() - start, "target": target}));
+        views.len() - 1
+    };
+    for mesh in meshes {
+        let n = mesh.positions.len();
+        let normals: Vec<[f32; 3]> = (0..n)
+            .map(|i| mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]))
+            .collect();
+        let uv1: Vec<[f32; 2]> = (0..n).map(|i| mesh.uv1.get(i).copied().unwrap_or([0.0; 2])).collect();
+        let uv2: Vec<[f32; 2]> = (0..n).map(|i| mesh.uv2.get(i).copied().unwrap_or([0.0; 2])).collect();
+        let mut min = [f32::MAX; 3];
+        let mut max = [f32::MIN; 3];
+        for p in &mesh.positions {
+            for k in 0..3 {
+                min[k] = min[k].min(p[k]);
+                max[k] = max[k].max(p[k]);
+            }
+        }
+        if n == 0 {
+            min = [0.0; 3];
+            max = [0.0; 3];
+        }
+        let mut accessor = |bin: &mut Vec<u8>, data: Vec<f32>, kind: &str, extra: Option<(Value, Value)>| {
+            let start = bin.len();
+            push_f32s(bin, data.into_iter());
+            let v = view(bin, start, 34962);
+            let mut a = json!({"bufferView": v, "componentType": 5126, "count": n, "type": kind});
+            if let Some((lo, hi)) = extra {
+                a["min"] = lo;
+                a["max"] = hi;
+            }
+            accessors.push(a);
+            accessors.len() - 1
+        };
+        let pos = accessor(
+            &mut bin,
+            mesh.positions.iter().flatten().copied().collect(),
+            "VEC3",
+            Some((json!(min), json!(max))),
+        );
+        let nor = accessor(&mut bin, normals.iter().flatten().copied().collect(), "VEC3", None);
+        let t0 = accessor(&mut bin, uv1.iter().flatten().copied().collect(), "VEC2", None);
+        let t1 = accessor(&mut bin, uv2.iter().flatten().copied().collect(), "VEC2", None);
+        let start = bin.len();
+        for i in &mesh.indices {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        let iv = view(&mut bin, start, 34963);
+        accessors.push(json!({"bufferView": iv, "componentType": 5125, "count": mesh.indices.len(), "type": "SCALAR"}));
+        let ind = accessors.len() - 1;
+        let material = match materials.iter().position(|m| *m == mesh.material) {
+            Some(m) => m,
+            None => {
+                materials.push(mesh.material.clone());
+                materials.len() - 1
+            }
+        };
+        gl_meshes.push(json!({
+            "name": mesh.name,
+            "extras": mesh.extras,
+            "primitives": [{
+                "attributes": {"POSITION": pos, "NORMAL": nor, "TEXCOORD_0": t0, "TEXCOORD_1": t1},
+                "indices": ind,
+                "material": material,
+                "mode": 4
+            }]
+        }));
+        nodes.push(json!({"name": mesh.name, "mesh": gl_meshes.len() - 1, "extras": mesh.extras}));
+    }
+    nodes[0] = json!({
+        "name": "KJK_ZUP_ROOT",
+        "rotation": [-0.707_106_8, 0.0, 0.0, 0.707_106_8],
+        "children": (1..nodes.len()).collect::<Vec<_>>()
+    });
+    let doc = json!({
+        "asset": {"version": "2.0", "generator": "kjk remaster_glb", "extras": asset_extras},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": nodes,
+        "meshes": gl_meshes,
+        "materials": materials.iter().map(|m| json!({"name": m})).collect::<Vec<_>>(),
+        "accessors": accessors,
+        "bufferViews": views,
+        "buffers": [{"byteLength": bin.len()}],
+    });
+    let mut text = serde_json::to_vec(&doc).unwrap_or_default();
+    align4(&mut text, b' ');
+    align4(&mut bin, 0);
+    let total = 12 + 8 + text.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    out.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+    out.extend_from_slice(&text);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+    out.extend_from_slice(&bin);
+    out
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Result<u32, String> {
+    bytes
+        .get(at..at + 4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .ok_or_else(|| "glb: truncated".to_string())
+}
+
+/// Reads accessor `index` as rows of `width` numbers (floats or integers).
+fn read_accessor(doc: &Value, bin: &[u8], index: usize, width: usize) -> Result<Vec<f64>, String> {
+    let acc = &doc["accessors"][index];
+    let count = acc["count"].as_u64().ok_or("glb: accessor without count")? as usize;
+    let ctype = acc["componentType"].as_u64().unwrap_or(5126);
+    let view = &doc["bufferViews"][acc["bufferView"].as_u64().ok_or("glb: sparse accessor")? as usize];
+    let size = match ctype {
+        5126 | 5125 => 4,
+        5123 | 5122 => 2,
+        5121 | 5120 => 1,
+        other => return Err(format!("glb: component type {other}")),
+    };
+    let base = view["byteOffset"].as_u64().unwrap_or(0) as usize + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let stride = view["byteStride"].as_u64().map_or(size * width, |s| s as usize);
+    let mut out = Vec::with_capacity(count * width);
+    for row in 0..count {
+        for k in 0..width {
+            let at = base + row * stride + k * size;
+            let b = bin.get(at..at + size).ok_or("glb: accessor out of buffer")?;
+            out.push(match ctype {
+                5126 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
+                5125 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
+                5123 => u16::from_le_bytes([b[0], b[1]]) as f64,
+                5122 => i16::from_le_bytes([b[0], b[1]]) as f64,
+                5121 => b[0] as f64,
+                _ => b[0] as i8 as f64,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Reads every mesh primitive of a `.glb` (node transforms ignored).
+pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
+    if u32_at(bytes, 0)? != GLB_MAGIC {
+        return Err("glb: bad magic".into());
+    }
+    let json_len = u32_at(bytes, 12)? as usize;
+    if u32_at(bytes, 16)? != CHUNK_JSON {
+        return Err("glb: first chunk is not JSON".into());
+    }
+    let text = bytes.get(20..20 + json_len).ok_or("glb: truncated JSON")?;
+    let doc: Value = serde_json::from_slice(text).map_err(|e| format!("glb: {e}"))?;
+    let bin_at = 20 + json_len;
+    let bin: &[u8] = if bytes.len() >= bin_at + 8 && u32_at(bytes, bin_at + 4)? == CHUNK_BIN {
+        let len = u32_at(bytes, bin_at)? as usize;
+        bytes.get(bin_at + 8..bin_at + 8 + len).ok_or("glb: truncated BIN")?
+    } else {
+        &[]
+    };
+    // Extras may sit on the node rather than the mesh (stock exporters).
+    let mut node_extras = std::collections::HashMap::new();
+    for node in doc["nodes"].as_array().into_iter().flatten() {
+        if let Some(m) = node["mesh"].as_u64() {
+            node_extras.insert(m as usize, (node["extras"].clone(), node["name"].clone()));
+        }
+    }
+    let mut out = Vec::new();
+    for (mi, mesh) in doc["meshes"].as_array().into_iter().flatten().enumerate() {
+        let mut extras = mesh["extras"].clone();
+        if !extras.is_object()
+            && let Some((e, _)) = node_extras.get(&mi)
+        {
+            extras = e.clone();
+        }
+        let name = mesh["name"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| node_extras.get(&mi).and_then(|(_, n)| n.as_str().map(str::to_string)))
+            .unwrap_or_default();
+        for prim in mesh["primitives"].as_array().into_iter().flatten() {
+            if prim["mode"].as_u64().unwrap_or(4) != 4 {
+                return Err(format!("glb: {name}: not a triangle list"));
+            }
+            let attrs = &prim["attributes"];
+            let pos_i = attrs["POSITION"].as_u64().ok_or("glb: no POSITION")? as usize;
+            let pos = read_accessor(&doc, bin, pos_i, 3)?;
+            let n = pos.len() / 3;
+            let vec3 = |v: Vec<f64>| -> Vec<[f32; 3]> {
+                v.chunks_exact(3).map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).collect()
+            };
+            let vec2 = |v: Vec<f64>| -> Vec<[f32; 2]> {
+                v.chunks_exact(2).map(|c| [c[0] as f32, c[1] as f32]).collect()
+            };
+            let opt = |key: &str, width: usize| -> Result<Vec<f64>, String> {
+                match attrs[key].as_u64() {
+                    Some(i) => read_accessor(&doc, bin, i as usize, width),
+                    None => Ok(Vec::new()),
+                }
+            };
+            let indices: Vec<u32> = match prim["indices"].as_u64() {
+                Some(i) => read_accessor(&doc, bin, i as usize, 1)?.into_iter().map(|v| v as u32).collect(),
+                None => (0..n as u32).collect(),
+            };
+            let material = prim["material"]
+                .as_u64()
+                .and_then(|m| doc["materials"][m as usize]["name"].as_str())
+                .unwrap_or("")
+                .to_string();
+            out.push(GlbMesh {
+                name: name.clone(),
+                material,
+                extras: extras.clone(),
+                positions: vec3(pos),
+                normals: vec3(opt("NORMAL", 3)?),
+                uv1: vec2(opt("TEXCOORD_0", 2)?),
+                uv2: vec2(opt("TEXCOORD_1", 2)?),
+                indices,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Applies a row-major matrix to a point.
+pub fn transform_point(m: &Matrix, p: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3])
+}
+
+/// Applies a row-major matrix's rotation to a direction, renormalised.
+pub fn transform_dir(m: &Matrix, d: [f32; 3]) -> [f32; 3] {
+    let v = [0, 1, 2].map(|r| m[r][0] * d[0] + m[r][1] * d[1] + m[r][2] * d[2]);
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if len > 1e-12 { v.map(|c| c / len) } else { [0.0, 0.0, 1.0] }
+}
+
+/// `texture|lightmap` for a mesh.
+pub fn material_name(texture: Option<&str>, lightmap: Option<&str>) -> String {
+    format!("{}|{}", texture.unwrap_or(""), lightmap.unwrap_or(""))
+}
+
+/// Builds the export `.glb` and its manifest for one room: every drawable
+/// mesh in model space, plus a `WALKMESH` mesh from the room's walkable
+/// faces (given in world space, moved into model space by `offset`).
+pub fn export_room(ir: &ModelIr, walk_world: &[[[f32; 3]; 3]], offset: [f32; 3]) -> (Vec<u8>, Value) {
+    let mut meshes = Vec::new();
+    let mut manifest = Vec::new();
+    let mut total_tris = 0usize;
+    for (i, mesh) in ir.meshes.iter().enumerate() {
+        let node = ir.nodes.get(mesh.node);
+        let world = node.map_or(asset_odyssey::model::IDENTITY, |n| n.world);
+        let node_name = node.map_or("", |n| n.name.as_str());
+        let positions: Vec<[f32; 3]> = mesh.positions.iter().map(|p| transform_point(&world, *p)).collect();
+        let normals: Vec<[f32; 3]> = mesh.normals.iter().map(|d| transform_dir(&world, *d)).collect();
+        let tris = mesh.indices.len() / 3;
+        total_tris += tris;
+        let mut min = [f32::MAX; 3];
+        let mut max = [f32::MIN; 3];
+        for p in &positions {
+            for k in 0..3 {
+                min[k] = min[k].min(p[k]);
+                max[k] = max[k].max(p[k]);
+            }
+        }
+        let extras = json!({
+            "kjk_index": i,
+            "node": node_name,
+            "node_index": mesh.node,
+            "texture": mesh.texture,
+            "lightmap": mesh.lightmap,
+            "tris": tris,
+            "verts": positions.len(),
+            "skinned": mesh.skin.is_some(),
+            "dangly": mesh.dangly.is_some(),
+            "referenced": mesh.referenced,
+            "animated": node.is_some_and(|n| n.animated),
+            "glow": mesh.self_illum.iter().any(|c| *c > 0.0),
+            "has_uv2": !mesh.uv2.is_empty(),
+        });
+        let mut entry = extras.clone();
+        entry["min"] = json!(min);
+        entry["max"] = json!(max);
+        manifest.push(entry);
+        meshes.push(GlbMesh {
+            name: format!("kjk:{i:03}:{node_name}"),
+            material: material_name(mesh.texture.as_deref(), mesh.lightmap.as_deref()),
+            extras,
+            positions,
+            normals,
+            uv1: mesh.uv1.clone(),
+            uv2: mesh.uv2.clone(),
+            indices: mesh.indices.clone(),
+        });
+    }
+    let mut walk = GlbMesh {
+        name: "WALKMESH".into(),
+        material: "WALKMESH|".into(),
+        extras: json!({"kjk_walkmesh": true}),
+        ..Default::default()
+    };
+    for tri in walk_world {
+        let a = tri[0];
+        let b = tri[1];
+        let c = tri[2];
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = transform_dir(
+            &asset_odyssey::model::IDENTITY,
+            [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]],
+        );
+        for p in tri {
+            walk.indices.push(walk.positions.len() as u32);
+            walk.positions.push([p[0] - offset[0], p[1] - offset[1], p[2] - offset[2]]);
+            walk.normals.push(n);
+        }
+    }
+    let walk_tris = walk.indices.len() / 3;
+    meshes.push(walk);
+    let cap = (total_tris * 4).min(60_000);
+    let asset = json!({"room": ir.name, "room_offset": offset, "tris": total_tris, "tri_cap": cap, "walk_tris": walk_tris});
+    let manifest = json!({
+        "room": ir.name,
+        "room_offset": offset,
+        "tris": total_tris,
+        "tri_cap": cap,
+        "walk_tris": walk_tris,
+        "meshes": manifest,
+    });
+    (write_glb(&meshes, asset), manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip() {
+        let mesh = GlbMesh {
+            name: "a".into(),
+            material: "t|l".into(),
+            extras: json!({"kjk_index": 3}),
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.5]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uv1: vec![[0.1, 0.2]; 3],
+            uv2: vec![[0.3, 0.4]; 3],
+            indices: vec![0, 1, 2],
+        };
+        let bytes = write_glb(std::slice::from_ref(&mesh), json!({}));
+        assert_eq!(bytes.len() % 4, 0);
+        let back = read_glb(&bytes).unwrap();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].positions, mesh.positions);
+        assert_eq!(back[0].uv2, mesh.uv2);
+        assert_eq!(back[0].indices, mesh.indices);
+        assert_eq!(back[0].material, "t|l");
+        assert_eq!(back[0].extras["kjk_index"], 3);
+    }
+}

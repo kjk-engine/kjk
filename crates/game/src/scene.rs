@@ -2369,7 +2369,16 @@ impl<'t> Spawner<'t> {
         };
         let mut pending_merges: BTreeMap<StaticMergeKey, Vec<PendingStaticPart>> = BTreeMap::new();
         let mut parts = Vec::new();
-        for (part_index, part) in placed.ir.meshes.iter().enumerate() {
+        // `KJK_REMASTER` room geometry: draw-only, original indices kept
+        // (`remaster::room_draw_meshes`); `None` whenever it is unset.
+        let remastered = if is_room && crate::remaster::is_active() {
+            crate::remaster::room_draw_meshes(&placed.ir)
+        } else {
+            None
+        };
+        let draw: &[asset_odyssey::model::MeshIr] =
+            remastered.as_deref().map_or(&placed.ir.meshes, |m| m.as_slice());
+        for (part_index, part) in draw.iter().enumerate() {
             // The mesh's baked light, where the bake gave every vertex one.
             // The bake lit the mesh with its long triangles split
             // (`placeable_light::subdivide`), and the game draws it so.

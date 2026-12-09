@@ -3155,6 +3155,10 @@ pub fn module_scene(
                 None
             };
             let ir = ModelIr::from_model(&parsed);
+            if crate::remaster::is_active() {
+                // Warms the draw-only room override off the main thread.
+                let _ = crate::remaster::room_draw_meshes(&ir);
+            }
             let fx = ModelFx::read(&parsed);
             let (loops, scripted) = room_clips(&ir);
             let fx_item = (!loops.is_empty() || !scripted.is_empty() || !fx.emitters.is_empty())
@@ -4408,6 +4412,17 @@ pub fn pull_backs(resolver: &Resolver) -> Vec<f32> {
                 .map(|row| table.float(row, "CU_PB_Range").unwrap_or(0.0))
                 .collect()
         })
+}
+
+/// A room as `module_scene` builds it (same mesh order), with its walkable
+/// walkmesh faces in world space: what `kjk export-room` writes.
+pub fn room_for_export(
+    resolver: &Resolver,
+    room: &str,
+) -> Result<(Option<ModelIr>, Vec<[[f32; 3]; 3]>), String> {
+    let ir = parsed_or_left_out_arc(resolver, room).map(|parsed| ModelIr::from_model(&parsed));
+    let walkable = walkable_surfaces(resolver);
+    Ok((ir, floor(resolver, room, &walkable)?))
 }
 
 /// Rows of `surfacemat.2da` whose `Walk` is set (`collision_odyssey::Surfaces`).

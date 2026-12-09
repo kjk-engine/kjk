@@ -36,6 +36,7 @@ mod rules_page;
 mod run_folder;
 mod show;
 mod texture_export;
+mod room_export;
 
 /// Declares modules built only with the `probes` feature.
 macro_rules! probes {
@@ -490,6 +491,21 @@ enum Command {
         #[arg(long)]
         module: Option<String>,
         /// Output folder; defaults to kjk-artifacts/textures/<game>
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Write a module's rooms as `.glb` files (UV1, UV2, normals,
+    /// `texture|lightmap` materials, mesh indices, walkmesh) for the
+    /// `KJK_REMASTER` geometry pass. Opens no window.
+    ExportRoom {
+        /// Module, e.g. 301nar
+        module: String,
+        /// Room models; every room of the module when none
+        rooms: Vec<String>,
+        /// k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+        /// A `.glb` file (one room) or a folder
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
@@ -1089,6 +1105,12 @@ pub fn run() -> ExitCode {
             module,
             out,
         }) => texture_export::run(&discover(), &game, &resref, module.as_deref(), out),
+        Some(Command::ExportRoom {
+            module,
+            rooms,
+            game,
+            out,
+        }) => room_export::run(&discover(), &game, &module, &rooms, out),
         Some(Command::Extract {
             game,
             resource,
