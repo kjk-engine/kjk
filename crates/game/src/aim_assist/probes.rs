@@ -20,6 +20,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("snap same at any frame rate", snap_frame_rate()),
         ("presets round trip", presets_round_trip()),
         ("applies to", applies_to()),
+        ("force level", force_level()),
     ]
 }
 
@@ -439,5 +440,20 @@ fn applies_to() -> Result<String, String> {
     check(
         wrong.is_empty() && unset == wanted[0].1 && preset == "default" && !in_preset(APPLIES),
         format!("unset {unset:?}, wrong {wrong:?}, preset {preset}"),
+    )
+}
+
+/// "Force Aim Assist Level" (`FORCE_LEVEL`): unset or Hipfire, a held Force
+/// power is helped at the hip's tier; ADS helps it at the ADS tier. Choosing
+/// it does not move the preset off Default.
+fn force_level() -> Result<String, String> {
+    let with = |level: &'static str| {
+        AimAssistTune::read(move |key| (key == FORCE_LEVEL).then_some(level)).force_ads
+    };
+    let seen = (AimAssistTune::default().force_ads, with("ads"), with("hip"));
+    let preset = preset_named(|key| (key == FORCE_LEVEL).then_some("hip"));
+    check(
+        seen == (false, true, false) && preset == "default" && !in_preset(FORCE_LEVEL),
+        format!("(unset, ads, hip) {seen:?}, preset {preset}"),
     )
 }

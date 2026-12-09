@@ -190,13 +190,26 @@ pub const AIM_APPLIES_HELP: &str = "What aim assist helps you aim. Choose any mi
 
 Blaster: A blaster, from the hip and down its sights.
 
-Force: A held Force power such as Force Lightning or Drain Life, whatever is in hand. It is helped as a blaster aimed down its sights is.
+Force: A held Force power such as Force Lightning or Drain Life, whatever is in hand. It is helped as a blaster fired from the hip is, or as one aimed down its sights if Force Aim Assist Level below is set to ADS.
 
 Melee: A lightsaber, a sword, a vibroblade, a stun baton or the fists, while drawn for a fight. It is helped as a blaster fired from the hip is, with the same range and no snap.
 
 What the choice leaves out gets no help. The Preset above does not change it.
 
 Default: All.";
+pub const AIM_FORCE_LEVEL: &str = "Force Aim Assist Level";
+pub const AIM_FORCE_LEVEL_ADS: &str = "ADS";
+pub const AIM_FORCE_LEVEL_HIP: &str = "Hipfire";
+pub const AIM_FORCE_LEVEL_HELP: &str =
+    "How strongly aim assist helps a held Force power such as Force Lightning or Drain Life.
+
+Hipfire: As a blaster fired from the hip is, with the hipfire range and no snap. It keeps you on a target you are channelling into without pulling the camera as the power starts.
+
+ADS: As a blaster aimed down its sights is, with the ADS range and a snap toward an enemy near the reticle as the power starts.
+
+It only matters while Aim assist applies to includes the Force.
+
+Default: Hipfire.";
 pub const AIM_PRESET: &str = "Preset";
 pub const AIM_PRESET_DEFAULT: &str = "Default";
 pub const AIM_PRESET_HIGH: &str = "High";

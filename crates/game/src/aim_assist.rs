@@ -4,8 +4,10 @@
 //! Aim assist helps a player who aims with a controller's right stick. It
 //! never helps the mouse. It works at two tiers. A blaster is helped at the
 //! hip's tier and, raised to its sights, at the ADS tier. A held Force power
-//! (a channel: lightning, drain) is helped at the ADS tier, as a gun raised
-//! to its sights. A melee weapon (a blade, a stun baton or the fists) drawn
+//! (a channel: lightning, drain) is helped at the hip's tier, or at the ADS
+//! tier, as a gun raised to its sights, if "Force Aim Assist Level" says so
+//! (`FORCE_LEVEL`). The powers reach 15 metres, nearer the hip's range than
+//! the sights', and the sights' snap would pull the camera as each starts. A melee weapon (a blade, a stun baton or the fists) drawn
 //! for a fight is helped at the hip's tier. The page's "Aim assist applies
 //! to" chooses any mix of the three (`APPLIES`): all three by
 //! default. It has three parts, each tuned on the controller options' Aim
@@ -64,6 +66,10 @@ pub(crate) const DEBUG: &str = ui::screens::options::AIM_DEBUG;
 /// default), `blaster` alone or `force` alone (`AimAssistTune::blaster`,
 /// `AimAssistTune::force`).
 pub(crate) const APPLIES: &str = ui::screens::options::AIM_APPLIES;
+/// The tier a held Force power is helped at: `hip` (the default), as a gun
+/// fired from the hip, or `ads`, as a gun raised to its sights
+/// (`AimAssistTune::force_ads`).
+pub(crate) const FORCE_LEVEL: &str = ui::screens::options::AIM_FORCE_LEVEL;
 
 /// Every tuning value of aim assist, read from the settings. The settings'
 /// defaults are `DEFAULTS`.
@@ -94,6 +100,9 @@ pub struct AimAssistTune {
     /// Whether a melee weapon drawn for a fight is helped, at the hip's
     /// tier (`APPLIES` names it).
     pub melee: bool,
+    /// Whether a held Force power is helped at the ADS tier, not the hip's
+    /// (`FORCE_LEVEL`).
+    pub force_ads: bool,
 }
 
 /// Each setting of aim assist and its default, after Battlefield and Call of
@@ -102,9 +111,10 @@ pub struct AimAssistTune {
 /// sticky or rotational aim) and a firm snap down the sights. Aim assist is
 /// on. It helps with an enemy up to 10 metres away from the hip and up to
 /// 50 metres away down the sights.
-pub(crate) const DEFAULTS: [(&str, &str); 12] = [
+pub(crate) const DEFAULTS: [(&str, &str); 13] = [
     (ON, "true"),
     (APPLIES, "all"),
+    (FORCE_LEVEL, "hip"),
     (PRESET, "default"),
     (HIP_RANGE, "10"),
     (ADS_RANGE, "50"),
@@ -176,9 +186,19 @@ pub(crate) fn preset_named<'a>(value: impl Fn(&str) -> Option<&'a str>) -> &'sta
 }
 
 /// The settings the Aim Assist Tuning page's Default button puts back.
-pub(crate) const TUNING_KEYS: [&str; 11] = [
-    APPLIES, PRESET, HIP_RANGE, ADS_RANGE, INNER_CONE, OUTER_CONE, FRICTION, MAGNETISM, SNAP,
-    HEAD_BIAS, DEBUG,
+pub(crate) const TUNING_KEYS: [&str; 12] = [
+    APPLIES,
+    FORCE_LEVEL,
+    PRESET,
+    HIP_RANGE,
+    ADS_RANGE,
+    INNER_CONE,
+    OUTER_CONE,
+    FRICTION,
+    MAGNETISM,
+    SNAP,
+    HEAD_BIAS,
+    DEBUG,
 ];
 
 impl Default for AimAssistTune {
@@ -229,6 +249,7 @@ impl AimAssistTune {
             blaster: applies.0,
             force: applies.1,
             melee: applies.2,
+            force_ads: text(FORCE_LEVEL).trim() == "ads",
         }
     }
 
@@ -611,7 +632,7 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
     let level = &swap.level;
     let me = snapshot.standing(seat)?;
     // A held Force power under way (a channel: lightning, drain) is helped
-    // as a gun raised to aim down its sights is, whatever is in hand.
+    // whatever is in hand, at the tier "Force Aim Assist Level" names.
     let channelling = me
         .fighter
         .as_ref()
@@ -664,9 +685,9 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
     let head_of_player =
         Vec3::from_array(sim::combat::mind::eye(player)) * collision::UNIT + my_lag;
     let fighter = me.fighter.as_ref()?;
-    // The ADS tier: a held Force power, or a blaster raised to its sights.
-    // A melee weapon always takes the hip's.
-    let raised = channelling || (blaster && fighter.shooting.aim_share() > 0.0);
+    // The ADS tier: a held Force power when "Force Aim Assist Level" is ADS
+    // (by default it takes the hip's), or a blaster raised to its sights. A melee weapon always takes the hip's.
+    let raised = (channelling && tune.force_ads) || (blaster && fighter.shooting.aim_share() > 0.0);
     let range = if raised {
         tune.max_range_ads
     } else {

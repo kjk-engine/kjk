@@ -1582,6 +1582,9 @@ pub const AIM_DEBUG: &str = "aim_assist.debug";
 /// a held Force power and a melee weapon. `all` (all three) is the
 /// default; `AIM_APPLIES_TO` lists every choice.
 pub const AIM_APPLIES: &str = "aim_assist.applies";
+/// The tier a held Force power is helped at (`game::aim_assist::FORCE_LEVEL`):
+/// `hip` (the default) or `ads`.
+pub const AIM_FORCE_LEVEL: &str = "aim_assist.force_level";
 
 /// The choices of "Aim assist applies to". All (a blaster, the Force and
 /// melee) is the default.
@@ -1593,6 +1596,13 @@ const AIM_APPLIES_TO: &[(&str, &str)] = &[
     ("blaster", strings::AIM_APPLIES_BLASTER),
     ("force", strings::AIM_APPLIES_FORCE),
     ("melee", strings::AIM_APPLIES_MELEE),
+];
+
+/// The tiers of "Force Aim Assist Level". Hipfire is the default and comes
+/// first.
+const AIM_FORCE_LEVELS: &[(&str, &str)] = &[
+    ("hip", strings::AIM_FORCE_LEVEL_HIP),
+    ("ads", strings::AIM_FORCE_LEVEL_ADS),
 ];
 
 /// The hipfire ranges offered (metres). 10 is the default.
@@ -1679,7 +1689,8 @@ const AIM_HEAD_BIASES: &[(&str, &str)] = &[
 ];
 
 /// The Aim Assist Tuning page's rows, which the controller page's Aim
-/// Assist Tuning button opens: the preset, what it applies to, the ranges, the cones, friction, magnetism,
+/// Assist Tuning button opens: the preset, what it applies to, the Force's
+/// tier, the ranges, the cones, friction, magnetism,
 /// the snap, the aim point and the debug drawing.
 /// Aim assist's presets. Default is the default; Custom is what the tuning
 /// reads as when it matches none, and choosing it changes nothing.
@@ -1691,7 +1702,7 @@ const AIM_PRESETS: &[(&str, &str)] = &[
     ("custom", strings::AIM_PRESET_CUSTOM),
 ];
 
-const AIM_ASSIST_TUNING: [Line; 11] = [
+const AIM_ASSIST_TUNING: [Line; 12] = [
     stepped_with_arrows(
         strings::AIM_PRESET,
         strings::AIM_PRESET_HELP,
@@ -1703,6 +1714,12 @@ const AIM_ASSIST_TUNING: [Line; 11] = [
         strings::AIM_APPLIES_HELP,
         AIM_APPLIES,
         Values::Choice(AIM_APPLIES_TO, "all"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_FORCE_LEVEL,
+        strings::AIM_FORCE_LEVEL_HELP,
+        AIM_FORCE_LEVEL,
+        Values::Choice(AIM_FORCE_LEVELS, "hip"),
     ),
     stepped_with_arrows(
         strings::AIM_HIP_RANGE,
