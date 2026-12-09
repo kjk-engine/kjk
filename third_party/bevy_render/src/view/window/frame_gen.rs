@@ -66,7 +66,8 @@ pub struct PrimaryWindowPresenter(pub Option<Box<dyn WindowPresenter>>);
 ///   composited without double-gamma encoding,
 /// - bans `PresentMode::Mailbox` (which can silently drop interpolated frames),
 ///   selecting `Immediate` when supported and `Fifo` otherwise,
-/// - lowers `desired_maximum_frame_latency` to `1` to avoid extra queue lag.
+/// - keeps at least 2 frames of swapchain latency (triple buffering) so
+///   dual-frame presentation does not stall `vkAcquireNextImageKHR`.
 pub(crate) fn apply_fg_surface_config(
     config: &mut wgpu::SurfaceConfiguration,
     caps: &wgpu::SurfaceCapabilities,
@@ -85,5 +86,5 @@ pub(crate) fn apply_fg_surface_config(
             wgpu::PresentMode::Fifo
         };
     }
-    config.desired_maximum_frame_latency = 1;
+    config.desired_maximum_frame_latency = config.desired_maximum_frame_latency.max(2);
 }

@@ -359,6 +359,15 @@ impl FrameGenStatus {
         ring.push_back(ms);
     }
 
+    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
+    pub(crate) fn clear_present_intervals(&self) {
+        self.0
+            .present_intervals_ms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
     pub fn telemetry(&self) -> FrameGenTelemetry {
         let ring = self
             .0

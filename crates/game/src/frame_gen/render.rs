@@ -5,11 +5,10 @@ use std::sync::atomic::Ordering;
 
 use bevy::camera::MainPassResolutionOverride;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
-use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::log::{info, warn};
 use bevy::prelude::*;
 use bevy::render::camera::TemporalJitter;
-use bevy::render::renderer::{RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::renderer::{RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue};
 use bevy::render::view::ExtractedView;
 use bevy::render::view::screenshot::Screenshot;
 use bevy::render::view::window::frame_gen::PrimaryWindowPresenter;
@@ -18,7 +17,7 @@ use bevy::window::PrimaryWindow;
 
 use super::compose::{FgComposeSnapshot, FgDeferredNoise};
 use super::gate::{FgFrameAction, GateInputs, evaluate_gate};
-use super::presenter::{FgBridge, FgPresenter, PendingFgFrame};
+use super::presenter::{FgAsyncKick, FgBridge, FgPresenter, PendingFgFrame};
 use super::worker::CameraBasis;
 use super::{ActiveFrameGen, FrameGenStatus};
 
@@ -37,6 +36,9 @@ struct PrevGateState {
 
 #[derive(Resource, Clone)]
 struct RenderFgBridge(FgBridge);
+
+#[derive(Resource, Clone)]
+struct RenderFgKick(FgAsyncKick);
 
 impl Plugin for FrameGenPlugin {
     fn build(&self, app: &mut App) {
@@ -71,10 +73,8 @@ impl Plugin for FrameGenPlugin {
             .insert_resource(deferred_noise)
             .add_systems(ExtractSchedule, extract)
             .add_systems(
-                Core3d,
-                capture_inputs
-                    .in_set(Core3dSystems::PostProcess)
-                    .before(crate::ui_composite::UiCompositePass),
+                RenderGraph,
+                capture_and_kick.in_set(RenderGraphSystems::Begin),
             );
     }
 
@@ -117,6 +117,8 @@ impl Plugin for FrameGenPlugin {
             ui_snapshot,
             deferred_noise,
         );
+        let kick = presenter.async_kick();
+        render_app.world_mut().insert_resource(RenderFgKick(kick));
         render_app
             .world_mut()
             .insert_resource(PrimaryWindowPresenter(Some(Box::new(presenter))));
@@ -313,62 +315,74 @@ type CaptureViewItems<'a> = (
     Option<&'a TemporalJitter>,
 );
 
-/// Captures `SceneCamera`'s depth, motion vectors, camera pose, and timing in
-/// `Core3d` so `FgPresenter::present` can dispatch FSR 3.1 Frame Generation
-/// immediately after all `Core3d` post-processing finishes.
-fn capture_inputs(
-    view: ViewQuery<CaptureViewItems<'_>>,
+/// Captures `SceneCamera`'s depth, motion vectors, camera pose, and timing at
+/// `RenderGraphSystems::Begin` and kicks off `"fsr_fg"` command recording
+/// asynchronously so all FidelityFX compute passes record in parallel with
+/// Bevy's `RenderGraph` instead of blocking `FgPresenter::present`.
+fn capture_and_kick(
+    views: Query<CaptureViewItems<'_>>,
     active: Res<ActiveFrameGen>,
     bridge: Res<RenderFgBridge>,
+    kick: Option<Res<RenderFgKick>>,
+    device: Res<RenderDevice>,
     exposure: Option<Res<crate::exposure::ExposureFrame>>,
 ) {
     if !active.hudless() {
         return;
     }
-    let (extracted, prepass, drawn_override, jitter) = view.into_inner();
-    let Some(prepass) = prepass else {
-        return;
-    };
-    let (Some(depth), Some(motion)) = (&prepass.depth, &prepass.motion_vectors) else {
-        return;
-    };
-    let display_size = extracted.viewport.zw();
-    if display_size.x < 2 || display_size.y < 2 {
+    for (extracted, prepass, drawn_override, jitter) in &views {
+        let Some(prepass) = prepass else {
+            continue;
+        };
+        let (Some(depth), Some(motion)) = (&prepass.depth, &prepass.motion_vectors) else {
+            continue;
+        };
+        let display_size = extracted.viewport.zw();
+        if display_size.x < 2 || display_size.y < 2 {
+            continue;
+        }
+        let render_size = drawn_override.map_or(display_size, |d| d.0);
+        if render_size.x < 2 || render_size.y < 2 {
+            continue;
+        }
+        let jitter_offset = jitter.map_or(Vec2::ZERO, |j| -j.offset);
+        let frame_time_ms = exposure
+            .as_deref()
+            .filter(|e| e.dt > 0.0)
+            .map_or(1000.0 / 60.0, |e| (e.dt * 1000.0).max(0.1));
+        let clip_from_view = extracted.clip_from_view;
+        let world_from_view = extracted.world_from_view;
+        let camera = CameraBasis {
+            position: world_from_view.translation(),
+            right: world_from_view.right().as_vec3(),
+            up: world_from_view.up().as_vec3(),
+            forward: world_from_view.forward().as_vec3(),
+        };
+        let pending = PendingFgFrame {
+            action: active.action,
+            depth: Some(wgpu::Texture::clone(&depth.texture.texture)),
+            motion_vectors: Some(wgpu::Texture::clone(&motion.texture.texture)),
+            distortion_field: None,
+            render_size,
+            jitter: jitter_offset,
+            motion_scale: -render_size.as_vec2(),
+            frame_time_ms,
+            camera_near: f32::MAX,
+            camera_far: clip_from_view.w_axis.z,
+            fov_vertical: 2.0 * (1.0 / clip_from_view.y_axis.y).atan(),
+            camera,
+        };
+        if kick
+            .as_deref()
+            .is_some_and(|k| k.0.try_start_async(device.wgpu_device(), &pending))
+        {
+            return;
+        }
+        *bridge
+            .0
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pending);
         return;
     }
-    let render_size = drawn_override.map_or(display_size, |d| d.0);
-    if render_size.x < 2 || render_size.y < 2 {
-        return;
-    }
-    let jitter_offset = jitter.map_or(Vec2::ZERO, |j| -j.offset);
-    let frame_time_ms = exposure
-        .as_deref()
-        .filter(|e| e.dt > 0.0)
-        .map_or(1000.0 / 60.0, |e| (e.dt * 1000.0).max(0.1));
-    let clip_from_view = extracted.clip_from_view;
-    let world_from_view = extracted.world_from_view;
-    let camera = CameraBasis {
-        position: world_from_view.translation(),
-        right: world_from_view.right().as_vec3(),
-        up: world_from_view.up().as_vec3(),
-        forward: world_from_view.forward().as_vec3(),
-    };
-    *bridge
-        .0
-        .pending
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(PendingFgFrame {
-        action: active.action,
-        depth: Some(wgpu::Texture::clone(&depth.texture.texture)),
-        motion_vectors: Some(wgpu::Texture::clone(&motion.texture.texture)),
-        distortion_field: None,
-        render_size,
-        jitter: jitter_offset,
-        motion_scale: -render_size.as_vec2(),
-        frame_time_ms,
-        camera_near: f32::MAX,
-        camera_far: clip_from_view.w_axis.z,
-        fov_vertical: 2.0 * (1.0 / clip_from_view.y_axis.y).atan(),
-        camera,
-    });
 }

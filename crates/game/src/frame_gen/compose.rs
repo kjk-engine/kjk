@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
-use wgpu::util::DeviceExt;
 
 /// Per-frame UI snapshot published by `ui_composite::composite` when FG keeps
 /// `SceneCamera` HUD-less.
@@ -62,6 +61,11 @@ impl FgDeferredNoise {
     }
 }
 
+const UNIFORM_RING_SIZE: usize = 6;
+const COMPOSE_BG_CACHE_CAP: usize = 24;
+
+type ComposeBgKey = (wgpu::Texture, wgpu::Texture, wgpu::Texture, usize);
+
 /// GPU pipeline cache for `fg_present_compose.wgsl`.
 pub(crate) struct FgCompositor {
     layout: wgpu::BindGroupLayout,
@@ -69,6 +73,10 @@ pub(crate) struct FgCompositor {
     pipeline_cache: Option<Arc<wgpu::PipelineCache>>,
     pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     dummy_tex: wgpu::Texture,
+    uniform_ring: Vec<wgpu::Buffer>,
+    uniform_cursor: usize,
+    bind_groups: Vec<(ComposeBgKey, wgpu::BindGroup)>,
+    target_views: Vec<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 impl FgCompositor {
@@ -122,13 +130,32 @@ impl FgCompositor {
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
+        let uniform_ring = (0..UNIFORM_RING_SIZE)
+            .map(|_| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("fg_present_compose_uniform"),
+                    size: 48,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+            .collect();
         Self {
             layout,
             shader,
             pipeline_cache,
             pipelines: HashMap::new(),
             dummy_tex,
+            uniform_ring,
+            uniform_cursor: 0,
+            bind_groups: Vec::with_capacity(COMPOSE_BG_CACHE_CAP),
+            target_views: Vec::with_capacity(12),
         }
+    }
+
+    pub(crate) fn clear_caches(&mut self) {
+        self.bind_groups.clear();
+        self.target_views.clear();
     }
 
     fn pipeline_for(
@@ -178,6 +205,7 @@ impl FgCompositor {
     pub(crate) fn encode(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         scene: &wgpu::Texture,
         ui: Option<&ComposeUiInputs>,
@@ -203,24 +231,11 @@ impl FgCompositor {
 
         let target_linear = target.format().remove_srgb_suffix();
         let scene_linear = scene.format().remove_srgb_suffix();
-        let scene_view = scene.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(scene_linear),
-            ..Default::default()
-        });
-        let target_view = target.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(target_linear),
-            ..Default::default()
-        });
-        let (screens_view, prev_view, settings, has_ui) = match ui {
-            Some(ui) => (
-                ui.screens.create_view(&Default::default()),
-                ui.previous.create_view(&Default::default()),
-                ui.settings,
-                1u32,
-            ),
+        let (screens_tex, prev_tex, settings, has_ui) = match ui {
+            Some(ui) => (&ui.screens, &ui.previous, ui.settings, 1u32),
             None => (
-                self.dummy_tex.create_view(&Default::default()),
-                self.dummy_tex.create_view(&Default::default()),
+                &self.dummy_tex,
+                &self.dummy_tex,
                 [1.0, -1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 0u32,
             ),
@@ -249,39 +264,76 @@ impl FgCompositor {
         for (i, w) in words.iter().enumerate() {
             bytes[i * 4..(i + 1) * 4].copy_from_slice(&w.to_le_bytes());
         }
-        let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("fg_present_compose_uniform"),
-            contents: &bytes,
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("fg_present_compose"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&scene_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&screens_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&prev_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: uniform_buf.as_entire_binding(),
-                },
-            ],
-        });
+        let uniform_idx = self.uniform_cursor;
+        self.uniform_cursor = (self.uniform_cursor + 1) % self.uniform_ring.len();
+        queue.write_buffer(&self.uniform_ring[uniform_idx], 0, &bytes);
 
-        let pipeline = self.pipeline_for(device, target_linear);
+        let key = (
+            scene.clone(),
+            screens_tex.clone(),
+            prev_tex.clone(),
+            uniform_idx,
+        );
+        let bg_idx = if let Some(pos) = self.bind_groups.iter().position(|(k, _)| *k == key) {
+            pos
+        } else {
+            let scene_view = scene.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(scene_linear),
+                ..Default::default()
+            });
+            let screens_view = screens_tex.create_view(&Default::default());
+            let prev_view = prev_tex.create_view(&Default::default());
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("fg_present_compose"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&scene_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&screens_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&prev_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: self.uniform_ring[uniform_idx].as_entire_binding(),
+                    },
+                ],
+            });
+            if self.bind_groups.len() >= COMPOSE_BG_CACHE_CAP {
+                self.bind_groups.remove(0);
+            }
+            self.bind_groups.push((key, bg));
+            self.bind_groups.len() - 1
+        };
+
+        let tv_idx = if let Some(pos) = self.target_views.iter().position(|(t, _)| t == target) {
+            pos
+        } else {
+            let view = target.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(target_linear),
+                ..Default::default()
+            });
+            if self.target_views.len() >= 12 {
+                self.target_views.remove(0);
+            }
+            self.target_views.push((target.clone(), view));
+            self.target_views.len() - 1
+        };
+
+        let _ = self.pipeline_for(device, target_linear);
+        let pipeline = &self.pipelines[&target_linear];
+        let bind_group = &self.bind_groups[bg_idx].1;
+        let target_view = &self.target_views[tv_idx].1;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("fg_present_compose"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target_view,
+                view: target_view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -295,7 +347,7 @@ impl FgCompositor {
             multiview_mask: None,
         });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
 }

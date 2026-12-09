@@ -35,17 +35,24 @@ Metal, and DirectX 12 with no external binary blobs.
      `Rgba8Unorm`) with an sRGB render-view alias so Bevy encodes sRGB once on
      render while FidelityFX reads raw encoded bytes without double-sRGB
      darkening.
-3. **Paced dual-frame presentation** (`crates/game/src/frame_gen/presenter.rs`, `third_party/bevy_render/src/view/window/frame_gen.rs`):
+3. **Async-overlapped dispatch & paced dual-frame presentation** (`crates/game/src/frame_gen/presenter.rs`, `third_party/bevy_render/src/view/window/frame_gen.rs`):
    - A small `WindowPresenter` trait in `bevy_render` redirects the primary
-     window to the double-buffered offscreen target only while frame generation
+     window to a triple-buffered offscreen target only while frame generation
      is attached (`display.frame_gen = "off"` keeps zero overhead and allocates
      no FG context).
-   - `fg_pacer` waits for GPU completion and runs AMD's 10-sample
-     `FramePacing` estimator; `fg_presenter` presents the interpolated frame
-     immediately and hybrid-sleeps/spins for the estimated half-frame interval
-     before presenting the real frame.
+   - `render::capture_and_kick` starts `"fsr_fg"` command recording at
+     `RenderGraphSystems::Begin` so all ~24 FidelityFX compute passes record in
+     parallel with Bevy's `RenderGraph` (~0.01 ms wait in `FgPresenter::present`).
+   - `fg_pacer` tracks GPU completion via `queue.on_submitted_work_done` and
+     non-blocking `PollType::Poll` ticks (avoiding `wgpu-core`'s
+     `snatchable_lock` convoy under `PollType::Wait`) and feeds AMD's 10-sample
+     `FramePacing` estimator.
+   - `fg_presenter` submits each swapchain copy before waiting for the pacing
+     deadline and spaces both interpolated and real frames evenly from
+     `last_present + interval` over a 3-slot presentation ring.
    - `PresentMode::Mailbox` is banned while FG is active (replaced with
-     `Immediate` or `Fifo`) so interpolated frames are never silently dropped.
+     `Immediate` or `Fifo`) and swapchain latency stays at least `2` so
+     dual-frame presentation never drops frames or starves acquisition.
    - `display::paced_rate_for_fg` halves the active play frame cap (`frame_limit`
      and `PLAY_CEILING`) while FG is generating so the player's cap bounds
      presented output FPS.

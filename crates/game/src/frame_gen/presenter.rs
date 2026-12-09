@@ -31,6 +31,12 @@ use super::{FgDebugFlags, FrameGenStatus, dump_dir, dump_skip, outgoing_reconstr
 /// Timestamp pairs FG's passes can write per frame (`KJK_PASS_TIMES=1`).
 const FG_TIMED_PASSES: u32 = 32;
 
+/// Number of in-flight presentation slots and offscreen HUD-less targets.
+/// Three slots allow the render thread to record frame N while frame N-1 runs
+/// on the GPU and frame N-2 completes its paced dual-frame present, avoiding
+/// render-thread stalls inside `retire_slot`.
+const PRESENT_SLOTS: usize = 3;
+
 /// Per-frame GPU inputs captured in `Core3d` and consumed by [`FgPresenter::present`].
 pub(crate) struct PendingFgFrame {
     pub action: FgFrameAction,
@@ -67,7 +73,7 @@ struct PresentFrameOut {
 }
 
 struct PresentJob {
-    ready: wgpu::SubmissionIndex,
+    gpu_done: Receiver<Instant>,
     surface: Arc<wgpu::Surface<'static>>,
     surface_copy_dst: bool,
     frames: Vec<PresentFrameOut>,
@@ -86,18 +92,51 @@ struct PacedJob {
     surface_copy_dst: bool,
     frames: Vec<PresentFrameOut>,
     interval: Duration,
+    reset: bool,
+    generated: bool,
     tuning: FramePacingTuning,
     done: Sender<PresentOutcome>,
 }
 
+/// Handle exposed to `RenderGraphSystems::Begin` (`render.rs`) so `"fsr_fg"`
+/// can record its FidelityFX compute command buffer in parallel with Bevy's
+/// `RenderGraph` instead of blocking `FgPresenter::present` at frame end.
+#[derive(Clone)]
+pub(crate) struct FgAsyncKick(Arc<Mutex<FgPresenterInner>>);
+
+impl FgAsyncKick {
+    /// Starts recording `pending` asynchronously on `"fsr_fg"` if the context
+    /// and offscreen target are ready. Returns `true` if `pending` was consumed
+    /// into an in-flight dispatch, or `false` if the caller should hand
+    /// `pending` to `FgBridge` for synchronous handling in `present`.
+    pub(crate) fn try_start_async(&self, device: &wgpu::Device, pending: &PendingFgFrame) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .try_start_async(device, pending)
+    }
+}
+
+struct InFlightDispatch {
+    action: FgFrameAction,
+    slot_idx: usize,
+    frame_id: u64,
+    is_reset: bool,
+    scene_texture: wgpu::Texture,
+    timed_slot: Option<(usize, wgpu::QuerySet)>,
+    retire_ms: f64,
+    needs_reconfig: bool,
+}
+
 /// Implementation of `bevy_render`'s [`WindowPresenter`].
 ///
-/// Wraps non-`Sync` `mpsc` channels in a `Mutex` so `FgPresenter: Send + Sync`;
-/// all `WindowPresenter` methods run sequentially on the render thread.
+/// Wraps non-`Sync` `mpsc` channels in an `Arc<Mutex<_>>` so `FgPresenter: Send + Sync`
+/// and `RenderGraphSystems::Begin` can kick off asynchronous command recording
+/// before `RenderGraph` runs.
 pub(crate) struct FgPresenter {
     status: FrameGenStatus,
     bridge: FgBridge,
-    inner: Mutex<FgPresenterInner>,
+    inner: Arc<Mutex<FgPresenterInner>>,
 }
 
 struct FgPresenterInner {
@@ -108,16 +147,18 @@ struct FgPresenterInner {
     debug: FgDebugFlags,
     outgoing_reconstruction: bool,
 
-    // Offscreen HUD-less targets (double buffered so frame N+1 never overwrites N mid-flight)
+    // Offscreen HUD-less targets (triple buffered so frame N+1 never overwrites N mid-flight)
     offscreen: Vec<wgpu::Texture>,
     offscreen_size: UVec2,
     offscreen_format: Option<wgpu::TextureFormat>,
     offscreen_index: usize,
+    last_offscreen: Option<(wgpu::Texture, UVec2, wgpu::TextureFormat)>,
 
     // Worker thread owning FfxOpticalflowContext + FfxFrameInterpolationContext
     fg_requests: Sender<Request>,
     fg_contexts: Receiver<ContextReply>,
     fg_dispatches: Receiver<DispatchReply>,
+    in_flight: Option<InFlightDispatch>,
     asked_key: Option<ContextKey>,
     ready_key: Option<ContextKey>,
     seen_attempt: u32,
@@ -164,8 +205,12 @@ impl FgPresenter {
         Self {
             status,
             bridge,
-            inner: Mutex::new(inner),
+            inner: Arc::new(Mutex::new(inner)),
         }
+    }
+
+    pub(crate) fn async_kick(&self) -> FgAsyncKick {
+        FgAsyncKick(Arc::clone(&self.inner))
     }
 }
 
@@ -194,8 +239,8 @@ impl FgPresenterInner {
         let blit_compositor = FgCompositor::new(&device, pipeline_cache);
 
         let stop = Arc::new(AtomicBool::new(false));
-        let (pacer_tx, pacer_rx) = mpsc::sync_channel::<PresentJob>(2);
-        let (present_tx, present_rx) = mpsc::sync_channel::<PacedJob>(2);
+        let (pacer_tx, pacer_rx) = mpsc::sync_channel::<PresentJob>(PRESENT_SLOTS);
+        let (present_tx, present_rx) = mpsc::sync_channel::<PacedJob>(PRESENT_SLOTS);
 
         let pass_timer = if crate::pass_times::wanted()
             && device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
@@ -252,9 +297,11 @@ impl FgPresenterInner {
             offscreen_size: UVec2::ZERO,
             offscreen_format: None,
             offscreen_index: 0,
+            last_offscreen: None,
             fg_requests,
             fg_contexts,
             fg_dispatches,
+            in_flight: None,
             asked_key: None,
             ready_key: None,
             seen_attempt: 0,
@@ -326,12 +373,13 @@ impl FgPresenterInner {
             depth_or_array_layers: 1,
         };
         let make_interp = |i| {
+            let label = match i {
+                0 => "fg_interpolated_0",
+                1 => "fg_interpolated_1",
+                _ => "fg_interpolated_2",
+            };
             device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(if i == 0 {
-                    "fg_interpolated_0"
-                } else {
-                    "fg_interpolated_1"
-                }),
+                label: Some(label),
                 size: extent,
                 mip_level_count: 1,
                 sample_count: 1,
@@ -358,7 +406,7 @@ impl FgPresenterInner {
                 view_formats: &[],
             })
         };
-        self.slots = (0..2)
+        self.slots = (0..PRESENT_SLOTS)
             .map(|i| Slot {
                 interpolated: make_interp(i),
                 composed: [
@@ -437,6 +485,7 @@ impl FgPresenterInner {
         });
         self.compositor.encode(
             ctx.device,
+            ctx.queue,
             &mut encoder,
             source,
             ui,
@@ -494,20 +543,123 @@ impl WindowPresenter for FgPresenter {
 }
 
 impl FgPresenterInner {
+    fn drain_in_flight(&mut self) {
+        if self.in_flight.take().is_some() {
+            let _ = self.fg_dispatches.recv();
+        }
+    }
+
+    fn try_start_async(&mut self, device: &wgpu::Device, pending: &PendingFgFrame) -> bool {
+        self.drain_in_flight();
+        if matches!(
+            pending.action,
+            FgFrameAction::Disabled | FgFrameAction::Bypass(_)
+        ) {
+            return false;
+        }
+        let (Some(depth), Some(motion)) = (&pending.depth, &pending.motion_vectors) else {
+            return false;
+        };
+        let Some((scene_tex, display_size, surface_format)) = self.last_offscreen.clone() else {
+            return false;
+        };
+        if display_size.x < 2
+            || display_size.y < 2
+            || pending.render_size.x < 2
+            || pending.render_size.y < 2
+            || scene_tex.width() != display_size.x
+            || scene_tex.height() != display_size.y
+        {
+            return false;
+        }
+        let key = ContextKey {
+            max_render: display_size.max(pending.render_size),
+            display_size,
+            backbuffer_format: surface_format,
+            outgoing_reconstruction: self.outgoing_reconstruction,
+        };
+        if !self.ensure_context(key) {
+            return false;
+        }
+        self.ensure_slots(device, display_size, surface_format);
+        let t0 = Instant::now();
+        let needs_reconfig = self.retire_slot(self.next_slot);
+        let retire_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let slot_idx = self.next_slot;
+
+        if let Some(timer) = self.pass_timer.as_mut() {
+            timer.poll_readback();
+        }
+        let timed_slot = self.pass_timer.as_mut().and_then(FgPassTimer::begin);
+        let timestamps = timed_slot
+            .as_ref()
+            .map(|(_, set)| (set.clone(), 0, FG_TIMED_PASSES));
+
+        let is_reset = self.need_reset || matches!(pending.action, FgFrameAction::Reset(_));
+        let frame_id = self.frame_id;
+        self.frame_id = self.frame_id.wrapping_add(1);
+
+        let dispatch_req = FgDispatch {
+            key,
+            frame_id,
+            hudless_color: scene_tex.clone(),
+            depth: depth.clone(),
+            motion_vectors: motion.clone(),
+            distortion_field: pending.distortion_field.clone(),
+            output: self.slots[slot_idx].interpolated.clone(),
+            render_size: pending.render_size,
+            display_size,
+            jitter: pending.jitter,
+            motion_scale: pending.motion_scale,
+            frame_time_ms: pending.frame_time_ms,
+            camera_near: pending.camera_near,
+            camera_far: pending.camera_far,
+            fov_vertical: pending.fov_vertical,
+            camera: pending.camera,
+            reset: is_reset,
+            debug: self.debug,
+            timestamps,
+        };
+        if self
+            .fg_requests
+            .send(Request::Dispatch(Box::new(dispatch_req)))
+            .is_err()
+        {
+            self.status
+                .fail(false, "FSR 3.1 frame-generation worker stopped".into());
+            return false;
+        }
+        self.in_flight = Some(InFlightDispatch {
+            action: pending.action,
+            slot_idx,
+            frame_id,
+            is_reset,
+            scene_texture: scene_tex,
+            timed_slot,
+            retire_ms,
+            needs_reconfig,
+        });
+        true
+    }
+
     fn before_surface_reconfigure(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.drain_in_flight();
         let _ = self.wait_for_presents(device, queue);
         self.offscreen.clear();
         self.offscreen_size = UVec2::ZERO;
         self.offscreen_format = None;
+        self.last_offscreen = None;
         self.slots.clear();
         self.slot_size = UVec2::ZERO;
         self.slot_format = None;
+        self.compositor.clear_caches();
         self.need_reset = true;
         if !self.bridge.desired_attached.load(Ordering::Acquire) && self.asked_key.is_some() {
             self.asked_key = None;
             self.ready_key = None;
             self.status.set_ready(false);
             self.status.set_actively_generating(false);
+            self.status.clear_present_intervals();
             let _ = self.fg_requests.send(Request::Destroy);
         }
     }
@@ -557,14 +709,15 @@ impl FgPresenterInner {
             } else {
                 vec![]
             };
-            self.offscreen = (0..2)
+            self.offscreen = (0..PRESENT_SLOTS)
                 .map(|i| {
+                    let label = match i {
+                        0 => "fg_offscreen_scene_0",
+                        1 => "fg_offscreen_scene_1",
+                        _ => "fg_offscreen_scene_2",
+                    };
                     device.create_texture(&wgpu::TextureDescriptor {
-                        label: Some(if i == 0 {
-                            "fg_offscreen_scene_0"
-                        } else {
-                            "fg_offscreen_scene_1"
-                        }),
+                        label: Some(label),
                         size: wgpu::Extent3d {
                             width: size.x,
                             height: size.y,
@@ -587,6 +740,7 @@ impl FgPresenterInner {
         }
         let tex = self.offscreen[self.offscreen_index].clone();
         self.offscreen_index = (self.offscreen_index + 1) % self.offscreen.len();
+        self.last_offscreen = Some((tex.clone(), size, config.format));
         let view = tex.create_view(&wgpu::TextureViewDescriptor {
             format: Some(srgb_format),
             ..Default::default()
@@ -603,6 +757,16 @@ impl FgPresenterInner {
             .take();
         let ui_inputs = self.ui_snapshot.take();
         let deferred_noise = self.deferred_noise.take();
+
+        // Fast path: `"fsr_fg"` was already kicked off in `RenderGraphSystems::Begin`
+        // and recorded its FidelityFX passes in parallel with `RenderGraph`.
+        if let Some(in_flight) = self.in_flight.take() {
+            if in_flight.scene_texture == *ctx.scene_texture {
+                return self.finish_dispatched(ctx, in_flight, ui_inputs.as_ref(), deferred_noise);
+            }
+            // Scene texture changed unexpectedly; drain the stale reply.
+            let _ = self.fg_dispatches.recv();
+        }
 
         let Some(pending) = pending else {
             self.status.set_actively_generating(false);
@@ -680,7 +844,9 @@ impl FgPresenterInner {
         }
 
         self.ensure_slots(ctx.device, display_size, ctx.surface_config.format);
-        let mut needs_reconfig = self.retire_slot(self.next_slot);
+        let t0 = Instant::now();
+        let needs_reconfig = self.retire_slot(self.next_slot);
+        let retire_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let slot_idx = self.next_slot;
 
         if let Some(timer) = self.pass_timer.as_mut() {
@@ -717,34 +883,13 @@ impl FgPresenterInner {
             timestamps,
         };
 
-        let mut timed_used = 0u32;
-        let fg_cmd = if self
+        if self
             .fg_requests
             .send(Request::Dispatch(Box::new(dispatch_req)))
             .is_err()
         {
             self.status
                 .fail(false, "FSR 3.1 frame-generation worker stopped".into());
-            None
-        } else {
-            match self.fg_dispatches.recv() {
-                Ok(Ok((cmd, timed))) => {
-                    timed_used = timed;
-                    Some(cmd)
-                }
-                Ok(Err(error)) => {
-                    self.status.fail(false, error);
-                    None
-                }
-                Err(_) => {
-                    self.status
-                        .fail(false, "FSR 3.1 frame-generation worker disconnected".into());
-                    None
-                }
-            }
-        };
-
-        let Some(fg_cmd) = fg_cmd else {
             self.status.set_actively_generating(false);
             self.need_reset = true;
             return needs_reconfig
@@ -754,6 +899,63 @@ impl FgPresenterInner {
                     ui_inputs.as_ref(),
                     deferred_noise,
                 );
+        }
+
+        let in_flight = InFlightDispatch {
+            action: pending.action,
+            slot_idx,
+            frame_id,
+            is_reset,
+            scene_texture: ctx.scene_texture.clone(),
+            timed_slot,
+            retire_ms,
+            needs_reconfig,
+        };
+        self.finish_dispatched(ctx, in_flight, ui_inputs.as_ref(), deferred_noise)
+    }
+
+    fn finish_dispatched(
+        &mut self,
+        ctx: FrameGenPresentContext<'_>,
+        in_flight: InFlightDispatch,
+        ui_inputs: Option<&ComposeUiInputs>,
+        deferred_noise: Option<(f32, u32)>,
+    ) -> bool {
+        let InFlightDispatch {
+            action,
+            slot_idx,
+            frame_id,
+            is_reset,
+            scene_texture: _,
+            timed_slot,
+            retire_ms,
+            mut needs_reconfig,
+        } = in_flight;
+
+        let t1 = Instant::now();
+        let mut timed_used = 0u32;
+        let fg_cmd = match self.fg_dispatches.recv() {
+            Ok(Ok((cmd, timed))) => {
+                timed_used = timed;
+                Some(cmd)
+            }
+            Ok(Err(error)) => {
+                self.status.fail(false, error);
+                None
+            }
+            Err(_) => {
+                self.status
+                    .fail(false, "FSR 3.1 frame-generation worker disconnected".into());
+                None
+            }
+        };
+
+        let t2 = Instant::now();
+        let Some(fg_cmd) = fg_cmd else {
+            self.status.set_actively_generating(false);
+            self.need_reset = true;
+            return needs_reconfig
+                || self.present_direct(&ctx, ctx.scene_texture, ui_inputs, deferred_noise);
         };
 
         // On a reset frame, history was just primed; present only the real frame
@@ -762,7 +964,7 @@ impl FgPresenterInner {
         self.status.record_action(if produce_interpolated {
             FgFrameAction::Generate
         } else {
-            pending.action
+            action
         });
         self.need_reset = false;
         self.status.set_actively_generating(produce_interpolated);
@@ -786,9 +988,10 @@ impl FgPresenterInner {
             });
             self.compositor.encode(
                 ctx.device,
+                ctx.queue,
                 &mut compose_encoder,
                 &self.slots[slot_idx].interpolated,
-                ui_inputs.as_ref(),
+                ui_inputs,
                 gen_noise,
                 &self.slots[slot_idx].composed[0],
                 pacing_idx,
@@ -812,9 +1015,10 @@ impl FgPresenterInner {
             });
             self.compositor.encode(
                 ctx.device,
+                ctx.queue,
                 &mut compose_encoder,
                 ctx.scene_texture,
-                ui_inputs.as_ref(),
+                ui_inputs,
                 real_noise,
                 &self.slots[slot_idx].composed[1],
                 pacing_idx,
@@ -831,7 +1035,12 @@ impl FgPresenterInner {
         }
 
         let ready = ctx.queue.submit([fg_cmd, compose_encoder.finish()]);
-        self.last_submission = Some(ready.clone());
+        let (gpu_done_tx, gpu_done_rx) = mpsc::channel();
+        ctx.queue.on_submitted_work_done(move || {
+            let _ = gpu_done_tx.send(Instant::now());
+        });
+        let t3 = Instant::now();
+        self.last_submission = Some(ready);
 
         // Optional visual-QA PNG dump (`KJK_FG_DUMP_DIR`, optional `KJK_FG_DUMP_SKIP`).
         if let Some(dir) = dump_dir()
@@ -861,7 +1070,7 @@ impl FgPresenterInner {
 
         let (done_tx, done_rx) = mpsc::channel();
         let job = PresentJob {
-            ready,
+            gpu_done: gpu_done_rx,
             surface: ctx.surface,
             surface_copy_dst: ctx
                 .surface_config
@@ -888,17 +1097,53 @@ impl FgPresenterInner {
                 .fail(false, "FSR 3.1 presentation pacer thread stopped".into());
             needs_reconfig = true;
         }
+        let t4 = Instant::now();
+        if let Some(timer) = self.pass_timer.as_mut() {
+            timer.record_cpu(
+                retire_ms,
+                t2.duration_since(t1).as_secs_f64() * 1000.0,
+                t3.duration_since(t2).as_secs_f64() * 1000.0,
+                t4.duration_since(t3).as_secs_f64() * 1000.0,
+            );
+        }
         needs_reconfig
     }
 }
 
 impl Drop for FgPresenterInner {
     fn drop(&mut self) {
+        self.drain_in_flight();
         self.stop.store(true, Ordering::Release);
         self.pacer_tx.take();
         for handle in self.workers.drain(..) {
             let _ = handle.join();
         }
+    }
+}
+
+/// Waits for `gpu_done` (fired by `queue.on_submitted_work_done`) using only
+/// non-blocking `PollType::Poll` ticks. Never calls `PollType::Wait`, because
+/// `wgpu-core`'s `Device::maintain` holds `snatchable_lock.read()` across
+/// `vkWaitForFences`, which would starve any concurrent `snatchable_lock.write()`
+/// (buffer/view teardown) and stall `RenderGraph`, `fsr_fg`, and `queue.submit`.
+fn wait_gpu_done(
+    device: &wgpu::Device,
+    gpu_done: &Receiver<Instant>,
+    stop: &AtomicBool,
+) -> Instant {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Ok(completed) = gpu_done.try_recv() {
+            return completed;
+        }
+        if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
+            return Instant::now();
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+        if let Ok(completed) = gpu_done.try_recv() {
+            return completed;
+        }
+        thread::sleep(Duration::from_micros(500));
     }
 }
 
@@ -919,15 +1164,18 @@ fn pacer_loop(
             });
             continue;
         }
-        let _ = device.poll(wgpu::PollType::Wait {
-            submission_index: Some(job.ready),
-            timeout: Some(Duration::from_secs(2)),
-        });
-        let completed_ns = origin.elapsed().as_nanos().min(i64::MAX as u128) as i64;
+        if !job.generated || job.reset {
+            pacing = FramePacing::new(1_000_000_000);
+        }
+        let completed_at = wait_gpu_done(&device, &job.gpu_done, &stop);
+        let completed_ns = (completed_at
+            .saturating_duration_since(origin)
+            .as_nanos()
+            .min((i64::MAX - 1) as u128) as i64)
+            + 1;
         let interval_ns = if job.generated {
             pacing.sample(completed_ns, job.reset, job.tuning).max(0) as u64
         } else {
-            let _ = pacing.sample(completed_ns, true, job.tuning);
             0
         };
         let paced = PacedJob {
@@ -935,6 +1183,8 @@ fn pacer_loop(
             surface_copy_dst: job.surface_copy_dst,
             frames: job.frames,
             interval: Duration::from_nanos(interval_ns),
+            reset: job.reset,
+            generated: job.generated,
             tuning: job.tuning,
             done: job.done,
         };
@@ -960,12 +1210,13 @@ fn presenter_loop(
             });
             continue;
         }
+        if job.reset || !job.generated {
+            last_present = None;
+        }
         let mut needs_reconfigure = false;
-        let count = job.frames.len();
-        for (idx, frame) in job.frames.into_iter().enumerate() {
-            if idx > 0 && !job.interval.is_zero() {
-                let target = last_present.unwrap_or_else(Instant::now) + job.interval;
-                hybrid_wait_until(target, job.tuning);
+        for frame in job.frames {
+            if stop.load(Ordering::Acquire) {
+                break;
             }
             let surface_tex = match job.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(tex)
@@ -1005,6 +1256,7 @@ fn presenter_loop(
             } else {
                 blitter.encode(
                     &device,
+                    &queue,
                     &mut encoder,
                     &frame.texture,
                     None,
@@ -1013,31 +1265,35 @@ fn presenter_loop(
                     None,
                 );
             }
+            // Submit the swapchain copy BEFORE waiting for the pacing deadline
+            // (matching AMD's presentation loop) so the copy executes in
+            // parallel with the wait and both interpolated and real frames are
+            // evenly spaced from `last_present`.
             queue.submit([encoder.finish()]);
-            queue.present(surface_tex);
+            if let Some(prev) = last_present
+                && !job.interval.is_zero()
+            {
+                hybrid_wait_until(prev + job.interval, job.tuning, &stop);
+            }
             let now = Instant::now();
             if let Some(prev) = last_present {
                 status.record_present_interval_ms(now.duration_since(prev).as_secs_f64() * 1000.0);
             }
             last_present = Some(now);
-            if idx + 1 == count {
-                break;
-            }
+            queue.present(surface_tex);
         }
         let _ = job.done.send(PresentOutcome { needs_reconfigure });
     }
 }
 
-fn hybrid_wait_until(target: Instant, tuning: FramePacingTuning) {
+fn hybrid_wait_until(target: Instant, tuning: FramePacingTuning, stop: &AtomicBool) {
     let spin_window = Duration::from_millis(u64::from(tuning.hybrid_spin_ms));
-    loop {
-        let now = Instant::now();
-        if now >= target {
+    while let Some(remaining) = target.checked_duration_since(Instant::now()) {
+        if stop.load(Ordering::Acquire) {
             break;
         }
-        let remaining = target - now;
         if tuning.allow_hybrid_spin && remaining > spin_window {
-            thread::sleep(remaining - spin_window);
+            thread::sleep((remaining - spin_window).min(Duration::from_millis(1)));
         } else {
             std::hint::spin_loop();
         }
@@ -1140,6 +1396,11 @@ struct TimerTotals {
     own_sum_ms: f64,
     span_sum_ms: f64,
     frames: u32,
+    cpu_retire_ms: f64,
+    cpu_dispatch_ms: f64,
+    cpu_submit_ms: f64,
+    cpu_send_ms: f64,
+    cpu_frames: u32,
 }
 
 struct FgPassTimer {
@@ -1156,6 +1417,16 @@ impl FgPassTimer {
             period_ns,
             slots: Vec::with_capacity(TIMER_SLOTS),
             totals: Arc::new(Mutex::new(TimerTotals::default())),
+        }
+    }
+
+    fn record_cpu(&mut self, retire: f64, dispatch: f64, submit: f64, send: f64) {
+        if let Ok(mut totals) = self.totals.lock() {
+            totals.cpu_retire_ms += retire;
+            totals.cpu_dispatch_ms += dispatch;
+            totals.cpu_submit_ms += submit;
+            totals.cpu_send_ms += send;
+            totals.cpu_frames += 1;
         }
     }
 
@@ -1300,11 +1571,16 @@ impl Drop for FgPassTimer {
 
 fn log_fg_timer(totals: &mut TimerTotals) {
     let count = f64::from(totals.frames.max(1));
+    let cpu_count = f64::from(totals.cpu_frames.max(1));
     info!(
-        "pass times: fsr_fg own passes {:.3} ms, first start to last end {:.3} ms, over {} readings",
+        "pass times: fsr_fg own passes {:.3} ms, first start to last end {:.3} ms, over {} readings (cpu retire {:.3} ms, dispatch {:.3} ms, compose+submit {:.3} ms, send {:.3} ms)",
         totals.own_sum_ms / count,
         totals.span_sum_ms / count,
         totals.frames,
+        totals.cpu_retire_ms / cpu_count,
+        totals.cpu_dispatch_ms / cpu_count,
+        totals.cpu_submit_ms / cpu_count,
+        totals.cpu_send_ms / cpu_count,
     );
     *totals = TimerTotals::default();
 }
