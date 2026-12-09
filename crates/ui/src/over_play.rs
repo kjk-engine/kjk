@@ -487,7 +487,8 @@ impl OverPlay {
             && let Some(gui) = self.custom_surface(frame.assets, Surface::Dialog)
         {
             let at = crate::hud_layer::in_frame(&gui, window, point);
-            return crate::hud_layer::hit_test_gui(&gui, &frame.vm.bus, at).map(dialog_hit_from);
+            return crate::hud_layer::hit_test_gui(&gui, &frame.vm.bus, at)
+                .and_then(dialog_hit_from);
         }
         let placed = self.dialog_placed(frame, window)?;
         if let Some(nth) = placed.row_at(window, point) {
@@ -553,15 +554,47 @@ impl OverPlay {
         window: (f32, f32),
         point: [f32; 2],
     ) -> Option<crate::hud_layer::Click> {
+        self.event(assets, vm, window, point, crate::bus::UiEventKind::Click)
+    }
+
+    /// Resolves a free-pointer click, right click or wheel turn (`kind`) on
+    /// the active HUD, as [`OverPlay::click`] does for a click.
+    pub fn event(
+        &mut self,
+        assets: &mut GuiAssets,
+        vm: &crate::vm::ViewModel,
+        window: (f32, f32),
+        point: [f32; 2],
+        kind: crate::bus::UiEventKind,
+    ) -> Option<crate::hud_layer::Click> {
         self.follow_overrides(assets);
         if assets.replaces_hud()
             && let Some(gui) = self.custom_surface(assets, Surface::Hud)
         {
             let at = crate::hud_layer::in_frame(&gui, window, point);
-            return crate::hud_layer::mod_input_at(&gui, vm, at)
-                .map(|(mod_id, input_id)| crate::hud_layer::Click::ModInput { mod_id, input_id });
+            return crate::hud_layer::event_at(&gui, vm, at, kind);
         }
-        self.hud.click(assets, vm, window, point)
+        self.hud.event(assets, vm, window, point, kind)
+    }
+
+    /// Whether the active HUD takes a pointer event at `point` (window
+    /// pixels), so that a click there does not reach the world.
+    pub fn captures(
+        &mut self,
+        assets: &mut GuiAssets,
+        vm: &crate::vm::ViewModel,
+        window: (f32, f32),
+        point: [f32; 2],
+    ) -> bool {
+        use crate::bus::UiEventKind;
+        [
+            UiEventKind::Click,
+            UiEventKind::RightClick,
+            UiEventKind::WheelUp,
+            UiEventKind::WheelDown,
+        ]
+        .into_iter()
+        .any(|kind| self.event(assets, vm, window, point, kind).is_some())
     }
 
     /// Everything drawn over play and the screens of the stack, `screens`,
@@ -971,15 +1004,17 @@ pub struct Shown {
     pub list: DrawList,
 }
 
-fn dialog_hit_from(action: crate::bus::UiAction) -> DialogHit {
-    match action {
-        crate::bus::UiAction::Dialog(crate::bus::DialogAction::Reply(idx)) => DialogHit::Reply(idx),
-        crate::bus::UiAction::Dialog(crate::bus::DialogAction::Skip) => DialogHit::Skip,
-        crate::bus::UiAction::Dialog(crate::bus::DialogAction::Leave) => DialogHit::Leave,
-        crate::bus::UiAction::Dialog(crate::bus::DialogAction::PageNext) => DialogHit::PageNext,
-        crate::bus::UiAction::Dialog(crate::bus::DialogAction::PagePrev) => DialogHit::PagePrev,
-        crate::bus::UiAction::ModInput { mod_id, input_id } => {
-            DialogHit::ModInput { mod_id, input_id }
-        }
-    }
+/// The conversation's answer to a click. A HUD event (`view:*` or `@hud:*`)
+/// does nothing in a conversation.
+fn dialog_hit_from(action: crate::bus::UiAction) -> Option<DialogHit> {
+    use crate::bus::{DialogAction, UiAction};
+    Some(match action {
+        UiAction::Dialog(DialogAction::Reply(idx)) => DialogHit::Reply(idx),
+        UiAction::Dialog(DialogAction::Skip) => DialogHit::Skip,
+        UiAction::Dialog(DialogAction::Leave) => DialogHit::Leave,
+        UiAction::Dialog(DialogAction::PageNext) => DialogHit::PageNext,
+        UiAction::Dialog(DialogAction::PagePrev) => DialogHit::PagePrev,
+        UiAction::ModInput { mod_id, input_id } => DialogHit::ModInput { mod_id, input_id },
+        UiAction::View { .. } | UiAction::Hud(_) => return None,
+    })
 }

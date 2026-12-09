@@ -18,10 +18,24 @@
 /// Legacy Phase 3 view WASM ABI version accepted for backwards compatibility.
 pub const VIEW_ABI_VERSION_V1: i32 = 1;
 
+/// Phase 4 view WASM ABI version. It added the hostcalls `read_entity_ext`,
+/// `read_view_inputs`, `has_los`, `set_look_steer` and `set_world_marker`
+/// while keeping the v1 struct layouts.
+pub const VIEW_ABI_VERSION_V2: i32 = 2;
+
 /// Current view WASM ABI version returned by `kjk_view_abi_version()`.
-/// Adds opt-in v2 hostcalls (`read_entity_ext`, `read_view_inputs`, `has_los`,
-/// `set_look_steer`, `set_world_marker`) while preserving v1 struct layouts.
-pub const VIEW_ABI_VERSION: i32 = 2;
+///
+/// Version 3 (PR 5.3) adds the cursor, pointer, UI event, world pick and
+/// projection hostcalls, and the bus icon and position writes. The v1 and v2
+/// struct layouts stay the same, so the host still runs modules that report
+/// version 1 or 2 ([`view_abi_supported`]).
+pub const VIEW_ABI_VERSION: i32 = 3;
+
+/// Whether the host runs a module that reports `version` from
+/// `kjk_view_abi_version()`. Versions 1, 2 and 3 run.
+pub const fn view_abi_supported(version: i32) -> bool {
+    version >= VIEW_ABI_VERSION_V1 && version <= VIEW_ABI_VERSION
+}
 
 /// Import module name for all view hostcalls.
 pub const VIEW_IMPORT_MODULE: &str = "kjk_view";
@@ -49,7 +63,8 @@ pub const MAX_BURST_PARTICLES: u32 = 128;
 pub const MAX_AUDIO_TRIGGERS_PER_FRAME: usize = 16;
 pub const MAX_AUDIO_LOOPS_PER_MOD: usize = 8;
 pub const MAX_AUDIO_CLIP_CACHE_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_BUS_KEYS_PER_MOD: usize = 64;
+/// A mod may keep up to 256 bus keys at once. Version 2 allowed 64.
+pub const MAX_BUS_KEYS_PER_MOD: usize = 256;
 pub const MAX_BUS_TEXT_BYTES: usize = 128;
 pub const MAX_ACTIONS_PER_TICK: usize = 4;
 pub const MAX_ACTION_PAYLOAD_BYTES: usize = 64;
@@ -83,7 +98,160 @@ pub mod frame_flags {
     /// Set when the current session/area permits `set_look_steer`
     /// (`look_steer_permitted(allow_client_mods, full_friendly_fire)`).
     pub const LOOK_STEER_ALLOWED: u32 = 1 << 4;
+    /// Set only for a view mod whose own `[sim]` mod is switchable and is
+    /// turned on (listed in `Snapshot::active_sim_modes`). While it is clear
+    /// the host keeps the stock locked cursor, ignores the mod's camera
+    /// override and clears the mod's bus keys.
+    pub const MODE_ACTIVE: u32 = 1 << 5;
+    /// Set while a minigame runs: swoop racing, the turret game or pazaak.
+    pub const MINIGAME: u32 = 1 << 6;
 }
+
+/// Cursor modes for `set_cursor_mode` (View ABI v3).
+pub mod cursor_mode {
+    /// The stock shooter cursor. It is hidden and locked to the window's
+    /// middle, and the crosshair shows.
+    pub const LOCKED: u32 = 0;
+    /// A free, visible cursor. The crosshair hides.
+    pub const FREE: u32 = 1;
+    /// A free cursor. Holding the right mouse button hides it and turns the
+    /// camera rig around the character.
+    pub const FREE_RMB_ORBIT: u32 = 2;
+    /// The highest mode a mod may ask for.
+    pub const MAX: u32 = FREE_RMB_ORBIT;
+}
+
+/// KOTOR's own cursor textures (`gui_mp_*`). Each has a pressed form with a
+/// `d` in place of the last `u`.
+pub mod cursor_icon {
+    pub const DEFAULT: &str = "gui_mp_defaultu";
+    pub const TALK: &str = "gui_mp_talku";
+    pub const ATTACK: &str = "gui_mp_attacku";
+    pub const DOOR: &str = "gui_mp_dooru";
+    pub const USE: &str = "gui_mp_useu";
+    pub const TRAP: &str = "gui_mp_trapu";
+    pub const MINE: &str = "gui_mp_mineu";
+    pub const SELECT: &str = "gui_mp_selectu";
+    pub const INVALID: &str = "gui_mp_invalidu";
+    /// The older name of [`DEFAULT`] in KOTOR 1's files.
+    pub const CURSOR: &str = "gui_mp_cursor";
+    /// Every cursor texture a mod may name.
+    pub const ALL: [&str; 10] = [
+        DEFAULT, TALK, ATTACK, DOOR, USE, TRAP, MINE, SELECT, INVALID, CURSOR,
+    ];
+
+    /// Whether `name` is one of KOTOR's cursor textures, or the pressed
+    /// form of one (`gui_mp_talkd` for `gui_mp_talku`). Letter case does
+    /// not matter.
+    pub fn is_known(name: &str) -> bool {
+        let bytes = name.as_bytes();
+        ALL.iter().any(|known| {
+            let known = known.as_bytes();
+            bytes.len() == known.len()
+                && bytes.iter().zip(known).enumerate().all(|(i, (a, b))| {
+                    let a = a.to_ascii_lowercase();
+                    a == *b || (i + 1 == known.len() && *b == b'u' && a == b'd')
+                })
+        })
+    }
+}
+
+/// The longest cursor texture name `set_cursor_mode` reads (a resref).
+pub const MAX_CURSOR_ICON_BYTES: usize = 16;
+
+/// Status codes returned by `set_cursor_mode`.
+pub mod cursor_status {
+    pub const OK: i32 = 0;
+    pub const INVALID: i32 = -1;
+    /// The mod's mode is not active, so the host keeps the locked cursor.
+    pub const DENIED: i32 = -2;
+}
+
+/// Bits of [`ViewPointerState::buttons_held`] and the pressed and released
+/// masks.
+pub mod pointer_buttons {
+    pub const LEFT: u8 = 1 << 0;
+    pub const RIGHT: u8 = 1 << 1;
+    pub const MIDDLE: u8 = 1 << 2;
+}
+
+/// Bits of [`ViewPointerState::flags`].
+pub mod pointer_flags {
+    /// The cursor is inside the window.
+    pub const IN_WINDOW: u8 = 1 << 0;
+    /// A HUD control or an open screen is under the cursor, so a click
+    /// there belongs to the UI and not to the world.
+    pub const UI_CAPTURED: u8 = 1 << 1;
+    /// The left or right mouse button is held and the cursor moved more
+    /// than a few pixels since the press.
+    pub const DRAGGING: u8 = 1 << 2;
+    /// The cursor is free and shown.
+    pub const CURSOR_VISIBLE: u8 = 1 << 3;
+}
+
+/// What a world pick hit ([`WorldPickResult::hit_kind`]).
+pub mod pick_kind {
+    pub const NONE: u32 = 0;
+    pub const ACTOR: u32 = 1;
+    pub const PLACEABLE: u32 = 2;
+    pub const DOOR: u32 = 3;
+    pub const TRIGGER: u32 = 4;
+    pub const GROUND: u32 = 5;
+    pub const MINE: u32 = 6;
+}
+
+/// Values of [`WorldPickResult::object_kind`].
+pub mod pick_object_kind {
+    /// The ground, or nothing.
+    pub const NONE: u32 = 0;
+    /// A creature or a player's character.
+    pub const CREATURE: u32 = 1;
+    pub const DOOR: u32 = 2;
+    pub const PLACEABLE: u32 = 3;
+    /// A trigger, such as a trap or a mine on the floor.
+    pub const TRIGGER: u32 = 4;
+}
+
+/// Bits of [`WorldPickResult::flags`].
+pub mod pick_flags {
+    pub const HOSTILE: u32 = 1 << 0;
+    pub const PARTY: u32 = 1 << 1;
+    pub const TALKABLE: u32 = 1 << 2;
+    pub const LOCKED: u32 = 1 << 3;
+    pub const USABLE: u32 = 1 << 4;
+}
+
+/// Bits of [`ViewScreenPoint::flags`].
+pub mod screen_flags {
+    /// The point is in front of the camera.
+    pub const IN_FRONT: u32 = 1 << 0;
+    /// The point is in front of the camera and inside the window.
+    pub const ON_SCREEN: u32 = 1 << 1;
+}
+
+/// Kinds of [`ViewUiEvent`].
+pub mod ui_event_kind {
+    pub const CLICK: u16 = 1;
+    pub const RIGHT_CLICK: u16 = 2;
+    pub const WHEEL_UP: u16 = 3;
+    pub const WHEEL_DOWN: u16 = 4;
+}
+
+/// The most UI events the host keeps for one frame.
+pub const MAX_UI_EVENTS_PER_FRAME: usize = 16;
+/// The longest input id a [`ViewUiEvent`] carries.
+pub const MAX_UI_EVENT_ID_BYTES: usize = 32;
+/// The most world picks a mod may make in one frame.
+pub const MAX_WORLD_PICKS_PER_FRAME: usize = 4;
+/// The farthest a world pick reaches, in metres.
+pub const MAX_WORLD_PICK_DISTANCE_M: f32 = 128.0;
+/// Fuel debited for each world pick.
+pub const FUEL_WORLD_PICK: u64 = 250;
+/// The most screen projections a mod may make in one frame.
+pub const MAX_PROJECTIONS_PER_FRAME: usize = 64;
+/// A camera rig's override may stand up to 12 metres from the controlled
+/// character. Other camera overrides stay within [`MAX_CAMERA_OFFSET_M`].
+pub const MAX_CAMERA_RIG_RADIUS_M: f32 = 12.0;
 
 /// Bits of [`ViewEntity::flags`].
 pub mod entity_flags {
@@ -185,6 +353,76 @@ pub mod imports {
     pub const SET_CAMERA_OVERRIDE: &str = "set_camera_override";
     pub const SET_LOOK_STEER: &str = "set_look_steer";
     pub const SET_WORLD_MARKER: &str = "set_world_marker";
+
+    // View ABI v3: cursor, pointer, UI events, picks, projection and the
+    // bus icon and position writes
+    pub const SET_CURSOR_MODE: &str = "set_cursor_mode";
+    pub const READ_POINTER_STATE: &str = "read_pointer_state";
+    pub const READ_UI_EVENTS: &str = "read_ui_events";
+    pub const PICK_WORLD_AT_CURSOR: &str = "pick_world_at_cursor";
+    pub const PROJECT_WORLD_TO_SCREEN: &str = "project_world_to_screen";
+    pub const BUS_SET_ICON: &str = "bus_set_icon";
+    pub const BUS_SET_POS: &str = "bus_set_pos";
+
+    /// The hostcalls added in View ABI v2.
+    pub const V2: [&str; 6] = [
+        READ_ENTITY_EXT,
+        READ_ENTITIES_EXT_BATCH,
+        READ_VIEW_INPUTS,
+        HAS_LOS,
+        SET_LOOK_STEER,
+        SET_WORLD_MARKER,
+    ];
+
+    /// The hostcalls added in View ABI v3.
+    pub const V3: [&str; 7] = [
+        SET_CURSOR_MODE,
+        READ_POINTER_STATE,
+        READ_UI_EVENTS,
+        PICK_WORLD_AT_CURSOR,
+        PROJECT_WORLD_TO_SCREEN,
+        BUS_SET_ICON,
+        BUS_SET_POS,
+    ];
+}
+
+/// The lowest View ABI version that has the hostcall `name`. A name that no
+/// version has returns `None`.
+pub fn min_view_abi_for_import(name: &str) -> Option<i32> {
+    use imports::*;
+    if V3.contains(&name) {
+        return Some(VIEW_ABI_VERSION);
+    }
+    if V2.contains(&name) {
+        return Some(VIEW_ABI_VERSION_V2);
+    }
+    const V1: [&str; 24] = [
+        READ_FRAME_INFO,
+        READ_ENTITIES_BATCH,
+        READ_ENTITY_BY_ID,
+        READ_COMPONENT_BATCH,
+        READ_NOTICES_BATCH,
+        EMIT_VISUAL,
+        EMIT_BURST,
+        EMIT_BEAM,
+        EMIT_LIGHT_PULSE,
+        EMIT_ENTITY_GLOW,
+        EMIT_AUDIO_2D,
+        EMIT_AUDIO_3D,
+        HOLD_AUDIO_LOOP,
+        STOP_AUDIO_CHANNEL,
+        BUS_SET_BOOL,
+        BUS_SET_I64,
+        BUS_SET_F32,
+        BUS_SET_RATIO,
+        BUS_SET_STR,
+        BUS_SET_COLOR,
+        BUS_REMOVE,
+        SEND_MOD_INPUT,
+        SET_CAMERA_ADDITIVE,
+        SET_CAMERA_OVERRIDE,
+    ];
+    V1.contains(&name).then_some(VIEW_ABI_VERSION_V1)
 }
 
 /// Maximum byte length of a relative path inside a mod folder.
@@ -357,9 +595,144 @@ pub struct WorldMarkerDesc {
     pub reserved: [u32; 3],
 }
 
+/// The mouse cursor and buttons returned by `read_pointer_state` (40 bytes,
+/// align 4, View ABI v3).
+///
+/// `cursor_x` and `cursor_y` are in logical window pixels from the top left.
+/// `wheel_y` is positive when the wheel turns away from the player.
+/// `drag_dx` and `drag_dy` are how far the cursor moved since the button
+/// that started the drag went down. The button masks use [`pointer_buttons`]
+/// and `flags` uses [`pointer_flags`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ViewPointerState {
+    pub cursor_x: f32,
+    pub cursor_y: f32,
+    pub window_w: f32,
+    pub window_h: f32,
+    pub scale_factor: f32,
+    pub wheel_x: f32,
+    pub wheel_y: f32,
+    pub drag_dx: f32,
+    pub drag_dy: f32,
+    pub buttons_held: u8,
+    pub buttons_pressed: u8,
+    pub buttons_released: u8,
+    pub flags: u8,
+}
+
+impl ViewPointerState {
+    /// Whether a HUD control or an open screen is under the cursor.
+    pub const fn ui_captured_pointer(&self) -> bool {
+        self.flags & pointer_flags::UI_CAPTURED != 0
+    }
+
+    /// Whether `button` ([`pointer_buttons`]) went down this frame.
+    pub const fn pressed(&self, button: u8) -> bool {
+        self.buttons_pressed & button != 0
+    }
+}
+
+/// What lies under the cursor, written by `pick_world_at_cursor` (48 bytes,
+/// align 4, View ABI v3).
+///
+/// `hit_kind` uses [`pick_kind`]. `entity_id` is the hit object's view
+/// entity ID, or `NO_ID` for the ground. `object_kind` uses
+/// [`pick_object_kind`]. `flags` uses [`pick_flags`]. `world_pos` is where
+/// the ray hit, in game space (Z up, metres). `menu_pos` is where a radial
+/// menu for the object should open. `walkable` is 1 when a character could
+/// walk to `world_pos`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WorldPickResult {
+    pub hit_kind: u32,
+    pub entity_id: u32,
+    pub object_kind: u32,
+    pub flags: u32,
+    pub world_pos: [f32; 3],
+    pub menu_pos: [f32; 3],
+    pub distance_m: f32,
+    pub walkable: u32,
+}
+
+/// A world point seen on the window, written by `project_world_to_screen`
+/// (24 bytes, align 4, View ABI v3).
+///
+/// `x` and `y` are logical window pixels. `nx` and `ny` are the same point
+/// from 0 to 1 across the window. `depth` is the distance along the camera's
+/// view in metres. `flags` uses [`screen_flags`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ViewScreenPoint {
+    pub x: f32,
+    pub y: f32,
+    pub nx: f32,
+    pub ny: f32,
+    pub depth: f32,
+    pub flags: u32,
+}
+
+impl ViewScreenPoint {
+    /// Whether the point is in front of the camera.
+    pub const fn in_front(&self) -> bool {
+        self.flags & screen_flags::IN_FRONT != 0
+    }
+}
+
+/// A click, right click or wheel turn on a HUD control whose layout names a
+/// `view:<input_id>:<arg>` event (40 bytes, align 4, View ABI v3).
+///
+/// `kind` uses [`ui_event_kind`]. `id` holds the input id's first `id_len`
+/// bytes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewUiEvent {
+    pub kind: u16,
+    pub id_len: u16,
+    pub arg: i32,
+    pub id: [u8; MAX_UI_EVENT_ID_BYTES],
+}
+
+impl Default for ViewUiEvent {
+    fn default() -> Self {
+        Self {
+            kind: 0,
+            id_len: 0,
+            arg: 0,
+            id: [0; MAX_UI_EVENT_ID_BYTES],
+        }
+    }
+}
+
+impl ViewUiEvent {
+    /// An event of `kind` for the input `input_id` with `arg`. An input id
+    /// longer than [`MAX_UI_EVENT_ID_BYTES`] is cut short.
+    pub fn new(kind: u16, input_id: &str, arg: i32) -> Self {
+        let mut event = Self {
+            kind,
+            arg,
+            ..Self::default()
+        };
+        let len = input_id.len().min(MAX_UI_EVENT_ID_BYTES);
+        event.id[..len].copy_from_slice(&input_id.as_bytes()[..len]);
+        event.id_len = len as u16;
+        event
+    }
+
+    /// The input id the event carries.
+    pub fn input_id(&self) -> &str {
+        let len = (self.id_len as usize).min(MAX_UI_EVENT_ID_BYTES);
+        core::str::from_utf8(&self.id[..len]).unwrap_or("")
+    }
+}
+
 const _: () = assert!(size_of::<ViewEntityExt>() == 40 && align_of::<ViewEntityExt>() == 4);
 const _: () = assert!(size_of::<ViewInputState>() == 64 && align_of::<ViewInputState>() == 8);
 const _: () = assert!(size_of::<WorldMarkerDesc>() == 64 && align_of::<WorldMarkerDesc>() == 4);
+const _: () = assert!(size_of::<ViewPointerState>() == 40 && align_of::<ViewPointerState>() == 4);
+const _: () = assert!(size_of::<WorldPickResult>() == 48 && align_of::<WorldPickResult>() == 4);
+const _: () = assert!(size_of::<ViewScreenPoint>() == 24 && align_of::<ViewScreenPoint>() == 4);
+const _: () = assert!(size_of::<ViewUiEvent>() == 40 && align_of::<ViewUiEvent>() == 4);
 
 /// Privacy predicate for exposing a fighter entity to client-only `[view_wasm]` mods.
 ///
@@ -396,6 +769,62 @@ pub const fn view_entity_visible(
 /// when area friendly fire is full (PvP arena).
 pub const fn look_steer_permitted(allow_client_mods: bool, full_friendly_fire: bool) -> bool {
     allow_client_mods && !full_friendly_fire
+}
+
+/// Whether a world pick may return a trap or a mine to a view mod. A trap or
+/// mine shows only after the party has found it, and a disarmed one never
+/// shows. This matches the trap rule of `read_entities_batch`.
+pub const fn view_trap_visible(found_by_party: bool, disarmed: bool) -> bool {
+    found_by_party && !disarmed
+}
+
+/// What one candidate under the cursor is, for [`view_pick_visible`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PickCandidate {
+    /// The [`pick_kind`] the candidate would be reported as.
+    pub kind: u32,
+    /// The candidate is the local player's own character.
+    pub is_own: bool,
+    pub in_party: bool,
+    pub hostile: bool,
+    pub hidden: bool,
+    pub invisible: bool,
+    /// The local player's character can see invisible characters.
+    pub sees_invisible: bool,
+    /// The candidate is in stealth.
+    pub stealth: bool,
+    /// The candidate is a trap or mine the party has found.
+    pub found_by_party: bool,
+    /// The candidate is a trap or mine that is disarmed.
+    pub disarmed: bool,
+}
+
+/// The privacy filter of `pick_world_at_cursor`. A pick skips a candidate
+/// that this returns false for and goes on to whatever lies behind it.
+///
+/// - An actor shows by the same rule as `read_entities_batch`
+///   ([`view_entity_visible`]). A stealthed hostile and a hidden enemy never
+///   show.
+/// - A trigger or a mine shows only when it is a trap or mine the party has
+///   found and that is not disarmed ([`view_trap_visible`]).
+/// - Placeables, doors and the ground always show.
+pub const fn view_pick_visible(candidate: PickCandidate) -> bool {
+    match candidate.kind {
+        pick_kind::ACTOR => view_entity_visible(
+            candidate.is_own,
+            candidate.in_party,
+            candidate.hostile,
+            candidate.hidden,
+            candidate.invisible,
+            candidate.sees_invisible,
+            candidate.stealth,
+        ),
+        pick_kind::TRIGGER | pick_kind::MINE => {
+            view_trap_visible(candidate.found_by_party, candidate.disarmed)
+        }
+        pick_kind::NONE => false,
+        _ => true,
+    }
 }
 
 // ============================================================================
@@ -515,6 +944,34 @@ impl ViewFrameInfo {
                 | frame_flags::CAMERA_TAKEN
                 | frame_flags::UI_OPEN))
             != 0
+    }
+
+    /// Whether this view mod's own switchable `[sim]` mode is turned on.
+    #[inline(always)]
+    pub const fn is_mode_active(&self) -> bool {
+        self.flags & frame_flags::MODE_ACTIVE != 0
+    }
+
+    /// Whether a minigame runs (swoop racing, the turret game or pazaak).
+    #[inline(always)]
+    pub const fn is_minigame(&self) -> bool {
+        self.flags & frame_flags::MINIGAME != 0
+    }
+
+    /// Whether a camera rig may not move the camera this frame. A camera rig
+    /// keeps moving while the game is paused, because the player looks
+    /// around the paused battle. Conversations, fixed script cameras, open
+    /// screens and minigames still stop it, and so does a mode that is not
+    /// active.
+    #[inline(always)]
+    pub const fn is_camera_rig_blocked(&self) -> bool {
+        !self.is_mode_active()
+            || (self.flags
+                & (frame_flags::TALKING
+                    | frame_flags::CAMERA_TAKEN
+                    | frame_flags::UI_OPEN
+                    | frame_flags::MINIGAME))
+                != 0
     }
 }
 
@@ -804,6 +1261,81 @@ pub mod host {
         ) -> i32;
         fn set_look_steer(yaw_deg: f32, pitch_deg: f32, blend: f32, flags: i32) -> i32;
         fn set_world_marker(desc: *const WorldMarkerDesc) -> i32;
+
+        fn set_cursor_mode(mode: i32, icon_ptr: *const u8, icon_len: i32) -> i32;
+        fn read_pointer_state(dst: *mut ViewPointerState) -> i32;
+        fn read_ui_events(dst: *mut ViewUiEvent, dst_cap: i32) -> i32;
+        fn pick_world_at_cursor(x: f32, y: f32, max_dist: f32, dst: *mut WorldPickResult) -> i32;
+        fn project_world_to_screen(x: f32, y: f32, z: f32, dst: *mut ViewScreenPoint) -> i32;
+        fn bus_set_icon(
+            key_ptr: *const u8,
+            key_len: i32,
+            icon_ptr: *const u8,
+            icon_len: i32,
+        ) -> i32;
+        fn bus_set_pos(key_ptr: *const u8, key_len: i32, x: f32, y: f32, visible: i32) -> i32;
+    }
+
+    /// Asks for a cursor mode ([`cursor_mode`]) and a KOTOR cursor texture
+    /// ([`cursor_icon`]). An empty `icon` keeps the default arrow. Returns a
+    /// [`cursor_status`] code.
+    #[inline(always)]
+    pub fn set_cursor(mode: u32, icon: &str) -> i32 {
+        unsafe { set_cursor_mode(mode as i32, icon.as_ptr(), icon.len() as i32) }
+    }
+
+    /// Reads [`ViewPointerState`] (View ABI v3).
+    #[inline(always)]
+    pub fn read_pointer_state_checked() -> Option<ViewPointerState> {
+        let mut state = ViewPointerState::default();
+        let n = unsafe { read_pointer_state(&raw mut state) };
+        (n == core::mem::size_of::<ViewPointerState>() as i32).then_some(state)
+    }
+
+    /// Fills `dst` with this frame's UI events and returns how many it
+    /// wrote.
+    #[inline(always)]
+    pub fn read_ui_events_into(dst: &mut [ViewUiEvent]) -> usize {
+        let n = unsafe { read_ui_events(dst.as_mut_ptr(), dst.len() as i32) };
+        n.max(0) as usize
+    }
+
+    /// Picks what lies under the window point `(x, y)` within `max_dist`
+    /// metres. Returns `None` for no hit, a used-up pick count or a bad
+    /// argument.
+    #[inline(always)]
+    pub fn pick_world(x: f32, y: f32, max_dist: f32) -> Option<WorldPickResult> {
+        let mut out = WorldPickResult::default();
+        let n = unsafe { pick_world_at_cursor(x, y, max_dist, &raw mut out) };
+        (n > 0 && out.hit_kind != pick_kind::NONE).then_some(out)
+    }
+
+    /// Projects the game-space point `pos` onto the window.
+    #[inline(always)]
+    pub fn project_to_screen(pos: [f32; 3]) -> Option<ViewScreenPoint> {
+        let mut out = ViewScreenPoint::default();
+        let n = unsafe { project_world_to_screen(pos[0], pos[1], pos[2], &raw mut out) };
+        (n == core::mem::size_of::<ViewScreenPoint>() as i32).then_some(out)
+    }
+
+    /// Writes a texture name to the mod's bus key `key`. An empty `icon`
+    /// clears the picture.
+    #[inline(always)]
+    pub fn bus_icon(key: &str, icon: &str) -> i32 {
+        unsafe {
+            bus_set_icon(
+                key.as_ptr(),
+                key.len() as i32,
+                icon.as_ptr(),
+                icon.len() as i32,
+            )
+        }
+    }
+
+    /// Writes a window position to the mod's bus key `key`.
+    #[inline(always)]
+    pub fn bus_pos(key: &str, x: f32, y: f32, visible: bool) -> i32 {
+        unsafe { bus_set_pos(key.as_ptr(), key.len() as i32, x, y, visible as i32) }
     }
 
     /// Reads [`ViewFrameInfo`], verifying the exact byte count written.

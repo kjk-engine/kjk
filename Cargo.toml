@@ -115,6 +115,9 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_anti_alias",
     "keyboard",
     "mouse",
+    # KOTOR's mouse cursors while a mod's combat mode frees the cursor
+    # (`view_mods::show_mod_cursor`).
+    "custom_cursor",
     # The first-run setup (`game::setup`): its screen comes before any game
     # is found, so it draws with Bevy's own UI and font, not KOTOR's.
     "bevy_ui",

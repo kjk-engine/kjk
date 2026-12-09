@@ -103,6 +103,9 @@ pub enum Action {
     Leader,
     /// Solo mode on or off (both games' `PartyActive`, their V: here Next Form's).
     Solo,
+    /// Turn on the combat mode chosen in the options, or turn off the one
+    /// that is on (`combat_modes`).
+    SwitchCombatMode,
     /// While the seat watches (I30 P3): follow the next party member.
     Follow,
     Break,
@@ -235,7 +238,7 @@ pub fn mod_key_binding(raw: &str) -> Option<Binding> {
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 64] = [
     (
         Action::Forward,
         "forward",
@@ -545,6 +548,13 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
         "solo",
         "Solo mode",
         Some(Input::Key(KeyCode::KeyQ)),
+        false,
+    ),
+    (
+        Action::SwitchCombatMode,
+        "switch_combat_mode",
+        "Switch combat mode",
+        Some(Input::Key(KeyCode::F7)),
         false,
     ),
     (

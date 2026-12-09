@@ -1719,7 +1719,7 @@ fn draw(
         (mut sim_blades, mut audit),
         (mut aim, mut camera_aim, mut near, mut taken),
         watching,
-        (mut taken_shot, photo, mod_cam_cmd, mut mod_cam_active),
+        (mut taken_shot, photo, mod_cam_cmd, mut mod_cam_active, mod_rig, mut host_rig),
     ): (
         ResMut<LiveBlades>,
         (Option<ResMut<SimBlades>>, Option<ResMut<AuditLog>>),
@@ -1735,6 +1735,8 @@ fn draw(
             Option<Res<crate::photo_mode::PhotoMode>>,
             Option<Res<crate::view_mods::ModCameraCommand>>,
             Option<ResMut<crate::view_mods::ModCameraActive>>,
+            Option<Res<crate::view_mods::ModRigCamera>>,
+            Option<ResMut<crate::combat_modes::HostCameraRig>>,
         ),
     ),
     mut cameras: Query<(Entity, &mut Projection), SceneCamera>,
@@ -2334,11 +2336,23 @@ fn draw(
         )
         .map(|x| x * UNIT)
     };
+    // While a combat mode is on, the camera rig places the camera: a view
+    // mod's rig shot, else the game's own rig (`combat_modes::HostCameraRig`).
+    // It stands at most 12 metres from the character's eyes.
+    let eye_m = [
+        at.origin[0] * UNIT,
+        at.origin[1] * UNIT,
+        (at.origin[2] + at.state.eye_height) * UNIT,
+    ];
+    let host_shot = host_rig
+        .as_deref_mut()
+        .and_then(|rig| rig.shot(soles.to_array(), at.view[1], fov, wall_trace));
+    let rig_shot = mod_rig.as_deref().and_then(|rig| rig.0).or(host_shot);
     let (shot, aimed, mod_active) = place_camera(
         view,
         (photo, talk, first, watching),
         (camera_soles, fov, shaken),
-        (mod_pose, time.elapsed_secs()),
+        (mod_pose, time.elapsed_secs(), rig_shot, eye_m),
         wall_trace,
         &mut transforms,
         &mut cameras,
@@ -4635,7 +4649,12 @@ fn place_camera(
     view: &View,
     (photo, talk, first, watching): (Option<TalkShot>, Option<TalkShot>, Option<EyeShot>, bool),
     (soles, fov, shaken): (Vec3, f32, [f32; 2]),
-    (mod_pose, clock_secs): (Option<crate::view_mods::ModCameraPose>, f32),
+    (mod_pose, clock_secs, rig_shot, eye_m): (
+        Option<crate::view_mods::ModCameraPose>,
+        f32,
+        Option<session::mod_hooks::CameraShot>,
+        [f32; 3],
+    ),
     wall_trace: impl FnOnce([f32; 3], [f32; 3]) -> [f32; 3],
     transforms: &mut Query<&mut Transform>,
     cameras: &mut Query<(Entity, &mut Projection), SceneCamera>,
@@ -4648,14 +4667,28 @@ fn place_camera(
         (photo, talk, first),
         (soles, fov),
     );
-    let (shot, aim, mod_active) = crate::view_mods::apply_mod_camera(
-        base_shot,
-        base_aim,
-        mod_pose,
-        (photo.is_some(), talk.is_some(), view.fixed, watching),
-        clock_secs,
-        wall_trace,
-    );
+    // Photo mode, a conversation, a script's camera and watching another
+    // player keep their own shot. So does the first-person view, which
+    // hides the own body. A pause does not stop the rig.
+    let rig_blocked =
+        photo.is_some() || talk.is_some() || view.fixed || watching || first.is_some();
+    let (shot, aim, mod_active) = match rig_shot {
+        Some(rig) if !rig_blocked => session::view_rig::apply_rig_camera(
+            (base_shot, base_aim),
+            rig,
+            eye_m,
+            false,
+            wall_trace,
+        ),
+        _ => crate::view_mods::apply_mod_camera(
+            base_shot,
+            base_aim,
+            mod_pose,
+            (photo.is_some(), talk.is_some(), view.fixed, watching),
+            clock_secs,
+            wall_trace,
+        ),
+    };
     let (location, angles, fov) = shot;
     // A screen shake turns the camera, not where it aims, and not the
     // photo camera.

@@ -180,6 +180,21 @@ pub struct Own {
     pub bind_color: Option<String>,
     /// Declared sim action input (`"<sim_mod_id>:<input_id>"`) triggered on press (Phase 3.3a).
     pub on_press: Option<String>,
+    /// Data-bus key whose texture name replaces the control's picture (UI Data Bus v2).
+    pub bind_icon: Option<String>,
+    /// Data-bus key whose window position moves the control (UI Data Bus v2).
+    pub bind_pos: Option<String>,
+    /// The event a right click on the control sends (UI Data Bus v2).
+    pub on_right_click: Option<String>,
+    /// The event turning the mouse wheel up over the control sends.
+    pub on_wheel_up: Option<String>,
+    /// The event turning the mouse wheel down over the control sends.
+    pub on_wheel_down: Option<String>,
+    /// The control shows even though the HUD hides it by default.
+    pub unhide: bool,
+    /// The control shows only while a switchable combat mode is active.
+    /// An empty name means any mode. A mod id means only that mod's mode.
+    pub when_mode_active: Option<String>,
 }
 
 /// A kjk component by its name, with the options a layout file gives it,

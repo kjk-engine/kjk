@@ -36,8 +36,10 @@ use crate::ui_view::Ui;
 #[derive(Resource, Default)]
 pub struct Picked(pub Option<u32>);
 
-/// The HUD's solo mode button clicked this frame. It shows only while solo
-/// mode is on, so a click ends solo mode.
+/// The HUD's solo mode button clicked this frame. A click turns solo mode
+/// on or off. Outside a combat mode the button shows only while solo mode
+/// is on, so there a click ends solo mode. While a combat mode is on, the
+/// HUD always shows KOTOR's own solo button (`ui::screens::hud::classic`).
 #[derive(Resource, Default)]
 pub struct SoloAsked(pub bool);
 
@@ -100,9 +102,9 @@ fn lead(
                 .is_some_and(|actions| actions.pressed(action))
     };
     let key = pressed(crate::settings::Action::Leader);
-    let ends_solo = solo_clicked && !busy && snapshot.solo;
+    let toggles_solo = solo_clicked && !busy;
     if first
-        && (pressed(crate::settings::Action::Solo) || ends_solo)
+        && (pressed(crate::settings::Action::Solo) || toggles_solo)
         && let Some(outgoing) = outgoing.as_deref_mut()
     {
         info!(target: "party", "solo: {}", !snapshot.solo);

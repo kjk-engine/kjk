@@ -437,7 +437,10 @@ pub fn run(options: RunOptions) -> AppExit {
                 crate::photo_mode::PhotoModePlugin,
             ),
         ));
-        app.add_plugins(crate::view_mods::ViewModPlugin);
+        app.add_plugins((
+            crate::view_mods::ViewModPlugin,
+            crate::combat_modes::CombatModesPlugin,
+        ));
         if black {
             app.insert_resource(ClearColor(Color::BLACK));
         }
@@ -605,6 +608,10 @@ pub fn set_campaign(ui: &mut crate::ui_view::Ui, campaign: vfs::Game) {
             ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), campaign);
             ui.vm.chargen = None;
             ui.vm.session.campaign = Some(campaign);
+            ui.vm.combat = crate::combat_modes::combat_options_view(
+                None,
+                discovery.get(vfs::Game::JediAcademy).is_none(),
+            );
         }
         Err(why) => warn!(target: "ui", campaign = campaign.key(), %why, "the screens stay"),
     }
@@ -654,6 +661,10 @@ pub fn set_campaign_with_profile(
             ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), campaign);
             ui.vm.chargen = None;
             ui.vm.session.campaign = Some(campaign);
+            ui.vm.combat = crate::combat_modes::combat_options_view(
+                profile,
+                discovery.get(vfs::Game::JediAcademy).is_none(),
+            );
         }
         Err(why) => warn!(target: "ui", campaign = campaign.key(), %why, "the screens stay"),
     }

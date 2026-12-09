@@ -8,6 +8,7 @@ pub mod bark;
 pub mod campaign;
 pub mod catalogue_list;
 pub mod chargen;
+pub mod combat_options;
 pub mod companion_places;
 pub mod computer;
 pub mod console;
@@ -177,6 +178,9 @@ pub const SCREENS: &[Registered] = &[
     }),
     worded("key_entry", |then, vm| {
         boxed(key_mapping::KeyEntry::new(then?, vm))
+    }),
+    screen(combat_options::NAME, |_| {
+        boxed(combat_options::CombatOptions::default())
     }),
     screen("options_keymap", |vm| {
         boxed(key_mapping::KeyMapping::new(vm))

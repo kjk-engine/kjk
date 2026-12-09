@@ -16,6 +16,7 @@
 
 pub mod classes;
 pub mod codex;
+pub mod combat_mode;
 mod doors;
 pub mod encounters;
 pub mod imported;
@@ -33,6 +34,7 @@ mod pazaak;
 pub mod portraits;
 pub mod rows;
 mod sheets;
+pub mod view_rig;
 pub mod workshop;
 
 pub use collision_odyssey::Collision;

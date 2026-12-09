@@ -1290,6 +1290,9 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             view_profile,
         } = setup;
         app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
+        app.insert_resource(crate::combat_modes::CombatModeIds::of_profile(
+            view_profile.as_deref(),
+        ));
         app.insert_resource(crate::profile::ActiveRules(Arc::clone(&rulebook)));
         if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>() {
             ui.vm.bus.clear_all_mods();
@@ -1310,6 +1313,12 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         }
         if let Some(mut mod_markers) = app.get_resource_mut::<crate::view_mods::ModWorldMarkers>() {
             mod_markers.0.clear();
+        }
+        if let Some(mut mod_cursor) = app.get_resource_mut::<crate::view_mods::ModCursor>() {
+            *mod_cursor = Default::default();
+        }
+        if let Some(mut mod_rig) = app.get_resource_mut::<crate::view_mods::ModRigCamera>() {
+            mod_rig.0 = None;
         }
         let allow_client_mods = match &net {
             Net::Solo => true,
@@ -1627,7 +1636,7 @@ pub(crate) fn photo_cursor(photo: bool, was_photo: &mut bool, talking: bool) -> 
 /// In a window, the mouse turns the player: the cursor is held and hidden;
 /// a screen opening lets it go, the last one closing (or a click) takes it
 /// again; a conversation's screen frees it meanwhile (`dialogue_view`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn grab_cursor(
     headless: Res<Headless>,
     screens: Option<Res<crate::ui_view::UiOpen>>,
@@ -1636,9 +1645,11 @@ pub(crate) fn grab_cursor(
     mut swallowed: ResMut<crate::swallow::Swallowed>,
     (mut was_open, mut was_photo, mut was_overlay): (Local<Option<bool>>, Local<bool>, Local<bool>),
     mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
-    (photo, overlay): (
+    (photo, overlay, mod_cursor, presented): (
         Option<Res<crate::photo_mode::PhotoMode>>,
         Option<Res<crate::reshade::Overlay>>,
+        Option<Res<crate::view_mods::ModCursor>>,
+        Option<Res<PresentedSnapshot>>,
     ),
 ) {
     if headless.0 {
@@ -1680,6 +1691,38 @@ pub(crate) fn grab_cursor(
         return;
     }
     let open = screens.is_some_and(|screens| screens.0);
+    // A view mod's free cursor while its combat mode is on (View ABI v3).
+    // An open screen, a conversation and photo mode come before it in the
+    // cursor stack (`session::view_rig::cursor_owner`). While the mod holds
+    // the cursor, `was_open` forgets, so the stock cursor is taken again
+    // once the mod lets it go.
+    let context = session::view_rig::CursorContext {
+        ui_open: open,
+        talking,
+        photo,
+        minigame: presented.is_some_and(|presented| presented.0.current().minigame.is_some()),
+        mod_mode: mod_cursor.as_deref().and_then(|cursor| cursor.mode),
+        rmb_held: buttons
+            .as_deref()
+            .is_some_and(|buttons| buttons.pressed(MouseButton::Right)),
+        ..Default::default()
+    };
+    if session::view_rig::cursor_owner(context) == session::view_rig::CursorOwner::ViewMod {
+        let shown = session::view_rig::mod_cursor_free(context);
+        let grab = if shown {
+            CursorGrabMode::None
+        } else {
+            CursorGrabMode::Locked
+        };
+        for mut cursor in &mut windows {
+            if cursor.grab_mode != grab || cursor.visible != shown {
+                cursor.grab_mode = grab;
+                cursor.visible = shown;
+            }
+        }
+        *was_open = None;
+        return;
+    }
     let release = open && *was_open != Some(true);
     let clicked = buttons
         .as_ref()

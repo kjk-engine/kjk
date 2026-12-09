@@ -680,7 +680,17 @@ fn target(
         Res<crate::sim_host::PresentedDoors>,
     ),
     (mut made, mut spread): (Local<sim::walk::MadeWalls>, Local<Option<f32>>),
+    (mod_cursor, modes): (
+        Option<Res<crate::view_mods::ModCursor>>,
+        Option<Res<crate::combat_modes::ActiveCombatModes>>,
+    ),
 ) {
+    // A view mod's free cursor or an active combat mode hides the
+    // crosshair and the blaster's reticle. While a combat mode is active,
+    // the mouse wheel zooms the camera rig and does not cycle the targets.
+    let mode_active = modes.is_some_and(|modes| modes.any());
+    let crosshair_hidden =
+        session::view_rig::crosshair_hidden(mod_cursor.and_then(|cursor| cursor.mode), mode_active);
     // The pad's D-pad left and right turn it as the mouse wheel does.
     let cycled = actions.as_ref().map_or(0, |actions| actions.cycle);
     let turned: f32 = wheel.read().map(|event| event.y).sum::<f32>() - f32::from(cycled);
@@ -692,7 +702,11 @@ fn target(
         .is_some_and(|actions| actions.held(crate::settings::Action::Orbit));
     let taken = picking.is_some_and(|picking| picking.holding())
         || power_wheel.is_some_and(|power_wheel| power_wheel.open);
-    let turned = if orbiting || taken { 0.0 } else { turned };
+    let turned = if orbiting || taken || mode_active {
+        0.0
+    } else {
+        turned
+    };
     let pressed = std::mem::take(&mut acted.0)
         || actions
             .as_ref()
@@ -704,11 +718,12 @@ fn target(
     // A status summary waiting for its OK covers the view as a screen does.
     let summary = ui.vm.summaries.iter().any(|view| view.ok.is_some());
     let looking = aim.0.filter(|_| !ui.stack.is_open() && !summary);
-    ui.vm.crosshair = looking.is_some();
+    ui.vm.crosshair = looking.is_some() && !crosshair_hidden;
     // With a blaster in hand the crosshair is its reticle, its spread eased
     // (`reticle_view::ease`).
     let dt_ms = time.delta_secs() * 1000.0;
     ui.vm.reticle = looking
+        .filter(|_| !crosshair_hidden)
         .and(fire.as_ref().and_then(|fire| fire.reticle))
         .map(|reticle| ui::vm::ReticleView {
             cone: spread.map_or(reticle.cone, |was| {

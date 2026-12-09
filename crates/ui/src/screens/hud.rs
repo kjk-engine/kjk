@@ -89,6 +89,51 @@ const HIDDEN: [&str; 12] = [
     "BTN_ACTIONDOWN",
 ];
 
+/// The tags the HUD shows again, by prefix, while a switchable combat mode
+/// is active (`classic`). These are KOTOR's combat message and queue, its
+/// action queue arrows, its pause, stealth and solo buttons, the target's
+/// action arrows, and KOTOR 2's weapon swap button. Outside such a mode the
+/// HUD hides them as it always has (`HIDDEN`).
+const CLASSIC_SHOWN: [&str; 16] = [
+    "LBL_CMBTMSGBG",
+    "LBL_CMBTMODEMSG",
+    "LBL_CMBTEFCTRED",
+    "LBL_CMBTEFCTINC",
+    "LBL_COMBATBG",
+    "LBL_QUEUE",
+    "BTN_CLEARALL",
+    "BTN_CLEARONE",
+    "BTN_ACTIONUP",
+    "BTN_ACTIONDOWN",
+    "BTN_PAUSE",
+    "LBL_PAUSED",
+    "TB_PAUSE",
+    "TB_STEALTH",
+    "TB_SOLO",
+    SWAP,
+];
+
+/// The combat message and its backing. In a switchable combat mode they show
+/// while the game is paused, as KOTOR's pause banner does, or whenever a mod
+/// binds them.
+const CLASSIC_BANNER: [&str; 3] = ["LBL_CMBTMSGBG", "LBL_CMBTMODEMSG", "LBL_PAUSED"];
+
+/// Whether a switchable combat mode is active, such as a mod's Classic KOTOR
+/// mode (`crate::bus::MODE_ACTIVE_KEY`). The HUD then shows KOTOR's own
+/// combat controls (`CLASSIC_SHOWN`), and the solo button stays where the
+/// layout puts it.
+pub fn classic(vm: &ViewModel) -> bool {
+    (vm.bus.get(crate::bus::MODE_ACTIVE_KEY)).is_some_and(crate::bus::BusValue::as_bool)
+}
+
+/// Whether the HUD shows `control` although `HIDDEN` names it: the layout
+/// says `unhide = true`, or a switchable combat mode is active and the tag
+/// is one of `CLASSIC_SHOWN`.
+fn unhidden(control: &Control, classic: bool) -> bool {
+    control.own.unhide
+        || classic && (CLASSIC_SHOWN.iter()).any(|prefix| control.tag.starts_with(prefix))
+}
+
 /// The eight menu buttons in the top right corner and their backing, which
 /// KOTOR 2's feedback option "Hide Quick Menu Buttons" hides.
 const MENU_BUTTONS: [&str; 9] = [
@@ -1384,7 +1429,7 @@ pub fn solo_beside_portrait(gui: &mut Gui) {
 /// Whether `point` (layout pixels of `gui`, placed by `place`) is on the
 /// solo mode button, which shows only while the party is in solo mode.
 pub fn solo_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> bool {
-    vm.hud.as_ref().is_some_and(|hud| hud.solo)
+    vm.hud.as_ref().is_some_and(|hud| hud.solo || classic(vm))
         && gui
             .find(SOLO)
             .is_some_and(|control| within(rect_of(control), point))
@@ -2226,6 +2271,8 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     let hud = vm.hud.clone().unwrap_or(HudView::default());
     let tag = control.tag.as_str();
     let hidden = hidden();
+    let classic = classic(vm);
+    let unhidden = unhidden(control, classic);
     let shown = |on: bool| {
         if on {
             ControlState::default()
@@ -2238,8 +2285,17 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
         return if arrow { level_up_mark(on) } else { shown(on) };
     }
     // The icons are drawn by `effects`, the labels only their places.
-    if tag.starts_with(GOOD_ARROW) || tag.starts_with(BAD_ARROW) {
+    if !unhidden && (tag.starts_with(GOOD_ARROW) || tag.starts_with(BAD_ARROW)) {
         return hidden;
+    }
+    if classic && !control.own.unhide && CLASSIC_BANNER.iter().any(|prefix| tag.starts_with(prefix))
+    {
+        let bound = control.own.bind_visible.is_some() || control.own.bind_text.is_some();
+        let paused = (vm.bus.get("core.paused")).is_some_and(crate::bus::BusValue::as_bool);
+        return shown(bound || paused);
+    }
+    if classic && (tag.starts_with("BTN_TARGETUP") || tag.starts_with("BTN_TARGETDOWN")) {
+        return shown(vm.target.is_some());
     }
     if let Some(slot) = tag.strip_prefix(DEBILITATED) {
         let place = slot
@@ -2269,7 +2325,7 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     if STATUS.contains(&tag) {
         return shown(hud.lit.contains(&tag));
     }
-    if HIDDEN.iter().any(|prefix| tag.starts_with(prefix)) || tag == SWAP {
+    if !unhidden && (HIDDEN.iter().any(|prefix| tag.starts_with(prefix)) || tag == SWAP) {
         return hidden;
     }
     let slot = |prefix: &str| {
@@ -2304,6 +2360,8 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
                 selected: *lit,
                 ..ControlState::default()
             },
+            // KOTOR's action slots stand empty in a switchable combat mode.
+            None if classic => ControlState::default(),
             None => hidden,
         };
     }
@@ -2322,6 +2380,8 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
                 },
                 ..ControlState::default()
             },
+            // A mod fills the slot's picture through `bind_icon`.
+            _ if classic && control.own.bind_icon.is_some() => ControlState::default(),
             _ => hidden,
         };
     }

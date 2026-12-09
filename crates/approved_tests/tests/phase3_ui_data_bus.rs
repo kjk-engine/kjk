@@ -105,19 +105,19 @@ fn bus_core_population_mod_limits_and_serde_skip_empty() {
         .as_text();
     assert_eq!(stored.len(), MAX_MOD_BUS_TEXT_BYTES);
 
-    // 64-key per-mod cap (updating existing keys still succeeds).
+    // The per-mod cap of MAX_MOD_BUS_KEYS keys (updating existing keys still succeeds).
     for i in 1..MAX_MOD_BUS_KEYS {
         assert!(bus.set_mod("sith-bleed-hud", &format!("k{i}"), BusValue::Int(i as i64)));
     }
     assert!(
         !bus.set_mod("sith-bleed-hud", "k_overflow", BusValue::Int(999)),
-        "65th distinct key for a mod must be rejected"
+        "a distinct key past MAX_MOD_BUS_KEYS for a mod must be rejected"
     );
     assert!(
         bus.set_mod("sith-bleed-hud", "k1", BusValue::Int(42)),
         "updating an existing key within the cap must still succeed"
     );
-    // Another mod has its own independent 64-key quota.
+    // Another mod has its own independent quota of MAX_MOD_BUS_KEYS keys.
     assert!(bus.set_mod("other-mod", "k0", BusValue::Bool(true)));
 }
 

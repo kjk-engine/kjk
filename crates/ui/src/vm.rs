@@ -1627,6 +1627,78 @@ pub struct AreaHas {
 /// `ViewModel::session_rules` holds it (`SaberRules::name`).
 pub const DUEL_RULES: &str = "advanced";
 
+/// What the Combat Mode options page offers (`screens::combat_options`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CombatOptionsView {
+    /// Jedi Academy's files are not mounted. The Jedi Academy and Advanced
+    /// combat modes are greyed, and the first mod mode is the default.
+    pub ja_missing: bool,
+    /// Each switchable `[sim]` mode of the active profile, in load order.
+    pub modes: Vec<CombatModeView>,
+    /// The `[settings.<key>]` options of each mod that declares any.
+    pub mod_settings: Vec<ModSettingsView>,
+}
+
+impl CombatOptionsView {
+    /// True when there is nothing to show beyond the built-in rows, so
+    /// captures without mods stay as they were.
+    pub fn is_empty(&self) -> bool {
+        *self == CombatOptionsView::default()
+    }
+}
+
+/// One switchable `[sim]` mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CombatModeView {
+    pub mod_id: String,
+    /// The mod's `[sim].mode_title`, or its id when it has none.
+    pub title: String,
+}
+
+/// One mod's `[settings.<key>]` options.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModSettingsView {
+    pub mod_id: String,
+    /// The mod's name as the page shows it above its options.
+    pub title: String,
+    pub settings: Vec<ModSettingView>,
+}
+
+/// One `[settings.<key>]` option of a mod.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModSettingView {
+    pub key: String,
+    pub title: String,
+    pub help: String,
+    pub kind: ModSettingKind,
+}
+
+/// The values a mod option takes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ModSettingKind {
+    /// On or off.
+    Bool { default: bool },
+    /// One of a list of values, each with its words.
+    Enum {
+        values: Vec<(String, String)>,
+        default: String,
+    },
+    /// A whole number from `min` to `max` in steps of `step`.
+    Int {
+        min: i64,
+        max: i64,
+        step: i64,
+        default: i64,
+    },
+}
+
+impl Default for ModSettingKind {
+    fn default() -> Self {
+        ModSettingKind::Bool { default: false }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewModel {
@@ -1812,6 +1884,10 @@ pub struct ViewModel {
     /// Declarative UI data bus (`core.*` and `mod:<mod_id>:<key>`).
     #[serde(default, skip_serializing_if = "crate::bus::UiDataBus::is_empty")]
     pub bus: crate::bus::UiDataBus,
+    /// The combat modes and mod settings the Combat Mode options page
+    /// offers (`screens::combat_options`).
+    #[serde(default, skip_serializing_if = "CombatOptionsView::is_empty")]
+    pub combat: CombatOptionsView,
     /// The pages are a datapad's words (`DisplayDatapad`): they show in
     /// KOTOR 2's datapad box, not its message box.
     pub pages_datapad: bool,

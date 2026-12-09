@@ -369,6 +369,13 @@ pub struct OwnSpec {
     pub bind_visible: Option<String>,
     pub bind_color: Option<String>,
     pub on_press: Option<String>,
+    pub bind_icon: Option<String>,
+    pub bind_pos: Option<String>,
+    pub on_right_click: Option<String>,
+    pub on_wheel_up: Option<String>,
+    pub on_wheel_down: Option<String>,
+    pub unhide: Option<bool>,
+    pub when_mode_active: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -514,6 +521,17 @@ impl<'a> Reader<'a> {
         tags.filter(|tags| !tags.is_empty())
             .map(Some)
             .ok_or_else(wrong)
+    }
+
+    /// An event spec (`on_press`, `on_right_click`, `on_wheel_up`,
+    /// `on_wheel_down`) in its canonical form (`crate::bus::canonical_event`).
+    fn event(&self, key: &str) -> Result<Option<String>, String> {
+        let Some(raw) = self.text(key)? else {
+            return Ok(None);
+        };
+        crate::bus::canonical_event(&raw).map(Some).ok_or(self.fail(format!(
+            "`{key}` is {raw:?}; expected \"<sim_mod_id>:<input_id>\", \"view:<input_id>:<number>\", or a built-in \"@dialog:*\" or \"@hud:*\" action"
+        )))
     }
 
     fn flag(&self, key: &str) -> Result<Option<bool>, String> {
@@ -944,20 +962,68 @@ pub const FIELDS: &[Field] = &[
     Field {
         name: "on_press",
         read: |reader, _, spec| {
-            let action = reader.text("on_press")?;
-            if let Some(ref spec_str) = action {
-                if let Some(builtin) = crate::bus::parse_builtin_action(spec_str) {
-                    spec.own.on_press = Some(builtin);
-                } else if let Some((mod_id, input_id)) = crate::bus::parse_mod_input(spec_str) {
-                    spec.own.on_press = Some(format!("{mod_id}:{input_id}"));
-                } else {
-                    return Err(reader.fail(format!(
-                        "`on_press` is {spec_str:?}; expected \"<sim_mod_id>:<input_id>\" or a built-in \"@dialog:*\" action"
-                    )));
+            spec.own.on_press = reader.event("on_press")?;
+            Ok(())
+        },
+    },
+    Field {
+        name: "on_right_click",
+        read: |reader, _, spec| {
+            spec.own.on_right_click = reader.event("on_right_click")?;
+            Ok(())
+        },
+    },
+    Field {
+        name: "on_wheel_up",
+        read: |reader, _, spec| {
+            spec.own.on_wheel_up = reader.event("on_wheel_up")?;
+            Ok(())
+        },
+    },
+    Field {
+        name: "on_wheel_down",
+        read: |reader, _, spec| {
+            spec.own.on_wheel_down = reader.event("on_wheel_down")?;
+            Ok(())
+        },
+    },
+    Field {
+        name: "bind_icon",
+        read: |reader, _, spec| {
+            spec.own.bind_icon = reader.text("bind_icon")?;
+            Ok(())
+        },
+    },
+    Field {
+        name: "bind_pos",
+        read: |reader, _, spec| {
+            spec.own.bind_pos = reader.text("bind_pos")?;
+            Ok(())
+        },
+    },
+    Field {
+        name: "unhide",
+        read: |reader, _, spec| {
+            spec.own.unhide = reader.flag("unhide")?;
+            Ok(())
+        },
+    },
+    Field {
+        name: "when_mode_active",
+        read: |reader, _, spec| {
+            let Some(item) = reader.item("when_mode_active") else {
+                return Ok(());
+            };
+            spec.own.when_mode_active = match (item.as_bool(), item.as_str()) {
+                (Some(true), _) => Some(String::new()),
+                (Some(false), _) => None,
+                (_, Some(mod_id)) => Some(crate::bus::normalize_mod_id(mod_id).ok_or(
+                    reader.fail(format!("`when_mode_active` is {mod_id:?}, not a mod id")),
+                )?),
+                _ => {
+                    return Err(reader.fail("`when_mode_active` is true, false or a mod id"));
                 }
-            } else {
-                spec.own.on_press = None;
-            }
+            };
             Ok(())
         },
     },
@@ -1235,7 +1301,12 @@ fn numbered(table: &mut toml_edit::Table, copy: usize) {
         "bind_visible",
         "bind_progress",
         "bind_color",
+        "bind_icon",
+        "bind_pos",
         "on_press",
+        "on_right_click",
+        "on_wheel_up",
+        "on_wheel_down",
     ] {
         if let Some(item) = table.get_mut(key) {
             number(item);
@@ -1563,6 +1634,13 @@ fn change(control: &mut Control, spec: &Spec, words: &dyn Fn(&str) -> Vec<u8>) {
     own.bind_visible = wanted.bind_visible.clone().or(own.bind_visible.take());
     own.bind_color = wanted.bind_color.clone().or(own.bind_color.take());
     own.on_press = wanted.on_press.clone().or(own.on_press.take());
+    own.bind_icon = wanted.bind_icon.clone().or(own.bind_icon.take());
+    own.bind_pos = wanted.bind_pos.clone().or(own.bind_pos.take());
+    own.on_right_click = (wanted.on_right_click.clone()).or(own.on_right_click.take());
+    own.on_wheel_up = wanted.on_wheel_up.clone().or(own.on_wheel_up.take());
+    own.on_wheel_down = wanted.on_wheel_down.clone().or(own.on_wheel_down.take());
+    own.unhide = wanted.unhide.unwrap_or(own.unhide);
+    own.when_mode_active = (wanted.when_mode_active.clone()).or(own.when_mode_active.take());
     control.looping = spec.looping.unwrap_or(control.looping);
     control.padding = spec.padding.unwrap_or(control.padding);
     if let Some(component) = &spec.component {
@@ -2017,6 +2095,19 @@ pub fn written_fields(spec: &Spec) -> Vec<&'static str> {
     }
     if spec.own.on_press.is_some() {
         fields.push("on_press");
+    }
+    for (name, written) in [
+        ("bind_icon", spec.own.bind_icon.is_some()),
+        ("bind_pos", spec.own.bind_pos.is_some()),
+        ("on_right_click", spec.own.on_right_click.is_some()),
+        ("on_wheel_up", spec.own.on_wheel_up.is_some()),
+        ("on_wheel_down", spec.own.on_wheel_down.is_some()),
+        ("unhide", spec.own.unhide.is_some()),
+        ("when_mode_active", spec.own.when_mode_active.is_some()),
+    ] {
+        if written {
+            fields.push(name);
+        }
     }
     if spec.more.color.is_some() {
         fields.push("color");

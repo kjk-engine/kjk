@@ -182,6 +182,57 @@ impl Default for LastSceneCamera {
     }
 }
 
+/// The HUD's pointer events this frame, from `ui_view` (UI Data Bus v2).
+/// The view mods read `view` and `captured` on the next frame. The game
+/// sends the built-in actions in `hud` (`combat_modes`).
+#[derive(Resource, Default, Debug, Clone)]
+pub struct HudEvents {
+    /// Events of controls whose layout names `view:<input_id>:<arg>`: the
+    /// `mod_abi::view::ui_event_kind`, the input id and the argument.
+    pub view: Vec<(u16, String, i32)>,
+    /// Built-in `@hud:*` actions for the game to send.
+    pub hud: Vec<ui::bus::HudAction>,
+    /// A HUD control is under the free pointer.
+    pub captured: bool,
+    /// A view mod is mounted, so the HUD tests the pointer each frame.
+    pub wanted: bool,
+}
+
+impl HudEvents {
+    /// Keeps a `view:` event of `kind` for the view mods. At most
+    /// `MAX_UI_EVENTS_PER_FRAME` (16) events wait at once.
+    pub fn push_view(&mut self, kind: ui::bus::UiEventKind, input_id: String, arg: i32) {
+        use mod_abi::view::ui_event_kind;
+        let kind = match kind {
+            ui::bus::UiEventKind::Click => ui_event_kind::CLICK,
+            ui::bus::UiEventKind::RightClick => ui_event_kind::RIGHT_CLICK,
+            ui::bus::UiEventKind::WheelUp => ui_event_kind::WHEEL_UP,
+            ui::bus::UiEventKind::WheelDown => ui_event_kind::WHEEL_DOWN,
+        };
+        if self.view.len() < mod_abi::view::MAX_UI_EVENTS_PER_FRAME {
+            self.view.push((kind, input_id, arg));
+        }
+    }
+}
+
+/// The cursor a view mod asked for with `set_cursor_mode` this frame,
+/// while its combat mode is active (View ABI v3). `sim_host::grab_cursor`
+/// reads it through the cursor stack (`session::view_rig::cursor_owner`).
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct ModCursor {
+    /// A `mod_abi::view::cursor_mode` value, or none when no mod asked.
+    pub mode: Option<u32>,
+    /// A KOTOR cursor texture name, or none for the default arrow.
+    pub icon: Option<String>,
+}
+
+/// A view mod's camera override while its combat mode is active (View ABI
+/// v3). `play_view` places it with `session::view_rig::apply_rig_camera`,
+/// up to 12 metres from the controlled character, also while the game is
+/// paused.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct ModRigCamera(pub Option<session::mod_hooks::CameraShot>);
+
 /// Tracks previous-frame held tag bitmasks per view mod so `pressed_tags` is
 /// exact edge-triggered even across rebinds or gamepad inputs.
 #[derive(Resource, Default, Debug)]
@@ -550,6 +601,9 @@ pub struct ViewModRuntime {
     sim_mod_id_by_index: BTreeMap<u16, String>,
     #[cfg(feature = "wasm-mods")]
     last_scene_generation: u64,
+    /// The view mods whose combat mode was on during the last frame.
+    #[cfg(feature = "wasm-mods")]
+    last_mode_active: BTreeSet<String>,
     /// Content digest of the mounted view profile so edits or switches rebuild cleanly.
     mounted_digest: Option<[u8; 32]>,
     /// Whether client-only mods are permitted in the active session (host/solo policy).
@@ -565,6 +619,8 @@ impl Default for ViewModRuntime {
             sim_mod_id_by_index: BTreeMap::new(),
             #[cfg(feature = "wasm-mods")]
             last_scene_generation: 0,
+            #[cfg(feature = "wasm-mods")]
+            last_mode_active: BTreeSet::new(),
             mounted_digest: None,
             allow_client_mods: true,
         }
@@ -612,6 +668,7 @@ impl ViewModRuntime {
             self.guests.clear();
             self.sim_mod_id_by_index.clear();
             self.last_scene_generation = 0;
+            self.last_mode_active.clear();
         }
         self.mounted_digest = None;
     }
@@ -622,6 +679,7 @@ impl ViewModRuntime {
         #[cfg(feature = "wasm-mods")]
         {
             self.last_scene_generation = 0;
+            self.last_mode_active.clear();
             for mounted in &mut self.guests {
                 mounted.guest.reset_for_session();
                 mounted.audio_cache.reset();
@@ -739,7 +797,16 @@ impl Plugin for ViewModPlugin {
             .init_resource::<ModWorldMarkers>()
             .init_resource::<LastSceneCamera>()
             .init_resource::<ViewInputTracker>()
-            .add_systems(Update, step_view_mods.before(crate::ui_view::Stepped))
+            .init_resource::<HudEvents>()
+            .init_resource::<ModCursor>()
+            .init_resource::<ModRigCamera>()
+            .add_systems(Update, show_mod_cursor.after(step_view_mods))
+            .add_systems(
+                Update,
+                step_view_mods
+                    .after(crate::combat_modes::ModesPublished)
+                    .before(crate::ui_view::Stepped),
+            )
             .add_systems(
                 PostUpdate,
                 project_world_markers
@@ -747,6 +814,96 @@ impl Plugin for ViewModPlugin {
                     .before(crate::ui_view::Floated),
             );
     }
+}
+
+/// The largest cursor picture the game shows, in pixels on each side.
+const MAX_CURSOR_PX: u32 = 256;
+
+/// Shows the KOTOR cursor a view mod asked for (`ModCursor::icon`) while
+/// it frees the cursor. The picture is the game's own texture of that name,
+/// such as `gui_mp_defaultu`. When the texture is not found, or the mod
+/// names none, the window shows the system's arrow.
+#[allow(clippy::type_complexity)]
+fn show_mod_cursor(
+    mod_cursor: Res<ModCursor>,
+    ui: Option<Res<crate::ui_view::Ui>>,
+    mut images: Option<ResMut<Assets<Image>>>,
+    windows: Query<Entity, With<bevy::window::PrimaryWindow>>,
+    mut commands: Commands,
+    (mut loaded, mut shown): (
+        Local<BTreeMap<String, Option<Handle<Image>>>>,
+        Local<Option<String>>,
+    ),
+) {
+    let wanted = mod_cursor.icon.clone().filter(|_| {
+        mod_cursor
+            .mode
+            .is_some_and(|mode| mode != mod_abi::view::cursor_mode::LOCKED)
+    });
+    if *shown == wanted {
+        return;
+    }
+    let handle = match (&wanted, images.as_deref_mut()) {
+        (Some(name), Some(images)) => loaded
+            .entry(name.clone())
+            .or_insert_with(|| cursor_image(ui.as_deref(), images, name))
+            .clone(),
+        _ => None,
+    };
+    *shown = wanted;
+    let icon = match handle {
+        Some(handle) => bevy::window::CursorIcon::Custom(bevy::window::CustomCursor::Image(
+            bevy::window::CustomCursorImage {
+                handle,
+                ..Default::default()
+            },
+        )),
+        None => bevy::window::CursorIcon::System(bevy::window::SystemCursorIcon::Default),
+    };
+    for window in &windows {
+        commands.entity(window).insert(icon.clone());
+    }
+}
+
+/// The game's texture `name` as a cursor picture, or none when it is not
+/// found, does not read, or is larger than `MAX_CURSOR_PX`.
+fn cursor_image(
+    ui: Option<&crate::ui_view::Ui>,
+    images: &mut Assets<Image>,
+    name: &str,
+) -> Option<Handle<Image>> {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    let assets = ui?.assets.as_ref()?;
+    let texture = match assets.resolver().read_texture(name)? {
+        Ok(texture) => texture,
+        Err(why) => {
+            warn!(target: "mods", cursor = name, "the cursor texture does not read: {why}");
+            return None;
+        }
+    };
+    let (width, height) = (
+        u32::try_from(texture.width()).ok()?,
+        u32::try_from(texture.height()).ok()?,
+    );
+    if width == 0 || height == 0 || width > MAX_CURSOR_PX || height > MAX_CURSOR_PX {
+        return None;
+    }
+    let rgba = texture.rgba(0, 0)?;
+    if rgba.len() != (width * height * 4) as usize {
+        return None;
+    }
+    let image = Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::MAIN_WORLD | bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    Some(images.add(image))
 }
 
 /// Projects `[view_wasm]` world-space markers through this frame's scene camera
@@ -932,6 +1089,50 @@ pub struct FrameInputArgs<'a> {
     pub view_inputs: ViewInputState,
     pub view_inputs_by_mod: BTreeMap<String, ViewInputState>,
     pub allow_client_mods: bool,
+    /// The mouse this frame (View ABI v3).
+    pub pointer: mod_abi::view::ViewPointerState,
+    /// The HUD's `view:` events for each view mod (View ABI v3).
+    pub ui_events_by_mod: BTreeMap<String, Vec<mod_abi::view::ViewUiEvent>>,
+    /// Where the scene camera stood on the last frame drawn, for
+    /// projections and world picks (View ABI v3).
+    pub camera: Option<session::view_rig::ViewCamera>,
+    /// The view mods whose own switchable combat mode is on. Each of them
+    /// reads `frame_flags::MODE_ACTIVE`.
+    pub mode_active_mods: BTreeSet<String>,
+}
+
+/// How large a world pick takes each kind of object to be: its radius and
+/// its height, in metres.
+#[cfg(feature = "wasm-mods")]
+fn pick_size(object_kind: u32) -> (f32, f32) {
+    use mod_abi::view::pick_object_kind;
+    match object_kind {
+        pick_object_kind::DOOR => (0.9, 2.4),
+        pick_object_kind::PLACEABLE => (0.5, 1.2),
+        pick_object_kind::TRIGGER => (0.75, 0.3),
+        _ => (0.4, 1.8),
+    }
+}
+
+/// The `mod_abi::view::pick_kind` and `pick_object_kind` of an entity a
+/// world pick can hit, or none for one it never hits (a waypoint, a sound
+/// or a bolt in flight).
+#[cfg(feature = "wasm-mods")]
+fn pick_kinds(kind: &sim::Kind) -> Option<(u32, u32)> {
+    use mod_abi::view::{pick_kind, pick_object_kind};
+    use sim::module::ObjectKind;
+    Some(match kind {
+        sim::Kind::Avatar(_) | sim::Kind::Wanderer | sim::Kind::Object(ObjectKind::Creature, _) => {
+            (pick_kind::ACTOR, pick_object_kind::CREATURE)
+        }
+        sim::Kind::Object(ObjectKind::Door, _) => (pick_kind::DOOR, pick_object_kind::DOOR),
+        sim::Kind::Object(ObjectKind::Placeable, _) => {
+            (pick_kind::PLACEABLE, pick_object_kind::PLACEABLE)
+        }
+        // KOTOR's traps lie on the floor as mines.
+        sim::Kind::Object(ObjectKind::Trigger, _) => (pick_kind::MINE, pick_object_kind::TRIGGER),
+        _ => return None,
+    })
 }
 
 /// Privacy predicate for exposing a fighter entity to `[view_wasm]` mods.
@@ -994,6 +1195,10 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         view_inputs,
         view_inputs_by_mod,
         allow_client_mods,
+        pointer,
+        ui_events_by_mod,
+        camera,
+        mode_active_mods,
     } = args;
     let own_entity_state =
         own_seat.and_then(|seat| current.standing(seat).or_else(|| current.body(seat)));
@@ -1015,6 +1220,9 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
     }
     if ui_open {
         flags |= frame_flags::UI_OPEN;
+    }
+    if current.minigame.is_some() {
+        flags |= frame_flags::MINIGAME;
     }
     if mod_abi::view::look_steer_permitted(allow_client_mods, full_ff) {
         flags |= frame_flags::LOOK_STEER_ALLOWED;
@@ -1063,10 +1271,40 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
 
     let mut paired: Vec<(ViewEntity, ViewEntityExt)> = Vec::with_capacity(current.entities.len());
     let mut visible_ids: BTreeSet<u32> = BTreeSet::new();
+    // Every object a world pick could hit. `session::view_rig::pick_world`
+    // skips the ones `view_pick_visible` hides from view mods.
+    let mut pick_targets: Vec<session::view_rig::PickTarget> = Vec::new();
     if own_entity != mod_abi::NO_ID {
         visible_ids.insert(own_entity);
     }
     for e in &current.entities {
+        let pos = match prev_pos.get(&e.id.0) {
+            Some(&p0) => [
+                p0[0] + (e.position[0] - p0[0]) * alpha,
+                p0[1] + (e.position[1] - p0[1]) * alpha,
+                p0[2] + (e.position[2] - p0[2]) * alpha,
+            ],
+            None => e.position,
+        };
+        let pick = pick_kinds(&e.kind).map(|(kind, object_kind)| {
+            let (radius_m, height_m) = pick_size(object_kind);
+            let trap = e.object.map_or(0, |o| o.trap);
+            session::view_rig::PickTarget {
+                entity_id: e.id.0,
+                candidate: mod_abi::view::PickCandidate {
+                    kind,
+                    is_own: e.id.0 == own_entity,
+                    found_by_party: trap & sim::trap::PARTY_SEES != 0,
+                    disarmed: trap & sim::trap::DISABLED != 0,
+                    ..Default::default()
+                },
+                object_kind,
+                flags: 0,
+                feet_m: pos,
+                radius_m,
+                height_m,
+            }
+        });
         // Privacy filter: strip undetected floor mines/triggers (`ObjectKind::Trigger`
         // without `trap::PARTY_SEES`) so view mods cannot build mine-radar cheats.
         if matches!(
@@ -1075,6 +1313,7 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         ) && e.object.is_none_or(|o| {
             o.trap & sim::trap::PARTY_SEES == 0 || o.trap & sim::trap::DISABLED != 0
         }) {
+            pick_targets.extend(pick);
             continue;
         }
         let facts = instances.as_ref().and_then(|inst| inst.of_entity(e));
@@ -1114,6 +1353,24 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         } else {
             false
         };
+        if let Some(mut target) = pick {
+            let candidate = &mut target.candidate;
+            candidate.in_party = in_party;
+            candidate.hostile = hostile;
+            candidate.sees_invisible = sees_invisible;
+            if let Some(f) = e.fighter.as_ref() {
+                candidate.hidden = f.hidden;
+                candidate.invisible = f.effects.invisible(current.time_ms).0;
+                candidate.stealth = f.covert.stealth;
+            }
+            if hostile {
+                target.flags |= mod_abi::view::pick_flags::HOSTILE;
+            }
+            if in_party {
+                target.flags |= mod_abi::view::pick_flags::PARTY;
+            }
+            pick_targets.push(target);
+        }
         // Entity privacy filter: never expose hidden, unseen invisible, or
         // stealthed hostile fighters (including PvP opponents) to client-only
         // `[view_wasm]` mods (prevents radar / stealth-reveal cheats).
@@ -1131,14 +1388,6 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
             continue;
         }
         visible_ids.insert(e.id.0);
-        let pos = match prev_pos.get(&e.id.0) {
-            Some(&p0) => [
-                p0[0] + (e.position[0] - p0[0]) * alpha,
-                p0[1] + (e.position[1] - p0[1]) * alpha,
-                p0[2] + (e.position[2] - p0[2]) * alpha,
-            ],
-            None => e.position,
-        };
 
         let mut eflags = 0u32;
         if let Some(f) = e.fighter.as_ref() {
@@ -1252,6 +1501,34 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         }) as wasm_host::LosChecker
     });
 
+    // The world pick: a ray from the camera through the cursor, against the
+    // level and every object a view mod may see.
+    let world_picker: Option<wasm_host::WorldPicker> = camera.map(|camera| {
+        let level = level.cloned();
+        let door_states = level.as_ref().and_then(|lvl| lvl.states_in(current));
+        Arc::new(move |x: f32, y: f32, max_m: f32| {
+            let Some((origin, dir)) = camera.ray([x, y]) else {
+                return mod_abi::view::WorldPickResult {
+                    entity_id: mod_abi::NO_ID,
+                    ..Default::default()
+                };
+            };
+            let ground = level.as_ref().and_then(|lvl| {
+                let to: [f32; 3] = std::array::from_fn(|i| origin[i] + dir[i] * max_m);
+                let trace = lvl.line_unremembered(door_states.as_deref(), origin, to);
+                (trace.fraction < 1.0 && !trace.start_solid).then(|| session::view_rig::GroundHit {
+                    distance_m: trace.fraction * max_m,
+                    pos: trace.end,
+                    walkable: trace.plane.normal[2] >= 0.7,
+                })
+            });
+            session::view_rig::pick_world((origin, dir), max_m, &pick_targets, ground)
+        }) as wasm_host::WorldPicker
+    });
+    let projector: Option<wasm_host::ScreenProjector> = camera.map(|camera| {
+        Arc::new(move |point: [f32; 3]| camera.project(point)) as wasm_host::ScreenProjector
+    });
+
     // Public (`all_peers`) mod components ONLY — NEVER expose `authority_components`,
     // and filter rows to visible entities so hidden/stealthed fighters' rows never leak.
     let mut components: BTreeMap<String, Vec<(u32, Vec<u8>)>> = BTreeMap::new();
@@ -1295,6 +1572,11 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         global_los_used: Some(Arc::new(AtomicU32::new(0))),
         components,
         notices: packed_notices,
+        pointer,
+        ui_events_by_mod,
+        world_picker,
+        projector,
+        mode_active_mods,
     })
 }
 
@@ -1322,7 +1604,7 @@ pub fn apply_view_bus_updates(
                 target: "mods",
                 mod_id = %mod_id,
                 key = %key,
-                "UI data bus rejected write from view_wasm mod (invalid key or 64-key limit reached)"
+                "UI data bus rejected write from view_wasm mod (invalid key or 256-key limit reached)"
             );
             newly_rejected.push(key);
         }
@@ -1339,6 +1621,10 @@ fn to_bus_value(v: wasm_host::ViewBusValue) -> ui::bus::BusValue {
         wasm_host::ViewBusValue::Ratio(c, m) => ui::bus::BusValue::Ratio(c, m),
         wasm_host::ViewBusValue::Text(s) => ui::bus::BusValue::Text(s),
         wasm_host::ViewBusValue::Color(c) => ui::bus::BusValue::Color(c),
+        wasm_host::ViewBusValue::Icon(icon) => ui::bus::BusValue::Icon(icon),
+        wasm_host::ViewBusValue::Vec2 { x, y, visible } => {
+            ui::bus::BusValue::Vec2 { x, y, visible }
+        }
     }
 }
 
@@ -1359,6 +1645,93 @@ fn parse_gamepad_button(name: &str) -> Option<GamepadButton> {
         "DPadRight" => Some(GamepadButton::DPadRight),
         _ => None,
     }
+}
+
+/// How many pixels of a touchpad's scroll count as one notch of a mouse
+/// wheel.
+const PIXELS_PER_NOTCH: f32 = 100.0;
+
+/// The mouse wheel's turn this frame in notches. Positive `y` turns away
+/// from the player.
+pub(crate) fn wheel_notches(scroll: &bevy::input::mouse::AccumulatedMouseScroll) -> Vec2 {
+    match scroll.unit {
+        bevy::input::mouse::MouseScrollUnit::Line => scroll.delta,
+        bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta / PIXELS_PER_NOTCH,
+    }
+}
+
+/// How far the cursor moves while a button is held, in pixels, before the
+/// hold counts as a drag.
+#[cfg(feature = "wasm-mods")]
+const DRAG_START_PX: f32 = 4.0;
+
+/// The mouse this frame for the view mods (View ABI v3). `ui_captured` is
+/// true when a HUD control or an open screen is under the cursor.
+/// `drag_from` keeps where the cursor was when the left or right button
+/// went down.
+#[cfg(feature = "wasm-mods")]
+fn pointer_state(
+    window: Option<(&Window, &bevy::window::CursorOptions)>,
+    buttons: Option<&ButtonInput<MouseButton>>,
+    scroll: Option<&bevy::input::mouse::AccumulatedMouseScroll>,
+    ui_captured: bool,
+    drag_from: &mut Option<[f32; 2]>,
+) -> mod_abi::view::ViewPointerState {
+    use mod_abi::view::{pointer_buttons, pointer_flags};
+    let mut state = mod_abi::view::ViewPointerState::default();
+    let Some((window, options)) = window else {
+        *drag_from = None;
+        return state;
+    };
+    state.window_w = window.width();
+    state.window_h = window.height();
+    state.scale_factor = window.scale_factor();
+    let cursor = window.cursor_position();
+    if let Some(at) = cursor {
+        state.cursor_x = at.x;
+        state.cursor_y = at.y;
+        state.flags |= pointer_flags::IN_WINDOW;
+    }
+    if options.visible {
+        state.flags |= pointer_flags::CURSOR_VISIBLE;
+    }
+    if ui_captured {
+        state.flags |= pointer_flags::UI_CAPTURED;
+    }
+    if let Some(scroll) = scroll {
+        let notches = wheel_notches(scroll);
+        state.wheel_x = notches.x;
+        state.wheel_y = notches.y;
+    }
+    if let Some(buttons) = buttons {
+        for (button, bit) in [
+            (MouseButton::Left, pointer_buttons::LEFT),
+            (MouseButton::Right, pointer_buttons::RIGHT),
+            (MouseButton::Middle, pointer_buttons::MIDDLE),
+        ] {
+            if buttons.pressed(button) {
+                state.buttons_held |= bit;
+            }
+            if buttons.just_pressed(button) {
+                state.buttons_pressed |= bit;
+            }
+            if buttons.just_released(button) {
+                state.buttons_released |= bit;
+            }
+        }
+    }
+    let dragging_buttons = pointer_buttons::LEFT | pointer_buttons::RIGHT;
+    if state.buttons_held & dragging_buttons == 0 {
+        *drag_from = None;
+    } else if let Some(at) = cursor {
+        let from = *drag_from.get_or_insert([at.x, at.y]);
+        state.drag_dx = at.x - from[0];
+        state.drag_dy = at.y - from[1];
+        if state.drag_dx.hypot(state.drag_dy) > DRAG_START_PX {
+            state.flags |= pointer_flags::DRAGGING;
+        }
+    }
+    state
 }
 
 #[cfg(feature = "wasm-mods")]
@@ -1405,12 +1778,30 @@ fn step_view_mods(
         Option<Res<bevy::input::mouse::AccumulatedMouseMotion>>,
         Query<&Gamepad>,
     ),
+    (windows, mouse_buttons, scroll, active_modes, mut drag_from): (
+        Query<(&Window, &bevy::window::CursorOptions), With<bevy::window::PrimaryWindow>>,
+        Option<Res<ButtonInput<MouseButton>>>,
+        Option<Res<bevy::input::mouse::AccumulatedMouseScroll>>,
+        Res<crate::combat_modes::ActiveCombatModes>,
+        Local<Option<[f32; 2]>>,
+    ),
+    (mut hud_events, mut mod_cursor, mut mod_rig): (
+        ResMut<HudEvents>,
+        ResMut<ModCursor>,
+        ResMut<ModRigCamera>,
+    ),
 ) {
     mod_camera.0 = None;
     mod_look_steer.0 = None;
     mod_world_markers.0.clear();
+    mod_rig.0 = None;
+    let ui_events = std::mem::take(&mut hud_events.view);
+    hud_events.wanted = !runtime.guests.is_empty();
     // Zero-alloc fast path when no `[view_wasm]` mods are mounted.
     if runtime.guests.is_empty() {
+        if mod_cursor.mode.is_some() {
+            *mod_cursor = ModCursor::default();
+        }
         if !notices.is_empty() {
             notices.clear();
         }
@@ -1529,6 +1920,48 @@ fn step_view_mods(
         );
     }
 
+    // The view mods whose own switchable combat mode is on. A mod whose
+    // mode turned off since the last frame loses its bus keys, so its
+    // combat HUD does not stay on screen.
+    let mode_active_mods: BTreeSet<String> = (runtime.guests.iter())
+        .filter(|mounted| active_modes.has(&mounted.mod_id))
+        .map(|mounted| mounted.mod_id.clone())
+        .collect();
+    if let Some(ui) = ui.as_deref_mut() {
+        for ended in runtime.last_mode_active.difference(&mode_active_mods) {
+            ui.vm.bus.clear_mod(ended);
+        }
+    }
+    runtime.last_mode_active.clone_from(&mode_active_mods);
+
+    let pointer = pointer_state(
+        windows.iter().next(),
+        mouse_buttons.as_deref(),
+        scroll.as_deref(),
+        hud_events.captured || ui_open,
+        &mut drag_from,
+    );
+    let ui_events_by_mod: BTreeMap<String, Vec<mod_abi::view::ViewUiEvent>> =
+        if ui_events.is_empty() {
+            BTreeMap::new()
+        } else {
+            let events: Vec<_> = (ui_events.iter())
+                .map(|(kind, input_id, arg)| mod_abi::view::ViewUiEvent::new(*kind, input_id, *arg))
+                .collect();
+            (runtime.guests.iter())
+                .map(|mounted| (mounted.mod_id.clone(), events.clone()))
+                .collect()
+        };
+    let camera = (last_cam.viewport_w >= 1.0 && last_cam.viewport_h >= 1.0).then_some(
+        session::view_rig::ViewCamera {
+            pos: last_cam.pos,
+            yaw_deg: last_cam.yaw,
+            pitch_deg: last_cam.pitch,
+            fov_deg: last_cam.fov,
+            viewport: [last_cam.viewport_w, last_cam.viewport_h],
+        },
+    );
+
     let allow_client_mods = runtime.allow_client_mods;
     let input = build_frame_input(FrameInputArgs {
         current,
@@ -1545,6 +1978,10 @@ fn step_view_mods(
         view_inputs: base_view_inputs,
         view_inputs_by_mod,
         allow_client_mods,
+        pointer,
+        ui_events_by_mod,
+        camera,
+        mode_active_mods,
     });
     let now_ms = input.info.view_ms as f64;
     let paused = (input.info.flags & frame_flags::PAUSED) != 0;
@@ -1558,6 +1995,7 @@ fn step_view_mods(
     // of clobbering each other; an explicit `Override` still takes precedence.
     let mut additive_cam: Option<([f32; 3], [f32; 3], f32, f32, f32)> = None;
     let mut override_cam: Option<ModCameraPose> = None;
+    let mut cursor: Option<ModCursor> = None;
 
     for mounted in &mut runtime.guests {
         // Upload any audio clips whose off-main-thread decode completed.
@@ -1813,6 +2251,13 @@ fn step_view_mods(
                         entry.4 = shake_freq;
                     }
                 }
+                // An override while the mod's combat mode is active is the
+                // camera rig's shot (`ModRigCamera`).
+                wasm_host::ViewCameraOutput::Override {
+                    pos, angles, fov, ..
+                } if output.camera_rig => {
+                    mod_rig.0 = Some((pos, angles, fov));
+                }
                 wasm_host::ViewCameraOutput::Override {
                     pos,
                     angles,
@@ -1827,6 +2272,15 @@ fn step_view_mods(
                     });
                 }
             }
+        }
+
+        // The cursor (View ABI v3; the last mod in order wins). The host
+        // already refused a request while the mod's mode was off.
+        if let Some(request) = output.cursor {
+            cursor = Some(ModCursor {
+                mode: Some(request.mode),
+                icon: request.icon,
+            });
         }
 
         // 6. Look-angle steering (View ABI v2; last mod in order wins).
@@ -1856,6 +2310,13 @@ fn step_view_mods(
         }
     }
 
+    let cursor = cursor.unwrap_or(ModCursor {
+        mode: None,
+        icon: None,
+    });
+    if *mod_cursor != cursor {
+        *mod_cursor = cursor;
+    }
     mod_camera.0 = override_cam.or_else(|| {
         additive_cam.map(
             |(offset, dangles, dfov, shake_amp, shake_freq)| ModCameraPose::Additive {
@@ -1875,10 +2336,21 @@ fn step_view_mods(
     mut mod_camera: ResMut<ModCameraCommand>,
     mut mod_look_steer: ResMut<ModLookSteer>,
     mut mod_world_markers: ResMut<ModWorldMarkers>,
+    (mut mod_cursor, mut mod_rig, mut hud_events): (
+        ResMut<ModCursor>,
+        ResMut<ModRigCamera>,
+        ResMut<HudEvents>,
+    ),
 ) {
     mod_camera.0 = None;
     mod_look_steer.0 = None;
     mod_world_markers.0.clear();
+    mod_rig.0 = None;
+    if mod_cursor.mode.is_some() {
+        *mod_cursor = ModCursor::default();
+    }
+    hud_events.view.clear();
+    hud_events.wanted = false;
     if !notices.is_empty() {
         notices.clear();
     }

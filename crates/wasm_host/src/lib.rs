@@ -47,7 +47,8 @@ pub use validate::{
     MOST_TABLES, Validated, validate,
 };
 pub use view::{
-    CompiledView, LosChecker, ValidatedView, ViewAudioLoop, ViewAudioTrigger, ViewBusValue,
-    ViewCameraOutput, ViewFrameInput, ViewFrameOutput, ViewGuest, ViewGuestConfig, ViewLookSteer,
-    ViewModActionCall, ViewStepResult, ViewVfxCommand, ViewWorldMarker, validate_view,
+    CompiledView, LosChecker, ScreenProjector, ValidatedView, ViewAudioLoop, ViewAudioTrigger,
+    ViewBusValue, ViewCameraOutput, ViewCursorRequest, ViewFrameInput, ViewFrameOutput, ViewGuest,
+    ViewGuestConfig, ViewLookSteer, ViewModActionCall, ViewStepResult, ViewVfxCommand,
+    ViewWorldMarker, WorldPicker, validate_view,
 };

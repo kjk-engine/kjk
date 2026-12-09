@@ -98,6 +98,22 @@ pub const ANTI_ALIASING_FSR_ULTRA_PERFORMANCE: &str = "FSR Ultra Performance";
 /// and the words of their values. A stepped row shows its name and its
 /// value ("Combat rules: Jedi Academy", "Damage taken by party: 400%").
 pub const SABERS: &str = "Combat";
+/// The Combat Mode options page (`screens::combat_options`), opened from the
+/// gameplay page.
+pub const COMBAT_OPTIONS: &str = "Combat Mode";
+pub const COMBAT_OPTIONS_HELP: &str = "Choose how fights play: Jedi Academy's real-time combat, the Advanced rules, or a mod's combat mode such as Classic KOTOR. This page also holds the controls preset, click-to-move, the co-op unpause rule and the options of each mod.";
+pub const COMBAT_MODE: &str = "Combat Mode";
+pub const COMBAT_MODE_HELP: &str = "Jedi Academy and Advanced play fights in real time. A mod's mode, such as Classic KOTOR, replaces the game's combat with its own. The game switches modes at once, also during a fight. Every character keeps their health, Force points, effects, items and targets. Jedi Academy and Advanced need Jedi Academy's files. While a game runs, only the saber rules it started with are offered beside the mod modes. Press {switch_combat_mode} during play to switch between the two.";
+pub const CONTROLS_PRESET: &str = "Controls Preset";
+pub const CONTROLS_PRESET_HELP: &str = "This option works while a mod's combat mode is on. With Classic KOTOR, the keys that step left and right (A and D by default) turn the camera around the character instead. With Modern WASD + RMB, those keys step sideways as usual. In both presets the mouse wheel zooms the camera in and out. While a mod shows the mouse cursor, holding the right mouse button and moving the mouse turns the camera.";
+pub const CONTROLS_CLASSIC: &str = "Classic KOTOR";
+pub const CONTROLS_MODERN: &str = "Modern WASD + RMB";
+pub const CLICK_TO_MOVE: &str = "Click-to-Move";
+pub const CLICK_TO_MOVE_HELP: &str = "When this option is on, a left click on the ground is meant to walk the party leader to that spot while a mod's combat mode is on. Click-to-Move does not work yet, so for now a left click on the ground does not move the party leader.";
+pub const COOP_UNPAUSE: &str = "Co-op Unpause Mode";
+pub const COOP_UNPAUSE_HELP: &str = "This option chooses who may unpause a co-op game. With Caller or Host, the player who paused the game or the host can unpause it. With Ready Vote, the game is meant to unpause once every player has pressed Ready. Ready Vote does not work yet, so for now the game unpauses the same way as with Caller or Host.";
+pub const UNPAUSE_CALLER_OR_HOST: &str = "Caller or Host";
+pub const UNPAUSE_READY_VOTE: &str = "Ready Vote";
 pub const SABER_OPTIONS: &str = "Combat Options";
 pub const DAMAGE_PARTY: &str = "Damage taken by party";
 pub const DAMAGE_ENEMIES: &str = "Damage taken by enemies";

@@ -103,6 +103,22 @@ pub enum Click {
     Solo,
     /// A mod button with `on_press = "<sim_mod_id>:<input_id>"` on the HUD.
     ModInput { mod_id: String, input_id: String },
+    /// A control with a `view:<input_id>:<arg>` event, for the view mods.
+    View { input_id: String, arg: i32 },
+    /// A control with a built-in `@hud:*` action.
+    Hud(crate::bus::HudAction),
+}
+
+impl Click {
+    fn from_action(action: crate::bus::UiAction) -> Option<Click> {
+        use crate::bus::UiAction;
+        match action {
+            UiAction::ModInput { mod_id, input_id } => Some(Click::ModInput { mod_id, input_id }),
+            UiAction::View { input_id, arg } => Some(Click::View { input_id, arg }),
+            UiAction::Hud(action) => Some(Click::Hud(action)),
+            UiAction::Dialog(_) => None,
+        }
+    }
 }
 
 /// What KOTOR's HUD layout is placed from (`Hud::gui`), besides the layout
@@ -123,6 +139,9 @@ struct Placed {
     /// Which of the Form slot and the feat slot the HUD shows, inside the
     /// frame after the slots (`hud::EXTRA`).
     extras: [bool; 2],
+    /// A switchable combat mode is active, so the HUD shows KOTOR's own
+    /// solo button where the layout puts it (`hud::classic`).
+    classic: bool,
 }
 
 /// KOTOR's HUD as kept between frames (`Hud::kept`): all of it but what
@@ -224,6 +243,18 @@ pub(crate) fn hit_test_gui(
     bus: &crate::bus::UiDataBus,
     point: [f32; 2],
 ) -> Option<crate::bus::UiAction> {
+    hit_test_event(gui, bus, point, crate::bus::UiEventKind::Click)
+}
+
+/// [`hit_test_gui`] for the pointer event `kind`: a click reads `on_press`,
+/// a right click `on_right_click`, and the wheel `on_wheel_up` or
+/// `on_wheel_down`. Components answer clicks only.
+pub(crate) fn hit_test_event(
+    gui: &Gui,
+    bus: &crate::bus::UiDataBus,
+    point: [f32; 2],
+    kind: crate::bus::UiEventKind,
+) -> Option<crate::bus::UiAction> {
     let local = [
         point[0] - gui.extent.left as f32,
         point[1] - gui.extent.top as f32,
@@ -232,13 +263,14 @@ pub(crate) fn hit_test_gui(
     if point[0] < 0.0 || point[1] < 0.0 || point[0] > frame_w as f32 || point[1] > frame_h as f32 {
         return None;
     }
-    hit_test_controls(&gui.controls, bus, local)
+    hit_test_controls(&gui.controls, bus, local, kind)
 }
 
 fn hit_test_controls(
     controls: &[fmt_odyssey::gui::Control],
     bus: &crate::bus::UiDataBus,
     local: [f32; 2],
+    kind: crate::bus::UiEventKind,
 ) -> Option<crate::bus::UiAction> {
     for control in controls.iter().rev() {
         let mut st = crate::paint::ControlState::default();
@@ -246,13 +278,14 @@ fn hit_test_controls(
         if st.hidden {
             continue;
         }
-        if let Some(hit) = hit_test_controls(&control.children, bus, local) {
+        if let Some(hit) = hit_test_controls(&control.children, bus, local, kind) {
             return Some(hit);
         }
         if st.disabled {
             continue;
         }
-        if let Some(action) = crate::components::hit_test(control, bus, local)
+        if kind == crate::bus::UiEventKind::Click
+            && let Some(action) = crate::components::hit_test(control, bus, local)
             && let Some(parsed) = crate::bus::parse_ui_action(&action)
         {
             return Some(parsed);
@@ -263,7 +296,7 @@ fn hit_test_controls(
             && (left..=left + width).contains(&local[0])
             && (top..=top + height).contains(&local[1]);
         if inside
-            && let Some(spec) = control.own.on_press.as_deref()
+            && let Some(spec) = kind.spec(&control.own)
             && let Some(parsed) = crate::bus::parse_ui_action(spec)
         {
             return Some(parsed);
@@ -272,13 +305,16 @@ fn hit_test_controls(
     None
 }
 
-/// Topmost visible, enabled control or component in `gui` carrying a mod
-/// `<mod_id>:<input_id>` action at `point` (in `gui`'s frame coordinates).
-pub(crate) fn mod_input_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> Option<(String, String)> {
-    match hit_test_gui(gui, &vm.bus, point)? {
-        crate::bus::UiAction::ModInput { mod_id, input_id } => Some((mod_id, input_id)),
-        crate::bus::UiAction::Dialog(_) => None,
-    }
+/// What the pointer event `kind` at `point` (in `gui`'s frame pixels)
+/// reaches on a HUD layout: a mod input, a view mod event or a built-in HUD
+/// action.
+pub(crate) fn event_at(
+    gui: &Gui,
+    vm: &ViewModel,
+    point: [f32; 2],
+    kind: crate::bus::UiEventKind,
+) -> Option<Click> {
+    hit_test_event(gui, &vm.bus, point, kind).and_then(Click::from_action)
 }
 
 /// Inputs for drawing combat markers into a HUD draw list.
@@ -428,6 +464,7 @@ impl Hud {
             slots: vm.hud.as_ref().map_or(0, |hud| hud.bar.len()),
             extras: (vm.hud.as_ref())
                 .map_or([false; 2], |hud| hud.extra().map(|slot| slot.is_some())),
+            classic: hud::classic(vm),
         };
         let (layout, source, _) = self.layout()?;
         if let Some((last, placed)) = &self.placed
@@ -441,7 +478,9 @@ impl Hud {
             hud::to_top(&mut gui);
         }
         hud::bar_extra(&mut gui, from.slots, from.extras);
-        hud::solo_beside_portrait(&mut gui);
+        if !from.classic {
+            hud::solo_beside_portrait(&mut gui);
+        }
         if from.cross {
             hud::bar_cross(&mut gui);
         }
@@ -465,17 +504,48 @@ impl Hud {
         window: (f32, f32),
         point: [f32; 2],
     ) -> Option<Click> {
-        let gui = self.gui(assets, vm, window)?.gui;
+        let gui = self.hit_gui(assets, vm, window)?;
         let at = in_frame(&gui, window, point);
         hud::watch_at(&gui, vm, at)
             .map(Click::Watch)
             .or_else(|| hud::portrait_at(&gui, vm, at).map(Click::Portrait))
             .or_else(|| hud::minimap_at(&gui, vm, at).then_some(Click::Map))
             .or_else(|| hud::solo_at(&gui, vm, at).then_some(Click::Solo))
-            .or_else(|| {
-                mod_input_at(&gui, vm, at)
-                    .map(|(mod_id, input_id)| Click::ModInput { mod_id, input_id })
-            })
+            .or_else(|| hit_test_gui(&gui, &vm.bus, at).and_then(Click::from_action))
+    }
+
+    /// What a right click or a wheel turn (`kind`) at `point` (window pixels)
+    /// on the HUD is on, if anything (UI Data Bus v2). A plain click goes
+    /// through [`Hud::click`].
+    pub fn event(
+        &mut self,
+        assets: &mut GuiAssets,
+        vm: &ViewModel,
+        window: (f32, f32),
+        point: [f32; 2],
+        kind: crate::bus::UiEventKind,
+    ) -> Option<Click> {
+        if kind == crate::bus::UiEventKind::Click {
+            return self.click(assets, vm, window, point);
+        }
+        let gui = self.hit_gui(assets, vm, window)?;
+        let at = in_frame(&gui, window, point);
+        event_at(&gui, vm, at, kind)
+    }
+
+    /// The HUD's layout as the player sees it, with each `bind_pos` control
+    /// at its bus position, for hit tests.
+    fn hit_gui(
+        &mut self,
+        assets: &mut GuiAssets,
+        vm: &ViewModel,
+        window: (f32, f32),
+    ) -> Option<Arc<Gui>> {
+        let gui = self.gui(assets, vm, window)?.gui;
+        let moved = vm
+            .bus
+            .positioned(&gui, |point| in_frame(&gui, window, point));
+        Some(moved.map_or(gui, Arc::new))
     }
 
     /// The floating target block for a window of `window` pixels, drawn
@@ -709,7 +779,10 @@ impl Hud {
     /// Interface option "Target block at the top centre" on (`hud::to_top`).
     fn kept(&mut self, frame: &mut Frame<'_>, window: (f32, f32), banner: bool) -> Option<Kept> {
         let placed = self.gui(frame.assets, frame.vm, window)?;
-        let (gui, source) = (&placed.gui, placed.source);
+        // The controls a view mod placed with `bind_pos` stand where it said.
+        let moved =
+            (frame.vm.bus).positioned(&placed.gui, |point| in_frame(&placed.gui, window, point));
+        let (gui, source) = (moved.as_ref().unwrap_or(&placed.gui), placed.source);
         let (vm, brush) = (frame.vm, frame.brush.steady());
         // The floating target block is drawn on its own (`Hud::target_block`).
         let floating = !target_top(vm);

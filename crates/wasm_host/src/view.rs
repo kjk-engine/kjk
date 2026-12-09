@@ -22,8 +22,14 @@ use mod_abi::view::{
     MAX_LOS_DISTANCE_M, MAX_VFX_PER_FRAME, MAX_WORLD_MARKERS_PER_FRAME, MIN_AUDIO_GAIN,
     MIN_AUDIO_RATE, MIN_CAMERA_DFOV, VIEW_ABI_VERSION, VIEW_ABI_VERSION_V1, VIEW_FRAME_FUEL,
     VIEW_IMPORT_MODULE, VIEW_INIT_FUEL, ViewCompHeader, ViewEntity, ViewEntityExt, ViewFrameInfo,
-    ViewInputState, ViewNoticeHeader, WorldMarkerDesc, align4, frame_flags, imports,
-    is_safe_mod_rel_path, look_steer_flags, look_steer_status, los_status, marker_flags,
+    ViewInputState, ViewNoticeHeader, ViewPointerState, ViewScreenPoint, ViewUiEvent,
+    WorldMarkerDesc, WorldPickResult, align4, frame_flags, imports, is_safe_mod_rel_path,
+    look_steer_flags, look_steer_status, los_status, marker_flags, min_view_abi_for_import,
+    view_abi_supported,
+};
+use mod_abi::view::{
+    FUEL_WORLD_PICK, MAX_CURSOR_ICON_BYTES, MAX_PROJECTIONS_PER_FRAME, MAX_UI_EVENTS_PER_FRAME,
+    MAX_WORLD_PICK_DISTANCE_M, MAX_WORLD_PICKS_PER_FRAME, cursor_mode, cursor_status, pick_kind,
 };
 use mod_abi::wasm::{IMPORT_ATAN2_DEG, IMPORT_MODULE, IMPORT_SIN_COS, IMPORT_SIN_COS_DEG};
 use wasmparser::types::{EntityType, TypesRef};
@@ -49,7 +55,7 @@ const TRIG_IMPORTS: [(&str, &[ValType], &[ValType]); 3] = [
 ];
 
 /// Allowed `"kjk_view"` hostcall imports and their exact signatures.
-const VIEW_IMPORTS: [(&str, &[ValType], &[ValType]); 30] = [
+const VIEW_IMPORTS: [(&str, &[ValType], &[ValType]); 37] = [
     // Reads
     (imports::READ_FRAME_INFO, &[ValType::I32], &[ValType::I32]),
     (
@@ -299,17 +305,48 @@ const VIEW_IMPORTS: [(&str, &[ValType], &[ValType]); 30] = [
         &[ValType::I32],
     ),
     (imports::SET_WORLD_MARKER, &[ValType::I32], &[ValType::I32]),
-];
-
-/// Hostcalls introduced in View ABI v2 (rejected for modules whose
-/// `kjk_view_abi_version()` returns 1).
-const VIEW_V2_ONLY_IMPORTS: [&str; 6] = [
-    imports::READ_ENTITY_EXT,
-    imports::READ_ENTITIES_EXT_BATCH,
-    imports::READ_VIEW_INPUTS,
-    imports::HAS_LOS,
-    imports::SET_LOOK_STEER,
-    imports::SET_WORLD_MARKER,
+    // View ABI v3: cursor, pointer, UI events, picks, projection, bus icon and position
+    (
+        imports::SET_CURSOR_MODE,
+        &[ValType::I32, ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        imports::READ_POINTER_STATE,
+        &[ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        imports::READ_UI_EVENTS,
+        &[ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        imports::PICK_WORLD_AT_CURSOR,
+        &[ValType::F32, ValType::F32, ValType::F32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        imports::PROJECT_WORLD_TO_SCREEN,
+        &[ValType::F32, ValType::F32, ValType::F32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        imports::BUS_SET_ICON,
+        &[ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
+        imports::BUS_SET_POS,
+        &[
+            ValType::I32,
+            ValType::I32,
+            ValType::F32,
+            ValType::F32,
+            ValType::I32,
+        ],
+        &[ValType::I32],
+    ),
 ];
 
 /// Required guest function exports for a view WASM module.
@@ -325,7 +362,9 @@ pub struct ValidatedView {
     mod_id: String,
     bytes: Vec<u8>,
     digest: [u8; 32],
-    uses_v2_imports: bool,
+    /// The lowest View ABI version that has every hostcall the module
+    /// imports (`min_view_abi_for_import`).
+    min_abi: i32,
 }
 
 impl ValidatedView {
@@ -335,6 +374,12 @@ impl ValidatedView {
 
     pub fn digest(&self) -> [u8; 32] {
         self.digest
+    }
+
+    /// The lowest View ABI version that has every hostcall the module
+    /// imports.
+    pub fn min_abi(&self) -> i32 {
+        self.min_abi
     }
 }
 
@@ -365,16 +410,14 @@ pub fn validate_view(mod_id: &str, bytes: &[u8]) -> Result<ValidatedView, ModFau
         .map_err(|error| invalid(format!("invalid WebAssembly: {error}")))?;
     let types = types.as_ref();
 
-    let mut uses_v2_imports = false;
+    let mut min_abi = VIEW_ABI_VERSION_V1;
     for (module, name, ty) in types.core_imports().into_iter().flatten() {
         let allowed = match module {
             IMPORT_MODULE => TRIG_IMPORTS
                 .iter()
                 .any(|(imp, p, r)| name == *imp && is_func(&types, ty, p, r)),
             VIEW_IMPORT_MODULE => {
-                if VIEW_V2_ONLY_IMPORTS.contains(&name) {
-                    uses_v2_imports = true;
-                }
+                min_abi = min_abi.max(min_view_abi_for_import(name).unwrap_or(VIEW_ABI_VERSION_V1));
                 VIEW_IMPORTS
                     .iter()
                     .any(|(imp, p, r)| name == *imp && is_func(&types, ty, p, r))
@@ -469,12 +512,22 @@ pub fn validate_view(mod_id: &str, bytes: &[u8]) -> Result<ValidatedView, ModFau
         mod_id: mod_id.to_string(),
         bytes: bytes.to_vec(),
         digest: *blake3::hash(bytes).as_bytes(),
-        uses_v2_imports,
+        min_abi,
     })
 }
 
 /// Line-of-sight predicate provided by the game host for `has_los` (units).
 pub type LosChecker = Arc<dyn Fn([f32; 3], [f32; 3]) -> bool + Send + Sync>;
+
+/// The game's world pick for `pick_world_at_cursor` (View ABI v3). It takes
+/// the window point `(x, y)` in logical pixels and the farthest distance in
+/// metres. The game applies the privacy filter (`view_pick_visible`) before
+/// it returns a hit.
+pub type WorldPicker = Arc<dyn Fn(f32, f32, f32) -> WorldPickResult + Send + Sync>;
+
+/// The game's projection for `project_world_to_screen` (View ABI v3). It
+/// takes a game-space point in metres.
+pub type ScreenProjector = Arc<dyn Fn([f32; 3]) -> Option<ViewScreenPoint> + Send + Sync>;
 
 /// Shared read-only per-frame snapshot passed to every mounted view guest.
 #[derive(Clone, Default)]
@@ -505,6 +558,31 @@ pub struct ViewFrameInput {
     /// Discrete `ModNotice` records delivered since the last frame: `(sim_mod_id, tag, payload)`.
     /// Filtered per view mod against `[view_wasm].notices` before delivery.
     pub notices: Vec<(String, u16, Vec<u8>)>,
+    /// The mouse cursor and buttons this frame (View ABI v3).
+    pub pointer: ViewPointerState,
+    /// The HUD's clicks, right clicks and wheel turns for each view mod, by
+    /// mod id (View ABI v3).
+    pub ui_events_by_mod: BTreeMap<String, Vec<ViewUiEvent>>,
+    /// The game's world pick (View ABI v3).
+    pub world_picker: Option<WorldPicker>,
+    /// The game's projection onto the window (View ABI v3).
+    pub projector: Option<ScreenProjector>,
+    /// The view mods whose own switchable `[sim]` mode is turned on. Each of
+    /// them reads `frame_flags::MODE_ACTIVE` in `read_frame_info`.
+    pub mode_active_mods: BTreeSet<String>,
+}
+
+impl ViewFrameInput {
+    /// The frame information `mod_id` reads, with `frame_flags::MODE_ACTIVE`
+    /// set when that mod's own mode is turned on.
+    pub fn info_for(&self, mod_id: &str) -> ViewFrameInfo {
+        let mut info = self.info;
+        info.flags &= !frame_flags::MODE_ACTIVE;
+        if self.mode_active_mods.contains(mod_id) {
+            info.flags |= frame_flags::MODE_ACTIVE;
+        }
+        info
+    }
 }
 
 impl std::fmt::Debug for ViewFrameInput {
@@ -518,6 +596,11 @@ impl std::fmt::Debug for ViewFrameInput {
             .field("has_los_checker", &self.los_checker.is_some())
             .field("components", &self.components.len())
             .field("notices", &self.notices.len())
+            .field("pointer", &self.pointer)
+            .field("ui_events_by_mod", &self.ui_events_by_mod.len())
+            .field("has_world_picker", &self.world_picker.is_some())
+            .field("has_projector", &self.projector.is_some())
+            .field("mode_active_mods", &self.mode_active_mods)
             .finish()
     }
 }
@@ -531,6 +614,25 @@ pub enum ViewBusValue {
     Ratio(f32, f32),
     Text(String),
     Color([f32; 3]),
+    /// A texture name for a `bind_icon` control, or none to clear the
+    /// picture (View ABI v3).
+    Icon(Option<String>),
+    /// A window position for a `bind_pos` control (View ABI v3).
+    Vec2 {
+        x: f32,
+        y: f32,
+        visible: bool,
+    },
+}
+
+/// The cursor a view mod asked for this frame with `set_cursor_mode`
+/// (View ABI v3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewCursorRequest {
+    /// A `mod_abi::view::cursor_mode` value.
+    pub mode: u32,
+    /// A KOTOR cursor texture name, or none for the default arrow.
+    pub icon: Option<String>,
 }
 
 /// One VFX command emitted by a view guest.
@@ -663,6 +765,15 @@ pub struct ViewFrameOutput {
     pub look_steer: Option<ViewLookSteer>,
     pub world_markers: Vec<ViewWorldMarker>,
     pub los_checks_used: u32,
+    /// The cursor the mod asked for (View ABI v3). The host refuses the
+    /// request while the mod's mode is not active.
+    pub cursor: Option<ViewCursorRequest>,
+    /// Whether the mod's camera override came while its mode was active, so
+    /// the host lets the camera rig stand up to 12 metres from the
+    /// controlled character, also while the game is paused.
+    pub camera_rig: bool,
+    pub world_picks_used: u32,
+    pub projections_used: u32,
     pub fuel_used: u64,
     pub hostcall_count: u32,
 }
@@ -727,7 +838,7 @@ pub struct CompiledView {
     mod_id: String,
     engine: wasmtime::Engine,
     instance_pre: InstancePre<ViewStoreData>,
-    uses_v2_imports: bool,
+    min_abi: i32,
 }
 
 impl CompiledView {
@@ -742,7 +853,7 @@ impl CompiledView {
             mod_id: validated.mod_id.clone(),
             engine: host.engine.clone(),
             instance_pre,
-            uses_v2_imports: validated.uses_v2_imports,
+            min_abi: validated.min_abi,
         })
     }
 
@@ -872,18 +983,21 @@ impl ViewGuest {
         let version = abi_fn
             .call(&mut store, ())
             .map_err(|e| classify_error(&self.config.mod_id, &store, e))?;
-        if version != VIEW_ABI_VERSION_V1 && version != VIEW_ABI_VERSION {
+        if !view_abi_supported(version) {
             return Err(ModFault::invalid(
                 &self.config.mod_id,
                 format!(
-                    "view ABI version {version} is unsupported (expected {VIEW_ABI_VERSION_V1} or {VIEW_ABI_VERSION})"
+                    "view ABI version {version} is unsupported (expected {VIEW_ABI_VERSION_V1} to {VIEW_ABI_VERSION})"
                 ),
             ));
         }
-        if version == VIEW_ABI_VERSION_V1 && self.compiled.uses_v2_imports {
+        if version < self.compiled.min_abi {
             return Err(ModFault::invalid(
                 &self.config.mod_id,
-                "view ABI v1 module imports v2-only hostcall(s); return VIEW_ABI_VERSION = 2",
+                format!(
+                    "view ABI v{version} module imports hostcall(s) from view ABI v{}; return VIEW_ABI_VERSION = {}",
+                    self.compiled.min_abi, self.compiled.min_abi
+                ),
             ));
         }
 
@@ -1174,7 +1288,8 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
         imports::READ_FRAME_INFO,
         |mut caller: Caller<'_, ViewStoreData>, dst_ptr: i32| -> wasmtime::Result<i32> {
             debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
-            let Some(info) = caller.data().input.as_ref().map(|i| i.info) else {
+            let data = caller.data();
+            let Some(info) = data.input.as_ref().map(|i| i.info_for(&data.config.mod_id)) else {
                 return Ok(-1);
             };
             let bytes = struct_as_bytes(&info);
@@ -1970,7 +2085,9 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
             } else {
                 0.0
             };
-            caller.data_mut().output.camera = Some(ViewCameraOutput::Override {
+            let rig = mode_active(caller.data());
+            let out = &mut caller.data_mut().output;
+            out.camera = Some(ViewCameraOutput::Override {
                 pos,
                 angles: [
                     angles[0].clamp(-89.0, 89.0),
@@ -1980,6 +2097,7 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
                 fov: clamped_fov,
                 blend: clamped_blend,
             });
+            out.camera_rig = rig;
             Ok(0)
         },
     )?;
@@ -2223,7 +2341,246 @@ fn build_view_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<ViewS
         },
     )?;
 
+    add_v3_hostcalls(&mut linker)?;
     Ok(linker)
+}
+
+/// Whether the store's mod has its own switchable mode turned on this frame.
+fn mode_active(data: &ViewStoreData) -> bool {
+    data.input
+        .as_ref()
+        .is_some_and(|input| input.mode_active_mods.contains(&data.config.mod_id))
+}
+
+/// Whether `name` reads as a texture name (a resref): letters, digits and
+/// underscores, at most `MAX_CURSOR_ICON_BYTES` bytes.
+fn is_resref(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_CURSOR_ICON_BYTES
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Reads an optional texture name. An empty name is `Some(None)` and a bad
+/// one is `None`.
+fn read_icon(caller: &mut Caller<'_, ViewStoreData>, ptr: i32, len: i32) -> Option<Option<String>> {
+    if len == 0 {
+        return Some(None);
+    }
+    let icon = read_guest_str(caller, ptr, len, MAX_CURSOR_ICON_BYTES)?;
+    is_resref(&icon).then(|| Some(icon.to_ascii_lowercase()))
+}
+
+/// The View ABI v3 hostcalls: the cursor, the pointer, UI events, world
+/// picks, projection and the bus icon and position writes.
+fn add_v3_hostcalls(linker: &mut Linker<ViewStoreData>) -> wasmtime::Result<()> {
+    linker.func_wrap(
+        VIEW_IMPORT_MODULE,
+        imports::SET_CURSOR_MODE,
+        |mut caller: Caller<'_, ViewStoreData>,
+         mode: i32,
+         icon_ptr: i32,
+         icon_len: i32|
+         -> wasmtime::Result<i32> {
+            debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
+            let Ok(mode) = u32::try_from(mode) else {
+                return Ok(cursor_status::INVALID);
+            };
+            if mode > cursor_mode::MAX {
+                return Ok(cursor_status::INVALID);
+            }
+            let Some(icon) = read_icon(&mut caller, icon_ptr, icon_len) else {
+                return Ok(cursor_status::INVALID);
+            };
+            if !mode_active(caller.data()) {
+                return Ok(cursor_status::DENIED);
+            }
+            caller.data_mut().output.cursor = Some(ViewCursorRequest { mode, icon });
+            Ok(cursor_status::OK)
+        },
+    )?;
+
+    linker.func_wrap(
+        VIEW_IMPORT_MODULE,
+        imports::READ_POINTER_STATE,
+        |mut caller: Caller<'_, ViewStoreData>, dst_ptr: i32| -> wasmtime::Result<i32> {
+            debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
+            let Some(pointer) = caller.data().input.as_ref().map(|i| i.pointer) else {
+                return Ok(-1);
+            };
+            let bytes = struct_as_bytes(&pointer);
+            Ok(if write_guest_bytes(&mut caller, dst_ptr, bytes) {
+                bytes.len() as i32
+            } else {
+                -1
+            })
+        },
+    )?;
+
+    linker.func_wrap(
+        VIEW_IMPORT_MODULE,
+        imports::READ_UI_EVENTS,
+        |mut caller: Caller<'_, ViewStoreData>,
+         dst_ptr: i32,
+         dst_cap: i32|
+         -> wasmtime::Result<i32> {
+            let Ok(cap) = usize::try_from(dst_cap) else {
+                debit_fuel(&mut caller, FUEL_BATCH_BASE)?;
+                return Ok(-1);
+            };
+            let events: Vec<ViewUiEvent> = {
+                let data = caller.data();
+                data.input
+                    .as_ref()
+                    .and_then(|input| input.ui_events_by_mod.get(&data.config.mod_id))
+                    .map(|events| {
+                        let n = events.len().min(cap).min(MAX_UI_EVENTS_PER_FRAME);
+                        events[..n].to_vec()
+                    })
+                    .unwrap_or_default()
+            };
+            debit_fuel(
+                &mut caller,
+                FUEL_BATCH_BASE + FUEL_SINGLE_OP * events.len() as u64,
+            )?;
+            let bytes: Vec<u8> = events
+                .iter()
+                .flat_map(|event| struct_as_bytes(event).iter().copied())
+                .collect();
+            if !bytes.is_empty() && !write_guest_bytes(&mut caller, dst_ptr, &bytes) {
+                return Ok(-1);
+            }
+            Ok(events.len() as i32)
+        },
+    )?;
+
+    linker.func_wrap(
+        VIEW_IMPORT_MODULE,
+        imports::PICK_WORLD_AT_CURSOR,
+        |mut caller: Caller<'_, ViewStoreData>,
+         x: f32,
+         y: f32,
+         max_dist: f32,
+         dst_ptr: i32|
+         -> wasmtime::Result<i32> {
+            debit_fuel(&mut caller, FUEL_WORLD_PICK)?;
+            if !x.is_finite() || !y.is_finite() || !max_dist.is_finite() || max_dist <= 0.0 {
+                return Ok(-1);
+            }
+            let used = caller.data().output.world_picks_used;
+            if used as usize >= MAX_WORLD_PICKS_PER_FRAME {
+                return Ok(-2);
+            }
+            caller.data_mut().output.world_picks_used = used + 1;
+            let picker = caller
+                .data()
+                .input
+                .as_ref()
+                .and_then(|input| input.world_picker.clone());
+            let result = picker.map_or_else(
+                || WorldPickResult {
+                    hit_kind: pick_kind::NONE,
+                    entity_id: mod_abi::NO_ID,
+                    ..WorldPickResult::default()
+                },
+                |pick| pick(x, y, max_dist.min(MAX_WORLD_PICK_DISTANCE_M)),
+            );
+            let bytes = struct_as_bytes(&result);
+            Ok(if write_guest_bytes(&mut caller, dst_ptr, bytes) {
+                bytes.len() as i32
+            } else {
+                -1
+            })
+        },
+    )?;
+
+    linker.func_wrap(
+        VIEW_IMPORT_MODULE,
+        imports::PROJECT_WORLD_TO_SCREEN,
+        |mut caller: Caller<'_, ViewStoreData>,
+         x: f32,
+         y: f32,
+         z: f32,
+         dst_ptr: i32|
+         -> wasmtime::Result<i32> {
+            debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
+            let Some(pos) = finite3(x, y, z) else {
+                return Ok(-1);
+            };
+            let used = caller.data().output.projections_used;
+            if used as usize >= MAX_PROJECTIONS_PER_FRAME {
+                return Ok(-2);
+            }
+            caller.data_mut().output.projections_used = used + 1;
+            let projector = caller
+                .data()
+                .input
+                .as_ref()
+                .and_then(|input| input.projector.clone());
+            let Some(point) = projector.and_then(|project| project(pos)) else {
+                return Ok(-1);
+            };
+            let bytes = struct_as_bytes(&point);
+            Ok(if write_guest_bytes(&mut caller, dst_ptr, bytes) {
+                bytes.len() as i32
+            } else {
+                -1
+            })
+        },
+    )?;
+
+    linker.func_wrap(
+        VIEW_IMPORT_MODULE,
+        imports::BUS_SET_ICON,
+        |mut caller: Caller<'_, ViewStoreData>,
+         key_ptr: i32,
+         key_len: i32,
+         icon_ptr: i32,
+         icon_len: i32|
+         -> wasmtime::Result<i32> {
+            debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
+            let Some(key) = read_guest_str(&mut caller, key_ptr, key_len, 64) else {
+                return Ok(-1);
+            };
+            let Some(icon) = read_icon(&mut caller, icon_ptr, icon_len) else {
+                return Ok(-1);
+            };
+            Ok(record_bus_write(
+                caller.data_mut(),
+                key,
+                ViewBusValue::Icon(icon),
+            ))
+        },
+    )?;
+
+    linker.func_wrap(
+        VIEW_IMPORT_MODULE,
+        imports::BUS_SET_POS,
+        |mut caller: Caller<'_, ViewStoreData>,
+         key_ptr: i32,
+         key_len: i32,
+         x: f32,
+         y: f32,
+         visible: i32|
+         -> wasmtime::Result<i32> {
+            debit_fuel(&mut caller, FUEL_SINGLE_OP)?;
+            let Some(key) = read_guest_str(&mut caller, key_ptr, key_len, 64) else {
+                return Ok(-1);
+            };
+            if !x.is_finite() || !y.is_finite() {
+                return Ok(-1);
+            }
+            Ok(record_bus_write(
+                caller.data_mut(),
+                key,
+                ViewBusValue::Vec2 {
+                    x,
+                    y,
+                    visible: visible != 0,
+                },
+            ))
+        },
+    )?;
+    Ok(())
 }
 
 /// O(log N) lookup when `entities` is sorted by `id` (the production host path),

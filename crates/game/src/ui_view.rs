@@ -299,6 +299,7 @@ type HudPointer<'w, 's> = (
         ResMut<'w, crate::leader_view::Picked>,
         ResMut<'w, crate::pazaak_view::WatchAsked>,
         ResMut<'w, crate::leader_view::SoloAsked>,
+        ResMut<'w, crate::view_mods::HudEvents>,
     ),
 );
 
@@ -1043,7 +1044,7 @@ fn step(
     ),
     heard: Option<ResMut<crate::ui_sounds::Heard>>,
     (presented, actions): InGame,
-    (showing, splash, cursors, (mut picked, mut watch, mut solo)): HudPointer,
+    (showing, splash, cursors, (mut picked, mut watch, mut solo, mut hud_events)): HudPointer,
 ) {
     let top = ui.stack.top().map(|screen| screen.0);
     crate::crash::note(|crumbs| {
@@ -1322,27 +1323,64 @@ fn step(
     // mouse looks, the cursor held); on its pazaak icon, watching its
     // player's match instead; on the minimap, the map page; on the solo
     // mode button, the end of solo mode. A hidden HUD takes no click.
-    if let Some(point) = input
+    // A right click or a wheel turn on a HUD control with `on_right_click`,
+    // `on_wheel_up` or `on_wheel_down` (UI Data Bus v2) goes the same way.
+    hud_events.captured = false;
+    let pointing = input
         .pointer
-        .filter(|_| input.click && free && composed.hud_shown && !ui.stack.is_open())
-        && let Some(assets) = ui.assets.as_mut()
-    {
-        match ui.over.click(assets, &ui.vm, window, point) {
-            Some(ui::hud_layer::Click::Watch(id)) => watch.icon = Some(id),
-            Some(ui::hud_layer::Click::Portrait(id)) => picked.0 = Some(id),
-            Some(ui::hud_layer::Click::Solo) => solo.0 = true,
-            Some(ui::hud_layer::Click::Map) => {
-                ui.stack.open("map", &ui.vm);
+        .filter(|_| free && composed.hud_shown && !ui.stack.is_open());
+    if let Some(point) = pointing {
+        let right = mouse
+            .as_deref()
+            .is_some_and(|mouse| mouse.just_pressed(MouseButton::Right));
+        let events = [
+            (input.click, ui::bus::UiEventKind::Click),
+            (right, ui::bus::UiEventKind::RightClick),
+            (input.wheel > 0.0, ui::bus::UiEventKind::WheelUp),
+            (input.wheel < 0.0, ui::bus::UiEventKind::WheelDown),
+        ];
+        for (_, kind) in events.into_iter().filter(|(on, _)| *on) {
+            let Some(assets) = ui.assets.as_mut() else {
+                break;
+            };
+            let Some(click) = ui.over.event(assets, &ui.vm, window, point, kind) else {
+                continue;
+            };
+            match click {
+                ui::hud_layer::Click::Watch(id) => watch.icon = Some(id),
+                ui::hud_layer::Click::Portrait(id) => picked.0 = Some(id),
+                ui::hud_layer::Click::Solo => solo.0 = true,
+                ui::hud_layer::Click::Map
+                | ui::hud_layer::Click::Hud(ui::bus::HudAction::Minimap) => {
+                    ui.stack.open("map", &ui.vm);
+                }
+                ui::hud_layer::Click::Hud(ui::bus::HudAction::Open(screen)) => {
+                    ui.stack.open(&screen, &ui.vm);
+                }
+                ui::hud_layer::Click::Hud(ui::bus::HudAction::Lead(slot)) => {
+                    picked.0 = ui.vm.party.get(usize::from(slot)).map(|member| member.id);
+                }
+                ui::hud_layer::Click::Hud(action) => hud_events.hud.push(action),
+                ui::hud_layer::Click::View { input_id, arg } => {
+                    hud_events.push_view(kind, input_id, arg);
+                }
+                ui::hud_layer::Click::ModInput { mod_id, input_id } => {
+                    intents
+                        .0
+                        .push(Intent::Game(ui::intent::GameAction::ModInput {
+                            mod_id,
+                            input_id,
+                        }));
+                }
             }
-            Some(ui::hud_layer::Click::ModInput { mod_id, input_id }) => {
-                intents
-                    .0
-                    .push(Intent::Game(ui::intent::GameAction::ModInput {
-                        mod_id,
-                        input_id,
-                    }));
-            }
-            None => {}
+        }
+        // A view mod reads whether the HUD takes the pointer
+        // (`ui_captured_pointer`), so a click on a HUD control does not also
+        // reach the world.
+        if hud_events.wanted
+            && let Some(assets) = ui.assets.as_mut()
+        {
+            hud_events.captured = ui.over.captures(assets, &ui.vm, window, point);
         }
     }
     let Ui {
