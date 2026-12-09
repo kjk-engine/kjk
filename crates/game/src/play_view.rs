@@ -679,6 +679,13 @@ pub(crate) struct View {
     /// The mouse's and the right stick's turn of the camera's yaw since the
     /// camera last took it (degrees).
     looked: f32,
+    /// While `loose` and settled (no turn handed to the character still
+    /// being caught up with), how far the camera's own heading lies from
+    /// the view it follows (yaw, degrees). The orbit the movement keys aim
+    /// by (`camera_tune::Orbit::yaw`) takes it while the character stands
+    /// (`settle_orbit`), so a turn of the view the camera did not follow (a
+    /// script's facing, a snap) never sends the character off sideways.
+    free_orbit: Option<f32>,
     /// A turn just handed to the character (`camera_tune::Orbit::hand`)
     /// and the camera not holding its heading for it yet: the mouse's
     /// turns since (yaw and pitch), for the heading to take.
@@ -1056,6 +1063,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             loose: false,
             free_heading: None,
             looked: 0.0,
+            free_orbit: None,
             handed: None,
             hold: None,
             owed: [0.0; 2],
@@ -1851,8 +1859,11 @@ impl View {
             });
             self.free_heading = Some(heading);
             orbit[0] = crate::camera_tune::around(heading - at.view[1]);
+            let settled = self.handed.is_none() && self.hold.is_none() && self.owed == [0.0; 2];
+            self.free_orbit = settled.then_some(orbit[0]);
         } else {
             self.free_heading = None;
+            self.free_orbit = None;
         }
         // Locked on, the camera looks along the lock's own yaw, measured
         // from the view it follows this frame, so it turns as smoothly as
@@ -2139,6 +2150,20 @@ fn follow_keys(
     }
 }
 
+/// While the character stands with its weapons away and Always Face Forward
+/// off, the orbit the movement keys aim by (`camera_tune::Orbit::yaw`)
+/// takes how far the camera's own heading really lies from the view
+/// (`View::free_orbit`). Something may turn the view without the camera
+/// turning with it, such as a script facing the character, or the view
+/// snapped to where the character stands. Without this, the next push of
+/// [Forward] would run the character the way it faces, not the way the
+/// camera looks, so it would run off sideways on the screen.
+fn settle_orbit(orbit: &mut crate::camera_tune::Orbit, free_orbit: Option<f32>) {
+    if let Some(yaw) = free_orbit.filter(|_| orbit.may_stand && orbit.standing) {
+        orbit.yaw = yaw;
+    }
+}
+
 /// The camera's orbit taken, and its options while the player's options
 /// stand (`View::tuned`, `camera_tune`); the zoom asked for moves the
 /// camera's range, past its nearest into the own eyes and back out of
@@ -2167,6 +2192,7 @@ fn view_keys(
         // Face Forward says (`lock_on`).
         let face_forward = view.tune.face_forward || crate::lock_on::on(lock.as_deref());
         orbit.may_stand = view.following && view.tuned && view.holstered && !face_forward;
+        settle_orbit(&mut orbit, view.free_orbit);
         view.orbit = [orbit.yaw, orbit.pitch];
         view.locked = crate::lock_on::on(lock.as_deref());
         view.lock_yaw = lock.as_deref().and_then(|lock| lock.camera_yaw);
