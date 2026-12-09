@@ -101,6 +101,23 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
 The copies can be removed once upstream Bevy supports persistent
 `wgpu::PipelineCache` and parallel `ShaderCache` compilation.
 
+## wgpu-core 30.0.1
+
+The copy is `wgpu-core` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
+`LICENSE.APACHE` and `LICENSE.MIT` from upstream):
+
+1. `src/command/pass.rs`: in `flush_bindings_helper`, skips pushing a duplicate
+   `AsAction::UseTlas` entry when the same `Arc<Tlas>` is already present in the
+   trailing `UseTlas` run of `state.base.as_actions` (scanning back until any
+   `AsAction::Build`). Without this change, every material draw call in a pass
+   that binds a TLAS appends another `UseTlas` action (hundreds per frame), and
+   queue submission re-locks and walks every BLAS dependency for each duplicate
+   entry, adding several milliseconds of CPU time to `graph_ms` in scenes with
+   many TLAS instances.
+
+The copy can be removed once upstream `wgpu-core` deduplicates repeated
+`AsAction::UseTlas` tracking within a command encoder.
+
 ## gilrs 0.11.2 & gilrs-core 0.6.8
 
 The copies are `gilrs` 0.11.2 and `gilrs-core` 0.6.8 from crates.io

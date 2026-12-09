@@ -45,6 +45,8 @@ pub struct Facts {
     /// time for a frame and the mean render frame. Otherwise why there is
     /// none.
     pub gpu_ms: Result<(f64, f64), String>,
+    /// Unfiltered GPU frame times over the last 5 seconds (median, p95, max).
+    pub gpu_recent: Option<Spread>,
     pub adapter: Option<Adapter>,
     /// The bytes of GPU memory wgpu has allocated and reserved, where its
     /// backend reports them (Vulkan and DirectX 12, not Metal).
@@ -145,6 +147,9 @@ pub fn gather(world: &mut World, f12: bool) -> Facts {
             .map_or(Err("the GPU is not timed in this run".into()), |check| {
                 check.reading().map_err(str::to_string)
             }),
+        gpu_recent: world
+            .get_resource::<crate::gpu_load::GpuLoad>()
+            .and_then(|load| load.recent_spread(SECONDS)),
         video_memory: adapter_info
             .as_ref()
             .and_then(|(_, vendor, device)| video_memory(*vendor, *device)),
@@ -315,6 +320,9 @@ fn frames(out: &mut String, facts: &Facts, when: &str) {
             "How long the GPU took is unknown, for this reason: {why}."
         ),
     };
+    if let Some(gpu_recent) = facts.gpu_recent {
+        spread_line(out, "Over the last 5 seconds, the GPU", Some(gpu_recent));
+    }
     out.push_str(
         "A frame's time runs from the start of one frame to the start of the next. \
          It includes the time the frame rate limit makes the frame wait.\n\
@@ -604,6 +612,7 @@ pub fn probes() -> sim::probe::Checks {
             render_ms: Some(spread(14.8)),
         }),
         gpu_ms: Ok((13.9, 15.1)),
+        gpu_recent: Some(spread(13.9)),
         adapter: Some(Adapter {
             name: "NVIDIA GeForce GTX 960M".into(),
             backend: "Vulkan".into(),
@@ -655,6 +664,7 @@ pub fn probes() -> sim::probe::Checks {
         f12: false,
         frames: None,
         gpu_ms: Err("no GPU reading yet".into()),
+        gpu_recent: None,
         allocated: None,
         video_memory: None,
         reshade: Reshade::default(),
