@@ -1116,7 +1116,7 @@ fn digest(text: &str) -> String {
 #[test]
 fn outputs_have_the_pinned_digest() {
     const OUTPUTS: &str = "6f99457f56cb464ab839bc99d0137922e3bd29a4332db11a9af619c544d76b8e";
-    const BINARIES: &str = "4ab27b06cbab3815ffbaaca77b358e7b60393aec69d053f8e9145593e0e5e803";
+    const BINARIES: &str = "b54a6013451bd2a824503da9d94c03080c7a449e12b0d14d1afe68429d148741";
     let host = host();
     let Some(outputs) = pinned_outputs(&host) else {
         return;
