@@ -302,7 +302,7 @@ fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
         Some(&wasm_host::ViewBusValue::Bool(false))
     );
     // The host now runs View ABI v3 and still accepts this v2 module.
-    assert!(VIEW_ABI_VERSION >= 2);
+    const { assert!(VIEW_ABI_VERSION >= 2) };
 
     // Dual v1/v2 coexistence: v1 `sith-bleed-hud` still validates, compiles, and steps on v2 host.
     if let Some(v1_bytes) = approved_tests::sith_bleed_hud_module(env!("CARGO_TARGET_TMPDIR")) {
