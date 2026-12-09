@@ -402,7 +402,7 @@ struct WaterSdfParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(29) var<storage, read> water_sdf_params: WaterSdfParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(32) var emissive_texture: texture_2d<f32>;
 // A remaster's height map (`<diffuse>_h`): 128 is the surface, darker lies
-// under it, down to `params.parallax.x` metres at 0.
+// under it, down to `params.parallax.x` metres at 0, and lighter above it.
 @group(constants::MATERIAL_BIND_GROUP) @binding(33) var height_texture: texture_2d<f32>;
 // The fitted lights' grid (`fitted_lights::grid`, `GRID_WORDS` / 4 long),
 // or one `vec4` of zeros where no area has had fitted lights yet
@@ -2443,10 +2443,13 @@ const PARALLAX_FADE_FAR: f32 = 70.0;
 const PARALLAX_GRAZE_LOW: f32 = 0.08;
 const PARALLAX_GRAZE_HIGH: f32 = 0.3;
 const PARALLAX_SURFACE: f32 = 128.0 / 255.0;
+// How far above the surface the march begins, as a share of the depth:
+// the height of a raised plate up to 160 of 255.
+const PARALLAX_RAISE: f32 = 0.25;
 
 fn parallax_depth_at(uv: vec2<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> f32 {
     let h = textureSampleGrad(height_texture, base_sampler, uv, duv1, duv2).r;
-    return clamp((PARALLAX_SURFACE - h) / PARALLAX_SURFACE, 0.0, 1.0);
+    return clamp((PARALLAX_SURFACE - h) / PARALLAX_SURFACE, -PARALLAX_RAISE, 1.0);
 }
 
 // Where the view ray, entering the surface at `uv`, meets the height map.
@@ -2489,9 +2492,9 @@ fn parallax_uv(
     let grad_v = (dp2perp * duv1.y + dp1perp * duv2.y) / det;
     let shift = -(params.parallax.x * fade / ndotv) * vec2<f32>(dot(grad_u, v), dot(grad_v, v));
     let count = u32(mix(PARALLAX_MAX_STEPS, PARALLAX_MIN_STEPS, ndotv));
-    let layer = 1.0 / f32(count);
-    var ray = 0.0;
-    var gap = parallax_depth_at(uv, duv1, duv2);
+    let layer = (1.0 + PARALLAX_RAISE) / f32(count);
+    var ray = -PARALLAX_RAISE;
+    var gap = parallax_depth_at(uv + shift * ray, duv1, duv2) - ray;
     for (var i = 0u; i < count; i = i + 1u) {
         let next_ray = ray + layer;
         let next_gap = parallax_depth_at(uv + shift * next_ray, duv1, duv2) - next_ray;
