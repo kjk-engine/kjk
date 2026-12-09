@@ -44,9 +44,21 @@ const HOLOGRAM_LUMINANCE: vec3<f32> = vec3<f32>(0.30, 0.59, 0.11);
 fn shade(in: VertexOutput) -> vec4<f32> {
 @if(GLOW_MASK) {
     // The target glow's mask (`target_glow`): red and green as the tint
-    // has them, blue and alpha times the surface's distance from the camera.
+    // has them, blue times how near the surface is (one over its distance
+    // from the camera, so the silhouettes' max blend keeps the nearest),
+    // and alpha times its distance (an occluder's, drawn unblended).
+    // A see-through surface (a grate, a railing, foliage, alpha-cut hair)
+    // is cut out where the scene's material cuts it (`push.z`, its alpha
+    // at or under which nothing is drawn; a mesh with no texture of its own
+    // samples white and is never cut).
+(VERTEX_UVS_A) {
+    let alpha = textureSampleBias(glow_texture, glow_sampler, in.uv, view.mip_bias).a;
+    if alpha <= shell.push.z {
+        discard;
+    }
+}
     let far = distance(in.world_position.xyz, view.world_position);
-    return vec4<f32>(tint.rg, tint.b * far, tint.a * far);
+    return vec4<f32>(tint.rg, tint.b / max(far, 0.01), tint.a * far);
 }
     // A distortion (`push.y` set): the scene behind, displaced by the
     // executable's ring texture alone (`ring_distort.wesl`).

@@ -27,6 +27,7 @@ const GROUPS: &[Group] = &[
     ("grunts", kjk_game::grunts::probes),
     ("sound pause", kjk_game::sound::pause_probes),
     ("event clock", sim::combat::fighter::event_clock_probes),
+    ("injection lands", sim::combat::items::injection_probes),
     ("battle music", kjk_game::battle_music::probes),
     ("destroyed placeables", kjk_game::going_view::probes),
     ("conversation music", kjk_game::ambience::talk_music_probes),

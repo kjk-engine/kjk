@@ -92,7 +92,12 @@ fn glow_tap(uv: vec2<f32>, near: f32) -> vec2<f32> {
     if cover <= 0.001 {
         return vec2(0.0);
     }
-    let far = m.b / cover;
+    // The silhouettes write one over their distance, max blended, so the
+    // nearest stays (`glow_shell.wesl`); resolved, both scale with the cover.
+    if m.b <= 0.0 {
+        return vec2(0.0);
+    }
+    let far = cover / m.b;
     let shows = near >= far * (1.0 - GLOW_DEPTH_SLACK.y) - GLOW_DEPTH_SLACK.x;
     return select(vec2(0.0), m.rg, shows);
 }

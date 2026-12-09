@@ -1251,6 +1251,13 @@ impl Surface {
         Surface::Modulate,
     ];
 
+    /// Whether its texture's alpha cuts holes in it (a grate, a railing,
+    /// foliage, alpha-cut hair): one of the opaque pass's surfaces drawn
+    /// through its alpha.
+    pub fn is_cut(self) -> bool {
+        matches!(self, Surface::Cutout | Surface::OpaqueAlpha)
+    }
+
     /// Whether it is one of the opaque pass's surfaces, which write depth,
     /// whether or not they blend by their alpha.
     pub fn is_opaque(self) -> bool {
@@ -1750,6 +1757,26 @@ const DDGI_BINDING: u32 = 30;
 
 /// The binding of Phase 6 live ReSTIR DI half-res direct lighting grid (`odyssey.wesl`'s `rt_direct`).
 const RT_DIRECT_BINDING: u32 = 31;
+
+impl OdysseyMaterial {
+    /// The texture and the alpha at or under which the scene draws nothing
+    /// of this surface, if its alpha cuts holes in it (`Surface::is_cut`):
+    /// under its punch-through cut (`PUNCH_THROUGH_CUT`) or at alpha 0. The
+    /// target glow's mask cuts its copies the same way (`target_glow`).
+    pub fn alpha_cut(&self) -> Option<(Handle<Image>, f32)> {
+        if !self.surface.is_cut() {
+            return None;
+        }
+        let cut = if self.params.flags & PUNCH_THROUGH != 0 {
+            PUNCH_THROUGH_CUT
+        } else if self.params.flags & DISCARD_ZERO_ALPHA != 0 {
+            0.0
+        } else {
+            return None;
+        };
+        Some((self.base.clone()?, cut))
+    }
+}
 
 impl OdysseyMaterial {
     fn bound(&self) -> OdysseyBound {

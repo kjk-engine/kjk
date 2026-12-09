@@ -661,7 +661,12 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     if orbit.held {
         let mouse = mouse();
         orbit.standing = false;
-        orbit.running = false;
+        // A run under way goes on as it was while the camera is looked
+        // around: the character keeps its facing and runs on forward
+        // (`running`, `PlayerInput::read`), not along the keys from its own
+        // facing, which would turn it round.
+        let walking = (input.autopilot.as_deref()).is_some_and(|pilot| pilot.command.is_some());
+        orbit.running = orbit.running && orbit.may_stand && moving(actions, walking);
         orbit.turned = Vec2::new(mouse.x + actions.turn.x, mouse.y);
         orbit.yaw = around(orbit.yaw - mouse.x - actions.turn.x);
         orbit.pitch = (orbit.pitch + mouse.y).clamp(-ORBIT_PITCH, ORBIT_PITCH);
@@ -673,7 +678,13 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     // (`lock_on::LockOn::orbit`).
     if let Some(yaw) = input.lock.as_deref().and_then(|lock| lock.orbit) {
         orbit.yaw = yaw;
-        orbit.pitch = 0.0;
+        // The orbit's tilt eases out, as it does behind the character,
+        // rather than dropping to level in one frame as the lock starts.
+        let back = (time.delta_secs() * ORBIT_RETURN).min(1.0);
+        orbit.pitch -= orbit.pitch * back;
+        if orbit.pitch.abs() < ORBIT_DONE {
+            orbit.pitch = 0.0;
+        }
         orbit.standing = false;
         orbit.running = false;
         orbit.loose = false;
@@ -706,10 +717,13 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         orbit.running = way.is_some();
         let way = way.unwrap_or(0.0);
         let turn = around(way + orbit.yaw);
+        // The camera stays put by turning back only as far as the character
+        // was turned. A turn too small to hand over is kept, so a slow sweep
+        // of the stick adds up until it turns the character.
         if turn.abs() > ORBIT_DONE || orbit.pitch != 0.0 {
             orbit.hand = Vec2::new(-turn, orbit.pitch);
+            orbit.yaw = -way;
         }
-        orbit.yaw = -way;
         orbit.pitch = 0.0;
         return;
     }
@@ -842,6 +856,13 @@ fn orbit_fact(
 
 pub struct CameraTunePlugin;
 
+/// The camera's reading of this frame's input (`steer`): the orbit, the run
+/// and the turn handed to the character. The player's command is built after
+/// it (`sim_host::advance`, `net_join::advance`), so it counts each frame's
+/// turn exactly once.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Steered;
+
 impl Plugin for CameraTunePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Orbit>()
@@ -850,7 +871,10 @@ impl Plugin for CameraTunePlugin {
             // (`pick_view`), so standing sees them the same frame.
             .add_systems(
                 PreUpdate,
-                steer.after(crate::pad::Sampled).after(crate::pick_view::Picked),
+                steer
+                    .in_set(Steered)
+                    .after(crate::pad::Sampled)
+                    .after(crate::pick_view::Picked),
             )
             .add_systems(Update, orbit_fact)
             .add_systems(

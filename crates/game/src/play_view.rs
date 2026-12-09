@@ -667,6 +667,10 @@ pub(crate) struct View {
     /// How far back the camera stands for the lock, as a share of its range:
     /// 1 unless it must stand further back (`lock_reach`).
     lock_reach: f32,
+    /// Lock-on found no enemy and brings the camera back behind the
+    /// character (`lock_on::LockOn::recentring`): the free camera follows the
+    /// orbit it eases, not its own heading.
+    recentring: bool,
     /// The character may stand with Always Face Forward off
     /// (`camera_tune::Orbit::may_stand`): the camera aims along its own
     /// line, turned or not, and the crosshair is hidden (`Aim`).
@@ -1064,6 +1068,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             lock_framing: 0.0,
             lock_point: None,
             lock_reach: 1.0,
+            recentring: false,
             loose: false,
             free_heading: None,
             looked: 0.0,
@@ -1874,7 +1879,7 @@ impl View {
         // stick turn: the character turning under it as it runs (each of an
         // analog stick's small changes of way) never moves it.
         let looked = std::mem::take(&mut self.looked);
-        if self.loose && self.lock_yaw.is_none() {
+        if self.loose && self.lock_yaw.is_none() && !self.recentring {
             let heading = self.free_heading.map_or(at.view[1] + orbit[0], |heading| {
                 crate::camera_tune::around(heading + looked)
             });
@@ -2023,6 +2028,13 @@ impl View {
         self.item_kept_ms = None;
         self.was_armed = false;
         self.holstered = true;
+        // The free camera's world heading was of the last place: in the new
+        // one it starts again from where the character faces, so a character
+        // that arrives facing another way is not shown from the front.
+        self.loose = false;
+        self.free_heading = None;
+        self.looked = 0.0;
+        self.free_orbit = None;
         retired
     }
 
@@ -2217,6 +2229,9 @@ fn view_keys(
         view.orbit = [orbit.yaw, orbit.pitch];
         view.locked = crate::lock_on::on(lock.as_deref());
         view.lock_yaw = lock.as_deref().and_then(|lock| lock.camera_yaw);
+        view.recentring = lock
+            .as_deref()
+            .is_some_and(crate::lock_on::LockOn::recentring);
         view.lock_point = lock.as_deref().and_then(|lock| lock.point);
         view.loose = orbit.may_stand;
         // A turn just handed to the character: the camera holds its heading

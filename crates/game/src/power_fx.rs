@@ -217,6 +217,10 @@ struct Powers {
     lobs: BTreeMap<SimId, Missile>,
     lobs_ms: u64,
     generation: u32,
+    /// The session's rule book (`sim_host::LiveRules`), so a use sounds as
+    /// the simulation lands it (`items::lands_at_with_rules`). `None` reads
+    /// the defaults.
+    rules: Option<std::sync::Arc<rules::RuleBook>>,
 }
 
 impl Plugin for PowerFxPlugin {
@@ -238,6 +242,7 @@ fn sound(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
     mut powers: ResMut<Powers>,
+    live: Option<Res<crate::sim_host::LiveRules>>,
     (mut cues, mut loops, mut heals): (ResMut<Cues>, ResMut<Loops>, ResMut<HealsCast>),
     tables: Option<Res<WeaponSounds>>,
 ) {
@@ -250,6 +255,7 @@ fn sound(
         heals.last = None;
         heals.buffs.clear();
     }
+    powers.rules = live.map(|live| std::sync::Arc::clone(&live.0));
     for snapshot in &presented.1 {
         let channels: BTreeMap<SimId, Power> = snapshot
             .entities
@@ -374,7 +380,10 @@ fn changes(
         fp: f.fp,
         last_use: f.pack.last,
         using: f.pack.using,
-        lands: sim::combat::items::lands_at(&f.pack),
+        lands: sim::combat::items::lands_at_with_rules(
+            &f.pack,
+            powers.rules.as_deref().unwrap_or(&rules::DEFAULTS),
+        ),
         at: now,
         charging_from: f.pack.charging_from,
         readied: f.pack.readied == sim::combat::items::Readied::On,
@@ -477,8 +486,9 @@ fn changes(
     // A Heal cast, for the screen's Force Heal effect (`HealsCast`): paid
     // with a heal selected, as its hand goes out or its button is pressed.
     // Taken whichever sound it made: a Heal puts its hand out, so the
-    // KOTOR cast above usually claims it first.
-    if f.fp < before.fp && healing && (hand_new || pressed) {
+    // KOTOR cast above usually claims it first. Only the party's Heal can
+    // land on the player: an enemy healing itself is not taken.
+    if f.fp < before.fp && healing && (hand_new || pressed) && sim::party_member(entity) {
         powers.heal_cast = Some(now);
     }
     // A power cast on itself, for the screen's Force vignette

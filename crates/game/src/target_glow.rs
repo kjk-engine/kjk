@@ -17,8 +17,12 @@
 //!    pixel, into an image of floats (the mask). The occluders write how far
 //!    away they are, and hide the target where they stand in front of it.
 //!    The target that fades in writes the mask's red channel or its green
-//!    one, and the target that fades out writes the other. Both write the
-//!    target's distance in the blue channel.
+//!    one, and the target that fades out writes the other. Both write one
+//!    over the target's distance in the blue channel. A silhouette keeps the
+//!    most of what its faces and meshes write, not their sum, so the mask
+//!    holds the outline's cover and the glow fades out from its edge. A
+//!    see-through surface (a grate, a railing, foliage, alpha-cut hair) is
+//!    cut out of the mask where the scene cuts it (`mask_material`).
 //! 3. The pass that puts the screens over the world reads the mask. Outside
 //!    the target's outline, it spreads the mask out and paints the glow's
 //!    colour there, but not over a surface nearer than the outline the glow
@@ -112,6 +116,10 @@ struct Glows {
     occluders: std::collections::HashMap<Entity, Entity>,
     /// The occluders' material (`GlowMaterial::occluder`).
     occluder: Option<Handle<GlowMaterial>>,
+    /// The mask materials cut by a see-through surface's texture
+    /// (`GlowMaterial::cut_by`): by the texture, the alpha cut, and whose
+    /// material it cuts (a glow's slot, or `OCCLUDER`).
+    cut: CutMaterials,
     camera: Option<Entity>,
     mask: Option<Handle<Image>>,
 }
@@ -122,6 +130,7 @@ impl Default for Glows {
             slots: [Slot::empty(), Slot::empty()],
             occluders: std::collections::HashMap::new(),
             occluder: None,
+            cut: std::collections::HashMap::new(),
             camera: None,
             mask: None,
         }
@@ -131,6 +140,36 @@ impl Default for Glows {
 /// The camera that draws the target's mesh copies into the mask.
 #[derive(Component)]
 struct MaskCamera;
+
+/// The mask materials cut by a see-through surface's texture, by the
+/// texture, the alpha cut (its bits) and whose material each cuts.
+type CutMaterials = std::collections::HashMap<(AssetId<Image>, u32, usize), Handle<GlowMaterial>>;
+
+/// Whose material a cut mask material is cut from, beside the two glows'
+/// slots (`Glows::cut`).
+const OCCLUDER: usize = 2;
+
+/// The mask material for a copy of a mesh drawn with `made`: `base`, or, for
+/// a see-through surface (`OdysseyMaterial::alpha_cut`), `base` cut by its
+/// texture as the scene cuts it, made once per texture (`Glows::cut`). A
+/// grate, a railing or foliage then hides the target only where it is
+/// solid, and alpha-cut hair adds its strands to the outline, not its
+/// whole cards.
+fn mask_material(
+    (cut, materials): (&mut CutMaterials, &mut Assets<GlowMaterial>),
+    (base, whose): (&Handle<GlowMaterial>, usize),
+    made: &OdysseyMaterial,
+) -> Handle<GlowMaterial> {
+    let Some((texture, alpha)) = made.alpha_cut() else {
+        return base.clone();
+    };
+    let Some(uncut) = materials.get(base).cloned() else {
+        return base.clone();
+    };
+    cut.entry((texture.id(), alpha.to_bits(), whose))
+        .or_insert_with(|| materials.add(uncut.cut_by(texture, alpha)))
+        .clone()
+}
 
 /// A copy of a target's mesh, drawn into the mask only.
 #[derive(Component)]
@@ -248,7 +287,8 @@ fn fade(
         cover(
             root,
             &mut slot.copies,
-            (&material, false),
+            (&material, at, false),
+            (&mut glows.cut, &mut materials),
             (&children, &meshes, &odyssey),
             &mut commands,
         );
@@ -379,15 +419,17 @@ fn occlude(
         if targets.contains(&entity) || glows.occluders.contains_key(&entity) {
             continue;
         }
-        let solid = odyssey
-            .get(&made.0)
-            .is_some_and(|made| made.surface.is_opaque());
-        if !solid {
+        let Some(made) = odyssey.get(&made.0).filter(|made| made.surface.is_opaque()) else {
             continue;
-        }
+        };
+        let material = mask_material(
+            (&mut glows.cut, &mut *materials),
+            (&material, OCCLUDER),
+            made,
+        );
         let mut copy = commands.spawn((
             Mesh3d(mesh.0.clone()),
-            MeshMaterial3d(material.clone()),
+            MeshMaterial3d(material),
             Transform::IDENTITY,
             RenderLayers::layer(MASK_LAYER),
             MaskCopy,
@@ -407,7 +449,8 @@ fn occlude(
 fn cover(
     root: Entity,
     covered: &mut Vec<(Entity, Entity)>,
-    (material, solid_only): (&Handle<GlowMaterial>, bool),
+    (material, whose, solid_only): (&Handle<GlowMaterial>, usize, bool),
+    cut: (&mut CutMaterials, &mut Assets<GlowMaterial>),
     (children, meshes, odyssey): (&Query<&Children>, &SceneMeshes, &Assets<OdysseyMaterial>),
     commands: &mut Commands,
 ) {
@@ -415,15 +458,18 @@ fn cover(
         let Ok((mesh, made, skin, ..)) = meshes.get(entity) else {
             continue;
         };
-        let outlined = odyssey.get(&made.0).is_some_and(|made| {
+        let Some(made) = odyssey.get(&made.0).filter(|made| {
             made.surface.is_opaque() || (!solid_only && made.surface == Surface::Blend)
-        });
-        if !outlined || covered.iter().any(|(mesh, _)| *mesh == entity) {
+        }) else {
+            continue;
+        };
+        if covered.iter().any(|(mesh, _)| *mesh == entity) {
             continue;
         }
+        let material = mask_material((&mut *cut.0, &mut *cut.1), (material, whose), made);
         let mut copy = commands.spawn((
             Mesh3d(mesh.0.clone()),
-            MeshMaterial3d(material.clone()),
+            MeshMaterial3d(material),
             Transform::IDENTITY,
             NoFrustumCulling,
             RenderLayers::layer(MASK_LAYER),

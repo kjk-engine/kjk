@@ -505,34 +505,6 @@ fn angles(d: Vec3) -> (f32, f32) {
     (atan2_deg(-d.z, flat), atan2_deg(d.y, d.x))
 }
 
-/// Whether the creature `entity` is hostile to the player, by the
-/// standings as scripts left them (`target_view` decides the same way).
-fn hostile(
-    level: &sim::Level,
-    snapshot: &sim::Snapshot,
-    instances: &sim::Instances,
-    entity: &sim::EntityState,
-) -> bool {
-    let Some(facts) = instances.of_entity(entity) else {
-        return false;
-    };
-    let Some(module) = level.module() else {
-        return false;
-    };
-    let sheet = entity.sheet.or(facts.sheet);
-    entity
-        .fighter
-        .as_ref()
-        .filter(|fighter| fighter.alive())
-        .zip(sheet)
-        .is_some_and(|(fighter, sheet)| {
-            snapshot.standings(module).hostile(
-                fighter.faction.unwrap_or(sheet.faction),
-                sim::combat::sheet::factions::PLAYER,
-            )
-        })
-}
-
 /// The things `scan` reads of play.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Scene<'w, 's> {
@@ -709,7 +681,8 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
         let Some(entity) = sim::target::entity(snapshot, candidate.index) else {
             continue;
         };
-        if !hostile(level, snapshot, &instances, entity) {
+        // The enemies lock-on takes (`lock_on::enemy`): never a companion.
+        if !crate::lock_on::enemy(level, snapshot, &instances, entity) {
             continue;
         }
         let lag = lag(scene.view.as_deref(), entity);

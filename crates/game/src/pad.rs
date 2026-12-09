@@ -1507,6 +1507,7 @@ pub(crate) fn sample(
         Local<bool>,
         Local<f32>,
     ),
+    aim: Option<Res<crate::play_view::Aim>>,
 ) {
     if headless.0 {
         let pad = scripted.and_then(|scripted| scripted.0);
@@ -1764,13 +1765,20 @@ pub(crate) fn sample(
     // keys. While it is on, Crouch reads as held. Pressed while running, it
     // rolls as a tap of Crouch (hold) does (`sim::motion`'s roll from a
     // crouch at a run): Crouch is held for `ROLL_TAP_MS` and crouching is
-    // not left on, so every press while running is one roll.
+    // not left on, so every press while running is one roll. A character
+    // aiming (the aim key held, or a blaster up to its sights, a Sniper
+    // Shot's steadying among them) walks whatever the keys say and never
+    // rolls, so a press then toggles crouching as at a walk.
     if menus || next.pressed(Action::Jump) || next.pressed(Action::Crouch) {
         *crouched = false;
     }
     if next.pressed(Action::CrouchToggle) {
         let (forward, right) = step(&next, next.held(Action::Walk), || false);
-        let running = (forward, right) != (0, 0) && !walks(forward, right);
+        let aiming = next.held(Action::Aim)
+            || aim
+                .as_deref()
+                .is_some_and(|aim| aim.1 == crate::play_view::Hands::BlasterAds);
+        let running = (forward, right) != (0, 0) && !walks(forward, right) && !aiming;
         if running && !*crouched {
             *roll_left = ROLL_TAP_MS;
         } else {

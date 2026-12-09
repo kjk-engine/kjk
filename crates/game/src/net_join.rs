@@ -526,6 +526,7 @@ pub fn install(
         .then(|| std::fs::File::create(folder.join("rebuilt.txt")).ok())
         .flatten()
         .map(std::io::BufWriter::new);
+    app.insert_resource(crate::sim_host::LiveRules(joining.client().rules()));
     // Until the host's snapshots come, the stage's own start is shown.
     let first = Presented::new(start);
     let mut states = States::default();

@@ -3414,9 +3414,22 @@ fn fought_put_away_in_talk() -> Found {
     ground.cutscene()?;
     ground.idle(1000);
     let talking = away(&mut ground);
+    // The conversation over, the weapon is under the game's rule again, not
+    // held in its holster: a fight that starts draws it.
+    ground.goodbye()?;
+    let sheath = ground.fighter(host, |fighter| fighter.sheath);
+    let resumed = ground.last.time_ms + COMBAT_HELD_MS;
+    ground.fighter(host, |fighter| fighter.combat_until = resumed);
+    ground.idle(500);
+    let fought_again = away(&mut ground);
     check(
-        fighting == Some(false) && talking == Some(true),
-        format!("away while it fought {fighting:?}, away in the conversation {talking:?}"),
+        fighting == Some(false)
+            && talking == Some(true)
+            && sheath == Some(crate::combat::Sheath::Fight)
+            && fought_again == Some(false),
+        format!(
+            "away while it fought {fighting:?}, away in the conversation {talking:?}, \n             sheath after it {sheath:?}, away when a fight starts again {fought_again:?}"
+        ),
     )
 }
 

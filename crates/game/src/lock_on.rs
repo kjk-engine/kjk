@@ -247,6 +247,13 @@ pub struct LockOn {
 }
 
 impl LockOn {
+    /// Whether the camera is coming back behind the character after lock-on
+    /// found no enemy (`recentre`). The free camera then follows the orbit
+    /// the lock eases, not its own heading (`play_view`).
+    pub(crate) fn recentring(&self) -> bool {
+        self.recentre_ms > 0.0
+    }
+
     /// Whether the player is locked on.
     pub fn on(&self) -> bool {
         self.locked.is_some()
@@ -342,36 +349,53 @@ fn foes(
     me: sim::SimId,
 ) -> Vec<(Candidate, sim::SimId, f32)> {
     let instances = sim::Instances::in_snapshot(level, snapshot);
-    let hostile = |faction: u8| {
-        level.module().is_some_and(|module| {
-            snapshot
-                .standings(module)
-                .hostile(faction, sim::combat::sheet::factions::PLAYER)
-        })
-    };
     sim::target::candidates(level, snapshot, Some(me))
         .into_iter()
         .filter(|candidate| candidate.kind == ObjectKind::Creature)
         .filter_map(|candidate| {
             let entity = sim::target::entity(snapshot, candidate.index)?;
-            if sim::target::revivable(entity) {
-                return None;
-            }
-            let fighter = entity.fighter.as_ref()?;
-            // A party member is never an enemy, whatever its faction says
-            // (a companion under a script's or a power's hostile faction).
-            if !fighter.alive() || fighter.hidden || sim::party_member(entity) {
-                return None;
-            }
-            let facts = instances.of_entity(entity)?;
-            let sheet = entity.sheet.or(facts.sheet)?;
-            if !hostile(fighter.faction.unwrap_or(sheet.faction)) {
+            if !enemy(level, snapshot, &instances, entity) {
                 return None;
             }
             let facing = entity.player.as_ref().map_or(0.0, |player| player.view[1]);
             Some((candidate, entity.id, facing))
         })
         .collect()
+}
+
+/// Whether `entity` is an enemy of the player's, as lock-on and aim assist
+/// both take one: a living, unhidden creature not lying ready to be revived,
+/// hostile to the player by the standings as scripts left them, and never a
+/// party member, whatever its faction says (a companion under a script's or
+/// a power's hostile faction).
+pub(crate) fn enemy(
+    level: &sim::Level,
+    snapshot: &sim::Snapshot,
+    instances: &sim::Instances,
+    entity: &sim::EntityState,
+) -> bool {
+    let Some(fighter) = entity.fighter.as_ref() else {
+        return false;
+    };
+    if sim::target::revivable(entity)
+        || !fighter.alive()
+        || fighter.hidden
+        || sim::party_member(entity)
+    {
+        return false;
+    }
+    let Some(sheet) = entity
+        .sheet
+        .or_else(|| instances.of_entity(entity).and_then(|facts| facts.sheet))
+    else {
+        return false;
+    };
+    level.module().is_some_and(|module| {
+        snapshot.standings(module).hostile(
+            fighter.faction.unwrap_or(sheet.faction),
+            sim::combat::sheet::factions::PLAYER,
+        )
+    })
 }
 
 /// Every lock point of `foes`.
@@ -622,6 +646,8 @@ pub(crate) struct LockInput<'w, 's> {
     picking: Option<Res<'w, crate::pick_view::Picking>>,
     power_wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
     aim: Option<Res<'w, crate::play_view::Aim>>,
+    /// Photo mode zooms with the wheel, so the wheel steps no lock then.
+    photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
     time: Res<'w, Time<Real>>,
 }
 
@@ -771,6 +797,7 @@ fn steer(
                         total: Vec2::new(0.0, -ps.view[0]),
                         span_ms: RECENTRE_MS,
                         done_ms: 0.0,
+                        kept_moving: true,
                     });
                 }
             }
@@ -827,13 +854,17 @@ fn steer(
         - i32::from(pressed(Action::PreviousInteraction));
     // The wheel up goes back, as on the target's actions (`target_view`),
     // unless an item key or the power wheel has it, or the camera's orbit
-    // key zooms with it.
+    // key or photo mode zooms with it.
     let wheel_free = !input
         .picking
         .as_deref()
         .is_some_and(|picking| picking.holding())
         && !input.power_wheel.as_deref().is_some_and(|wheel| wheel.open)
-        && !actions.is_some_and(|actions| actions.held(Action::Orbit));
+        && !actions.is_some_and(|actions| actions.held(Action::Orbit))
+        && !input
+            .photo
+            .as_deref()
+            .is_some_and(crate::photo_mode::PhotoMode::is_on);
     // No turn of the wheel is no step: 0.0's `signum` is 1.
     let wheeled = if wheel_free && actions.is_some() && wheel != 0.0 {
         -(wheel.signum() as i32)
@@ -922,7 +953,16 @@ fn steer(
     // whichever shoulder the camera is over. It turns round the character
     // by the difference from the character's facing, which is the way from
     // the character to the enemy (`camera_tune::steer`).
-    let camera_yaw = lock.camera_yaw.unwrap_or(ps.view[1]);
+    // On the first locked frame the camera starts from where it truly
+    // points (the camera's own line), not from the character's facing: a
+    // camera turned round the character does not jump behind it first.
+    let camera_yaw = lock.camera_yaw.unwrap_or_else(|| {
+        if eye.forward == Vec3::ZERO {
+            ps.view[1]
+        } else {
+            sim::combat::mind::aim(eye.from.to_array(), (eye.from + eye.forward).to_array()).1
+        }
+    });
     let off = sim::combat::mind::turn(sight_yaw, camera_yaw);
     // The lock gone to another enemy: one well inside the screen
     // (`Eye::well_inside`) takes the reticle alone. The camera does not turn
@@ -934,6 +974,10 @@ fn steer(
     let swapped = lock.swaps != swaps_before;
     let inside = eye.well_inside(point.at);
     if swapped {
+        // A step during a turn starts a new turn from where the camera is now,
+        // not the old turn's start: the camera never jumps on to the new
+        // enemy at the old turn's progress.
+        lock.camera_turn = None;
         // Measured from the way from the character to the enemy, which its
         // turning on the spot leaves be, not from the line over the
         // shoulder, which swings with it.
@@ -1040,7 +1084,7 @@ impl Plugin for LockOnPlugin {
             steer
                 .after(crate::pad::Sampled)
                 .after(crate::pick_view::Picked)
-                .before(crate::camera_tune::steer),
+                .before(crate::camera_tune::Steered),
         );
     }
 }

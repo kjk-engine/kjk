@@ -682,14 +682,20 @@ pub(super) fn move_actors(
         // In a conversation such a party member puts its weapon away and
         // stands in the conversation's pose: a blade to its sheath
         // (`weapon::sheathes`), and any weapon still out, a blaster or a
-        // blade drawn by a blow of the last seconds (`COMBAT_MS`), to its
-        // holster (`Sheath::Holstering`), as its player's holster key would.
+        // blade drawn by a blow of the last seconds (`COMBAT_MS`), as the
+        // game puts it away once a fight is over: the conversation ends the
+        // fight's timers. Its sheath stays the game's rule
+        // (`Sheath::Fight`), not its player's holster, so a fight that starts
+        // as the conversation ends draws the weapon again as it would on
+        // `main`.
         let at_rest = in_talk && matches!(fighting.0.sheath, Sheath::Fight | Sheath::Drawn);
         if at_rest && fighting.0.sheath == Sheath::Drawn {
             fighting.0.sheath = Sheath::Fight;
         }
         if at_rest && fighting.0.alive() && !fighting.0.weapon_away(clock.time_ms) {
-            fighting.0.sheath = Sheath::Holstering;
+            let now = clock.time_ms;
+            fighting.0.combat_until = fighting.0.combat_until.min(now);
+            fighting.0.saber.out_until = fighting.0.saber.out_until.min(now);
         }
         // The player restrict mode (`restricted`: the envirosuit's and the
         // space suit's) puts a seat's weapon away and keeps it there, as

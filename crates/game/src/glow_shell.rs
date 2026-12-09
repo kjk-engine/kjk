@@ -182,6 +182,17 @@ impl GlowMaterial {
         }
     }
 
+    /// This mask material cut where a see-through surface is (`cut`, the
+    /// alpha of `texture` at or under which nothing is drawn), as the scene
+    /// draws it (`OdysseyMaterial::alpha_cut`).
+    pub fn cut_by(self, texture: Handle<Image>, cut: f32) -> GlowMaterial {
+        GlowMaterial {
+            push: Vec4::new(0.0, 0.0, cut, 0.0),
+            texture: Some(texture),
+            ..self
+        }
+    }
+
     /// A mark's stage (`body_marks`): `texture` by the mark's own UVs,
     /// `push` metres out of the skin it lies on, blended as `surface`.
     pub fn mark(texture: Handle<Image>, push: f32, surface: Surface) -> GlowMaterial {
@@ -299,6 +310,23 @@ impl Material for GlowMaterial {
                 }
                 if solid {
                     target.blend = None;
+                    continue;
+                }
+                // A target's silhouette in the mask keeps the most of what its
+                // faces write, not their sum: the faces in front and behind and
+                // the meshes over each other (body, head, armour) write 1 where
+                // one would, so the resolved mask is the outline's cover and
+                // the glow fades from its edge (`ui_composite.wesl`).
+                if key.bind_group_data.mask {
+                    let most = BlendComponent {
+                        src_factor: BlendFactor::One,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Max,
+                    };
+                    target.blend = Some(BlendState {
+                        color: most,
+                        alpha: most,
+                    });
                     continue;
                 }
                 target.blend = match key.bind_group_data.hologram {

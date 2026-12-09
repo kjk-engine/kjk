@@ -149,6 +149,10 @@ pub(crate) struct Turning {
     pub span_ms: f32,
     /// How much of that time has gone by (ms).
     pub done_ms: f32,
+    /// Moving does not take the turn over (only the mouse and the right
+    /// stick do): the lock's levelling of the view as the camera comes back
+    /// behind the character (`lock_on::recentre`).
+    pub kept_moving: bool,
 }
 
 impl Turning {
@@ -158,6 +162,7 @@ impl Turning {
             total,
             span_ms: turn_ms(total),
             done_ms: 0.0,
+            kept_moving: false,
         }
     }
 }

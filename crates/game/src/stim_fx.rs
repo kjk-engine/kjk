@@ -314,6 +314,14 @@ pub(crate) struct StimFx {
     /// The player's hit points and vitality on the last snapshot seen
     /// (hundredths).
     health: Option<i32>,
+    /// The character those were seen on. Switched to another, its health is
+    /// not compared with the last one's, so a switch to a healthier
+    /// companion is not taken as healing.
+    who: Option<sim::SimId>,
+    /// The session's rule book (`sim_host::LiveRules`), so a use lands as the
+    /// simulation lands it (`items::lands_at_with_rules`). `None` reads the
+    /// defaults.
+    rules: Option<std::sync::Arc<rules::RuleBook>>,
     /// What started the last run, for `dump`.
     cause: Option<&'static str>,
     /// When the player's health last rose (sim ms).
@@ -482,7 +490,10 @@ impl StimFx {
             }
         }
         self.using = fighter.pack.using;
-        self.lands = sim::combat::items::lands_at(&fighter.pack);
+        self.lands = sim::combat::items::lands_at_with_rules(
+            &fighter.pack,
+            self.rules.as_deref().unwrap_or(&rules::DEFAULTS),
+        );
         self.seen_ms = now_ms;
         self.health = Some(health);
     }
@@ -509,6 +520,7 @@ fn run(
         Option<Res<crate::photo_mode::PhotoMode>>,
     ),
     (mut fx, heals): (ResMut<StimFx>, Option<Res<crate::power_fx::HealsCast>>),
+    live: Option<Res<crate::sim_host::LiveRules>>,
     mut composites: Query<&mut UiComposite>,
     (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
 ) {
@@ -525,10 +537,17 @@ fn run(
         let buff_cast = heals
             .as_deref()
             .and_then(|heals| heals.buffs.get(&me.id).copied());
-        Some((me.fighter?, snapshot.time_ms, buff_cast))
+        Some((me.fighter?, snapshot.time_ms, buff_cast, me.id))
     });
+    fx.rules = live.map(|live| std::sync::Arc::clone(&live.0));
     match fighter {
-        Some((fighter, now_ms, buff_cast)) => {
+        Some((fighter, now_ms, buff_cast, id)) => {
+            if fx.who != Some(id) {
+                fx.who = Some(id);
+                fx.health = None;
+                fx.using = None;
+                fx.lands = None;
+            }
             fx.watch(&fighter, now_ms, (on, force_on), (heal_cast, buff_cast))
         }
         None => {

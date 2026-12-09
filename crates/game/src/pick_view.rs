@@ -723,9 +723,10 @@ fn pick(
     } else {
         0.0
     };
+    let kept_moving = look_turn.0.is_some_and(|turning| turning.kept_moving);
     let taken_over = picking.snap_taken > TAKES_OVER_DEGREES
         || actions.turn != Vec2::ZERO
-        || crate::camera_tune::moving(&actions, false);
+        || (crate::camera_tune::moving(&actions, false) && !kept_moving);
     if busy || (taken_over && snapping) {
         look_turn.0 = None;
         look_turn.1 = 0.0;

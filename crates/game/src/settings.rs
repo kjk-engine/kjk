@@ -814,6 +814,16 @@ impl Input {
         mouse: Option<&ButtonInput<MouseButton>>,
     ) -> (bool, bool) {
         match self {
+            // On macOS, winit reports Caps Lock down as the lock turns on and up
+            // as it turns off, so a key bound to it saw only every other
+            // press. There each change of the lock is one press of the key,
+            // held for that frame only.
+            #[cfg(target_os = "macos")]
+            Input::Key(KeyCode::CapsLock) => keys.map_or((false, false), |keys| {
+                let tapped =
+                    keys.just_pressed(KeyCode::CapsLock) || keys.just_released(KeyCode::CapsLock);
+                (tapped, tapped)
+            }),
             Input::Key(key) => keys.map_or((false, false), |keys| {
                 (keys.pressed(key), keys.just_pressed(key))
             }),
@@ -976,7 +986,8 @@ impl KeyMap {
     /// pressed here.
     pub fn key_pressed(&self, action: Action, keys: &ButtonInput<KeyCode>) -> bool {
         self.binding(action).is_some_and(|binding| {
-            matches!(binding.input, Input::Key(key) if keys.just_pressed(key))
+            matches!(binding.input, Input::Key(_))
+                && binding.input.state(Some(keys), None).1
                 && Mods::held(keys).covers(binding.mods)
         })
     }
@@ -1237,7 +1248,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 84] = [
+const DEFAULTS: [(&str, &str); 85] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1307,6 +1318,7 @@ const DEFAULTS: [(&str, &str); 84] = [
     (ui::draw::INTERACT_RETICLE, "true"),
     (ui::draw::ENEMY_RETICLE, "false"),
     (ui::draw::INTERACT_RETICLE_STYLE, "vanilla"),
+    (ui::draw::ENEMY_RETICLE_STYLE, "vanilla"),
     (ui::draw::LOCK_RETICLE_STYLE, "dot"),
     (AUTOSAVE, "true"),
     (
@@ -1593,6 +1605,25 @@ fn reset_pages(page: &str) -> Vec<&str> {
         page => vec![page],
     }
 }
+
+/// Every page `page_keys` names, for the probe that resets each
+/// (`page_resets_probe`). A page added to `page_keys` belongs here too.
+#[cfg(feature = "probes")]
+const RESET_PAGES: [&str; 13] = [
+    "options_gameplay",
+    "options_sabers",
+    "options_mouse",
+    "options_controller",
+    "options_aim_assist",
+    "options_sound",
+    "options_graphics_display",
+    "options_graphics_quality",
+    "options_graphics_lighting",
+    "options_interface",
+    "options_health_fx",
+    "options_reticle",
+    "display",
+];
 
 /// What a page's Default button puts back.
 fn page_keys(page: &str) -> &'static [&'static str] {
@@ -3454,6 +3485,7 @@ pub fn binding_probes() -> sim::probe::Checks {
 pub fn file_probes() -> sim::probe::Checks {
     let mut checks = probes::file_checks();
     checks.push(("graphics presets and reset", graphics_preset_probe()));
+    checks.push(("every page resets", page_resets_probe()));
     checks.push((
         "graphics change undone",
         crate::graphics_guard::undo_probe(),
@@ -3532,6 +3564,48 @@ fn stale_effects_probe() -> Result<String, String> {
         }
     }
     Ok(format!("{} files", cases.len()))
+}
+
+#[cfg(feature = "probes")]
+/// Every key each page's Default button puts back has a default, so the
+/// reset never looks one up in vain (a missing default panicked the
+/// Reticle Settings page's Default). Each page's reset is then applied and
+/// leaves its keys at their defaults. Every page in `page_keys` must be in
+/// `RESET_PAGES`: the probe checks that each listed page has keys.
+fn page_resets_probe() -> Result<String, String> {
+    let defaults = Settings::default_values();
+    let missing: Vec<String> = RESET_PAGES
+        .iter()
+        .flat_map(|page| page_keys(page).iter().map(move |key| (page, key)))
+        .filter(|(_, key)| !defaults.contains_key(**key))
+        .map(|(page, key)| format!("{page}: {key}"))
+        .collect();
+    let empty: Vec<&str> = RESET_PAGES
+        .iter()
+        .copied()
+        .filter(|page| page_keys(page).is_empty())
+        .collect();
+    if !missing.is_empty() || !empty.is_empty() {
+        return Err(format!("no default for {missing:?}; no keys for {empty:?}"));
+    }
+    let mut wrong = Vec::new();
+    for page in RESET_PAGES {
+        let mut s = Settings::defaults();
+        for key in page_keys(page) {
+            s.values.insert((*key).to_string(), "changed".into());
+        }
+        s.apply("reset", page);
+        wrong.extend(
+            page_keys(page)
+                .iter()
+                .filter(|key| s.value(key) != defaults.get(**key).map(String::as_str))
+                .map(|key| format!("{page}: {key}")),
+        );
+    }
+    sim::probe::check(
+        wrong.is_empty(),
+        format!("{} pages reset, not put back {wrong:?}", RESET_PAGES.len()),
+    )
 }
 
 #[cfg(feature = "probes")]

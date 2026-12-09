@@ -1578,6 +1578,11 @@ impl Client {
         self.end(why);
     }
 
+    /// The rule book this client's worlds play by (`ClientConfig::rules`).
+    pub fn rules(&self) -> Arc<sim::RuleBook> {
+        Arc::clone(&self.config.rules)
+    }
+
     /// The token that takes this seat back after a timeout
     /// (`Credentials::reconnect` of a new connection): the last welcome's,
     /// or the one this client was made with; kept when a rejoin fails.

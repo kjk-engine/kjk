@@ -1,2 +1,8 @@
 # The sim's hash moves on purpose: why.
-sim = "an injection (a medpac, a stim, an antidote) lands as the hand drives the injector into the thigh, 0.64 s into its use (`items.using.impact_ms`), not at the use's end; its user stays busy until the use's end as before"
+sim = "an injection (a medpac, a stim, an antidote) lands as the hand drives the injector into the thigh, 0.64 s into its use (`items.using.impact_ms`), not at the use's end, once on the first step past that time; its user stays busy until the use's end as before. A party member in a conversation with no fight of its own puts away a weapon the 8 s combat rule still held out (a blaster drawn by a recent blow): the conversation ends its fight timers (`combat_until`, `saber.out_until`), so the game's rule puts it away and draws it again if a fight starts after the conversation"
+
+[formats]
+snapshot = "an item pack keeps whether the injection under way has landed (`Pack::landed`), so it lands once, on the first step past its impact."
+
+[migrations]
+snapshot = "old saves read `landed = false`: an injection under way in one saved before its impact lands on its next step past it, as it would have; one saved in the rest of its use (after its impact, before its end, under a second) lands again"

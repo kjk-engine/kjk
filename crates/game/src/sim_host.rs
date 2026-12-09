@@ -313,6 +313,12 @@ pub enum Net {
 #[derive(Resource, Default)]
 pub struct ReloadRequest(pub Option<String>);
 
+/// The rule book the session plays by: the host's world's, or a joined
+/// client's (`Client::rules`). The view reads it where it must agree with
+/// the simulation (an injection's impact, `items::lands_at_with_rules`).
+#[derive(Resource, Clone)]
+pub struct LiveRules(pub Arc<rules::RuleBook>);
+
 /// The player's own seat: its avatar is the camera's.
 #[derive(Resource, Clone, Copy)]
 pub struct OwnSeat(pub Seat);
@@ -1156,6 +1162,9 @@ impl Plugin for SimHostPlugin {
                     )
                         .after(crate::pad::Sampled)
                         .after(crate::pick_view::Picked)
+                        // The camera's input (and the lock's, before it) is read first,
+                        // so the command takes its run and its turn once a frame.
+                        .after(crate::camera_tune::Steered)
                         .after(crate::bar_view::Used)
                         .after(crate::wheel_view::Released),
                     note_doors,
@@ -1201,6 +1210,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             mod_inputs,
         } = setup;
         app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
+        app.insert_resource(LiveRules(Arc::clone(&rulebook)));
         let player = matches!(driver, Driver::Player(_));
         if player {
             app.insert_resource(PlayerCursor);
