@@ -381,6 +381,7 @@ impl Plugin for ScenePlugin {
             );
         }
         app.add_plugins(crate::visual_settings::VisualSettingsPlugin)
+            .add_plugins(crate::remaster::RemasterPlugin)
             .add_plugins((
                 OdysseyMaterialPlugin,
                 crate::shell::ShellPlugin,
@@ -1865,6 +1866,7 @@ pub(crate) struct Spawner<'t> {
     /// Deduplicated immutable `Mesh` assets shared across identical instances (`(handle, whole_skin_bounds)`).
     mesh_cache: std::collections::HashMap<MeshCacheKey, (Handle<Mesh>, bool)>,
     rest_box: Option<(Vec3, Vec3)>,
+    remaster: Option<crate::remaster::LookFile>,
 }
 
 /// The images an area's textures were uploaded as, by texture name. Every
@@ -2180,6 +2182,7 @@ impl<'t> Spawner<'t> {
             stunt_nodes: std::collections::HashSet::new(),
             mesh_cache: std::collections::HashMap::new(),
             rest_box: None,
+            remaster: None,
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -2834,6 +2837,27 @@ impl<'t> Spawner<'t> {
                         let companion = format!("{name}{}", crate::viewer::DIR_LIGHTMAP_SUFFIX);
                         textures.get(companion.as_str()).cloned()
                     });
+                    let (emissive_handle, emissive_strength, remaster_water, remaster_hf_density, remaster_hf_y) =
+                        if let Some(ref look) = self.remaster {
+                            let em = texture.and_then(|name| {
+                                let companion = format!("{}_e", name.to_ascii_lowercase());
+                                textures.get(companion.as_str()).cloned()
+                            });
+                            let w = if is_room && water_opt.is_none() {
+                                look.water_amount
+                            } else {
+                                0.0
+                            };
+                            (
+                                em,
+                                look.emissive_strength,
+                                w,
+                                look.height_fog_density,
+                                look.height_fog_floor_y,
+                            )
+                        } else {
+                            (None, 0.0, 0.0, 0.0, 0.0)
+                        };
                     let diffuse_handle = if enhanced && surface == Surface::Cutout {
                         cutout_diffuse.clone().or_else(|| handle(texture))
                     } else {
@@ -2854,6 +2878,8 @@ impl<'t> Spawner<'t> {
                     .bump_map(bump_handle, bump_is_normal, bump_scale)
                     .pbr_rm(rm_handle)
                     .dir_lightmap(dir_handle)
+                    .emissive_map(emissive_handle, emissive_strength)
+                    .remaster_params(remaster_water, remaster_hf_density, remaster_hf_y)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
                     .opaque_water(
                         water_opt.is_none() && material::is_opaque_water(texture, diffuse),
@@ -3553,7 +3579,13 @@ fn update_water_sdf(
 /// room the VIS leaves out beyond an open door, a gap in a wall) shows as
 /// the far fog does.
 fn clear_to_fog(scene: Res<SceneContent>, mut commands: Commands) {
-    let rgb = scene.0.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
+    let mut rgb = scene.0.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
+    if !scene.0.name.is_empty()
+        && let Some(look) = crate::remaster::load_look(&crate::warmup::module_of(&scene.0.name))
+        && let Some(fc) = look.fog_color
+    {
+        rgb = fc;
+    }
     commands.insert_resource(AreaFogColor(rgb));
     commands.insert_resource(ClearColor(Color::srgb(rgb[0], rgb[1], rgb[2])));
 }
@@ -3591,12 +3623,38 @@ pub(crate) fn spawn_scene(
     };
     queries.reset(&culling.bounds);
     let (images, mut stores) = assets.split();
+    let remaster_look = if !loaded.name.is_empty() {
+        crate::remaster::load_look(&crate::warmup::module_of(&loaded.name))
+    } else {
+        None
+    };
+    let mut area_light = loaded.area_light();
+    if let Some(ref look) = remaster_look
+        && (look.fog_color.is_some() || look.fog_near.is_some() || look.fog_far.is_some())
+    {
+        let mut fog = area_light.fog.unwrap_or(crate::material::Fog {
+            color: [0.06, 0.08, 0.09],
+            near: 25.0,
+            far: 200.0,
+        });
+        if let Some(c) = look.fog_color {
+            fog.color = c;
+        }
+        if let Some(n) = look.fog_near {
+            fog.near = n;
+        }
+        if let Some(f) = look.fog_far {
+            fog.far = f;
+        }
+        area_light.fog = Some(fog);
+    }
     let mut spawner = Spawner::sharing(
         &loaded.textures,
-        loaded.area_light(),
+        area_light,
         images,
         &loaded.images,
     );
+    spawner.remaster = remaster_look;
     spawner.in_scene_textures = true;
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
     spawner.stored = &loaded.stored_lightmaps;

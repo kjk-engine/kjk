@@ -2781,6 +2781,9 @@ pub(crate) fn textures<'m>(
             let lower = name.to_ascii_lowercase();
             companions.push(format!("{lower}_n"));
             companions.push(format!("{lower}_rm"));
+            if crate::remaster::is_active() {
+                companions.push(format!("{lower}_e"));
+            }
         }
     }
     load_many(names, &mut textures, Some(&mut missing));

@@ -50,6 +50,7 @@ struct OdysseyParams {
     // y: how strongly a bump map bends the light. z: 1 when the particles'
     // vertex colours hold the room's light (`particle_light.rs`), else 0.
     glow: vec4<f32>,
+    remaster: vec4<f32>,
 }
 
 // What changes every frame, over a material's own values
@@ -397,6 +398,7 @@ struct WaterSdfParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(27) var water_sdf_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(28) var water_sdf_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(29) var<storage, read> water_sdf_params: WaterSdfParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(32) var emissive_texture: texture_2d<f32>;
 // The fitted lights' grid (`fitted_lights::grid`, `GRID_WORDS` / 4 long),
 // or one `vec4` of zeros where no area has had fitted lights yet
 // (`fitted_lights::NO_GRID`). A grid whose first word is 0 holds no light,
@@ -4067,6 +4069,37 @@ const PLAIN_UNLIT_MASK: u32 = UNLIT | ROOM | ENVMAP | HAS_LIGHTMAP | WATER | OPA
 // vertex colour, fog, the cut-outs, a clip's fade, the soft particles and
 // an effect's glow. `lit` is the lit colour and `coverage` the alpha so
 // far.
+// Opt-in `KJK_REMASTER` smooth value noise for world-space wet floor puddles.
+fn remaster_hash21(p: vec2<f32>) -> f32 {
+    let h = fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453123);
+    return h;
+}
+
+fn remaster_noise2(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = remaster_hash21(i);
+    let b = remaster_hash21(i + vec2<f32>(1.0, 0.0));
+    let c = remaster_hash21(i + vec2<f32>(0.0, 1.0));
+    let d = remaster_hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Returns vec2(puddle_mask, damp_rim) for world XZ position and surface cavity (0..1).
+fn remaster_puddle(world_xz: vec2<f32>, cavity: f32, water_amount: f32) -> vec2<f32> {
+    let n1 = remaster_noise2(world_xz * 0.22);
+    let n2 = remaster_noise2(world_xz * 0.56 + vec2<f32>(17.3, 9.1));
+    let n3 = remaster_noise2(world_xz * 1.35 + vec2<f32>(4.7, 23.8));
+    let n = n1 * 0.60 + n2 * 0.28 + n3 * 0.12;
+    // Gentle cavity bias so water gathers in broad seams without high-frequency speckles.
+    let field = n + (1.0 - cavity) * 0.08;
+    let thresh = mix(0.86, 0.36, clamp(water_amount, 0.0, 1.0));
+    let puddle = smoothstep(thresh - 0.055, thresh + 0.055, field);
+    let damp = smoothstep(thresh - 0.26, thresh - 0.02, field);
+    return vec2<f32>(puddle, damp);
+}
+
 fn finish_surface(
     in: VertexOutput,
     lit: vec3<f32>,
@@ -4103,7 +4136,20 @@ fn finish_surface(
         && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u);
     if fog_active {
         let fog_dist = length(in.world_position.xyz - view.world_position);
-        let fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
+        var fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
+        if linear_output && params.remaster.z > 0.001 {
+            if fog_dist > 260.0 {
+                // Distant skybox ring (e.g. Nar Shaddaa skyline 301narl at ~700m): keep gentle
+                // atmospheric smog haze without erasing lit skyscraper windows and neon signs.
+                fog_amount = min(fog_amount, 0.28);
+            } else {
+                let pit_depth = max(params.remaster.w - in.world_position.y, 0.0);
+                let pit_t = clamp(pit_depth / 14.0, 0.0, 1.0);
+                let dist_t = smoothstep(24.0, 160.0, fog_dist);
+                let hf = 1.0 - exp(-params.remaster.z * (pit_t * pit_t * 2.6 + dist_t * 0.52));
+                fog_amount = max(fog_amount, clamp(hf, 0.0, 0.82));
+            }
+        }
         if fog_amount > 0.0 {
             if linear_output {
                 // Blend [0, 1] perceptually so distant fog matches Classic contrast
@@ -4111,7 +4157,12 @@ fn finish_surface(
                 let base_lin = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
                 let over_lin = max(colour - vec3<f32>(1.0), vec3<f32>(0.0));
                 let fogged_gamma = mix(encode_22(base_lin), params.fog_color.rgb, fog_amount);
-                colour = decode_22(fogged_gamma) + over_lin * (1.0 - fog_amount);
+                let hdr_keep = select(
+                    1.0 - fog_amount,
+                    select(1.0 - fog_amount * 0.35, 1.0, fog_dist > 260.0),
+                    params.remaster.z > 0.001,
+                );
+                colour = decode_22(fogged_gamma) + over_lin * hdr_keep;
             } else {
                 colour = mix(colour, params.fog_color.rgb, fog_amount);
             }
@@ -4205,7 +4256,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         texel = vec4<f32>(vec3<f32>(low) + (high - low) * tint.rgb, texel.a);
         shade = vec4<f32>(1.0, 1.0, 1.0, tint.a);
     }
-    let base = texel * shade;
+    var base = texel * shade;
 @if(ALPHA_TO_COVERAGE) {
     var a2c_alpha = select(base.a, tint.a, (params.flags & ENVMAP) != 0u);
     a2c_alpha = select(a2c_alpha, 1.0, (params.flags & OPAQUE_ALPHA) != 0u);
@@ -4246,6 +4297,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     var plain_col = base.rgb;
     if linear_output {
         plain_col = decode_22(plain_col);
+@if(ENHANCED_LIGHTING) {
+        if params.remaster.y > 0.001 {
+            let em_srgb = textureSampleBias(emissive_texture, base_sampler, uv, view.mip_bias).rgb;
+            plain_col = plain_col + decode_22(em_srgb) * params.remaster.y;
+        }
+}
     }
     let plain = finish_surface(
         in,
@@ -4279,6 +4336,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         var plain_col = base.rgb;
         if linear_output {
             plain_col = decode_22(plain_col);
+@if(ENHANCED_LIGHTING) {
+            if params.remaster.y > 0.001 {
+                let em_srgb = textureSampleBias(emissive_texture, base_sampler, uv, view.mip_bias).rgb;
+                plain_col = plain_col + decode_22(em_srgb) * params.remaster.y;
+            }
+}
         }
         let plain = finish_surface(
             in,
@@ -4420,9 +4483,25 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     let view_dir = vec3<f32>(0.0, 0.0, 1.0);
 }
     var pbr = PbrProps(0.82, 0.0, vec3<f32>(0.04), 1.0, 0.0);
+    var puddle_mask = 0.0;
 @if(ENHANCED_LIGHTING) {
     if pbr_on {
         pbr = derive_pbr(base.rgb, texel.a, rm_texel);
+        if params.remaster.x > 0.001 && (params.flags & ROOM) != 0u && geom_normal.y > 0.85 {
+            // Keep rainwater puddles on walkable deck/plaza elevation, never down in the pit abyss.
+            let deck_band = select(1.0, 1.0 - smoothstep(0.9, 2.0, abs(in.world_position.y - params.remaster.w)), params.remaster.z > 0.001);
+            let pd = remaster_puddle(in.world_position.xz, pbr.cavity, params.remaster.x) * deck_band;
+            puddle_mask = pd.x;
+            let damp = pd.y;
+            let wet_darken = mix(1.0, 0.70, puddle_mask) * mix(1.0, 0.90, damp * (1.0 - puddle_mask));
+            base = vec4<f32>(base.rgb * wet_darken, base.a);
+            shade_normal = normalize(mix(shade_normal, geom_normal, puddle_mask * 0.95));
+            let damp_rough = pbr.roughness * mix(1.0, 0.62, damp);
+            // Keep roughness >= 0.042 (r_bin >= 1) so puddles never collide with ocean `is_water_ssr`.
+            pbr.roughness = mix(damp_rough, 0.045, puddle_mask);
+            pbr.f0 = mix(pbr.f0, vec3<f32>(0.04), puddle_mask * 0.70);
+            pbr.shiny = max(pbr.shiny, max(puddle_mask * 0.64, damp * 0.22));
+        }
     }
 }
     var pbr_spec = vec3<f32>(0.0);
@@ -5565,6 +5644,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     } else if linear_output && !modern_water {
         colour = decode_22(colour);
     }
+    if linear_output && params.remaster.y > 0.001 {
+        let em_srgb = textureSampleBias(emissive_texture, base_sampler, uv, view.mip_bias).rgb;
+        colour = colour + decode_22(em_srgb) * params.remaster.y;
+    }
 }
     var shore_foam = 0.0;
     var shore_edge_fade = 1.0;
@@ -5748,14 +5831,21 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             alpha = select(17.0, 1.0, water_foam > 0.48 || shore_foam > 0.48);
         } else if pbr_on && !is_room_emissive {
             var ssr_refl = 0.0;
-            if (params.flags & HAS_PBR_RM) != 0u || pbr.shiny > 0.22 || pbr.metalness > 0.25 {
-                ssr_refl = clamp(max(pbr.shiny, pbr.metalness * 0.85), 0.0, 1.0);
+            if puddle_mask > 0.08 {
+                // Real dielectric water Fresnel: steep downward angles stay dark/transparent
+                // (showing wet floor detail without milky RT fallback), while grazing angles
+                // deliver crisp mirror reflections of neon chevrons, lamps, and characters.
+                let pd_ndotv = max(dot(geom_normal, view_dir), 0.0);
+                let pd_fresnel = 0.14 + 0.86 * pow(1.0 - pd_ndotv, 3.2);
+                ssr_refl = clamp(max(pbr.shiny * 0.55, puddle_mask * pd_fresnel * 0.86), 0.0, 0.84);
+            } else if (params.flags & HAS_PBR_RM) != 0u || pbr.shiny > 0.22 || pbr.metalness > 0.25 {
+                ssr_refl = clamp(max(pbr.shiny, pbr.metalness * 0.85), 0.0, 0.85);
             } else if pbr.roughness < 0.34 {
                 ssr_refl = clamp((0.34 - pbr.roughness) * 1.45, 0.0, 0.36);
             }
             if pbr.roughness < 0.34 && ssr_refl > 0.14 {
-                let r_bin = u32(clamp(round((pbr.roughness / 0.52) * 15.0), 0.0, 15.0));
-                let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, 15.0));
+                let r_bin = u32(clamp(round((pbr.roughness / 0.52) * 15.0), 1.0, 15.0));
+                let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, 14.0));
                 alpha = 2.0 + f32(r_bin * 16u + s_bin);
             } else {
                 alpha = 1.0;

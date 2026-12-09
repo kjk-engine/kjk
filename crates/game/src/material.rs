@@ -1566,6 +1566,12 @@ pub struct OdysseyParams {
     /// a bump map bends the light. z: 1 when the particles' vertex colours
     /// hold the room's light (`OdysseyMaterial::room_lit`), else 0.
     pub glow: Vec4,
+    /// Opt-in `KJK_REMASTER` parameters (all zero when unset):
+    /// x: wet floor puddle coverage (0..1, room surfaces only).
+    /// y: HDR emissive map multiplier (`<tex>_e`, 0 when absent).
+    /// z: pit/distance height fog density (0 when off).
+    /// w: pit height fog floor elevation in Bevy Y metres.
+    pub remaster: Vec4,
 }
 
 /// An Odyssey mesh's material. Its bind group is made by hand
@@ -1611,6 +1617,8 @@ pub struct OdysseyMaterial {
     pub pbr_rm: Option<Handle<Image>>,
     /// Companion dominant incident light direction map (`.dir.png`; `HAS_DIR_LIGHTMAP`).
     pub dir_lightmap: Option<Handle<Image>>,
+    /// Companion HDR glow map (`<diffuse>_e`, only populated when `KJK_REMASTER` is set).
+    pub emissive_map: Option<Handle<Image>>,
     pub surface: Surface,
     /// Its back faces are not drawn (reone and xoreos cull a KOTOR mesh's
     /// back faces, a decal texture's excepted): a camera behind a wall or
@@ -1735,6 +1743,8 @@ pub struct OdysseyBound {
     water_sdf: Handle<Image>,
     #[storage(29, read_only, visibility(fragment))]
     water_sdf_params: Handle<ShaderBuffer>,
+    #[texture(32, visibility(fragment))]
+    emissive_map: Option<Handle<Image>>,
 }
 
 /// The binding of the scene's acceleration structure (`odyssey.wesl`'s
@@ -1775,6 +1785,7 @@ impl OdysseyMaterial {
             water_foam: crate::water_sdf::WATER_FOAM,
             water_sdf: crate::water_sdf::WATER_SDF,
             water_sdf_params: crate::water_sdf::WATER_SDF_PARAMS,
+            emissive_map: self.emissive_map.clone(),
         }
     }
 }
@@ -2090,6 +2101,30 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Attaches a companion HDR emissive map (`<diffuse>_e`) under `KJK_REMASTER`.
+    pub fn emissive_map(mut self, map: Option<Handle<Image>>, strength: f32) -> OdysseyMaterial {
+        if let Some(handle) = map
+            && strength > 0.0
+        {
+            self.emissive_map = Some(handle);
+            self.params.remaster.y = strength;
+        }
+        self
+    }
+
+    /// Sets `KJK_REMASTER` wet floor and height fog parameters (zero when unset).
+    pub fn remaster_params(
+        mut self,
+        water: f32,
+        height_fog_density: f32,
+        height_fog_floor_y: f32,
+    ) -> OdysseyMaterial {
+        self.params.remaster.x = water;
+        self.params.remaster.z = height_fog_density;
+        self.params.remaster.w = height_fog_floor_y;
+        self
+    }
+
     /// Attaches a baked directional GI companion lightmap (`.dir.png`).
     pub fn dir_lightmap(mut self, map: Option<Handle<Image>>) -> OdysseyMaterial {
         self.dir_lightmap = map;
@@ -2201,6 +2236,7 @@ impl OdysseyMaterial {
                     },
                     0.0,
                 ),
+                remaster: Vec4::ZERO,
             },
             base,
             lightmap,
@@ -2216,6 +2252,7 @@ impl OdysseyMaterial {
             bump_normal: None,
             pbr_rm: None,
             dir_lightmap: None,
+            emissive_map: None,
             surface,
             culled: false,
             emitted: None,
@@ -2312,6 +2349,8 @@ impl OdysseyMaterial {
         self.bump_normal = None;
         self.pbr_rm = None;
         self.dir_lightmap = None;
+        self.emissive_map = None;
+        self.params.remaster = Vec4::ZERO;
         self.surface = Surface::Opaque;
         self.culled = true;
         self
@@ -2348,6 +2387,8 @@ impl OdysseyMaterial {
         self.bump_normal = None;
         self.pbr_rm = None;
         self.dir_lightmap = None;
+        self.emissive_map = None;
+        self.params.remaster = Vec4::ZERO;
         self.motion_only = true;
         self
     }

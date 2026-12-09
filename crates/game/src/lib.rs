@@ -198,6 +198,7 @@ pub mod particle_light;
 mod particle_surfaces;
 mod pass_times;
 pub mod ray_structures;
+pub mod remaster;
 mod remote_view;
 pub mod render_facts;
 pub mod reshade;

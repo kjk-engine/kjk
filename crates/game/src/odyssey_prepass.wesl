@@ -27,6 +27,7 @@ struct OdysseyParams {
     flags: u32,
     slot: u32,
     glow: vec4<f32>,
+    remaster: vec4<f32>,
 }
 
 struct Animated {
