@@ -5751,6 +5751,9 @@ fn looping_gesture_holds_its_entry() -> Found {
     )
 }
 
+/// What the talker and the companion each play at one moment.
+type TalkerAndBuddy = (Option<Acting>, Option<Acting>);
+
 /// What the talker and the companion play before the talker's script
 /// begins its conversation, as each of the conversation's three lines
 /// shows (`in_turn`), and after it ends. Each line lists the gestures that
@@ -5761,7 +5764,7 @@ fn through_three_lines(
     anims: [&[(&str, u16)]; 3],
     rows: &[u16],
     script: Option<&str>,
-) -> Result<Vec<(Option<Acting>, Option<Acting>)>, String> {
+) -> Result<Vec<TalkerAndBuddy>, String> {
     let mut talk = in_turn(&["", "", ""]);
     for (entry, listed) in talk.entries.iter_mut().zip(anims) {
         entry.anims = (listed.iter())
