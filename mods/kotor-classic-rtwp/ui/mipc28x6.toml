@@ -1,18 +1,14 @@
-# The HUD of classic KOTOR combat, as a layer on the game's own mipc28x6
-# HUD. The HUD already shows KOTOR's queue, its clear buttons and its pause
-# banner while a switchable combat mode is on. This layer fills them from
-# the mod's view module through the UI data bus.
+# The HUD of classic KOTOR combat — KOTOR 2 (TSL) `mipc28x6_p` layer.
 #
-# The layer edits only the tags that the HUD screen itself names for the
-# classic combat controls. A tag that the game's HUD does not have would
-# make the whole layer fail, so the action bar columns and the target
-# columns stay as the game draws them. PR 5.6 binds them after checking
-# their tags against the KOTOR 1 and KOTOR 2 files.
+# Binds the 4-slot combat queue, Clear One / Clear All, all 7 autopause
+# banners, the floating 3-slot target block with right-click & scroll-wheel
+# cycling, TSL's 6-slot utility/action bar with up/down cycling, mode toggles,
+# and TSL's weapon-set swap button (`BTN_SWAPWEAPONS`).
 
 override = "mipc28x6"
 
-# The 4 slots of the action queue. Each shows the icon of its queued action.
-# A click on a slot cancels that action, and the actions after it move up.
+# The 4 slots of the action queue. Each shows the real KOTOR icon of its
+# queued feat, Force power, or consumable; clicking cancels that slot.
 [[repeat]]
 count = 4
 
@@ -30,19 +26,103 @@ on_press = "view:rtwp_queue_cancel:0"
 unhide = true
 when_mode_active = "kjk.kotor.classic_rtwp"
 
-# Clear All empties the queue, drops the target and stops the automatic
-# attack.
+# Clear All empties the queue, drops the target and stops automatic attacks.
 [[control]]
 tag = "BTN_CLEARALL"
 on_press = "kjk.kotor.classic_rtwp:queue_clear"
 unhide = true
 when_mode_active = "kjk.kotor.classic_rtwp"
 
-# The banner over the HUD reads why the game paused.
+# The top-center banner shows PAUSED and all 7 autopause trigger reasons.
 [[control]]
 tag = "LBL_CMBTMODEMSG"
 bind_text = "mod:kjk.kotor.classic_rtwp:banner"
 bind_visible = "core.paused"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+# Floating 3-slot target block: left-click queues, right-click or scroll wheel
+# cycles each column, and up/down arrows cycle explicitly.
+[[repeat]]
+count = 3
+
+[[repeat.control]]
+tag = "BTN_TARGET#"
+on_press = "view:rtwp_target_slot:#"
+on_right_click = "view:rtwp_target_slot:#"
+on_wheel_up = "view:rtwp_target_slot:#"
+on_wheel_down = "view:rtwp_target_slot:#"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[repeat.control]]
+tag = "LBL_TARGET#"
+bind_icon = "mod:kjk.kotor.classic_rtwp:target_slot#"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[repeat.control]]
+tag = "BTN_TARGETUP#"
+on_press = "view:rtwp_target_up:#"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[repeat.control]]
+tag = "BTN_TARGETDOWN#"
+on_press = "view:rtwp_target_down:#"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+# TSL 6-slot action / utility bar (0: Force Powers, 1: Medpacs, 2: Stims,
+# 3: Energy Shields, 4: Grenades/Mines, 5: Lightsaber/Force Forms).
+[[repeat]]
+count = 6
+
+[[repeat.control]]
+tag = "BTN_ACTION#"
+on_press = "view:rtwp_action_slot:#"
+on_right_click = "view:rtwp_action_slot:#"
+on_wheel_up = "view:rtwp_action_slot:#"
+on_wheel_down = "view:rtwp_action_slot:#"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[repeat.control]]
+tag = "LBL_ACTION#"
+bind_icon = "mod:kjk.kotor.classic_rtwp:action_slot#"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[repeat.control]]
+tag = "BTN_ACTIONUP#"
+on_press = "view:rtwp_action_up:#"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[repeat.control]]
+tag = "BTN_ACTIONDOWN#"
+on_press = "view:rtwp_action_down:#"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+# Mode toggles & TSL Weapon Set Swap.
+[[control]]
+tag = "TB_PAUSE"
+on_press = "@hud:pause"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[control]]
+tag = "TB_SOLO"
+on_press = "@hud:solo"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[control]]
+tag = "TB_STEALTH"
+on_press = "@hud:stealth"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[control]]
+tag = "BTN_SWAPWEAPONS"
+on_press = "kjk.kotor.classic_rtwp:swap_weapons"
 unhide = true
 when_mode_active = "kjk.kotor.classic_rtwp"
 
@@ -59,8 +139,7 @@ bind_progress = "mod:kjk.kotor.classic_rtwp:round"
 bind_visible = "mod:kjk.kotor.classic_rtwp:in_combat"
 when_mode_active = "kjk.kotor.classic_rtwp"
 
-# The marker over the character that the cursor is on. The view module
-# moves it each frame and picks its icon: attack, talk, use or move.
+# The marker over the hovered or gamepad soft-locked hostile character.
 [[control]]
 tag = "LBL_RTWP_RETICLE"
 kind = "label"

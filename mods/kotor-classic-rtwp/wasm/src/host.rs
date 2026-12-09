@@ -21,6 +21,8 @@ unsafe extern "C" {
     fn import_read_combat_sheet(entity: i32, out: *mut CombatSheetView) -> i32;
     #[link_name = "has_feat"]
     fn import_has_feat(entity: i32, row: i32) -> i32;
+    #[link_name = "has_power"]
+    fn import_has_power(entity: i32, row: i32) -> i32;
     #[link_name = "query_inventory_consumables"]
     fn import_query_inventory_consumables(
         entity: i32,
@@ -81,6 +83,10 @@ pub fn sheet(entity: u32) -> Option<CombatSheetView> {
 
 pub fn has_feat(entity: u32, row: u16) -> bool {
     unsafe { import_has_feat(entity as i32, i32::from(row)) == 1 }
+}
+
+pub fn has_power(entity: u32, row: u16) -> bool {
+    unsafe { import_has_power(entity as i32, i32::from(row)) == 1 }
 }
 
 /// The first usable item of `kind` (`consumable_kind`) that `entity` carries.
@@ -219,6 +225,26 @@ pub fn setting_is(key: &str, value: &str) -> bool {
     match setting(key, &mut text) {
         Some((_, len)) => &text[..len] == value.as_bytes(),
         None => false,
+    }
+}
+
+/// An `int` or integer-valued `choice` setting of the mod, or `default`.
+pub fn setting_int(key: &str, default: i32) -> i32 {
+    let mut text = [0u8; 32];
+    match setting(key, &mut text) {
+        Some((header, _)) if header.kind == mod_setting_kind::INT => header.int_or_bits,
+        Some((header, len))
+            if matches!(
+                header.kind,
+                mod_setting_kind::CHOICE | mod_setting_kind::STRING
+            ) =>
+        {
+            core::str::from_utf8(&text[..len])
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(default)
+        }
+        _ => default,
     }
 }
 

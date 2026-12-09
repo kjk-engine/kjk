@@ -22,9 +22,9 @@ fn on_module_enter(ctx) {
     kv_set("areas.entered", visits);
 }
 
-// Counts each death in the area and over the whole game. The game pauses
-// for a fallen party member in a later version, from the WASM module,
-// because a Rhai hook cannot ask for a pause.
+// Counts each death in the area and over the whole game. The WASM module,
+// not this script, pauses the game for a fallen party member, because a Rhai
+// hook cannot ask for a pause.
 fn on_entity_death(ctx) {
     let deaths = plus_one(kv_get("area.deaths"));
     kv_set("area.deaths", deaths);

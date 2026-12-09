@@ -1,11 +1,15 @@
-//! The automatic pauses of classic combat (spec section 6).
+//! All 7 KOTOR automatic pause triggers (spec section 6):
+//! 1. Enemy Sighted (default ON)
+//! 2. Party Member Downed (default ON)
+//! 3. End of Combat Round (default OFF)
+//! 4. Mine Sighted (default ON)
+//! 5. Target Defeated / New Target (default OFF)
+//! 6. Combat Action / Ability / Weapon Ineffective (default OFF)
+//! 7. Party Member Injured <= 25% HP (default OFF)
 //!
-//! This version has three of the seven triggers: Enemy Sighted, End of
-//! Combat Round and Party Member Downed. When several fire in the same
-//! step, the game pauses once, for the one that matters most.
-//!
-//! The reason tag of each pause reaches the view module in the host's pause
-//! notice, and the view module shows its banner.
+//! When several triggers fire in the same tick, the game pauses once with the
+//! highest-priority reason tag. The host forwards the reason tag to the view
+//! module (`MOD_NOTICE_TAG_PAUSE_REASON`) so the HUD shows the matching banner.
 
 use mod_abi::sim_v7::{SimCmdRequestPause, pause_flags, sim_cmd};
 
@@ -13,16 +17,23 @@ use crate::host;
 
 pub const ENEMY_SIGHTED: u16 = 1;
 pub const ROUND_END: u16 = 2;
+pub const MINE_SIGHTED: u16 = 3;
 pub const PARTY_DOWN: u16 = 4;
+pub const TARGET_DEFEATED: u16 = 5;
+pub const WEAPON_INEFFECTIVE: u16 = 6;
+pub const PARTY_INJURED: u16 = 7;
 /// The player pressed the pause key.
 pub const MANUAL: u16 = 100;
 
-/// Which pause wins when several fire in one step: Party Member Downed,
-/// then Enemy Sighted, then End of Combat Round.
-fn priority(reason: u16) -> u8 {
+/// Highest-priority trigger wins when multiple fire on the same tick.
+pub fn priority(reason: u16) -> u8 {
     match reason {
-        PARTY_DOWN => 3,
-        ENEMY_SIGHTED => 2,
+        PARTY_DOWN => 7,
+        PARTY_INJURED => 6,
+        ENEMY_SIGHTED => 5,
+        MINE_SIGHTED => 4,
+        WEAPON_INEFFECTIVE => 3,
+        TARGET_DEFEATED => 2,
         ROUND_END => 1,
         _ => 0,
     }
@@ -64,19 +75,27 @@ pub fn resume() -> i32 {
     request(0, pause_flags::RESUME | pause_flags::FORCE)
 }
 
-/// The settings that turn each trigger on.
+/// The settings that turn each of the 7 autopause triggers on or off.
 pub struct Triggers {
     pub enemy_sighted: bool,
-    pub round_end: bool,
     pub party_down: bool,
+    pub round_end: bool,
+    pub mine_sighted: bool,
+    pub target_defeated: bool,
+    pub weapon_ineffective: bool,
+    pub party_injured: bool,
 }
 
 impl Triggers {
     pub fn read() -> Self {
         Triggers {
             enemy_sighted: host::setting_bool("autopause_enemy_sighted", true),
-            round_end: host::setting_bool("autopause_round_end", false),
             party_down: host::setting_bool("autopause_party_down", true),
+            round_end: host::setting_bool("autopause_round_end", false),
+            mine_sighted: host::setting_bool("autopause_mine_sighted", true),
+            target_defeated: host::setting_bool("autopause_target_defeated", false),
+            weapon_ineffective: host::setting_bool("autopause_weapon_ineffective", false),
+            party_injured: host::setting_bool("autopause_party_injured", false),
         }
     }
 }

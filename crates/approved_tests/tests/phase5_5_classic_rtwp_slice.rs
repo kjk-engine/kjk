@@ -309,8 +309,13 @@ fn manifest_package_and_no_change_while_off() {
     assert_eq!(modes.len(), 1);
     let mode = modes[0];
     assert!(mode.switchable && mode.combat_action && mode.combat_ai && mode.ground_nav);
-    assert_eq!(manifest.inputs.len(), 10);
-    for input in &manifest.inputs {
+    let action_inputs: Vec<_> = manifest
+        .inputs
+        .iter()
+        .filter(|input| matches!(input.kind, ModInputKind::Action { .. }))
+        .collect();
+    assert!(action_inputs.len() >= 10, "expected >= 10 action inputs");
+    for input in &action_inputs {
         assert!(
             matches!(
                 input.kind,
@@ -381,7 +386,7 @@ fn manifest_package_and_no_change_while_off() {
             &mut Vec::new(),
         )
         .expect("the mod's tokens");
-    let hud_tags = [
+    let mut hud_tags: Vec<String> = [
         "LBL_QUEUE0",
         "LBL_QUEUE1",
         "LBL_QUEUE2",
@@ -389,7 +394,26 @@ fn manifest_package_and_no_change_while_off() {
         "BTN_CLEARONE",
         "BTN_CLEARALL",
         "LBL_CMBTMODEMSG",
-    ];
+        "TB_PAUSE",
+        "TB_SOLO",
+        "TB_STEALTH",
+        "BTN_SWAPWEAPONS",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    for i in 0..3 {
+        hud_tags.push(format!("BTN_TARGET{i}"));
+        hud_tags.push(format!("LBL_TARGET{i}"));
+        hud_tags.push(format!("BTN_TARGETUP{i}"));
+        hud_tags.push(format!("BTN_TARGETDOWN{i}"));
+    }
+    for i in 0..6 {
+        hud_tags.push(format!("BTN_ACTION{i}"));
+        hud_tags.push(format!("LBL_ACTION{i}"));
+        hud_tags.push(format!("BTN_ACTIONUP{i}"));
+        hud_tags.push(format!("BTN_ACTIONDOWN{i}"));
+    }
     let mut gui = Gui {
         tag: "mipc28x6".into(),
         extent: Default::default(),
@@ -399,7 +423,7 @@ fn manifest_package_and_no_change_while_off() {
         controls: hud_tags
             .iter()
             .map(|tag| Control {
-                tag: tag.to_string(),
+                tag: tag.clone(),
                 ..Control::default()
             })
             .collect(),
@@ -457,12 +481,13 @@ fn manifest_package_and_no_change_while_off() {
         "banner shown when paused"
     );
 
-    // If real K1 / TSL game installs are available, apply `ui/mipc28x6.toml`
-    // directly to each stock `mipc28x6` layout and require zero errors.
+    // If real K1 / TSL game installs are available, apply each game's paired
+    // `ui/mipc28x6.toml` directly to its stock HUD layout and require zero errors.
     let discovery = approved_tests::discovery();
-    for (game, layout_resref) in [
-        (vfs::Game::Kotor1, "mipc28x6"),
-        (vfs::Game::Kotor2, "mipc28x6_p"),
+    let k1_layer = approved_tests::workspace().join("mods/kotor-classic-rtwp-k1/ui/mipc28x6.toml");
+    for (game, layout_resref, game_layer) in [
+        (vfs::Game::Kotor1, "mipc28x6", k1_layer.as_path()),
+        (vfs::Game::Kotor2, "mipc28x6_p", layer.as_path()),
     ] {
         if discovery.get(game).is_none() {
             continue;
@@ -474,7 +499,7 @@ fn manifest_package_and_no_change_while_off() {
         let (stock_conflicts, stock_errors) = ui::layout_files::apply_mod_layers(
             &mut stock_gui,
             "mipc28x6",
-            &[(MOD_ID, layer.as_path())],
+            &[(MOD_ID, game_layer)],
             &ui_tokens.as_layout_tokens(),
             &mut |name| Err(format!("no part {name}")),
         );
@@ -804,7 +829,7 @@ fn view_module_cursor_clicks_and_hud() {
     let icon = |name: &str| ViewBusValue::Icon(Some(name.to_string()));
     let text = |value: &str| ViewBusValue::Text(value.to_string());
     let expected = [
-        ("queue0", icon(cursor_icon::ATTACK)),
+        ("queue0", icon("i_attack")),
         ("queue1", icon(cursor_icon::USE)),
         ("queue2", ViewBusValue::Icon(None)),
         ("queue_count", text("2")),

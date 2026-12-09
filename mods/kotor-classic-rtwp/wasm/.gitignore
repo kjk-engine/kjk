@@ -1,0 +1,2 @@
+# Cargo builds into this folder when it runs inside the mod crate.
+/target/

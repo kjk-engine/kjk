@@ -3,8 +3,8 @@
 //! The cursor shows KOTOR's own pictures: a sword over a hostile character,
 //! a speech bubble over a character the player can talk to, a hand over a
 //! party member, and so on. A red reticle sits on the hostile character
-//! under the cursor, or else on the player's current target when it is
-//! hostile.
+//! under the cursor, or on the gamepad soft-lock target, or else on the
+//! player's current target when it is hostile.
 
 use mod_abi::NO_ID;
 use mod_abi::view::{
@@ -22,7 +22,7 @@ pub struct Pointer {
     pub pick: Option<WorldPickResult>,
 }
 
-pub fn update(frame: &ViewFrameInfo) -> Option<Pointer> {
+pub fn update() -> Option<Pointer> {
     let state = host::read_pointer_state_checked()?;
     let over_world = state.flags & pointer_flags::IN_WINDOW != 0 && !state.ui_captured_pointer();
     let pick = if over_world {
@@ -36,9 +36,30 @@ pub fn update(frame: &ViewFrameInfo) -> Option<Pointer> {
         cursor_icon::DEFAULT
     };
     host::set_cursor(cursor_mode::FREE_RMB_ORBIT, icon);
-    host::bus_icon("reticle_icon", cursor_icon::ATTACK);
-    place_reticle(frame, pick.as_ref());
     Some(Pointer { state, pick })
+}
+
+/// Places the reticle over the hovered hostile, else the gamepad soft-lock
+/// hostile target, else `frame.target_entity`. Called after `controls::update`
+/// so same-frame bumper target cycling updates the highlight immediately.
+pub fn update_reticle(frame: &ViewFrameInfo, pointer: Option<&Pointer>, soft_target: u32) {
+    host::bus_icon("reticle_icon", cursor_icon::ATTACK);
+    let pick = pointer.and_then(|p| p.pick.as_ref());
+    let marked = match pick {
+        Some(pick) if hostile(pick) => pick.entity_id,
+        _ if soft_target != NO_ID => soft_target,
+        _ => frame.target_entity,
+    };
+    let point = (marked != NO_ID)
+        .then(|| host::read_entity_by_id_checked(marked))
+        .flatten()
+        .filter(|entity| entity.flags & entity_flags::HOSTILE != 0)
+        .and_then(|entity| host::project_to_screen(entity.pos))
+        .filter(|point| point.in_front());
+    match point {
+        Some(point) => host::bus_pos("reticle", point.x, point.y, true),
+        None => host::bus_pos("reticle", 0.0, 0.0, false),
+    };
 }
 
 /// Whether the pick hit a hostile character.
@@ -60,23 +81,4 @@ fn icon_for(pick: Option<&WorldPickResult>) -> &'static str {
         pick_kind::GROUND if pick.walkable != 0 => cursor_icon::DEFAULT,
         _ => cursor_icon::INVALID,
     }
-}
-
-/// Puts the reticle on the hostile character under the cursor, or else on
-/// the player's hostile target. It hides when there is neither.
-fn place_reticle(frame: &ViewFrameInfo, pick: Option<&WorldPickResult>) {
-    let marked = match pick {
-        Some(pick) if hostile(pick) => pick.entity_id,
-        _ => frame.target_entity,
-    };
-    let point = (marked != NO_ID)
-        .then(|| host::read_entity_by_id_checked(marked))
-        .flatten()
-        .filter(|entity| entity.flags & entity_flags::HOSTILE != 0)
-        .and_then(|entity| host::project_to_screen(entity.pos))
-        .filter(|point| point.in_front());
-    match point {
-        Some(point) => host::bus_pos("reticle", point.x, point.y, true),
-        None => host::bus_pos("reticle", 0.0, 0.0, false),
-    };
 }

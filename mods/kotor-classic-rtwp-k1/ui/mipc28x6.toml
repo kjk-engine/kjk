@@ -1,0 +1,153 @@
+# The HUD of classic KOTOR combat — KOTOR 1 `mipc28x6` layer.
+#
+# Binds the 4-slot combat queue, Clear One / Clear All, all 7 autopause
+# banners, the floating 3-slot target block with right-click & scroll-wheel
+# cycling, KOTOR 1's authentic 3-slot utility/action bar (`0..2`) with up/down
+# cycling, and mode toggles (omitting TSL-only slots `3..5` and
+# `BTN_SWAPWEAPONS`).
+
+override = "mipc28x6"
+
+# The 4 slots of the action queue.
+[[repeat]]
+count = 4
+
+[[repeat.control]]
+tag = "LBL_QUEUE#"
+bind_icon = "mod:kjk.kotor.classic_rtwp:queue#"
+on_press = "view:rtwp_queue_cancel:#"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[control]]
+tag = "BTN_CLEARONE"
+on_press = "view:rtwp_queue_cancel:0"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[control]]
+tag = "BTN_CLEARALL"
+on_press = "kjk.kotor.classic_rtwp:queue_clear"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[control]]
+tag = "LBL_CMBTMODEMSG"
+bind_text = "mod:kjk.kotor.classic_rtwp:banner"
+bind_visible = "core.paused"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+# Floating 3-slot target block.
+[[repeat]]
+count = 3
+
+[[repeat.control]]
+tag = "BTN_TARGET#"
+on_press = "view:rtwp_target_slot:#"
+on_right_click = "view:rtwp_target_slot:#"
+on_wheel_up = "view:rtwp_target_slot:#"
+on_wheel_down = "view:rtwp_target_slot:#"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[repeat.control]]
+tag = "LBL_TARGET#"
+bind_icon = "mod:kjk.kotor.classic_rtwp:target_slot#"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[repeat.control]]
+tag = "BTN_TARGETUP#"
+on_press = "view:rtwp_target_up:#"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[repeat.control]]
+tag = "BTN_TARGETDOWN#"
+on_press = "view:rtwp_target_down:#"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+# KOTOR 1 3-slot action / utility bar (0: Force Powers, 1: Medpacs,
+# 2: Shields / Stims).
+[[repeat]]
+count = 3
+
+[[repeat.control]]
+tag = "BTN_ACTION#"
+on_press = "view:rtwp_action_slot:#"
+on_right_click = "view:rtwp_action_slot:#"
+on_wheel_up = "view:rtwp_action_slot:#"
+on_wheel_down = "view:rtwp_action_slot:#"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[repeat.control]]
+tag = "LBL_ACTION#"
+bind_icon = "mod:kjk.kotor.classic_rtwp:action_slot#"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[repeat.control]]
+tag = "BTN_ACTIONUP#"
+on_press = "view:rtwp_action_up:#"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[repeat.control]]
+tag = "BTN_ACTIONDOWN#"
+on_press = "view:rtwp_action_down:#"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+# Mode toggles (KOTOR 1 has no BTN_SWAPWEAPONS).
+[[control]]
+tag = "TB_PAUSE"
+on_press = "@hud:pause"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[control]]
+tag = "TB_SOLO"
+on_press = "@hud:solo"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[control]]
+tag = "TB_STEALTH"
+on_press = "@hud:stealth"
+unhide = true
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[control]]
+tag = "PB_RTWP_ROUND"
+kind = "progress"
+left = 300
+top = 486
+width = 200
+height = 6
+color = "color.rtwp.round"
+bind_progress = "mod:kjk.kotor.classic_rtwp:round"
+bind_visible = "mod:kjk.kotor.classic_rtwp:in_combat"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[control]]
+tag = "LBL_RTWP_RETICLE"
+kind = "label"
+left = 0
+top = 0
+width = 32
+height = 32
+bind_icon = "mod:kjk.kotor.classic_rtwp:reticle_icon"
+bind_pos = "mod:kjk.kotor.classic_rtwp:reticle"
+when_mode_active = "kjk.kotor.classic_rtwp"
+
+[[control]]
+tag = "LBL_RTWP_QUEUED"
+kind = "label"
+left = 270
+top = 470
+width = 24
+height = 16
+font = "font.small"
+align = "centre middle"
+text_color = "color.rtwp.round"
+bind_text = "mod:kjk.kotor.classic_rtwp:queue_count"
+when_mode_active = "kjk.kotor.classic_rtwp"

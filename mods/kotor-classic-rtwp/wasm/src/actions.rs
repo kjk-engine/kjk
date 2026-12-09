@@ -25,6 +25,7 @@ pub mod tag {
     pub const USE_CONSUMABLE: u16 = 8;
     pub const USE_POWER: u16 = 9;
     pub const USE_FEAT: u16 = 10;
+    pub const MINE_SIGHTED: u16 = 11;
 }
 
 /// One command, read from an input's payload.
@@ -76,6 +77,13 @@ pub fn run(ctx: &ActionCtx, payload: &[u8]) {
         // classic combat is off, ignore the input completely.
         if let Some(state_actor) = crate::mode_active_actor(ctx.actor) {
             toggle_pause(ctx.actor, state_actor, payload);
+        }
+        return;
+    }
+    if ctx.tag == tag::MINE_SIGHTED {
+        if crate::mode_active_actor(ctx.actor).is_some() && autopause::Triggers::read().mine_sighted
+        {
+            autopause::request(autopause::MINE_SIGHTED, 0);
         }
         return;
     }
@@ -184,9 +192,13 @@ fn apply(actor: u32, command: Command, st: &mut ActorState) {
         }
         Command::Clear => {
             st.clear_all();
+            st.set(flags::FORCE_JUMP_PENDING | flags::TARGET_ALIVE, false);
             cmd::set_target(actor, NO_ID);
         }
-        Command::Move(point_dm) => st.move_to(point_dm),
+        Command::Move(point_dm) => {
+            st.set(flags::FORCE_JUMP_PENDING, false);
+            st.move_to(point_dm);
+        }
         Command::Target(target) => choose_target(actor, target, st),
         Command::Item { kind, free, target } => use_item(actor, kind, free, target, st),
     }

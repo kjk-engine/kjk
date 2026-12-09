@@ -160,23 +160,122 @@ pub fn stun(actor: u32, ms: u64) -> i32 {
     })
 }
 
-/// The key of the module's attack line in the combat log.
-const LOG_ATTACK: u32 = 1;
+/// Knocks `actor` down for `ms` milliseconds (TSL Power Attack / Power Blast
+/// critical knockback).
+pub fn knockdown(actor: u32, ms: u64) -> i32 {
+    emit(&SimCmdApplyTempRoundMod {
+        kind: sim_cmd::APPLY_TEMP_ROUND_MOD,
+        flags: temp_mod_flags::DURATION_MS | temp_mod_flags::KNOCKDOWN,
+        actor,
+        expires_ms: ms,
+        ..SimCmdApplyTempRoundMod::default()
+    })
+}
 
-/// Writes an attack roll to the combat log. `args` holds the d20, the
-/// attack bonus, the defense, the outcome, the damage, and 1 for a
-/// critical hit.
-pub fn log_attack(actor: u32, target: u32, args: [i32; 6]) -> i32 {
+/// Keys for structured combat log lines (`SimCmdEmitCombatLog::strref_or_key`).
+pub mod log_key {
+    pub const ATTACK: u32 = 1;
+    pub const CRIT_DAMAGE: u32 = 2;
+    pub const SNEAK_DAMAGE: u32 = 3;
+    pub const REFLECT_DAMAGE: u32 = 4;
+    pub const SAVE_STUN: u32 = 5;
+    pub const SAVE_KNOCKBACK: u32 = 6;
+    pub const DEFLECT: u32 = 7;
+    pub const REFLECT: u32 = 8;
+    pub const SHIELD: u32 = 9;
+    pub const INEFFECTIVE: u32 = 10;
+    pub const FORCE_CAST: u32 = 11;
+}
+
+/// Writes one line of `category` with the key `key` and the numbers `args`
+/// to the combat log.
+fn log(actor: u32, target: u32, category: u16, key: u32, args: [i32; 6]) -> i32 {
     emit(&SimCmdEmitCombatLog {
         kind: sim_cmd::EMIT_COMBAT_LOG,
         flags: 0,
         actor,
         target,
-        strref_or_key: LOG_ATTACK,
-        category: combat_log_category::ATTACK,
+        strref_or_key: key,
+        category,
         pad: 0,
         args,
     })
+}
+
+/// Writes an attack roll to the combat log. `args` holds `[d20, roll_bonus,
+/// target_defense, landed (0/1), damage, crit (0/1)]`.
+pub fn log_attack(actor: u32, target: u32, args: [i32; 6]) -> i32 {
+    log(
+        actor,
+        target,
+        combat_log_category::ATTACK,
+        log_key::ATTACK,
+        args,
+    )
+}
+
+/// Writes a damage breakdown line (critical hit, sneak attack, or reflected
+/// damage) to the combat log.
+pub fn log_damage(actor: u32, target: u32, key: u32, damage: i32, crit: bool, sneak: bool) -> i32 {
+    let args = [damage, i32::from(crit), i32::from(sneak), 0, 0, 0];
+    log(actor, target, combat_log_category::DAMAGE, key, args)
+}
+
+/// Writes a Fortitude saving throw line (Critical Strike / Sniper Shot Stun or
+/// TSL Power Attack / Power Blast Knockback) to the combat log.
+pub fn log_save(
+    actor: u32,
+    target: u32,
+    key: u32,
+    d20: i32,
+    bonus: i32,
+    dc: i32,
+    saved: bool,
+) -> i32 {
+    let args = [d20, bonus, dc, i32::from(saved), key as i32, 0];
+    log(actor, target, combat_log_category::SAVE, key, args)
+}
+
+/// Writes a Blaster Bolt Deflection / Reflection line to the combat log.
+pub fn log_deflect(
+    actor: u32,
+    target: u32,
+    deflect_total: i32,
+    attack_total: i32,
+    reflected: bool,
+    reflected_damage: i32,
+) -> i32 {
+    let key = if reflected {
+        log_key::REFLECT
+    } else {
+        log_key::DEFLECT
+    };
+    let args = [
+        deflect_total,
+        attack_total,
+        i32::from(reflected),
+        reflected_damage,
+        0,
+        0,
+    ];
+    log(actor, target, combat_log_category::DEFLECT, key, args)
+}
+
+/// Writes an Energy Shield absorption line to the combat log.
+pub fn log_shield(actor: u32, target: u32, absorbed: i32, remaining: i32) -> i32 {
+    let args = [absorbed, remaining, 0, 0, 0, 0];
+    log(
+        actor,
+        target,
+        combat_log_category::SHIELD,
+        log_key::SHIELD,
+        args,
+    )
+}
+
+/// Writes a combat status line (e.g., weapon ineffective) to the combat log.
+pub fn log_status(actor: u32, target: u32, key: u32, args: [i32; 6]) -> i32 {
+    log(actor, target, combat_log_category::STATUS, key, args)
 }
 
 pub fn feedback(entity: u32, feedback_kind: u16, value: i32) -> i32 {

@@ -1,0 +1,290 @@
+# Classic KOTOR combat (real time with pause) for kjk, the KOTOR 1 package.
+#
+# This package has the same mod id, inputs and settings as the KOTOR 2
+# package in `mods/kotor-classic-rtwp/`. Its two WASM modules are built from
+# that package's `wasm/` and `view_wasm/` folders, so the rules have one
+# source. This package has KOTOR 1's HUD layout (`ui/mipc28x6.toml`), with
+# 3 action bar slots and no weapon swap button.
+
+[mod]
+id = "kjk.kotor.classic_rtwp"
+name = "Classic KOTOR Combat (Real Time with Pause)"
+version = "0.2.0"
+schema_version = 1
+redistributable = true
+game = "k1"
+tier = 3
+engine_api = "0.3"
+authors = ["kjk-engine"]
+description = "Classic KOTOR combat for kjk in KOTOR 1. Characters fight in 3-second rounds with the d20 rules of KOTOR 1, including the combat feats, blaster bolt deflection and sneak attacks. The player queues up to 4 actions for each party member, and the game can pause by itself on 7 kinds of events. The HUD shows KOTOR 1's own icons and its 3-slot action bar, and a gamepad can plan every round. The mode can be switched on or off in the middle of a fight."
+
+[capabilities]
+rules = true
+ui = true
+wasm = true
+view_wasm = true
+scripts = true
+inputs = true
+components = true
+kv = true
+sim_replace = true
+
+[sim]
+replaces = ["combat.action", "decide.combat_ai"]
+locomotion_mode = "ground_nav"
+switchable = true
+mode_title = "Classic KOTOR (RTwP)"
+
+[presentation]
+anim_driver = "odyssey_native"
+
+# The state of one character in classic combat: its round clock, its action
+# queue and the blows of the current round. Only the host keeps it. The
+# module writes it in full each time, at most 192 bytes.
+[components.rtwp_actor]
+max = 192
+sync = "authority_only"
+
+# What the HUD shows for one character: the action queue, the target and how
+# far the round has gone. Every player receives it. The module writes it
+# together with `rtwp_actor`.
+[components.rtwp_hud_sync]
+size = 32
+sync = "all_peers"
+
+[kv]
+max_bytes = 2048
+max_keys = 32
+all_peers_max_bytes = 256
+exported_prefixes = ["rtwp.public."]
+
+[scripts]
+entry = "scripts/rtwp_events.rhai"
+priority = 50
+topics = ["rtwp.*"]
+
+[wasm]
+module = "kotor_classic_rtwp.wasm"
+rules = [
+    "round_ms",
+    "stagger_ms",
+    "combat_hold_ms",
+    "enemy_sighted_m",
+    "apr_cap_k1",
+    "apr_cap_tsl",
+    "max_blow_damage",
+]
+
+[wasm.hooks]
+kjk_on_action = 0
+kjk_combat_tick = 0
+kjk_on_mode_change = 0
+
+[view_wasm]
+module = "kotor_classic_rtwp_view.wasm"
+priority = 0
+components = ["kjk.kotor.classic_rtwp:rtwp_hud_sync"]
+targets = ["kjk.kotor.classic_rtwp"]
+notices = ["kjk.kotor.classic_rtwp"]
+
+# Every action below edits the queue or the target. The pause-safe ones run
+# while the game is paused, in a step in which no time passes, so the player
+# can plan the next round during a pause.
+
+[inputs.queue_push]
+name = "Queue Action"
+kind = "action"
+tag = 1
+pause_policy = "run_zero_dt"
+
+[inputs.queue_cancel]
+name = "Cancel Queued Action"
+default_key = "Backspace"
+kind = "action"
+tag = 2
+pause_policy = "run_zero_dt"
+
+[inputs.queue_clear]
+name = "Clear Action Queue"
+default_key = "Delete"
+default_gamepad = "X"
+kind = "action"
+tag = 3
+pause_policy = "run_zero_dt"
+
+[inputs.click_move]
+name = "Move to Point"
+kind = "action"
+tag = 4
+pause_policy = "run_zero_dt"
+
+[inputs.set_target]
+name = "Select Target"
+kind = "action"
+tag = 5
+pause_policy = "run_zero_dt"
+
+[inputs.toggle_pause]
+name = "Tactical Pause"
+default_key = "Space"
+default_gamepad = "Start"
+kind = "action"
+tag = 6
+pause_policy = "run_zero_dt"
+
+[inputs.swap_weapons]
+name = "Swap Weapon Set"
+default_key = "KeyB"
+default_gamepad = "Y"
+kind = "action"
+tag = 7
+pause_policy = "run_zero_dt"
+
+[inputs.use_consumable]
+name = "Use Item"
+kind = "action"
+tag = 8
+pause_policy = "run_zero_dt"
+
+[inputs.use_power]
+name = "Use Force Power"
+kind = "action"
+tag = 9
+pause_policy = "run_zero_dt"
+
+[inputs.use_feat]
+name = "Use Combat Feat"
+kind = "action"
+tag = 10
+pause_policy = "run_zero_dt"
+
+[inputs.mine_sighted]
+name = "Mine Sighted Autopause Signal"
+kind = "action"
+tag = 11
+pause_policy = "run_zero_dt"
+
+# The view module reads the inputs below on the player's own machine. They
+# pick the target and the entry of the target menu and the action bar, with
+# the keyboard or a gamepad, also while the game is paused.
+
+[inputs.pad_target_prev]
+name = "Previous Combat Target"
+default_key = "KeyQ"
+default_gamepad = "LB"
+kind = "view"
+tag = 0
+
+[inputs.pad_target_next]
+name = "Next Combat Target"
+default_key = "KeyE"
+default_gamepad = "RB"
+kind = "view"
+tag = 1
+
+[inputs.pad_slot_left]
+name = "Previous Target Column"
+default_gamepad = "DPadLeft"
+kind = "view"
+tag = 2
+
+[inputs.pad_slot_right]
+name = "Next Target Column"
+default_gamepad = "DPadRight"
+kind = "view"
+tag = 3
+
+[inputs.pad_slot_up]
+name = "Previous Column Ability"
+default_gamepad = "DPadUp"
+kind = "view"
+tag = 4
+
+[inputs.pad_slot_down]
+name = "Next Column Ability"
+default_gamepad = "DPadDown"
+kind = "view"
+tag = 5
+
+[inputs.pad_queue]
+name = "Queue Selected Target Action"
+default_key = "KeyR"
+default_gamepad = "A"
+kind = "view"
+tag = 6
+
+[inputs.pad_cancel]
+name = "Cancel Front Queued Action"
+default_gamepad = "B"
+kind = "view"
+tag = 7
+
+# The 7 automatic pauses and the other settings of classic combat.
+
+[settings.autopause_enemy_sighted]
+kind = "bool"
+default = true
+label = "Pause When an Enemy Is Sighted"
+description = "The game pauses when a hostile character first comes within sight of the party."
+
+[settings.autopause_party_down]
+kind = "bool"
+default = true
+label = "Pause When a Party Member Falls"
+description = "The game pauses when a member of the party is knocked out or falls in combat."
+
+[settings.autopause_round_end]
+kind = "bool"
+default = false
+label = "Pause at the End of Each Round"
+description = "The game pauses each time the party leader finishes a 3-second combat round."
+
+[settings.autopause_mine_sighted]
+kind = "bool"
+default = true
+label = "Pause When a Mine Is Sighted"
+description = "The game pauses the first time the cursor points at a hostile mine that the party has found."
+
+[settings.autopause_target_defeated]
+kind = "bool"
+default = false
+label = "Pause When Target Is Defeated"
+description = "The game pauses when the combat target of a party member is defeated."
+
+[settings.autopause_weapon_ineffective]
+kind = "bool"
+default = false
+label = "Pause When Weapon Is Ineffective"
+description = "The game pauses the first time a hit of a party member deals no damage to its target. This happens when the target is immune to the damage, or when its energy shield or its damage resistance stops all of it."
+
+[settings.autopause_party_injured]
+kind = "bool"
+default = false
+label = "Pause When a Party Member Is Injured"
+description = "The game pauses when a party member drops to 25% of its vitality or less. It pauses again only after the party member has healed above 25%."
+
+[settings.auto_requeue]
+kind = "bool"
+default = true
+label = "Keep Attacking"
+description = "A party member with an empty queue and a living target attacks that target again in the next round."
+
+[settings.combat_log]
+kind = "choice"
+default = "full"
+choices = ["brief", "full"]
+label = "Combat Log Detail"
+description = "Brief lists the attacks that hit, the deflected blaster bolts and the saving throws. Full also lists the attacks that miss."
+
+[settings.free_item_per_round]
+kind = "bool"
+default = true
+label = "Free Item Each Round"
+description = "Each character may use one item from the inventory once per round without losing an attack."
+
+[settings.crit_stun_dc_base]
+kind = "choice"
+default = "0"
+choices = ["0", "10"]
+label = "Stun Save Difficulty of Critical Strike and Sniper Shot"
+description = "The number added to the attacker's level and ability modifier to give the difficulty of the Fortitude save against the stun of Critical Strike and Sniper Shot. The modifier is Strength for Critical Strike and Intelligence for Sniper Shot. 0 matches the combat logs of the original games. 10 matches the tabletop d20 rules."

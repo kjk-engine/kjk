@@ -53,6 +53,19 @@ pub mod flags {
     /// A toggle pause just resumed during a paused zero-dt step; suppresses
     /// the same-tick re-dispatch in `Stage::ModCombat` from re-pausing.
     pub const RESUMED_NOW: u32 = 1 << 8;
+    /// The actor initiated a Force Jump leap; its opening melee round gains
+    /// Force Jump attack/damage bonuses and Sneak Attack eligibility.
+    pub const FORCE_JUMP_PENDING: u32 = 1 << 9;
+    /// A party member dropped to <= 25% HP and already raised the injured
+    /// autopause trigger until healed above 25%.
+    pub const INJURED_SEEN: u32 = 1 << 10;
+    /// The actor's current `target` was alive on the previous tick, used to
+    /// detect Target Defeated autopause transitions.
+    pub const TARGET_ALIVE: u32 = 1 << 11;
+    /// A party member's blow on its current target dealt no damage and
+    /// already raised the Weapon Ineffective autopause trigger. It clears
+    /// when the character starts fighting another target.
+    pub const INEFFECTIVE_SEEN: u32 = 1 << 12;
 }
 
 /// What a queue slot holds ([`Slot::kind`]).
@@ -145,10 +158,20 @@ pub struct Blow {
 /// Bits of [`Blow::flags`].
 pub mod blow_bits {
     pub const CRIT: u8 = 1 << 0;
-    /// The blow stuns its target for 6 seconds (Critical Strike or Sniper
-    /// Shot, after a failed Fortitude save).
+    /// The first main-hand landed hit of Critical Strike or Sniper Shot;
+    /// rolls a Fortitude save vs 6.0 s Stun on delivery.
     pub const STUN: u8 = 1 << 1;
     pub const SNEAK: u8 = 1 << 2;
+    /// The first main-hand critical hit of TSL Power Attack or Power Blast;
+    /// rolls a Fortitude save vs Knockback on delivery.
+    pub const KNOCKBACK: u8 = 1 << 3;
+    /// A deflected blaster bolt that beat the reflection threshold (+10);
+    /// `Blow::damage` holds reflected damage back to the shooter and
+    /// `Blow::shield_drain` holds the deflection roll total.
+    pub const REFLECTED: u8 = 1 << 4;
+    /// A landed blow completely negated to 0 damage (immunity, shield, or DR),
+    /// raising the Weapon Ineffective autopause trigger.
+    pub const INEFFECTIVE: u8 = 1 << 5;
 }
 
 /// A character's state in classic combat (`rtwp_actor`).
@@ -176,6 +199,8 @@ pub struct ActorState {
     /// How many steps the character has waited for an ordered walk to
     /// start.
     pub nav_wait: u8,
+    /// Encoded active feat (`feats::encode_feat`) of the current round.
+    pub round_feat: u8,
 }
 
 impl ActorState {
@@ -195,6 +220,7 @@ impl ActorState {
             game,
             round_kind: kind::NONE,
             nav_wait: 0,
+            round_feat: 0,
         }
     }
 
@@ -248,6 +274,7 @@ impl ActorState {
         b[TAIL_AT] = self.game;
         b[TAIL_AT + 1] = self.round_kind;
         b[TAIL_AT + 2] = self.nav_wait;
+        b[TAIL_AT + 3] = self.round_feat;
         b
     }
 
@@ -292,6 +319,7 @@ impl ActorState {
         }
         s.round_kind = b[TAIL_AT + 1];
         s.nav_wait = b[TAIL_AT + 2];
+        s.round_feat = b[TAIL_AT + 3];
         Some(s)
     }
 

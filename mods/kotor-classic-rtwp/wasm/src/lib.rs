@@ -16,6 +16,8 @@ mod ai_bridge;
 mod autopause;
 mod cmd;
 mod d20;
+mod feats;
+mod forms_tsl;
 mod host;
 mod queue;
 mod rounds;
@@ -139,6 +141,7 @@ pub unsafe extern "C" fn kjk_combat_tick(ctx: *const u8, _dt_ms: i32) -> i32 {
         triggers: Triggers::read(),
         auto_requeue: host::setting_bool("auto_requeue", true),
         full_log: !host::setting_is("combat_log", "brief"),
+        crit_stun_dc_base: host::setting_int("crit_stun_dc_base", 0).clamp(0, 20),
     };
     let mut list = [(NO_ID, 0); MOST_COMBATANTS];
     let others = combatants(&mut list);
@@ -161,7 +164,8 @@ pub unsafe extern "C" fn kjk_combat_tick(ctx: *const u8, _dt_ms: i32) -> i32 {
 ///
 /// When the mode turns on, each fighting character gets its row. A party
 /// member keeps the target it had, and keeps attacking it. A hostile
-/// character the party can already see does not pause the game again.
+/// character the party can already see does not pause the game again, and
+/// neither does a party member who already has 25% or less of its vitality.
 /// Every character may start its first round at once.
 ///
 /// When the mode turns off, the module removes its rows and ends any active
@@ -195,11 +199,13 @@ fn switch_on(ctx: &ModeChangeCtx, id: u32, side: u16, others: &[(u32, u16)]) {
     st.next_round_ms = ctx.now_ms;
     if side & combatant_flags::PARTY != 0
         && let Some(summary) = host::summary(id)
-        && summary.target_id != NO_ID
-        && host::relation(id, summary.target_id) == relation::HOSTILE
     {
-        st.target = summary.target_id;
-        st.set(flags::AUTO_ATTACK, true);
+        st.set(flags::INJURED_SEEN, rounds::injured(&summary));
+        if summary.target_id != NO_ID && host::relation(id, summary.target_id) == relation::HOSTILE
+        {
+            st.target = summary.target_id;
+            st.set(flags::AUTO_ATTACK, true);
+        }
     }
     if side & combatant_flags::HOSTILE != 0 && rounds::spotted(id, side, others) {
         st.set(flags::SIGHTED, true);
