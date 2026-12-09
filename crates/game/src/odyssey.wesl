@@ -4109,6 +4109,32 @@ fn remaster_fbm(p_in: vec2<f32>) -> f32 {
     return sum;
 }
 
+// Fast 2-layer cellular expanding raindrop rings for wet plaza puddles (strictly gated on KJK_REMASTER).
+fn remaster_rain_ring_layer(p: vec2<f32>, t: f32, seed: f32) -> vec2<f32> {
+    let cell = floor(p);
+    let f = fract(p);
+    let h1 = fract(sin(dot(cell + vec2<f32>(seed, seed * 1.7), vec2<f32>(127.1, 311.7))) * 43758.5453);
+    let h2 = fract(sin(dot(cell + vec2<f32>(seed * 2.3, seed), vec2<f32>(269.5, 183.3))) * 43758.5453);
+    let h3 = fract(sin(dot(cell + vec2<f32>(seed * 0.7, seed * 3.1), vec2<f32>(419.2, 371.9))) * 43758.5453);
+    // Keep ring center well inside the cell so rings never clip abruptly at cell edges.
+    let center = vec2<f32>(0.24 + 0.52 * h1, 0.24 + 0.52 * h2);
+    let age = fract(t * (0.48 + 0.24 * h3) + h1 * 1.37 + h2 * 2.91);
+    let delta = f - center;
+    let dist = length(delta);
+    let ring_r = age * 0.34;
+    let band = (dist - ring_r) * 42.0;
+    let wave = sin(band) * exp(-abs(dist - ring_r) * 26.0);
+    let env = smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.35, 1.0, age)) * smoothstep(0.42, 0.28, dist);
+    let dir = delta / max(dist, 0.002);
+    return dir * (wave * env);
+}
+
+fn remaster_rain_ripples(world_xz: vec2<f32>, t: f32) -> vec2<f32> {
+    let r1 = remaster_rain_ring_layer(world_xz * 1.55, t, 1.0);
+    let r2 = remaster_rain_ring_layer(world_xz * 2.35 + vec2<f32>(17.3, 9.1), t * 1.13, 5.7);
+    return (r1 + r2 * 0.72) * 0.048;
+}
+
 // Returns vec2(puddle_mask, damp_rim) with organic curving rainwater pools that naturally
 // break around raised ribs, grate bars, and plate ridges instead of floating over them.
 fn remaster_puddle(world_xz: vec2<f32>, relief: f32, water_amount: f32) -> vec2<f32> {
@@ -4532,8 +4558,15 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             // Real water darkens and deepens the metal beneath it (never flat opaque grey).
             let wet_darken = mix(1.0, 0.56, puddle_mask) * mix(1.0, 0.86, damp * (1.0 - puddle_mask));
             base = vec4<f32>(base.rgb * wet_darken, base.a);
-            // Flatten normal inside pools while keeping a subtle 12% micro-texture bleed so pools stay grounded.
-            shade_normal = normalize(mix(shade_normal, geom_normal, puddle_mask * 0.88));
+            // Flatten normal inside pools while keeping a subtle 12% micro-texture bleed + animated raindrop ripples.
+            var pool_n = normalize(mix(shade_normal, geom_normal, puddle_mask * 0.88));
+            let cam_d = length(view.world_position - in.world_position.xyz);
+            let ripple_fade = (1.0 - smoothstep(9.0, 22.0, cam_d)) * puddle_mask * smoothstep(0.15, 0.55, puddle_mask);
+            if ripple_fade > 0.005 {
+                let rip = remaster_rain_ripples(in.world_position.xz, globals.time) * ripple_fade;
+                pool_n = normalize(pool_n + vec3<f32>(rip.x, 0.0, rip.y));
+            }
+            shade_normal = pool_n;
             // Keep dry/damp deck roughness >= 0.40 so square floor-tile RM variations NEVER
             // trip the 0.34 SSR threshold outside of our organic puddle silhouettes!
             let dry_rough = max(pbr.roughness * mix(1.0, 0.76, damp), 0.40);
