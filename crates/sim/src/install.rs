@@ -1669,7 +1669,9 @@ const MAGIC: &[u8; 4] = b"KJKA";
 /// 5: the script library's digest, its digest without the game text, and the
 /// digests of the game text it reads and of its voiced lines' lengths
 /// (`Digests::scripts`). 6: per-section component digests (`component_digests`).
-const VERSION: u32 = 5 + crate::pending::INSTALL;
+/// 6: Phase 2B: mod component section digests in install announcements for
+/// desync attribution.
+const VERSION: u32 = 6 + crate::pending::INSTALL;
 /// The install version that added `component_digests` (`5 + 1`; verify against
 /// `VERSION` if another install bump merges before this branch).
 const COMPONENT_DIGESTS_SINCE: u32 = 6;

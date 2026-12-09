@@ -487,7 +487,31 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// (`Channel::row`). Old saves: an old snapshot's channel reads the row it ran
 /// as then: the lowest row of its power and level that the caster knows, else
 /// the caster's best row of the power (`Channel::with_row_before`)..
-pub const VERSION: u32 = 136 + crate::pending::SNAPSHOT;
+/// 137: Phase 2B: module cell IDs (`Place::cell`, `Snapshot::next_cell`), mod
+/// input bits (`Command::extra`), and synced mod components. Old saves: old
+/// saves assign cell IDs in stashed module order then active module, read
+/// `Command::extra = 0`, and read empty mod components.
+/// 138: a fighter carries its unarmed kick and grab state (`Fighter::unarmed`:
+/// `kick_held` and the kick's direction (`kick_dir`) in one byte,
+/// `kick_guard_until`, `stagger_guard_until`, `grab_guard_until`,
+/// `kick_charge_ms`, `kick_power_ms`). The byte of `Fighter::fists` also
+/// carries the punch chain: which of its style's three finishers the punch
+/// under way is, if it is one, the style it is thrown in, and how many plain
+/// punches came before it. A grapple's flags carry whether its blows deal the
+/// full finisher damage (`Grapple::finisher_cap`). The saber duel's old kick
+/// flag and kick guard time are retired. Their slots stay in the snapshot and
+/// are written blank. Old saves: an old snapshot has no unarmed kick/grab
+/// state, so `Fighter::unarmed` defaults to zeroed guards and uncharged kicks.
+/// Its `Fighter::fists` byte reads as a plain punch in the fast style with no
+/// punches before it. Its grapples use the clinch damage. Its saber duel's kick
+/// flag and kick guard time are read and dropped..
+/// 139: a fighter stores the conversation gesture it plays and what the gesture
+/// went over (`Fighter::gesture`: the conversation, the gesture's animation and
+/// start, the lying or sitting gesture it covers and the script's loop
+/// beneath). Old saves: an old snapshot has no gesture on any fighter
+/// (`Fighter::gesture` is `None`), so a body gesturing in a conversation saved
+/// mid-line keeps what it plays until something else plays on it, as before..
+pub const VERSION: u32 = 139 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 

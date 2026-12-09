@@ -1,8 +1,0 @@
-# The sim's hash moves on purpose.
-sim = "a character whose appearance.2da row sets headtrack to 0 has no head arc, so in a conversation it turns its whole body to face the listener instead of turning its head."
-
-[formats]
-pack = "a creature template's head arc is 0 when its appearance.2da row sets headtrack to 0 (`module::Body::head_arc_h`, `asset_odyssey::creature::head_arc_h`)."
-
-[migrations]
-pack = "an old save's kept companion templates keep the head arc they were saved with. Every companion's appearance row sets headtrack to 1 in both games, so their arcs are the same either way; the import step writes the store's packs again."
