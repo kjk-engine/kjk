@@ -727,7 +727,8 @@ pub(crate) fn buffs_heard() -> Result<Vec<(&'static str, bool)>, String> {
     let now = first.time_ms + 50;
     // (case, row, Force points paid, Force Speed's end before and after,
     // heard)
-    let cases: [(&'static str, u16, i32, (u64, u64), bool); 5] = [
+    type Case = (&'static str, u16, i32, (u64, u64), bool);
+    let cases: [Case; 5] = [
         ("Force Speed started", 0, 0, (0, now + 5000), true),
         ("Force Speed turned off", 0, 0, (now + 5000, 0), false),
         (
