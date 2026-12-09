@@ -1915,6 +1915,18 @@ fn upload(
         let mut tile_bits = 0u32;
         let first_tile = list.tile_count;
         let mut sphere = centre.extend(radius);
+        if ultra {
+            // Expand the caster's sphere under Ultra to cover held weapons,
+            // helmets, and robes (`HeldReach` + `HEM`) so conservative
+            // sphere-cone culling in `odyssey.wesl` never clips any shadow.
+            sphere = held
+                .0
+                .get(&caster.model)
+                .filter(|_| !caster.limb)
+                .map_or(centre.extend(radius + crate::shadow_tiles::HEM), |&held| {
+                    spheres_joined(centre.extend(radius + crate::shadow_tiles::HEM), held)
+                });
+        }
         if tiled {
             let fitted = held
                 .0

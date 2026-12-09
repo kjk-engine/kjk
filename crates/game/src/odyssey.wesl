@@ -1594,9 +1594,66 @@ const RAY_LIFT: f32 = 0.03;
 // irrelevant geometry classes without waking candidate intersection shaders.
 const RAY_CASTERS: u32 = 1u;
 const RAY_WALLS: u32 = 3u;
+const RAY_PROPS: u32 = 4u;
 const RAY_ROOM_DOORS: u32 = 10u;
 const RAY_CHARS: u32 = 16u;
 const RAY_WALLS_CHARS: u32 = 26u;
+
+// Conservative sphere-vs-cone test against `near` characters and placeables.
+// Returns bit 0 when any eligible character's padded sphere intersects the
+// shadow cone from `position` along `direction` up to `distance`, and bit 1
+// when any eligible placeable's padded sphere does. `tan_s` is `tan(source)`.
+fn near_cone_hits(
+    position: vec3<f32>,
+    direction: vec3<f32>,
+    distance: f32,
+    tan_s: f32,
+    near: Near,
+    lights: u32,
+) -> u32 {
+    var hits = 0u;
+    let sec_s = sqrt(1.0 + tan_s * tan_s);
+    var casters = near.at;
+    for (var k = 0u; k < near_count(near); k++) {
+        let caster = caster_at(casters[k]);
+        if lights != 0u && (caster.lights.x & lights) == 0u {
+            continue;
+        }
+        let centre = caster.sphere.xyz - position;
+        let ahead = dot(centre, direction);
+        let r_sph = caster.sphere.w + 0.15;
+        if ahead <= -r_sph || ahead >= distance + r_sph {
+            continue;
+        }
+        let perp = centre - direction * clamp(ahead, 0.0, distance);
+        let r_cone = r_sph * sec_s + max(ahead, 0.0) * tan_s;
+        if dot(perp, perp) <= r_cone * r_cone {
+            hits = hits | 1u;
+            break;
+        }
+    }
+    var placeables = near.box_at;
+    for (var k = 0u; k < near_box_count(near); k++) {
+        let near_box = near_box_at(placeables[k]);
+        if lights != 0u && (near_box.y & lights) == 0u {
+            continue;
+        }
+        let b = boxes.boxes[min(near_box.x, BOXES - 1u)].centre;
+        let centre = b.xyz - position;
+        let ahead = dot(centre, direction);
+        let r_sph = b.w + 0.15;
+        if ahead <= -r_sph || ahead >= distance + r_sph {
+            continue;
+        }
+        let perp = centre - direction * clamp(ahead, 0.0, distance);
+        let r_cone = r_sph * sec_s + max(ahead, 0.0) * tan_s;
+        if dot(perp, perp) <= r_cone * r_cone {
+            hits = hits | 2u;
+            break;
+        }
+    }
+    return hits;
+}
 
 // Interleaved gradient noise of `pixel`: a number from 0 to 1 that changes
 // from one pixel to the next in a pattern the temporal resolve blends well.
@@ -1700,21 +1757,16 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
     // Declared here, not in the loop: naga's Metal output fails on a ray
     // query declared in a nested block.
     var query: ray_query;
-    let no_near_cast = lights != 0u && (near_lights_mask(near) & lights) == 0u;
-    if !fight && no_near_cast {
+    let tan_s = tan(source);
+    let cone_hits = near_cone_hits(position, direction, distance, tan_s, near, lights);
+    if !fight && cone_hits == 0u {
         return 1.0;
     }
-    let room_doors_only = fight && no_near_cast;
+    let room_doors_only = fight && cone_hits == 0u;
     let opaque_room_doors = room_doors_only && near.owner == NO_OWNER;
-    let base_mask = select(
-        select(RAY_CASTERS, RAY_CHARS, near.boxes == 0u),
-        select(
-            select(RAY_WALLS, RAY_WALLS_CHARS, near.boxes == 0u),
-            RAY_ROOM_DOORS,
-            room_doors_only,
-        ),
-        fight,
-    );
+    let base_mask = select(0u, RAY_CHARS, (cone_hits & 1u) != 0u)
+        | select(0u, RAY_PROPS, (cone_hits & 2u) != 0u)
+        | select(0u, RAY_ROOM_DOORS, fight);
     let noise = ray_noise();
     let side = normalize(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(direction.x) > 0.9));
     let across = normalize(cross(direction, side));
@@ -1723,7 +1775,7 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
     for (var s = 0u; s < 2u; s++) {
         let r = select(vec2<f32>(noise.x, noise.y), vec2<f32>(1.0 - noise.x, fract(noise.y + 0.5)), s == 1u);
         let turn = 6.2831853 * r.y;
-        let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan(source));
+        let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan_s);
         let way = direction + offset;
         let length_of_way = max(length(way), 1e-6);
         var toward = way / length_of_way;
@@ -2584,7 +2636,9 @@ fn fitted_visibility(position: vec3<f32>, surface_normal: vec3<f32>, direction: 
     // query declared in a nested block.
     var query: ray_query;
     if shadows.rays != 0u {
-        if !block_rooms && near.count == 0u && near.boxes == 0u {
+        let tan_s = tan(source);
+        let cone_hits = near_cone_hits(position, direction, distance, tan_s, near, 0u);
+        if !block_rooms && cone_hits == 0u {
             return 1.0;
         }
         let noise = ray_noise();
@@ -2596,22 +2650,16 @@ fn fitted_visibility(position: vec3<f32>, surface_normal: vec3<f32>, direction: 
         if block_rooms && trimmed * 1.05 <= RAY_START {
             return 1.0;
         }
-        let room_doors_only = block_rooms && near.count == 0u && near.boxes == 0u;
+        let room_doors_only = block_rooms && cone_hits == 0u;
         let opaque_room_doors = room_doors_only && near.owner == NO_OWNER;
-        let mask = select(
-            select(RAY_CASTERS, RAY_CHARS, near.boxes == 0u),
-            select(
-                select(RAY_WALLS, RAY_WALLS_CHARS, near.boxes == 0u),
-                RAY_ROOM_DOORS,
-                room_doors_only,
-            ),
-            block_rooms,
-        );
+        let mask = select(0u, RAY_CHARS, (cone_hits & 1u) != 0u)
+            | select(0u, RAY_PROPS, (cone_hits & 2u) != 0u)
+            | select(0u, RAY_ROOM_DOORS, block_rooms);
         var vis_sum = 0.0;
         for (var s = 0u; s < 2u; s++) {
             let r = select(vec2<f32>(noise.x, noise.y), vec2<f32>(1.0 - noise.x, fract(noise.y + 0.5)), s == 1u);
             let turn = 6.2831853 * r.y;
-            let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan(source));
+            let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan_s);
             let way = direction + offset;
             let length_of_way = max(length(way), 1e-6);
             let toward = way / length_of_way;
