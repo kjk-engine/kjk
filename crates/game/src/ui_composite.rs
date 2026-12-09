@@ -88,8 +88,9 @@ pub struct UiComposite {
     /// The medpac and stim effect's weights this frame (`stim_fx::Weights::words`):
     /// the cyan vignette, its pulse, the colour split, the lens punch, the
     /// corner blur, the contrast, the highlights' lift, and the seconds into
-    /// the run. All 0 while it does not show.
-    pub stim: [f32; 8],
+    /// the run; then the Force Heal's sparkles and their own seconds, and two
+    /// unused values. All 0 while it does not show.
+    pub stim: [f32; 12],
 }
 
 impl UiComposite {
@@ -119,6 +120,7 @@ impl UiComposite {
         self.vignette > 0.0
             || self.glows.iter().any(|glow| glow[3] > 0.0)
             || self.stim[..7].iter().any(|weight| *weight != 0.0)
+            || self.stim[8] != 0.0
     }
 
     /// The settings as the shaders read them (`ui_over::screens_over`). They
@@ -155,7 +157,7 @@ impl UiComposite {
             vignette: 0.0,
             glow_mask: None,
             glows: [[0.0; 4]; 2],
-            stim: [0.0; 8],
+            stim: [0.0; 12],
         }
     }
 }
@@ -380,10 +382,10 @@ pub(crate) fn settings_buffer(device: &RenderDevice, label: &'static str, size: 
     })
 }
 
-/// Writes `words`, at most 24 of them, into the start of `buffer` as
+/// Writes `words`, at most 28 of them, into the start of `buffer` as
 /// little-endian 32-bit values.
 pub(crate) fn write_words(queue: &RenderQueue, buffer: &Buffer, words: &[u32]) {
-    let mut bytes = [0u8; 96];
+    let mut bytes = [0u8; 112];
     let used = &mut bytes[..words.len() * 4];
     let (chunks, _) = used.as_chunks_mut::<4>();
     for (chunk, word) in chunks.iter_mut().zip(words) {
@@ -443,7 +445,7 @@ fn composite(
     let entry = view_cache
         .entry(view_key)
         .or_insert_with(|| ViewUiCompositeCache {
-            settings_buf: settings_buffer(&device, "ui_composite", 96),
+            settings_buf: settings_buffer(&device, "ui_composite", 112),
             bind_groups: Vec::with_capacity(4),
             still: None,
         });
@@ -505,7 +507,7 @@ fn composite(
     // The screens' settings, the vignette in their eighth value, then the
     // two glows and the medpac and stim effect (`ui_composite.wesl`'s
     // `CompositeSettings`).
-    let mut words = [0.0f32; 24];
+    let mut words = [0.0f32; 28];
     words[..8].copy_from_slice(&composite.settings(composite.vignette));
     words[8..12].copy_from_slice(&glows[0]);
     words[12..16].copy_from_slice(&glows[1]);

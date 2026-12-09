@@ -25,6 +25,9 @@ struct CompositeSettings {
     // x the corner blur (0 to 1), y the contrast boost (0 to 0.08), z the
     // highlights' lift (0 to 1), w seconds into the run.
     stim_b: vec4<f32>,
+    // x the Force Heal's sparkles (0 to 1), y their own seconds, z and w
+    // unused.
+    stim_c: vec4<f32>,
 };
 
 // Both encoded; the screens premultiplied.
@@ -173,7 +176,8 @@ fn stim_clear(p: vec2<f32>) -> f32 {
 }
 
 fn stim_on() -> bool {
-    return any(settings.stim_a != vec4(0.0)) || any(settings.stim_b.xyz != vec3(0.0));
+    return any(settings.stim_a != vec4(0.0)) || any(settings.stim_b.xyz != vec3(0.0))
+        || settings.stim_c.x != 0.0;
 }
 
 // A cheap organic ripple round the screen: a few waves along the angle,
@@ -244,7 +248,68 @@ fn stim_over(rgb_in: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
         + STIM_NOISE_REACH * stim_ripple(p, settings.stim_b.w);
     let k = smoothstep(inner, STIM_OUTER, d) * stim_clear(p);
     let colour = mix(STIM_BLUE, STIM_CYAN, k);
-    return shine(rgb, colour, k * STIM_ALPHA * level);
+    rgb = shine(rgb, colour, k * STIM_ALPHA * level);
+    return sparkles(rgb, p);
+}
+
+// The Force Heal's sparkles (`stim_c`): small cyan-white points that
+// twinkle in the outer band, as KOTOR's Force Heal sparkles round the one it
+// heals. The screen is cut into square cells SPARKLE_CELL tall (a share of
+// the screen's half height). About one cell in three holds a sparkle at a
+// place of its own. Each sparkle shines for SPARKLE_LIFE seconds out of
+// every SPARKLE_EVERY, at a moment of its own, drifting a little toward the middle
+// of the screen as it does. It has a bright core, a soft glow and a faint four-pointed star.
+// None of them shows inside the clear middle (`stim_clear`).
+const SPARKLE_CELL: f32 = 0.11;
+const SPARKLE_SHARE: f32 = 0.35;
+const SPARKLE_LIFE: f32 = 0.28;
+const SPARKLE_EVERY: f32 = 0.6;
+// How far a sparkle drifts toward the middle in its life, as a share of a
+// cell.
+const SPARKLE_DRIFT: f32 = 0.25;
+const SPARKLE_WHITE: vec3<f32> = vec3(0.85, 0.98, 1.0);
+
+fn sparkle_hash(cell: vec2<f32>) -> vec4<f32> {
+    var h = fract(vec4(cell.xyxy) * vec4(0.1031, 0.1030, 0.0973, 0.1099));
+    h += dot(h, h.wzxy + 33.33);
+    return fract((h.xxyz + h.yzzw) * h.zywx);
+}
+
+fn sparkles(rgb: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
+    let level = settings.stim_c.x;
+    let clear = stim_clear(p);
+    if level <= 0.0 || clear <= 0.0 {
+        return rgb;
+    }
+    let size = vec2<f32>(textureDimensions(world));
+    // Square cells: the place across stretched by the screen's shape.
+    let q = vec2(p.x * size.x / max(size.y, 1.0), p.y);
+    let cell = floor(q / SPARKLE_CELL);
+    let h = sparkle_hash(cell + 17.0);
+    if h.x > SPARKLE_SHARE {
+        return rgb;
+    }
+    let age = fract(settings.stim_c.y / SPARKLE_EVERY + h.y) * SPARKLE_EVERY;
+    if age >= SPARKLE_LIFE {
+        return rgb;
+    }
+    let life = age / SPARKLE_LIFE;
+    let twinkle = sin(3.14159265 * life);
+    // Its place in the cell, kept off the cell's sides, moved toward the
+    // middle of the screen as it lives.
+    let start = (cell + vec2(0.3 + 0.4 * h.z, 0.3 + 0.4 * h.w)) * SPARKLE_CELL;
+    let inward = -start / max(length(start), 1e-4);
+    let at = start + inward * SPARKLE_DRIFT * SPARKLE_CELL * life;
+    let d = q - at;
+    let r = length(d);
+    let px = 2.0 / max(size.y, 1.0);
+    let core = exp(-r * r / (2.0 * pow(1.2 * px, 2.0)));
+    let glow = exp(-r * r / (2.0 * pow(4.0 * px, 2.0))) * 0.45;
+    let arms = (exp(-abs(d.x) / (0.7 * px)) * exp(-abs(d.y) / (7.0 * px))
+        + exp(-abs(d.y) / (0.7 * px)) * exp(-abs(d.x) / (7.0 * px))) * 0.35;
+    let k = clamp(core + glow + arms, 0.0, 1.0) * twinkle * level * clear;
+    let colour = mix(STIM_CYAN, SPARKLE_WHITE, core);
+    return shine(rgb, colour, k);
 }
 
 @fragment

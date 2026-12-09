@@ -1764,9 +1764,9 @@ const HEALTH_FX: [Line; 3] = [
         strings::STIM_EFFECT_HELP,
     ),
     ticked_on_by(
-        crate::draw::FORCE_HEAL_EFFECT,
-        strings::FORCE_HEAL_EFFECT,
-        strings::FORCE_HEAL_EFFECT_HELP,
+        crate::draw::FORCE_VIGNETTE,
+        strings::FORCE_VIGNETTE,
+        strings::FORCE_VIGNETTE_HELP,
     ),
 ];
 

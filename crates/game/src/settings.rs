@@ -1119,7 +1119,7 @@ const DEFAULTS: [(&str, &str); 83] = [
     (ui::draw::RETICLE_FIRST_PERSON, "true"),
     (ui::draw::LOW_HEALTH_VIGNETTE, "true"),
     (ui::draw::STIM_EFFECT, "true"),
-    (ui::draw::FORCE_HEAL_EFFECT, "true"),
+    (ui::draw::FORCE_VIGNETTE, "true"),
     (ui::draw::INTERACTION_STEPPING, "true"),
     (ui::draw::INTERACT_RETICLE, "true"),
     (ui::draw::ENEMY_RETICLE, "false"),
@@ -1482,7 +1482,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
         "options_health_fx" => &[
             ui::draw::LOW_HEALTH_VIGNETTE,
             ui::draw::STIM_EFFECT,
-            ui::draw::FORCE_HEAL_EFFECT,
+            ui::draw::FORCE_VIGNETTE,
         ],
         "options_reticle" => &[
             ui::draw::INTERACTION_STEPPING,

@@ -562,15 +562,17 @@ pub fn stim_effect(settings: &std::collections::BTreeMap<String, String>) -> boo
     settings.get(STIM_EFFECT).map(String::as_str) != Some("false")
 }
 
-/// The Health Screen Effects page's "Force Heal Effect": a slow cyan-blue
-/// swell at the screen's edges when a Force Heal lands on the player
-/// (`game::stim_fx`). On unless its setting says `false`.
-pub const FORCE_HEAL_EFFECT: &str = "display.force_heal_effect";
+/// The Health Screen Effects page's "Force Vignette": a slow cyan-blue
+/// swell at the screen's edges when a Force Heal lands on the player, or
+/// when the player casts a Force power on itself (`game::stim_fx`). On
+/// unless its setting says `false`. Its key keeps the name it had when the
+/// toggle was "Force Heal Effect", so a choice saved then still holds.
+pub const FORCE_VIGNETTE: &str = "display.force_heal_effect";
 
-/// Whether "Force Heal Effect" is on in `settings`: on unless its setting
+/// Whether "Force Vignette" is on in `settings`: on unless its setting
 /// says `false`.
-pub fn force_heal_effect(settings: &std::collections::BTreeMap<String, String>) -> bool {
-    settings.get(FORCE_HEAL_EFFECT).map(String::as_str) != Some("false")
+pub fn force_vignette(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(FORCE_VIGNETTE).map(String::as_str) != Some("false")
 }
 
 /// The setting of kjk's Reticle option "Reticle on enemies":

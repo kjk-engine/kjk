@@ -31,7 +31,10 @@
 //! effect of the same cyan-blue: one slow swell of the edge vignette over
 //! `FORCE_DURATION_S`, its ripple drifting slower, the bright parts softly
 //! lifted, and no colour split, lens punch, corner blur or kick of the view
-//! (`force_envelope`). Its own toggle is "Force Heal Effect".
+//! (`force_envelope`). A Force power the player casts on itself (Force
+//! Speed, Force Valor and the like, not one used on others such as Force
+//! Drain) draws the same glow without the sparkles (`buff_envelope`). Both
+//! answer to their own toggle, "Force Vignette".
 //!
 //! The Health Screen Effects page's "Medpac and Stim Effect" turns it off
 //! (`ui::draw::stim_effect`). A run's `dump` writes it (`stim_fx`), and a
@@ -88,6 +91,8 @@ pub(crate) struct Weights {
     pub exposure: f32,
     /// The field of view's kick (degrees).
     pub fov: f32,
+    /// The Force Heal's sparkles round the screen's edges, 0 to 1.
+    pub sparkle: f32,
 }
 
 impl Weights {
@@ -102,6 +107,7 @@ impl Weights {
             contrast: self.contrast * share,
             exposure: self.exposure * share,
             fov: self.fov * share,
+            sparkle: self.sparkle * share,
         }
     }
 
@@ -113,8 +119,10 @@ impl Weights {
 
     /// The composite's eight values (`UiComposite::stim`): the tint, the
     /// pulse, the split, the punch; the blur, the contrast, the lift, and
-    /// `seconds` into the run (for the noise's motion).
-    pub(crate) fn words(&self, seconds: f32) -> [f32; 8] {
+    /// `seconds` into the run (for the noise's motion). Then the sparkles,
+    /// `sparkle_seconds` (their own clock, which keeps running while a broken
+    /// off run fades), and two unused values.
+    pub(crate) fn words(&self, seconds: f32, sparkle_seconds: f32) -> [f32; 12] {
         [
             self.tint,
             self.pulse,
@@ -124,6 +132,10 @@ impl Weights {
             self.contrast,
             self.exposure,
             seconds,
+            self.sparkle,
+            sparkle_seconds,
+            0.0,
+            0.0,
         ]
     }
 }
@@ -196,6 +208,7 @@ pub(crate) fn envelope(t: f32) -> Weights {
         contrast: CONTRAST * attack * decay,
         exposure,
         fov,
+        sparkle: 0.0,
     }
 }
 
@@ -212,6 +225,9 @@ const HEAL_WINDOW_MS: u64 = 600;
 /// up and back down (`sin(πt)^1.5`), its inner edge drawn in as it swells,
 /// the bright parts softly lifted. No colour split, no lens punch, no
 /// corner blur and no kick of the view: the Force calms, it does not jolt.
+/// Small cyan-white sparkles twinkle round the screen's edges with it, as
+/// KOTOR's Force Heal sparkles round the one it heals. They come a little
+/// sooner and stay a little longer than the glow (`sin(πt)^0.8`).
 pub(crate) fn force_envelope(t: f32) -> Weights {
     if !(0.0..1.0).contains(&t) {
         return Weights::default();
@@ -221,7 +237,18 @@ pub(crate) fn force_envelope(t: f32) -> Weights {
         tint: 0.8 * swell,
         pulse: 0.7 * swell,
         exposure: 0.35 * swell,
+        sparkle: (std::f32::consts::PI * t).sin().max(0.0).powf(0.8),
         ..Weights::default()
+    }
+}
+
+/// The weights `t` of the way through the run of a Force power the player
+/// casts on itself: the Force Heal's slow cyan-blue swell (`force_envelope`)
+/// with no sparkles, since the sparkles belong to healing.
+pub(crate) fn buff_envelope(t: f32) -> Weights {
+    Weights {
+        sparkle: 0.0,
+        ..force_envelope(t)
     }
 }
 
@@ -233,13 +260,17 @@ pub(crate) enum Kind {
     Stim,
     /// A Force Heal landing on the player (`force_envelope`).
     ForceHeal,
+    /// A Force power the player casts on itself, such as Force Speed or
+    /// Force Valor: the Force Heal's glow without its sparkles
+    /// (`buff_envelope`).
+    ForceBuff,
 }
 
 impl Kind {
     fn duration(self) -> f32 {
         match self {
             Kind::Stim => DURATION_S,
-            Kind::ForceHeal => FORCE_DURATION_S,
+            Kind::ForceHeal | Kind::ForceBuff => FORCE_DURATION_S,
         }
     }
 
@@ -247,6 +278,7 @@ impl Kind {
         match self {
             Kind::Stim => envelope(t),
             Kind::ForceHeal => force_envelope(t),
+            Kind::ForceBuff => buff_envelope(t),
         }
     }
 
@@ -255,7 +287,7 @@ impl Kind {
     fn ripple(self) -> f32 {
         match self {
             Kind::Stim => 1.0,
-            Kind::ForceHeal => 0.35,
+            Kind::ForceHeal | Kind::ForceBuff => 0.35,
         }
     }
 }
@@ -289,6 +321,13 @@ pub(crate) struct StimFx {
     /// The last Heal cast already taken as landing on the player (sim ms),
     /// so one cast starts one run.
     heal_taken: Option<u64>,
+    /// The last Force power the player cast on itself that was already shown
+    /// (sim ms, `power_fx::HealsCast::buffs`), so one cast starts one run.
+    buff_taken: Option<u64>,
+    /// Seconds since the last run began, for the sparkles' twinkle. It keeps
+    /// running after the run is broken off, so they do not freeze as they
+    /// fade.
+    sparkle_s: f32,
 }
 
 impl StimFx {
@@ -298,6 +337,7 @@ impl StimFx {
         self.run = Some(0.0);
         self.fading = None;
         self.cause = Some(cause);
+        self.sparkle_s = 0.0;
     }
 
     /// The design's `InterruptStimEffect()`: breaks off the run under way at
@@ -331,6 +371,7 @@ impl StimFx {
 
     /// Moves the run on by `seconds`, ending it at its end.
     fn advance(&mut self, seconds: f32) {
+        self.sparkle_s += seconds;
         let duration = self.kind.duration();
         if let Some(run) = self.run.as_mut() {
             *run += seconds;
@@ -347,13 +388,15 @@ impl StimFx {
     }
 
     /// A run's command (`ui stim ...`): `go` starts the medpac and stim
-    /// effect, `force` the Force Heal effect, `interrupt` breaks it off,
+    /// effect, `force` the Force Heal effect, `buff` the glow of a Force
+    /// power cast on oneself, `interrupt` breaks it off,
     /// `hold T` holds the last one started at `T` of the way through (0 to
     /// 1) for a picture, `free` lets it go. False for anything else.
     pub(crate) fn script(&mut self, words: &[&str]) -> bool {
         match words {
             ["go"] => self.trigger("command", Kind::Stim),
             ["force"] => self.trigger("command", Kind::ForceHeal),
+            ["buff"] => self.trigger("command", Kind::ForceBuff),
             ["interrupt"] => self.interrupt_stim_effect(),
             ["hold", share] => match share.parse::<f32>() {
                 Ok(share) => self.held = Some(share.clamp(0.0, 0.999)),
@@ -372,14 +415,16 @@ impl StimFx {
     /// (`items::impact_ms`). A Heal cast (`heal_cast`, sim ms, by anyone:
     /// the player or a companion) with the player's health rising within
     /// `HEAL_WINDOW_MS` of it starts the Force Heal effect when `force_on`;
-    /// a medpac or a stim landing at the same moment is the one shown.
+    /// a medpac or a stim landing at the same moment is the one shown. A
+    /// Force power the player casts on itself (`buff_cast`, sim ms) starts
+    /// the same glow without sparkles when `force_on`.
     /// Health lost while either runs breaks it off.
     fn watch(
         &mut self,
         fighter: &sim::combat::Fighter,
         now_ms: u64,
         (on, force_on): (bool, bool),
-        heal_cast: Option<u64>,
+        (heal_cast, buff_cast): (Option<u64>, Option<u64>),
     ) {
         use sim::combat::items::{Use, use_of};
         let landed = self
@@ -422,6 +467,20 @@ impl StimFx {
         if let Some(cast) = force_heal {
             self.heal_taken = Some(cast);
         }
+        // A Force power the player cast on itself (`buff_cast`) shows the
+        // glow without sparkles. It does not cut short a medpac's, a stim's
+        // or a Force Heal's run already under way. A cast from long ago,
+        // seen first now, is not shown.
+        let buff = buff_cast
+            .filter(|cast| self.buff_taken != Some(*cast))
+            .filter(|cast| now_ms.saturating_sub(*cast) <= HEAL_WINDOW_MS);
+        if let Some(cast) = buff {
+            self.buff_taken = Some(cast);
+            let busy = self.run.is_some() && self.kind != Kind::ForceBuff;
+            if force_on && !busy {
+                self.trigger("force power", Kind::ForceBuff);
+            }
+        }
         self.using = fighter.pack.using;
         self.lands = sim::combat::items::lands_at(&fighter.pack);
         self.seen_ms = now_ms;
@@ -458,15 +517,20 @@ fn run(
         .is_none_or(|ui| ui::draw::stim_effect(&ui.vm.settings));
     let force_on = ui
         .as_deref()
-        .is_none_or(|ui| ui::draw::force_heal_effect(&ui.vm.settings));
+        .is_none_or(|ui| ui::draw::force_vignette(&ui.vm.settings));
     let heal_cast = heals.as_deref().and_then(|heals| heals.last);
     let snapshot = presented.as_deref().map(|presented| presented.0.current());
     let fighter = snapshot.zip(seat.as_deref()).and_then(|(snapshot, seat)| {
         let me = snapshot.standing(seat.0)?;
-        Some((me.fighter?, snapshot.time_ms))
+        let buff_cast = heals
+            .as_deref()
+            .and_then(|heals| heals.buffs.get(&me.id).copied());
+        Some((me.fighter?, snapshot.time_ms, buff_cast))
     });
     match fighter {
-        Some((fighter, now_ms)) => fx.watch(&fighter, now_ms, (on, force_on), heal_cast),
+        Some((fighter, now_ms, buff_cast)) => {
+            fx.watch(&fighter, now_ms, (on, force_on), (heal_cast, buff_cast))
+        }
         None => {
             fx.using = None;
             fx.health = None;
@@ -474,22 +538,26 @@ fn run(
     }
     let kind_on = match fx.kind {
         Kind::Stim => on,
-        Kind::ForceHeal => force_on,
+        Kind::ForceHeal | Kind::ForceBuff => force_on,
     };
     if !kind_on {
         fx.run = None;
         fx.fading = None;
     }
     let seconds = fx.run.unwrap_or(0.0) * fx.kind.ripple();
+    // A held picture twinkles as the run would at that point.
+    let sparkle_seconds = fx
+        .held
+        .map_or(fx.sparkle_s, |share| share * fx.kind.duration());
     let weights = fx.weights();
     fx.advance(time.delta_secs());
     let photo_on = photo
         .as_deref()
         .is_some_and(crate::photo_mode::PhotoMode::is_on);
     let words = if photo_on {
-        [0.0; 8]
+        [0.0; 12]
     } else {
-        weights.words(seconds)
+        weights.words(seconds, sparkle_seconds)
     };
     for mut composite in &mut composites {
         if composite.stim != words {
@@ -559,6 +627,7 @@ pub fn probes() -> sim::probe::Checks {
     ran.advance(DURATION_S + 0.01);
     let landings = landings();
     let healed = force_heals();
+    let buffed = force_buffs();
     let swell_mid = force_envelope(0.5);
     vec![
         (
@@ -626,6 +695,23 @@ pub fn probes() -> sim::probe::Checks {
             ),
         ),
         (
+            "a companion's Heal is heard",
+            crate::power_fx::heals_heard().map(|heard| format!("{heard:?}")),
+        ),
+        (
+            "the powers cast on oneself are heard, and Drain is not",
+            crate::power_fx::buffs_heard().map(|heard| format!("{heard:?}")),
+        ),
+        (
+            "a power cast on oneself shows the glow without sparkles",
+            check(
+                buffed == ["force power", "none", "force heal", "none"]
+                    && buff_envelope(0.5).tint > 0.0
+                    && buff_envelope(0.5).sparkle == 0.0,
+                format!("{buffed:?}"),
+            ),
+        ),
+        (
             "ends after its duration",
             check(
                 ran.run.is_none() && ran.weights().none(),
@@ -652,12 +738,12 @@ fn landings() -> Vec<&'static str> {
     let outcome = |row: u16, broken: bool, on: bool| {
         let mut fx = StimFx::default();
         let mut fighter = begun(row);
-        fx.watch(&fighter, 500, (on, true), None);
+        fx.watch(&fighter, 500, (on, true), (None, None));
         if broken {
             fighter.pack.using = None;
-            fx.watch(&fighter, 600, (on, true), None);
+            fx.watch(&fighter, 600, (on, true), (None, None));
         }
-        fx.watch(&fighter, 700, (on, true), None);
+        fx.watch(&fighter, 700, (on, true), (None, None));
         if fx.run.is_some() {
             fx.cause.unwrap_or("?")
         } else {
@@ -669,11 +755,11 @@ fn landings() -> Vec<&'static str> {
         .unwrap_or(0);
     let mut hurt = StimFx::default();
     let mut fighter = begun(64);
-    hurt.watch(&fighter, 500, (true, true), None);
-    hurt.watch(&fighter, 700, (true, true), None);
+    hurt.watch(&fighter, 500, (true, true), (None, None));
+    hurt.watch(&fighter, 700, (true, true), (None, None));
     hurt.advance(0.1);
     fighter.hp -= 500;
-    hurt.watch(&fighter, 800, (true, true), None);
+    hurt.watch(&fighter, 800, (true, true), (None, None));
     let interrupted = if hurt.run.is_none() && hurt.fading.is_some() {
         "interrupted"
     } else {
@@ -709,21 +795,21 @@ fn force_heals() -> Vec<&'static str> {
     let mut fx = StimFx::default();
     let mut fighter = sim::combat::Fighter::fresh(100, 0);
     fighter.hp = 3000;
-    fx.watch(&fighter, 1000, (true, true), Some(1000));
+    fx.watch(&fighter, 1000, (true, true), (Some(1000), None));
     healed(&mut fighter);
-    fx.watch(&fighter, 1200, (true, true), Some(1000));
+    fx.watch(&fighter, 1200, (true, true), (Some(1000), None));
     out.push(shown(&fx));
     // The same cast again: no new run.
     fx.run = None;
-    fx.watch(&fighter, 1300, (true, true), Some(1000));
+    fx.watch(&fighter, 1300, (true, true), (Some(1000), None));
     out.push(shown(&fx));
     // Health up with no Heal cast.
     let mut fx = StimFx::default();
     let mut fighter = sim::combat::Fighter::fresh(100, 0);
     fighter.hp = 3000;
-    fx.watch(&fighter, 1000, (true, true), None);
+    fx.watch(&fighter, 1000, (true, true), (None, None));
     healed(&mut fighter);
-    fx.watch(&fighter, 1200, (true, true), None);
+    fx.watch(&fighter, 1200, (true, true), (None, None));
     out.push(shown(&fx));
     // A medpac landing (begun at 560, so it lands at 1200) as a Heal lands.
     let mut fx = StimFx::default();
@@ -731,17 +817,55 @@ fn force_heals() -> Vec<&'static str> {
     fighter.hp = 3000;
     fighter.pack.using = Some((64, 2060));
     fighter.pack.last = (64, 560);
-    fx.watch(&fighter, 1000, (true, true), Some(1000));
+    fx.watch(&fighter, 1000, (true, true), (Some(1000), None));
     healed(&mut fighter);
-    fx.watch(&fighter, 1200, (true, true), Some(1000));
+    fx.watch(&fighter, 1200, (true, true), (Some(1000), None));
     out.push(shown(&fx));
     // The effect turned off.
     let mut fx = StimFx::default();
     let mut fighter = sim::combat::Fighter::fresh(100, 0);
     fighter.hp = 3000;
-    fx.watch(&fighter, 1000, (true, false), Some(1000));
+    fx.watch(&fighter, 1000, (true, false), (Some(1000), None));
     healed(&mut fighter);
-    fx.watch(&fighter, 1200, (true, false), Some(1000));
+    fx.watch(&fighter, 1200, (true, false), (Some(1000), None));
+    out.push(shown(&fx));
+    out
+}
+
+/// What `StimFx::watch` makes of a Force power the player casts on itself,
+/// in turn: one cast (its glow shown), the same cast seen again on the next
+/// snapshot (one run a cast), one cast during a Force Heal's run (the Force
+/// Heal's run kept), and one cast with the Force Vignette turned off.
+#[cfg(feature = "probes")]
+fn force_buffs() -> Vec<&'static str> {
+    let shown = |fx: &StimFx| {
+        if fx.run.is_some() {
+            fx.cause.unwrap_or("?")
+        } else {
+            "none"
+        }
+    };
+    let mut out = Vec::new();
+    let fighter = sim::combat::Fighter::fresh(100, 0);
+    // Cast at 1000, seen at 1050.
+    let mut fx = StimFx::default();
+    fx.watch(&fighter, 1000, (true, true), (None, None));
+    fx.watch(&fighter, 1050, (true, true), (None, Some(1000)));
+    out.push(shown(&fx));
+    // The same cast again: no new run.
+    fx.run = None;
+    fx.watch(&fighter, 1100, (true, true), (None, Some(1000)));
+    out.push(shown(&fx));
+    // Cast while a Force Heal runs: the heal's run goes on.
+    let mut fx = StimFx::default();
+    fx.trigger("force heal", Kind::ForceHeal);
+    fx.watch(&fighter, 1000, (true, true), (None, None));
+    fx.watch(&fighter, 1050, (true, true), (None, Some(1000)));
+    out.push(shown(&fx));
+    // The Force Vignette turned off.
+    let mut fx = StimFx::default();
+    fx.watch(&fighter, 1000, (true, false), (None, None));
+    fx.watch(&fighter, 1050, (true, false), (None, Some(1000)));
     out.push(shown(&fx));
     out
 }
