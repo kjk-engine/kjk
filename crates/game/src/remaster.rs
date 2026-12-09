@@ -130,7 +130,9 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         fog_far: get_f32(table, "fog_far"),
         height_fog_density: get_f32(table, "height_fog_density").unwrap_or(0.0).max(0.0),
         height_fog_floor_y: get_f32(table, "height_fog_floor_y").unwrap_or(9.6),
-        water_amount: get_f32(table, "water_amount").unwrap_or(0.0).clamp(0.0, 1.0),
+        water_amount: get_f32(table, "water_amount")
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0),
         emissive_strength: get_f32(table, "emissive_strength").unwrap_or(0.0).max(0.0),
         steam: Vec::new(),
     };
@@ -194,7 +196,9 @@ pub fn room_draw_meshes(
     let path = room_glb_path(&ir.name)?;
     static CACHE: OnceLock<std::sync::Mutex<RoomDrawCache>> = OnceLock::new();
     let key = ir.name.to_ascii_lowercase();
-    let stamp = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+    let stamp = std::fs::metadata(&path)
+        .ok()
+        .and_then(|m| m.modified().ok());
     let cache = CACHE.get_or_init(Default::default);
     if let Ok(cache) = cache.lock()
         && let Some((when, hit)) = cache.get(&key)
@@ -216,7 +220,10 @@ pub fn room_draw_meshes(
             Some(std::sync::Arc::new(meshes))
         }
         Err(why) => {
-            warn!("KJK_REMASTER: {}: {why}; drawing the original room", path.display());
+            warn!(
+                "KJK_REMASTER: {}: {why}; drawing the original room",
+                path.display()
+            );
             None
         }
     };
@@ -259,26 +266,51 @@ fn build_room_draw(
             .get(slot)
             .ok_or_else(|| format!("{}: mesh {slot} out of range", g.name))?;
         if template.skin.is_some() || template.dangly.is_some() || template.referenced {
-            return Err(format!("{}: mesh {slot} is skinned, dangly or referenced", g.name));
+            return Err(format!(
+                "{}: mesh {slot} is skinned, dangly or referenced",
+                g.name
+            ));
         }
-        let (texture, lightmap) = g.material.split_once('|').unwrap_or((g.material.as_str(), ""));
-        if !is_add
-            && (opt(texture) != template.texture || opt(lightmap) != template.lightmap)
-        {
-            return Err(format!("{}: material {} does not match mesh {slot}", g.name, g.material));
+        let (texture, lightmap) = g
+            .material
+            .split_once('|')
+            .unwrap_or((g.material.as_str(), ""));
+        if !is_add && (opt(texture) != template.texture || opt(lightmap) != template.lightmap) {
+            return Err(format!(
+                "{}: material {} does not match mesh {slot}",
+                g.name, g.material
+            ));
         }
         let inv = ir
             .nodes
             .get(template.node)
-            .map_or(asset_odyssey::model::IDENTITY, |node| invert_rigid(&node.world));
+            .map_or(asset_odyssey::model::IDENTITY, |node| {
+                invert_rigid(&node.world)
+            });
         let mut mesh = template.clone();
-        mesh.positions = g.positions.iter().map(|p| transform_point(&inv, *p)).collect();
+        mesh.positions = g
+            .positions
+            .iter()
+            .map(|p| transform_point(&inv, *p))
+            .collect();
         mesh.normals = (0..n)
             .map(|i| transform_dir(&inv, g.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0])))
             .collect();
-        let uv = |src: &[[f32; 2]]| (0..n).map(|i| src.get(i).copied().unwrap_or([0.0; 2])).collect();
-        mesh.uv1 = if template.uv1.is_empty() && !is_add { Vec::new() } else { uv(&g.uv1) };
-        mesh.uv2 = if template.uv2.is_empty() && !is_add { Vec::new() } else { uv(&g.uv2) };
+        let uv = |src: &[[f32; 2]]| {
+            (0..n)
+                .map(|i| src.get(i).copied().unwrap_or([0.0; 2]))
+                .collect()
+        };
+        mesh.uv1 = if template.uv1.is_empty() && !is_add {
+            Vec::new()
+        } else {
+            uv(&g.uv1)
+        };
+        mesh.uv2 = if template.uv2.is_empty() && !is_add {
+            Vec::new()
+        } else {
+            uv(&g.uv2)
+        };
         if template.lightmap.is_some() && !is_add && g.uv2.len() != n {
             return Err(format!("{}: lightmapped mesh without UV2", g.name));
         }
@@ -333,12 +365,9 @@ fn make_steam_texture() -> Image {
             // Soft radial gaussian + wispy multi-lobe cloud modulation so puffs never look like circles.
             let radial = (1.0 - r).clamp(0.0, 1.0);
             let soft = radial * radial * (3.0 - 2.0 * radial);
-            let wisp1 = 0.5
-                + 0.5
-                    * ((fx * 3.1 + fy * 1.7).sin() * (fy * 2.7 - fx * 1.9).cos());
-            let wisp2 = 0.5
-                + 0.5
-                    * ((fx * 6.3 - fy * 4.1 + 1.2).sin() * (fy * 5.2 + fx * 3.8).cos());
+            let wisp1 = 0.5 + 0.5 * ((fx * 3.1 + fy * 1.7).sin() * (fy * 2.7 - fx * 1.9).cos());
+            let wisp2 =
+                0.5 + 0.5 * ((fx * 6.3 - fy * 4.1 + 1.2).sin() * (fy * 5.2 + fx * 3.8).cos());
             let cloud = soft * (0.58 + 0.28 * wisp1 + 0.14 * wisp2);
             let a = (cloud.clamp(0.0, 1.0) * 255.0).round() as u8;
             let idx = ((y * SIZE + x) * 4) as usize;
@@ -522,7 +551,8 @@ fn animate_remaster_steam(
         let cycle = (puff.phase + t * (puff.speed / puff.height.max(1.0))).fract();
         let rise = cycle * puff.height;
         let drift_x = (t * 0.35 + puff.sway_seed).sin() * puff.radius * (0.28 + 0.55 * cycle);
-        let drift_z = (t * 0.29 + puff.sway_seed * 1.37).cos() * puff.radius * (0.28 + 0.55 * cycle);
+        let drift_z =
+            (t * 0.29 + puff.sway_seed * 1.37).cos() * puff.radius * (0.28 + 0.55 * cycle);
         let pos = puff.origin_bevy + Vec3::new(drift_x, rise, drift_z);
         let scale = puff.radius * (1.25 + 1.85 * cycle);
         // Smooth fade in at base (0..0.18) and smooth fade out at top (0.60..1.0).
@@ -554,7 +584,9 @@ impl Plugin for RemasterPlugin {
         if !is_active() {
             return;
         }
-        app.init_resource::<RemasterSteamAssets>()
-            .add_systems(Update, (apply_remaster_on_scene, animate_remaster_steam).chain());
+        app.init_resource::<RemasterSteamAssets>().add_systems(
+            Update,
+            (apply_remaster_on_scene, animate_remaster_steam).chain(),
+        );
     }
 }

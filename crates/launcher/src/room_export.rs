@@ -14,7 +14,13 @@ use kjk_game::{remaster_glb, viewer};
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
-pub fn run(discovery: &Discovery, game: &str, module: &str, rooms: &[String], out: Option<PathBuf>) -> ExitCode {
+pub fn run(
+    discovery: &Discovery,
+    game: &str,
+    module: &str,
+    rooms: &[String],
+    out: Option<PathBuf>,
+) -> ExitCode {
     match export(discovery, game, module, rooms, out) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
@@ -24,7 +30,13 @@ pub fn run(discovery: &Discovery, game: &str, module: &str, rooms: &[String], ou
     }
 }
 
-fn export(discovery: &Discovery, game: &str, module: &str, rooms: &[String], out: Option<PathBuf>) -> Result<(), String> {
+fn export(
+    discovery: &Discovery,
+    game: &str,
+    module: &str,
+    rooms: &[String],
+    out: Option<PathBuf>,
+) -> Result<(), String> {
     let game = Game::from_key(game)
         .filter(|game| *game != Game::JediAcademy)
         .ok_or("use k1 or tsl")?;
@@ -32,16 +44,27 @@ fn export(discovery: &Discovery, game: &str, module: &str, rooms: &[String], out
         .get(game)
         .ok_or_else(|| format!("{}: not found (set {})", game.key(), game.env_var()))?;
     let index = DirIndex::of_install(install).map_err(|e| e.to_string())?;
-    let resolver = Resolver::open(game, &index, Some(module), TextureQuality::High).map_err(|e| e.to_string())?;
-    let built = ModuleIr::build(module, &ResolverSource(&resolver)).map_err(|e| format!("{module}: {e:?}"))?;
-    let all: Vec<_> = built.areas.iter().flat_map(|area| area.rooms.iter()).collect();
+    let resolver = Resolver::open(game, &index, Some(module), TextureQuality::High)
+        .map_err(|e| e.to_string())?;
+    let built = ModuleIr::build(module, &ResolverSource(&resolver))
+        .map_err(|e| format!("{module}: {e:?}"))?;
+    let all: Vec<_> = built
+        .areas
+        .iter()
+        .flat_map(|area| area.rooms.iter())
+        .collect();
     let wanted: Vec<String> = if rooms.is_empty() {
-        all.iter().map(|room| room.model.to_ascii_lowercase()).collect()
+        all.iter()
+            .map(|room| room.model.to_ascii_lowercase())
+            .collect()
     } else {
         rooms.iter().map(|r| r.to_ascii_lowercase()).collect()
     };
     let out = out.unwrap_or_else(|| kjk_game::runtime::artifacts().join("rooms"));
-    let single_file = wanted.len() == 1 && out.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb"));
+    let single_file = wanted.len() == 1
+        && out
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("glb"));
     for name in &wanted {
         let room = all
             .iter()
@@ -50,10 +73,17 @@ fn export(discovery: &Discovery, game: &str, module: &str, rooms: &[String], out
         let (ir, walk) = viewer::room_for_export(&resolver, &room.model)?;
         let ir = ir.ok_or_else(|| format!("{name}: model missing"))?;
         let (bytes, manifest) = remaster_glb::export_room(&ir, &walk, room.position);
-        let path = if single_file { out.clone() } else { out.join(format!("{name}.glb")) };
+        let path = if single_file {
+            out.clone()
+        } else {
+            out.join(format!("{name}.glb"))
+        };
         write(&path, &bytes)?;
         let json_path = path.with_extension("json");
-        write(&json_path, &serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?)?;
+        write(
+            &json_path,
+            &serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+        )?;
         outln!(
             "{name}: {} meshes, {} triangles (cap {}), {} walkmesh triangles, offset {:?}, floor delta {}",
             ir.meshes.len(),
@@ -61,7 +91,8 @@ fn export(discovery: &Discovery, game: &str, module: &str, rooms: &[String], out
             manifest["tri_cap"],
             manifest["walk_tris"],
             room.position,
-            floor_delta(&ir, &walk, room.position).map_or("n/a".to_string(), |d| format!("{d:.3} m")),
+            floor_delta(&ir, &walk, room.position)
+                .map_or("n/a".to_string(), |d| format!("{d:.3} m")),
         );
         outln!("  {}", path.display());
         outln!("  {}", json_path.display());
@@ -90,13 +121,22 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// Median vertical gap between walkmesh vertices (moved into model space)
 /// and the nearest drawn vertex straight above or below: catches an offset bug.
-fn floor_delta(ir: &asset_odyssey::model::ModelIr, walk: &[[[f32; 3]; 3]], offset: [f32; 3]) -> Option<f32> {
+fn floor_delta(
+    ir: &asset_odyssey::model::ModelIr,
+    walk: &[[[f32; 3]; 3]],
+    offset: [f32; 3],
+) -> Option<f32> {
     let drawn: Vec<[f32; 3]> = ir
         .meshes
         .iter()
         .flat_map(|mesh| {
-            let world = ir.nodes.get(mesh.node).map_or(asset_odyssey::model::IDENTITY, |n| n.world);
-            mesh.positions.iter().map(move |p| remaster_glb::transform_point(&world, *p))
+            let world = ir
+                .nodes
+                .get(mesh.node)
+                .map_or(asset_odyssey::model::IDENTITY, |n| n.world);
+            mesh.positions
+                .iter()
+                .map(move |p| remaster_glb::transform_point(&world, *p))
         })
         .collect();
     let mut gaps: Vec<f32> = walk

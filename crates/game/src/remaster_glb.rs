@@ -59,8 +59,12 @@ pub fn write_glb(meshes: &[GlbMesh], asset_extras: Value) -> Vec<u8> {
         let normals: Vec<[f32; 3]> = (0..n)
             .map(|i| mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]))
             .collect();
-        let uv1: Vec<[f32; 2]> = (0..n).map(|i| mesh.uv1.get(i).copied().unwrap_or([0.0; 2])).collect();
-        let uv2: Vec<[f32; 2]> = (0..n).map(|i| mesh.uv2.get(i).copied().unwrap_or([0.0; 2])).collect();
+        let uv1: Vec<[f32; 2]> = (0..n)
+            .map(|i| mesh.uv1.get(i).copied().unwrap_or([0.0; 2]))
+            .collect();
+        let uv2: Vec<[f32; 2]> = (0..n)
+            .map(|i| mesh.uv2.get(i).copied().unwrap_or([0.0; 2]))
+            .collect();
         let mut min = [f32::MAX; 3];
         let mut max = [f32::MIN; 3];
         for p in &mesh.positions {
@@ -73,27 +77,44 @@ pub fn write_glb(meshes: &[GlbMesh], asset_extras: Value) -> Vec<u8> {
             min = [0.0; 3];
             max = [0.0; 3];
         }
-        let mut accessor = |bin: &mut Vec<u8>, data: Vec<f32>, kind: &str, extra: Option<(Value, Value)>| {
-            let start = bin.len();
-            push_f32s(bin, data.into_iter());
-            let v = view(bin, start, 34962);
-            let mut a = json!({"bufferView": v, "componentType": 5126, "count": n, "type": kind});
-            if let Some((lo, hi)) = extra {
-                a["min"] = lo;
-                a["max"] = hi;
-            }
-            accessors.push(a);
-            accessors.len() - 1
-        };
+        let mut accessor =
+            |bin: &mut Vec<u8>, data: Vec<f32>, kind: &str, extra: Option<(Value, Value)>| {
+                let start = bin.len();
+                push_f32s(bin, data.into_iter());
+                let v = view(bin, start, 34962);
+                let mut a =
+                    json!({"bufferView": v, "componentType": 5126, "count": n, "type": kind});
+                if let Some((lo, hi)) = extra {
+                    a["min"] = lo;
+                    a["max"] = hi;
+                }
+                accessors.push(a);
+                accessors.len() - 1
+            };
         let pos = accessor(
             &mut bin,
             mesh.positions.iter().flatten().copied().collect(),
             "VEC3",
             Some((json!(min), json!(max))),
         );
-        let nor = accessor(&mut bin, normals.iter().flatten().copied().collect(), "VEC3", None);
-        let t0 = accessor(&mut bin, uv1.iter().flatten().copied().collect(), "VEC2", None);
-        let t1 = accessor(&mut bin, uv2.iter().flatten().copied().collect(), "VEC2", None);
+        let nor = accessor(
+            &mut bin,
+            normals.iter().flatten().copied().collect(),
+            "VEC3",
+            None,
+        );
+        let t0 = accessor(
+            &mut bin,
+            uv1.iter().flatten().copied().collect(),
+            "VEC2",
+            None,
+        );
+        let t1 = accessor(
+            &mut bin,
+            uv2.iter().flatten().copied().collect(),
+            "VEC2",
+            None,
+        );
         let start = bin.len();
         for i in &mesh.indices {
             bin.extend_from_slice(&i.to_le_bytes());
@@ -165,20 +186,26 @@ fn read_accessor(doc: &Value, bin: &[u8], index: usize, width: usize) -> Result<
     let acc = &doc["accessors"][index];
     let count = acc["count"].as_u64().ok_or("glb: accessor without count")? as usize;
     let ctype = acc["componentType"].as_u64().unwrap_or(5126);
-    let view = &doc["bufferViews"][acc["bufferView"].as_u64().ok_or("glb: sparse accessor")? as usize];
+    let view =
+        &doc["bufferViews"][acc["bufferView"].as_u64().ok_or("glb: sparse accessor")? as usize];
     let size = match ctype {
         5126 | 5125 => 4,
         5123 | 5122 => 2,
         5121 | 5120 => 1,
         other => return Err(format!("glb: component type {other}")),
     };
-    let base = view["byteOffset"].as_u64().unwrap_or(0) as usize + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
-    let stride = view["byteStride"].as_u64().map_or(size * width, |s| s as usize);
+    let base = view["byteOffset"].as_u64().unwrap_or(0) as usize
+        + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let stride = view["byteStride"]
+        .as_u64()
+        .map_or(size * width, |s| s as usize);
     let mut out = Vec::with_capacity(count * width);
     for row in 0..count {
         for k in 0..width {
             let at = base + row * stride + k * size;
-            let b = bin.get(at..at + size).ok_or("glb: accessor out of buffer")?;
+            let b = bin
+                .get(at..at + size)
+                .ok_or("glb: accessor out of buffer")?;
             out.push(match ctype {
                 5126 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
                 5125 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
@@ -206,7 +233,9 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
     let bin_at = 20 + json_len;
     let bin: &[u8] = if bytes.len() >= bin_at + 8 && u32_at(bytes, bin_at + 4)? == CHUNK_BIN {
         let len = u32_at(bytes, bin_at)? as usize;
-        bytes.get(bin_at + 8..bin_at + 8 + len).ok_or("glb: truncated BIN")?
+        bytes
+            .get(bin_at + 8..bin_at + 8 + len)
+            .ok_or("glb: truncated BIN")?
     } else {
         &[]
     };
@@ -228,7 +257,11 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
         let name = mesh["name"]
             .as_str()
             .map(str::to_string)
-            .or_else(|| node_extras.get(&mi).and_then(|(_, n)| n.as_str().map(str::to_string)))
+            .or_else(|| {
+                node_extras
+                    .get(&mi)
+                    .and_then(|(_, n)| n.as_str().map(str::to_string))
+            })
             .unwrap_or_else(String::new);
         for prim in mesh["primitives"].as_array().into_iter().flatten() {
             if prim["mode"].as_u64().unwrap_or(4) != 4 {
@@ -239,10 +272,18 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
             let pos = read_accessor(&doc, bin, pos_i, 3)?;
             let n = pos.len() / 3;
             let vec3 = |v: Vec<f64>| -> Vec<[f32; 3]> {
-                v.as_chunks::<3>().0.iter().map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).collect()
+                v.as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32])
+                    .collect()
             };
             let vec2 = |v: Vec<f64>| -> Vec<[f32; 2]> {
-                v.as_chunks::<2>().0.iter().map(|c| [c[0] as f32, c[1] as f32]).collect()
+                v.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| [c[0] as f32, c[1] as f32])
+                    .collect()
             };
             let opt = |key: &str, width: usize| -> Result<Vec<f64>, String> {
                 match attrs[key].as_u64() {
@@ -251,7 +292,10 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
                 }
             };
             let indices: Vec<u32> = match prim["indices"].as_u64() {
-                Some(i) => read_accessor(&doc, bin, i as usize, 1)?.into_iter().map(|v| v as u32).collect(),
+                Some(i) => read_accessor(&doc, bin, i as usize, 1)?
+                    .into_iter()
+                    .map(|v| v as u32)
+                    .collect(),
                 None => (0..n as u32).collect(),
             };
             let material = prim["material"]
@@ -283,7 +327,11 @@ pub fn transform_point(m: &Matrix, p: [f32; 3]) -> [f32; 3] {
 pub fn transform_dir(m: &Matrix, d: [f32; 3]) -> [f32; 3] {
     let v = [0, 1, 2].map(|r| m[r][0] * d[0] + m[r][1] * d[1] + m[r][2] * d[2]);
     let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if len > 1e-12 { v.map(|c| c / len) } else { [0.0, 0.0, 1.0] }
+    if len > 1e-12 {
+        v.map(|c| c / len)
+    } else {
+        [0.0, 0.0, 1.0]
+    }
 }
 
 /// `texture|lightmap` for a mesh.
@@ -294,7 +342,11 @@ pub fn material_name(texture: Option<&str>, lightmap: Option<&str>) -> String {
 /// Builds the export `.glb` and its manifest for one room: every drawable
 /// mesh in model space, plus a `WALKMESH` mesh from the room's walkable
 /// faces (given in world space, moved into model space by `offset`).
-pub fn export_room(ir: &ModelIr, walk_world: &[[[f32; 3]; 3]], offset: [f32; 3]) -> (Vec<u8>, Value) {
+pub fn export_room(
+    ir: &ModelIr,
+    walk_world: &[[[f32; 3]; 3]],
+    offset: [f32; 3],
+) -> (Vec<u8>, Value) {
     let mut meshes = Vec::new();
     let mut manifest = Vec::new();
     let mut total_tris = 0usize;
@@ -302,8 +354,16 @@ pub fn export_room(ir: &ModelIr, walk_world: &[[[f32; 3]; 3]], offset: [f32; 3])
         let node = ir.nodes.get(mesh.node);
         let world = node.map_or(asset_odyssey::model::IDENTITY, |n| n.world);
         let node_name = node.map_or("", |n| n.name.as_str());
-        let positions: Vec<[f32; 3]> = mesh.positions.iter().map(|p| transform_point(&world, *p)).collect();
-        let normals: Vec<[f32; 3]> = mesh.normals.iter().map(|d| transform_dir(&world, *d)).collect();
+        let positions: Vec<[f32; 3]> = mesh
+            .positions
+            .iter()
+            .map(|p| transform_point(&world, *p))
+            .collect();
+        let normals: Vec<[f32; 3]> = mesh
+            .normals
+            .iter()
+            .map(|d| transform_dir(&world, *d))
+            .collect();
         let tris = mesh.indices.len() / 3;
         total_tris += tris;
         let mut min = [f32::MAX; 3];
@@ -358,11 +418,16 @@ pub fn export_room(ir: &ModelIr, walk_world: &[[[f32; 3]; 3]], offset: [f32; 3])
         let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
         let n = transform_dir(
             &asset_odyssey::model::IDENTITY,
-            [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]],
+            [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ],
         );
         for p in tri {
             walk.indices.push(walk.positions.len() as u32);
-            walk.positions.push([p[0] - offset[0], p[1] - offset[1], p[2] - offset[2]]);
+            walk.positions
+                .push([p[0] - offset[0], p[1] - offset[1], p[2] - offset[2]]);
             walk.normals.push(n);
         }
     }

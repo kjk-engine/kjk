@@ -32,11 +32,11 @@ pub mod probes;
 mod report_verbs;
 mod resources;
 pub mod rig_measure;
+mod room_export;
 mod rules_page;
 mod run_folder;
 mod show;
 mod texture_export;
-mod room_export;
 
 /// Declares modules built only with the `probes` feature.
 macro_rules! probes {

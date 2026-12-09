@@ -5882,13 +5882,15 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                     ssr_refl = clamp(puddle_mask * pd_fresnel * 0.86, 0.0, 0.84);
                 }
             } else if (params.flags & HAS_PBR_RM) != 0u || pbr.shiny > 0.22 || pbr.metalness > 0.25 {
-                ssr_refl = clamp(max(pbr.shiny, pbr.metalness * 0.85), 0.0, 0.85);
+                ssr_refl = clamp(max(pbr.shiny, pbr.metalness * 0.85), 0.0, 1.0);
             } else if pbr.roughness < 0.34 {
                 ssr_refl = clamp((0.34 - pbr.roughness) * 1.45, 0.0, 0.36);
             }
             if pbr.roughness < 0.34 && ssr_refl > 0.14 {
-                let r_bin = u32(clamp(round((pbr.roughness / 0.52) * 15.0), 1.0, 15.0));
-                let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, 14.0));
+                let r_min = select(0.0, 1.0, puddle_deck > 0.1);
+                let s_max = select(15.0, 14.0, puddle_deck > 0.1);
+                let r_bin = u32(clamp(round((pbr.roughness / 0.52) * 15.0), r_min, 15.0));
+                let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, s_max));
                 alpha = 2.0 + f32(r_bin * 16u + s_bin);
             } else {
                 alpha = 1.0;

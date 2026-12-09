@@ -4419,10 +4419,7 @@ pub type RoomExport = (Option<ModelIr>, Vec<[[f32; 3]; 3]>);
 
 /// A room as `module_scene` builds it (same mesh order), with its walkable
 /// walkmesh faces in world space: what `kjk export-room` writes.
-pub fn room_for_export(
-    resolver: &Resolver,
-    room: &str,
-) -> Result<RoomExport, String> {
+pub fn room_for_export(resolver: &Resolver, room: &str) -> Result<RoomExport, String> {
     let ir = parsed_or_left_out_arc(resolver, room).map(|parsed| ModelIr::from_model(&parsed));
     let walkable = walkable_surfaces(resolver);
     Ok((ir, floor(resolver, room, &walkable)?))

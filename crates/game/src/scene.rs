@@ -2376,8 +2376,9 @@ impl<'t> Spawner<'t> {
         } else {
             None
         };
-        let draw: &[asset_odyssey::model::MeshIr] =
-            remastered.as_deref().map_or(&placed.ir.meshes, |m| m.as_slice());
+        let draw: &[asset_odyssey::model::MeshIr] = remastered
+            .as_deref()
+            .map_or(&placed.ir.meshes, |m| m.as_slice());
         for (part_index, part) in draw.iter().enumerate() {
             // The mesh's baked light, where the bake gave every vertex one.
             // The bake lit the mesh with its long triangles split
@@ -2846,27 +2847,32 @@ impl<'t> Spawner<'t> {
                         let companion = format!("{name}{}", crate::viewer::DIR_LIGHTMAP_SUFFIX);
                         textures.get(companion.as_str()).cloned()
                     });
-                    let (emissive_handle, emissive_strength, remaster_water, remaster_hf_density, remaster_hf_y) =
-                        if let Some(ref look) = self.remaster {
-                            let em = texture.and_then(|name| {
-                                let companion = format!("{}_e", name.to_ascii_lowercase());
-                                textures.get(companion.as_str()).cloned()
-                            });
-                            let w = if is_room && water_opt.is_none() {
-                                look.water_amount
-                            } else {
-                                0.0
-                            };
-                            (
-                                em,
-                                look.emissive_strength,
-                                w,
-                                look.height_fog_density,
-                                look.height_fog_floor_y,
-                            )
+                    let (
+                        emissive_handle,
+                        emissive_strength,
+                        remaster_water,
+                        remaster_hf_density,
+                        remaster_hf_y,
+                    ) = if let Some(ref look) = self.remaster {
+                        let em = texture.and_then(|name| {
+                            let companion = format!("{}_e", name.to_ascii_lowercase());
+                            textures.get(companion.as_str()).cloned()
+                        });
+                        let w = if is_room && water_opt.is_none() {
+                            look.water_amount
                         } else {
-                            (None, 0.0, 0.0, 0.0, 0.0)
+                            0.0
                         };
+                        (
+                            em,
+                            look.emissive_strength,
+                            w,
+                            look.height_fog_density,
+                            look.height_fog_floor_y,
+                        )
+                    } else {
+                        (None, 0.0, 0.0, 0.0, 0.0)
+                    };
                     let diffuse_handle = if enhanced && surface == Surface::Cutout {
                         cutout_diffuse.clone().or_else(|| handle(texture))
                     } else {
@@ -3657,12 +3663,7 @@ pub(crate) fn spawn_scene(
         }
         area_light.fog = Some(fog);
     }
-    let mut spawner = Spawner::sharing(
-        &loaded.textures,
-        area_light,
-        images,
-        &loaded.images,
-    );
+    let mut spawner = Spawner::sharing(&loaded.textures, area_light, images, &loaded.images);
     spawner.remaster = remaster_look;
     spawner.in_scene_textures = true;
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
