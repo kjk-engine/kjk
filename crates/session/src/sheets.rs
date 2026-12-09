@@ -378,7 +378,9 @@ fn body(tables: &mut Tables, row: usize, bag: u8, walk_rate: Option<i64>) -> sim
         .unwrap_or(usize::from(movement));
     let mut speed = |column: &str| tables.float("creaturespeed", speeds, column).unwrap_or(0.0);
     let (walk_mps, run_mps) = (speed("walkrate"), speed("runrate"));
-    let head_arc_h = tables.float("appearance", row, "head_arc_h").unwrap_or(0.0);
+    let head_arc_h = (tables.table("appearance")).map_or(0.0, |appearances| {
+        asset_odyssey::creature::head_arc_h(&appearances, row)
+    });
     let looks = tables
         .int("bodybag", usize::from(bag), "appearance")
         .is_some();

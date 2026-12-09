@@ -1672,7 +1672,8 @@ impl Library {
     }
 
     /// How far (degrees) the head of a body of `appearance.2da` row
-    /// `appearance` turns from it; 0 for a row it doesn't know.
+    /// `appearance` turns from it; 0 for a row it doesn't know, and for a
+    /// row whose `headtrack` is 0 (`asset_odyssey::creature::head_arc_h`).
     pub fn head_arc(&self, appearance: u16) -> f32 {
         self.head_arcs
             .get(usize::from(appearance))
