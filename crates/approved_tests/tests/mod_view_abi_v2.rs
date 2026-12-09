@@ -192,6 +192,7 @@ fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
             global_los_used: None,
             components: BTreeMap::new(),
             notices: Vec::new(),
+            ..ViewFrameInput::default()
         })
     };
 

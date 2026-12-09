@@ -4,6 +4,9 @@
 //!
 //! These tests need no game data and no features.
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
 use fmt_odyssey::gui::{Control, Gui};
 use mod_abi::view::{
     MAX_BUS_KEYS_PER_MOD, MAX_CAMERA_RIG_RADIUS_M, MAX_CURSOR_ICON_BYTES, MAX_UI_EVENT_ID_BYTES,
@@ -11,14 +14,22 @@ use mod_abi::view::{
     cursor_mode, frame_flags, imports, min_view_abi_for_import, pick_kind, pick_object_kind,
     screen_flags, view_abi_supported,
 };
-use session::combat_mode::{set_mode_actions, switch_mode_actions};
+use session::combat_mode::{
+    StealthToggleLatch, apply_ui_mod_settings, decode_mod_combat_log_notice,
+    decode_mod_floating_feedback_notice, format_mod_combat_log, format_mod_floating_feedback,
+    set_mode_actions, switch_mode_actions,
+};
 use session::view_rig::{
-    CameraRig, CursorContext, CursorOwner, GroundHit, PickTarget, RigInput, ViewCamera,
-    apply_rig_camera, crosshair_hidden, cursor_owner, mod_cursor_free, pick_world, rmb_orbits,
-    within_radius,
+    CameraRig, ClassicControlsInput, ControlsPreset, CursorContext, CursorOwner, GroundHit,
+    PickTarget, RigInput, ViewCamera, apply_rig_camera, crosshair_hidden, cursor_owner,
+    cycle_hostile_target, mod_cursor_free, pick_world, resolve_controls, rmb_orbits, within_radius,
 };
 use sim::action::Action;
-use sim::hooks::{NO_ID, SimModeSpec};
+use sim::hooks::{
+    HookKey, Hooks, MOD_NOTICE_TAG_COMBAT_LOG, MOD_NOTICE_TAG_FLOATING_FEEDBACK, NO_ID,
+    SimCmdEmitCombatLog, SimCmdEmitFloatingFeedback, SimModeSpec, SimSettingValue, ValidatedSimCmd,
+    combat_log_category, feedback_kind,
+};
 use ui::bus::{
     BusValue, HudAction, MAX_MOD_BUS_KEYS, MODE_ACTIVE_KEY, UiAction, UiDataBus, UiEventKind,
     mode_active_key, parse_ui_action,
@@ -27,12 +38,12 @@ use ui::layout_files;
 use ui::paint::ControlState;
 use ui::screens::combat_options::{
     CLICK_TO_MOVE_KEY, COMBAT_MODE_KEY, CONTROLS_PRESET_KEY, COOP_UNPAUSE_KEY, CombatChoice,
-    click_to_move, combat_choice, combat_choice_settings, combat_choices, controls_preset,
-    coop_unpause, mod_setting_key, parse_mod_settings,
+    CombatOptions, click_to_move, combat_choice, combat_choice_settings, combat_choices,
+    controls_preset, coop_unpause, mod_setting_key,
 };
 use ui::screens::hud;
 use ui::tokens::UiTokens;
-use ui::vm::{CombatModeView, ModSettingKind, ViewModel};
+use ui::vm::{CombatModeView, ModSettingKind, ModSettingView, ModSettingsView, ViewModel};
 
 /// Builds a one-layout GUI from layout TOML, or the parse error.
 fn layout(toml: &str) -> Result<Gui, String> {
@@ -910,87 +921,619 @@ fn options_combat_rows() {
     assert_eq!(mod_setting_key("Kotor", "speed"), "modset.kotor.speed");
 }
 
-/// A mod's own options from the `[settings.<key>]` tables of its mod.toml.
+/// A mod's own options from PR 5.2's real `ModManifest::settings` -> Options ->
+/// `SimWorld::mod_settings()` sync so ABI v7 `read_mod_setting` sees live Options edits.
 #[test]
-fn mod_settings_tables() {
-    let parsed = parse_mod_settings(
+fn mod_settings_manifest_options_and_sim_world_sync() {
+    let manifest = record::ModManifest::from_toml(
         r#"
 [mod]
-id = "kotor"
+id = "kotor.rtwp"
+name = "Classic KOTOR"
+version = "0.1.0"
+game = "k1"
+engine_api = "0.3"
+
+[capabilities]
+wasm = true
+sim_replace = true
+
+[wasm]
+module = "rtwp.wasm"
+
+[wasm.hooks]
+kjk_combat_tick = 0
+
+[sim]
+replaces = ["combat.action"]
+switchable = true
+mode_title = "Classic KOTOR (RTwP)"
 
 [settings.auto_pause]
-type = "bool"
-title = "Auto Pause"
+kind = "bool"
+label = "Auto Pause"
+help = "Pause when an enemy is sighted."
 default = true
 
 [settings.difficulty]
-type = "enum"
-values = ["easy", { value = "hard", title = "Hard" }]
-default = "hard"
+kind = "choice"
+label = "Ruleset"
+choices = ["k1", "tsl"]
+default = "k1"
 
-[settings.rounds]
-type = "int"
-min = 1
-max = 9
-step = 2
+[settings.round_ms]
+kind = "int"
+label = "Round Length"
+default = 3000
+
+[settings.scale]
+kind = "float"
+label = "Damage Scale"
+default = 1.5
+
+[settings.profile_tag]
+kind = "string"
+label = "Profile Tag"
+default = "classic"
 "#,
     )
-    .expect("valid settings");
-    let kinds: Vec<(&str, &str, ModSettingKind)> = (parsed.iter())
-        .map(|setting| {
-            (
-                setting.key.as_str(),
-                setting.title.as_str(),
-                setting.kind.clone(),
-            )
-        })
+    .expect("valid manifest with PR 5.2 [settings.*]");
+    assert_eq!(manifest.settings.len(), 5);
+
+    let solved = vec![record::SolvedMod {
+        manifest: manifest.clone(),
+        root: std::path::PathBuf::from("mods/kotor-rtwp"),
+        profile_index: Some(0),
+    }];
+    let defaults = session::mod_hooks::resolve_settings_with_indices(&solved, &[(0, 0)]);
+    assert_eq!(defaults.len(), 5);
+
+    // Build CombatOptions rows from the manifest specs and exercise live toggling
+    // on the Options screen.
+    let mut vm = ViewModel::default();
+    vm.combat.mod_settings.push(ModSettingsView {
+        mod_id: manifest.id.clone(),
+        title: manifest.name.clone(),
+        settings: manifest
+            .settings
+            .iter()
+            .map(|s| ModSettingView {
+                key: s.key.clone(),
+                title: s.label.clone(),
+                help: s.description.clone(),
+                kind: match (s.kind, &s.default) {
+                    (record::ModSettingKind::Bool, record::ModSettingValue::Bool(d)) => {
+                        ModSettingKind::Bool { default: *d }
+                    }
+                    (record::ModSettingKind::Choice, record::ModSettingValue::Choice(d)) => {
+                        ModSettingKind::Enum {
+                            values: s.choices.iter().map(|c| (c.clone(), c.clone())).collect(),
+                            default: d.clone(),
+                        }
+                    }
+                    (record::ModSettingKind::Int, record::ModSettingValue::Int(d)) => {
+                        ModSettingKind::Int {
+                            min: i64::from(i32::MIN),
+                            max: i64::from(i32::MAX),
+                            step: 1,
+                            default: i64::from(*d),
+                        }
+                    }
+                    (record::ModSettingKind::Float, v) => ModSettingKind::Float {
+                        default: v.as_f32().unwrap_or(0.0),
+                        step: 0.25,
+                    },
+                    (record::ModSettingKind::String, record::ModSettingValue::String(d)) => {
+                        ModSettingKind::Text { default: d.clone() }
+                    }
+                    _ => ModSettingKind::Bool { default: false },
+                },
+            })
+            .collect(),
+    });
+    // Row indices: 0 Combat Mode, 1 Controls Preset, 2 Click-to-Move, 3 Co-op Unpause,
+    // 4 Heading, 5 auto_pause (bool), 6 difficulty (choice), 7 round_ms (int),
+    // 8 scale (float), 9 profile_tag (text).
+    let mut screen = CombatOptions::default();
+    let mut intents = Vec::new();
+    use ui::screen::Screen as _;
+    screen.row("LB_OPTIONS", 5, &vm, &mut intents);
+    screen.row("LB_OPTIONS", 6, &vm, &mut intents);
+    screen.row("LB_OPTIONS", 7, &vm, &mut intents);
+    screen.row("LB_OPTIONS", 8, &vm, &mut intents);
+    for intent in intents {
+        if let ui::intent::Intent::Setting(k, v) = intent {
+            vm.settings.insert(k, v);
+        }
+    }
+    assert_eq!(
+        vm.settings
+            .get(&mod_setting_key("kotor.rtwp", "auto_pause"))
+            .map(String::as_str),
+        Some("false")
+    );
+    assert_eq!(
+        vm.settings
+            .get(&mod_setting_key("kotor.rtwp", "difficulty"))
+            .map(String::as_str),
+        Some("tsl")
+    );
+    assert_eq!(
+        vm.settings
+            .get(&mod_setting_key("kotor.rtwp", "round_ms"))
+            .map(String::as_str),
+        Some("3001")
+    );
+    assert_eq!(
+        vm.settings
+            .get(&mod_setting_key("kotor.rtwp", "scale"))
+            .map(String::as_str),
+        Some("1.75")
+    );
+
+    // Mount an ABI v7 CombatTickHook on a real SimWorld and verify it sees defaults
+    // before sync and live Options edits after `apply_ui_mod_settings`.
+    let observed: Arc<Mutex<Vec<(String, Option<SimSettingValue>)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let observed_hook = Arc::clone(&observed);
+    let mut hooks = Hooks::default();
+    hooks.mod_ids.insert(0, manifest.id.clone());
+    hooks.mod_settings = defaults.clone();
+    hooks.sim_modes.push(SimModeSpec {
+        mod_index: 0,
+        combat_action: true,
+        combat_ai: false,
+        ground_nav: false,
+        switchable: true,
+    });
+    hooks
+        .combat_tick
+        .insert(
+            HookKey {
+                mod_index: 0,
+                priority: 0,
+                entry: 0,
+            },
+            Box::new(
+                move |_ctx: &sim::hooks::CombatStepCtx, host: &mut dyn sim::hooks::SimV7Host| {
+                    let mut log = observed_hook.lock().unwrap();
+                    log.clear();
+                    for key in [
+                        "auto_pause",
+                        "difficulty",
+                        "round_ms",
+                        "scale",
+                        "profile_tag",
+                    ] {
+                        log.push((key.to_string(), host.read_mod_setting(0, key)));
+                    }
+                },
+            ),
+        )
+        .expect("insert combat tick hook");
+
+    let mut world =
+        sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena()).expect("arena world");
+    world.set_hooks(hooks);
+
+    // Activate mode 0 and step once -> hook reads manifest defaults.
+    let mut activate = sim::TickInput::default();
+    activate.act(
+        sim::Seat(0),
+        Action::SetModMode {
+            mod_index: 0,
+            active: true,
+        },
+    );
+    let _ = sim::step(&mut world, 1, &activate, 8, sim::StepReason::Authority);
+    {
+        let got = observed.lock().unwrap();
+        assert_eq!(
+            got.as_slice(),
+            &[
+                ("auto_pause".into(), Some(SimSettingValue::Bool(true))),
+                (
+                    "difficulty".into(),
+                    Some(SimSettingValue::Choice {
+                        index: 0,
+                        value: "k1".into()
+                    })
+                ),
+                ("round_ms".into(), Some(SimSettingValue::Int(3000))),
+                ("scale".into(), Some(SimSettingValue::float(1.5))),
+                (
+                    "profile_tag".into(),
+                    Some(SimSettingValue::String("classic".into()))
+                ),
+            ]
+        );
+    }
+
+    // Apply live Options edits into `SimWorld::mod_settings_mut()` and step again.
+    let updated = apply_ui_mod_settings(&vm.settings, &defaults, world.mod_settings_mut());
+    assert_eq!(updated, 4);
+    let _ = sim::step(
+        &mut world,
+        2,
+        &sim::TickInput::default(),
+        8,
+        sim::StepReason::Authority,
+    );
+    {
+        let got = observed.lock().unwrap();
+        assert_eq!(
+            got.as_slice(),
+            &[
+                ("auto_pause".into(), Some(SimSettingValue::Bool(false))),
+                (
+                    "difficulty".into(),
+                    Some(SimSettingValue::Choice {
+                        index: 1,
+                        value: "tsl".into()
+                    })
+                ),
+                ("round_ms".into(), Some(SimSettingValue::Int(3001))),
+                ("scale".into(), Some(SimSettingValue::float(1.75))),
+                (
+                    "profile_tag".into(),
+                    Some(SimSettingValue::String("classic".into()))
+                ),
+            ]
+        );
+    }
+}
+
+/// `frame_flags::CLICK_TO_MOVE` is exposed to View ABI v3 mods with pinned
+/// `ViewFrameInfo` layout, and its Options help text reflects live support.
+#[test]
+fn click_to_move_flag_and_help_text() {
+    assert_eq!(frame_flags::CLICK_TO_MOVE, 1 << 7);
+    assert_eq!(std::mem::size_of::<ViewFrameInfo>(), 32);
+    assert_eq!(std::mem::align_of::<ViewFrameInfo>(), 8);
+
+    let on = ViewFrameInfo {
+        flags: frame_flags::MODE_ACTIVE | frame_flags::CLICK_TO_MOVE,
+        ..ViewFrameInfo::default()
+    };
+    let off = ViewFrameInfo {
+        flags: frame_flags::MODE_ACTIVE,
+        ..ViewFrameInfo::default()
+    };
+    assert!(on.click_to_move());
+    assert!(!off.click_to_move());
+    assert!(
+        !ui::strings::CLICK_TO_MOVE_HELP
+            .to_ascii_lowercase()
+            .contains("does not work yet"),
+        "help text should no longer claim Click-to-Move is unimplemented"
+    );
+}
+
+/// Classic KOTOR controls preset (`W`/`S` move, `A`/`D` pan, `Z`/`C` strafe,
+/// `Q`/`E` cycle hostile targets, `LMB+RMB` forward) vs Modern `WASD + RMB`,
+/// and clean restoration of JA controls when switched back.
+#[test]
+fn classic_kotor_controls_preset_and_hostile_target_cycle() {
+    // Classic KOTOR active: A/D pan camera, Z/C strafe, Q/E cycle, LMB+RMB forward.
+    let classic = resolve_controls(ClassicControlsInput {
+        mode_active: true,
+        preset: ControlsPreset::Classic,
+        move_left: true,
+        key_c_held: true,
+        key_e_pressed: true,
+        lmb_held: true,
+        rmb_held: true,
+        ..Default::default()
+    });
+    assert!(classic.classic_active);
+    assert!(classic.forward, "LMB+RMB hold moves forward");
+    assert!(!classic.strafe_left, "A must pan camera, not strafe");
+    assert!(classic.strafe_right, "C strafes right");
+    assert_eq!(classic.camera_pan, -1.0, "A pans camera left");
+    assert_eq!(classic.target_cycle, 1, "E cycles to next hostile");
+
+    // Z strafes left, D pans right, Q cycles previous, LMB+RMB blocked over HUD.
+    let classic_hud = resolve_controls(ClassicControlsInput {
+        mode_active: true,
+        preset: ControlsPreset::Classic,
+        hud_captured: true,
+        move_right: true,
+        key_z_held: true,
+        key_q_pressed: true,
+        lmb_held: true,
+        rmb_held: true,
+        ..Default::default()
+    });
+    assert!(classic_hud.classic_active);
+    assert!(!classic_hud.forward, "HUD capture prevents LMB+RMB forward");
+    assert!(classic_hud.strafe_left, "Z strafes left");
+    assert!(!classic_hud.strafe_right, "D pans camera, not strafe");
+    assert_eq!(classic_hud.camera_pan, 1.0, "D pans camera right");
+    assert_eq!(classic_hud.target_cycle, -1, "Q cycles to previous hostile");
+
+    // Modern WASD + RMB preset leaves A/D strafing intact and does not hijack Z/C/Q/E.
+    let modern = resolve_controls(ClassicControlsInput {
+        mode_active: true,
+        preset: ControlsPreset::Modern,
+        move_left: true,
+        key_c_held: true,
+        key_e_pressed: true,
+        lmb_held: true,
+        rmb_held: true,
+        ..Default::default()
+    });
+    assert!(!modern.classic_active);
+    assert!(modern.strafe_left, "A strafes in Modern preset");
+    assert!(!modern.strafe_right);
+    assert!(!modern.forward);
+    assert_eq!(modern.camera_pan, 0.0);
+    assert_eq!(modern.target_cycle, 0);
+
+    // Switching back to JA / Advanced (`mode_active = false`) restores JA controls cleanly.
+    let ja = resolve_controls(ClassicControlsInput {
+        mode_active: false,
+        preset: ControlsPreset::Classic,
+        move_left: true,
+        key_z_held: true,
+        key_e_pressed: true,
+        lmb_held: true,
+        rmb_held: true,
+        ..Default::default()
+    });
+    assert!(!ja.classic_active);
+    assert!(
+        ja.strafe_left,
+        "A restores JA strafe when combat mode is off"
+    );
+    assert!(!ja.forward);
+    assert_eq!(ja.camera_pan, 0.0);
+    assert_eq!(ja.target_cycle, 0);
+
+    // Hostile target cycling orders nearest-first with deterministic ID tie-breaking.
+    let hostiles = [(30, 8.0), (10, 3.0), (20, 3.0)];
+    assert_eq!(cycle_hostile_target(&hostiles, None, 1), Some(10));
+    assert_eq!(cycle_hostile_target(&hostiles, Some(10), 1), Some(20));
+    assert_eq!(cycle_hostile_target(&hostiles, Some(20), 1), Some(30));
+    assert_eq!(cycle_hostile_target(&hostiles, Some(30), 1), Some(10));
+    assert_eq!(cycle_hostile_target(&hostiles, Some(10), -1), Some(30));
+    assert_eq!(cycle_hostile_target(&hostiles, None, -1), Some(30));
+    assert_eq!(cycle_hostile_target(&[], Some(10), 1), None);
+}
+
+/// `TB_STEALTH` toggle latch emits a clean rising edge per click even when
+/// keyboard stealth is held, and native classic HUD buttons hit-test cleanly.
+#[test]
+fn tb_stealth_toggle_latch_and_classic_hud_buttons() {
+    let mut latch = StealthToggleLatch::default();
+    assert!(!latch.next_bit(false));
+
+    // Clicking TB_STEALTH with keyboard idle emits a single rising edge.
+    latch.request_toggle();
+    assert!(latch.is_pending());
+    assert!(latch.next_bit(false), "tick 1 emits rising edge");
+    assert!(!latch.is_pending());
+    assert!(
+        !latch.next_bit(false),
+        "tick 2 clears bit so next click edges"
+    );
+
+    // Second click toggles back off with a fresh rising edge.
+    latch.request_toggle();
+    assert!(latch.next_bit(false), "tick 3 emits second rising edge");
+    assert!(!latch.next_bit(false));
+
+    // Clicking TB_STEALTH while keyboard Stealth is held forces a 0 tick first,
+    // then a clean 0 -> 1 rising edge on the next tick.
+    assert!(latch.next_bit(true), "keyboard holds stealth bit");
+    latch.request_toggle();
+    assert!(
+        !latch.next_bit(true),
+        "drops for one tick to create falling edge"
+    );
+    assert!(latch.is_pending());
+    assert!(latch.next_bit(true), "emits clean rising edge on next tick");
+    assert!(!latch.is_pending());
+
+    // Native classic HUD buttons (TB_STEALTH, TB_PAUSE, BTN_SWAPWEAPONS) hit-test
+    // when a combat mode is active and ignore clicks when inactive.
+    let gui = layout(
+        r#"
+layout = "mipc28x6"
+frame = [640, 480]
+
+[[control]]
+tag = "TB_STEALTH"
+kind = "button"
+left = 10
+top = 10
+width = 30
+height = 30
+
+[[control]]
+tag = "TB_PAUSE"
+kind = "button"
+left = 50
+top = 10
+width = 30
+height = 30
+
+[[control]]
+tag = "BTN_SWAPWEAPONS"
+kind = "button"
+left = 90
+top = 10
+width = 30
+height = 30
+"#,
+    )
+    .expect("classic buttons layout");
+    let inactive = vm_with_modes(&["kotor"], &[]);
+    let active = vm_with_modes(&["kotor"], &["kotor"]);
+    assert_eq!(hud::classic_button_at(&gui, &inactive, [20.0, 20.0]), None);
+    assert_eq!(
+        hud::classic_button_at(&gui, &active, [20.0, 20.0]),
+        Some(HudAction::Stealth)
+    );
+    assert_eq!(
+        hud::classic_button_at(&gui, &active, [60.0, 20.0]),
+        Some(HudAction::Pause)
+    );
+    assert_eq!(
+        hud::classic_button_at(&gui, &active, [100.0, 20.0]),
+        Some(HudAction::SwapWeapons)
+    );
+}
+
+/// PR 5.2's `ModCombatLogBuffer` and `ModFloatingFeedbackBuffer` on `SimWorld`
+/// (and their `MOD_NOTICE_TAG_*` wire encodings) format cleanly into combat log
+/// lines and floating feedback text/colors.
+#[test]
+fn mod_combat_log_and_floating_feedback_bridge() {
+    let mut hooks = Hooks::default();
+    hooks.mod_ids.insert(0, "kotor.rtwp".into());
+    hooks.sim_modes.push(SimModeSpec {
+        mod_index: 0,
+        combat_action: true,
+        combat_ai: false,
+        ground_nav: false,
+        switchable: true,
+    });
+    hooks
+        .combat_tick
+        .insert(
+            HookKey {
+                mod_index: 0,
+                priority: 0,
+                entry: 0,
+            },
+            Box::new(
+                |_ctx: &sim::hooks::CombatStepCtx, host: &mut dyn sim::hooks::SimV7Host| {
+                    let _ = host.emit_sim_cmd(
+                        0,
+                        ValidatedSimCmd::EmitCombatLog(SimCmdEmitCombatLog {
+                            kind: mod_abi::sim_cmd::EMIT_COMBAT_LOG,
+                            flags: 0,
+                            actor: 1,
+                            target: 2,
+                            strref_or_key: 0,
+                            category: combat_log_category::ATTACK,
+                            pad: 0,
+                            args: [14, 9, 17, 1, 15, 0],
+                        }),
+                    );
+                    let _ = host.emit_sim_cmd(
+                        0,
+                        ValidatedSimCmd::EmitCombatLog(SimCmdEmitCombatLog {
+                            kind: mod_abi::sim_cmd::EMIT_COMBAT_LOG,
+                            flags: 0,
+                            actor: 2,
+                            target: 1,
+                            strref_or_key: 0,
+                            category: combat_log_category::SHIELD,
+                            pad: 0,
+                            args: [10, 40, 0, 0, 0, 0],
+                        }),
+                    );
+                    let _ = host.emit_sim_cmd(
+                        0,
+                        ValidatedSimCmd::EmitFloatingFeedback(SimCmdEmitFloatingFeedback {
+                            kind: mod_abi::sim_cmd::EMIT_FLOATING_FEEDBACK,
+                            flags: 0,
+                            entity: 2,
+                            strref_or_key: 0,
+                            value: 24,
+                            feedback_kind: feedback_kind::CRIT,
+                            pad: 0,
+                        }),
+                    );
+                    let _ = host.emit_sim_cmd(
+                        0,
+                        ValidatedSimCmd::EmitFloatingFeedback(SimCmdEmitFloatingFeedback {
+                            kind: mod_abi::sim_cmd::EMIT_FLOATING_FEEDBACK,
+                            flags: 0,
+                            entity: 1,
+                            strref_or_key: 0,
+                            value: 0,
+                            feedback_kind: feedback_kind::DEFLECT,
+                            pad: 0,
+                        }),
+                    );
+                },
+            ),
+        )
+        .expect("insert combat tick hook");
+
+    let mut world =
+        sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena()).expect("arena world");
+    world.set_hooks(hooks);
+
+    let mut activate = sim::TickInput::default();
+    activate.act(
+        sim::Seat(0),
+        Action::SetModMode {
+            mod_index: 0,
+            active: true,
+        },
+    );
+    let snap = sim::step(&mut world, 1, &activate, 8, sim::StepReason::Authority);
+
+    let logs = world.take_mod_combat_logs();
+    let floaties = world.take_mod_floating_feedback();
+    assert_eq!(logs.len(), 2);
+    assert_eq!(floaties.len(), 2);
+
+    let names: BTreeMap<u32, &str> = [(1, "Carth"), (2, "Trooper")].into_iter().collect();
+    let name_fn = |id: sim::SimId| names.get(&id.0).copied().unwrap_or("Unknown").to_string();
+    let no_tlk = |_: u32| None;
+    let lines: Vec<String> = logs
+        .iter()
+        .map(|entry| format_mod_combat_log(entry, &name_fn, &no_tlk))
         .collect();
     assert_eq!(
-        kinds,
-        [
-            (
-                "auto_pause",
-                "Auto Pause",
-                ModSettingKind::Bool { default: true }
-            ),
-            (
-                "difficulty",
-                "difficulty",
-                ModSettingKind::Enum {
-                    values: vec![
-                        ("easy".into(), "easy".into()),
-                        ("hard".into(), "Hard".into())
-                    ],
-                    default: "hard".into(),
-                },
-            ),
-            (
-                "rounds",
-                "rounds",
-                ModSettingKind::Int {
-                    min: 1,
-                    max: 9,
-                    step: 2,
-                    default: 1,
-                },
-            ),
-        ]
+        lines[0],
+        "Carth attacks Trooper: Hit (14 +9 = 23 vs Defense 17) - 15 damage"
     );
-    assert_eq!(parse_mod_settings("[mod]\nid = \"x\"\n"), Ok(Vec::new()));
+    assert_eq!(
+        lines[1],
+        "Carth's energy shield absorbed 10 damage (40 remaining)"
+    );
 
-    let refused = [
-        "[settings.a]\ntype = \"float\"\n",
-        "[settings.Big]\ntype = \"bool\"\n",
-        "[settings.a]\ntype = \"enum\"\nvalues = []\n",
-        "[settings.a]\ntype = \"enum\"\nvalues = [\"x\"]\ndefault = \"y\"\n",
-        "[settings.a]\ntype = \"int\"\nmin = 5\nmax = 1\n",
-        "[settings.a]\ntype = \"int\"\nmin = 1\nmax = 5\ndefault = 9\n",
-        "[settings.a]\ntype = \"int\"\nmax = 5\n",
-        "settings = 3\n",
-    ];
-    for text in refused {
-        assert!(parse_mod_settings(text).is_err(), "{text}");
+    let no_tlk_bytes = |_: u32| None;
+    let rendered: Vec<String> = floaties
+        .iter()
+        .filter_map(|entry| format_mod_floating_feedback(entry, &no_tlk_bytes))
+        .map(|(bytes, _color)| String::from_utf8(bytes).unwrap())
+        .collect();
+    assert_eq!(rendered, vec!["Critical Hit! 24", "Deflected"]);
+
+    // Verify the `Notice::Mod` wire payloads emitted for co-op clients decode identically.
+    let mut decoded_logs = Vec::new();
+    let mut decoded_floaties = Vec::new();
+    for (_seat, notice) in world.take_notices() {
+        if let sim::notice::Notice::Mod(mn) = notice {
+            match mn.tag {
+                MOD_NOTICE_TAG_COMBAT_LOG => {
+                    decoded_logs.push(
+                        decode_mod_combat_log_notice(mn.mod_index, snap.time_ms, &mn.payload)
+                            .expect("combat log notice decodes"),
+                    );
+                }
+                MOD_NOTICE_TAG_FLOATING_FEEDBACK => {
+                    decoded_floaties.push(
+                        decode_mod_floating_feedback_notice(
+                            mn.mod_index,
+                            snap.time_ms,
+                            &mn.payload,
+                        )
+                        .expect("floating feedback notice decodes"),
+                    );
+                }
+                _ => {}
+            }
+        }
     }
+    assert_eq!(decoded_logs, logs);
+    assert_eq!(decoded_floaties, floaties);
 }
 
 /// The Combat Mode option and the Switch Combat Mode key both send

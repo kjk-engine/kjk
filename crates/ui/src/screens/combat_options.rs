@@ -15,9 +15,8 @@
 //! - **Click-to-Move.** On by default.
 //! - **Co-op Unpause Mode.** Caller or Host (the default) or Ready Vote.
 //! - **Each mod's options.** A mod that declares `[settings.<key>]` tables
-//!   in its `mod.toml` gets a heading and one row for each option
-//!   (`parse_mod_settings`). The page reads them from the view model, so it
-//!   works whether or not the manifest reader knows `[settings]`.
+//!   in its `mod.toml` (`record::ModManifest::settings`) gets a heading and
+//!   one row for each option.
 //!
 //! Every row is a setting in the player's settings. A mod option is stored
 //! as `modset.<mod_id>.<key>`.
@@ -30,7 +29,7 @@ use crate::paint::{ControlState, ListView, Look, Row};
 use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::options::{SABER_RULES_KEY, set_or};
 use crate::strings;
-use crate::vm::{ModSettingKind, ModSettingView, ViewModel};
+use crate::vm::{ModSettingKind, ViewModel};
 
 /// The page's name.
 pub const NAME: &str = "options_combat";
@@ -211,123 +210,6 @@ pub fn mod_setting_key(mod_id: &str, key: &str) -> String {
     format!("{MOD_SETTING_PREFIX}{}.{key}", mod_id.to_ascii_lowercase())
 }
 
-/// The most options one mod may declare in `[settings]`.
-pub const MAX_MOD_SETTINGS: usize = 32;
-
-/// Reads the `[settings.<key>]` tables of a mod's `mod.toml` text. Each
-/// table has a `type` of `bool`, `enum` or `int`, and may have a `title`
-/// and a `help`.
-///
-/// - A `bool` option has a `default` of true or false. It is false when
-///   left out.
-/// - An `enum` option lists its `values`, each a text, or a table with a
-///   `value` and a `title`. Its `default` is one of them, or the first.
-/// - An `int` option has a `min`, a `max`, an optional `step` of at least 1
-///   and an optional `default` between them.
-///
-/// A mod without a `[settings]` table has no options. A table that breaks
-/// these rules is refused with a message that names it.
-pub fn parse_mod_settings(text: &str) -> Result<Vec<ModSettingView>, String> {
-    let document: toml_edit::DocumentMut =
-        text.parse().map_err(|error| format!("mod.toml: {error}"))?;
-    let Some(table) = document.get("settings") else {
-        return Ok(Vec::new());
-    };
-    let table = table
-        .as_table_like()
-        .ok_or("mod.toml: `[settings]` is not a table")?;
-    let mut out = Vec::new();
-    for (key, item) in table.iter() {
-        if out.len() == MAX_MOD_SETTINGS {
-            return Err(format!(
-                "mod.toml: `[settings]` has more than {MAX_MOD_SETTINGS} options"
-            ));
-        }
-        out.push(parse_mod_setting(key, item)?);
-    }
-    Ok(out)
-}
-
-fn parse_mod_setting(key: &str, item: &toml_edit::Item) -> Result<ModSettingView, String> {
-    let fail = |why: &str| format!("mod.toml: `[settings.{key}]` {why}");
-    if !crate::bus::is_valid_mod_id(key) || key != key.to_ascii_lowercase() {
-        return Err(fail(
-            "has a name that is not lowercase letters, digits, `.`, `_` or `-`",
-        ));
-    }
-    let table = item.as_table_like().ok_or_else(|| fail("is not a table"))?;
-    let text = |name: &str| {
-        table
-            .get(name)
-            .and_then(|item| item.as_str())
-            .map(str::to_string)
-    };
-    let int = |name: &str| table.get(name).and_then(|item| item.as_integer());
-    let kind = match text("type").as_deref() {
-        Some("bool") => ModSettingKind::Bool {
-            default: table
-                .get("default")
-                .and_then(|item| item.as_bool())
-                .unwrap_or(false),
-        },
-        Some("enum") => {
-            let list = table
-                .get("values")
-                .and_then(|item| item.as_array())
-                .ok_or_else(|| fail("has `type = \"enum\"` but no `values` list"))?;
-            let mut values = Vec::new();
-            for value in list.iter() {
-                let pair = match (value.as_str(), value.as_inline_table()) {
-                    (Some(value), _) => (value.to_string(), value.to_string()),
-                    (_, Some(entry)) => {
-                        let value = (entry.get("value").and_then(|v| v.as_str()))
-                            .ok_or_else(|| fail("has a value with no `value` text"))?;
-                        let title = entry.get("title").and_then(|v| v.as_str()).unwrap_or(value);
-                        (value.to_string(), title.to_string())
-                    }
-                    _ => return Err(fail("has a value that is neither text nor a table")),
-                };
-                values.push(pair);
-            }
-            let first = values
-                .first()
-                .map(|(value, _)| value.clone())
-                .ok_or_else(|| fail("has an empty `values` list"))?;
-            let default = text("default").unwrap_or(first);
-            if !values.iter().any(|(value, _)| *value == default) {
-                return Err(fail("has a `default` that is not one of its `values`"));
-            }
-            ModSettingKind::Enum { values, default }
-        }
-        Some("int") => {
-            let (Some(min), Some(max)) = (int("min"), int("max")) else {
-                return Err(fail("has `type = \"int\"` but no `min` and `max`"));
-            };
-            let step = int("step").unwrap_or(1);
-            if min > max || step < 1 {
-                return Err(fail("needs `min` at most `max` and a `step` of at least 1"));
-            }
-            let default = int("default").unwrap_or(min);
-            if !(min..=max).contains(&default) {
-                return Err(fail("has a `default` outside `min` and `max`"));
-            }
-            ModSettingKind::Int {
-                min,
-                max,
-                step,
-                default,
-            }
-        }
-        _ => return Err(fail("needs a `type` of \"bool\", \"enum\" or \"int\"")),
-    };
-    Ok(ModSettingView {
-        key: key.to_string(),
-        title: text("title").unwrap_or_else(|| key.to_string()),
-        help: text("help").unwrap_or_else(String::new),
-        kind,
-    })
-}
-
 /// What one row of the page is and does.
 #[derive(Debug, Clone, PartialEq)]
 enum Kind {
@@ -339,6 +221,22 @@ enum Kind {
         values: Vec<(String, String)>,
         default: String,
     },
+    /// A whole-number setting stepped by `step`, clamped to `[min, max]`.
+    Int {
+        key: String,
+        min: i64,
+        max: i64,
+        step: i64,
+        default: i64,
+    },
+    /// A decimal setting stepped by `step`.
+    Float {
+        key: String,
+        step: f32,
+        default: f32,
+    },
+    /// A text setting shown read-only in the list.
+    Text { key: String, default: String },
     /// A check box.
     Check { key: String, default: bool },
     /// A mod's heading, which does nothing.
@@ -416,13 +314,25 @@ fn lines(vm: &ViewModel) -> Vec<Line> {
                     max,
                     step,
                     default,
-                } => Kind::Step {
+                } => Kind::Int {
                     key,
-                    values: (*min..=*max)
-                        .step_by(*step as usize)
-                        .map(|n| (n.to_string(), n.to_string()))
-                        .collect(),
-                    default: default.to_string(),
+                    min: *min,
+                    max: *max,
+                    step: (*step).max(1),
+                    default: *default,
+                },
+                ModSettingKind::Float { default, step } => Kind::Float {
+                    key,
+                    step: if step.is_finite() && *step > 0.0 {
+                        *step
+                    } else {
+                        0.25
+                    },
+                    default: if default.is_finite() { *default } else { 0.0 },
+                },
+                ModSettingKind::Text { default } => Kind::Text {
+                    key,
+                    default: default.clone(),
                 },
             };
             lines.push(Line {
@@ -442,6 +352,24 @@ fn step_at(vm: &ViewModel, key: &str, values: &[(String, String)], default: &str
     (vm.settings.get(key).and_then(|value| at(value)))
         .or_else(|| at(default))
         .unwrap_or(0)
+}
+
+/// The current integer value of a mod int setting, clamped to `[min, max]`.
+fn int_value(vm: &ViewModel, key: &str, min: i64, max: i64, default: i64) -> i64 {
+    vm.settings
+        .get(key)
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .unwrap_or(default)
+        .clamp(min, max)
+}
+
+/// The current finite float value of a mod float setting.
+fn float_value(vm: &ViewModel, key: &str, default: f32) -> f32 {
+    vm.settings
+        .get(key)
+        .and_then(|value| value.trim().parse::<f32>().ok())
+        .filter(|value| value.is_finite())
+        .unwrap_or(default)
 }
 
 /// The Combat Mode options page.
@@ -497,11 +425,39 @@ impl CombatOptions {
                 };
                 vec![(key, values[next].0.clone())]
             }
+            Kind::Int {
+                key,
+                min,
+                max,
+                step,
+                default,
+            } => {
+                let now = int_value(vm, &key, min, max, default);
+                let next = if back {
+                    now.saturating_sub(step)
+                } else {
+                    now.saturating_add(step)
+                }
+                .clamp(min, max);
+                if next == now {
+                    return false;
+                }
+                vec![(key, next.to_string())]
+            }
+            Kind::Float { key, step, default } => {
+                let now = float_value(vm, &key, default);
+                let next = if back { now - step } else { now + step };
+                if !next.is_finite() {
+                    return false;
+                }
+                let rounded = (next * 100.0).round() / 100.0;
+                vec![(key, format!("{rounded:.2}"))]
+            }
             Kind::Check { key, default } if !back => {
                 let now = set_or(vm, &key, default);
                 vec![(key, (!now).to_string())]
             }
-            Kind::Check { .. } | Kind::Heading => return false,
+            Kind::Check { .. } | Kind::Text { .. } | Kind::Heading => return false,
         };
         out.push(Intent::Sound(GuiSound::Clicked));
         out.extend((settings.into_iter()).map(|(key, value)| Intent::Setting(key, value)));
@@ -542,6 +498,48 @@ fn list_rows(vm: &ViewModel) -> ListView {
             arrows: true,
             ..Row::default()
         },
+        Kind::Int {
+            key,
+            min,
+            max,
+            default,
+            ..
+        } => Row {
+            text: strings::option(
+                &line.name,
+                &int_value(vm, key, *min, *max, *default).to_string(),
+            ),
+            look: Look {
+                unmarked: true,
+                ..Look::default()
+            },
+            arrows: true,
+            ..Row::default()
+        },
+        Kind::Float { key, default, .. } => Row {
+            text: strings::option(
+                &line.name,
+                &format!("{:.2}", float_value(vm, key, *default)),
+            ),
+            look: Look {
+                unmarked: true,
+                ..Look::default()
+            },
+            arrows: true,
+            ..Row::default()
+        },
+        Kind::Text { key, default } => {
+            let value = vm.settings.get(key).unwrap_or(default);
+            Row {
+                text: strings::option(&line.name, value),
+                look: Look {
+                    unmarked: true,
+                    greyed: true,
+                    ..Look::default()
+                },
+                ..Row::default()
+            }
+        }
         Kind::Check { key, default } => Row {
             text: strings::bytes(&line.name),
             checked: set_or(vm, key, *default),

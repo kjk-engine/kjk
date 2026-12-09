@@ -105,6 +105,9 @@ pub mod frame_flags {
     pub const MODE_ACTIVE: u32 = 1 << 5;
     /// Set while a minigame runs: swoop racing, the turret game or pazaak.
     pub const MINIGAME: u32 = 1 << 6;
+    /// Set when the player's Click-to-Move option (`game.click_to_move`) is on
+    /// so View ABI v3 mods can enable or disable ground click-to-move directly.
+    pub const CLICK_TO_MOVE: u32 = 1 << 7;
 }
 
 /// Cursor modes for `set_cursor_mode` (View ABI v3).
@@ -726,6 +729,7 @@ impl ViewUiEvent {
     }
 }
 
+const _: () = assert!(size_of::<ViewFrameInfo>() == 32 && align_of::<ViewFrameInfo>() == 8);
 const _: () = assert!(size_of::<ViewEntityExt>() == 40 && align_of::<ViewEntityExt>() == 4);
 const _: () = assert!(size_of::<ViewInputState>() == 64 && align_of::<ViewInputState>() == 8);
 const _: () = assert!(size_of::<WorldMarkerDesc>() == 64 && align_of::<WorldMarkerDesc>() == 4);
@@ -823,7 +827,7 @@ pub const fn view_pick_visible(candidate: PickCandidate) -> bool {
             view_trap_visible(candidate.found_by_party, candidate.disarmed)
         }
         pick_kind::NONE => false,
-        _ => true,
+        _ => !candidate.hidden,
     }
 }
 
@@ -956,6 +960,12 @@ impl ViewFrameInfo {
     #[inline(always)]
     pub const fn is_minigame(&self) -> bool {
         self.flags & frame_flags::MINIGAME != 0
+    }
+
+    /// Whether the player's Click-to-Move option is turned on.
+    #[inline(always)]
+    pub const fn click_to_move(&self) -> bool {
+        self.flags & frame_flags::CLICK_TO_MOVE != 0
     }
 
     /// Whether a camera rig may not move the camera this frame. A camera rig

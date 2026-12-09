@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use sim::combat::{Fighter, Outcome};
+use sim::hooks::{ModFloatingFeedbackEntry, feedback_kind};
 use sim::{Feedback, Kill, SimId};
 use ui::draw::Textures as _;
 use ui::screens::floaty::{XP_COLOR, XP_LINE};
@@ -41,6 +42,22 @@ struct Damages {
 
 const DAMAGE_COLOR: [f32; 3] = [0.74, 0.11, 0.0];
 const DAMAGE_SHOWN_MS: u64 = 1500;
+const MOD_FEEDBACK_SHOWN_MS: u64 = 1500;
+
+pub use session::combat_mode::{decode_mod_floating_feedback_notice, format_mod_floating_feedback};
+
+/// Structured floating feedback events emitted by ABI v7 mods via
+/// `SimCmd::EmitFloatingFeedback` (`SimWorld::take_mod_floating_feedback` on
+/// the authority, or `MOD_NOTICE_TAG_FLOATING_FEEDBACK` on co-op clients).
+#[derive(Resource, Default, Debug, Clone)]
+pub struct IncomingModFloatingFeedback(pub Vec<ModFloatingFeedbackEntry>);
+
+#[derive(Default)]
+struct ModFloaties {
+    generation: Option<u32>,
+    /// `(entity_id, text_bytes, color, at_ms)`
+    shown: Vec<(u32, Vec<u8>, [f32; 3], u64)>,
+}
 
 impl Damages {
     /// Follows the `fighters` at `now` (world ms), `me` the player's own
@@ -86,14 +103,15 @@ impl Plugin for FloatyViewPlugin {
         // After the scene's camera has its place for the frame, so the
         // words are drawn where this frame's camera sees their creatures
         // (`ui_view::Floated`).
-        app.add_systems(
-            PostUpdate,
-            (show, floor_labels)
-                .chain()
-                .run_if(resource_exists::<PresentedSnapshot>)
-                .after(bevy::transform::TransformSystems::Propagate)
-                .before(crate::ui_view::Floated),
-        );
+        app.init_resource::<IncomingModFloatingFeedback>()
+            .add_systems(
+                PostUpdate,
+                (show, floor_labels)
+                    .chain()
+                    .run_if(resource_exists::<PresentedSnapshot>)
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(crate::ui_view::Floated),
+            );
     }
 }
 
@@ -105,7 +123,11 @@ fn show(
     places: Query<&GlobalTransform>,
     cameras: Query<(&GlobalTransform, &Camera), SceneCamera>,
     mut ui: ResMut<Ui>,
-    mut damages: Local<Damages>,
+    (mut damages, mut mod_floaties, mut incoming_mod): (
+        Local<Damages>,
+        Local<ModFloaties>,
+        Option<ResMut<IncomingModFloatingFeedback>>,
+    ),
     mut facts: ResMut<console::DumpFacts>,
 ) {
     let snapshot = presented.0.current();
@@ -130,6 +152,15 @@ fn show(
             ..Damages::default()
         };
     }
+    if mod_floaties.generation != generation {
+        *mod_floaties = ModFloaties {
+            generation,
+            shown: Vec::new(),
+        };
+    }
+    mod_floaties
+        .shown
+        .retain(|&(.., at)| snapshot.time_ms.saturating_sub(at) < MOD_FEEDBACK_SHOWN_MS);
     let me = crate::cast::me(snapshot, seat.map_or(sim::Seat(0), |seat| seat.0));
     let fighters = snapshot
         .entities
@@ -137,6 +168,34 @@ fn show(
         .filter_map(|entity| Some((entity.id, entity.fighter.as_ref()?)));
     damages.follow(snapshot.time_ms, fighters, me);
     let progress = &snapshot.progress;
+    let text = |strref: u32| {
+        ui.assets
+            .as_ref()
+            .and_then(|assets| assets.text(Source::Campaign, strref))
+            .map(|text| fmt_odyssey::tlk::unbraced(&text))
+    };
+    if let Some(incoming) = incoming_mod.as_deref_mut()
+        && !incoming.0.is_empty()
+    {
+        for entry in incoming.0.drain(..) {
+            // `sim_v7` also pushes `strref_or_key != 0` into `snapshot.progress.feedback`;
+            // avoid showing a duplicate when `feedback_kind == STRREF` is already present.
+            if entry.feedback_kind == feedback_kind::STRREF
+                && entry.strref_or_key != 0
+                && progress.feedback.iter().any(|f| {
+                    f.over == entry.entity
+                        && f.strref == entry.strref_or_key
+                        && f.at_ms == entry.at_ms
+                })
+            {
+                continue;
+            }
+            if let Some((words, color)) = format_mod_floating_feedback(&entry, &text) {
+                let at_ms = entry.at_ms.min(snapshot.time_ms);
+                mod_floaties.shown.push((entry.entity, words, color, at_ms));
+            }
+        }
+    }
     // KOTOR 2's feedback option "Floating Numbers" off floats no experience
     // and no damage. The scripts' feedback words still float.
     let numbers = ui::feedback::on(&ui.vm.settings, ui::feedback::FLOATING_NUMBERS);
@@ -144,16 +203,13 @@ fn show(
     let dealt: &[(u32, i32, u64)] = if numbers { &damages.shown } else { &[] };
     let (Some(camera), false) = (
         cameras.single().ok(),
-        kills.is_empty() && progress.feedback.is_empty() && dealt.is_empty(),
+        kills.is_empty()
+            && progress.feedback.is_empty()
+            && dealt.is_empty()
+            && mod_floaties.shown.is_empty(),
     ) else {
         ui.vm.floaties.clear();
         return;
-    };
-    let text = |strref: u32| {
-        ui.assets
-            .as_ref()
-            .and_then(|assets| assets.text(Source::Campaign, strref))
-            .map(|text| fmt_odyssey::tlk::unbraced(&text))
     };
     let label = text(XP_LINE).unwrap_or_else(|| b"XP".to_vec());
     // Each line: over whom, its words, colour, when and for how long.
@@ -185,7 +241,17 @@ fn show(
         let words = hp.to_string().into_bytes();
         (over, words, DAMAGE_COLOR, at_ms, DAMAGE_SHOWN_MS)
     });
-    let lines: Vec<_> = kills.chain(feedback).chain(dealt).collect();
+    let mod_lines = mod_floaties
+        .shown
+        .iter()
+        .map(|(over, words, color, at_ms)| {
+            (*over, words.clone(), *color, *at_ms, MOD_FEEDBACK_SHOWN_MS)
+        });
+    let lines: Vec<_> = kills
+        .chain(feedback)
+        .chain(dealt)
+        .chain(mod_lines)
+        .collect();
     let floaties =
         lines
             .iter()

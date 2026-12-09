@@ -1691,6 +1691,10 @@ pub enum ModSettingKind {
         step: i64,
         default: i64,
     },
+    /// A decimal number stepped by `step`.
+    Float { default: f32, step: f32 },
+    /// A text value (shown read-only in the options list).
+    Text { default: String },
 }
 
 impl Default for ModSettingKind {

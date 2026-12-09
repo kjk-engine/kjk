@@ -586,6 +586,17 @@ pub fn install(
     if let Some(mut mod_notices) = app.get_resource_mut::<crate::view_mods::IncomingModNotices>() {
         mod_notices.set_epoch(joining.epoch);
     }
+    if let Some(mut logs) = app.get_resource_mut::<crate::message_log::IncomingModCombatLogs>() {
+        logs.0.clear();
+    }
+    if let Some(mut floaties) =
+        app.get_resource_mut::<crate::floaty_view::IncomingModFloatingFeedback>()
+    {
+        floaties.0.clear();
+    }
+    if let Some(mut latch) = app.get_resource_mut::<crate::combat_modes::StealthToggleLatch>() {
+        latch.reset();
+    }
     app.insert_resource(crate::sim_host::AuthoritySnapshot(
         first.current_shared().clone(),
     ));
@@ -761,11 +772,14 @@ pub(crate) fn advance(
         ),
         Option<ResMut<crate::save_view::Received>>,
     ),
-    (time, waited, frozen, mut talk_again): (
+    (time, waited, frozen, mut talk_again, mut mod_logs, mut mod_floaties, mut stealth_latch): (
         Res<Time<Real>>,
         Option<ResMut<crate::sim_host::Waited>>,
         Option<ResMut<crate::sim_host::Frozen>>,
         Option<ResMut<crate::dialogue_view::SendTalkOptions>>,
+        Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
+        Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
+        Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
     ),
 ) {
     let joined = &mut *joined;
@@ -849,6 +863,34 @@ pub(crate) fn advance(
                 epoch,
                 notices,
             } => {
+                let at_ms = own.presented.current().time_ms;
+                for notice in &notices {
+                    match notice.tag {
+                        sim::hooks::MOD_NOTICE_TAG_COMBAT_LOG => {
+                            if let Some(entry) = crate::message_log::decode_mod_combat_log_notice(
+                                notice.mod_index,
+                                at_ms,
+                                &notice.payload,
+                            ) && let Some(logs) = mod_logs.as_deref_mut()
+                            {
+                                logs.0.push(entry);
+                            }
+                        }
+                        sim::hooks::MOD_NOTICE_TAG_FLOATING_FEEDBACK => {
+                            if let Some(entry) =
+                                crate::floaty_view::decode_mod_floating_feedback_notice(
+                                    notice.mod_index,
+                                    at_ms,
+                                    &notice.payload,
+                                )
+                                && let Some(floaties) = mod_floaties.as_deref_mut()
+                            {
+                                floaties.0.push(entry);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some(mod_notices) = mod_notices.as_deref_mut() {
                     mod_notices.push_batch(crate::view_mods::ModNoticeBatch {
                         tick,
@@ -1090,10 +1132,19 @@ pub(crate) fn advance(
             command
         }
         (_, Some(actions), _) => {
-            player_command(actions, joined.look, (&joined.controls, &bar), || {
+            let mut cmd = player_command(actions, joined.look, (&joined.controls, &bar), || {
                 let seat = joined.joining.seat;
                 crate::sim_host::InHand::of(own.presented.current(), &swap.level, seat)
-            })
+            });
+            if let Some(latch) = stealth_latch.as_deref_mut() {
+                let key_stealth = cmd.buttons & sim::buttons::STEALTH != 0;
+                if latch.next_bit(key_stealth) {
+                    cmd.buttons |= sim::buttons::STEALTH;
+                } else {
+                    cmd.buttons &= !sim::buttons::STEALTH;
+                }
+            }
+            cmd
         }
         _ => sim::Command::default(),
     };

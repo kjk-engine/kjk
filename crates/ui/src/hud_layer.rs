@@ -512,6 +512,7 @@ impl Hud {
             .or_else(|| hud::minimap_at(&gui, vm, at).then_some(Click::Map))
             .or_else(|| hud::solo_at(&gui, vm, at).then_some(Click::Solo))
             .or_else(|| hit_test_gui(&gui, &vm.bus, at).and_then(Click::from_action))
+            .or_else(|| hud::classic_button_at(&gui, vm, at).map(Click::Hud))
     }
 
     /// What a right click or a wheel turn (`kind`) at `point` (window pixels)

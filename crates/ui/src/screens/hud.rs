@@ -94,9 +94,10 @@ const HIDDEN: [&str; 12] = [
 /// action queue arrows, its pause, stealth and solo buttons, the target's
 /// action arrows, and KOTOR 2's weapon swap button. Outside such a mode the
 /// HUD hides them as it always has (`HIDDEN`).
-const CLASSIC_SHOWN: [&str; 16] = [
+const CLASSIC_SHOWN: [&str; 17] = [
     "LBL_CMBTMSGBG",
     "LBL_CMBTMODEMSG",
+    "LBL_CMBTMSG",
     "LBL_CMBTEFCTRED",
     "LBL_CMBTEFCTINC",
     "LBL_COMBATBG",
@@ -116,7 +117,12 @@ const CLASSIC_SHOWN: [&str; 16] = [
 /// The combat message and its backing. In a switchable combat mode they show
 /// while the game is paused, as KOTOR's pause banner does, or whenever a mod
 /// binds them.
-const CLASSIC_BANNER: [&str; 3] = ["LBL_CMBTMSGBG", "LBL_CMBTMODEMSG", "LBL_PAUSED"];
+const CLASSIC_BANNER: [&str; 4] = [
+    "LBL_CMBTMSGBG",
+    "LBL_CMBTMODEMSG",
+    "LBL_CMBTMSG",
+    "LBL_PAUSED",
+];
 
 /// Whether a switchable combat mode is active, such as a mod's Classic KOTOR
 /// mode (`crate::bus::MODE_ACTIVE_KEY`). The HUD then shows KOTOR's own
@@ -1435,6 +1441,33 @@ pub fn solo_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> bool {
             .is_some_and(|control| within(rect_of(control), point))
 }
 
+/// Which built-in classic KOTOR HUD button (`TB_PAUSE`, `TB_STEALTH`, or
+/// `BTN_SWAPWEAPONS`) `point` lies on while a switchable combat mode is
+/// active (`classic`). Used as a fallback when a layout patch does not
+/// declare its own `on_press` binding for the control.
+pub fn classic_button_at(
+    gui: &Gui,
+    vm: &ViewModel,
+    point: [f32; 2],
+) -> Option<crate::bus::HudAction> {
+    if !classic(vm) {
+        return None;
+    }
+    let hit = |tag: &str| {
+        gui.find(tag)
+            .is_some_and(|control| within(rect_of(control), point))
+    };
+    if hit("TB_PAUSE") {
+        Some(crate::bus::HudAction::Pause)
+    } else if hit("TB_STEALTH") {
+        Some(crate::bus::HudAction::Stealth)
+    } else if hit(SWAP) {
+        Some(crate::bus::HudAction::SwapWeapons)
+    } else {
+        None
+    }
+}
+
 /// KOTOR 2's weapon swap button. The HUD hides it, and the feat slot
 /// (`FEAT`) stands on the action bar instead.
 pub const SWAP: &str = "BTN_SWAPWEAPONS";
@@ -2310,8 +2343,10 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     {
         return hidden;
     }
+    let paused = (vm.bus.get("core.paused")).is_some_and(crate::bus::BusValue::as_bool);
     match tag {
         "LBL_MAPBORDER" => return shown(hud.minimap.is_some()),
+        "TB_PAUSE" if classic && paused => return lit(),
         "TB_STEALTH" if hud.stealth => return lit(),
         SOLO if hud.solo => return lit(),
         _ => {}

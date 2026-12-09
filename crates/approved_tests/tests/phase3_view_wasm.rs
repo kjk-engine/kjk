@@ -492,10 +492,11 @@ fn quotas_bus_isolation_audio_prefix_and_declared_actions() {
     b.data(32, b"purge"); // ptr 32, len 5
     let long_str = vec![b'a'; 200];
     b.data(128, &long_str); // ptr 128, len 200
-    // Pre-populate 66 distinct 4-byte keys at ptr 512.. (k00..k65).
+    // Pre-populate MAX_BUS_KEYS_PER_MOD + 2 distinct 4-byte keys at ptr 512.. (k000..).
+    let key_count = (MAX_BUS_KEYS_PER_MOD + 2) as i32;
     let mut key_buf = Vec::new();
-    for i in 0..66u32 {
-        key_buf.extend_from_slice(format!("k{i:02}").as_bytes());
+    for i in 0..key_count {
+        key_buf.extend_from_slice(format!("k{i:03}").as_bytes());
     }
     b.data(512, &key_buf);
 
@@ -582,16 +583,17 @@ fn quotas_bus_isolation_audio_prefix_and_declared_actions() {
     frame.instruction(&I::BrIf(0));
     frame.instruction(&I::End);
 
-    // 5. Write 66 distinct bus keys with 200-byte strings (cap: 64 keys, 128 B text).
+    // 5. Write MAX_BUS_KEYS_PER_MOD + 2 distinct bus keys with 200-byte strings
+    //    (cap: MAX_BUS_KEYS_PER_MOD keys, 128 B text).
     frame.instruction(&I::I32Const(0));
     frame.instruction(&I::LocalSet(0));
     frame.instruction(&I::Loop(wasm_encoder::BlockType::Empty));
     frame.instruction(&I::I32Const(512));
     frame.instruction(&I::LocalGet(0));
-    frame.instruction(&I::I32Const(3));
+    frame.instruction(&I::I32Const(4));
     frame.instruction(&I::I32Mul);
     frame.instruction(&I::I32Add);
-    frame.instruction(&I::I32Const(3));
+    frame.instruction(&I::I32Const(4));
     frame.instruction(&I::I32Const(128));
     frame.instruction(&I::I32Const(200));
     frame.instruction(&I::Call(bus_str));
@@ -600,7 +602,7 @@ fn quotas_bus_isolation_audio_prefix_and_declared_actions() {
     frame.instruction(&I::I32Const(1));
     frame.instruction(&I::I32Add);
     frame.instruction(&I::LocalTee(0));
-    frame.instruction(&I::I32Const(66));
+    frame.instruction(&I::I32Const(key_count));
     frame.instruction(&I::I32LtS);
     frame.instruction(&I::BrIf(0));
     frame.instruction(&I::End);
@@ -683,7 +685,7 @@ fn quotas_bus_isolation_audio_prefix_and_declared_actions() {
     assert_eq!(out.audio_loops.len(), MAX_AUDIO_LOOPS_PER_MOD);
 
     assert_eq!(out.bus_writes.len(), MAX_BUS_KEYS_PER_MOD);
-    let ViewBusValue::Text(s) = out.bus_writes.get("k00").expect("k00 written") else {
+    let ViewBusValue::Text(s) = out.bus_writes.get("k000").expect("k000 written") else {
         panic!("expected Text");
     };
     assert_eq!(s.len(), MAX_BUS_TEXT_BYTES);
@@ -1095,11 +1097,14 @@ fn bus_writes_coalesce_bus_remove_frees_slots_and_limits_enforce_lights_and_sim_
         &[ValType::I32],
     );
 
-    // Keys k00..k64 (65 distinct 3-byte keys at ptr 512..), plus "act" at ptr 32.
+    // Keys k000..k256 (MAX_BUS_KEYS_PER_MOD + 1 distinct 4-byte keys at ptr 512..), plus "act" at ptr 32.
     b.data(32, b"act");
+    let cap_i32 = MAX_BUS_KEYS_PER_MOD as i32;
+    let extra_ptr = 512 + cap_i32 * 4;
+    let extra_key = format!("k{cap_i32:03}");
     let mut key_buf = Vec::new();
-    for i in 0..65u32 {
-        key_buf.extend_from_slice(format!("k{i:02}").as_bytes());
+    for i in 0..=cap_i32 {
+        key_buf.extend_from_slice(format!("k{i:03}").as_bytes());
     }
     b.data(512, &key_buf);
     b.global_i32(true, 0); // frame counter
@@ -1123,12 +1128,12 @@ fn bus_writes_coalesce_bus_remove_frees_slots_and_limits_enforce_lights_and_sim_
     frame.instruction(&I::I32Eq);
     frame.instruction(&I::If(wasm_encoder::BlockType::Empty));
 
-    // Write k00 200 times.
+    // Write k000 200 times.
     frame.instruction(&I::I32Const(0));
     frame.instruction(&I::LocalSet(0));
     frame.instruction(&I::Loop(wasm_encoder::BlockType::Empty));
     frame.instruction(&I::I32Const(512));
-    frame.instruction(&I::I32Const(3));
+    frame.instruction(&I::I32Const(4));
     frame.instruction(&I::LocalGet(0));
     frame.instruction(&I::I64ExtendI32S);
     frame.instruction(&I::Call(bus_i64));
@@ -1142,16 +1147,16 @@ fn bus_writes_coalesce_bus_remove_frees_slots_and_limits_enforce_lights_and_sim_
     frame.instruction(&I::BrIf(0));
     frame.instruction(&I::End);
 
-    // Fill k01..k63.
+    // Fill k001..k{cap-1}.
     frame.instruction(&I::I32Const(1));
     frame.instruction(&I::LocalSet(0));
     frame.instruction(&I::Loop(wasm_encoder::BlockType::Empty));
     frame.instruction(&I::I32Const(512));
     frame.instruction(&I::LocalGet(0));
-    frame.instruction(&I::I32Const(3));
+    frame.instruction(&I::I32Const(4));
     frame.instruction(&I::I32Mul);
     frame.instruction(&I::I32Add);
-    frame.instruction(&I::I32Const(3));
+    frame.instruction(&I::I32Const(4));
     frame.instruction(&I::LocalGet(0));
     frame.instruction(&I::I64ExtendI32S);
     frame.instruction(&I::Call(bus_i64));
@@ -1160,25 +1165,25 @@ fn bus_writes_coalesce_bus_remove_frees_slots_and_limits_enforce_lights_and_sim_
     frame.instruction(&I::I32Const(1));
     frame.instruction(&I::I32Add);
     frame.instruction(&I::LocalTee(0));
-    frame.instruction(&I::I32Const(64));
+    frame.instruction(&I::I32Const(cap_i32));
     frame.instruction(&I::I32LtS);
     frame.instruction(&I::BrIf(0));
     frame.instruction(&I::End);
 
-    // Try k64 (at 512 + 64*3 = 704): rejected because 64 keys are active.
-    frame.instruction(&I::I32Const(704));
-    frame.instruction(&I::I32Const(3));
+    // Try extra key (at 512 + cap*4): rejected because MAX_BUS_KEYS_PER_MOD keys are active.
+    frame.instruction(&I::I32Const(extra_ptr));
+    frame.instruction(&I::I32Const(4));
     frame.instruction(&I::I64Const(999));
     frame.instruction(&I::Call(bus_i64));
     frame.instruction(&I::Drop);
 
-    // Remove k00, freeing a slot, then write k64 = 777.
+    // Remove k000, freeing a slot, then write extra key = 777.
     frame.instruction(&I::I32Const(512));
-    frame.instruction(&I::I32Const(3));
+    frame.instruction(&I::I32Const(4));
     frame.instruction(&I::Call(bus_remove));
     frame.instruction(&I::Drop);
-    frame.instruction(&I::I32Const(704));
-    frame.instruction(&I::I32Const(3));
+    frame.instruction(&I::I32Const(extra_ptr));
+    frame.instruction(&I::I32Const(4));
     frame.instruction(&I::I64Const(777));
     frame.instruction(&I::Call(bus_i64));
     frame.instruction(&I::Drop);
@@ -1267,9 +1272,12 @@ fn bus_writes_coalesce_bus_remove_frees_slots_and_limits_enforce_lights_and_sim_
         panic!("expected Ok frame 1");
     };
     assert_eq!(out1.bus_writes.len(), MAX_BUS_KEYS_PER_MOD);
-    assert!(!out1.bus_writes.contains_key("k00"));
-    assert!(out1.bus_removals.contains("k00"));
-    assert_eq!(out1.bus_writes.get("k64"), Some(&ViewBusValue::Int(777)));
+    assert!(!out1.bus_writes.contains_key("k000"));
+    assert!(out1.bus_removals.contains("k000"));
+    assert_eq!(
+        out1.bus_writes.get(&extra_key),
+        Some(&ViewBusValue::Int(777))
+    );
     assert_eq!(out1.light_pulses_count, MAX_LIGHT_PULSES_PER_FRAME);
     assert_eq!(out1.vfx.len(), MAX_LIGHT_PULSES_PER_FRAME);
     assert_eq!(out1.actions.len(), 3);
@@ -1295,19 +1303,33 @@ fn bus_writes_coalesce_bus_remove_frees_slots_and_limits_enforce_lights_and_sim_
 
 #[test]
 fn batch_read_offsets_and_notice_subscriptions_filter_and_renumber_per_mod() {
-    // Rejects removed bus_set_icon import.
-    let mut bad = ViewModBuilder::new();
-    let _ = bad.import(
+    // View ABI v3 accepts `bus_set_icon` with `min_abi() == 3`, while unknown
+    // hostcall imports are still rejected at validation time.
+    let mut v3_icon = ViewModBuilder::new();
+    let _ = v3_icon.import(
         VIEW_IMPORT_MODULE,
-        "bus_set_icon",
+        imports::BUS_SET_ICON,
         &[ValType::I32, ValType::I32, ValType::I32, ValType::I32],
         &[ValType::I32],
     );
     let mut empty = Function::new([]);
     empty.instruction(&I::End);
+    let validated_icon =
+        validate_view("v3-icon", &v3_icon.finish(empty_init(), empty)).expect("v3 bus_set_icon");
+    assert_eq!(validated_icon.min_abi(), VIEW_ABI_VERSION);
+
+    let mut bad = ViewModBuilder::new();
+    let _ = bad.import(
+        VIEW_IMPORT_MODULE,
+        "bus_set_unknown",
+        &[ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        &[ValType::I32],
+    );
+    let mut empty_bad = Function::new([]);
+    empty_bad.instruction(&I::End);
     assert!(
-        validate_view("dead-icon", &bad.finish(empty_init(), empty)).is_err(),
-        "bus_set_icon must no longer be accepted in view ABI v1"
+        validate_view("dead-icon", &bad.finish(empty_init(), empty_bad)).is_err(),
+        "unknown hostcall imports must be rejected"
     );
 
     // Guest reads component batch with a 16-byte scratch buffer (fits 1 row per call)
@@ -1910,6 +1932,11 @@ fn build_frame_input_populates_view_entity_fields_target_and_notice_ids() {
         view_inputs: Default::default(),
         view_inputs_by_mod: Default::default(),
         allow_client_mods: true,
+        pointer: Default::default(),
+        ui_events_by_mod: Default::default(),
+        camera: None,
+        mode_active_mods: Default::default(),
+        click_to_move: true,
     });
 
     assert_eq!(input.sim_tick, 42);

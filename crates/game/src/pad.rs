@@ -856,6 +856,12 @@ impl Actions {
         self.pressed |= bit(action);
     }
 
+    /// Clears a pressed edge for `action` (e.g. when Classic KOTOR controls
+    /// repurpose `Q`/`E`/`Z`/`C` while a switchable combat mode is active).
+    pub(crate) fn clear_pressed(&mut self, action: Action) {
+        self.pressed &= !bit(action);
+    }
+
     /// Held or not as `pick_view` has it, whatever the device says.
     pub(crate) fn set_held(&mut self, action: Action, on: bool) {
         self.held = if on {

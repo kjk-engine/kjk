@@ -322,6 +322,135 @@ pub fn crosshair_hidden(mod_mode: Option<u32>, mode_active: bool) -> bool {
     mode_active || mod_mode.is_some_and(|mode| mode != cursor_mode::LOCKED)
 }
 
+/// Controls preset active while a switchable combat mode is turned on
+/// (`docs/rtwp-cleanroom-spec.md` §8.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ControlsPreset {
+    /// Original KOTOR PC layout: `W`/`S` forward/back, `A`/`D` camera pan,
+    /// `Z`/`C` strafe left/right, `Q`/`E` cycle hostile targets, `LMB+RMB`
+    /// forward, `RMB` drag orbit, scroll wheel zoom.
+    #[default]
+    Classic,
+    /// Modern hybrid layout: `W`/`A`/`S`/`D` move & strafe, `RMB` drag orbit,
+    /// scroll wheel zoom.
+    Modern,
+}
+
+impl ControlsPreset {
+    /// Parses a persisted `game.controls_preset` value (`"classic"` or `"modern"`).
+    pub fn parse(value: &str) -> Self {
+        if value.trim().eq_ignore_ascii_case("modern") {
+            Self::Modern
+        } else {
+            Self::Classic
+        }
+    }
+}
+
+/// One frame's raw control inputs for [`resolve_controls`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClassicControlsInput {
+    pub mode_active: bool,
+    pub preset: ControlsPreset,
+    pub ui_open: bool,
+    pub talking: bool,
+    pub hud_captured: bool,
+    pub move_forward: bool,
+    pub move_backward: bool,
+    pub move_left: bool,
+    pub move_right: bool,
+    pub key_z_held: bool,
+    pub key_c_held: bool,
+    pub key_q_pressed: bool,
+    pub key_e_pressed: bool,
+    pub lmb_held: bool,
+    pub rmb_held: bool,
+}
+
+/// Resolved movement, camera pan, and target-cycle outputs from [`resolve_controls`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ClassicControlsOutput {
+    pub forward: bool,
+    pub backward: bool,
+    pub strafe_left: bool,
+    pub strafe_right: bool,
+    /// `-1.0` turns camera left (`A`), `+1.0` turns right (`D`), `0.0` none.
+    pub camera_pan: f32,
+    /// `-1` cycles to previous hostile (`Q`), `+1` to next hostile (`E`).
+    pub target_cycle: i8,
+    /// True when Classic KOTOR remapping is active this frame (so stock JA
+    /// bindings on `Z`/`C`/`Q`/`E` yield cleanly).
+    pub classic_active: bool,
+}
+
+/// Translates keyboard and mouse inputs for Classic KOTOR vs Modern `WASD + RMB`
+/// while a switchable combat mode is active, leaving stock JA/Advanced controls
+/// untouched whenever `mode_active` is false or `preset` is `Modern`.
+pub fn resolve_controls(input: ClassicControlsInput) -> ClassicControlsOutput {
+    if !input.mode_active
+        || input.ui_open
+        || input.talking
+        || input.preset != ControlsPreset::Classic
+    {
+        return ClassicControlsOutput {
+            forward: input.move_forward,
+            backward: input.move_backward,
+            strafe_left: input.move_left,
+            strafe_right: input.move_right,
+            camera_pan: 0.0,
+            target_cycle: 0,
+            classic_active: false,
+        };
+    }
+    let pan = f32::from(u8::from(input.move_right)) - f32::from(u8::from(input.move_left));
+    let mouse_forward = !input.hud_captured && input.lmb_held && input.rmb_held;
+    let target_cycle = i8::from(input.key_e_pressed) - i8::from(input.key_q_pressed);
+    ClassicControlsOutput {
+        forward: input.move_forward || mouse_forward,
+        backward: input.move_backward,
+        strafe_left: input.key_z_held,
+        strafe_right: input.key_c_held,
+        camera_pan: pan,
+        target_cycle,
+        classic_active: true,
+    }
+}
+
+/// Cycles through visible living hostile targets `(entity_id, distance_m)` ordered
+/// nearest-first (with ascending `entity_id` tie-breaking).
+///
+/// - `step > 0` (`E`): selects the next farther hostile (wrapping to nearest),
+///   or the nearest hostile when `current` is absent.
+/// - `step < 0` (`Q`): selects the previous hostile (wrapping to farthest),
+///   or the farthest hostile when `current` is absent.
+/// - `step == 0`: retains `current` if still present in `hostiles`.
+pub fn cycle_hostile_target(
+    hostiles: &[(u32, f32)],
+    current: Option<u32>,
+    step: i8,
+) -> Option<u32> {
+    let mut ordered: Vec<(u32, f32)> = hostiles
+        .iter()
+        .copied()
+        .filter(|(_, dist)| dist.is_finite())
+        .collect();
+    if ordered.is_empty() {
+        return None;
+    }
+    ordered.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    if step == 0 {
+        return current.filter(|id| ordered.iter().any(|(eid, _)| eid == id));
+    }
+    let len = ordered.len();
+    let idx = match current.and_then(|id| ordered.iter().position(|(eid, _)| *eid == id)) {
+        Some(pos) if step > 0 => (pos + 1) % len,
+        Some(pos) => (pos + len - 1) % len,
+        None if step > 0 => 0,
+        None => len - 1,
+    };
+    Some(ordered[idx].0)
+}
+
 /// Where the scene camera stood on the last frame drawn. The game reads it
 /// for a view mod's projections and world picks.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

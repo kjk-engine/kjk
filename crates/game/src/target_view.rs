@@ -688,9 +688,13 @@ fn target(
     // A view mod's free cursor or an active combat mode hides the
     // crosshair and the blaster's reticle. While a combat mode is active,
     // the mouse wheel zooms the camera rig and does not cycle the targets.
+    // When a view mod owns a free cursor (`view_cursor`), suspend stock
+    // center-ray targeting and autopilot so it never fights cursor picking.
     let mode_active = modes.is_some_and(|modes| modes.any());
-    let crosshair_hidden =
-        session::view_rig::crosshair_hidden(mod_cursor.and_then(|cursor| cursor.mode), mode_active);
+    let mod_cursor_mode = mod_cursor.and_then(|cursor| cursor.mode);
+    let view_cursor_active =
+        mod_cursor_mode.is_some_and(|mode| mode != mod_abi::view::cursor_mode::LOCKED);
+    let crosshair_hidden = session::view_rig::crosshair_hidden(mod_cursor_mode, mode_active);
     // The pad's D-pad left and right turn it as the mouse wheel does.
     let cycled = actions.as_ref().map_or(0, |actions| actions.cycle);
     let turned: f32 = wheel.read().map(|event| event.y).sum::<f32>() - f32::from(cycled);
@@ -717,7 +721,9 @@ fn target(
     autopilot.command = None;
     // A status summary waiting for its OK covers the view as a screen does.
     let summary = ui.vm.summaries.iter().any(|view| view.ok.is_some());
-    let looking = aim.0.filter(|_| !ui.stack.is_open() && !summary);
+    let looking = aim
+        .0
+        .filter(|_| !ui.stack.is_open() && !summary && !view_cursor_active);
     ui.vm.crosshair = looking.is_some() && !crosshair_hidden;
     // With a blaster in hand the crosshair is its reticle, its spread eased
     // (`reticle_view::ease`).

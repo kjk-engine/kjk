@@ -783,6 +783,11 @@ impl ViewModRuntime {
     }
 }
 
+/// System set containing `step_view_mods` so combat-mode target cycling can
+/// order cleanly before view mods read `ViewFrameInfo`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ViewModsStepped;
+
 /// Plugin wiring `ViewModRuntime`, `IncomingModNotices`, and `ModCameraCommand`
 /// into `Update.before(crate::ui_view::Stepped)`.
 pub struct ViewModPlugin;
@@ -800,10 +805,11 @@ impl Plugin for ViewModPlugin {
             .init_resource::<HudEvents>()
             .init_resource::<ModCursor>()
             .init_resource::<ModRigCamera>()
-            .add_systems(Update, show_mod_cursor.after(step_view_mods))
+            .add_systems(Update, show_mod_cursor.after(ViewModsStepped))
             .add_systems(
                 Update,
                 step_view_mods
+                    .in_set(ViewModsStepped)
                     .after(crate::combat_modes::ModesPublished)
                     .before(crate::ui_view::Stepped),
             )
@@ -827,26 +833,43 @@ const MAX_CURSOR_PX: u32 = 256;
 fn show_mod_cursor(
     mod_cursor: Res<ModCursor>,
     ui: Option<Res<crate::ui_view::Ui>>,
+    (screens, photo, overlay, replies, presented): (
+        Option<Res<crate::ui_view::UiOpen>>,
+        Option<Res<crate::photo_mode::PhotoMode>>,
+        Option<Res<crate::reshade::Overlay>>,
+        Option<Res<crate::dialogue_view::ReplyInput>>,
+        Option<Res<crate::sim_host::PresentedSnapshot>>,
+    ),
     mut images: Option<ResMut<Assets<Image>>>,
     windows: Query<Entity, With<bevy::window::PrimaryWindow>>,
     mut commands: Commands,
     (mut loaded, mut shown): (
-        Local<BTreeMap<String, Option<Handle<Image>>>>,
-        Local<Option<String>>,
+        Local<BTreeMap<(Option<vfs::Game>, String), Option<Handle<Image>>>>,
+        Local<Option<(Option<vfs::Game>, String)>>,
     ),
 ) {
-    let wanted = mod_cursor.icon.clone().filter(|_| {
-        mod_cursor
-            .mode
-            .is_some_and(|mode| mode != mod_abi::view::cursor_mode::LOCKED)
-    });
+    let context = session::view_rig::CursorContext {
+        overlay: overlay.is_some_and(|overlay| overlay.0),
+        ui_open: screens.is_some_and(|s| s.0) || ui.as_deref().is_some_and(|u| u.stack.is_open()),
+        talking: replies.is_some_and(|input| input.active),
+        photo: photo.is_some_and(|photo| photo.is_on()),
+        minigame: presented.is_some_and(|p| p.0.current().minigame.is_some()),
+        mod_mode: mod_cursor.mode,
+        rmb_held: false,
+    };
+    let owns_cursor =
+        session::view_rig::cursor_owner(context) == session::view_rig::CursorOwner::ViewMod;
+    let campaign = ui.as_deref().and_then(|u| u.vm.session.campaign);
+    let wanted = owns_cursor
+        .then(|| mod_cursor.icon.clone().map(|name| (campaign, name)))
+        .flatten();
     if *shown == wanted {
         return;
     }
     let handle = match (&wanted, images.as_deref_mut()) {
-        (Some(name), Some(images)) => loaded
-            .entry(name.clone())
-            .or_insert_with(|| cursor_image(ui.as_deref(), images, name))
+        (Some(key), Some(images)) => loaded
+            .entry(key.clone())
+            .or_insert_with(|| cursor_image(ui.as_deref(), images, &key.1))
             .clone(),
         _ => None,
     };
@@ -1099,6 +1122,9 @@ pub struct FrameInputArgs<'a> {
     /// The view mods whose own switchable combat mode is on. Each of them
     /// reads `frame_flags::MODE_ACTIVE`.
     pub mode_active_mods: BTreeSet<String>,
+    /// Whether the player's Click-to-Move option (`game.click_to_move`) is on
+    /// (`frame_flags::CLICK_TO_MOVE`).
+    pub click_to_move: bool,
 }
 
 /// How large a world pick takes each kind of object to be: its radius and
@@ -1199,6 +1225,7 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         ui_events_by_mod,
         camera,
         mode_active_mods,
+        click_to_move,
     } = args;
     let own_entity_state =
         own_seat.and_then(|seat| current.standing(seat).or_else(|| current.body(seat)));
@@ -1223,6 +1250,9 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
     }
     if current.minigame.is_some() {
         flags |= frame_flags::MINIGAME;
+    }
+    if click_to_move {
+        flags |= frame_flags::CLICK_TO_MOVE;
     }
     if mod_abi::view::look_steer_permitted(allow_client_mods, full_ff) {
         flags |= frame_flags::LOOK_STEER_ALLOWED;
@@ -1362,12 +1392,27 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
                 candidate.hidden = f.hidden;
                 candidate.invisible = f.effects.invisible(current.time_ms).0;
                 candidate.stealth = f.covert.stealth;
+            } else if e.object.is_some_and(|o| o.hidden) {
+                candidate.hidden = true;
             }
             if hostile {
                 target.flags |= mod_abi::view::pick_flags::HOSTILE;
             }
             if in_party {
                 target.flags |= mod_abi::view::pick_flags::PARTY;
+            }
+            if !hostile && facts.is_some_and(|f| !f.conversation.is_empty()) {
+                target.flags |= mod_abi::view::pick_flags::TALKABLE;
+            }
+            let placed = facts.map_or(sim::module::Opens::Yes, |f| f.opens);
+            let locked = e.object.is_some_and(|o| o.locked(placed));
+            if locked {
+                target.flags |= mod_abi::view::pick_flags::LOCKED;
+            }
+            if facts.is_some_and(|f| {
+                f.useable || f.container || f.kind == sim::module::ObjectKind::Door
+            }) {
+                target.flags |= mod_abi::view::pick_flags::USABLE;
             }
             pick_targets.push(target);
         }
@@ -1785,10 +1830,11 @@ fn step_view_mods(
         Res<crate::combat_modes::ActiveCombatModes>,
         Local<Option<[f32; 2]>>,
     ),
-    (mut hud_events, mut mod_cursor, mut mod_rig): (
+    (mut hud_events, mut mod_cursor, mut mod_rig, classic_target): (
         ResMut<HudEvents>,
         ResMut<ModCursor>,
         ResMut<ModRigCamera>,
+        Option<Res<crate::combat_modes::ClassicTarget>>,
     ),
 ) {
     mod_camera.0 = None;
@@ -1963,13 +2009,22 @@ fn step_view_mods(
     );
 
     let allow_client_mods = runtime.allow_client_mods;
-    let input = build_frame_input(FrameInputArgs {
+    let click_to_move = ui
+        .as_deref()
+        .is_none_or(|ui| ui::screens::combat_options::click_to_move(&ui.vm));
+    let targeted_object = classic_target
+        .as_deref()
+        .and_then(|ct| ct.entity_id)
+        .and_then(|id| current.get(sim::SimId(id)))
+        .and_then(sim::target::number)
+        .or_else(|| targeted.as_deref().and_then(|t| t.object));
+    let mut input_val = build_frame_input(FrameInputArgs {
         current,
         prev: presented.0.previous(),
         alpha: presented.0.alpha(),
         level: swap.as_deref().map(|s| &s.level),
         own_seat: own_seat.as_deref().map(|s| s.0),
-        targeted_object: targeted.as_deref().and_then(|t| t.object),
+        targeted_object,
         dt_secs: time.delta_secs(),
         camera_taken: cam_taken,
         ui_open,
@@ -1982,7 +2037,15 @@ fn step_view_mods(
         ui_events_by_mod,
         camera,
         mode_active_mods,
+        click_to_move,
     });
+    if let Some(id) = classic_target.as_deref().and_then(|ct| ct.entity_id)
+        && input_val.info.target_entity == mod_abi::NO_ID
+        && input_val.entities.iter().any(|e| e.id == id)
+    {
+        Arc::make_mut(&mut input_val).info.target_entity = id;
+    }
+    let input = input_val;
     let now_ms = input.info.view_ms as f64;
     let paused = (input.info.flags & frame_flags::PAUSED) != 0;
 

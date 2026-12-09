@@ -6,8 +6,12 @@
 use std::collections::BTreeMap;
 
 use bevy::prelude::*;
+pub use session::combat_mode::{decode_mod_combat_log_notice, format_mod_combat_log};
 use sim::Instances;
 use sim::combat::Outcome;
+use sim::hooks::ModCombatLogEntry;
+use ui::draw::Textures as _;
+use ui::skin::Source;
 
 use crate::dialogue_view::name_of;
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
@@ -16,11 +20,18 @@ use crate::ui_view::Ui;
 /// How many lines a log keeps.
 const MOST: usize = 300;
 
+/// Structured combat log entries emitted by ABI v7 mods via
+/// `SimCmd::EmitCombatLog` (`SimWorld::take_mod_combat_logs` on the authority,
+/// or `MOD_NOTICE_TAG_COMBAT_LOG` on co-op clients), drained into
+/// `ui.vm.combat_log` each frame.
+#[derive(Resource, Default, Debug, Clone)]
+pub struct IncomingModCombatLogs(pub Vec<ModCombatLogEntry>);
+
 pub struct MessageLogPlugin;
 
 impl Plugin for MessageLogPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.init_resource::<IncomingModCombatLogs>().add_systems(
             Update,
             combat
                 .run_if(resource_exists::<PresentedSnapshot>)
@@ -40,6 +51,7 @@ fn combat(
     presented: Res<PresentedSnapshot>,
     swap: Option<Res<SceneSwap>>,
     ui: Option<ResMut<Ui>>,
+    mut incoming_mod: Option<ResMut<IncomingModCombatLogs>>,
     mut seen: Local<BTreeMap<sim::SimId, u16>>,
 ) {
     let (Some(swap), Some(mut ui)) = (swap, ui) else {
@@ -91,6 +103,22 @@ fn combat(
                 (Outcome::Refused | Outcome::Visual, _) => continue,
             };
             push(&mut ui.vm.combat_log, line);
+        }
+    }
+    if let Some(incoming) = incoming_mod.as_deref_mut()
+        && !incoming.0.is_empty()
+    {
+        let entries = std::mem::take(&mut incoming.0);
+        let Ui { assets, vm, .. } = &mut *ui;
+        let tlk = |strref: u32| {
+            assets
+                .as_ref()
+                .and_then(|a| a.text(Source::Campaign, strref))
+                .map(|raw| fmt_odyssey::code_page(&fmt_odyssey::tlk::unbraced(&raw)))
+        };
+        for entry in entries {
+            let line = format_mod_combat_log(&entry, &name, &tlk);
+            push(&mut vm.combat_log, line);
         }
     }
 }

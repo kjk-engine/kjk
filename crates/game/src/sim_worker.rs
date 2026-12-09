@@ -99,6 +99,8 @@ pub(crate) struct Stepped {
     pub input: TickInput,
     pub snapshot: Arc<Snapshot>,
     pub notices: Vec<(Seat, Notice)>,
+    pub mod_combat_logs: Vec<sim::hooks::ModCombatLogEntry>,
+    pub mod_floating_feedback: Vec<sim::hooks::ModFloatingFeedbackEntry>,
     pub for_net: Option<ForNet>,
     pub stepped_at: net::NetTime,
     pub talk: Vec<sim::script::dialogue::Line>,
@@ -182,7 +184,7 @@ enum StepEvent {
     Returned(Box<SimWorld>, Drained),
     Tick {
         generation: u64,
-        stepped: Stepped,
+        stepped: Box<Stepped>,
         ended: bool,
     },
     Dropped {
@@ -272,6 +274,8 @@ fn step_order(
     let started = Instant::now();
     let snapshot = Arc::new(step(world, tick, &input, msec, StepReason::Authority));
     let mut notices = world.take_notices();
+    let mod_combat_logs = world.take_mod_combat_logs();
+    let mod_floating_feedback = world.take_mod_floating_feedback();
     let talk_all = &world.script_report().talk;
     let talk = if talk_all.len() > *talk_sent {
         talk_all[*talk_sent..].to_vec()
@@ -347,6 +351,8 @@ fn step_order(
         input,
         snapshot,
         notices,
+        mod_combat_logs,
+        mod_floating_feedback,
         for_net,
         stepped_at,
         talk,
@@ -480,7 +486,7 @@ impl Stepper {
                                 if give
                                     .send(StepEvent::Tick {
                                         generation,
-                                        stepped,
+                                        stepped: Box::new(stepped),
                                         ended,
                                     })
                                     .is_err()
@@ -634,7 +640,7 @@ impl Stepper {
                 if ended {
                     out.ended = true;
                 }
-                out.stepped.push(stepped);
+                out.stepped.push(*stepped);
             }
             StepEvent::Dropped {
                 generation,

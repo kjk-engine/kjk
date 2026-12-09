@@ -1046,6 +1046,10 @@ struct Authority {
     /// world a save makes in play is set to it again, so it stays the same
     /// for the whole session.
     show_replies: Option<bool>,
+    /// Declared `[settings.<key>]` defaults for mounted sim mods (PR 5.2/5.3).
+    mod_setting_defaults: Vec<sim::hooks::ModSettingDefault>,
+    /// Last `modset.*` UI/persisted settings synchronized into `SimWorld::mod_settings_mut()`.
+    last_mod_settings: std::collections::BTreeMap<String, String>,
     slowed: Slowed,
     view_clock: ViewClock,
 }
@@ -1300,6 +1304,18 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         if let Some(mut notices) = app.get_resource_mut::<crate::view_mods::IncomingModNotices>() {
             notices.clear();
         }
+        if let Some(mut logs) = app.get_resource_mut::<crate::message_log::IncomingModCombatLogs>()
+        {
+            logs.0.clear();
+        }
+        if let Some(mut floaties) =
+            app.get_resource_mut::<crate::floaty_view::IncomingModFloatingFeedback>()
+        {
+            floaties.0.clear();
+        }
+        if let Some(mut latch) = app.get_resource_mut::<crate::combat_modes::StealthToggleLatch>() {
+            latch.reset();
+        }
         if let Some(mut mod_cam) = app.get_resource_mut::<crate::view_mods::ModCameraCommand>() {
             mod_cam.0 = None;
         }
@@ -1405,6 +1421,26 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         if let Some(on) = show_replies {
             world.set_show_replies(on);
         }
+        // Synchronize persisted `[settings.<key>]` options into `SimWorld::mod_settings_mut()`
+        // so ABI v7 `read_mod_setting` sees configured Options values immediately.
+        let mod_setting_defaults = view_profile
+            .as_deref()
+            .map(|p| p.mod_settings.clone())
+            .unwrap_or_else(Vec::new);
+        let last_mod_settings = if recording.is_none() && !mod_setting_defaults.is_empty() {
+            let values = app
+                .get_resource::<crate::settings::Settings>()
+                .map(|s| session::combat_mode::filter_mod_settings(s.values()))
+                .unwrap_or_else(std::collections::BTreeMap::new);
+            session::combat_mode::apply_ui_mod_settings(
+                &values,
+                &mod_setting_defaults,
+                world.mod_settings_mut(),
+            );
+            values
+        } else {
+            std::collections::BTreeMap::new()
+        };
         let last = world.snapshot();
         let source = match recording {
             Some(recording) => Source::Replay {
@@ -1511,6 +1547,8 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             rules,
             damage_taken,
             show_replies,
+            mod_setting_defaults,
+            last_mod_settings,
             slowed: Slowed::default(),
             view_clock,
         });
@@ -2057,6 +2095,8 @@ struct Landed {
     input: TickInput,
     snapshot: Arc<Snapshot>,
     notices: Vec<(Seat, sim::notice::Notice)>,
+    mod_combat_logs: Vec<sim::hooks::ModCombatLogEntry>,
+    mod_floating_feedback: Vec<sim::hooks::ModFloatingFeedbackEntry>,
     for_net: Option<crate::sim_worker::ForNet>,
     stepped_at: net::NetTime,
     step_us: u64,
@@ -2135,6 +2175,8 @@ impl Authority {
                 input: stepped.input,
                 snapshot,
                 notices: stepped.notices,
+                mod_combat_logs: stepped.mod_combat_logs,
+                mod_floating_feedback: stepped.mod_floating_feedback,
                 for_net: stepped.for_net,
                 stepped_at: stepped.stepped_at,
                 step_us: stepped.step_us,
@@ -2214,6 +2256,8 @@ impl Authority {
         ui: &mut Option<ResMut<crate::ui_view::Ui>>,
         loading: &mut Loading,
         states: &mut States,
+        mod_logs: &mut Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
+        mod_floaties: &mut Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
         stepped: &mut usize,
         frame_step_us: &mut u64,
         held_up: &mut bool,
@@ -2227,6 +2271,8 @@ impl Authority {
             ui,
             loading,
             states,
+            mod_logs,
+            mod_floaties,
         );
         *stepped += settled.stepped;
         *frame_step_us += settled.step_us;
@@ -2994,6 +3040,7 @@ enum StepMode {
     Queued,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ingest_landed(
     authority: &mut Authority,
     presented: &mut PresentedSnapshot,
@@ -3002,6 +3049,8 @@ fn ingest_landed(
     ui: &mut Option<ResMut<crate::ui_view::Ui>>,
     loading: &mut Loading,
     states: &mut States,
+    mod_logs: &mut Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
+    mod_floaties: &mut Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
 ) -> Ingested {
     let landed = std::mem::take(&mut authority.landed);
     let cut = std::mem::take(&mut authority.cut);
@@ -3011,6 +3060,12 @@ fn ingest_landed(
     let any_landed = !landed.is_empty();
     for landed in landed {
         step_us += landed.step_us;
+        if let Some(logs) = mod_logs.as_deref_mut() {
+            logs.0.extend(landed.mod_combat_logs);
+        }
+        if let Some(floaties) = mod_floaties.as_deref_mut() {
+            floaties.0.extend(landed.mod_floating_feedback);
+        }
         for (seat, notice) in landed.notices {
             if authority.took(&notice) {
                 continue;
@@ -3138,10 +3193,13 @@ fn advance(
         Res<CameraAim>,
         Option<Res<crate::lifecycle_view::Picture>>,
     ),
-    (bar_use, wheel, mut replay): (
+    (bar_use, wheel, mut replay, mut mod_logs, mut mod_floaties, mut stealth_latch): (
         Option<Res<crate::bar_view::BarUse>>,
         Option<Res<crate::wheel_view::Wheel>>,
         Option<ResMut<crate::photo_mode::Replay>>,
+        Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
+        Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
+        Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
     ),
 ) {
     let authority = &mut *authority;
@@ -3177,6 +3235,8 @@ fn advance(
         &mut ui,
         &mut loading,
         &mut states,
+        &mut mod_logs,
+        &mut mod_floaties,
     );
     let any_landed_initial = initial_ingest.stepped > 0;
     let mut stepped = initial_ingest.stepped;
@@ -3193,6 +3253,8 @@ fn advance(
             &mut ui,
             &mut loading,
             &mut states,
+            &mut mod_logs,
+            &mut mod_floaties,
             &mut stepped,
             &mut frame_step_us,
             &mut held_up,
@@ -3278,6 +3340,13 @@ fn advance(
                     if let Some((rules, targeted)) = authority.rules {
                         world.set_saber_rules(rules);
                         world.set_targeted_blocks(targeted);
+                    }
+                    if live && !authority.mod_setting_defaults.is_empty() {
+                        session::combat_mode::apply_ui_mod_settings(
+                            &authority.last_mod_settings,
+                            &authority.mod_setting_defaults,
+                            world.mod_settings_mut(),
+                        );
                     }
                     // The rules may change the fighters' stance sets, so the
                     // module is announced as the world stands after them and
@@ -3522,6 +3591,8 @@ fn advance(
             &mut ui,
             &mut loading,
             &mut states,
+            &mut mod_logs,
+            &mut mod_floaties,
             &mut stepped,
             &mut frame_step_us,
             &mut held_up,
@@ -3542,10 +3613,49 @@ fn advance(
             &mut ui,
             &mut loading,
             &mut states,
+            &mut mod_logs,
+            &mut mod_floaties,
             &mut stepped,
             &mut frame_step_us,
             &mut held_up,
         );
+    }
+    // Live Options edits to `modset.*` keys propagate into `SimWorld::mod_settings_mut()`
+    // so ABI v7 `read_mod_setting` sees them on the very next tick.
+    if live
+        && !authority.mod_setting_defaults.is_empty()
+        && let Some(ui_ref) = ui.as_deref()
+    {
+        let dirty = authority.mod_setting_defaults.iter().any(|spec| {
+            let key = session::combat_mode::mod_setting_key(&spec.mod_id, &spec.key);
+            ui_ref.vm.settings.get(&key) != authority.last_mod_settings.get(&key)
+        });
+        if dirty {
+            let next = session::combat_mode::filter_mod_settings(&ui_ref.vm.settings);
+            if !authority.world.home() {
+                authority.come_home(
+                    &mut presented,
+                    &mut authority_snapshot,
+                    &mut world_tick,
+                    &mut ui,
+                    &mut loading,
+                    &mut states,
+                    &mut mod_logs,
+                    &mut mod_floaties,
+                    &mut stepped,
+                    &mut frame_step_us,
+                    &mut held_up,
+                );
+            }
+            if authority.world.home() {
+                session::combat_mode::apply_ui_mod_settings(
+                    &next,
+                    &authority.mod_setting_defaults,
+                    authority.world.mod_settings_mut(),
+                );
+                authority.last_mod_settings = next;
+            }
+        }
     }
     let mut step_mode = if policy.async_queue
         && can_batch
@@ -3588,6 +3698,8 @@ fn advance(
             &mut ui,
             &mut loading,
             &mut states,
+            &mut mod_logs,
+            &mut mod_floaties,
         );
         stepped += roomed.stepped;
         frame_step_us += roomed.step_us;
@@ -3600,6 +3712,8 @@ fn advance(
                 &mut ui,
                 &mut loading,
                 &mut states,
+                &mut mod_logs,
+                &mut mod_floaties,
                 &mut stepped,
                 &mut frame_step_us,
                 &mut held_up,
@@ -3795,12 +3909,19 @@ fn advance(
             }
             (Source::Live { .. }, Driver::Player(None), Some(actions)) => {
                 let (last, level) = (&authority.last, authority.world.level());
-                Some(player_command(
-                    actions,
-                    authority.look,
-                    (&authority.controls, &bar),
-                    || InHand::of(last, level, own_seat),
-                ))
+                let mut cmd =
+                    player_command(actions, authority.look, (&authority.controls, &bar), || {
+                        InHand::of(last, level, own_seat)
+                    });
+                if let Some(latch) = stealth_latch.as_deref_mut() {
+                    let key_stealth = cmd.buttons & buttons::STEALTH != 0;
+                    if latch.next_bit(key_stealth) {
+                        cmd.buttons |= buttons::STEALTH;
+                    } else {
+                        cmd.buttons &= !buttons::STEALTH;
+                    }
+                }
+                Some(cmd)
             }
             // Headless with no keys: no command, but for an answer the
             // console gave (`ui reply`), carried by an idle one.
@@ -3902,6 +4023,14 @@ fn advance(
                 if let Some(flight) = &mut authority.flight {
                     flight.tick(msec, &input, &snapshot);
                 }
+                if let Some(logs) = mod_logs.as_deref_mut() {
+                    logs.0.extend(authority.world.take_mod_combat_logs());
+                }
+                if let Some(floaties) = mod_floaties.as_deref_mut() {
+                    floaties
+                        .0
+                        .extend(authority.world.take_mod_floating_feedback());
+                }
                 for (seat, notice) in authority.world.take_notices() {
                     if authority.took(&notice) {
                         continue;
@@ -3951,6 +4080,14 @@ fn advance(
                 // replay showed no mine's blast and left its notices piling
                 // up in the world. Nothing else is acted on again (no
                 // screens, no autosave, no text).
+                if let Some(logs) = mod_logs.as_deref_mut() {
+                    logs.0.extend(authority.world.take_mod_combat_logs());
+                }
+                if let Some(floaties) = mod_floaties.as_deref_mut() {
+                    floaties
+                        .0
+                        .extend(authority.world.take_mod_floating_feedback());
+                }
                 for (seat, notice) in authority.world.take_notices() {
                     match notice {
                         sim::notice::Notice::Sound(sound) => authority.solo.sound(seat, sound),
@@ -4024,6 +4161,8 @@ fn advance(
             &mut ui,
             &mut loading,
             &mut states,
+            &mut mod_logs,
+            &mut mod_floaties,
         );
         stepped += caught.stepped;
         frame_step_us += caught.step_us;

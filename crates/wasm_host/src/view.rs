@@ -2436,7 +2436,7 @@ fn add_v3_hostcalls(linker: &mut Linker<ViewStoreData>) -> wasmtime::Result<()> 
                         let n = events.len().min(cap).min(MAX_UI_EVENTS_PER_FRAME);
                         events[..n].to_vec()
                     })
-                    .unwrap_or_default()
+                    .unwrap_or_else(Vec::new)
             };
             debit_fuel(
                 &mut caller,
