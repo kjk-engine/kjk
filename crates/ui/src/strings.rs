@@ -179,10 +179,24 @@ pub const AIM_ASSIST_TUNING: &str = "Aim Assist Tuning";
 pub const TOGGLE_CROUCH: &str = "Toggle crouch";
 pub const TOGGLE_CROUCH_HELP: &str = "ON: The controller's Crouch button (B by default) crouches when pressed and stands when pressed again. A jump also stands the character up. Pressed while running, it rolls, as a tap of the button does when this is off.\n\nOFF: The character crouches only while the button is held, the default.\n\nOn the keyboard both are always there: Crouch (hold) on the left Ctrl and Crouch (toggle) on C.";
 pub const AIM_APPLIES: &str = "Aim assist applies to";
+pub const AIM_APPLIES_ALL: &str = "All";
 pub const AIM_APPLIES_BOTH: &str = "Blaster + Force";
+pub const AIM_APPLIES_BLASTER_MELEE: &str = "Blaster + Melee";
+pub const AIM_APPLIES_FORCE_MELEE: &str = "Force + Melee";
 pub const AIM_APPLIES_BLASTER: &str = "Blaster";
 pub const AIM_APPLIES_FORCE: &str = "Force";
-pub const AIM_APPLIES_HELP: &str = "What aim assist helps you aim.\n\nBlaster + Force: A blaster, from the hip and down its sights, and a held Force power such as Force Lightning or Drain Life, which it helps as it helps a blaster aimed down its sights.\n\nBlaster: Only a blaster. A held Force power gets no help, even with a blaster drawn.\n\nForce: Only a held Force power, whatever is in hand. A blaster gets no help.\n\nThe Preset above does not change it.\n\nDefault: Blaster + Force.";
+pub const AIM_APPLIES_MELEE: &str = "Melee";
+pub const AIM_APPLIES_HELP: &str = "What aim assist helps you aim. Choose any mix of these three, or All.
+
+Blaster: A blaster, from the hip and down its sights.
+
+Force: A held Force power such as Force Lightning or Drain Life, whatever is in hand. It is helped as a blaster aimed down its sights is.
+
+Melee: A lightsaber, a sword, a vibroblade, a stun baton or the fists, while drawn for a fight. It is helped as a blaster fired from the hip is, with the same range and no snap.
+
+What the choice leaves out gets no help. The Preset above does not change it.
+
+Default: All.";
 pub const AIM_PRESET: &str = "Preset";
 pub const AIM_PRESET_DEFAULT: &str = "Default";
 pub const AIM_PRESET_HIGH: &str = "High";
@@ -192,7 +206,7 @@ pub const AIM_PRESET_CUSTOM: &str = "Custom";
 pub const AIM_PRESET_HELP: &str = "Sets every value below at once, except what aim assist applies to.\n\nDefault: The usual help: the view slows over an enemy, follows one that moves, and is drawn onto one near the reticle as you raise the sights.\n\nHigh: Stronger help, further away and in a wider area round the reticle.\n\nLow: Weaker help, nearer and in a narrower area.\n\nJust Sensitivity: The view only turns more slowly while the reticle is near an enemy. It is never drawn or pulled toward one.\n\nChanging any value below shows Custom.";
 pub const AIM_ASSIST_TUNING_HELP: &str = "Adjusts what aim assist helps (a blaster, a held Force power, or both), how far away it helps and how strongly it helps. Each change takes effect at once, during play.";
 pub const AIM_HIP_RANGE: &str = "Hipfire range";
-pub const AIM_HIP_RANGE_HELP: &str = "The farthest an enemy can be for aim assist to help while the gun is fired from the hip. The default is 15 meters.";
+pub const AIM_HIP_RANGE_HELP: &str = "The farthest an enemy can be for aim assist to help while the gun is fired from the hip, or a melee weapon is used. The default is 10 meters.";
 pub const AIM_ADS_RANGE: &str = "Aim down sights range";
 pub const AIM_ADS_RANGE_HELP: &str = "The farthest an enemy can be for aim assist to help while the gun is raised to aim down its sights. The default is 50 meters.";
 pub const AIM_INNER_CONE: &str = "Inner cone";

@@ -1545,6 +1545,22 @@ fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 impl View {
+    /// Where the character `id` is drawn this frame (units): blended between
+    /// the snapshots either side of the view's time, or, the own character
+    /// of a joined player, from its predictions (`cast::blended_for`).
+    pub(crate) fn drawn_origin(&self, id: SimId) -> Option<[f32; 3]> {
+        let own = self.own.at(self.me);
+        cast::blended_for(&self.history, id, self.render_ms, own.as_ref()).map(|at| at.origin)
+    }
+
+    /// The angles (degrees) of the view the camera was built from this frame:
+    /// the watched body's, blended between ticks as `third_person` takes
+    /// them.
+    pub(crate) fn drawn_view(&self) -> Option<[f32; 3]> {
+        let own = self.own.at(self.me);
+        self.subject(self.render_ms, own.as_ref()).map(|at| at.view)
+    }
+
     /// Follows remote snapshots up to `ms` not followed yet.
     fn follow_remote(&mut self, ms: f64) {
         let own = self.me.filter(|_| self.own.active);

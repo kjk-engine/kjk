@@ -13,6 +13,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("push away", push_away()),
         ("same at any frame rate", frame_rate()),
         ("tracking follows drift", tracking()),
+        ("hip eases in", hip_eases_in()),
         ("snap decays", snap_decays()),
         ("snap with a lagging camera", snap_lagging_camera()),
         ("turn across the yaw seam", yaw_seam()),
@@ -38,19 +39,20 @@ fn locked(to: Vec2, sticky: f32) -> AimLock {
             distance: 5.0,
         }),
         snap_left: 0.0,
+        engaged: 1.0,
         range: 10.0,
         camera: None,
         raised: true,
     }
 }
 
-/// With no settings, aim assist is on, helps up to 15 metres from the hip
+/// With no settings, aim assist is on, helps up to 10 metres from the hip
 /// and 50 metres down the sights, and draws nothing.
 fn tuning_defaults() -> Result<String, String> {
     let tune = AimAssistTune::default();
     check(
         tune.on
-            && tune.max_range_hip == 15.0
+            && tune.max_range_hip == 10.0
             && tune.max_range_ads == 50.0
             && !tune.debug
             && tune.inner_cone <= tune.outer_cone,
@@ -314,6 +316,29 @@ fn weaker_from_hip() -> Result<String, String> {
     )
 }
 
+/// From the hip, help on an enemy just found starts at nothing: the stick
+/// turns as pushed and nothing pulls. Half come in, it slows the stick
+/// less than fully come in. Down the sights it is whole at once.
+fn hip_eases_in() -> Result<String, String> {
+    let stick = Vec2::new(1.0, 0.0);
+    let tune = AimAssistTune::default();
+    let hip = |engaged: f32| AimLock {
+        raised: false,
+        engaged,
+        ..locked(Vec2::new(0.5, 0.0), 4.0)
+    };
+    let turn = |aim: &AimLock| assist(stick, 0.3, true, aim, &tune, 1.0 / 60.0);
+    let (none, half, whole) = (turn(&hip(0.0)), turn(&hip(0.5)), turn(&hip(1.0)));
+    let sights = turn(&AimLock {
+        engaged: 0.0,
+        ..locked(Vec2::new(0.5, 0.0), 4.0)
+    });
+    check(
+        none == stick && whole.x < half.x && half.x < none.x && sights.x < whole.x,
+        format!("none {none}, half {half}, whole {whole}, sights {sights}"),
+    )
+}
+
 /// Each preset's values read back as that preset; one value moved reads as
 /// Custom; Custom and an unknown name set nothing; an unset tuning reads as
 /// Default; Just Sensitivity keeps the friction and has no magnetism or
@@ -376,38 +401,43 @@ fn presets_round_trip() -> Result<String, String> {
     )
 }
 
-/// "Aim assist applies to": Blaster + Force (the default, and while unset)
-/// helps a blaster and a held Force power; Blaster helps only a blaster,
-/// not a Force power used with one drawn; Force helps only a Force power,
-/// whatever is in hand. Nothing in hand is never helped, and choosing it
-/// does not move the preset off Default.
+/// "Aim assist applies to" (`APPLIES`) in each of its seven settings. Each
+/// helps what it names: a blaster, a held Force power (whatever is in hand)
+/// and a melee weapon drawn for a fight, in any mix. Unset, it is Blaster +
+/// Force + Melee. Nothing in hand is never helped, and choosing it does not move the
+/// preset off Default.
 fn applies_to() -> Result<String, String> {
     let with =
         |applies: &'static str| AimAssistTune::read(move |key| (key == APPLIES).then_some(applies));
     // Each tuning's help for: a blaster, a Force power with a blaster drawn,
-    // a Force power with nothing, nothing.
+    // a Force power with nothing, a melee weapon, nothing.
     let cases = |tune: AimAssistTune| {
         [
-            tune.helps(false, true),
-            tune.helps(true, true),
-            tune.helps(true, false),
-            tune.helps(false, false),
+            tune.helps(false, (true, false)),
+            tune.helps(true, (true, false)),
+            tune.helps(true, (false, false)),
+            tune.helps(false, (false, true)),
+            tune.helps(false, (false, false)),
         ]
     };
+    let wanted: [(&str, [bool; 5]); 7] = [
+        ("all", [true, true, true, true, false]),
+        ("both", [true, true, true, false, false]),
+        ("blaster_melee", [true, false, false, true, false]),
+        ("force_melee", [false, true, true, true, false]),
+        ("blaster", [true, false, false, false, false]),
+        ("force", [false, true, true, false, false]),
+        ("melee", [false, false, false, true, false]),
+    ];
     let unset = cases(AimAssistTune::default());
-    let both = cases(with("both"));
-    let blaster = cases(with("blaster"));
-    let force = cases(with("force"));
-    let preset = preset_named(|key| (key == APPLIES).then_some("force"));
+    let wrong: Vec<_> = wanted
+        .iter()
+        .filter(|(setting, want)| cases(with(setting)) != *want)
+        .map(|(setting, _)| *setting)
+        .collect();
+    let preset = preset_named(|key| (key == APPLIES).then_some("melee"));
     check(
-        unset == [true, true, true, false]
-            && both == unset
-            && blaster == [true, false, false, false]
-            && force == [false, true, true, false]
-            && preset == "default"
-            && !in_preset(APPLIES),
-        format!(
-            "unset {unset:?}, both {both:?}, blaster {blaster:?}, force {force:?}, preset {preset}"
-        ),
+        wrong.is_empty() && unset == wanted[0].1 && preset == "default" && !in_preset(APPLIES),
+        format!("unset {unset:?}, wrong {wrong:?}, preset {preset}"),
     )
 }

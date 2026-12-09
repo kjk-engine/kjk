@@ -1578,18 +1578,24 @@ pub const AIM_MAGNETISM: &str = "aim_assist.magnetism";
 pub const AIM_SNAP: &str = "aim_assist.snap";
 pub const AIM_HEAD_BIAS: &str = "aim_assist.head_bias";
 pub const AIM_DEBUG: &str = "aim_assist.debug";
-/// What aim assist helps (`game::aim_assist::APPLIES`): `both` (the
-/// default), `blaster` or `force`.
+/// What aim assist helps (`game::aim_assist::APPLIES`): any mix of a blaster,
+/// a held Force power and a melee weapon. `all` (all three) is the
+/// default; `AIM_APPLIES_TO` lists every choice.
 pub const AIM_APPLIES: &str = "aim_assist.applies";
 
-/// The choices of "Aim assist applies to". Blaster + Force is the default.
+/// The choices of "Aim assist applies to". All (a blaster, the Force and
+/// melee) is the default.
 const AIM_APPLIES_TO: &[(&str, &str)] = &[
+    ("all", strings::AIM_APPLIES_ALL),
     ("both", strings::AIM_APPLIES_BOTH),
+    ("blaster_melee", strings::AIM_APPLIES_BLASTER_MELEE),
+    ("force_melee", strings::AIM_APPLIES_FORCE_MELEE),
     ("blaster", strings::AIM_APPLIES_BLASTER),
     ("force", strings::AIM_APPLIES_FORCE),
+    ("melee", strings::AIM_APPLIES_MELEE),
 ];
 
-/// The hipfire ranges offered (metres). 15 is the default.
+/// The hipfire ranges offered (metres). 10 is the default.
 const AIM_HIP_RANGES: &[(&str, &str)] = &[
     ("5", "5 meters"),
     ("8", "8 meters"),
@@ -1696,13 +1702,13 @@ const AIM_ASSIST_TUNING: [Line; 11] = [
         strings::AIM_APPLIES,
         strings::AIM_APPLIES_HELP,
         AIM_APPLIES,
-        Values::Choice(AIM_APPLIES_TO, "both"),
+        Values::Choice(AIM_APPLIES_TO, "all"),
     ),
     stepped_with_arrows(
         strings::AIM_HIP_RANGE,
         strings::AIM_HIP_RANGE_HELP,
         AIM_HIP_RANGE,
-        Values::Choice(AIM_HIP_RANGES, "15"),
+        Values::Choice(AIM_HIP_RANGES, "10"),
     ),
     stepped_with_arrows(
         strings::AIM_ADS_RANGE,
