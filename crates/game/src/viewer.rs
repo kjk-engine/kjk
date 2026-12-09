@@ -2783,6 +2783,7 @@ pub(crate) fn textures<'m>(
             companions.push(format!("{lower}_rm"));
             if crate::remaster::is_active() {
                 companions.push(format!("{lower}_e"));
+                companions.push(format!("{lower}_h"));
             }
         }
     }

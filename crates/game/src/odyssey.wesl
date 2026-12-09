@@ -51,6 +51,8 @@ struct OdysseyParams {
     // vertex colours hold the room's light (`particle_light.rs`), else 0.
     glow: vec4<f32>,
     remaster: vec4<f32>,
+    // x: how deep the black of the height map lies, in metres.
+    parallax: vec4<f32>,
 }
 
 // What changes every frame, over a material's own values
@@ -399,6 +401,9 @@ struct WaterSdfParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(28) var water_sdf_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(29) var<storage, read> water_sdf_params: WaterSdfParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(32) var emissive_texture: texture_2d<f32>;
+// A remaster's height map (`<diffuse>_h`): 128 is the surface, darker lies
+// under it, down to `params.parallax.x` metres at 0.
+@group(constants::MATERIAL_BIND_GROUP) @binding(33) var height_texture: texture_2d<f32>;
 // The fitted lights' grid (`fitted_lights::grid`, `GRID_WORDS` / 4 long),
 // or one `vec4` of zeros where no area has had fitted lights yet
 // (`fitted_lights::NO_GRID`). A grid whose first word is 0 holds no light,
@@ -2425,6 +2430,80 @@ fn ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f
     return min((d * vis * ndotl) * fresnel, vec3<f32>(PBR_SPEC_CAP));
 }
 
+// Parallax occlusion mapping steps along the view ray: fewer seen head on,
+// more at a slant, where the ray crosses more texels.
+const PARALLAX_MIN_STEPS: f32 = 8.0;
+const PARALLAX_MAX_STEPS: f32 = 32.0;
+// Past these distances (metres) the effect fades out, so that the far
+// hull does not swim under the steps as the camera moves.
+const PARALLAX_FADE_NEAR: f32 = 30.0;
+const PARALLAX_FADE_FAR: f32 = 70.0;
+// Under this cosine between the view and the surface the effect fades out,
+// where the ray would cross the texture too far to stay put.
+const PARALLAX_GRAZE_LOW: f32 = 0.08;
+const PARALLAX_GRAZE_HIGH: f32 = 0.3;
+const PARALLAX_SURFACE: f32 = 128.0 / 255.0;
+
+fn parallax_depth_at(uv: vec2<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> f32 {
+    let h = textureSampleGrad(height_texture, base_sampler, uv, duv1, duv2).r;
+    return clamp((PARALLAX_SURFACE - h) / PARALLAX_SURFACE, 0.0, 1.0);
+}
+
+// Where the view ray, entering the surface at `uv`, meets the height map.
+// The UVs' gradients along the surface turn the ray's slant into a shift
+// of UVs, so the depth is in metres whatever the texture's scale.
+fn parallax_uv(
+    uv: vec2<f32>,
+    world: vec3<f32>,
+    dp1: vec3<f32>,
+    dp2: vec3<f32>,
+    duv1: vec2<f32>,
+    duv2: vec2<f32>,
+) -> vec2<f32> {
+    if (lights.enhanced & ENHANCED_BIT) == 0u || (params.flags & ON_TOP) != 0u {
+        return uv;
+    }
+    let to_eye = view.world_position - world;
+    let dist = length(to_eye);
+    let face = cross(dp1, dp2);
+    let face_len2 = dot(face, face);
+    if face_len2 <= 1e-20 || dist <= 1e-4 {
+        return uv;
+    }
+    let v = to_eye / dist;
+    var n = face * inverseSqrt(face_len2);
+    n = select(n, -n, dot(n, v) < 0.0);
+    let ndotv = dot(n, v);
+    let fade = (1.0 - smoothstep(PARALLAX_FADE_NEAR, PARALLAX_FADE_FAR, dist))
+        * smoothstep(PARALLAX_GRAZE_LOW, PARALLAX_GRAZE_HIGH, ndotv);
+    if fade <= 0.001 {
+        return uv;
+    }
+    let dp2perp = cross(n, dp2);
+    let dp1perp = cross(dp1, n);
+    let det = dot(dp1, dp2perp);
+    if abs(det) <= 1e-20 {
+        return uv;
+    }
+    let grad_u = (dp2perp * duv1.x + dp1perp * duv2.x) / det;
+    let grad_v = (dp2perp * duv1.y + dp1perp * duv2.y) / det;
+    let shift = -(params.parallax.x * fade / ndotv) * vec2<f32>(dot(grad_u, v), dot(grad_v, v));
+    let count = u32(mix(PARALLAX_MAX_STEPS, PARALLAX_MIN_STEPS, ndotv));
+    let layer = 1.0 / f32(count);
+    var ray = 0.0;
+    var gap = parallax_depth_at(uv, duv1, duv2);
+    for (var i = 0u; i < count; i = i + 1u) {
+        let next_ray = ray + layer;
+        let next_gap = parallax_depth_at(uv + shift * next_ray, duv1, duv2) - next_ray;
+        if next_gap <= 0.0 {
+            return uv + shift * (ray + layer * gap / max(gap - next_gap, 1e-5));
+        }
+        ray = next_ray;
+        gap = next_gap;
+    }
+    return uv + shift;
+}
+
 fn compute_shading_normal(
     geom_n: vec3<f32>,
     uv: vec2<f32>,
@@ -4284,9 +4363,23 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     let moving = animated[min(params.slot, ANIMATED_SLOTS - 1u)];
     let tint = vec4<f32>(params.tint.rgb, params.tint.a * moving.illum_alpha.a);
 @if(VERTEX_UVS_A) {
+@if(HAS_HEIGHT_MAP) {
+    let uv_surface = in.uv + params.uv_offset + moving.uv.xy;
+    let uv = parallax_uv(
+        uv_surface,
+        in.world_position.xyz,
+        dpdx(in.world_position.xyz),
+        dpdy(in.world_position.xyz),
+        dpdx(uv_surface),
+        dpdy(uv_surface),
+    );
+} @else {
     let uv = in.uv + params.uv_offset + moving.uv.xy;
+    let uv_surface = uv;
+}
 } @else {
     let uv = vec2<f32>(0.0);
+    let uv_surface = uv;
 }
 @if(VERTEX_UVS_B) {
     let uv2 = in.uv_b;
@@ -4478,8 +4571,8 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     if (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP | WATER | OPAQUE_WATER | SHORE_WATER)) != 0u {
         dp1 = dpdx(in.world_position.xyz);
         dp2 = dpdy(in.world_position.xyz);
-        duv1 = dpdx(uv);
-        duv2 = dpdy(uv);
+        duv1 = dpdx(uv_surface);
+        duv2 = dpdy(uv_surface);
     }
 }
 @if(TRANSPARENT_SURFACE) {

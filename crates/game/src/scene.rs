@@ -2859,12 +2859,18 @@ impl<'t> Spawner<'t> {
                     let (
                         emissive_handle,
                         emissive_strength,
+                        height_handle,
+                        parallax_depth,
                         remaster_water,
                         remaster_hf_density,
                         remaster_hf_y,
                     ) = if let Some(ref look) = self.remaster {
                         let em = texture.and_then(|name| {
                             let companion = format!("{}_e", name.to_ascii_lowercase());
+                            textures.get(companion.as_str()).cloned()
+                        });
+                        let height = texture.filter(|_| water_opt.is_none()).and_then(|name| {
+                            let companion = format!("{}_h", name.to_ascii_lowercase());
                             textures.get(companion.as_str()).cloned()
                         });
                         let w = if is_room && water_opt.is_none() {
@@ -2875,12 +2881,14 @@ impl<'t> Spawner<'t> {
                         (
                             em,
                             look.emissive_strength,
+                            height,
+                            look.parallax_depth,
                             w,
                             look.height_fog_density,
                             look.height_fog_floor_y,
                         )
                     } else {
-                        (None, 0.0, 0.0, 0.0, 0.0)
+                        (None, 0.0, None, 0.0, 0.0, 0.0, 0.0)
                     };
                     let diffuse_handle = if enhanced && surface == Surface::Cutout {
                         cutout_diffuse.clone().or_else(|| handle(texture))
@@ -2903,6 +2911,7 @@ impl<'t> Spawner<'t> {
                     .pbr_rm(rm_handle)
                     .dir_lightmap(dir_handle)
                     .emissive_map(emissive_handle, emissive_strength)
+                    .height_map(height_handle, parallax_depth)
                     .remaster_params(remaster_water, remaster_hf_density, remaster_hf_y)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
                     .opaque_water(

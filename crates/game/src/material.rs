@@ -1572,6 +1572,10 @@ pub struct OdysseyParams {
     /// z: pit/distance height fog density (0 when off).
     /// w: pit height fog floor elevation in Bevy Y metres.
     pub remaster: Vec4,
+    /// x: how deep, in metres, the black of a `<tex>_h` height map lies
+    /// under the surface (parallax occlusion mapping, `KJK_REMASTER`
+    /// only). 0 without a height map.
+    pub parallax: Vec4,
 }
 
 /// An Odyssey mesh's material. Its bind group is made by hand
@@ -1619,6 +1623,8 @@ pub struct OdysseyMaterial {
     pub dir_lightmap: Option<Handle<Image>>,
     /// Companion HDR glow map (`<diffuse>_e`, only populated when `KJK_REMASTER` is set).
     pub emissive_map: Option<Handle<Image>>,
+    /// Companion height map (`<diffuse>_h`, only populated when `KJK_REMASTER` is set).
+    pub height_map: Option<Handle<Image>>,
     pub surface: Surface,
     /// Its back faces are not drawn (reone and xoreos cull a KOTOR mesh's
     /// back faces, a decal texture's excepted): a camera behind a wall or
@@ -1745,6 +1751,8 @@ pub struct OdysseyBound {
     water_sdf_params: Handle<ShaderBuffer>,
     #[texture(32, visibility(fragment))]
     emissive_map: Option<Handle<Image>>,
+    #[texture(33, visibility(fragment))]
+    height_map: Option<Handle<Image>>,
 }
 
 /// The binding of the scene's acceleration structure (`odyssey.wesl`'s
@@ -1786,6 +1794,7 @@ impl OdysseyMaterial {
             water_sdf: crate::water_sdf::WATER_SDF,
             water_sdf_params: crate::water_sdf::WATER_SDF_PARAMS,
             emissive_map: self.emissive_map.clone(),
+            height_map: self.height_map.clone(),
         }
     }
 }
@@ -2112,6 +2121,18 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Attaches a companion height map (`<diffuse>_h`) under `KJK_REMASTER`,
+    /// its black `depth` metres under the surface.
+    pub fn height_map(mut self, map: Option<Handle<Image>>, depth: f32) -> OdysseyMaterial {
+        if let Some(handle) = map
+            && depth > 0.0
+        {
+            self.height_map = Some(handle);
+            self.params.parallax.x = depth;
+        }
+        self
+    }
+
     /// Sets `KJK_REMASTER` wet floor and height fog parameters (zero when unset).
     pub fn remaster_params(
         mut self,
@@ -2237,6 +2258,7 @@ impl OdysseyMaterial {
                     0.0,
                 ),
                 remaster: Vec4::ZERO,
+                parallax: Vec4::ZERO,
             },
             base,
             lightmap,
@@ -2253,6 +2275,7 @@ impl OdysseyMaterial {
             pbr_rm: None,
             dir_lightmap: None,
             emissive_map: None,
+            height_map: None,
             surface,
             culled: false,
             emitted: None,
@@ -2351,6 +2374,8 @@ impl OdysseyMaterial {
         self.dir_lightmap = None;
         self.emissive_map = None;
         self.params.remaster = Vec4::ZERO;
+        self.height_map = None;
+        self.params.parallax = Vec4::ZERO;
         self.surface = Surface::Opaque;
         self.culled = true;
         self
@@ -2389,6 +2414,8 @@ impl OdysseyMaterial {
         self.dir_lightmap = None;
         self.emissive_map = None;
         self.params.remaster = Vec4::ZERO;
+        self.height_map = None;
+        self.params.parallax = Vec4::ZERO;
         self.motion_only = true;
         self
     }
@@ -3764,6 +3791,8 @@ pub struct OdysseyKey {
     /// Receives cast/contact shadows (`SHADOWED`), stripping the 14-register `Near`
     /// struct and shadow evaluation from unshadowed skyboxes, backdrops, and emissives.
     shadowed: bool,
+    /// Carries a companion height map (`height_map`) under Enhanced lighting.
+    has_height_map: bool,
 }
 
 impl OdysseyKey {
@@ -3826,6 +3855,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
             has_dir_lightmap: enhanced && (!split || material.params.flags & HAS_DIR_LIGHTMAP != 0),
             has_pbr_rm: enhanced && (!split || material.params.flags & HAS_PBR_RM != 0),
             shadowed: !split || material.params.flags & SHADOWED != 0,
+            has_height_map: enhanced && material.height_map.is_some(),
         }
     }
 }
@@ -4240,6 +4270,9 @@ impl Material for OdysseyMaterial {
             }
             if key.enhanced && (!split || key.has_pbr_rm) && !key.particles {
                 fragment.shader_defs.push("HAS_PBR_RM_TEX".into());
+            }
+            if key.has_height_map && !key.particles {
+                fragment.shader_defs.push("HAS_HEIGHT_MAP".into());
             }
             if (!split || key.shadowed) && !key.particles {
                 fragment.shader_defs.push("SHADOWED_SURFACE".into());

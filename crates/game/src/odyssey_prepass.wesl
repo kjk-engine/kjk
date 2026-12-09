@@ -28,6 +28,7 @@ struct OdysseyParams {
     slot: u32,
     glow: vec4<f32>,
     remaster: vec4<f32>,
+    parallax: vec4<f32>,
 }
 
 struct Animated {

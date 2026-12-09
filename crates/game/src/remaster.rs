@@ -119,6 +119,9 @@ pub struct LookFile {
     pub height_fog_floor_y: f32,
     pub water_amount: f32,
     pub emissive_strength: f32,
+    /// How deep, in metres, the black of a `<tex>_h` height map lies under
+    /// the surface.
+    pub parallax_depth: f32,
     pub steam: Vec<SteamPlume>,
     pub traffic: Vec<TrafficLane>,
     pub cones: Vec<LightCone>,
@@ -185,6 +188,7 @@ pub fn load_look(module: &str) -> Option<LookFile> {
             .unwrap_or(0.0)
             .clamp(0.0, 1.0),
         emissive_strength: get_f32(table, "emissive_strength").unwrap_or(0.0).max(0.0),
+        parallax_depth: get_f32(table, "parallax_depth").unwrap_or(0.04).max(0.0),
         steam: Vec::new(),
         traffic: Vec::new(),
         cones: Vec::new(),
@@ -276,10 +280,11 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         }
     }
     info!(
-        "KJK_REMASTER: loaded {} (water={:.2}, emissive={:.2}, height_fog={:.2}, steam={}, traffic={}, cones={}, rain={})",
+        "KJK_REMASTER: loaded {} (water={:.2}, emissive={:.2}, parallax={:.3}, height_fog={:.2}, steam={}, traffic={}, cones={}, rain={})",
         path.display(),
         look.water_amount,
         look.emissive_strength,
+        look.parallax_depth,
         look.height_fog_density,
         look.steam.len(),
         look.traffic.len(),
