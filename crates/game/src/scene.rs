@@ -1445,12 +1445,13 @@ pub(crate) struct BodyLights(pub Vec<GpuLight>);
 #[derive(Resource, Default, PartialEq)]
 pub(crate) struct BladeLights(pub Vec<GpuLight>);
 
-/// A lit blade's light: points along it (fractions of its length from the
-/// hilt), each this far (metres) and this strong; its colour the blade's,
-/// this much of the way to white (a blade's core is white).
-const BLADE_LIGHT_AT: [f32; 2] = [0.3, 0.8];
+/// A lit blade's segment light spans from `0.3` to `0.8` of the blade length
+/// (`centre = 0.55`, `half = 0.25`), reaching this far (metres) at this
+/// strength, with its colour eased toward white (a blade's core is white).
+const BLADE_LIGHT_CENTRE: f32 = 0.55;
+const BLADE_LIGHT_HALF: f32 = 0.25;
 const BLADE_LIGHT_RADIUS: f32 = 4.5;
-const BLADE_LIGHT_STRENGTH: f32 = 0.5;
+const BLADE_LIGHT_STRENGTH: f32 = 0.95;
 const BLADE_LIGHT_WHITE: f32 = 0.08;
 /// How many times as bright a blade's core is drawn under the options'
 /// Enhanced lighting (`rolloff`). The core then passes white, and bloom
@@ -6034,14 +6035,19 @@ fn draw_blades(
     lights.set_if_neq(BladeLights(lit));
 }
 
-/// A lit blade's lights (`BLADE_LIGHT_AT`): from `origin` along `blade`
-/// (Bevy space), in its `colour` eased toward white.
+/// A lit blade's segment light from `origin` along `blade` (Bevy space), in
+/// its `colour` eased toward white. Using one segment light in place of two
+/// point lights halves combat shadow ray work per lightsaber while matching
+/// brightness and giving line-shaped specular streaks.
 fn blade_lights(origin: Vec3, blade: Vec3, colour: [f32; 3]) -> impl Iterator<Item = GpuLight> {
     let colour = Vec3::from_array(colour).lerp(Vec3::ONE, BLADE_LIGHT_WHITE);
-    BLADE_LIGHT_AT.into_iter().map(move |along| GpuLight {
-        position_radius: (origin + blade * along).extend(BLADE_LIGHT_RADIUS),
+    let len = blade.length();
+    let dir = if len > 1e-4 { blade / len } else { Vec3::Y };
+    std::iter::once(GpuLight {
+        position_radius: (origin + blade * BLADE_LIGHT_CENTRE).extend(BLADE_LIGHT_RADIUS),
         color_multiplier: colour.extend(BLADE_LIGHT_STRENGTH),
         kind: material::fight_kind(false),
+        way: dir.extend(len * BLADE_LIGHT_HALF),
         ..Default::default()
     })
 }

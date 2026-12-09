@@ -251,7 +251,18 @@ fn eval_combat_at(pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
     if n_lights == 0u {
         return vec3<f32>(0.0);
     }
-    var sum = vec3<f32>(0.0);
+    // Trace occlusion for at most the top two brightest combat lights at this
+    // hit point so heavy firefights keep a bounded secondary shadow-ray budget.
+    var best0_luma = 0.0;
+    var best0_contrib = vec3<f32>(0.0);
+    var best0_dir = vec3<f32>(0.0, 1.0, 0.0);
+    var best0_dist = 0.0;
+    var best1_luma = 0.0;
+    var best1_contrib = vec3<f32>(0.0);
+    var best1_dir = vec3<f32>(0.0, 1.0, 0.0);
+    var best1_dist = 0.0;
+    var unshadowed_sum = vec3<f32>(0.0);
+
     for (var i = 0u; i < n_lights; i++) {
         let light = lights.lights[min(i, MAX_LIGHTS - 1u)];
         if light.kind.z != LIGHT_COMBAT {
@@ -274,11 +285,42 @@ fn eval_combat_at(pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
         let win = saturate(1.0 - edge * edge * edge * edge);
         let falloff = win * win / (1.0 + x * x);
         let contrib = decode_22(light.color_multiplier.rgb) * (light.color_multiplier.w * falloff * ndotl);
-        if luma3(contrib) > 0.025 {
-            if !trace_occluded(pos + surf_n * 0.06, l_dir, min(dist, 24.0)) {
-                sum = sum + contrib;
-            }
+        let luma = luma3(contrib);
+        if luma <= 0.025 {
+            continue;
         }
+        if luma > best0_luma {
+            if best1_luma > 0.0 {
+                unshadowed_sum = unshadowed_sum + best1_contrib * 0.5;
+            }
+            best1_luma = best0_luma;
+            best1_contrib = best0_contrib;
+            best1_dir = best0_dir;
+            best1_dist = best0_dist;
+            best0_luma = luma;
+            best0_contrib = contrib;
+            best0_dir = l_dir;
+            best0_dist = dist;
+        } else if luma > best1_luma {
+            if best1_luma > 0.0 {
+                unshadowed_sum = unshadowed_sum + best1_contrib * 0.5;
+            }
+            best1_luma = luma;
+            best1_contrib = contrib;
+            best1_dir = l_dir;
+            best1_dist = dist;
+        } else {
+            unshadowed_sum = unshadowed_sum + contrib * 0.5;
+        }
+    }
+
+    var sum = unshadowed_sum;
+    let origin = pos + surf_n * 0.06;
+    if best0_luma > 0.0 && !trace_occluded(origin, best0_dir, min(best0_dist, 24.0)) {
+        sum = sum + best0_contrib;
+    }
+    if best1_luma > 0.0 && !trace_occluded(origin, best1_dir, min(best1_dist, 24.0)) {
+        sum = sum + best1_contrib;
     }
     return sum * 0.65;
 }
@@ -546,7 +588,7 @@ fn write_axis_and_finish(
     let escaped = same_cell && vis0_w > 0.45 && back_ratio <= 0.25;
 
     var irrad = vec4<f32>(cur_r, cur_vis.x);
-    var dyn_irrad = vec4<f32>(cur_d, 0.0);
+    var dyn_irrad = vec4<f32>(cur_d, max(cur_d.x, max(cur_d.y, cur_d.z)));
     var vis = cur_vis;
     var seeded = false;
 
@@ -557,7 +599,11 @@ fn write_axis_and_finish(
         irrad = vec4<f32>(sanitize_hdr(mix(prev_irr, cur_r, alpha_static)), cur_vis.x);
         if need_dyn {
             let prev_dyn = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].dyn_irrad[axis].rgb;
-            dyn_irrad = vec4<f32>(sanitize_hdr(mix(prev_dyn, cur_d, alpha_dyn)), 0.0);
+            let blended_dyn = sanitize_hdr(mix(prev_dyn, cur_d, alpha_dyn));
+            dyn_irrad = vec4<f32>(
+                blended_dyn,
+                max(blended_dyn.x, max(blended_dyn.y, blended_dyn.z)),
+            );
         }
         let prev_vis = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].vis[axis];
         // Snap vis.w on escape so the one-shot reset does not repeat for multiple noisy frames;
@@ -741,6 +787,15 @@ fn update_near(
     let dyn_active = (flags & 32) != 0;
     let in_combat = gi_params.combat_bounds.w > 0.0
         && length(probe_pos - gi_params.combat_bounds.xyz) <= gi_params.combat_bounds.w;
+    var has_prev_dyn = false;
+    if dyn_active && !in_combat && same_cell {
+        has_prev_dyn = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].dyn_irrad[0].w > 1e-4
+            || ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].dyn_irrad[1].w > 1e-4
+            || ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].dyn_irrad[2].w > 1e-4
+            || ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].dyn_irrad[3].w > 1e-4
+            || ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].dyn_irrad[4].w > 1e-4
+            || ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].dyn_irrad[5].w > 1e-4;
+    }
 
     let pair_id = wg_id.x;
     var do_trace = true;
@@ -755,13 +810,13 @@ fn update_near(
         );
         let rel_cell = abs(cell - grid_center);
         let is_outer = max(rel_cell.x, rel_cell.z) > 4 || rel_cell.y > 2;
-        if is_outer && same_cell && cs.w > 16 && !in_combat && ((pair_id ^ frame_u) & 1u) != 0u {
+        if is_outer && same_cell && cs.w > 16 && ((pair_id ^ frame_u) & 1u) != 0u {
             do_trace = false;
         }
     }
-    let need_dyn = dyn_active;
+    let need_dyn = dyn_active && (in_combat || has_prev_dyn);
 } @else {
-    let need_dyn = dyn_active;
+    let need_dyn = dyn_active && (in_combat || has_prev_dyn);
 }
 
     if do_trace {

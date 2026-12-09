@@ -187,6 +187,8 @@ impl RtGiResources {
 struct RtGiState {
     active: bool,
     c1_only: bool,
+    skip_far: bool,
+    skip_near: bool,
     flags: i32,
     near_origin: IVec3,
     far_origin: IVec3,
@@ -293,6 +295,8 @@ fn update_state(
         if state.active {
             state.active = false;
             state.c1_only = false;
+            state.skip_far = false;
+            state.skip_near = false;
             state.flags = 0;
         }
         return;
@@ -394,8 +398,19 @@ fn update_state(
         flags |= 64;
     }
 
+    // On baked areas with RT reflections and forced RT direct both off, static
+    // DDGI irradiance is never read: rooms use `.klm` lightmaps and only sample
+    // C0 dynamic combat bounce (`dyn_irrad`) while combat or its decay tail is
+    // active. Skip C1 entirely and skip C0 out of combat.
+    let baked_dyn_only =
+        baked && !visual.rt_reflections && visual.rt_direct != crate::material::RtDirectMode::All;
+    let skip_far = baked_dyn_only;
+    let skip_near = c1_only || (baked_dyn_only && !dyn_active);
+
     state.active = true;
     state.c1_only = c1_only;
+    state.skip_far = skip_far;
+    state.skip_near = skip_near;
     state.flags = flags;
     state.near_origin = near_origin;
     state.far_origin = far_origin;
@@ -663,32 +678,43 @@ fn update_pass(
         ));
         &res.bind_groups[res.bind_groups.len() - 1].1
     };
+    if state.skip_far && state.skip_near {
+        return;
+    }
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "rt_gi");
     // Pass 1: Far cascade (C1). Separate compute pass ensures a Vulkan storage barrier before C0 reads C1.
-    {
-        let mut pass = ctx
-            .command_encoder()
-            .begin_compute_pass(&ComputePassDescriptor {
-                label: Some("rt_gi_far"),
-                timestamp_writes: None,
-            });
-        pass.set_pipeline(far_pipe);
-        pass.set_bind_group(0, bind_group, &[]);
-        pass.dispatch_workgroups(DDGI_FAR_COUNT / PROBES_PER_WG, 1, 1);
+    if !state.skip_far {
+        let far_span = diagnostics.time_span(ctx.command_encoder(), "rt_gi_far");
+        {
+            let mut pass = ctx
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("rt_gi_far"),
+                    timestamp_writes: None,
+                });
+            pass.set_pipeline(far_pipe);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.dispatch_workgroups(DDGI_FAR_COUNT / PROBES_PER_WG, 1, 1);
+        }
+        far_span.end(ctx.command_encoder());
     }
-    // Pass 2: Near cascade (C0). Skipped when only RT Reflections is active.
-    if !state.c1_only {
-        let mut pass = ctx
-            .command_encoder()
-            .begin_compute_pass(&ComputePassDescriptor {
-                label: Some("rt_gi_near"),
-                timestamp_writes: None,
-            });
-        pass.set_pipeline(near_pipe);
-        pass.set_bind_group(0, bind_group, &[]);
-        pass.dispatch_workgroups(DDGI_NEAR_COUNT / PROBES_PER_WG, 1, 1);
+    // Pass 2: Near cascade (C0). Skipped when only RT Reflections is active or on baked areas out of combat.
+    if !state.skip_near {
+        let near_span = diagnostics.time_span(ctx.command_encoder(), "rt_gi_near");
+        {
+            let mut pass = ctx
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("rt_gi_near"),
+                    timestamp_writes: None,
+                });
+            pass.set_pipeline(near_pipe);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.dispatch_workgroups(DDGI_NEAR_COUNT / PROBES_PER_WG, 1, 1);
+        }
+        near_span.end(ctx.command_encoder());
     }
     time_span.end(ctx.command_encoder());
 }
