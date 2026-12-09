@@ -1073,8 +1073,8 @@ default = "classic"
 
     // Mount an ABI v7 CombatTickHook on a real SimWorld and verify it sees defaults
     // before sync and live Options edits after `apply_ui_mod_settings`.
-    let observed: Arc<Mutex<Vec<(String, Option<SimSettingValue>)>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    type ObservedSettings = Arc<Mutex<Vec<(String, Option<SimSettingValue>)>>>;
+    let observed: ObservedSettings = Arc::new(Mutex::new(Vec::new()));
     let observed_hook = Arc::clone(&observed);
     let mut hooks = Hooks::default();
     hooks.mod_ids.insert(0, manifest.id.clone());

@@ -961,6 +961,48 @@ crates/mod_abi/src/view.rs BUDGET_EXHAUSTED  # has_los return code indicating pe
 crates/mod_abi/src/view.rs OK  # view hostcall status code for success, an ABI status code
 crates/mod_abi/src/view.rs DENIED  # view hostcall status code for permission or capability denial, an ABI status code
 crates/mod_abi/src/view.rs INVALID  # view hostcall status code for malformed arguments or entity id, an ABI status code
+crates/mod_abi/src/view.rs VIEW_ABI_VERSION_V2  # View WASM ABI v2 accepted alongside v1 and v3, a format version
+crates/mod_abi/src/view.rs MODE_ACTIVE  # ViewFrameInfo::flags bit set while the mod's sim mode is turned on, a bit flag
+crates/mod_abi/src/view.rs MINIGAME  # ViewFrameInfo::flags bit set while a minigame runs, a bit flag
+crates/mod_abi/src/view.rs CLICK_TO_MOVE  # ViewFrameInfo::flags bit set when the Click-to-Move option is on, a bit flag
+crates/mod_abi/src/view.rs LOCKED  # cursor_mode value for the stock locked cursor, and pick_flags bit for a locked object, a wire enum and a bit flag
+crates/mod_abi/src/view.rs FREE  # cursor_mode value for a free visible cursor, a wire enum
+crates/mod_abi/src/view.rs FREE_RMB_ORBIT  # cursor_mode value for a free cursor that orbits the camera while the right button is held, a wire enum
+crates/mod_abi/src/view.rs DOOR  # pick_kind and pick_object_kind value for a door, a wire enum (the cursor texture of the same name is a string)
+crates/mod_abi/src/view.rs MINE  # pick_kind value for a mine, a wire enum (the cursor texture of the same name is a string)
+crates/mod_abi/src/view.rs ALL  # masks of every known look_steer_flags and marker_flags bit, bit masks (the cursor texture list of the same name is strings)
+crates/mod_abi/src/view.rs MAX_CURSOR_ICON_BYTES  # longest cursor texture resref set_cursor_mode reads, an ABI limit
+crates/mod_abi/src/view.rs LEFT  # pointer_buttons bit for the left mouse button, a bit flag
+crates/mod_abi/src/view.rs RIGHT  # pointer_buttons bit for the right mouse button, a bit flag
+crates/mod_abi/src/view.rs MIDDLE  # pointer_buttons bit for the middle mouse button, a bit flag
+crates/mod_abi/src/view.rs IN_WINDOW  # pointer_flags bit set while the cursor is inside the window, a bit flag
+crates/mod_abi/src/view.rs UI_CAPTURED  # pointer_flags bit set while a HUD control or an open screen is under the cursor, a bit flag
+crates/mod_abi/src/view.rs DRAGGING  # pointer_flags bit set while a mouse button is held and the cursor has moved, a bit flag
+crates/mod_abi/src/view.rs CURSOR_VISIBLE  # pointer_flags bit set while the cursor is free and shown, a bit flag
+crates/mod_abi/src/view.rs NONE  # pick_kind and pick_object_kind value for nothing hit, a wire enum
+crates/mod_abi/src/view.rs ACTOR  # pick_kind value for an actor, a wire enum
+crates/mod_abi/src/view.rs PLACEABLE  # pick_kind and pick_object_kind value for a placeable, a wire enum
+crates/mod_abi/src/view.rs TRIGGER  # pick_kind value for a trigger, a wire enum
+crates/mod_abi/src/view.rs GROUND  # pick_kind value for the ground, a wire enum
+crates/mod_abi/src/view.rs CREATURE  # pick_object_kind value for a creature or a player's character, a wire enum
+crates/mod_abi/src/view.rs TALKABLE  # pick_flags bit for an object the player can talk to, a bit flag
+crates/mod_abi/src/view.rs USABLE  # pick_flags bit for an object the player can use, a bit flag
+crates/mod_abi/src/view.rs IN_FRONT  # ViewScreenPoint::flags bit for a point in front of the camera, a bit flag
+crates/mod_abi/src/view.rs ON_SCREEN  # ViewScreenPoint::flags bit for a point inside the window, a bit flag
+crates/mod_abi/src/view.rs CLICK  # ui_event_kind value for a left click, a wire enum
+crates/mod_abi/src/view.rs RIGHT_CLICK  # ui_event_kind value for a right click, a wire enum
+crates/mod_abi/src/view.rs WHEEL_UP  # ui_event_kind value for the mouse wheel turned up, a wire enum
+crates/mod_abi/src/view.rs WHEEL_DOWN  # ui_event_kind value for the mouse wheel turned down, a wire enum
+crates/mod_abi/src/view.rs MAX_UI_EVENTS_PER_FRAME  # most UI events the host keeps for one frame, a sandbox quota
+crates/mod_abi/src/view.rs MAX_UI_EVENT_ID_BYTES  # longest input id in a ViewUiEvent, an ABI limit
+crates/mod_abi/src/view.rs MAX_WORLD_PICKS_PER_FRAME  # per-frame world pick cap per view mod, a sandbox quota
+crates/mod_abi/src/view.rs MAX_WORLD_PICK_DISTANCE_M  # farthest a view mod world pick reaches in metres, a sandbox bound
+crates/mod_abi/src/view.rs FUEL_WORLD_PICK  # fuel debited per view mod world pick, a sandbox debit
+crates/mod_abi/src/view.rs MAX_PROJECTIONS_PER_FRAME  # per-frame screen projection cap per view mod, a sandbox quota
+crates/mod_abi/src/view.rs MAX_CAMERA_RIG_RADIUS_M  # farthest a view mod camera rig may stand from the controlled character in metres, a sandbox bound
+crates/mod_abi/src/view.rs V1  # hostcall names of View ABI v1, a hostcall table of strings
+crates/mod_abi/src/view.rs V2  # hostcall names added in View ABI v2, a hostcall table of strings
+crates/mod_abi/src/view.rs V3  # hostcall names added in View ABI v3, a hostcall table of strings
 crates/mod_abi/src/wasm.rs ABI_VERSION_V4  # legacy Sim WASM ABI v4 accepted alongside v3 and v5, a format version
 crates/mod_abi/src/lib.rs LEAVE_GROUND  # MotionOut::flags bit detaching actor from ground during thrust, a bit flag
 crates/mod_abi/src/lib.rs SUPPRESS_FALL_EVENT  # MotionOut::flags bit suppressing hard-landing event while cushioned, a bit flag

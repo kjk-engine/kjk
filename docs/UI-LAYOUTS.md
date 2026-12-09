@@ -322,6 +322,18 @@ how it reads. A new field is an entry there, a field of
   HUD layout with the free cursor resolves that mod's assigned index,
   action tag, and pause rule and sends `Action::Mod` with an empty
   payload. Undeclared inputs are ignored with a warning.
+- `bind_icon` and `bind_pos` bind a control to icon and screen-position keys
+  on the runtime UI data bus (`mod:<mod_id>:<key>`). `bind_icon` sets the
+  control's icon texture from an `Icon` value, and `bind_pos` moves and
+  shows or hides the control from a `Vec2` value (`x`, `y`, `visible`).
+- `unhide = true` restores a native HUD control that the stock HUD hides
+  when a mod layer overrides it. `when_mode_active = true` restricts a
+  control or override to render and receive clicks only while the owning
+  mod's switchable sim mode is active in `Snapshot::active_sim_modes`.
+- `on_right_click`, `on_wheel_up`, and `on_wheel_down` bind right-clicks and
+  scroll-wheel ticks over the control to declared mod input IDs
+  (`<mod_id>:<input_id>`), delivering them to the view mod's UI event queue
+  and declared action path.
 - These fields of KOTOR's `.gui` cannot be set by a layout file yet. A
   copied part keeps them as KOTOR has them. They are the frames and the
   font of a list box's row (`PROTOITEM`), apart from its height. They

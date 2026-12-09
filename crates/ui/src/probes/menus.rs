@@ -1986,13 +1986,14 @@ pub(super) fn options() -> Vec<Check> {
                 .any(|quad| quad.texture != crate::draw::TextureId::WHITE)
         });
     let mut gameplay = opened("options_gameplay", &mut assets, &vm);
-    let greyed = gameplay
+    let combat_enabled = gameplay
         .state_of("CB_LEVELUP", &vm)
-        .is_some_and(|state| state.disabled);
+        .is_some_and(|state| !state.disabled);
     let inverted = press(&mut gameplay, &mut assets, &vm, "CB_INVERTCAM");
     // The gameplay page opens the controller's page from its difficulty
-    // button and the sabers' from its reverse box.
-    let opens = ["BTN_DIFFICULTY", "CB_REVERSE"].map(|tag| {
+    // button, the sabers' from its reverse box, and the combat mode page
+    // from its level-up box.
+    let opens = ["BTN_DIFFICULTY", "CB_REVERSE", "CB_LEVELUP"].map(|tag| {
         let mut page = opened("options_gameplay", &mut assets, &vm);
         press(&mut page, &mut assets, &vm, tag);
         page.top().map(|screen| screen.0)
@@ -2023,7 +2024,7 @@ pub(super) fn options() -> Vec<Check> {
             slid == vec![Intent::Setting("mouse.sensitivity".into(), "0.55".into())],
         )
         .and_then(|()| expect("the slider's thumb drawn", thumb_drawn))
-        .and_then(|()| expect("the level-up box stays greyed", greyed))
+        .and_then(|()| expect("the combat mode box is enabled", combat_enabled))
         .and_then(|()| {
             expect(
                 &format!("the camera inverted: {inverted:?}"),
@@ -2032,8 +2033,8 @@ pub(super) fn options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("the controller's and sabers' pages open: {opens:?}"),
-                opens == [Some("options_controller"), Some("options_sabers")],
+                &format!("the controller's, sabers' and combat mode pages open: {opens:?}"),
+                opens == [Some("options_controller"), Some("options_sabers"), Some("options_combat")],
             )
         })
         .and_then(|()| expect("a row opens the key entry", entry_open))
