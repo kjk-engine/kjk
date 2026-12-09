@@ -421,41 +421,65 @@ pub(super) fn think(
     rounds.0.clear();
     swaps.0.clear();
     let Some(module) = level.0.module.clone() else {
+        driven.0.clear();
         if !mod_nav_goals.0.is_empty() {
-            driven.0.clear();
+            let live_positions: BTreeMap<u32, Vec3> = actors
+                .iter()
+                .filter(|(.., f)| f.0.alive())
+                .map(|(id, .., p, _)| (id.0.0, p.0.origin))
+                .collect();
             let mut rows: Vec<_> = actors.iter_mut().collect();
             rows.sort_by_key(|(id, ..)| id.0);
             for (id, avatar, _, _, player, mut fighting) in rows {
-                let Some(goal) = mod_nav_goals.0.get(&id.0.0).copied() else {
+                let Some(mut entry) = mod_nav_goals.0.get(&id.0.0).copied() else {
                     continue;
                 };
                 if !fighting.0.alive() {
                     mod_nav_goals.0.remove(&id.0.0);
                     continue;
                 }
-                if let Some(seat) = avatar
-                    && inputs
-                        .0
-                        .get(seat.0)
-                        .is_some_and(|c| c.forward != 0 || c.right != 0)
-                {
-                    mod_nav_goals.0.remove(&id.0.0);
+                if super::ground_nav::cancel_nav_goal_on_manual_input(
+                    id.0,
+                    avatar,
+                    None,
+                    &inputs,
+                    &mut mod_nav_goals,
+                    &mut fighting.0,
+                ) {
                     continue;
                 }
+                if let Some(target_id) = entry.target
+                    && let Some(&target_pos) = live_positions.get(&target_id.0)
+                {
+                    entry.goal.point = target_pos;
+                    mod_nav_goals.0.insert(id.0.0, entry);
+                }
+                let goal = entry.goal;
                 let dx = goal.point[0] - player.0.origin[0];
                 let dy = goal.point[1] - player.0.origin[1];
                 let dist_sq = dx * dx + dy * dy;
                 if dist_sq <= goal.range * goal.range {
                     mod_nav_goals.0.remove(&id.0.0);
-                    fighting.0.last_command = Command {
-                        angles: player.0.command_angles,
-                        ..Command::default()
+                    fighting.0.mind.walker = None;
+                    let mut stop = if entry.face_target && dist_sq > 1e-6 {
+                        mind::looking(&player.0, 0.0, math::atan2_deg(dy, dx))
+                    } else {
+                        Command {
+                            angles: player.0.command_angles,
+                            ..Command::default()
+                        }
                     };
+                    stop.forward = 0;
+                    stop.right = 0;
+                    fighting.0.last_command = stop;
                     continue;
                 }
                 let yaw = math::atan2_deg(dy, dx);
-                let mut cmd = mind::looking(&player.0, yaw, 0.0);
+                let mut cmd = mind::looking(&player.0, 0.0, yaw);
                 cmd.forward = if goal.run { 127 } else { 64 };
+                if !goal.run {
+                    cmd.buttons |= buttons::WALKING;
+                }
                 fighting.0.last_command = cmd;
                 if avatar.is_some() {
                     driven.0.push(id.0);
@@ -695,28 +719,46 @@ pub(super) fn think(
             fighting.0.target = None;
         }
         let held_still = immobilized(&fighting.0, &player.0, now);
-        let mind = &mut fighting.0.mind;
         let script_goal = scripts.state.goals.get(&id.0.0).copied();
         let mod_goal = if script_goal.is_none()
-            && let Some(goal) = mod_nav_goals.0.get(&id.0.0).copied()
+            && let Some(mut entry) = mod_nav_goals.0.get(&id.0.0).copied()
         {
-            let manual = avatar.is_some_and(|seat| {
-                inputs
-                    .0
-                    .get(seat.0)
-                    .is_some_and(|c| c.forward != 0 || c.right != 0)
-            });
-            let dx = goal.point[0] - player.0.origin[0];
-            let dy = goal.point[1] - player.0.origin[1];
-            if manual || dx * dx + dy * dy <= goal.range * goal.range {
-                mod_nav_goals.0.remove(&id.0.0);
+            if super::ground_nav::cancel_nav_goal_on_manual_input(
+                id.0,
+                avatar,
+                lent,
+                &inputs,
+                &mut mod_nav_goals,
+                &mut fighting.0,
+            ) {
                 None
             } else {
-                Some(goal)
+                if let Some(target_id) = entry.target
+                    && let Some(target_seen) = seen.iter().find(|s| s.id == target_id && s.alive)
+                {
+                    entry.goal.point = target_seen.ps.origin;
+                    mod_nav_goals.0.insert(id.0.0, entry);
+                }
+                let goal = entry.goal;
+                let dx = goal.point[0] - player.0.origin[0];
+                let dy = goal.point[1] - player.0.origin[1];
+                let dist_sq = dx * dx + dy * dy;
+                if dist_sq <= goal.range * goal.range {
+                    mod_nav_goals.0.remove(&id.0.0);
+                    if entry.face_target && dist_sq > 1e-6 {
+                        fighting.0.last_command =
+                            mind::looking(&player.0, 0.0, math::atan2_deg(dy, dx));
+                        driven.0.push(id.0);
+                    }
+                    None
+                } else {
+                    Some(goal)
+                }
             }
         } else {
             None
         };
+        let mind = &mut fighting.0.mind;
         let Some(goal) = script_goal.or(mod_goal) else {
             mind.walker = None;
             continue;
@@ -761,7 +803,11 @@ pub(super) fn think(
     // the companion stayed where it stood while Taris's Matrik ran out of
     // his apartment before it blew (`k_ptar_matrik30x`), and the rubble
     // shut it in.
-    if let Some(body) = lent.filter(|body| scripts.state.goals.contains_key(&body.0)) {
+    if let Some(body) = lent.filter(|body| {
+        scripts.state.goals.contains_key(&body.0)
+            || (mod_nav_goals.0.contains_key(&body.0)
+                && !super::ground_nav::seat_has_manual_movement(&inputs, super::LEADER_SEAT))
+    }) {
         driven.0.push(body);
     }
     // A companion a guest drives (`Seat(1+)`) following a scripted move goal
@@ -773,10 +819,12 @@ pub(super) fn think(
     // intentionally excluded so single-player switched-character sequences
     // keep their existing behaviour.
     for (id, avatar, object, _, _, fighting) in &actors {
-        if avatar.is_some_and(|seat| seat.0 != super::LEADER_SEAT)
+        if let Some(seat) = avatar.filter(|seat| seat.0 != super::LEADER_SEAT)
             && object.is_some()
             && fighting.0.mind.steered
-            && scripts.state.goals.contains_key(&id.0.0)
+            && (scripts.state.goals.contains_key(&id.0.0)
+                || (mod_nav_goals.0.contains_key(&id.0.0)
+                    && !super::ground_nav::seat_has_manual_movement(&inputs, seat.0)))
             && !driven.0.contains(&id.0)
         {
             driven.0.push(id.0);
@@ -1284,15 +1332,36 @@ pub(super) fn think(
         // when it is not fighting: its mind routes there, walking unless told to run.
         let mod_goal = if mind.task != Task::Engage
             && !scripts.state.goals.contains_key(&id.0.0)
-            && let Some(goal) = mod_nav_goals.0.get(&id.0.0).copied()
+            && let Some(mut entry) = mod_nav_goals.0.get(&id.0.0).copied()
         {
-            let dx = goal.point[0] - ps.origin[0];
-            let dy = goal.point[1] - ps.origin[1];
-            if dx * dx + dy * dy <= goal.range * goal.range {
+            let manual_lead = lent == Some(id.0)
+                && inputs
+                    .0
+                    .get(super::LEADER_SEAT)
+                    .is_some_and(|c| c.forward != 0 || c.right != 0);
+            if manual_lead {
                 mod_nav_goals.0.remove(&id.0.0);
                 None
             } else {
-                Some(goal)
+                if let Some(target_id) = entry.target
+                    && let Some(target_seen) = seen.iter().find(|s| s.id == target_id && s.alive)
+                {
+                    entry.goal.point = target_seen.ps.origin;
+                    mod_nav_goals.0.insert(id.0.0, entry);
+                }
+                let goal = entry.goal;
+                let dx = goal.point[0] - ps.origin[0];
+                let dy = goal.point[1] - ps.origin[1];
+                let dist_sq = dx * dx + dy * dy;
+                if dist_sq <= goal.range * goal.range {
+                    mod_nav_goals.0.remove(&id.0.0);
+                    if entry.face_target && dist_sq > 1e-6 {
+                        fighter.last_command = mind::looking(ps, 0.0, math::atan2_deg(dy, dx));
+                    }
+                    None
+                } else {
+                    Some(goal)
+                }
             }
         } else {
             None

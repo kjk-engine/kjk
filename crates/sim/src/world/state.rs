@@ -214,6 +214,7 @@ impl SimWorld {
             waiting: Vec::new(),
             damage_taken: Default::default(),
             cheats: Default::default(),
+            combat_exchanges: Vec::new(),
             shared: SimRng::new(config.seed, 0),
             authority,
             next_id,
@@ -286,6 +287,10 @@ impl SimWorld {
         world.insert_resource(sim_v7::ModCombatLogBuffer::default());
         world.insert_resource(sim_v7::ModFloatingFeedbackBuffer::default());
         world.insert_resource(sim_v7::ModCombatExchangeBuffer::default());
+        world.insert_resource(ground_nav::ActiveCombatExchanges::from_snapshot(
+            &snapshot.combat_exchanges,
+        ));
+        world.insert_resource(ground_nav::ActiveForceLeaps::default());
         world.insert_resource(sim_v7::ModPauseState::default());
         world.insert_resource(mod_components);
         world.insert_resource(mod_kv);
@@ -872,6 +877,11 @@ impl SimWorld {
             targeted_blocks: self.world.resource::<super::Rules>().1,
             damage_taken: self.world.resource::<super::DamageTaken>().0,
             cheats: self.world.resource::<super::CheatState>().0,
+            combat_exchanges: self
+                .world
+                .resource::<ground_nav::ActiveCombatExchanges>()
+                .entries
+                .clone(),
             shared,
             authority,
             next_id,
@@ -1008,6 +1018,10 @@ fn populate_resources(
     world.insert_resource(sim_v7::ModCombatLogBuffer::default());
     world.insert_resource(sim_v7::ModFloatingFeedbackBuffer::default());
     world.insert_resource(sim_v7::ModCombatExchangeBuffer::default());
+    world.insert_resource(ground_nav::ActiveCombatExchanges::from_snapshot(
+        &snapshot.combat_exchanges,
+    ));
+    world.insert_resource(ground_nav::ActiveForceLeaps::default());
     world.insert_resource(sim_v7::ModPauseState::default());
     world.insert_resource(SeatsHeld(snapshot.seats_held));
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));

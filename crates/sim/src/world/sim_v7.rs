@@ -66,13 +66,6 @@ const MAX_EXCHANGE_DURATION_MS: u32 = 10_000;
 /// Default duration (ms) used when `SimCmd::PlayCombatExchange::duration_ms == 0`.
 const DEFAULT_EXCHANGE_DURATION_MS: u32 = 1_500;
 
-/// Maximum `ForceLeap` reach (metres).
-const MAX_FORCE_LEAP_RANGE_M: f32 = 30.0;
-
-/// Default `ForceLeap` ballistic horizontal speed (units/s) and upward lift (units/s).
-const FORCE_LEAP_HORIZ_SPEED: f32 = 420.0;
-const FORCE_LEAP_LIFT_SPEED: f32 = 240.0;
-
 /// Maximum forward lookahead (ms) accepted for `SimCmd::SetCombatUntil` and
 /// `SimCmd::ApplyTempRoundMod::expires_ms`.
 const MAX_TEMP_MOD_DURATION_MS: u64 = 120_000;
@@ -171,7 +164,7 @@ impl ModSettings {
 /// Kept separate from `scripts.state.goals` so `StoryScripts` (which replaces
 /// `scripts.state.goals` each tick) never wipes mod-driven navigation goals.
 #[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ModNavGoals(pub BTreeMap<u32, Goal>);
+pub(crate) struct ModNavGoals(pub BTreeMap<u32, super::ground_nav::NavGoalEntry>);
 
 /// Buffered structured combat log entries emitted by `SimCmd::EmitCombatLog`.
 #[derive(Resource, Debug, Clone, Default)]
@@ -1636,6 +1629,48 @@ fn exec_play_combat_exchange(
         entry,
         MAX_BUFFERED_MOD_RECORDS,
     );
+
+    let tick = world.resource::<Clock>().tick;
+    let book = Arc::clone(&world.resource::<RuleBookRes>().0);
+    let attacker_grip = super::ground_nav::grip_of_entity(world, att_ent, now, &book);
+    let defender_grip = tgt_ent.map_or(super::ground_nav::WeaponGripStyle::Unarmed, |e| {
+        super::ground_nav::grip_of_entity(world, e, now, &book)
+    });
+    let rounds_table = world
+        .resource::<Static>()
+        .0
+        .scripts()
+        .map(|lib| lib.rounds().clone());
+    let kind = super::ground_nav::classify_exchange_kind(
+        &c,
+        attacker_grip,
+        defender_grip,
+        rounds_table.as_ref(),
+    );
+    let mut flags = c.flags;
+    if kind == super::ground_nav::CombatExchangeKind::BlasterDeflect {
+        flags |= super::ground_nav::EXCHANGE_FLAG_DEFLECTED;
+    }
+    let replicated = super::ground_nav::CombatExchange {
+        exchange_id: 0,
+        kind,
+        attacker: SimId(c.attacker),
+        defender: super::ground_nav::opt_sim_id(c.target),
+        swing_row: c.swing_row,
+        answer_row: c.answer_row,
+        attacker_grip,
+        defender_grip,
+        start_tick: tick,
+        start_ms: now,
+        hit_ms: c.hit_ms,
+        duration_ms: duration_ms.min(u32::from(u16::MAX)) as u16,
+        flags,
+        bolt_style: c.bolt_style,
+        bolt_color: c.bolt_color,
+    };
+    world
+        .resource_mut::<super::ground_nav::ActiveCombatExchanges>()
+        .push(replicated);
 }
 
 fn exec_start_cast_power(
@@ -1727,6 +1762,33 @@ fn exec_start_cast_power(
     } else {
         world.resource_mut::<super::scripts::Casts>().0.push(cast);
     }
+    let tick = world.resource::<Clock>().tick;
+    let attacker_grip = super::ground_nav::grip_of_entity(world, caster_ent, now, &book);
+    let defender_grip = actors
+        .get(&target_id)
+        .copied()
+        .map_or(super::ground_nav::WeaponGripStyle::Unarmed, |e| {
+            super::ground_nav::grip_of_entity(world, e, now, &book)
+        });
+    world
+        .resource_mut::<super::ground_nav::ActiveCombatExchanges>()
+        .push(super::ground_nav::CombatExchange {
+            exchange_id: 0,
+            kind: super::ground_nav::CombatExchangeKind::ForceCast,
+            attacker: SimId(c.caster),
+            defender: super::ground_nav::opt_sim_id(c.target),
+            swing_row: c.spell_row,
+            answer_row: rounds::NONE,
+            attacker_grip,
+            defender_grip,
+            start_tick: tick,
+            start_ms: now,
+            hit_ms: HALF_ROUND_MS,
+            duration_ms: DEFAULT_EXCHANGE_DURATION_MS as u16,
+            flags: 0,
+            bolt_style: 0,
+            bolt_color: 0,
+        });
 }
 
 fn exec_use_consumable(
@@ -1800,6 +1862,40 @@ fn exec_use_consumable(
             caught: vec![ObjectId(target_id)],
             rolled: Vec::new(),
         });
+        let now = world.resource::<Clock>().time_ms;
+        let tick = world.resource::<Clock>().tick;
+        let book = Arc::clone(&world.resource::<RuleBookRes>().0);
+        let attacker_grip = super::ground_nav::grip_of_entity(world, actor_ent, now, &book);
+        let defender_grip = actors
+            .get(&target_id)
+            .copied()
+            .map_or(super::ground_nav::WeaponGripStyle::Unarmed, |e| {
+                super::ground_nav::grip_of_entity(world, e, now, &book)
+            });
+        let kind = if crate::combat::grenades::is_grenade(spell_row) {
+            super::ground_nav::CombatExchangeKind::GrenadeThrow
+        } else {
+            super::ground_nav::CombatExchangeKind::ItemUse
+        };
+        world
+            .resource_mut::<super::ground_nav::ActiveCombatExchanges>()
+            .push(super::ground_nav::CombatExchange {
+                exchange_id: 0,
+                kind,
+                attacker: SimId(c.actor),
+                defender: super::ground_nav::opt_sim_id(c.target),
+                swing_row: spell_row,
+                answer_row: rounds::NONE,
+                attacker_grip,
+                defender_grip,
+                start_tick: tick,
+                start_ms: now,
+                hit_ms: HALF_ROUND_MS,
+                duration_ms: DEFAULT_EXCHANGE_DURATION_MS as u16,
+                flags: 0,
+                bolt_style: 0,
+                bolt_color: 0,
+            });
     }
 }
 
@@ -1838,10 +1934,17 @@ fn exec_set_nav_goal(
     };
     let range = range_m / UNIT;
     let run = c.flags & nav_flags::RUN != 0;
-    world
-        .resource_mut::<ModNavGoals>()
-        .0
-        .insert(c.actor, Goal { point, range, run });
+    let target = (c.flags & nav_flags::USE_TARGET_ENTITY != 0 && c.target != NO_ID)
+        .then_some(SimId(c.target));
+    let face_target = c.flags & nav_flags::FACE_TARGET != 0;
+    world.resource_mut::<ModNavGoals>().0.insert(
+        c.actor,
+        super::ground_nav::NavGoalEntry {
+            goal: Goal { point, range, run },
+            target,
+            face_target,
+        },
+    );
 }
 
 fn exec_force_leap(
@@ -1850,69 +1953,7 @@ fn exec_force_leap(
     c: sim_core::hooks::SimCmdForceLeap,
     now: u64,
 ) {
-    let Some(&att_ent) = actors.get(&c.actor) else {
-        return;
-    };
-    let Some(&tgt_ent) = actors.get(&c.target) else {
-        return;
-    };
-    let Some(att_f) = world.get::<Fighting>(att_ent) else {
-        return;
-    };
-    let Some(tgt_f) = world.get::<Fighting>(tgt_ent) else {
-        return;
-    };
-    if !att_f.0.alive()
-        || !tgt_f.0.alive()
-        || att_f.0.force.stunned(now)
-        || att_f.0.saber.floored()
-        || att_f.0.grapple.is_some()
-    {
-        return;
-    }
-    let (Some(att_p), Some(tgt_p)) = (world.get::<Player>(att_ent), world.get::<Player>(tgt_ent))
-    else {
-        return;
-    };
-    let delta = math::sub(tgt_p.0.origin, att_p.0.origin);
-    let dist_m = math::length(delta) * UNIT;
-    let max_range = if c.range_m > 0.0 && c.range_m.is_finite() {
-        c.range_m.min(MAX_FORCE_LEAP_RANGE_M)
-    } else {
-        MAX_FORCE_LEAP_RANGE_M
-    };
-    if dist_m < 0.5 || dist_m > max_range {
-        return;
-    }
-    let eye = mind::eye(&att_p.0);
-    let chest = mind::chest_of(&tgt_p.0, super::object_bulk(world.get::<Object>(tgt_ent)));
-    let doors = collect_door_states(world);
-    let sees = world
-        .resource::<Static>()
-        .0
-        .sees(doors.as_deref(), eye, chest);
-    if !sees {
-        return;
-    }
-    let mut flat = [delta[0], delta[1], 0.0];
-    let flat_len = math::normalize(&mut flat);
-    if flat_len <= 1e-4 {
-        return;
-    }
-    let yaw = math::atan2_deg(flat[1], flat[0]);
-    if let Some(mut p) = world.entity_mut(att_ent).get_mut::<Player>() {
-        p.0.velocity = [
-            flat[0] * FORCE_LEAP_HORIZ_SPEED,
-            flat[1] * FORCE_LEAP_HORIZ_SPEED,
-            FORCE_LEAP_LIFT_SPEED,
-        ];
-        p.0.ground = None;
-        p.0.view[1] = yaw;
-    }
-    if let Some(mut f) = world.entity_mut(att_ent).get_mut::<Fighting>() {
-        f.0.target = Some(SimId(c.target));
-        f.0.combat_until = f.0.combat_until.max(now + crate::combat::COMBAT_MS);
-    }
+    let _ = super::ground_nav::start_force_leap(world, actors, c, now);
 }
 
 fn exec_advance_script_action(world: &mut World, c: sim_core::hooks::SimCmdAdvanceScriptAction) {

@@ -84,6 +84,7 @@
       "world/level",
       "world/stages",
       "world/modes",
+      "world/ground_nav",
       "world/sim_v7",
       "snapshot",
       "save",

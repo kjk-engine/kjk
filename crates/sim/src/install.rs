@@ -888,6 +888,7 @@ pub(crate) fn assemble(
         targeted_blocks: before.targeted_blocks,
         damage_taken: before.damage_taken,
         cheats: before.cheats,
+        combat_exchanges: Vec::new(),
         // An arrival is never lost.
         lost: None,
         // A new area: no fight, no break, no proposal (`world::party`).

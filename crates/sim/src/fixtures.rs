@@ -191,6 +191,25 @@ fn fill(save: &mut Save, ground: &Level) {
     // Two switchable `[sim]` mods turned on, at load indices 0 and 2.
     snapshot.active_sim_modes = vec![0, 2];
     if let Some(first_id) = snapshot.entities.first().map(|e| e.id) {
+        snapshot.combat_exchanges.push(crate::CombatExchange {
+            exchange_id: 1,
+            kind: crate::CombatExchangeKind::SaberClash,
+            attacker: first_id,
+            defender: snapshot.entities.get(1).map(|e| e.id),
+            swing_row: 120,
+            answer_row: 121,
+            attacker_grip: crate::WeaponGripStyle::SingleSaber,
+            defender_grip: crate::WeaponGripStyle::SingleSaber,
+            start_tick: snapshot.tick,
+            start_ms: snapshot.time_ms,
+            hit_ms: 450,
+            duration_ms: 1500,
+            flags: 2,
+            bolt_style: 0,
+            bolt_color: 0,
+        });
+    }
+    if let Some(first_id) = snapshot.entities.first().map(|e| e.id) {
         snapshot
             .mod_components
             .push(crate::components::ComponentSection {
@@ -478,6 +497,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         waiting: _,
         damage_taken: _,
         cheats: _,
+        combat_exchanges: _,
         shared: _,
         authority: _,
         next_id: _,
@@ -494,7 +514,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, cheats, shared, authority, next_id, next_cell,
+        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, shared, authority, next_id, next_cell,
         active_sim_modes, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
     );
     let State {

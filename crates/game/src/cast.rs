@@ -2840,6 +2840,9 @@ pub struct Cast {
     /// The bodies posed this frame whose robes or capes the solver moves
     /// (`loose_parts`).
     pub(crate) worn: Vec<crate::loose_parts::Worn>,
+    /// Runtime rig-mode (`JaHybrid` <-> `OdysseyNative`) and 0.15 s pose
+    /// cross-fade controller.
+    odyssey_anim: crate::odyssey_anim::OdysseyAnimRuntime,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2963,7 +2966,32 @@ impl Cast {
             posed_feet: BTreeMap::new(),
             clip_step_walkers: std::collections::BTreeSet::new(),
             worn: Vec::new(),
+            odyssey_anim: crate::odyssey_anim::OdysseyAnimRuntime::new(true, false),
         }
+    }
+
+    /// Active animation rig mode (`JaHybrid` or `OdysseyNative`).
+    pub fn anim_rig_mode(&self) -> crate::odyssey_anim::AnimationRigMode {
+        self.odyssey_anim.mode()
+    }
+
+    /// Marks whether Jedi Academy assets are available (when `false`,
+    /// `OdysseyNative` runs standalone without JA assets).
+    pub fn set_ja_available(&mut self, available: bool) {
+        self.odyssey_anim.set_ja_available(available);
+    }
+
+    /// Forces `OdysseyNative` mode when requested by `[presentation].anim_driver`.
+    pub fn set_force_odyssey_driver(&mut self, force: bool) {
+        self.odyssey_anim.set_force_odyssey_driver(force);
+    }
+
+    pub fn odyssey_runtime(&self) -> &crate::odyssey_anim::OdysseyAnimRuntime {
+        &self.odyssey_anim
+    }
+
+    pub fn odyssey_runtime_mut(&mut self) -> &mut crate::odyssey_anim::OdysseyAnimRuntime {
+        &mut self.odyssey_anim
     }
 
     /// A new world: every character starts over, the players on their
@@ -4373,6 +4401,31 @@ impl Cast {
         let held = newest.is_some_and(Snapshot::holds_world);
         let rules = newest.map_or(SaberRules::Ja, |newest| newest.saber_rules);
         let states = newest.and_then(|newest| level.states_in(newest));
+        let prev_rig_mode = self.odyssey_anim.mode();
+        let sim_modes = level.mods().map(|mods| mods.sim_modes()).unwrap_or(&[]);
+        let rig_mode = match newest {
+            Some(newest) => self
+                .odyssey_anim
+                .sync_mode_from_snapshot(newest, sim_modes, ms),
+            None => prev_rig_mode,
+        };
+        if rig_mode != prev_rig_mode {
+            for (&id, member) in &self.members {
+                let Some(member) = member else {
+                    continue;
+                };
+                crate::odyssey_anim::begin_actor_transition(
+                    &mut self.odyssey_anim,
+                    id,
+                    prev_rig_mode,
+                    rig_mode,
+                    ms,
+                    &member.body.nodes,
+                    &*transforms,
+                );
+            }
+        }
+        let odyssey_native = rig_mode == crate::odyssey_anim::AnimationRigMode::OdysseyNative;
         self.note_unequipped(newest, level);
         self.note_talking(newest, level);
         let head_look = head_look::enabled();
@@ -4652,6 +4705,7 @@ impl Cast {
             camera: self.camera,
             drawn_floor: &self.drawn_floor.1,
             holdings: &self.holdings,
+            odyssey_native,
         };
         // A grapple finisher's grabbers are posed after everyone else: their
         // hands reach for where their victims are drawn (`grapple_view`).
@@ -4697,6 +4751,17 @@ impl Cast {
         for grabber in placing.iter_mut().filter(|p| !p.still && p.grabs()) {
             grabber.touches = grabber.reach_for(&victims, &self.rig);
             grabber.place(&stage, transforms);
+        }
+        for placed in &placing {
+            if !placed.still && placed.full {
+                crate::odyssey_anim::apply_cross_fade(
+                    &mut self.odyssey_anim,
+                    placed.id,
+                    &placed.member.body.nodes,
+                    placed.ms,
+                    transforms,
+                );
+            }
         }
         let mut dying = Vec::new();
         for Placing {
@@ -4886,6 +4951,7 @@ struct Stage<'a> {
     camera: Option<Vec3>,
     drawn_floor: &'a crate::drawn_floor::DrawnFloor,
     holdings: &'a Holdings,
+    odyssey_native: bool,
 }
 
 impl Placing<'_> {
@@ -4990,6 +5056,7 @@ impl Placing<'_> {
             (stage.held, self.look, self.drawn, stage.rules),
             (self.talking, &self.flinches, &self.touches),
             (stage.holdings.wielded(id), self.sighted),
+            stage.odyssey_native,
             transforms,
         );
     }
@@ -6092,6 +6159,7 @@ fn place<T: Transforms>(
     (world_held, look, drawn, rules): (bool, Option<Gaze>, Option<DrawPose>, SaberRules),
     (talking, flinches, touches): (Option<Acting>, &[Flinch], &[GrappleTouch]),
     (wielded, sighted): (Option<&Wielded>, Option<Vec3>),
+    odyssey_native: bool,
     transforms: &mut T,
 ) -> Option<Posed> {
     let quarter = std::f32::consts::FRAC_PI_2;
@@ -6136,9 +6204,12 @@ fn place<T: Transforms>(
             flinch,
             gait,
         } => {
-            // Holding the blade out, the hand grips it.
+            // Holding the blade out, the hand grips it (suppressed in
+            // OdysseyNative mode so native Odyssey clips own the full pose).
             let hand_out = at.fighter.map_or(0, |f| f.hand.min(1));
-            let gripping = gripped[usize::from(hand_out)].as_ref().filter(|_| armed);
+            let gripping = (!odyssey_native)
+                .then(|| gripped[usize::from(hand_out)].as_ref().filter(|_| armed))
+                .flatten();
             let rig = gripping.unwrap_or(&*rig);
             let acting = acting::or_talk(acting, talk, (acted, figure.breath.wield), ms);
             let on_feet = stands_on_feet(at, acting, ms);
@@ -6186,7 +6257,7 @@ fn place<T: Transforms>(
             let mut shown = Vec::new();
             let mut facing = None;
             if let Some(gait) = gait {
-                let wanted = (at.alive && !armed && !readying)
+                let wanted = (at.alive && (odyssey_native || (!armed && !readying)))
                     .then(|| crate::gait::of_body(at.state.legs.anim, at.state.torso.anim))
                     .flatten();
                 let legs = figure.yaw().unwrap_or(0.0);
@@ -6195,7 +6266,7 @@ fn place<T: Transforms>(
                     travel: y.atan2(x).to_degrees(),
                     legs,
                 };
-                gait.follow(wanted, motion, !armed, ms, heard);
+                gait.follow(wanted, motion, odyssey_native || !armed, ms, heard);
                 facing = gait.facing();
                 shown.extend(gait.shown());
             }
@@ -6367,7 +6438,7 @@ fn place<T: Transforms>(
             }
             // The JA pose's share left under the clips laid over it in turn.
             let under: f32 = shown.iter().map(|&(_, _, weight)| 1.0 - weight).product();
-            let gun = wielded.filter(|w| gripping.is_none() || w.hybrid());
+            let gun = wielded.filter(|w| !odyssey_native && (gripping.is_none() || w.hybrid()));
             let aims = gun_aim(
                 figure,
                 at,

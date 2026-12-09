@@ -165,6 +165,7 @@ pub use world::force_points_probes;
 pub use world::force_probes;
 #[cfg(feature = "probes")]
 pub use world::galaxy;
+pub use world::ground_nav;
 #[cfg(feature = "probes")]
 pub use world::held_probes;
 #[cfg(feature = "probes")]
@@ -239,7 +240,10 @@ pub use world::uses;
 pub use world::weapon_set_probes;
 #[cfg(feature = "probes")]
 pub use world::workshop_probes;
-pub use world::{ActiveSimModes, LocomotionMode, ModSettings, Phase, Stage};
+pub use world::{
+    ActiveSimModes, CombatExchange, CombatExchangeKind, LocomotionMode, ModSettings, Phase, Stage,
+    WeaponGripStyle,
+};
 pub use world::{
     BODY, Digests, Guests, HEARTBEAT_MS, KeyUse, Level, LevelId, MAX_SEATS, REWIND_MS, SHOT,
     SimWorld, StepReason, UseCame, UseHeard, WorkedOut, WorldConfig, bodies_pass, body, bulk_of,

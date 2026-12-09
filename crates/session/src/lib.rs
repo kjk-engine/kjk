@@ -27,6 +27,7 @@ pub mod links;
 pub mod lobby;
 mod minigame;
 pub mod mod_hooks;
+pub mod odyssey_anim;
 pub use minigame::probes as minigame_probes;
 mod objects;
 mod parallel;

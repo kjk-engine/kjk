@@ -908,6 +908,35 @@ impl LocomotionMode {
     }
 }
 
+/// Which character animation driver a mod requests under `[presentation]` (PR 5.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimDriver {
+    /// Retargeted Jedi Academy skeleton with KOTOR gait & scripted overlays.
+    #[default]
+    JaHybrid,
+    /// Native Odyssey supermodel (`s_male02`/`s_female02`/creature MDL) playback
+    /// requiring no Jedi Academy install.
+    OdysseyNative,
+}
+
+impl AnimDriver {
+    /// The driver's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::JaHybrid => "ja_hybrid",
+            Self::OdysseyNative => "odyssey_native",
+        }
+    }
+}
+
+/// A mod's `[presentation]` section (PR 5.4).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PresentationSection {
+    /// Character animation driver (`"ja_hybrid"` or `"odyssey_native"`).
+    pub anim_driver: AnimDriver,
+}
+
 /// A mod's `[sim]` section: the built-in stages it replaces (PR 5.1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SimSection {
@@ -1105,6 +1134,8 @@ pub struct ModManifest {
     pub scripts: Option<ScriptsSection>,
     /// The built-in simulation stages the mod replaces (`[sim]`, PR 5.1).
     pub sim: Option<SimSection>,
+    /// Client presentation configuration (`[presentation]`, PR 5.4).
+    pub presentation: Option<PresentationSection>,
     /// Typed settings declared in `[settings.<key>]` in declaration order (PR 5.2).
     pub settings: Vec<ModSettingSpec>,
 }
@@ -1132,6 +1163,7 @@ impl ModManifest {
                     | "kv"
                     | "scripts"
                     | "sim"
+                    | "presentation"
                     | "settings"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
@@ -1541,6 +1573,16 @@ impl ModManifest {
             ));
         }
 
+        let presentation = match doc.get("presentation") {
+            None => None,
+            Some(item) => Some(presentation_section(item)?),
+        };
+        if presentation.is_some() && !sim_api {
+            return Err(format!(
+                "mod.toml has a `[presentation]` section, which needs `[mod].engine_api = \"{SIM_REPLACE_ENGINE_API}\"` or newer"
+            ));
+        }
+
         let settings = match doc.get("settings") {
             None => Vec::new(),
             Some(item) => settings_section(item)?,
@@ -1575,6 +1617,7 @@ impl ModManifest {
             kv,
             scripts,
             sim,
+            presentation,
             settings,
         })
     }
@@ -2033,6 +2076,32 @@ fn sim_section(item: &Item) -> Result<SimSection, String> {
         switchable,
         mode_title,
     })
+}
+
+/// The `[presentation]` section of a `mod.toml` (PR 5.4).
+fn presentation_section(item: &Item) -> Result<PresentationSection, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[presentation]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(key, "anim_driver") {
+            return Err(format!("unknown key `{key}` in `[presentation]`"));
+        }
+    }
+    let anim_driver = match tbl.get("anim_driver") {
+        None => AnimDriver::JaHybrid,
+        Some(v) => match v.as_str().map(str::trim) {
+            Some("ja_hybrid") => AnimDriver::JaHybrid,
+            Some("odyssey_native") => AnimDriver::OdysseyNative,
+            _ => {
+                return Err(
+                    "mod.toml `[presentation].anim_driver` must be \"ja_hybrid\" or \"odyssey_native\""
+                        .to_string(),
+                );
+            }
+        },
+    };
+    Ok(PresentationSection { anim_driver })
 }
 
 fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, String> {

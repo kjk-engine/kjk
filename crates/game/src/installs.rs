@@ -84,6 +84,27 @@ fn default_vpatch_store() -> store::Store {
         .unwrap_or_else(|_| store::Store::at(std::env::temp_dir().join("kjk-vpatch-store")))
 }
 
+/// Whether `loaded` requests Odyssey-native animation (either via
+/// `[presentation].anim_driver = "odyssey_native"` or `[sim].locomotion_mode =
+/// "ground_nav"`), making Jedi Academy optional.
+pub fn odyssey_native_profile(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
+    let Some(loaded) = loaded else {
+        return false;
+    };
+    loaded.solved_mods.iter().any(|solved| {
+        solved.manifest.presentation.as_ref().map(|p| p.anim_driver)
+            == Some(record::AnimDriver::OdysseyNative)
+            || solved.manifest.sim.as_ref().map(|s| s.locomotion_mode)
+                == Some(record::LocomotionMode::GroundNav)
+    })
+}
+
+/// Whether Jedi Academy assets are required for `loaded`: `false` when the
+/// profile operates in Odyssey-native mode (allowing JA-absent standalone play).
+pub fn ja_required_for_profile(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
+    !odyssey_native_profile(loaded)
+}
+
 /// `game`'s install, opened once a process (a caller asking while another
 /// thread opens it waits for that one; one that failed is tried again).
 /// A game not found says why its folder was refused, when one was.

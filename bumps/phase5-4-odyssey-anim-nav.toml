@@ -1,0 +1,8 @@
+# Replicated paired combat choreography exchanges in snapshots (`Snapshot::combat_exchanges`, PR 5.4).
+# Omitted from `Snapshot::first_party_hash()` so unmodded replay equivalence stays bit-exact.
+
+[formats]
+snapshot = "the tail carries active replicated paired combat exchanges (`Snapshot::combat_exchanges`), after `cheats`."
+
+[migrations]
+snapshot = "old saves read no active mod combat exchanges"

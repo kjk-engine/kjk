@@ -242,9 +242,10 @@ pub(super) fn mode_switch(world: &mut World) {
         Vec::new()
     };
 
-    let (combat_changed, transitions) = {
+    let (combat_changed, ground_nav_changed, now_ground_nav, transitions) = {
         let mut modes = world.resource_mut::<ActiveSimModes>();
         let before_combat = modes.combat_action;
+        let before_ground_nav = modes.ground_nav;
         let mut switched = BTreeSet::new();
         for (_, mod_index, active) in actions {
             if let Some(spec) = specs
@@ -257,6 +258,8 @@ pub(super) fn mode_switch(world: &mut World) {
         }
         modes.refresh(&specs);
         let combat_changed = modes.combat_action != before_combat;
+        let ground_nav_changed = modes.ground_nav != before_ground_nav;
+        let now_ground_nav = modes.ground_nav;
         let mut transitions: Vec<(u16, bool, bool)> = Vec::new();
         if clock_reason != super::StepReason::Predict {
             let is_initial_tick = tick <= 1;
@@ -285,10 +288,18 @@ pub(super) fn mode_switch(world: &mut World) {
                 }
             }
         }
-        (combat_changed, transitions)
+        (
+            combat_changed,
+            ground_nav_changed,
+            now_ground_nav,
+            transitions,
+        )
     };
 
     if combat_changed {
+        world
+            .resource_mut::<super::ground_nav::ActiveCombatExchanges>()
+            .clear();
         let mut fighters = world.query::<&mut Fighting>();
         for mut fighting in fighters.iter_mut(world) {
             drop_combat_moves(&mut fighting.0);
@@ -299,6 +310,10 @@ pub(super) fn mode_switch(world: &mut World) {
         for mut life in bolts.iter_mut(world) {
             life.left_ms = life.left_ms.min(1);
         }
+    }
+
+    if ground_nav_changed {
+        super::ground_nav::on_locomotion_mode_switch(world, now_ground_nav);
     }
 
     if !transitions.is_empty() {
@@ -848,9 +863,14 @@ fn seat_body(rows: &[PausedRow], seat: Seat) -> Option<SimId> {
 
 /// Clears the step's shared item-use list (`Stage::PreCombatReset`) before
 /// the combat stages, whether the game's own combat runs or a `[sim]` mod
-/// replaces it.
-pub(super) fn pre_combat_reset(mut spent: ResMut<super::scripts::Spent>) {
+/// replaces it, and expires finished replicated combat exchanges.
+pub(super) fn pre_combat_reset(
+    clock: Res<Clock>,
+    mut spent: ResMut<super::scripts::Spent>,
+    mut active_exchanges: ResMut<super::ground_nav::ActiveCombatExchanges>,
+) {
     spent.0.clear();
+    active_exchanges.prune_expired(clock.time_ms);
 }
 
 /// The `[sim]` mods' combat stage (`Stage::ModCombat`, PR 5.2): dispatches

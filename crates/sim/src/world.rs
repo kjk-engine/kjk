@@ -196,6 +196,7 @@ pub mod doorway_probes;
 pub mod facing_probes;
 mod firing;
 pub mod grapples;
+pub mod ground_nav;
 mod harm;
 mod interaction;
 #[cfg(feature = "probes")]
@@ -217,6 +218,7 @@ pub(crate) mod state;
 pub mod step_down_probes;
 #[cfg(feature = "probes")]
 pub mod tucked_probes;
+pub use ground_nav::{CombatExchange, CombatExchangeKind, WeaponGripStyle};
 pub use modes::{ActiveSimModes, LocomotionMode};
 pub(crate) use movement::*;
 #[cfg(feature = "probes")]

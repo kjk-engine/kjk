@@ -344,10 +344,20 @@ pub(super) fn move_actors(
         Res<super::modes::ActiveSimModes>,
     ),
     level: Res<Static>,
-    (mut bumped, mut sent, mut move_meter): (
+    (
+        mut bumped,
+        mut sent,
+        mut move_meter,
+        mut force_leaps,
+        mut active_exchanges,
+        mut exchange_buf,
+    ): (
         ResMut<Bumped>,
         ResMut<TorsoSent>,
         ResMut<scripts::MoveMeter>,
+        ResMut<super::ground_nav::ActiveForceLeaps>,
+        ResMut<super::ground_nav::ActiveCombatExchanges>,
+        ResMut<super::sim_v7::ModCombatExchangeBuffer>,
     ),
     (driven, scripts, held, talking, fight, made_faces, personas, rules, rulebook): (
         Res<Driven>,
@@ -810,16 +820,11 @@ pub(super) fn move_actors(
             command.up = 0;
         }
         // An active `[sim]` mod with `locomotion_mode = "ground_nav"` moves
-        // characters on the ground only (PR 5.1). The jump and crouch keys do
-        // nothing, and the attack, alternate attack, block, kick, grab and
-        // feat keys start no Jedi Academy move or animation.
+        // characters on the ground only (PR 5.1 / PR 5.4). The jump and crouch
+        // keys do nothing, and the attack, alternate attack, block, kick, grab
+        // and feat keys start no Jedi Academy move or animation.
         if modes.ground_nav() {
-            command.up = 0;
-            command.buttons &= !(buttons::ATTACK | buttons::ALT_ATTACK);
-            command.holds &= !(crate::input::holds::BLOCK
-                | crate::input::holds::KICK
-                | crate::input::holds::GRAB
-                | crate::input::holds::FEAT);
+            super::ground_nav::sanitize_ground_nav_command(&mut command);
         }
         // KOTOR's stealth disables the run (`world::covert`) unless its
         // character knows Stealth Run, and a worn item's Special Walk
@@ -1287,7 +1292,36 @@ pub(super) fn move_actors(
         if let Some(paced) = paced_base {
             player.0.run_speed = paced;
         }
-        let touches = if let Some(stepped) = &stepped {
+        // Active deterministic `ForceLeap` ballistic arc (`SimCmd::ForceLeap`, PR 5.4).
+        let active_leap = force_leaps.0.get(&id.0.0).copied();
+        let mut landed_leap: Option<super::ground_nav::ForceLeapLanded> = None;
+        let touches = if let Some(arc) = active_leap {
+            let actor_creature = placed_object
+                .and_then(|o| o.facts.as_deref())
+                .is_some_and(|f| {
+                    f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some())
+                });
+            let landed = level.0.with(states.as_deref(), |world| {
+                let world = Bodies::new(world, bodies).skipping(own);
+                super::ground_nav::step_force_leap(
+                    arc,
+                    &level.0,
+                    &world,
+                    &mut player.0,
+                    arms.fighter,
+                    actor_sheet,
+                    actor_creature,
+                    clock.time_ms,
+                    clock.msec,
+                    rulebook,
+                )
+            });
+            if let Some(done) = landed {
+                force_leaps.0.remove(&id.0.0);
+                landed_leap = Some(done);
+            }
+            Vec::new()
+        } else if let Some(stepped) = &stepped {
             level.0.with(states.as_deref(), |world| {
                 let world = Bodies::new(world, bodies).skipping(own);
                 motion::carry_with_rules(
@@ -1307,6 +1341,79 @@ pub(super) fn move_actors(
             stepped.door.into_iter().collect()
         } else if floorless {
             Vec::new()
+        } else if modes.ground_nav()
+            && arms.fighter.alive()
+            && !(command.forward == 0
+                && command.right == 0
+                && command.up == 0
+                && command.buttons == 0
+                && player.0.velocity == [0.0; 3]
+                && player.0.maxs_z == motion::STAND_HEIGHT
+                && player.0.flags & motion::motion_flags::CARRIED == 0)
+        {
+            // Grounded KOTOR locomotion (`LocomotionMode::GroundNav`, PR 5.4):
+            // smooth walkmesh-clamped walk/run at KOTOR speeds with smooth yaw
+            // turning and zero JA shooter physics (jump/roll/wallrun/air-drift).
+            let immobilized = arms.fighter.force.stunned(clock.time_ms)
+                || arms.fighter.saber.floored()
+                || arms.fighter.grapple.is_some();
+            let mut nav_cmd = command;
+            if immobilized {
+                nav_cmd.forward = 0;
+                nav_cmd.right = 0;
+            }
+            let ground_step = level.0.with(states.as_deref(), |world| {
+                let masked = motion::walker_world_with_rules(
+                    world,
+                    routed,
+                    player.0.origin,
+                    player.0.maxs_z,
+                    rulebook,
+                );
+                let world = Bodies::new(&masked, bodies).skipping(own);
+                let world = match standing_in {
+                    Some(entity) => world.skipping(entity),
+                    None => world,
+                };
+                super::ground_nav::step_grounded_actor(
+                    &level.0,
+                    &world,
+                    &player.0,
+                    arms.fighter,
+                    &nav_cmd,
+                    rates(),
+                    clock.msec,
+                    clock.time_ms,
+                    None,
+                    rulebook,
+                )
+            });
+            let saved_view_offset = player.0.view_offset;
+            let airborne_fall = player.0.ground.is_none() && ground_step.velocity[2] < -1.0;
+            level.0.with(states.as_deref(), |world| {
+                let world = Bodies::new(world, bodies).skipping(own);
+                motion::carry_with_rules(
+                    &mut player.0,
+                    &nav_cmd,
+                    clock.msec,
+                    clock.time_ms,
+                    &world,
+                    &level.0.anims,
+                    Some(&mut arms),
+                    &ground_step,
+                    rulebook,
+                );
+            });
+            if airborne_fall {
+                player.0.ground = None;
+            }
+            if seat.is_some() {
+                // Keep camera heading anchored so manual strafing / diagonal WASD
+                // moves in a straight line while the character smoothly turns.
+                player.0.view_offset = saved_view_offset;
+                player.0.view[1] = ground_step.yaw;
+            }
+            ground_step.door.into_iter().collect()
         } else {
             level.0.with(states.as_deref(), |world| {
                 // A body walking a planned route passes through placeables'
@@ -1350,6 +1457,19 @@ pub(super) fn move_actors(
             })
         };
         player.0.run_speed = run_speed;
+        if let Some(done) = landed_leap {
+            let rounds_table = level.0.scripts().map(|lib| lib.rounds());
+            super::ground_nav::record_force_leap_landing(
+                &done,
+                super::ground_nav::WeaponGripStyle::Unarmed,
+                rounds_table,
+                &mut fighting.0,
+                &mut active_exchanges,
+                &mut exchange_buf.0,
+                clock.time_ms,
+                clock.tick,
+            );
+        }
         // An attack that uses Flurry lowers the attacker's Defense for the
         // round after it, as KOTOR's Flurry does.
         let saber = &fighting.0.saber;

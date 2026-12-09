@@ -1793,6 +1793,10 @@ pub struct Snapshot {
     /// The session's cheat rule, and whether a cheat was ever carried out
     /// outside an arena level (`world::cheats`).
     pub cheats: crate::cheats::Cheats,
+    /// Active paired combat choreography exchanges emitted by mods or grounded
+    /// `ForceLeap` landings (PR 5.4). Synced to solo and co-op views; omitted
+    /// from `first_party_hash()`.
+    pub combat_exchanges: Vec<crate::world::ground_nav::CombatExchange>,
     pub(crate) shared: SimRng,
     pub(crate) authority: SimRng,
     pub(crate) next_id: u32,
@@ -1873,6 +1877,8 @@ impl Snapshot {
     /// - Head `active_sim_modes`: which switchable `[sim]` mods are turned
     ///   on (PR 5.1). A world without such mods always has an empty list, so
     ///   leaving it out keeps unmodded recordings equal to their base.
+    /// - Tail `combat_exchanges`: paired combat choreography exchanges (PR 5.4),
+    ///   empty in unmodded runs and left out so unmodded equivalence is unchanged.
     pub fn first_party_hash(&self) -> SnapshotHash {
         SnapshotHash(*blake3::hash(&self.encode_first_party_state()).as_bytes())
     }
@@ -2813,6 +2819,9 @@ impl Snapshot {
         out.u16(self.damage_taken.party());
         out.u16(self.damage_taken.enemies());
         self.cheats.encode(out);
+        if !first_party {
+            crate::world::ground_nav::CombatExchange::encode_list(&self.combat_exchanges, out);
+        }
     }
 
     fn encode_tail_cold_parts(&self) -> [Arc<[u8]>; 7] {
@@ -2930,6 +2939,7 @@ impl Snapshot {
             waiting,
             damage_taken,
             cheats,
+            combat_exchanges,
         ) = if current {
             let lost = read_fixed(&mut input, &0, |input| input.u64(), "lost flag")?;
             let in_combat = decode_bool(&mut input, "in combat flag")?;
@@ -2960,6 +2970,12 @@ impl Snapshot {
                 crate::cheats::Cheats::decode(&mut input)?
             } else {
                 Default::default()
+            };
+            let combat_exchanges = if input.since(crate::since::snapshot::PHASE5_4_ODYSSEY_ANIM_NAV)
+            {
+                crate::world::ground_nav::CombatExchange::decode_list(&mut input)?
+            } else {
+                Vec::new()
             };
             let spawned = Arc::new(decode_spawned(&mut input)?);
             let goods = Arc::new(Goods::decode(&mut input)?);
@@ -2995,6 +3011,7 @@ impl Snapshot {
                 waiting,
                 damage_taken,
                 cheats,
+                combat_exchanges,
             )
         } else {
             let spawned = Arc::new(decode_spawned(&mut input)?);
@@ -3059,6 +3076,7 @@ impl Snapshot {
                 Default::default()
             };
             let cheats = Default::default();
+            let combat_exchanges = Vec::new();
             (
                 spawned,
                 goods,
@@ -3086,6 +3104,7 @@ impl Snapshot {
                 waiting,
                 damage_taken,
                 cheats,
+                combat_exchanges,
             )
         };
         let has_phase4_state = input.since(crate::since::snapshot::PHASE4_MOD_STATE_AND_MANIFEST);
@@ -3187,6 +3206,7 @@ impl Snapshot {
             waiting,
             damage_taken,
             cheats,
+            combat_exchanges,
             shared,
             authority,
             next_id,
