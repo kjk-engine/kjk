@@ -1199,7 +1199,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 66] = [
+const DEFAULTS: [(&str, &str); 67] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1219,6 +1219,7 @@ const DEFAULTS: [(&str, &str); 66] = [
     (ui::screens::options::FRAME_LIMIT, "0"),
     ("display.msaa", "4"),
     (ui::screens::options::SHARPENING, "0.35"),
+    ("display.frame_gen", "off"),
     ("display.preset", "custom"),
     (GRAPHICS_REVISION, "1"),
     ("display.shadows", "high"),
@@ -1520,6 +1521,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "display.lighting",
             "display.msaa",
             ui::screens::options::SHARPENING,
+            "display.frame_gen",
             "display.shadows",
             AMBIENT_OCCLUSION,
             "display.ao_strength",
@@ -2312,6 +2314,8 @@ impl Settings {
             sharpening: self.fraction(ui::screens::options::SHARPENING, crate::sharpen::MEDIUM),
             gamma: crate::display::gamma(self.fraction("display.gamma", 0.5)),
             grass: get("display.grass") != "false",
+            frame_gen: crate::frame_gen::env_override()
+                .unwrap_or_else(|| crate::frame_gen::FrameGenMode::named(get("display.frame_gen"))),
         }
     }
 
