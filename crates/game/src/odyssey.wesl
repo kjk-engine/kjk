@@ -4109,22 +4109,25 @@ fn remaster_fbm(p_in: vec2<f32>) -> f32 {
     return sum;
 }
 
-// Returns vec2(puddle_mask, damp_rim) with natural domain-warped organic rainwater puddle silhouettes.
-fn remaster_puddle(world_xz: vec2<f32>, cavity: f32, water_amount: f32) -> vec2<f32> {
+// Returns vec2(puddle_mask, damp_rim) with organic curving rainwater pools that naturally
+// break around raised ribs, grate bars, and plate ridges instead of floating over them.
+fn remaster_puddle(world_xz: vec2<f32>, relief: f32, water_amount: f32) -> vec2<f32> {
     // Rotate base world coordinates by 37 deg so nothing aligns with architectural X/Z axes.
     let base_rot = mat2x2<f32>(0.7986, -0.6018, 0.6018, 0.7986);
-    let q = base_rot * world_xz * 0.28;
+    let q = base_rot * world_xz * 0.30;
     // Domain warp curves puddle contours into flowing irregular pools, bays, and islands.
     let warp = vec2<f32>(
         remaster_fbm(q * 0.95 + vec2<f32>(5.2, 1.3)) - 0.5,
         remaster_fbm(q * 0.95 + vec2<f32>(1.7, 9.2)) - 0.5,
     ) * 1.45;
     let macro_pool = remaster_fbm(q + warp);
-    // Subtle medium-scale shore wiggle so puddle rims meander naturally without micro-confetti.
-    let rim_wiggle = (remaster_gnoise2(q * 2.9 + warp * 1.6 + vec2<f32>(8.4, 3.1)) - 0.5) * 0.10;
-    let field = macro_pool + rim_wiggle;
-    let thresh = mix(0.67, 0.35, clamp(water_amount, 0.0, 1.0));
-    let puddle = smoothstep(thresh - 0.028, thresh + 0.028, field);
+    // Medium shore wiggle so puddle outlines meander naturally.
+    let rim_wiggle = (remaster_gnoise2(q * 2.9 + warp * 1.6 + vec2<f32>(8.4, 3.1)) - 0.5) * 0.11;
+    // Relief (0 = recessed depression/grate hollow, 1 = raised rib/strip) lets raised metal
+    // ribs and texture transitions poke naturally out of the water instead of being plastered over.
+    let field = macro_pool + rim_wiggle + (0.5 - relief) * 0.14;
+    let thresh = mix(0.68, 0.36, clamp(water_amount, 0.0, 1.0));
+    let puddle = smoothstep(thresh - 0.032, thresh + 0.032, field);
     let damp = smoothstep(thresh - 0.15, thresh - 0.01, field);
     return vec2<f32>(puddle, damp);
 }
@@ -4521,19 +4524,25 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             // Keep rainwater puddles on walkable deck/plaza elevation, never down in the pit abyss.
             let deck_band = select(1.0, 1.0 - smoothstep(0.9, 2.0, abs(in.world_position.y - params.remaster.w)), params.remaster.z > 0.001);
             puddle_deck = deck_band;
-            let pd = remaster_puddle(in.world_position.xz, pbr.cavity, params.remaster.x) * deck_band;
+            // Combine surface cavity and bright raised-rib luminance so raised ridges/trim break
+            // puddle edges naturally instead of looking plastered across material boundaries.
+            let surf_luma = dot(base.rgb, LUMA);
+            let relief = clamp(pbr.cavity * 0.60 + smoothstep(0.28, 0.72, surf_luma) * 0.40, 0.0, 1.0);
+            let pd = remaster_puddle(in.world_position.xz, relief, params.remaster.x) * deck_band;
             puddle_mask = pd.x;
             let damp = pd.y;
-            let wet_darken = mix(1.0, 0.66, puddle_mask) * mix(1.0, 0.88, damp * (1.0 - puddle_mask));
+            // Real water darkens and deepens the metal beneath it (never flat opaque grey).
+            let wet_darken = mix(1.0, 0.56, puddle_mask) * mix(1.0, 0.86, damp * (1.0 - puddle_mask));
             base = vec4<f32>(base.rgb * wet_darken, base.a);
-            shade_normal = normalize(mix(shade_normal, geom_normal, puddle_mask * 0.96));
+            // Flatten normal inside pools while keeping a subtle 12% micro-texture bleed so pools stay grounded.
+            shade_normal = normalize(mix(shade_normal, geom_normal, puddle_mask * 0.88));
             // Keep dry/damp deck roughness >= 0.40 so square floor-tile RM variations NEVER
             // trip the 0.34 SSR threshold outside of our organic puddle silhouettes!
-            let dry_rough = max(pbr.roughness * mix(1.0, 0.78, damp), 0.40);
+            let dry_rough = max(pbr.roughness * mix(1.0, 0.76, damp), 0.40);
             // Keep puddle roughness >= 0.045 (r_bin >= 1) so puddles never collide with ocean `is_water_ssr`.
             pbr.roughness = mix(dry_rough, 0.045, puddle_mask);
-            pbr.f0 = mix(pbr.f0, vec3<f32>(0.035), puddle_mask * 0.75);
-            pbr.shiny = select(pbr.shiny, puddle_mask * 0.72, deck_band > 0.1);
+            pbr.f0 = mix(pbr.f0, vec3<f32>(0.04), puddle_mask * 0.75);
+            pbr.shiny = select(pbr.shiny, puddle_mask * 0.78, deck_band > 0.1);
         }
     }
 }
@@ -5676,15 +5685,6 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         }
     } else if linear_output && !modern_water {
         colour = decode_22(colour);
-    }
-    if linear_output && puddle_mask > 0.01 {
-        // Subtle night-sky Fresnel sheen so organic rainwater puddle shores read crisply
-        // even at steeper camera angles (e.g. s02) without opaque RT-fallback artifacts.
-        let pd_ndotv = max(dot(geom_normal, view_dir), 0.0);
-        let pd_f = 0.12 + 0.88 * pow(1.0 - pd_ndotv, 3.6);
-        let sky_tint = mix(vec3<f32>(0.007, 0.010, 0.011), vec3<f32>(0.024, 0.028, 0.027), pd_f);
-        let local_vis = clamp(dot(decode_22(lighting), LUMA) * 2.0 + 0.22, 0.22, 1.25);
-        colour = colour + sky_tint * (puddle_mask * pd_f * local_vis);
     }
     if linear_output && params.remaster.y > 0.001 {
         let em_srgb = textureSampleBias(emissive_texture, base_sampler, uv, view.mip_bias).rgb;

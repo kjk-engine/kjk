@@ -122,7 +122,7 @@ pub fn write_glb(meshes: &[GlbMesh], asset_extras: Value) -> Vec<u8> {
     }
     nodes[0] = json!({
         "name": "KJK_ZUP_ROOT",
-        "rotation": [-0.707_106_8, 0.0, 0.0, 0.707_106_8],
+        "rotation": [-std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2],
         "children": (1..nodes.len()).collect::<Vec<_>>()
     });
     let doc = json!({
@@ -136,7 +136,7 @@ pub fn write_glb(meshes: &[GlbMesh], asset_extras: Value) -> Vec<u8> {
         "bufferViews": views,
         "buffers": [{"byteLength": bin.len()}],
     });
-    let mut text = serde_json::to_vec(&doc).unwrap_or_default();
+    let mut text = serde_json::to_vec(&doc).unwrap_or_else(|_| Vec::new());
     align4(&mut text, b' ');
     align4(&mut bin, 0);
     let total = 12 + 8 + text.len() + 8 + bin.len();
@@ -229,7 +229,7 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
             .as_str()
             .map(str::to_string)
             .or_else(|| node_extras.get(&mi).and_then(|(_, n)| n.as_str().map(str::to_string)))
-            .unwrap_or_default();
+            .unwrap_or_else(String::new);
         for prim in mesh["primitives"].as_array().into_iter().flatten() {
             if prim["mode"].as_u64().unwrap_or(4) != 4 {
                 return Err(format!("glb: {name}: not a triangle list"));
@@ -239,10 +239,10 @@ pub fn read_glb(bytes: &[u8]) -> Result<Vec<GlbMesh>, String> {
             let pos = read_accessor(&doc, bin, pos_i, 3)?;
             let n = pos.len() / 3;
             let vec3 = |v: Vec<f64>| -> Vec<[f32; 3]> {
-                v.chunks_exact(3).map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).collect()
+                v.as_chunks::<3>().0.iter().map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).collect()
             };
             let vec2 = |v: Vec<f64>| -> Vec<[f32; 2]> {
-                v.chunks_exact(2).map(|c| [c[0] as f32, c[1] as f32]).collect()
+                v.as_chunks::<2>().0.iter().map(|c| [c[0] as f32, c[1] as f32]).collect()
             };
             let opt = |key: &str, width: usize| -> Result<Vec<f64>, String> {
                 match attrs[key].as_u64() {

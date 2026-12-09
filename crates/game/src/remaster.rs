@@ -384,6 +384,7 @@ fn make_unit_quad() -> Mesh {
     mesh
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_remaster_on_scene(
     mut commands: Commands,
     scene: Option<Res<SceneContent>>,
