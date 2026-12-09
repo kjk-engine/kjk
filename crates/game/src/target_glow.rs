@@ -301,6 +301,14 @@ fn fade(
         (&children, &odyssey, &copies, &mut materials),
         &mut commands,
     );
+    // A cut material that no mesh copy uses any more is let go. Its copies
+    // went with their meshes, as an area's do when the player leaves it, and
+    // the map's handle alone would keep the material and its texture loaded
+    // for the rest of the game.
+    glows.cut.retain(|_, material| match material {
+        Handle::Strong(strong) => std::sync::Arc::strong_count(strong) > 1,
+        Handle::Uuid(..) => true,
+    });
     if showing && glows.camera.is_none() {
         let mask = images.add(Image::new_target_texture(
             1,

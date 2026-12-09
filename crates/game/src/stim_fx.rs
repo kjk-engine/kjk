@@ -422,11 +422,33 @@ impl StimFx {
     /// when `on`: an injection lands as the hand reaches the thigh
     /// (`items::impact_ms`). A Heal cast (`heal_cast`, sim ms, by anyone:
     /// the player or a companion) with the player's health rising within
-    /// `HEAL_WINDOW_MS` of it starts the Force Heal effect when `force_on`;
+    /// `HEAL_WINDOW_MS` after it starts the Force Heal effect when `force_on`;
     /// a medpac or a stim landing at the same moment is the one shown. A
     /// Force power the player casts on itself (`buff_cast`, sim ms) starts
     /// the same glow without sparkles when `force_on`.
     /// Health lost while either runs breaks it off.
+    /// `watch` for the character `id`, the one the player plays now. A
+    /// switch to another character starts afresh: its health is not compared
+    /// with the last one's, so a healthier companion is not taken as healed,
+    /// and the last one's use is not taken as its own.
+    fn watch_as(
+        &mut self,
+        id: sim::SimId,
+        fighter: &sim::combat::Fighter,
+        now_ms: u64,
+        on: (bool, bool),
+        casts: (Option<u64>, Option<u64>),
+    ) {
+        if self.who != Some(id) {
+            self.who = Some(id);
+            self.health = None;
+            self.using = None;
+            self.lands = None;
+            self.rose_at = None;
+        }
+        self.watch(fighter, now_ms, on, casts);
+    }
+
     fn watch(
         &mut self,
         fighter: &sim::combat::Fighter,
@@ -454,11 +476,15 @@ impl StimFx {
         if self.health.is_some_and(|was| health > was) {
             self.rose_at = Some(now_ms);
         }
+        // A Heal heals as it is paid for, or later through its script, so
+        // only a rise at or after the cast is the Heal landing. A rise before
+        // the cast, such as a medpac's, does not count for a Heal that then
+        // leaves the player's health as it was.
         let force_heal = heal_cast
             .filter(|cast| self.heal_taken != Some(*cast))
             .filter(|cast| {
                 self.rose_at
-                    .is_some_and(|rose| rose.abs_diff(*cast) <= HEAL_WINDOW_MS)
+                    .is_some_and(|rose| rose >= *cast && rose - *cast <= HEAL_WINDOW_MS)
             });
         match landed {
             Some(Use::Heal { .. } | Use::Squad { .. }) if on => {
@@ -542,13 +568,7 @@ fn run(
     fx.rules = live.map(|live| std::sync::Arc::clone(&live.0));
     match fighter {
         Some((fighter, now_ms, buff_cast, id)) => {
-            if fx.who != Some(id) {
-                fx.who = Some(id);
-                fx.health = None;
-                fx.using = None;
-                fx.lands = None;
-            }
-            fx.watch(&fighter, now_ms, (on, force_on), (heal_cast, buff_cast))
+            fx.watch_as(id, &fighter, now_ms, (on, force_on), (heal_cast, buff_cast))
         }
         None => {
             fx.using = None;
@@ -646,6 +666,7 @@ pub fn probes() -> sim::probe::Checks {
     ran.advance(DURATION_S + 0.01);
     let landings = landings();
     let healed = force_heals();
+    let switched = switches();
     let buffed = force_buffs();
     let swell_mid = force_envelope(0.5);
     vec![
@@ -709,8 +730,15 @@ pub fn probes() -> sim::probe::Checks {
         (
             "force heal landings",
             check(
-                healed == ["force heal", "none", "none", "medpac", "none"],
+                healed == ["force heal", "none", "none", "medpac", "medpac", "none"],
                 format!("{healed:?}"),
+            ),
+        ),
+        (
+            "a switch to a healthier companion is not healing",
+            check(
+                switched == ["none", "force heal", "none"],
+                format!("{switched:?}"),
             ),
         ),
         (
@@ -798,7 +826,9 @@ fn landings() -> Vec<&'static str> {
 /// a Heal was cast (its effect shown), the same cast seen again on the next
 /// snapshot (one run a cast), health rising with no Heal cast (Drain Life,
 /// regeneration: nothing), a medpac landing as a Heal lands (the medpac's
-/// effect shown), and a Heal with its effect turned off.
+/// effect shown), a medpac landing before a Heal that does not heal the
+/// player (the medpac's effect kept), and a Heal with its effect turned
+/// off.
 #[cfg(feature = "probes")]
 fn force_heals() -> Vec<&'static str> {
     let shown = |fx: &StimFx| {
@@ -839,6 +869,19 @@ fn force_heals() -> Vec<&'static str> {
     fx.watch(&fighter, 1000, (true, true), (Some(1000), None));
     healed(&mut fighter);
     fx.watch(&fighter, 1200, (true, true), (Some(1000), None));
+    out.push(shown(&fx));
+    // A medpac landing at 1200, then a party Heal cast at 1500 that leaves
+    // the player's health as it was: the medpac's run goes on.
+    let mut fx = StimFx::default();
+    let mut fighter = sim::combat::Fighter::fresh(100, 0);
+    fighter.hp = 3000;
+    fighter.pack.using = Some((64, 2060));
+    fighter.pack.last = (64, 560);
+    fx.watch(&fighter, 1000, (true, true), (None, None));
+    healed(&mut fighter);
+    fx.watch(&fighter, 1200, (true, true), (None, None));
+    fx.watch(&fighter, 1500, (true, true), (Some(1500), None));
+    fx.watch(&fighter, 1600, (true, true), (Some(1500), None));
     out.push(shown(&fx));
     // The effect turned off.
     let mut fx = StimFx::default();
@@ -885,6 +928,49 @@ fn force_buffs() -> Vec<&'static str> {
     let mut fx = StimFx::default();
     fx.watch(&fighter, 1000, (true, false), (None, None));
     fx.watch(&fighter, 1050, (true, false), (None, Some(1000)));
+    out.push(shown(&fx));
+    out
+}
+
+/// What `StimFx::watch_as` makes of a party Heal cast at 1000 while the
+/// player stands at 3000 hit points, seen again at 1200, in turn: after a
+/// switch to a companion at 5000 (the Heal still in its window), on the
+/// same character healed to 5000, and after a switch to a companion with a
+/// medpac in use that lands at 1200 for the one switched from.
+#[cfg(feature = "probes")]
+fn switches() -> Vec<&'static str> {
+    let shown = |fx: &StimFx| {
+        if fx.run.is_some() {
+            fx.cause.unwrap_or("?")
+        } else {
+            "none"
+        }
+    };
+    let at = |hp: i32| {
+        let mut fighter = sim::combat::Fighter::fresh(100, 0);
+        fighter.hp = hp;
+        fighter
+    };
+    let (me, companion) = (sim::SimId(1), sim::SimId(2));
+    let heal = (Some(1000), None);
+    let mut out = Vec::new();
+    let mut fx = StimFx::default();
+    fx.watch_as(me, &at(3000), 1000, (true, true), heal);
+    fx.watch_as(companion, &at(5000), 1200, (true, true), heal);
+    out.push(shown(&fx));
+    let mut fx = StimFx::default();
+    fx.watch_as(me, &at(3000), 1000, (true, true), heal);
+    fx.watch_as(me, &at(5000), 1200, (true, true), heal);
+    out.push(shown(&fx));
+    let mut fx = StimFx::default();
+    let mut using = at(3000);
+    using.pack.using = Some((64, 2060));
+    using.pack.last = (64, 560);
+    fx.watch_as(me, &using, 1000, (true, true), (None, None));
+    let mut other = at(5000);
+    other.pack.using = Some((64, 2060));
+    other.pack.last = (64, 560);
+    fx.watch_as(companion, &other, 1200, (true, true), (None, None));
     out.push(shown(&fx));
     out
 }

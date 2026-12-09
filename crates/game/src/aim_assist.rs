@@ -62,9 +62,9 @@ pub(crate) const SNAP: &str = ui::screens::options::AIM_SNAP;
 pub(crate) const HEAD_BIAS: &str = ui::screens::options::AIM_HEAD_BIAS;
 /// Whether the cones, the friction zone and the enemy found are drawn.
 pub(crate) const DEBUG: &str = ui::screens::options::AIM_DEBUG;
-/// What aim assist helps: `both` (a blaster and a held Force power, the
-/// default), `blaster` alone or `force` alone (`AimAssistTune::blaster`,
-/// `AimAssistTune::force`).
+/// What aim assist helps: `all` (a blaster, a held Force power and a melee
+/// weapon, the default), two of them (`both` for a blaster and a Force
+/// power, `blaster_melee`, `force_melee`) or one alone (`applies_to`).
 pub(crate) const APPLIES: &str = ui::screens::options::AIM_APPLIES;
 /// The tier a held Force power is helped at: `hip` (the default), as a gun
 /// fired from the hip, or `ads`, as a gun raised to its sights

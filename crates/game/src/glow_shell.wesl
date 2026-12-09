@@ -51,7 +51,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     // is cut out where the scene's material cuts it (`push.z`, its alpha
     // at or under which nothing is drawn; a mesh with no texture of its own
     // samples white and is never cut).
-(VERTEX_UVS_A) {
+@if(VERTEX_UVS_A) {
     let alpha = textureSampleBias(glow_texture, glow_sampler, in.uv, view.mip_bias).a;
     if alpha <= shell.push.z {
         discard;

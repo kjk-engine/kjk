@@ -360,7 +360,10 @@ fn sheet_of(
 /// creature by its faction, as the standings scripts left are (Tatooine's
 /// Sand People at peace with the party are not), or a trap by its own
 /// faction. The target block draws such a target red, and the interaction
-/// reticle round it is the combat reticle.
+/// reticle round it is the combat reticle. A party member is never hostile,
+/// whatever its faction says, as lock-on and aim assist take it
+/// (`lock_on::enemy`): a companion under a script's hostile faction is not
+/// stepped to as an enemy.
 fn hostile_to_player(
     snapshot: &sim::Snapshot,
     level: &sim::Level,
@@ -376,9 +379,10 @@ fn hostile_to_player(
     };
     let sheet = entity.sheet.or(facts.sheet);
     let fighter = entity.fighter.as_ref();
-    let creature = fighter
-        .zip(sheet)
-        .is_some_and(|(fighter, sheet)| against(fighter.faction.unwrap_or(sheet.faction)));
+    let creature = !sim::party_member(entity)
+        && fighter
+            .zip(sheet)
+            .is_some_and(|(fighter, sheet)| against(fighter.faction.unwrap_or(sheet.faction)));
     let trap = facts.trap.as_ref().is_some_and(|trap| {
         level
             .module()

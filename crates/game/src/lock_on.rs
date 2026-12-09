@@ -33,8 +33,8 @@
 //! nearest other enemy in range and in sight (`next_enemy`), and lets go
 //! with none. It lets go by itself when the enemy stands more than `BREAK_SHARE` times `MAX_LOCK_M`
 //! away, or when no line of sight reaches it for `UNSEEN_MS`. A blaster in
-//! hand lets go too, and cannot lock on. A conversation or a movie lets
-//! go.
+//! hand lets go too, and cannot lock on. A conversation, a movie, a new
+//! area or a loaded save lets go.
 //!
 //! Locking on with no enemy in reach turns the camera back behind the
 //! character, level, as the character faces (`recentre`).
@@ -231,8 +231,12 @@ pub struct LockOn {
     /// The lock point this frame (the game's space, metres), which the
     /// reticle is centred on (`target_view::project`).
     pub(crate) point: Option<[f32; 3]>,
-    /// How long (ms) no line of sight has reached the lock point.
+    /// How long (ms of the game's time) no line of sight has reached the lock
+    /// point. A paused game or a screen that stops it does not count, so an
+    /// enemy behind a pillar as the game pauses is still held afterwards.
     unseen_ms: f32,
+    /// The game's time on the last snapshot seen (sim ms), for `unseen_ms`.
+    seen_ms: Option<u64>,
     /// The right stick has rested since its last flick.
     flick_armed: bool,
     /// How long (ms) until the right stick may flick again.
@@ -244,6 +248,10 @@ pub struct LockOn {
     /// points (a step or a flick): the Dot style's ring pulses at each
     /// (`swap_pulse`).
     pub(crate) swaps: u32,
+    /// The area the lock was taken in (`SceneSwap::generation`). A new area
+    /// or a loaded save lets go: the enemy held is gone, and its id may
+    /// name another creature there.
+    generation: Option<u32>,
 }
 
 impl LockOn {
@@ -302,6 +310,12 @@ pub(crate) fn swap_pulse(ms: f32) -> f32 {
 /// run without the resource.
 pub(crate) fn on(lock: Option<&LockOn>) -> bool {
     lock.is_some_and(LockOn::on)
+}
+
+/// Whether lock-on is bringing the camera back behind the character
+/// (`LockOn::recentring`), for systems that may run without the resource.
+pub(crate) fn recentring(lock: Option<&LockOn>) -> bool {
+    lock.is_some_and(LockOn::recentring)
 }
 
 /// The middle of a creature's torso (the game's space, metres): the point
@@ -724,7 +738,16 @@ fn steer(
         lock.release();
         return;
     };
+    if lock.generation != Some(swap.generation) {
+        lock.generation = Some(swap.generation);
+        lock.release();
+        lock.recentre_ms = 0.0;
+    }
     let snapshot = presented.0.current();
+    let sim_dt_ms = lock
+        .seen_ms
+        .replace(snapshot.time_ms)
+        .map_or(0, |was| snapshot.time_ms.saturating_sub(was)) as f32;
     let level = &swap.level;
     let Some((me, ps)) = snapshot
         .standing(own.0)
@@ -835,7 +858,7 @@ fn steer(
     lock.unseen_ms = if sight(&point) {
         0.0
     } else {
-        lock.unseen_ms + dt_ms
+        lock.unseen_ms + sim_dt_ms
     };
     if lock.unseen_ms > UNSEEN_MS {
         lock.release();
@@ -1132,7 +1155,63 @@ mod probes {
             ("lock_on_step_wraps", step_wraps()),
             ("lock_on_flick_direction", flick_direction()),
             ("lock_on_large_points", large_points()),
+            (
+                "lock_on_companions_never_enemies",
+                companions_never_enemies(),
+            ),
         ]
+    }
+
+    /// Lock-on's and aim assist's enemy (`enemy`) on the proving ground,
+    /// its player's faction at war with the first hostile one: a creature
+    /// of the hostile faction is an enemy. The same creature led by the
+    /// player's seat, a companion a script has turned hostile, is not, and
+    /// neither is a creature of the player's faction.
+    fn companions_never_enemies() -> Result<String, String> {
+        use sim::combat::sheet::{Sheet, factions};
+        use sim::module::{ObjectData, Placement, Repute};
+        let ground = sim::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+        data.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
+        let placed = [
+            ("probe_foe", factions::HOSTILE_1, 3.0),
+            ("probe_friend", factions::PLAYER, -3.0),
+        ];
+        for (tag, faction, x) in placed {
+            let at = sim::determinism::ground_point(x, 0.0, 0.0);
+            let mut object = ObjectData::unknown(tag, at, 0.0);
+            object.tag = tag.into();
+            object.sheet = Some(Sheet {
+                faction,
+                ..Sheet::dev_soldier()
+            });
+            data.placements.push(Placement::Own(object));
+        }
+        let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), ground.with_module(data))
+            .map_err(|error| error.to_string())?;
+        let snapshot = world.snapshot();
+        let level = world.level().clone();
+        let instances = sim::Instances::in_snapshot(&level, &snapshot);
+        let tagged = |tag: &str| {
+            snapshot
+                .entities
+                .iter()
+                .find(|entity| instances.of_entity(entity).is_some_and(|f| f.tag == tag))
+                .copied()
+                .ok_or(format!("no {tag}"))
+        };
+        let foe = tagged("probe_foe")?;
+        let friend = tagged("probe_friend")?;
+        let mut turned = foe;
+        if let Some(fighter) = turned.fighter.as_mut() {
+            fighter.mind.leader = Some(sim::Seat(0));
+        }
+        let is = |entity: &sim::EntityState| enemy(&level, &snapshot, &instances, entity);
+        let found = [is(&foe), is(&turned), is(&friend)];
+        check(
+            found == [true, false, false],
+            format!("the foe, the companion turned hostile, the friend: {found:?}"),
+        )
     }
 
     /// The camera keeps its give across the screen though the character

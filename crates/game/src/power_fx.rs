@@ -651,7 +651,8 @@ fn grenades(
 /// casting the way its mind casts (`world::minds::cast_into`): the power
 /// button pressed with Heal's row chosen, its Force points paid. A Force
 /// point fall with another power chosen, and a press of Heal that is not
-/// paid, are not heard.
+/// paid, are not heard. Neither is an enemy's Heal, which heals only the
+/// enemy: the same body cast as an area's creature led by no one.
 #[cfg(feature = "probes")]
 pub(crate) fn heals_heard() -> Result<Vec<(&'static str, bool)>, String> {
     use sim::combat::spells::FORCE_POWER_HEAL;
@@ -659,26 +660,45 @@ pub(crate) fn heals_heard() -> Result<Vec<(&'static str, bool)>, String> {
         .map_err(|error| error.to_string())?;
     let first = world.snapshot();
     let body = *first.body(sim::Seat(0)).ok_or("the arena has no body")?;
-    let mut companion = body;
-    companion.id = SimId(body.id.0 + 1000);
-    companion.player = None;
-    let mut fighter = companion.fighter.ok_or("the arena's body is no fighter")?;
+    // The body as an area's creature, not a seat's player: led by the
+    // player's seat it is a companion, and led by no one an enemy.
+    let mut creature = body;
+    creature.id = SimId(body.id.0 + 1000);
+    creature.player = None;
+    creature.kind = sim::Kind::Object(sim::module::ObjectKind::Creature, 0);
+    let mut fighter = creature.fighter.ok_or("the arena's body is no fighter")?;
     fighter.fp = 5000;
     fighter.force.held = 0;
     fighter.last_command = sim::Command::default();
-    let cases: [(&'static str, u16, i32, bool); 3] = [
-        ("companion casts Heal", FORCE_POWER_HEAL, 1000, true),
-        ("companion pays for another power", 0, 1000, false),
-        ("companion presses Heal, unpaid", FORCE_POWER_HEAL, 0, false),
+    // (case, row, Force points paid, a companion, heard)
+    let cases: [(&'static str, u16, i32, bool, bool); 4] = [
+        ("companion casts Heal", FORCE_POWER_HEAL, 1000, true, true),
+        ("companion pays for another power", 0, 1000, true, false),
+        (
+            "companion presses Heal, unpaid",
+            FORCE_POWER_HEAL,
+            0,
+            true,
+            false,
+        ),
+        (
+            "enemy casts Heal on itself",
+            FORCE_POWER_HEAL,
+            1000,
+            false,
+            false,
+        ),
     ];
     let shapes = Shapes::of(None);
     let mut heard = Vec::new();
-    for (case, row, paid, _) in cases {
+    for (case, row, paid, party, _) in cases {
         let mut powers = Powers::default();
         let mut cues = Vec::new();
         let channels = BTreeMap::new();
         let mut snapshot = first.clone();
-        let mut before = companion;
+        let mut fighter = fighter;
+        fighter.mind.leader = party.then_some(sim::Seat(0));
+        let mut before = creature;
         before.fighter = Some(fighter);
         snapshot.entities = vec![before];
         changes(

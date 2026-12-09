@@ -715,6 +715,14 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         // mouse turns both. A walk to a target faces where the camera looks.
         let way = going(actions);
         orbit.running = way.is_some();
+        // While lock-on brings the camera back behind the character, the
+        // character runs on along its own facing and the camera keeps
+        // turning and levelling (`lock_on::recentre`). Nothing is handed
+        // to the character until the camera is behind it, or the move
+        // would cut the turn short and keep the camera's tilt.
+        if crate::lock_on::recentring(input.lock.as_deref()) {
+            return;
+        }
         let way = way.unwrap_or(0.0);
         let turn = around(way + orbit.yaw);
         // The camera stays put by turning back only as far as the character
