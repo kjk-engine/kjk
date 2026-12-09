@@ -69,6 +69,7 @@ was removed. The depth prepass now draws every mesh or none.
 | TAA (Bevy's `TemporalAntiAliasing`) | depth and motion of every mesh | a full depth prepass and the motion prepass |
 | kjk's upscaler (`upscale.rs`) | depth and motion of every mesh | a full depth prepass and the motion prepass |
 | DLAA and DLSS (Bevy's `Dlss`) | depth and motion of every mesh | a full depth prepass and the motion prepass |
+| FSR 3.1 Frame Generation (`frame_gen/render.rs`) | depth and motion of every mesh | a full depth prepass and the motion prepass while enabled on single-sample (`Msaa(1)`) views |
 | Ambient occlusion (`ambient_occlusion.rs`, `odyssey.wgsl`) | depth and normals of every mesh | a full depth prepass and the normal prepass |
 | The motion debug view (`KJK_MOTION_DEBUG=1`, `motion_debug.wgsl`) | motion | a full depth prepass and the motion prepass, while it is shown |
 | Grass's motion twins (`grass.rs`) and the motion proxies (`motion_proxy.rs`) | nothing, as they only write into the motion prepass | nothing, as they draw only while the camera has the motion prepass and so never cause it |

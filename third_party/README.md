@@ -97,9 +97,22 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      `shader module` around each shader module's compilation. A trace
      (`KJK_PERF=1`) then shows which pipelines a frame compiled and how long
      each took. On macOS a pipeline is compiled whole inside its span.
+3. `bevy_render/src/view/window/frame_gen.rs` (plus call-site hooks in
+   `view/window/mod.rs` and `renderer/mod.rs`):
+   - Adds the `WindowPresenter` trait and `PrimaryWindowPresenter` resource so
+     FSR 3.1 Frame Generation can redirect the primary window to a
+     double-buffered HUD-less offscreen target, configure the surface for paced
+     dual-frame presentation (non-sRGB view alias, `COPY_DST` when supported,
+     `desired_maximum_frame_latency = 1`, banning `PresentMode::Mailbox`), and
+     drain presentation threads cleanly across resizes and surface rebuilds.
+   - Keeps Wayland's `needs_initial_present` commit and `Screenshot` captures
+     working, and leaves Bevy's normal direct swapchain path untouched when no
+     presenter is active.
 
-The copies can be removed once upstream Bevy supports persistent
-`wgpu::PipelineCache` and parallel `ShaderCache` compilation.
+The `pipeline_cache` and `shader_cache` patches can be removed once upstream
+Bevy supports persistent `wgpu::PipelineCache` and parallel `ShaderCache`
+compilation; the `view/window/frame_gen.rs` seam is maintained as a small
+isolated submodule across Bevy upgrades.
 
 ## gilrs 0.11.2 & gilrs-core 0.6.8
 

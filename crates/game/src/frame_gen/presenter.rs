@@ -1,0 +1,1310 @@
+//! Paced dual-frame [`WindowPresenter`] for FSR 3.1 Frame Generation.
+//!
+//! Coordinates:
+//! - double-buffered HUD-less offscreen scene targets,
+//! - the dedicated `"fsr_fg"` worker thread (optical flow + frame interpolation),
+//! - synchronous render-thread UI/noise/gamma composition into immutable slot
+//!   textures (`compose.rs`),
+//! - AMD's 10-sample completion-paced presentation loop (`fg_pacer` +
+//!   `fg_presenter` threads),
+//! - optional `KJK_FG_DUMP_DIR` PNG capture for visual QA.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use bevy::log::{info, warn};
+use bevy::math::{UVec2, Vec2};
+use bevy::render::view::window::frame_gen::{FrameGenPresentContext, WindowPresenter};
+use sp_fidelity_wgpu::presentation::pacing::{FramePacing, FramePacingTuning};
+
+use super::compose::{ComposeUiInputs, FgComposeSnapshot, FgCompositor, FgDeferredNoise};
+use super::gate::FgFrameAction;
+use super::worker::{
+    self, CameraBasis, ContextKey, ContextReply, DispatchReply, FgDispatch, Request,
+};
+use super::{FgDebugFlags, FrameGenStatus, dump_dir, dump_skip, outgoing_reconstruction_enabled};
+
+/// Timestamp pairs FG's passes can write per frame (`KJK_PASS_TIMES=1`).
+const FG_TIMED_PASSES: u32 = 32;
+
+/// Per-frame GPU inputs captured in `Core3d` and consumed by [`FgPresenter::present`].
+pub(crate) struct PendingFgFrame {
+    pub action: FgFrameAction,
+    pub depth: Option<wgpu::Texture>,
+    pub motion_vectors: Option<wgpu::Texture>,
+    pub distortion_field: Option<wgpu::Texture>,
+    pub render_size: UVec2,
+    pub jitter: Vec2,
+    pub motion_scale: Vec2,
+    pub frame_time_ms: f32,
+    pub camera_near: f32,
+    pub camera_far: f32,
+    pub fov_vertical: f32,
+    pub camera: CameraBasis,
+}
+
+/// Shared bridge between `render.rs` (extract/Core3d) and `FgPresenter` (render_system).
+#[derive(Clone, Default)]
+pub(crate) struct FgBridge {
+    pub desired_attached: Arc<AtomicBool>,
+    pub pending: Arc<Mutex<Option<PendingFgFrame>>>,
+}
+
+struct Slot {
+    interpolated: wgpu::Texture,
+    composed: [wgpu::Texture; 2],
+    pending: Option<Receiver<PresentOutcome>>,
+}
+
+struct PresentFrameOut {
+    texture: wgpu::Texture,
+    interpolated: bool,
+    frame_id: u64,
+}
+
+struct PresentJob {
+    ready: wgpu::SubmissionIndex,
+    surface: Arc<wgpu::Surface<'static>>,
+    surface_copy_dst: bool,
+    frames: Vec<PresentFrameOut>,
+    reset: bool,
+    generated: bool,
+    tuning: FramePacingTuning,
+    done: Sender<PresentOutcome>,
+}
+
+struct PresentOutcome {
+    needs_reconfigure: bool,
+}
+
+struct PacedJob {
+    surface: Arc<wgpu::Surface<'static>>,
+    surface_copy_dst: bool,
+    frames: Vec<PresentFrameOut>,
+    interval: Duration,
+    tuning: FramePacingTuning,
+    done: Sender<PresentOutcome>,
+}
+
+/// Implementation of `bevy_render`'s [`WindowPresenter`].
+///
+/// Wraps non-`Sync` `mpsc` channels in a `Mutex` so `FgPresenter: Send + Sync`;
+/// all `WindowPresenter` methods run sequentially on the render thread.
+pub(crate) struct FgPresenter {
+    status: FrameGenStatus,
+    bridge: FgBridge,
+    inner: Mutex<FgPresenterInner>,
+}
+
+struct FgPresenterInner {
+    status: FrameGenStatus,
+    bridge: FgBridge,
+    ui_snapshot: FgComposeSnapshot,
+    deferred_noise: FgDeferredNoise,
+    debug: FgDebugFlags,
+    outgoing_reconstruction: bool,
+
+    // Offscreen HUD-less targets (double buffered so frame N+1 never overwrites N mid-flight)
+    offscreen: Vec<wgpu::Texture>,
+    offscreen_size: UVec2,
+    offscreen_format: Option<wgpu::TextureFormat>,
+    offscreen_index: usize,
+
+    // Worker thread owning FfxOpticalflowContext + FfxFrameInterpolationContext
+    fg_requests: Sender<Request>,
+    fg_contexts: Receiver<ContextReply>,
+    fg_dispatches: Receiver<DispatchReply>,
+    asked_key: Option<ContextKey>,
+    ready_key: Option<ContextKey>,
+    seen_attempt: u32,
+    frame_id: u64,
+    need_reset: bool,
+
+    // Synchronous UI compositor
+    compositor: FgCompositor,
+    debug_pacing_index: u32,
+
+    // Presentation slots & pacing/present worker threads
+    slots: Vec<Slot>,
+    slot_size: UVec2,
+    slot_format: Option<wgpu::TextureFormat>,
+    next_slot: usize,
+    last_submission: Option<wgpu::SubmissionIndex>,
+    pacer_tx: Option<SyncSender<PresentJob>>,
+    stop: Arc<AtomicBool>,
+    workers: Vec<JoinHandle<()>>,
+    dump_seen: u64,
+    dump_counter: u64,
+    pass_timer: Option<FgPassTimer>,
+}
+
+impl FgPresenter {
+    pub(crate) fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        pipeline_cache: Option<Arc<wgpu::PipelineCache>>,
+        status: FrameGenStatus,
+        bridge: FgBridge,
+        ui_snapshot: FgComposeSnapshot,
+        deferred_noise: FgDeferredNoise,
+    ) -> Self {
+        let inner = FgPresenterInner::new(
+            device,
+            queue,
+            pipeline_cache,
+            status.clone(),
+            bridge.clone(),
+            ui_snapshot,
+            deferred_noise,
+        );
+        Self {
+            status,
+            bridge,
+            inner: Mutex::new(inner),
+        }
+    }
+}
+
+impl FgPresenterInner {
+    fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        pipeline_cache: Option<Arc<wgpu::PipelineCache>>,
+        status: FrameGenStatus,
+        bridge: FgBridge,
+        ui_snapshot: FgComposeSnapshot,
+        deferred_noise: FgDeferredNoise,
+    ) -> Self {
+        let (fg_requests, worker_req) = mpsc::channel();
+        let (worker_ctx, fg_contexts) = mpsc::channel();
+        let (worker_disp, fg_dispatches) = mpsc::channel();
+        worker::spawn(
+            device.clone(),
+            pipeline_cache.clone(),
+            worker_req,
+            worker_ctx,
+            worker_disp,
+        );
+
+        let compositor = FgCompositor::new(&device, pipeline_cache.clone());
+        let blit_compositor = FgCompositor::new(&device, pipeline_cache);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let (pacer_tx, pacer_rx) = mpsc::sync_channel::<PresentJob>(2);
+        let (present_tx, present_rx) = mpsc::sync_channel::<PacedJob>(2);
+
+        let pass_timer = if crate::pass_times::wanted()
+            && device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
+        {
+            Some(FgPassTimer::new(
+                device.clone(),
+                f64::from(queue.get_timestamp_period()),
+            ))
+        } else {
+            None
+        };
+
+        let pacer_device = device.clone();
+        let pacer_stop = Arc::clone(&stop);
+        let pacer = thread::Builder::new()
+            .name("fg_pacer".into())
+            .spawn(move || pacer_loop(pacer_device, pacer_rx, present_tx, pacer_stop))
+            .ok();
+
+        let pres_device = device;
+        let pres_queue = queue;
+        let pres_stop = Arc::clone(&stop);
+        let pres_status = status.clone();
+        let presenter = thread::Builder::new()
+            .name("fg_presenter".into())
+            .spawn(move || {
+                presenter_loop(
+                    pres_device,
+                    pres_queue,
+                    blit_compositor,
+                    present_rx,
+                    pres_stop,
+                    pres_status,
+                );
+            })
+            .ok();
+
+        let mut workers = Vec::new();
+        if let Some(h) = pacer {
+            workers.push(h);
+        }
+        if let Some(h) = presenter {
+            workers.push(h);
+        }
+
+        Self {
+            status,
+            bridge,
+            ui_snapshot,
+            deferred_noise,
+            debug: FgDebugFlags::from_env(),
+            outgoing_reconstruction: outgoing_reconstruction_enabled(),
+            offscreen: Vec::new(),
+            offscreen_size: UVec2::ZERO,
+            offscreen_format: None,
+            offscreen_index: 0,
+            fg_requests,
+            fg_contexts,
+            fg_dispatches,
+            asked_key: None,
+            ready_key: None,
+            seen_attempt: 0,
+            frame_id: 0,
+            need_reset: true,
+            compositor,
+            debug_pacing_index: 0,
+            slots: Vec::new(),
+            slot_size: UVec2::ZERO,
+            slot_format: None,
+            next_slot: 0,
+            last_submission: None,
+            pacer_tx: Some(pacer_tx),
+            stop,
+            workers,
+            dump_seen: 0,
+            dump_counter: 0,
+            pass_timer,
+        }
+    }
+
+    fn drain_context_replies(&mut self) {
+        let attempt = self.status.attempt();
+        if attempt != self.seen_attempt {
+            self.seen_attempt = attempt;
+            self.asked_key = None;
+            self.ready_key = None;
+        }
+        while let Ok((key, reply)) = self.fg_contexts.try_recv() {
+            match reply {
+                Ok(()) => {
+                    self.ready_key = Some(key);
+                    self.status.set_ready(true);
+                }
+                Err(reason) => {
+                    self.status.fail(true, reason);
+                }
+            }
+        }
+    }
+
+    fn ensure_context(&mut self, key: ContextKey) -> bool {
+        self.drain_context_replies();
+        if self.status.failure().is_some() {
+            return false;
+        }
+        if self.asked_key != Some(key) {
+            self.asked_key = Some(key);
+            self.status.set_ready(false);
+            info!("fsr_fg: requesting context {key:?}");
+            if self.fg_requests.send(Request::Context(key)).is_err() {
+                self.status
+                    .fail(true, "FSR 3.1 frame-generation worker stopped".into());
+                return false;
+            }
+        }
+        self.ready_key == Some(key)
+    }
+
+    fn ensure_slots(&mut self, device: &wgpu::Device, size: UVec2, format: wgpu::TextureFormat) {
+        if !self.slots.is_empty() && self.slot_size == size && self.slot_format == Some(format) {
+            return;
+        }
+        self.retire_all_slots();
+        let linear = format.remove_srgb_suffix();
+        let extent = wgpu::Extent3d {
+            width: size.x.max(1),
+            height: size.y.max(1),
+            depth_or_array_layers: 1,
+        };
+        let make_interp = |i| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(if i == 0 {
+                    "fg_interpolated_0"
+                } else {
+                    "fg_interpolated_1"
+                }),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: linear,
+                usage: wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        let make_composed = |label| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: linear,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        self.slots = (0..2)
+            .map(|i| Slot {
+                interpolated: make_interp(i),
+                composed: [
+                    make_composed("fg_composed_interp"),
+                    make_composed("fg_composed_real"),
+                ],
+                pending: None,
+            })
+            .collect();
+        self.slot_size = size;
+        self.slot_format = Some(format);
+        self.next_slot = 0;
+    }
+
+    fn retire_slot(&mut self, idx: usize) -> bool {
+        let mut needs_reconfig = false;
+        if let Some(rx) = self.slots.get_mut(idx).and_then(|s| s.pending.take())
+            && let Ok(outcome) = rx.recv()
+        {
+            needs_reconfig |= outcome.needs_reconfigure;
+        }
+        needs_reconfig
+    }
+
+    fn retire_all_slots(&mut self) -> bool {
+        let mut needs_reconfig = false;
+        for idx in 0..self.slots.len() {
+            needs_reconfig |= self.retire_slot(idx);
+        }
+        needs_reconfig
+    }
+
+    fn wait_for_presents(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        let needs_reconfig = self.retire_all_slots();
+        if self.last_submission.take().is_some() {
+            let marker = queue.submit([]);
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: Some(marker),
+                timeout: Some(Duration::from_secs(2)),
+            });
+        }
+        needs_reconfig
+    }
+
+    fn present_direct(
+        &mut self,
+        ctx: &FrameGenPresentContext<'_>,
+        source: &wgpu::Texture,
+        ui: Option<&ComposeUiInputs>,
+        noise: Option<(f32, u32)>,
+    ) -> bool {
+        let mut needs_reconfig = self.wait_for_presents(ctx.device, ctx.queue);
+        let surface_tex = match ctx.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(tex)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                return true;
+            }
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                return needs_reconfig;
+            }
+            other => {
+                warn!("fsr_fg: direct acquire failed: {other:?}");
+                return needs_reconfig;
+            }
+        };
+        let mut encoder = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("fg_direct_present"),
+            });
+        let pacing_idx = self.debug.pacing_lines.then(|| {
+            let idx = self.debug_pacing_index;
+            self.debug_pacing_index = (self.debug_pacing_index + 1) % 6;
+            idx
+        });
+        self.compositor.encode(
+            ctx.device,
+            &mut encoder,
+            source,
+            ui,
+            noise,
+            &surface_tex.texture,
+            pacing_idx,
+        );
+        self.last_submission = Some(ctx.queue.submit([encoder.finish()]));
+        ctx.queue.present(surface_tex);
+        needs_reconfig |= false;
+        needs_reconfig
+    }
+}
+
+impl WindowPresenter for FgPresenter {
+    fn active(&self) -> bool {
+        self.bridge.desired_attached.load(Ordering::Acquire) && self.status.failure().is_none()
+    }
+
+    fn wants_fg_surface_config(&self) -> bool {
+        self.active()
+    }
+
+    fn before_surface_reconfigure(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .before_surface_reconfigure(device, queue);
+    }
+
+    fn on_surface_configured(&mut self, config: &wgpu::SurfaceConfiguration) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .on_surface_configured(config);
+    }
+
+    fn prepare_offscreen_target(
+        &mut self,
+        device: &wgpu::Device,
+        config: &wgpu::SurfaceConfiguration,
+    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureFormat) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .prepare_offscreen_target(device, config)
+    }
+
+    fn present(&mut self, ctx: FrameGenPresentContext<'_>) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .present(ctx)
+    }
+}
+
+impl FgPresenterInner {
+    fn before_surface_reconfigure(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let _ = self.wait_for_presents(device, queue);
+        self.offscreen.clear();
+        self.offscreen_size = UVec2::ZERO;
+        self.offscreen_format = None;
+        self.slots.clear();
+        self.slot_size = UVec2::ZERO;
+        self.slot_format = None;
+        self.need_reset = true;
+        if !self.bridge.desired_attached.load(Ordering::Acquire) && self.asked_key.is_some() {
+            self.asked_key = None;
+            self.ready_key = None;
+            self.status.set_ready(false);
+            self.status.set_actively_generating(false);
+            let _ = self.fg_requests.send(Request::Destroy);
+        }
+    }
+
+    fn on_surface_configured(&mut self, config: &wgpu::SurfaceConfiguration) {
+        self.need_reset = true;
+        // Prewarm the optical flow + frame interpolation contexts only when FG
+        // is actually attached (never when `display.frame_gen = "off"` or
+        // gated off by MSAA), so frame 1 of gameplay has zero shader hitch
+        // while keeping zero VRAM overhead when FG is off.
+        if self.bridge.desired_attached.load(Ordering::Acquire)
+            && self.status.failure().is_none()
+            && config.width >= 2
+            && config.height >= 2
+        {
+            let display_size = UVec2::new(config.width, config.height);
+            let key = ContextKey {
+                max_render: display_size,
+                display_size,
+                backbuffer_format: config.format,
+                outgoing_reconstruction: self.outgoing_reconstruction,
+            };
+            let _ = self.ensure_context(key);
+        }
+    }
+
+    fn prepare_offscreen_target(
+        &mut self,
+        device: &wgpu::Device,
+        config: &wgpu::SurfaceConfiguration,
+    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureFormat) {
+        let size = UVec2::new(config.width.max(1), config.height.max(1));
+        let srgb_format = config.format.add_srgb_suffix();
+        let linear_format = config.format.remove_srgb_suffix();
+        if self.offscreen.is_empty()
+            || self.offscreen_size != size
+            || self.offscreen_format != Some(linear_format)
+        {
+            // Allocate as non-sRGB (`linear_format`) with an `srgb_format` view
+            // alias: Bevy's cameras render through the `srgb_format` view (single
+            // hardware linear->sRGB encode), while FidelityFX's
+            // `ffx_get_resource_wgpu` reads the texture's native non-sRGB format
+            // as raw encoded sRGB bytes matching `slot.interpolated` (`Bgra8Unorm`),
+            // avoiding double-sRGB darkening on interpolated frames.
+            let view_formats = if linear_format != srgb_format {
+                vec![srgb_format]
+            } else {
+                vec![]
+            };
+            self.offscreen = (0..2)
+                .map(|i| {
+                    device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some(if i == 0 {
+                            "fg_offscreen_scene_0"
+                        } else {
+                            "fg_offscreen_scene_1"
+                        }),
+                        size: wgpu::Extent3d {
+                            width: size.x,
+                            height: size.y,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: linear_format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING
+                            | wgpu::TextureUsages::COPY_SRC,
+                        view_formats: &view_formats,
+                    })
+                })
+                .collect();
+            self.offscreen_size = size;
+            self.offscreen_format = Some(linear_format);
+            self.offscreen_index = 0;
+        }
+        let tex = self.offscreen[self.offscreen_index].clone();
+        self.offscreen_index = (self.offscreen_index + 1) % self.offscreen.len();
+        let view = tex.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(srgb_format),
+            ..Default::default()
+        });
+        (tex, view, srgb_format)
+    }
+
+    fn present(&mut self, ctx: FrameGenPresentContext<'_>) -> bool {
+        let pending = self
+            .bridge
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let ui_inputs = self.ui_snapshot.take();
+        let deferred_noise = self.deferred_noise.take();
+
+        let Some(pending) = pending else {
+            self.status.set_actively_generating(false);
+            self.need_reset = true;
+            return self.present_direct(
+                &ctx,
+                ctx.scene_texture,
+                ui_inputs.as_ref(),
+                deferred_noise,
+            );
+        };
+
+        // Bypass or Disabled: UI was already drawn onto `scene_texture` by normal
+        // `ui_composite::composite`, so present `scene_texture` 1:1 directly.
+        if matches!(
+            pending.action,
+            FgFrameAction::Disabled | FgFrameAction::Bypass(_)
+        ) {
+            self.status.record_action(pending.action);
+            self.status.set_actively_generating(false);
+            self.need_reset = true;
+            return self.present_direct(&ctx, ctx.scene_texture, None, None);
+        }
+
+        let (Some(depth), Some(motion)) = (pending.depth, pending.motion_vectors) else {
+            self.status
+                .record_action(FgFrameAction::Bypass("missing_prepass"));
+            self.status.set_actively_generating(false);
+            self.need_reset = true;
+            return self.present_direct(
+                &ctx,
+                ctx.scene_texture,
+                ui_inputs.as_ref(),
+                deferred_noise,
+            );
+        };
+
+        let display_size = UVec2::new(ctx.surface_config.width, ctx.surface_config.height);
+        if display_size.x < 2
+            || display_size.y < 2
+            || pending.render_size.x < 2
+            || pending.render_size.y < 2
+            || ctx.scene_texture.width() != display_size.x
+            || ctx.scene_texture.height() != display_size.y
+        {
+            self.status
+                .record_action(FgFrameAction::Bypass("size_mismatch"));
+            self.status.set_actively_generating(false);
+            self.need_reset = true;
+            return self.present_direct(
+                &ctx,
+                ctx.scene_texture,
+                ui_inputs.as_ref(),
+                deferred_noise,
+            );
+        }
+
+        let key = ContextKey {
+            max_render: display_size.max(pending.render_size),
+            display_size,
+            backbuffer_format: ctx.surface_config.format,
+            outgoing_reconstruction: self.outgoing_reconstruction,
+        };
+        if !self.ensure_context(key) {
+            self.status
+                .record_action(FgFrameAction::Bypass("context_starting"));
+            self.status.set_actively_generating(false);
+            self.need_reset = true;
+            return self.present_direct(
+                &ctx,
+                ctx.scene_texture,
+                ui_inputs.as_ref(),
+                deferred_noise,
+            );
+        }
+
+        self.ensure_slots(ctx.device, display_size, ctx.surface_config.format);
+        let mut needs_reconfig = self.retire_slot(self.next_slot);
+        let slot_idx = self.next_slot;
+
+        if let Some(timer) = self.pass_timer.as_mut() {
+            timer.poll_readback();
+        }
+        let timed_slot = self.pass_timer.as_mut().and_then(FgPassTimer::begin);
+        let timestamps = timed_slot
+            .as_ref()
+            .map(|(_, set)| (set.clone(), 0, FG_TIMED_PASSES));
+
+        let is_reset = self.need_reset || matches!(pending.action, FgFrameAction::Reset(_));
+        let frame_id = self.frame_id;
+        self.frame_id = self.frame_id.wrapping_add(1);
+
+        let dispatch_req = FgDispatch {
+            key,
+            frame_id,
+            hudless_color: ctx.scene_texture.clone(),
+            depth,
+            motion_vectors: motion,
+            distortion_field: pending.distortion_field,
+            output: self.slots[slot_idx].interpolated.clone(),
+            render_size: pending.render_size,
+            display_size,
+            jitter: pending.jitter,
+            motion_scale: pending.motion_scale,
+            frame_time_ms: pending.frame_time_ms,
+            camera_near: pending.camera_near,
+            camera_far: pending.camera_far,
+            fov_vertical: pending.fov_vertical,
+            camera: pending.camera,
+            reset: is_reset,
+            debug: self.debug,
+            timestamps,
+        };
+
+        let mut timed_used = 0u32;
+        let fg_cmd = if self
+            .fg_requests
+            .send(Request::Dispatch(Box::new(dispatch_req)))
+            .is_err()
+        {
+            self.status
+                .fail(false, "FSR 3.1 frame-generation worker stopped".into());
+            None
+        } else {
+            match self.fg_dispatches.recv() {
+                Ok(Ok((cmd, timed))) => {
+                    timed_used = timed;
+                    Some(cmd)
+                }
+                Ok(Err(error)) => {
+                    self.status.fail(false, error);
+                    None
+                }
+                Err(_) => {
+                    self.status
+                        .fail(false, "FSR 3.1 frame-generation worker disconnected".into());
+                    None
+                }
+            }
+        };
+
+        let Some(fg_cmd) = fg_cmd else {
+            self.status.set_actively_generating(false);
+            self.need_reset = true;
+            return needs_reconfig
+                || self.present_direct(
+                    &ctx,
+                    ctx.scene_texture,
+                    ui_inputs.as_ref(),
+                    deferred_noise,
+                );
+        };
+
+        // On a reset frame, history was just primed; present only the real frame
+        // so we never display an interpolated frame across a camera cut.
+        let produce_interpolated = !is_reset;
+        self.status.record_action(if produce_interpolated {
+            FgFrameAction::Generate
+        } else {
+            pending.action
+        });
+        self.need_reset = false;
+        self.status.set_actively_generating(produce_interpolated);
+
+        // Synchronous UI + deferred film noise + brightness gamma composition on
+        // the render thread into immutable per-slot textures (zero race with
+        // ScreensCamera redrawing `screens` on frame N+1).
+        let mut compose_encoder =
+            ctx.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("fg_compose_slots"),
+                });
+        let mut frames = Vec::with_capacity(2);
+
+        if produce_interpolated {
+            let gen_noise = deferred_noise.map(|(s, seed)| (s, seed.wrapping_mul(2)));
+            let pacing_idx = self.debug.pacing_lines.then(|| {
+                let idx = self.debug_pacing_index;
+                self.debug_pacing_index = (self.debug_pacing_index + 1) % 6;
+                idx
+            });
+            self.compositor.encode(
+                ctx.device,
+                &mut compose_encoder,
+                &self.slots[slot_idx].interpolated,
+                ui_inputs.as_ref(),
+                gen_noise,
+                &self.slots[slot_idx].composed[0],
+                pacing_idx,
+            );
+            frames.push(PresentFrameOut {
+                texture: self.slots[slot_idx].composed[0].clone(),
+                interpolated: true,
+                frame_id,
+            });
+        }
+
+        let skip_real =
+            produce_interpolated && (self.debug.only_generated || self.debug.debug_view);
+        if !skip_real {
+            let real_noise =
+                deferred_noise.map(|(s, seed)| (s, seed.wrapping_mul(2).wrapping_add(1)));
+            let pacing_idx = self.debug.pacing_lines.then(|| {
+                let idx = self.debug_pacing_index;
+                self.debug_pacing_index = (self.debug_pacing_index + 1) % 6;
+                idx
+            });
+            self.compositor.encode(
+                ctx.device,
+                &mut compose_encoder,
+                ctx.scene_texture,
+                ui_inputs.as_ref(),
+                real_noise,
+                &self.slots[slot_idx].composed[1],
+                pacing_idx,
+            );
+            frames.push(PresentFrameOut {
+                texture: self.slots[slot_idx].composed[1].clone(),
+                interpolated: false,
+                frame_id,
+            });
+        }
+
+        if let (Some(timer), Some((timer_slot, _))) = (self.pass_timer.as_mut(), timed_slot) {
+            timer.resolve(&mut compose_encoder, timer_slot, timed_used);
+        }
+
+        let ready = ctx.queue.submit([fg_cmd, compose_encoder.finish()]);
+        self.last_submission = Some(ready.clone());
+
+        // Optional visual-QA PNG dump (`KJK_FG_DUMP_DIR`, optional `KJK_FG_DUMP_SKIP`).
+        if let Some(dir) = dump_dir()
+            && produce_interpolated
+        {
+            self.dump_seen += 1;
+            if self.dump_seen > dump_skip() && self.dump_counter < 24 {
+                self.dump_counter += 1;
+                let _ = std::fs::create_dir_all(dir);
+                let idx = self.dump_counter;
+                let _ = dump_texture_png(
+                    ctx.device,
+                    ctx.queue,
+                    &self.slots[slot_idx].composed[0],
+                    &dir.join(format!("frame_{idx:04}_gen.png")),
+                );
+                if !skip_real {
+                    let _ = dump_texture_png(
+                        ctx.device,
+                        ctx.queue,
+                        &self.slots[slot_idx].composed[1],
+                        &dir.join(format!("frame_{idx:04}_real.png")),
+                    );
+                }
+            }
+        }
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let job = PresentJob {
+            ready,
+            surface: ctx.surface,
+            surface_copy_dst: ctx
+                .surface_config
+                .usage
+                .contains(wgpu::TextureUsages::COPY_DST),
+            frames,
+            reset: is_reset,
+            generated: produce_interpolated,
+            tuning: FramePacingTuning {
+                safety_margin_ms: 0.1,
+                variance_factor: 0.1,
+                allow_hybrid_spin: true,
+                hybrid_spin_ms: 2,
+            },
+            done: done_tx,
+        };
+        if let Some(tx) = self.pacer_tx.as_ref()
+            && tx.send(job).is_ok()
+        {
+            self.slots[slot_idx].pending = Some(done_rx);
+            self.next_slot = (slot_idx + 1) % self.slots.len();
+        } else {
+            self.status
+                .fail(false, "FSR 3.1 presentation pacer thread stopped".into());
+            needs_reconfig = true;
+        }
+        needs_reconfig
+    }
+}
+
+impl Drop for FgPresenterInner {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.pacer_tx.take();
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn pacer_loop(
+    device: wgpu::Device,
+    rx: Receiver<PresentJob>,
+    tx: SyncSender<PacedJob>,
+    stop: Arc<AtomicBool>,
+) {
+    // 1 GHz synthetic counter matches Duration nanoseconds cleanly for AMD's
+    // 10-sample estimator.
+    let origin = Instant::now();
+    let mut pacing = FramePacing::new(1_000_000_000);
+    while let Ok(job) = rx.recv() {
+        if stop.load(Ordering::Acquire) {
+            let _ = job.done.send(PresentOutcome {
+                needs_reconfigure: false,
+            });
+            continue;
+        }
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: Some(job.ready),
+            timeout: Some(Duration::from_secs(2)),
+        });
+        let completed_ns = origin.elapsed().as_nanos().min(i64::MAX as u128) as i64;
+        let interval_ns = if job.generated {
+            pacing.sample(completed_ns, job.reset, job.tuning).max(0) as u64
+        } else {
+            let _ = pacing.sample(completed_ns, true, job.tuning);
+            0
+        };
+        let paced = PacedJob {
+            surface: job.surface,
+            surface_copy_dst: job.surface_copy_dst,
+            frames: job.frames,
+            interval: Duration::from_nanos(interval_ns),
+            tuning: job.tuning,
+            done: job.done,
+        };
+        if tx.send(paced).is_err() {
+            break;
+        }
+    }
+}
+
+fn presenter_loop(
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    mut blitter: FgCompositor,
+    rx: Receiver<PacedJob>,
+    stop: Arc<AtomicBool>,
+    status: FrameGenStatus,
+) {
+    let mut last_present: Option<Instant> = None;
+    while let Ok(job) = rx.recv() {
+        if stop.load(Ordering::Acquire) {
+            let _ = job.done.send(PresentOutcome {
+                needs_reconfigure: false,
+            });
+            continue;
+        }
+        let mut needs_reconfigure = false;
+        let count = job.frames.len();
+        for (idx, frame) in job.frames.into_iter().enumerate() {
+            if idx > 0 && !job.interval.is_zero() {
+                let target = last_present.unwrap_or_else(Instant::now) + job.interval;
+                hybrid_wait_until(target, job.tuning);
+            }
+            let surface_tex = match job.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(tex)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    needs_reconfigure = true;
+                    break;
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    continue;
+                }
+                other => {
+                    warn!(
+                        "fsr_fg: surface acquire failed on frame {} (interp={}): {other:?}",
+                        frame.frame_id, frame.interpolated
+                    );
+                    continue;
+                }
+            };
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(if frame.interpolated {
+                    "fg_present_interp"
+                } else {
+                    "fg_present_real"
+                }),
+            });
+            let can_copy = job.surface_copy_dst
+                && frame.texture.size() == surface_tex.texture.size()
+                && frame.texture.format().remove_srgb_suffix()
+                    == surface_tex.texture.format().remove_srgb_suffix();
+            if can_copy {
+                encoder.copy_texture_to_texture(
+                    frame.texture.as_image_copy(),
+                    surface_tex.texture.as_image_copy(),
+                    frame.texture.size(),
+                );
+            } else {
+                blitter.encode(
+                    &device,
+                    &mut encoder,
+                    &frame.texture,
+                    None,
+                    None,
+                    &surface_tex.texture,
+                    None,
+                );
+            }
+            queue.submit([encoder.finish()]);
+            queue.present(surface_tex);
+            let now = Instant::now();
+            if let Some(prev) = last_present {
+                status.record_present_interval_ms(now.duration_since(prev).as_secs_f64() * 1000.0);
+            }
+            last_present = Some(now);
+            if idx + 1 == count {
+                break;
+            }
+        }
+        let _ = job.done.send(PresentOutcome { needs_reconfigure });
+    }
+}
+
+fn hybrid_wait_until(target: Instant, tuning: FramePacingTuning) {
+    let spin_window = Duration::from_millis(u64::from(tuning.hybrid_spin_ms));
+    loop {
+        let now = Instant::now();
+        if now >= target {
+            break;
+        }
+        let remaining = target - now;
+        if tuning.allow_hybrid_spin && remaining > spin_window {
+            thread::sleep(remaining - spin_window);
+        } else {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+fn dump_texture_png(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    path: &Path,
+) -> Result<(), String> {
+    let w = tex.width();
+    let h = tex.height();
+    let bpp = 4u32;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let padded_row = (w * bpp).div_ceil(align) * align;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("fg_dump_readback"),
+        size: u64::from(padded_row) * u64::from(h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("fg_dump_copy"),
+    });
+    encoder.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_row),
+                rows_per_image: Some(h),
+            },
+        },
+        tex.size(),
+    );
+    let sub = queue.submit([encoder.finish()]);
+    let slice = buf.slice(..);
+    let (tx, rx) = mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        let _ = tx.send(res);
+    });
+    let _ = device.poll(wgpu::PollType::Wait {
+        submission_index: Some(sub),
+        timeout: Some(Duration::from_secs(5)),
+    });
+    rx.recv()
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let mapped = slice.get_mapped_range().map_err(|e| e.to_string())?;
+    let is_bgra = matches!(
+        tex.format().remove_srgb_suffix(),
+        wgpu::TextureFormat::Bgra8Unorm
+    );
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    let mapped_bytes: &[u8] = &mapped;
+    for y in 0..h {
+        let row = &mapped_bytes[(y * padded_row) as usize..(y * padded_row + w * bpp) as usize];
+        for px in row.as_chunks::<4>().0 {
+            if is_bgra {
+                rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+            } else {
+                rgb.extend_from_slice(&[px[0], px[1], px[2]]);
+            }
+        }
+    }
+    drop(mapped);
+    buf.unmap();
+    let img = image::RgbImage::from_raw(w, h, rgb)
+        .ok_or_else(|| "invalid dump image dimensions".to_string())?;
+    img.save(path).map_err(|e| e.to_string())?;
+    info!("fsr_fg: saved diagnostic capture {}", path.display());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Self-contained GPU pass timer for `fsr_fg` (`KJK_PASS_TIMES=1`).
+// Runs in the same submission right after `fg_cmd` finishes (since FG runs in
+// `render_system`, after Bevy's `RenderGraph` pass_times resolve has submitted).
+// ---------------------------------------------------------------------------
+
+const TIMER_FREE: u8 = 0;
+const TIMER_RECORDED: u8 = 1;
+const TIMER_READING: u8 = 2;
+const TIMER_SLOTS: usize = 4;
+const TIMER_WINDOW: u32 = 300;
+
+struct TimerSlot {
+    set: wgpu::QuerySet,
+    resolved: wgpu::Buffer,
+    read: wgpu::Buffer,
+    state: Arc<AtomicU8>,
+    used: u32,
+}
+
+#[derive(Default)]
+struct TimerTotals {
+    own_sum_ms: f64,
+    span_sum_ms: f64,
+    frames: u32,
+}
+
+struct FgPassTimer {
+    device: wgpu::Device,
+    period_ns: f64,
+    slots: Vec<TimerSlot>,
+    totals: Arc<Mutex<TimerTotals>>,
+}
+
+impl FgPassTimer {
+    fn new(device: wgpu::Device, period_ns: f64) -> Self {
+        Self {
+            device,
+            period_ns,
+            slots: Vec::with_capacity(TIMER_SLOTS),
+            totals: Arc::new(Mutex::new(TimerTotals::default())),
+        }
+    }
+
+    fn begin(&mut self) -> Option<(usize, wgpu::QuerySet)> {
+        if let Some(idx) = self
+            .slots
+            .iter()
+            .position(|s| s.state.load(Ordering::Acquire) == TIMER_FREE)
+        {
+            self.slots[idx].used = 0;
+            return Some((idx, self.slots[idx].set.clone()));
+        }
+        if self.slots.len() >= TIMER_SLOTS {
+            return None;
+        }
+        let bytes = u64::from(FG_TIMED_PASSES) * 2 * 8;
+        let set = self.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("fsr_fg_pass_times"),
+            ty: wgpu::QueryType::Timestamp,
+            count: FG_TIMED_PASSES * 2,
+        });
+        let resolved = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fsr_fg_pass_times_resolved"),
+            size: bytes,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fsr_fg_pass_times_read"),
+            size: bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let idx = self.slots.len();
+        self.slots.push(TimerSlot {
+            set: set.clone(),
+            resolved,
+            read,
+            state: Arc::new(AtomicU8::new(TIMER_FREE)),
+            used: 0,
+        });
+        Some((idx, set))
+    }
+
+    fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder, idx: usize, used: u32) {
+        let Some(slot) = self.slots.get_mut(idx) else {
+            return;
+        };
+        let used = used.min(FG_TIMED_PASSES);
+        if used == 0 {
+            return;
+        }
+        slot.used = used;
+        encoder.resolve_query_set(&slot.set, 0..used * 2, &slot.resolved, 0);
+        encoder.copy_buffer_to_buffer(&slot.resolved, 0, &slot.read, 0, u64::from(used) * 2 * 8);
+        slot.state.store(TIMER_RECORDED, Ordering::Release);
+    }
+
+    fn poll_readback(&mut self) {
+        let period_ns = self.period_ns;
+        for slot in &self.slots {
+            if slot
+                .state
+                .compare_exchange(
+                    TIMER_RECORDED,
+                    TIMER_READING,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+            {
+                continue;
+            }
+            let read = slot.read.clone();
+            let state = Arc::clone(&slot.state);
+            let totals = Arc::clone(&self.totals);
+            let used = slot.used;
+            slot.read
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |res| {
+                    if res.is_ok()
+                        && let Ok(data) = read.slice(..).get_mapped_range()
+                    {
+                        let bytes: &[u8] = &data;
+                        let mut own_ms = 0.0;
+                        let mut start = u64::MAX;
+                        let mut end = 0u64;
+                        let mut valid = true;
+                        for pair in 0..used as usize {
+                            let b_off = pair * 16;
+                            let e_off = b_off + 8;
+                            let b = u64::from_le_bytes(
+                                bytes[b_off..b_off + 8].try_into().unwrap_or([0; 8]),
+                            );
+                            let e = u64::from_le_bytes(
+                                bytes[e_off..e_off + 8].try_into().unwrap_or([0; 8]),
+                            );
+                            let dt_ms = e.saturating_sub(b) as f64 * period_ns / 1.0e6;
+                            if b == 0 || e <= b || dt_ms > 100.0 {
+                                valid = false;
+                                break;
+                            }
+                            own_ms += dt_ms;
+                            start = start.min(b);
+                            end = end.max(e);
+                        }
+                        drop(data);
+                        read.unmap();
+                        if valid
+                            && used > 0
+                            && end > start
+                            && let Ok(mut totals) = totals.lock()
+                        {
+                            totals.own_sum_ms += own_ms;
+                            totals.span_sum_ms += (end - start) as f64 * period_ns / 1.0e6;
+                            totals.frames += 1;
+                            if totals.frames >= TIMER_WINDOW {
+                                log_fg_timer(&mut totals);
+                            }
+                        }
+                    } else {
+                        read.unmap();
+                    }
+                    state.store(TIMER_FREE, Ordering::Release);
+                });
+        }
+        let _ = self.device.poll(wgpu::PollType::Poll);
+    }
+}
+
+impl Drop for FgPassTimer {
+    fn drop(&mut self) {
+        self.poll_readback();
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        if let Ok(mut totals) = self.totals.lock()
+            && totals.frames > 0
+        {
+            log_fg_timer(&mut totals);
+        }
+    }
+}
+
+fn log_fg_timer(totals: &mut TimerTotals) {
+    let count = f64::from(totals.frames.max(1));
+    info!(
+        "pass times: fsr_fg own passes {:.3} ms, first start to last end {:.3} ms, over {} readings",
+        totals.own_sum_ms / count,
+        totals.span_sum_ms / count,
+        totals.frames,
+    );
+    *totals = TimerTotals::default();
+}

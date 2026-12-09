@@ -63,6 +63,15 @@ pub struct Facts {
     pub paced: (Option<u32>, Option<u32>),
     pub temporal: Option<Temporal>,
     pub prepasses: Option<PrepassFacts>,
+    pub frame_gen: Option<FrameGenFacts>,
+}
+
+/// FSR 3.1 frame generation facts for `performance.txt`.
+#[derive(Debug, Clone)]
+pub struct FrameGenFacts {
+    pub mode: crate::frame_gen::FrameGenMode,
+    pub state: &'static str,
+    pub telemetry: crate::frame_gen::FrameGenTelemetry,
 }
 
 /// The graphics card as wgpu names it.
@@ -167,6 +176,22 @@ pub fn gather(world: &mut World, f12: bool) -> Facts {
         frame_limit: display.frame_limit,
         temporal: world.get_resource::<Temporal>().copied(),
         prepasses,
+        frame_gen: world
+            .get_resource::<crate::frame_gen::FrameGenStatus>()
+            .map(|status| {
+                let state = match status.now(display.frame_gen.enabled()) {
+                    crate::frame_gen::FrameGenNow::Disabled => "off",
+                    crate::frame_gen::FrameGenNow::Unsupported => "unsupported",
+                    crate::frame_gen::FrameGenNow::Starting => "starting",
+                    crate::frame_gen::FrameGenNow::Ready => "ready",
+                    crate::frame_gen::FrameGenNow::Failed => "failed",
+                };
+                FrameGenFacts {
+                    mode: display.frame_gen,
+                    state,
+                    telemetry: status.telemetry(),
+                }
+            }),
     }
 }
 
@@ -554,6 +579,31 @@ fn pacing(out: &mut String, facts: &Facts, when: &str) {
         ),
         None => writeln!(out, "The anti-aliasing in use is unknown."),
     };
+    if let Some(fg) = &facts.frame_gen {
+        let _ = writeln!(
+            out,
+            "Frame generation is set to {} ({}; last action: {}; generated {}, bypassed {}, reset {}).",
+            fg.mode.name(),
+            fg.state,
+            fg.telemetry.last_action,
+            fg.telemetry.generated_frames,
+            fg.telemetry.bypass_frames,
+            fg.telemetry.reset_frames,
+        );
+        if let (Some(fps), Some(p50), Some(p95), Some(p99), Some(max)) = (
+            fg.telemetry.presented_fps,
+            fg.telemetry.present_p50_ms,
+            fg.telemetry.present_p95_ms,
+            fg.telemetry.present_p99_ms,
+            fg.telemetry.present_max_ms,
+        ) {
+            let _ = writeln!(
+                out,
+                "Presented frames averaged {:.1} FPS (present interval p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms).",
+                fps, p50, p95, p99, max,
+            );
+        }
+    }
     let on = |on: bool| if on { "on" } else { "off" };
     let _ = match &facts.prepasses {
         Some(prepasses) => writeln!(
@@ -650,6 +700,7 @@ pub fn probes() -> sim::probe::Checks {
             motion: true,
             why: "temporal".into(),
         }),
+        frame_gen: None,
     };
     let headless = Facts {
         f12: false,
