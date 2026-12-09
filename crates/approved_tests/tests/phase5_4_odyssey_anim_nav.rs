@@ -359,7 +359,7 @@ fn ground_nav_walk_run_force_speed_and_stealth_speeds() {
 fn ground_nav_suppresses_ja_jump_crouch_roll_and_turns_smoothly() {
     let (mut world, _mod_impl, ids) = arena_ground_nav_world(1, |_| {});
     let pc = ids[0];
-    let start = world.snapshot().get(pc).unwrap().clone();
+    let start = *world.snapshot().get(pc).unwrap();
     let start_z = start.position[2];
 
     // Spam JA jump (`up = 127`), attack/block buttons, and forward run.
@@ -636,7 +636,7 @@ fn ground_nav_live_mode_switch_preserves_pose_damps_velocity_and_clears_nav() {
     for t in 1..=18 {
         snap = step_at(&mut world, t, &move_input(Seat(0), 127, 0, -127, 0));
     }
-    let pre_switch = snap.get(pc).unwrap().clone();
+    let pre_switch = *snap.get(pc).unwrap();
     let pre_pos = pre_switch.position;
     let pre_yaw = pre_switch.player.unwrap().view[1];
 
