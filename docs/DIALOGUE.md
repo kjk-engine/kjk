@@ -622,7 +622,8 @@ The checks:
    slot's model on `lhand` whatever the creature wields (its wield is the
    right hand's, fists).
 6. The dead stay down: no body rises from death, and a looping lying pose
-   (dead, sleep, prone) does not end to idle where it lay.
+   (dead, sleep, prone, TSL's talking prone; `sim::combat::gesture::lying`)
+   does not end to idle where it lay.
 7. Jumps land: a script's jump lands within 0.5 m of its mark, else the
    body that stood on the mark is named (`sim::script::Jumped`, probes
    only); one that finds no place stays, which is no fault where it stands
