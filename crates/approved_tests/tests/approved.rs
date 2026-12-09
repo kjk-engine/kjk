@@ -12929,3 +12929,76 @@ fn frame_gen_ui_options_smoke() {
 
     assert!(ui::screens::open(ui::screens::graphics::GRAPHICS, &vm).is_some());
 }
+
+/// `session::dialog_animations` respects `dialoganimations.2da`'s `looping`
+/// and `fireforget` columns (so row 125 `Use_Computer` picks one-shot `113`
+/// while row 121 `Use_Computer_LP` stays looping `15` and row 33 `Worship`
+/// falls back to looping `4`), and maps `Choked` (row 150) to looping
+/// `LOOPED + 72` (`20072`) with a matching `scripted_clips()` entry so
+/// `library.clip_ms` times it in both K1 and TSL.
+#[test]
+fn dialog_animations_respects_flags_and_choked_looping() {
+    use asset_odyssey::creature::{LOOPED, scripted_clips};
+    use asset_odyssey::module::Source;
+    use fmt_odyssey::ResType;
+    use fmt_odyssey::twoda::TwoDa;
+
+    struct TableSource(Vec<u8>);
+    impl Source for TableSource {
+        fn read(&self, resref: &str, res_type: ResType) -> Option<Vec<u8>> {
+            self.exists(resref, res_type).then(|| self.0.clone())
+        }
+
+        fn exists(&self, resref: &str, res_type: ResType) -> bool {
+            resref.eq_ignore_ascii_case("dialoganimations") && res_type == ResType::TWO_DA
+        }
+    }
+
+    let rows: &[(&str, &str, &str)] = &[
+        ("****", "0", "0"),
+        ("Worship", "0", "1"),
+        ("Use_Computer_LP", "1", "0"),
+        ("Use_Computer", "0", "1"),
+        ("Choked", "1", "0"),
+    ];
+    let table = TwoDa {
+        columns: vec![
+            b"name".to_vec(),
+            b"looping".to_vec(),
+            b"fireforget".to_vec(),
+        ],
+        row_labels: (0..rows.len())
+            .map(|i| i.to_string().into_bytes())
+            .collect(),
+        cells: rows
+            .iter()
+            .map(|&(name, looping, ff)| {
+                vec![
+                    name.as_bytes().to_vec(),
+                    looping.as_bytes().to_vec(),
+                    ff.as_bytes().to_vec(),
+                ]
+            })
+            .collect(),
+        column_separator: b'\t',
+        row_separator: b'\t',
+    };
+
+    let nss = "\
+        int ANIMATION_LOOPING_WORSHIP = 4;\n\
+        int ANIMATION_LOOPING_USE_COMPUTER = 15;\n\
+        int ANIMATION_FIREFORGET_USE_COMPUTER = 113;\n\
+        int ANIMATION_LOOPING_CHOKE = 116;\n";
+    let catalog = script_ncs::Catalog::parse(nss).expect("parse nwscript");
+    let resolved = session::dialog_animations(&TableSource(table.write()), &catalog);
+
+    let choked = LOOPED + 72;
+    assert_eq!(
+        resolved,
+        vec![None, Some(4), Some(15), Some(113), Some(choked)]
+    );
+    assert!(
+        scripted_clips().any(|(code, clip)| code == choked && clip == "choke"),
+        "Choked ({choked}) must appear in creature::scripted_clips() so clip_ms times it in K1 and TSL"
+    );
+}

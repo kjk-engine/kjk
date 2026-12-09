@@ -923,25 +923,30 @@ fn camera_clips(
 /// for, and the constant each plays: the one whose name ends with the
 /// row's (`Scratch_Head` `PAUSE_SCRATCH_HEAD`, `animations.2da`'s
 /// `Idle_Scratch_Head`; `Drunk` `PAUSE_DRUNK`), the first of the numbered
-/// ones (`Victory` `VICTORY1`, `Victory_Taunt`), the looping one a row
-/// ending `_LP` asks for (`Use_Computer_LP`, `Use_Computer_Loop`), and the
-/// choke for `Choked` (`Choke`).
-/// TSL's own rows (`Nod_No`, `Shrug`, `Point`, …) play the engine clips
-/// `asset_odyssey::creature::DIALOG_CLIPS` names.
+/// ones (`Victory` `VICTORY1`, `Victory_Taunt`), and the looping one a row
+/// ending `_LP` asks for (`Use_Computer_LP`, `Use_Computer_Loop`).
+/// `Choked` (whose `ANIMATION_LOOPING_CHOKE` constant `116` collides with
+/// the fire-and-forget range) and TSL's own rows (`Nod_No`, `Shrug`,
+/// `Point`, …) play the engine clips `asset_odyssey::creature::DIALOG_CLIPS`
+/// names.
 const DIALOG_ALIASES: &[(&str, &str)] = &[
     ("VICTORY", "ANIMATION_FIREFORGET_VICTORY1"),
     ("SCRATCH_HEAD", "ANIMATION_FIREFORGET_PAUSE_SCRATCH_HEAD"),
     ("DRUNK", "ANIMATION_LOOPING_PAUSE_DRUNK"),
     ("USE_COMPUTER_LP", "ANIMATION_LOOPING_USE_COMPUTER"),
-    ("CHOKED", "ANIMATION_LOOPING_CHOKE"),
 ];
 
 /// Each `dialoganimations.2da` row's animation: the script constant named
 /// for its `name` (`Talk_Forceful` is `ANIMATION_LOOPING_TALK_FORCEFUL`,
-/// `Bow` `ANIMATION_FIREFORGET_BOW`), else the one `DIALOG_ALIASES` gives
-/// it, else TSL's engine clip for the row (`creature::DIALOG_CLIPS`); none
-/// where the row is empty or none of them names an animation.
-fn dialog_animations(source: &dyn Source, catalog: &script_ncs::Catalog) -> Vec<Option<u16>> {
+/// `Bow` `ANIMATION_FIREFORGET_BOW`), probing `ANIMATION_FIREFORGET_` first
+/// when the row marks `fireforget = 1` and `looping = 0` (so row 125
+/// `Use_Computer` picks one-shot `113` instead of looping `15`, while row 33
+/// `Worship` falls back to looping `4` since neither game defines a
+/// fire-and-forget worship constant), else the one `DIALOG_ALIASES` gives
+/// it, else the engine clip `creature::DIALOG_CLIPS` names (`Choked` ->
+/// `LOOPED + 72` and TSL's own gesture rows); none where the row is empty
+/// or none of them names an animation.
+pub fn dialog_animations(source: &dyn Source, catalog: &script_ncs::Catalog) -> Vec<Option<u16>> {
     let Some(table) = source
         .read("dialoganimations", ResType::TWO_DA)
         .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok())
@@ -957,12 +962,19 @@ fn dialog_animations(source: &dyn Source, catalog: &script_ncs::Catalog) -> Vec<
             if name.is_empty() || name == "****" {
                 return None;
             }
+            let looping = table.flag(row, "looping");
+            let fireforget = table.flag(row, "fireforget");
+            let prefixes = if fireforget && !looping {
+                ["ANIMATION_FIREFORGET_", "ANIMATION_LOOPING_"]
+            } else {
+                ["ANIMATION_LOOPING_", "ANIMATION_FIREFORGET_"]
+            };
             let name = name.to_ascii_uppercase();
             let alias = DIALOG_ALIASES
                 .iter()
                 .find(|(row, _)| *row == name)
                 .map(|(_, constant)| constant.to_string());
-            ["ANIMATION_LOOPING_", "ANIMATION_FIREFORGET_"]
+            prefixes
                 .into_iter()
                 .map(|kind| format!("{kind}{name}"))
                 .chain(alias)
@@ -1432,12 +1444,14 @@ fn k1_clip_probes(source: &dyn Source) -> Vec<(&'static str, Result<String, Stri
     let rows = gesture_rows(source);
     let wanted = [
         (1, None),
+        (33, Some(4)),
         (44, Some(108)),
         (55, Some(102)),
         (58, Some(13)),
         (121, Some(15)),
+        (125, Some(113)),
         (148, Some(19)),
-        (150, Some(116)),
+        (150, Some(asset_odyssey::creature::LOOPED + 72)),
     ];
     let wrong: Vec<_> = wanted
         .iter()
@@ -1463,7 +1477,7 @@ fn k1_clip_probes(source: &dyn Source) -> Vec<(&'static str, Result<String, Stri
             checked(
                 wrong.is_empty() && !rows.is_empty(),
                 format!(
-                    "rows 44 Victory, 55 Scratch_Head, 58 Drunk, 121 Use_Computer_LP, 150 Choked play their aliases' constants, 148 Ready 19, the empty row 1 none (wrong: {wrong:?})"
+                    "rows 33 Worship (4), 44 Victory, 55 Scratch_Head, 58 Drunk, 121 Use_Computer_LP (15), 125 Use_Computer (113), 148 Ready (19), 150 Choked (20072), empty row 1 none (wrong: {wrong:?})"
                 ),
             ),
         ),

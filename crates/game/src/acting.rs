@@ -87,7 +87,6 @@ const ENGINE_CLIPS: &[(u16, &str)] = &[
     (LAUNCH, "b11a3"),
     (DIE, "die"),
     (WHIRLWIND, "whirlwind"),
-    (CHOKED, "choke"),
     (DAZED, "pausepsn"),
     (ASLEEP, "sleep"),
     (PARALYZED, "paralyzed"),
