@@ -2374,10 +2374,14 @@ impl<'t> Spawner<'t> {
         };
         let mut pending_merges: BTreeMap<StaticMergeKey, Vec<PendingStaticPart>> = BTreeMap::new();
         let mut parts = Vec::new();
-        // `KJK_REMASTER` room geometry: draw-only, original indices kept
-        // (`remaster::room_draw_meshes`); `None` whenever it is unset.
-        let remastered = if is_room && crate::remaster::is_active() {
-            crate::remaster::room_draw_meshes(&placed.ir)
+        // `KJK_REMASTER` room/model geometry: draw-only, original indices kept;
+        // `None` whenever `KJK_REMASTER` is unset.
+        let remastered = if crate::remaster::is_active() {
+            if is_room {
+                crate::remaster::room_draw_meshes(&placed.ir)
+            } else {
+                crate::remaster::model_draw_meshes(&placed.ir)
+            }
         } else {
             None
         };

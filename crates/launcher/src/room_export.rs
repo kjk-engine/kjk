@@ -30,6 +30,83 @@ pub fn run(
     }
 }
 
+pub fn run_models(
+    discovery: &Discovery,
+    game: &str,
+    module: Option<&str>,
+    models: &[String],
+    out: Option<PathBuf>,
+) -> ExitCode {
+    match export_models(discovery, game, module, models, out) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("export-model: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn export_models(
+    discovery: &Discovery,
+    game: &str,
+    module: Option<&str>,
+    models: &[String],
+    out: Option<PathBuf>,
+) -> Result<(), String> {
+    if models.is_empty() {
+        return Err("pass one or more model names (e.g. dor_nar01 plc_metalbox)".into());
+    }
+    let game = Game::from_key(game)
+        .filter(|game| *game != Game::JediAcademy)
+        .ok_or("use k1 or tsl")?;
+    let install = discovery
+        .get(game)
+        .ok_or_else(|| format!("{}: not found (set {})", game.key(), game.env_var()))?;
+    let index = DirIndex::of_install(install).map_err(|e| e.to_string())?;
+    let resolver =
+        Resolver::open(game, &index, module, TextureQuality::High).map_err(|e| e.to_string())?;
+    let out = out.unwrap_or_else(|| kjk_game::runtime::artifacts().join("models"));
+    let single_file = models.len() == 1
+        && out
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("glb"));
+    for raw in models {
+        let name = raw.to_ascii_lowercase();
+        let ir = viewer::model_for_export(&resolver, &name)
+            .ok_or_else(|| format!("{name}: model missing"))?;
+        let (bytes, manifest) = remaster_glb::export_room(&ir, &[], [0.0; 3]);
+        let path = if single_file {
+            out.clone()
+        } else {
+            out.join(format!("{name}.glb"))
+        };
+        write(&path, &bytes)?;
+        let json_path = path.with_extension("json");
+        write(
+            &json_path,
+            &serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+        )?;
+        outln!(
+            "{name}: {} meshes, {} triangles",
+            ir.meshes.len(),
+            manifest["tris"],
+        );
+        outln!("  {}", path.display());
+        if kjk_game::remaster::is_active() {
+            match kjk_game::remaster::model_draw_meshes(&ir) {
+                Some(drawn) => outln!(
+                    "  remaster override accepted: {} meshes ({} added), {} triangles",
+                    drawn.len(),
+                    drawn.len().saturating_sub(ir.meshes.len()),
+                    drawn.iter().map(|m| m.indices.len() / 3).sum::<usize>()
+                ),
+                None => outln!("  remaster override: none installed or refused (see log)"),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn export(
     discovery: &Discovery,
     game: &str,

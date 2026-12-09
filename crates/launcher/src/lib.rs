@@ -509,6 +509,21 @@ enum Command {
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
+    /// Write standalone placeable/door models as `.glb` files for the
+    /// `KJK_REMASTER` models/<model>.glb geometry pass. Opens no window.
+    ExportModel {
+        /// Model names, e.g. dor_nar01 plc_metalbox
+        models: Vec<String>,
+        /// Optional module override scope, e.g. 301nar
+        #[arg(long)]
+        module: Option<String>,
+        /// k1 or tsl
+        #[arg(long, default_value = "tsl")]
+        game: String,
+        /// A `.glb` file (one model) or a folder
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
     /// Play: a KOTOR character on a stage, moving as a JA player,
     /// with JA's third-person camera. Mouse to look, WASD to move, space to
     /// jump, C or Ctrl to crouch (while running: roll), Shift to walk, E to
@@ -1111,6 +1126,12 @@ pub fn run() -> ExitCode {
             game,
             out,
         }) => room_export::run(&discover(), &game, &module, &rooms, out),
+        Some(Command::ExportModel {
+            models,
+            module,
+            game,
+            out,
+        }) => room_export::run_models(&discover(), &game, module.as_deref(), &models, out),
         Some(Command::Extract {
             game,
             resource,

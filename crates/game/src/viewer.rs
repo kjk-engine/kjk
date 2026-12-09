@@ -4425,6 +4425,12 @@ pub fn room_for_export(resolver: &Resolver, room: &str) -> Result<RoomExport, St
     Ok((ir, floor(resolver, room, &walkable)?))
 }
 
+/// Any standalone placeable/door model as `kjk` builds it (same mesh order &
+/// node hierarchy): what `kjk export-model` writes.
+pub fn model_for_export(resolver: &Resolver, model: &str) -> Option<ModelIr> {
+    parsed_or_left_out_arc(resolver, model).map(|parsed| ModelIr::from_model(&parsed))
+}
+
 /// Rows of `surfacemat.2da` whose `Walk` is set (`collision_odyssey::Surfaces`).
 fn walkable_surfaces(resolver: &Resolver) -> Vec<bool> {
     resolver

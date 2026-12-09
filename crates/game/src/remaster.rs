@@ -176,6 +176,15 @@ pub fn room_glb_path(room: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// Optional placeable/door `.glb` override path `<KJK_REMASTER>/models/<model>.glb`.
+pub fn model_glb_path(model: &str) -> Option<PathBuf> {
+    let root = root()?;
+    let path = root
+        .join("models")
+        .join(format!("{}.glb", model.trim().to_ascii_lowercase()));
+    path.is_file().then_some(path)
+}
+
 type RoomDrawCache = std::collections::HashMap<
     String,
     (
@@ -208,7 +217,7 @@ pub fn room_draw_meshes(
     }
     let built = std::fs::read(&path)
         .map_err(|e| e.to_string())
-        .and_then(|bytes| build_room_draw(ir, &bytes));
+        .and_then(|bytes| build_draw_override(ir, &bytes, true));
     let result = match built {
         Ok(meshes) => {
             info!(
@@ -233,15 +242,67 @@ pub fn room_draw_meshes(
     result
 }
 
-fn build_room_draw(
+/// The meshes a placeable or door model is drawn with when
+/// `<KJK_REMASTER>/models/<model>.glb` exists (draw-only, original node
+/// hierarchy and animations preserved). `None` when `KJK_REMASTER` is unset,
+/// the file is absent, or validation fails.
+pub fn model_draw_meshes(
+    ir: &asset_odyssey::model::ModelIr,
+) -> Option<std::sync::Arc<Vec<asset_odyssey::model::MeshIr>>> {
+    let path = model_glb_path(&ir.name)?;
+    static CACHE: OnceLock<std::sync::Mutex<RoomDrawCache>> = OnceLock::new();
+    let key = ir.name.to_ascii_lowercase();
+    let stamp = std::fs::metadata(&path)
+        .ok()
+        .and_then(|m| m.modified().ok());
+    let cache = CACHE.get_or_init(Default::default);
+    if let Ok(cache) = cache.lock()
+        && let Some((when, hit)) = cache.get(&key)
+        && *when == stamp
+    {
+        return hit.clone();
+    }
+    let built = std::fs::read(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| build_draw_override(ir, &bytes, false));
+    let result = match built {
+        Ok(meshes) => {
+            info!(
+                "KJK_REMASTER: {} draws {} meshes from {}",
+                ir.name,
+                meshes.len(),
+                path.display()
+            );
+            Some(std::sync::Arc::new(meshes))
+        }
+        Err(why) => {
+            warn!(
+                "KJK_REMASTER: {}: {why}; drawing the original model",
+                path.display()
+            );
+            None
+        }
+    };
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(key, (stamp, result.clone()));
+    }
+    result
+}
+
+fn build_draw_override(
     ir: &asset_odyssey::model::ModelIr,
     bytes: &[u8],
+    is_room: bool,
 ) -> Result<Vec<asset_odyssey::model::MeshIr>, String> {
     use crate::remaster_glb::{read_glb, transform_dir, transform_point};
     use asset_odyssey::model::invert_rigid;
     let glb = read_glb(bytes)?;
     let original: usize = ir.meshes.iter().map(|m| m.indices.len() / 3).sum();
-    let cap = (original * 4).min(60_000);
+    let cap = if is_room {
+        (original * 4).min(60_000)
+    } else {
+        (original.max(250) * 6).min(60_000)
+    };
     let mut out = ir.meshes.clone();
     let mut added = Vec::new();
     let opt = |s: &str| (!s.is_empty()).then(|| s.to_string());
