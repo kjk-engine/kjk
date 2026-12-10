@@ -540,6 +540,11 @@ audio, pure-LIP `lips/*.mod` archives, UI layouts, UI token overrides, and
   Jedi Academy install) are hashed into the co-op simulation digest
   (`areas_sim`). Lights, lamps, sun, ambient effects, light kinds and baked
   lightmaps stay client-only.
+- Merged `maps/*.toml` map recipes (excluding `ja_sky`), every Jedi Academy cut
+  they reference in `ja/cuts/*.toml`, and the installed BLAKE3 digest of each
+  referenced Jedi Academy `.bsp` level are hashed into the co-op simulation
+  digest (`maps_sim`). Changing `ja_sky` leaves the simulation digest unchanged
+  and updates only local caches.
 
 ## Level data, lighting and quests (`engine_api = "0.4"`)
 
@@ -551,6 +556,16 @@ files in its mod folder or packed `.kjkmod` archive:
   `<module>`, keyed by module name. Solid props, panels and boxes join the
   area's collision and navigation. Entries merge in load order by kind and
   name; `remove = ["<kind>:<name>"]` removes an earlier mod's entry.
+- **`maps/<module>.toml`** (requires `capabilities.maps = true`, plus
+  `ja_assets` when using Jedi Academy rooms or `ja_sky`): defines a new map as
+  a recipe of stock KOTOR rooms and Jedi Academy cut rooms instead of copying
+  game files into `modules/*.mod`. Source KOTOR rooms are read from the stock
+  install alone, rooms build lazily on first access and are cached in kjk's
+  store, and a later mod's map file replaces an earlier mod's whole map.
+- **`ja/cuts/<level>.toml`** (requires `capabilities.ja_assets = true`):
+  defines rooms cut from a Jedi Academy `.bsp` level and records that level's
+  BLAKE3 digest. If the player's installed `.bsp` has a different digest, the
+  game and `kjk mod check` refuse it with a message that names the level.
 - **`lighting/kinds.toml`** (requires `capabilities.lighting = true`):
   overrides how glowing textures on rooms and placeables emit light, merged by
   texture and fixture.
@@ -558,6 +573,13 @@ files in its mod folder or packed `.kjkmod` archive:
   lightmaps (`.klm`, `.dir.png`, `fill.txt`, `floor.txt`, `unlit.txt`,
   `props.txt`, `probes-hybrid.bin`). Packed bakes are read directly from
   `.kjkmod` archives without unpacking to disk.
+- **Copied-room checks in `kjk mod pack`:** When a KOTOR mod sets
+  `redistributable = true` and includes any `modules/*.mod` archive,
+  `kjk mod pack` compares the hashes of room models, walkmeshes and textures
+  inside each `.mod` against the stock install and refuses to pack if any file
+  copies a stock game file. Without an install of the mod's game, `kjk mod pack`
+  refuses `redistributable = true` for a mod that contains `modules/*.mod`
+  because the copy check cannot run.
 - **Lighting rules:** A mod's `[[light]]` and `[[lamp]]` entries add to the
   level's built-in lights from `data/lights/fittings.toml`. Setting
   `own_lights = true` turns off the built-in lights for that level first. Under
