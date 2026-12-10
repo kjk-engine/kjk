@@ -96,6 +96,43 @@ It rebuilds the fixtures of `phase3_handshake` and prints the profile digest
 of each one. The port's scripts `docs/pr767-port/tools/record-baselines.sh`
 and `compare-baselines.sh` (in the main checkout) run it and compare its lines
 with the digests recorded on the port's base commit.
+The tests of `studio_sdk_core` were proposed on 2026-12-10 for part 1 of the
+kjk Studio port's milestone M2a, and they await approval. None of them needs
+a game install.
+`golden_mount_digests` records the simulation digest and the full digest of
+five fixed profiles: no mods, a mod folder that changes the simulation, a
+client-only mod folder, a client-only packed mod, and a packed mod that
+changes the simulation. `golden_install_digests` records the same five as
+opened installs, with `--features rig`. A packed mod and its folder have the
+same simulation digest.
+`install_opens_with_a_packed_mod` opens a KOTOR 1 install whose profile has
+a `.kjkmod` layer, with `--features rig`.
+`archive_files_read_as_from_a_folder` reads a module, a lips file,
+`dialog.tlk` and a music file of a mod, once from its folder and once from
+its packed archive, and checks that both give the same bytes.
+`folder_and_archive_follow_load_order` places a mod folder above a packed mod
+and then the reverse, and checks that the later layer's file wins.
+`all_modules_lists_mod_modules` checks that `Resolver::all_modules` lists
+the modules that a mod folder and a packed mod add.
+`record_readers_read_packed_mods` reads the records, text lines, power
+shapes, saber styles and scripts of four sample mods from their folders and
+from packed copies, and checks that both give the same result.
+`mod_folder_walk_stops_on_loops_and_depth` checks that a link loop and a
+folder 70 levels deep each end the walk of a mod folder with an error.
+`folder_and_archive_count_the_same_sim_files` checks that a mod folder and
+its packed archive count the same files as simulation files. A file of a
+simulation type outside `override/`, `modules/`, `lips/` and the mod's top
+folder does not count, and a `scripts/*.rhai` file does.
+`damaged_modules_from_archives_are_refused` damages a module in 4,000 seeded
+ways and checks that every damaged copy is refused or read with every
+resource inside its bytes. `damaged_modules_in_a_packed_mod_mount` mounts 128
+packed mods with a damaged module and lips file, and checks that reading
+them never panics.
+`pack_stops_on_link_loops_and_depth` checks that `kjk mod pack` ends with an
+error on a link loop and on a folder 70 levels deep.
+`pack_names_limits_and_unsynced_files` checks that `kjk mod pack` reports
+the limits of a packed mod, and warns about each `.rim` file, `.erf` file
+and `dialog.tlk` of a redistributable mod, with `--features rig`.
 The battle music probe "a blow stamped ahead of the clock: none" and the event
 clock probes (issue 864, https://github.com/kjk-engine/kjk/issues/864) were
 proposed 2026-11-29 and await approval. They are not approved tests, and they

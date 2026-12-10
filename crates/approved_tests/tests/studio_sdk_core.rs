@@ -680,12 +680,7 @@ fn record_readers_read_packed_mods() {
 #[test]
 fn mod_folder_walk_stops_on_loops_and_depth() {
     let scratch = Scratch::new("walk-limits");
-    let looped = scratch.folder("looped", &[("records/a.rec.toml", b"")]);
-    std::os::unix::fs::symlink(looped.join("records"), looped.join("records/again")).unwrap();
-    let deep = scratch.folder("deep", &[]);
-    let deepest = (0..70).fold(deep.join("records"), |dir, n| dir.join(format!("d{n}")));
-    fs::create_dir_all(&deepest).unwrap();
-    fs::write(deepest.join("z.rec.toml"), b"").unwrap();
+    let [looped, deep] = walk_traps(&scratch);
     for (root, expected) in [
         (&looped, "already read"),
         (&deep, "more than 64 folders deep"),
@@ -694,6 +689,40 @@ fn mod_folder_walk_stops_on_loops_and_depth() {
             .unwrap()
             .list_subdir("records", "");
         let error = listed.expect_err("the walk stops");
+        assert!(error.contains(expected), "{}: {error}", root.display());
+    }
+}
+
+/// Two mod folders that a walk must stop in. The first has a link inside
+/// `records/` back to `records/`. The second has a file 70 folders deep in
+/// `records/`.
+#[cfg(unix)]
+fn walk_traps(scratch: &Scratch) -> [PathBuf; 2] {
+    let looped = scratch.folder(
+        "looped",
+        &[("mod.toml", STUDIO_MOD), ("records/a.rec.toml", b"")],
+    );
+    std::os::unix::fs::symlink(looped.join("records"), looped.join("records/again")).unwrap();
+    let deep = scratch.folder("deep", &[("mod.toml", STUDIO_MOD)]);
+    let deepest = (0..70).fold(deep.join("records"), |dir, n| dir.join(format!("d{n}")));
+    fs::create_dir_all(&deepest).unwrap();
+    fs::write(deepest.join("z.rec.toml"), b"").unwrap();
+    [looped, deep]
+}
+
+/// Packing a mod folder ends with an error when a link leads back into a
+/// folder the walk has packed, and when the folders nest more than 64 deep.
+#[cfg(unix)]
+#[test]
+fn pack_stops_on_link_loops_and_depth() {
+    let scratch = Scratch::new("pack-limits");
+    let [looped, deep] = walk_traps(&scratch);
+    for (root, expected) in [
+        (&looped, "already packed"),
+        (&deep, "more than 64 folders deep"),
+    ] {
+        let packed = KjkmArchive::pack_dir(root, Compression::Store);
+        let error = format!("{:?}", packed.expect_err("the walk stops"));
         assert!(error.contains(expected), "{}: {error}", root.display());
     }
 }
@@ -899,5 +928,56 @@ fn damaged_modules_in_a_packed_mod_mount() {
                 let _ = read.from(&index, &resolver);
             }
         }
+    }
+}
+
+/// `kjk mod pack` names the hard limits of a packed mod in its report. For
+/// a mod marked `redistributable = true`, it warns about each `.rim` file,
+/// `.erf` file and `dialog.tlk`, because the sync of mods between players
+/// refuses them. A mod that is not redistributable gets no warning.
+#[cfg(feature = "rig")]
+#[test]
+fn pack_names_limits_and_unsynced_files() {
+    use kjk::cli_mod::OutputFormat;
+    use kjk::cli_mod_pkg::{PackCompression, exec_pack};
+    let scratch = Scratch::new("pack-report");
+    let manifest = |redistributable: bool| {
+        String::from_utf8_lossy(STUDIO_MOD).replace(
+            "engine_api = \"0.1\"",
+            &format!("engine_api = \"0.1\"\nredistributable = {redistributable}"),
+        )
+    };
+    let cases = [(true, 3), (false, 0)];
+    for (redistributable, warnings) in cases {
+        let text = manifest(redistributable);
+        let dir = scratch.folder(
+            &format!("pack-{redistributable}"),
+            &[
+                ("mod.toml", text.as_bytes()),
+                ("modules/new_area.rim", b"RIM V1.0"),
+                ("modules/new_area_dlg.erf", b"ERF V1.0"),
+                ("dialog.tlk", b"TLK V3.0"),
+                ("override/table.2da", b"2DA V2.0\n"),
+            ],
+        );
+        let out = scratch
+            .path()
+            .join(format!("pack-{redistributable}.kjkmod"));
+        let (_, report) = exec_pack(
+            &dir,
+            Some(&out),
+            PackCompression::Store,
+            None,
+            OutputFormat::Json,
+        );
+        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(report["status"], "ok", "{report}");
+        assert_eq!(report["limits"]["entries"], 8192, "{report}");
+        assert_eq!(report["limits"]["path_bytes"], 240, "{report}");
+        assert_eq!(
+            report["warnings"].as_array().map(Vec::len),
+            Some(warnings),
+            "redistributable = {redistributable}: {report}"
+        );
     }
 }

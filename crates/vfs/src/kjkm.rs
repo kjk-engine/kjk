@@ -14,7 +14,7 @@
 //!   flags(4)`) verified with `ed25519-dalek` `verify_strict` in `record::trust`.
 //! - Exact EOF check rejects any trailing or truncated bytes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -787,6 +787,37 @@ fn collect_dir_files(
     dir: &Path,
     out: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), KjkmError> {
+    collect_dir_files_in(root, dir, 0, &mut BTreeSet::new(), out)
+}
+
+/// The deepest folder `pack_dir` enters below the mod's folder.
+pub const MAX_PACK_DEPTH: usize = 64;
+
+/// Collects the files of `dir`, a resolved folder `depth` levels below
+/// `root`. `entered` holds every folder the walk has entered, by its
+/// resolved path. A link that leads to a folder the walk has already
+/// entered ends the walk with an error, so a link back to a parent folder
+/// cannot make it recurse forever. A folder deeper than [`MAX_PACK_DEPTH`]
+/// also ends it with an error.
+fn collect_dir_files_in(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    entered: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), KjkmError> {
+    if depth > MAX_PACK_DEPTH {
+        return Err(KjkmError::InvalidPath {
+            path: dir.display().to_string(),
+            reason: format!("the folder is more than {MAX_PACK_DEPTH} folders deep"),
+        });
+    }
+    if !entered.insert(dir.to_path_buf()) {
+        return Err(KjkmError::InvalidPath {
+            path: dir.display().to_string(),
+            reason: "a link leads to this folder, which is already packed".to_string(),
+        });
+    }
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .collect();
@@ -811,7 +842,7 @@ fn collect_dir_files(
             });
         }
         if resolved.is_dir() {
-            collect_dir_files(root, &resolved, out)?;
+            collect_dir_files_in(root, &resolved, depth + 1, entered, out)?;
         } else if resolved.is_file() {
             let rel = resolved
                 .strip_prefix(root)

@@ -117,6 +117,9 @@ pub fn exec_pack(
             );
         }
     };
+    if matches!(format, OutputFormat::Text) {
+        eprintln!("{}", pack_limits_text());
+    }
     let mut bytes = match KjkmArchive::pack_dir(dir, compression.into()) {
         Ok(b) => b,
         Err(err) => {
@@ -189,6 +192,7 @@ pub fn exec_pack(
         );
     }
     let digest = hex_encode(&parsed.mod_digest());
+    let warnings = unsynced_file_warnings(&manifest, &parsed);
     let out = match format {
         OutputFormat::Json => json!({
             "schema_version": 1,
@@ -201,10 +205,18 @@ pub fn exec_pack(
             "mod_digest": digest,
             "signed_by": signed_pubkey,
             "redistributable": manifest.redistributable,
+            "limits": {
+                "compressed_bytes": vfs::kjkm::MAX_ARCHIVE_BYTES,
+                "uncompressed_bytes": vfs::kjkm::MAX_TOTAL_UNCOMPRESSED,
+                "entry_bytes": vfs::kjkm::MAX_ENTRY_UNCOMPRESSED,
+                "entries": vfs::kjkm::MAX_ENTRIES,
+                "path_bytes": vfs::kjkm::MAX_PATH_BYTES,
+            },
+            "warnings": warnings,
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "Packed {} v{} ({} entries, {} bytes) -> {}\nmod_digest = {digest}{}",
+            "Packed {} v{} ({} entries, {} bytes) -> {}\nmod_digest = {digest}{}{}",
             manifest.id,
             manifest.version,
             parsed.entries().len(),
@@ -212,10 +224,54 @@ pub fn exec_pack(
             target.display(),
             signed_pubkey
                 .as_deref()
-                .map_or_else(String::new, |pk| format!("\nsigned_by  = {pk}"))
+                .map_or_else(String::new, |pk| format!("\nsigned_by  = {pk}")),
+            warnings
+                .iter()
+                .map(|warning| format!("\nwarning: {warning}"))
+                .collect::<String>()
         ),
     };
     (ExitCode::SUCCESS, out)
+}
+
+/// The hard limits of a packed mod, which `kjk mod pack` names before it
+/// starts.
+fn pack_limits_text() -> String {
+    const MIB: u64 = 1024 * 1024;
+    format!(
+        "A packed mod may be at most {} MiB packed and {} MiB unpacked. \
+         One file in it may be at most {} MiB. \
+         It may hold at most {} files, and a file's path may be at most {} bytes long.",
+        vfs::kjkm::MAX_ARCHIVE_BYTES as u64 / MIB,
+        vfs::kjkm::MAX_TOTAL_UNCOMPRESSED / MIB,
+        vfs::kjkm::MAX_ENTRY_UNCOMPRESSED as u64 / MIB,
+        vfs::kjkm::MAX_ENTRIES,
+        vfs::kjkm::MAX_PATH_BYTES,
+    )
+}
+
+/// One warning for each file of a redistributable mod that players who
+/// join a game do not receive. The sync of mods between players refuses
+/// `.rim` files, `.erf` files and `dialog.tlk`.
+fn unsynced_file_warnings(manifest: &record::ModManifest, archive: &KjkmArchive) -> Vec<String> {
+    if !manifest.redistributable {
+        return Vec::new();
+    }
+    archive
+        .entries()
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .filter(|path| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            name.ends_with(".rim") || name.ends_with(".erf") || name == "dialog.tlk"
+        })
+        .map(|path| {
+            format!(
+                "{path} is not sent to players who join a game. The mod is marked \
+                 redistributable, but the sync of mods refuses .rim files, .erf files and dialog.tlk."
+            )
+        })
+        .collect()
 }
 
 /// Signs an existing `.kjkmod` archive with an Ed25519 secret key (`kjk mod sign`).
