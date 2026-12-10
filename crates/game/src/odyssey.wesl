@@ -1097,6 +1097,13 @@ fn probe_sun() -> bool {
 }
 }
 
+// Whether the light probes light model `owner`: the model has an entry,
+// and the entry has light. `probe_light` answers the same in its w part, but
+// it also works out the light, which this check does not need.
+fn probe_has_light(owner: u32) -> bool {
+    return owner < PROBE_SLOTS && probe_list.entries[min(owner, PROBE_SLOTS - 1u)].light[0].w >= 0.5;
+}
+
 // The light probes' light of model `owner` on a surface facing `normal`:
 // the six colours weighed by the normal's squared parts. A zero normal
 // takes the mean of the six. The w part is 0 when the model has no entry
@@ -4932,10 +4939,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // keeps that lightmap: the probes do not light a lightmapped surface,
     // so it is the prop's only light under Enhanced lighting too. Left
     // out, such a prop was black.
+    // A room is never such a prop, and without Enhanced lighting no probe
+    // lights it, so both shaders leave the check out.
+@if(ENHANCED_LIGHTING && !ROOM_SURFACE) {
     if params.self_illum.w >= ROOM_GLOW && lights.enhanced != 0u && (params.flags & PROBED) != 0u
-        && probe_light(mesh_owner(in.instance_index), vec3<f32>(0.0)).w > 0.5 {
+        && probe_has_light(mesh_owner(in.instance_index)) {
         self_lit = vec3<f32>(0.0);
     }
+}
     // Ambient occlusion (`ambient_occlusion`) darkens the room's light: the
     // area's flat ambient, the light probes' light and, at a lower share,
     // the lightmap. Under Classic lighting there is none.
