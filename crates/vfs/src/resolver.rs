@@ -185,6 +185,17 @@ const ARCHIVE_FILES_KEPT: usize = 64;
 
 static ARCHIVE_FILES: Mutex<Vec<(PathBuf, Arc<File>, u64)>> = Mutex::new(Vec::new());
 
+/// The name of the module whose archive is at `rel` (a path in lower case
+/// inside an install, a Workshop item or a mod), if it is one: a `.rim` or
+/// a `.mod` directly under `modules/`, other than a `_s.rim` half.
+fn module_name(rel: &str) -> Option<String> {
+    let name = rel.strip_prefix("modules/")?;
+    let stem = name
+        .strip_suffix(".rim")
+        .or_else(|| name.strip_suffix(".mod"))?;
+    (!stem.contains('/') && !stem.ends_with("_s")).then(|| stem.to_string())
+}
+
 fn is_archive_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -442,6 +453,9 @@ pub struct Resolver {
     /// Every mod layer of the profile in load order, folders and packed
     /// mods, kept so [`Self::with_module`] mounts their modules and lips.
     pub mod_layers: Vec<ModLayer>,
+    /// The modules of the game folder and its Workshop items, which
+    /// [`Self::all_modules`] lists with the mod layers' modules.
+    pub install_modules: Arc<[String]>,
     /// The power shapes the profile's mods declare (`powers/*.toml`), in
     /// load order; none without a mod that declares any.
     pub power_shapes: Arc<[crate::profile::PowerShape]>,
@@ -923,6 +937,11 @@ impl Resolver {
             rows: Arc::default(),
             overlay_dirs,
             mod_layers: Vec::new(),
+            install_modules: std::iter::once(index)
+                .chain(index.workshop().iter().map(|item| &item.files))
+                .flat_map(DirIndex::iter)
+                .filter_map(|(rel, _)| module_name(rel))
+                .collect(),
             power_shapes: Arc::default(),
             saber_styles: Arc::default(),
         };
@@ -1531,21 +1550,21 @@ impl Resolver {
         })
     }
 
-    /// Every module of the install: each `.rim` or `.mod` under `modules/`
-    /// by its name (`end_m01aa`), the `_s.rim` halves folded in; the
-    /// Workshop items' with the game folder's.
-    pub fn modules(index: &DirIndex) -> Vec<String> {
-        let mut names: Vec<String> = std::iter::once(index)
-            .chain(index.workshop().iter().map(|item| &item.files))
-            .flat_map(DirIndex::iter)
-            .filter_map(|(key, _)| {
-                let name = key.strip_prefix("modules/")?;
-                let stem = name
-                    .strip_suffix(".rim")
-                    .or_else(|| name.strip_suffix(".mod"))?;
-                (!stem.ends_with("_s")).then(|| stem.to_string())
-            })
-            .collect();
+    /// Every module this resolver can open with [`Self::with_module`], by
+    /// its name (`end_m01aa`), sorted. That is each `.rim` or `.mod` under
+    /// `modules/` of the game folder, of its Workshop items and of every mod
+    /// layer, folders and packed mods alike. The `_s.rim` halves are folded
+    /// in.
+    pub fn all_modules(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.install_modules.to_vec();
+        for layer in &self.mod_layers {
+            names.extend(
+                layer
+                    .files()
+                    .into_iter()
+                    .filter_map(|(rel, ..)| module_name(rel)),
+            );
+        }
         names.sort();
         names.dedup();
         names
@@ -1561,7 +1580,7 @@ impl Resolver {
         restype: ResType,
     ) -> std::collections::BTreeMap<String, String> {
         let mut owners = std::collections::BTreeMap::new();
-        for module in Resolver::modules(index) {
+        for module in self.all_modules() {
             let Ok(resolver) = self.with_module(index, &module) else {
                 continue;
             };
@@ -1578,7 +1597,7 @@ impl Resolver {
         let mut layers = self.layers.clone();
         let mut seen: std::collections::BTreeSet<String> =
             layers.iter().map(|layer| layer.name.clone()).collect();
-        for module in Resolver::modules(index) {
+        for module in self.all_modules() {
             if let Ok(resolver) = self.with_module(index, &module) {
                 for layer in resolver.layers {
                     if seen.insert(layer.name.clone()) {

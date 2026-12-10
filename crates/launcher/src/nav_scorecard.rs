@@ -177,7 +177,7 @@ pub fn moves(discovery: &Discovery, game: &str, filter: &[String]) -> ExitCode {
         }
     };
     let shared: BTreeSet<String> = base.layers.iter().map(|layer| layer.name.clone()).collect();
-    let all_modules = Resolver::modules(&index);
+    let all_modules = base.all_modules();
     let wanted: Vec<String> = if filter.is_empty() {
         all_modules
     } else {

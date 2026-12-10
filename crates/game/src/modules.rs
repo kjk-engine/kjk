@@ -83,12 +83,6 @@ impl Source for ResolverSource<'_> {
     }
 }
 
-/// Module names: each `modules/*.rim` that is not `_s.rim`, and each
-/// `modules/*.mod`, the Workshop items' too (`Resolver::modules`).
-pub fn module_names(index: &DirIndex) -> Vec<String> {
-    Resolver::modules(index)
-}
-
 fn mdl_type() -> ResType {
     ResType::MDL
 }
@@ -113,10 +107,6 @@ pub fn run(discovery: &Discovery, game: &str, only: Option<&str>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let names = match only {
-        Some(name) => vec![name.to_ascii_lowercase()],
-        None => module_names(&index),
-    };
     // The install's shared layers, opened once; each module stacks on them.
     let base = match Resolver::base(game, &index, TextureQuality::High) {
         Ok(base) => base,
@@ -124,6 +114,10 @@ pub fn run(discovery: &Discovery, game: &str, only: Option<&str>) -> ExitCode {
             eprintln!("{error}");
             return ExitCode::FAILURE;
         }
+    };
+    let names = match only {
+        Some(name) => vec![name.to_ascii_lowercase()],
+        None => base.all_modules(),
     };
     let tlk = base.talk.get();
     let mut refused = Vec::new();

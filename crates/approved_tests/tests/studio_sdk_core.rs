@@ -589,3 +589,35 @@ fn folder_and_archive_follow_load_order() {
         );
     }
 }
+
+/// `Resolver::all_modules` lists the install's modules together with the
+/// modules a mod folder and a packed mod add under `modules/`. A `_s.rim`
+/// half and an archive in a folder below `modules/` are not modules.
+#[test]
+fn all_modules_lists_mod_modules() {
+    let scratch = Scratch::new("all-modules");
+    let game_root = install(&scratch);
+    let module = erf(ErfKind::Mod, &[("conv_a", ResType::DLG, b"conv")]);
+    let mod_files = |name: &'static str| {
+        [
+            ("mod.toml", STUDIO_MOD),
+            (name, module.as_slice()),
+            ("modules/extra_s.rim", module.as_slice()),
+            ("modules/old/stale.mod", module.as_slice()),
+        ]
+    };
+    scratch.folder("loose", &mod_files("modules/new_folder.mod"));
+    let packed = scratch.archive("packed", &mod_files("modules/new_packed.mod"));
+    let (_, resolver) = resolver_for(
+        &scratch,
+        &game_root,
+        &[
+            ("loose", LayerKind::ModFolder, Path::new("loose")),
+            ("packed", LayerKind::KjkMod, &packed),
+        ],
+    );
+    assert_eq!(
+        resolver.all_modules(),
+        ["001ebo", "new_folder", "new_packed"]
+    );
+}

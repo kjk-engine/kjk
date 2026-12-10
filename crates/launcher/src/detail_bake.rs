@@ -28,7 +28,7 @@ use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
 use crate::light_probes::{Level, Surface};
-use crate::modules::{ResolverSource, module_names};
+use crate::modules::ResolverSource;
 use crate::room_light_fit::{linear, parallel};
 use crate::room_lights::{self, Owner, Placement, Reader};
 
@@ -230,7 +230,8 @@ fn install_with(discovery: &Discovery, module: &str, game: Option<&str>) -> Resu
             continue;
         };
         let index = DirIndex::of_install(install).map_err(|error| format!("{}: {error}", game.key()))?;
-        if module_names(&index).contains(&module.to_string()) {
+        let base = Resolver::base(game, &index, TextureQuality::High).map_err(|error| format!("{}: {error}", game.key()))?;
+        if base.all_modules().iter().any(|name| name == module) {
             return Ok((game, index));
         }
     }

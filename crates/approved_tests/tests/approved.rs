@@ -10878,6 +10878,7 @@ fn synthetic_layered_resolver(
         rows: Arc::default(),
         overlay_dirs: Vec::new(),
         mod_layers: Vec::new(),
+        install_modules: Arc::default(),
         power_shapes: Arc::default(),
         saber_styles: Arc::default(),
     }

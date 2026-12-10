@@ -12,7 +12,6 @@ use std::process::ExitCode;
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::Gff;
 use vfs::Discovery;
-use vfs::resolver::Resolver;
 
 use crate::script_verbs::open;
 
@@ -33,7 +32,7 @@ fn rows(game: &str, discovery: &Discovery) -> Result<Vec<Row>, String> {
     let shared: BTreeSet<String> = base.layers.iter().map(|layer| layer.name.clone()).collect();
     let tsl = game == "tsl";
     let mut found = Vec::new();
-    for module in Resolver::modules(&index) {
+    for module in base.all_modules() {
         let Ok(resolver) = base.with_module(&index, &module) else {
             continue;
         };

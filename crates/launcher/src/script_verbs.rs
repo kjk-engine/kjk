@@ -188,7 +188,7 @@ pub fn check(discovery: &Discovery, game: &str, unbound: bool) -> ExitCode {
         Err(error) => outln!("{}: {error}", game.key()),
     }
     let layers = base.every_layer(&index);
-    let modules = Resolver::modules(&index);
+    let modules = base.all_modules();
     let started = std::time::Instant::now();
     let mut tally = Tally::default();
     for layer in &layers {
@@ -408,7 +408,7 @@ pub fn run(discovery: &Discovery, game: &str, only: Option<&str>) -> ExitCode {
         }
     };
     add(&base, "");
-    for module in Resolver::modules(&index) {
+    for module in base.all_modules() {
         if let Ok(resolver) = base.with_module(&index, &module) {
             // The module's own archives: the layers the base has not (the
             // rulebook's, stacked again over them, aside).
@@ -426,6 +426,7 @@ pub fn run(discovery: &Discovery, game: &str, only: Option<&str>) -> ExitCode {
                 rows: Default::default(),
                 overlay_dirs: Vec::new(),
                 mod_layers: Vec::new(),
+                install_modules: Default::default(),
                 power_shapes: Default::default(),
                 saber_styles: Default::default(),
             };
