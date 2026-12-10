@@ -17,7 +17,7 @@
 //! names a stance set is a question for the machine that plays the mod,
 //! because the sets come from Movie Duels, and `kjk mod check` reports it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use toml_edit::{DocumentMut, Item, TableLike};
 pub use vfs::profile::SaberStyle;
@@ -270,7 +270,7 @@ fn listed(names: &[&str]) -> String {
 /// Refuses the `styles/*.toml` files `files` of a mod for Jedi Academy,
 /// whose stance sets no mod style can reach. A mod for KOTOR 1 or KOTOR 2,
 /// and a mod with no style files, passes.
-pub fn styles_allowed(manifest: &ModManifest, files: &[(String, PathBuf)]) -> Result<(), String> {
+pub fn styles_allowed(manifest: &ModManifest, files: &[String]) -> Result<(), String> {
     if manifest.game == vfs::Game::JediAcademy && !files.is_empty() {
         return Err(format!(
             "{}: Jedi Academy (`ja`) mods do not support `styles/*.toml` lightsaber styles",
@@ -280,11 +280,11 @@ pub fn styles_allowed(manifest: &ModManifest, files: &[(String, PathBuf)]) -> Re
     Ok(())
 }
 
-/// The `styles/*.toml` files of the mod folder `mod_dir`, as `(relative
-/// path, full path)` pairs sorted by name. None when the mod has no
-/// `styles` folder.
-pub fn style_files(mod_dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    toml_files(mod_dir, "styles")
+/// The `styles/*.toml` files of the mod at `mod_root` (a mod folder or a
+/// packed mod), by their paths inside the mod, sorted by name. None when
+/// the mod has no `styles` folder.
+pub fn style_files(mod_root: &Path) -> Result<Vec<String>, String> {
+    toml_files(mod_root, "styles")
 }
 
 /// Every lightsaber style the mod `by` at `mod_root` (a mod folder or a

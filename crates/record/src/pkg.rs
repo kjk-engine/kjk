@@ -86,30 +86,36 @@ impl ModSource {
         }
     }
 
-    /// The text of every file under `subdir/` whose name ends with `suffix`
-    /// (compared without case), with its path inside the mod, in path
-    /// order. With `nested` false, only the files directly inside `subdir/`
-    /// count. Each file is read with the packed mod's limit for one entry.
+    /// The path inside the mod of every file under `subdir/` whose name
+    /// ends with `suffix` (compared without case), in path order. With
+    /// `nested` false, only the files directly inside `subdir/` count.
+    pub fn names(&self, subdir: &str, suffix: &str, nested: bool) -> Result<Vec<String>, String> {
+        let prefix = format!("{}/", subdir.trim_matches('/'));
+        let suffix = suffix.to_ascii_lowercase();
+        let mut names = self.list_subdir(subdir, "")?;
+        names.retain(|rel| {
+            rel.get(prefix.len()..).is_some_and(|rest| {
+                rest.to_ascii_lowercase().ends_with(&suffix) && (nested || !rest.contains('/'))
+            })
+        });
+        Ok(names)
+    }
+
+    /// The text of every file that [`Self::names`] lists, with its path
+    /// inside the mod, in path order. Each file is read with the packed
+    /// mod's limit for one entry.
     pub fn texts(
         &self,
         subdir: &str,
         suffix: &str,
         nested: bool,
     ) -> Result<Vec<(String, String)>, String> {
-        let prefix = format!("{}/", subdir.trim_matches('/'));
-        let suffix = suffix.to_ascii_lowercase();
-        let mut out = Vec::new();
-        for rel in self.list_subdir(subdir, "")? {
-            let Some(rest) = rel.get(prefix.len()..) else {
-                continue;
-            };
-            if !rest.to_ascii_lowercase().ends_with(&suffix) || (!nested && rest.contains('/')) {
-                continue;
-            }
+        let names = self.names(subdir, suffix, nested)?;
+        let read = |rel: String| {
             let text = self.read_to_string(&rel, MAX_ENTRY_UNCOMPRESSED as u64)?;
-            out.push((rel, text));
-        }
-        Ok(out)
+            Ok((rel, text))
+        };
+        names.into_iter().map(read).collect()
     }
 
     /// Returns the compressor- & signature-independent `mod_digest` if backed

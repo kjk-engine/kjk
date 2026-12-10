@@ -792,6 +792,63 @@ fn mod_readout(root: &Path) -> String {
     )
 }
 
+/// `kjk mod check --strict` on a profile of two packed sample mods, with
+/// power shapes, a lightsaber style and text lines, reports the same as on
+/// the same mods as folders. Before, the check listed these files only in
+/// folders. A packed mod with `capabilities.powers = true` then got a
+/// warning that it has no power files, and a packed Jedi Academy mod with
+/// style or text files was not refused.
+#[cfg(feature = "rig")]
+#[test]
+fn mod_check_reads_packed_powers_styles_and_text() {
+    use kjk::cli_mod::{OutputFormat, exec_check_with_discovery};
+
+    let scratch = Scratch::new("check-packed");
+    let no_install = vfs::discover(|_| Some("/nonexistent-kjk-path".to_string()));
+    let ids = ["storm-bolt", "desann-tavion-styles"];
+    let check = |kind: LayerKind| {
+        let mods: Vec<GoldenLayer> = ids
+            .iter()
+            .map(|id| {
+                let path = match kind {
+                    LayerKind::KjkMod => {
+                        let packed = scratch.path().join(format!("{id}.kjkmod"));
+                        let bytes = KjkmArchive::pack_dir(&sample_mod(id), Compression::Store);
+                        fs::write(&packed, bytes.unwrap()).unwrap();
+                        packed
+                    }
+                    _ => sample_mod(id),
+                };
+                (*id, kind, path)
+            })
+            .collect();
+        let path = scratch.path().join(format!("{kind:?}.toml"));
+        fs::write(&path, profile(&layers(&mods)).to_toml()).unwrap();
+        let (_, report) = exec_check_with_discovery(&path, OutputFormat::Json, true, &no_install);
+        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        [
+            "status",
+            "power_shapes",
+            "saber_styles",
+            "text_lines",
+            "warnings",
+        ]
+        .map(|key| report[key].clone())
+    };
+    let folders = check(LayerKind::ModFolder);
+    assert_eq!(check(LayerKind::KjkMod), folders, "packed and as folders");
+    let [status, powers, styles, lines, warnings] = &folders;
+    for count in [powers, styles, lines] {
+        assert!(count.as_u64() > Some(0), "{folders:?}");
+    }
+    let warned = warnings.as_array().unwrap();
+    assert!(
+        (warned.iter()).all(|warning| !warning.as_str().unwrap().contains("files found")),
+        "{folders:?}"
+    );
+    assert_eq!(*status == "ok", warned.is_empty(), "{folders:?}");
+}
+
 /// The record files, text lines, power shapes, saber styles and scripts of
 /// each sample mod read the same from its folder and from its packed
 /// archive. Each sample has at least one of them.

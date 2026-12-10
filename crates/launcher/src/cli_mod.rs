@@ -16,6 +16,7 @@ use record::{
 use rules::RuleBook;
 use serde_json::json;
 use sim::combat::mod_powers::{self, Declared, Defined};
+use vfs::kjkm::MAX_ENTRY_UNCOMPRESSED;
 use vfs::profile::{LayerKind, Profile, ProfileLayer};
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Game};
@@ -914,12 +915,7 @@ fn profile_table(loaded: &LoadedProfile) -> impl Fn(&str) -> Defined + '_ {
 
 /// The warning for a mod `id` whose capability `name` (`claimed`) does not
 /// match whether it has `name/*.toml` files (`files`), if they differ.
-fn capability_mismatch(
-    id: &str,
-    name: &str,
-    claimed: bool,
-    files: &[(String, PathBuf)],
-) -> Option<String> {
+fn capability_mismatch(id: &str, name: &str, claimed: bool, files: &[String]) -> Option<String> {
     match (claimed, files.is_empty()) {
         (true, true) => Some(format!(
             "{id}: `capabilities.{name} = true` but no `{name}/*.toml` files found"
@@ -1192,11 +1188,24 @@ fn ui_assets_checked(
     let mut tokens = ui::tokens::UiTokens::embedded().as_ref().clone();
     let mut owners = BTreeMap::new();
     let mut diags = Vec::new();
-    for &(manifest, dir) in mods {
-        let tokens_path = dir.join("ui").join("tokens.json");
-        if tokens_path.is_file() {
-            let json = fs::read_to_string(&tokens_path)
-                .map_err(|e| format!("{}: read {}: {e}", manifest.id, tokens_path.display()))?;
+    // Each mod's source and every file under its `ui/` folder, read once
+    // from a mod folder and a packed mod alike.
+    let sources = mods
+        .iter()
+        .map(|&(manifest, dir)| {
+            let source = record::ModSource::open(dir)?;
+            let files = source.names("ui", "", true)?;
+            Ok((manifest, source, files))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    for (manifest, source, files) in &sources {
+        let tokens_file = files
+            .iter()
+            .find(|rel| rel.eq_ignore_ascii_case("ui/tokens.json"));
+        if let Some(rel) = tokens_file {
+            let json = source
+                .read_to_string(rel, MAX_ENTRY_UNCOMPRESSED as u64)
+                .map_err(|e| format!("{}: read ui/tokens.json: {e}", manifest.id))?;
             tokens
                 .apply_override_json(&manifest.id, &json, &mut owners, &mut diags)
                 .map_err(|e| format!("{}: ui/tokens.json: {e}", manifest.id))?;
@@ -1214,7 +1223,7 @@ fn ui_assets_checked(
         std::collections::BTreeMap::new();
     let mut surface_layout_mods: std::collections::BTreeMap<ui::assets::Surface, Vec<&str>> =
         std::collections::BTreeMap::new();
-    for &(manifest, dir) in mods {
+    for (manifest, source, files) in &sources {
         for surface in ui::assets::Surface::ALL {
             if manifest.replaces.iter().any(|r| r == surface.as_str()) {
                 surface_replacers
@@ -1223,8 +1232,7 @@ fn ui_assets_checked(
                     .push(manifest.id.as_str());
             }
         }
-        let ui_dir = dir.join("ui");
-        if !ui_dir.is_dir() {
+        if files.is_empty() {
             if manifest.capabilities.ui {
                 warnings.push(format!(
                     "{}: `capabilities.ui = true` but no `ui/` folder found",
@@ -1233,15 +1241,12 @@ fn ui_assets_checked(
             }
             continue;
         }
-        let mut toml_files: Vec<PathBuf> = fs::read_dir(&ui_dir)
-            .map_err(|e| format!("{}: read {}: {e}", manifest.id, ui_dir.display()))?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("toml"))
-            .collect();
-        toml_files.sort();
-        for path in toml_files {
-            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+        let layouts = files.iter().filter_map(|rel| {
+            let name = rel.get("ui/".len()..)?;
+            (!name.contains('/') && name.to_ascii_lowercase().ends_with(".toml"))
+                .then_some((rel, name))
+        });
+        for (rel, file_name) in layouts {
             for surface in ui::assets::Surface::ALL {
                 let stem = format!("{}.toml", surface.layout_name());
                 if file_name.eq_ignore_ascii_case(&stem) {
@@ -1251,8 +1256,9 @@ fn ui_assets_checked(
                         .push(manifest.id.as_str());
                 }
             }
-            let text = fs::read_to_string(&path)
-                .map_err(|e| format!("{}: read {}: {e}", manifest.id, path.display()))?;
+            let text = source
+                .read_to_string(rel, MAX_ENTRY_UNCOMPRESSED as u64)
+                .map_err(|e| format!("{}: read {rel}: {e}", manifest.id))?;
             let label = format!("{}/ui/{file_name}", manifest.id);
             ui::layout_files::parse(&label, &text, &layout_tokens)?;
             layout_count += 1;

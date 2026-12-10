@@ -129,6 +129,11 @@ the modules that a mod folder and a packed mod add.
 `record_readers_read_packed_mods` reads the records, text lines, power
 shapes, saber styles and scripts of four sample mods from their folders and
 from packed copies, and checks that both give the same result.
+`mod_check_reads_packed_powers_styles_and_text` runs `kjk mod check
+--strict` on a profile of two sample mods with power shapes, a lightsaber
+style, text lines and UI files. It runs once with the mods as folders and
+once packed, and checks that both reports give the same status, counts and
+warnings, with `--features rig`.
 `quests_read_from_a_packed_mod` merges a mod's `records/quests.rec.toml`
 into the game's journal, once from the mod's folder and once from its
 packed archive. Both journals hold the game's quest and the mod's quest.

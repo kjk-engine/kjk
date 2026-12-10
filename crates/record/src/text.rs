@@ -17,7 +17,7 @@
 //! The text is stored as bytes in the talk table's code page.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use fmt_odyssey::text::CodePage;
 use fmt_odyssey::tlk::{LENT_FLAG, TEXT_PRESENT, TlkEntry};
@@ -78,10 +78,10 @@ pub fn text_key(value: &str) -> Option<(&str, &str)> {
     (id_valid && valid_key(key)).then_some((id, key))
 }
 
-/// The `text/*.toml` files of the mod folder `mod_dir`, as `(relative
-/// path, full path)` pairs sorted by name.
-pub fn text_files(mod_dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    toml_files(mod_dir, "text")
+/// The `text/*.toml` files of the mod at `mod_root` (a mod folder or a
+/// packed mod), by their paths inside the mod, sorted by name.
+pub fn text_files(mod_root: &Path) -> Result<Vec<String>, String> {
+    toml_files(mod_root, "text")
 }
 
 /// The lines of one text file's TOML, added by the mod `by`. `display`
