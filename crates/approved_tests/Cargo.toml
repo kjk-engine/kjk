@@ -116,5 +116,11 @@ required-features = ["wasm"]
 name = "mod_predicted_motion_abi_v5"
 required-features = ["wasm"]
 
+# The kjk Studio port's baseline probes, run by hand
+# (docs/pr767-port/tools/record-baselines.sh), never in CI.
+[[test]]
+name = "studio_baselines"
+required-features = ["rig"]
+
 [lints]
 workspace = true

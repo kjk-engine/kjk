@@ -89,6 +89,13 @@ added on 2026-12-05 for https://github.com/kjk-engine/kjk/issues/1052.
 David approved it on 2026-12-05. Its checks `accel_pad_sphere_set_by_script`
 and `accel_pad_old_snapshot` were proposed on 2026-12-05 for the same issue
 and await approval.
+`studio_baselines::profile_digests` was proposed on 2026-12-10 for the kjk
+Studio port and awaits approval. It is a baseline probe, not a scenario. It
+needs `--features rig`, it is ignored by a normal run, and it asserts nothing.
+It rebuilds the fixtures of `phase3_handshake` and prints the profile digest
+of each one. The port's scripts `docs/pr767-port/tools/record-baselines.sh`
+and `compare-baselines.sh` (in the main checkout) run it and compare its lines
+with the digests recorded on the port's base commit.
 The battle music probe "a blow stamped ahead of the clock: none" and the event
 clock probes (issue 864, https://github.com/kjk-engine/kjk/issues/864) were
 proposed 2026-11-29 and await approval. They are not approved tests, and they
