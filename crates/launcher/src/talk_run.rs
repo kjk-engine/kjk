@@ -1,8 +1,11 @@
 //! A module stepped headless for one player with its conversations
 //! running, the player answering each offer (`kjk dialogue run`, the
 //! conversation sweeps), and `kjk try-conversation`, which the level
-//! editor's conversation window runs. It is in every build of kjk, the
-//! player's too.
+//! editor's conversation window runs.
+//!
+//! These commands exist only in builds with the `editor_tools` feature.
+//! The `probes` feature, on by default, turns `editor_tools` on. The
+//! player's kjk is built without either, so it has none of them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
@@ -52,7 +55,8 @@ pub struct Run {
 /// the reply's place among those offered, from 1), and the conversations
 /// that held the world (S1: while it was held, a party one or one the
 /// player stood in).
-// The player's build reads only the world and the names.
+// A build with `editor_tools` but without `probes` reads only the world
+// and the names.
 #[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(crate) struct Played {
     pub world: sim::SimWorld,
@@ -75,7 +79,8 @@ pub(crate) fn play(installer: &Installer, module: &str, run: &Run) -> Result<Pla
 
 /// A step of a run (`play_watched`): its sim ms at the end and its length
 /// (ms), the snapshot it made, the world it left and the level.
-// The player's build reads only the world and the names.
+// A build with `editor_tools` but without `probes` reads only the world
+// and the names.
 #[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(crate) struct Step<'a> {
     pub now: u64,

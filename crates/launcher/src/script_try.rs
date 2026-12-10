@@ -2,8 +2,11 @@
 //! headless, for an object or the player, then stepped on, and what
 //! happened from the run on printed: the trace, conversation lines, faults
 //! and the scripts named but missing. The level editor's Try runs it
-//! (`docs/LEVEL-EDIT.md`), so it is in every build of kjk, the player's
-//! too.
+//! (`docs/LEVEL-EDIT.md`).
+//!
+//! The command exists only in builds with the `editor_tools` feature. The
+//! `probes` feature, on by default, turns `editor_tools` on. The player's
+//! kjk is built without either, so it has no `try-script`.
 //!
 //! The script is read through the module's layers, as the game would read
 //! it: the module's own archives and the install's shared ones. It is added to the module's
