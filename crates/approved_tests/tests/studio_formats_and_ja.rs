@@ -903,3 +903,111 @@ fn ja_light_grid_unbounded_world() {
     let (_, huge) = grid_layout([1.0; 3], [0.0; 3], [1e20; 3]);
     assert_eq!(huge, [i64::MAX as usize; 3]);
 }
+
+/// Static models placed in a Jedi Academy level (`asset_ja::level`, finding
+/// 41 of the PR #767 review, proposed 2026-12-10, awaiting approval), on a
+/// level the test makes with one model of one tilted triangle. No installs.
+///
+/// The level places the model three times: as it is, mirrored by a scale of
+/// -1 along its up axis, and stretched by a scale of 4 along its forward
+/// axis. Each placed triangle's normals are at right angles to it. The
+/// stretched model's normals used to lean along the stretch. Each placed
+/// triangle faces the way its normals point. The mirrored model's triangle
+/// used to face away from them.
+///
+/// Three more of the level's static models are left out: one whose origin
+/// is no number, one whose scale along an axis is 0, and one whose height
+/// for its light is infinite. They used to be placed, the first with
+/// corners at no number and the second flat.
+#[test]
+fn ja_static_models_placed() {
+    use asset_ja::level::{Paint, level};
+    use fmt_ja::bsp::{Bsp, Entity, Model};
+    use fmt_ja::md3::{Md3, Surface};
+    let entity = |pairs: &[(&str, &str)]| {
+        Entity(
+            (pairs.iter())
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+        )
+    };
+    let placed = |more: &[(&str, &str)]| {
+        let mut pairs = vec![
+            ("classname", "misc_model_static"),
+            ("model", "models/t.md3"),
+        ];
+        pairs.extend_from_slice(more);
+        entity(&pairs)
+    };
+    let bsp = Bsp {
+        models: vec![Model {
+            min: [-512.0; 3],
+            max: [512.0; 3],
+            surfaces: (0, 0),
+            brushes: (0, 0),
+        }],
+        entities: vec![
+            entity(&[("classname", "worldspawn")]),
+            placed(&[("origin", "0 0 0")]),
+            placed(&[("origin", "100 0 0"), ("modelscale_vec", "1 1 -1")]),
+            placed(&[("origin", "200 0 0"), ("modelscale_vec", "4 1 1")]),
+            placed(&[("origin", "nan 0 0")]),
+            placed(&[("origin", "300 0 0"), ("modelscale_vec", "1 0 1")]),
+            placed(&[("origin", "400 0 0"), ("zoffset", "inf")]),
+        ],
+        ..Bsp::default()
+    };
+    // A triangle on the plane x + z = 0.
+    let md3 = |_: &str| {
+        Some(Md3 {
+            name: "t".to_string(),
+            surfaces: vec![Surface {
+                name: "t".to_string(),
+                shaders: vec!["textures/probe/t".to_string()],
+                positions: vec![[0.0, 0.0, 0.0], [16.0, 0.0, -16.0], [0.0, 16.0, 0.0]],
+                normals: vec![
+                    [
+                        std::f32::consts::FRAC_1_SQRT_2,
+                        0.0,
+                        std::f32::consts::FRAC_1_SQRT_2
+                    ];
+                    3
+                ],
+                uvs: vec![[0.0, 0.0]; 3],
+                triangles: vec![[0, 1, 2]],
+            }],
+        })
+    };
+    let made = level("probe", &bsp, &md3, &Paint::Shaders);
+    assert_eq!(
+        (made.tally.static_models, made.tally.static_missing),
+        (3, 3)
+    );
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // For each triangle: the cosine between its face's normal, worked out
+    // from its corners as they are wound, and its first corner's normal.
+    let facing: Vec<f32> = (made.model.meshes.iter())
+        .flat_map(|mesh| {
+            mesh.indices.chunks(3).map(|corners| {
+                let [a, b, c] = [0, 1, 2].map(|i| mesh.positions[corners[i] as usize]);
+                let (u, v) = (sub(b, a), sub(c, a));
+                let face = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                let normal = mesh.normals[corners[0] as usize];
+                dot(face, normal) / (dot(face, face) * dot(normal, normal)).sqrt()
+            })
+        })
+        .collect();
+    assert_eq!(facing.len(), 3, "{facing:?}");
+    let first = facing[0].signum();
+    assert!(
+        facing
+            .iter()
+            .all(|cosine| (cosine * first - 1.0).abs() < 1e-4),
+        "{facing:?}"
+    );
+}

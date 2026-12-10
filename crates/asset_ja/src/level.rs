@@ -500,11 +500,19 @@ fn start(bsp: &Bsp) -> Option<([f32; 3], [f32; 2])> {
 }
 
 /// A static model's entity: where it stands (units), its three axes
-/// (forward, left and up), each as long as the model's scale along it, and
-/// where its light is read.
+/// (forward, left and up), each as long as the model's scale along it, the
+/// axes its normals are turned by, whether it is mirrored, and where its
+/// light is read.
 struct Stand {
     origin: [f32; 3],
     axes: [[f32; 3]; 3],
+    /// The axes of unit length, each divided by the model's scale along it:
+    /// the inverse transpose of `axes`, which keeps a normal at right angles
+    /// to its surface when the scale differs along the axes.
+    normal_axes: [[f32; 3]; 3],
+    /// Whether the scales along the three axes multiply to less than 0. A
+    /// mirrored model's triangles are wound the other way round.
+    mirrored: bool,
     light_at: [f32; 3],
 }
 
@@ -512,34 +520,57 @@ impl Stand {
     /// From the entity's `origin`, its `angles` (pitch, yaw and roll, in
     /// degrees) or its `angle` (yaw alone), its `modelscale` (else its
     /// `modelscale_vec`, else 1) and its `zoffset`.
+    ///
+    /// None when one of these is not a finite number, or when the scale
+    /// along an axis is 0, which would flatten the model. Such a model was
+    /// placed with its corners at no number, or flat with normals of no
+    /// length.
     fn of(entity: &Entity) -> Option<Stand> {
         let number = |key: &str| entity.get(key)?.trim().parse::<f32>().ok();
-        let origin = entity.vector("origin")?;
+        let finite = |v: [f32; 3]| v.iter().all(|part| part.is_finite());
+        let origin = entity.vector("origin").filter(|v| finite(*v))?;
         let yaw = number("angle").unwrap_or(0.0);
         let angles = entity.vector("angles").unwrap_or([0.0, yaw, 0.0]);
         let scale = match number("modelscale") {
             Some(scale) if scale != 0.0 => [scale; 3],
             _ => entity.vector("modelscale_vec").unwrap_or([1.0; 3]),
         };
+        let zoffset = number("zoffset").unwrap_or(0.0);
+        if !finite(angles) || !finite(scale) || scale.contains(&0.0) || !zoffset.is_finite() {
+            return None;
+        }
         let (forward, right, up) = collision::trig::angle_vectors(angles);
         let axes = [forward, right.map(|part| -part), up];
         Some(Stand {
             origin,
             axes: std::array::from_fn(|axis| axes[axis].map(|part| part * scale[axis])),
-            light_at: [
-                origin[0],
-                origin[1],
-                origin[2] + number("zoffset").unwrap_or(0.0) + 1.0,
-            ],
+            normal_axes: std::array::from_fn(|axis| axes[axis].map(|part| part / scale[axis])),
+            mirrored: scale.iter().product::<f32>() < 0.0,
+            light_at: [origin[0], origin[1], origin[2] + zoffset + 1.0],
         })
     }
 
     /// A vector of the model along the level's axes.
     fn turned(&self, v: [f32; 3]) -> [f32; 3] {
-        std::array::from_fn(|part| {
-            v[0] * self.axes[0][part] + v[1] * self.axes[1][part] + v[2] * self.axes[2][part]
-        })
+        along(&self.axes, v)
     }
+
+    /// A normal of the model along the level's axes, of unit length when it
+    /// has any.
+    fn turned_normal(&self, v: [f32; 3]) -> [f32; 3] {
+        let normal = along(&self.normal_axes, v);
+        let length = normal.iter().map(|part| part * part).sum::<f32>().sqrt();
+        if length > 0.0 {
+            normal.map(|part| part / length)
+        } else {
+            normal
+        }
+    }
+}
+
+/// `v` along the axes `axes`.
+fn along(axes: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|part| v[0] * axes[0][part] + v[1] * axes[1][part] + v[2] * axes[2][part])
 }
 
 /// A triangle as the pieces a paint makes of it, each with the model it
@@ -570,22 +601,27 @@ fn place(
         let corner = |index: u32| {
             let at = index as usize;
             let position = stand.turned(surface.positions[at]);
-            let normal = stand.turned(surface.normals[at]);
-            let length = normal.iter().map(|part| part * part).sum::<f32>().sqrt();
+            // The normal is turned by the inverse transpose, and lit at
+            // unit length. It used to be turned as a place is, so a model
+            // scaled more along one axis had its normals lean that way,
+            // and a scaled model was lit as many times more as its scale.
+            let normal = stand.turned_normal(surface.normals[at]);
             Corner {
                 position: std::array::from_fn(|axis| stand.origin[axis] + position[axis]),
-                normal: if length > 0.0 {
-                    normal.map(|part| part / length)
-                } else {
-                    normal
-                },
+                normal,
                 st: surface.uvs[at],
                 color: light.shade(normal),
             }
         };
-        // The file winds a triangle clockwise seen from its front.
+        // The file winds a triangle clockwise seen from its front. A
+        // mirrored model's front is on the other side, so its triangles are
+        // taken as they are wound. They used to face away from the player.
         for &[a, b, c] in &surface.triangles {
-            let corners = [corner(a), corner(c), corner(b)];
+            let corners = if stand.mirrored {
+                [corner(a), corner(b), corner(c)]
+            } else {
+                [corner(a), corner(c), corner(b)]
+            };
             let pieces = match paint {
                 Some((_, pieces)) => pieces(corners),
                 None => vec![(0, corners)],
