@@ -107,7 +107,8 @@ pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
         });
     }
     // Only a player's game keeps its seat's token for the next start.
-    let player = kjk_game::crash::PlayerRun::of(args.headless, args.cmds.as_deref().unwrap_or(""));
+    let player =
+        kjk_game::crash::PlayerRun::of(args.headless, args.cmds.as_deref().unwrap_or(""), false);
     let spec = JoinSpec {
         host: &args.host,
         name: &args.name,

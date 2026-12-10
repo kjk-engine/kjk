@@ -168,7 +168,11 @@ pub fn run(options: RunOptions) -> AppExit {
     };
     eprintln!("run folder: {}", folder.display());
     crate::crash::install_hook(folder.clone(), crate::crash::facts());
-    let player = crate::crash::PlayerRun::of(options.headless, &options.script);
+    let player = crate::crash::PlayerRun::of(
+        options.headless,
+        &options.script,
+        options.tool_window.is_some(),
+    );
     let mut backup = None;
     if player.0 {
         crate::crash::mark(&folder, crate::crash::PLAYER);
@@ -540,7 +544,9 @@ pub fn run(options: RunOptions) -> AppExit {
     let exit = app.run();
     crate::crash::stop_watchdog();
     crate::crash::mark(&folder, crate::crash::ENDED);
-    if !options.headless && exit.is_success() {
+    // A tool's window opens windowed and never tries the player's display
+    // settings, so it cannot tell whether a display on trial works.
+    if !options.headless && options.tool_window.is_none() && exit.is_success() {
         crate::display::ended_well();
     }
     if let Ok(games) = games.join() {
