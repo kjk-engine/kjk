@@ -2860,10 +2860,11 @@ impl<'t> Spawner<'t> {
                         emissive_handle,
                         emissive_strength,
                         height_handle,
-                        parallax_depth,
+                        parallax,
                         remaster_water,
                         remaster_hf_density,
                         remaster_hf_y,
+                        paint,
                     ) = if let Some(ref look) = self.remaster {
                         let em = texture.and_then(|name| {
                             let companion = format!("{}_e", name.to_ascii_lowercase());
@@ -2882,13 +2883,19 @@ impl<'t> Spawner<'t> {
                             em,
                             look.emissive_strength,
                             height,
-                            look.parallax_depth,
+                            Vec4::new(
+                                look.parallax_depth,
+                                look.parallax_shadow,
+                                look.parallax_fade[0],
+                                look.parallax_fade[1],
+                            ),
                             w,
                             look.height_fog_density,
                             look.height_fog_floor_y,
+                            look.paint,
                         )
                     } else {
-                        (None, 0.0, None, 0.0, 0.0, 0.0, 0.0)
+                        (None, 0.0, None, Vec4::ZERO, 0.0, 0.0, 0.0, Vec4::ZERO)
                     };
                     let diffuse_handle = if enhanced && surface == Surface::Cutout {
                         cutout_diffuse.clone().or_else(|| handle(texture))
@@ -2909,9 +2916,10 @@ impl<'t> Spawner<'t> {
                     .linear_lightmap(linear_lightmap)
                     .bump_map(bump_handle, bump_is_normal, bump_scale)
                     .pbr_rm(rm_handle)
+                    .paint(paint)
                     .dir_lightmap(dir_handle)
                     .emissive_map(emissive_handle, emissive_strength)
-                    .height_map(height_handle, parallax_depth)
+                    .height_map(height_handle, parallax)
                     .remaster_params(remaster_water, remaster_hf_density, remaster_hf_y)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
                     .opaque_water(

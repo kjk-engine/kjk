@@ -51,8 +51,15 @@ struct OdysseyParams {
     // vertex colours hold the room's light (`particle_light.rs`), else 0.
     glow: vec4<f32>,
     remaster: vec4<f32>,
-    // x: how deep the black of the height map lies, in metres.
+    // x: how deep the black of the height map lies, in metres. y: how dark
+    // its self-shadowing is (0 for none). z, w: where it starts to fade
+    // with distance and where it is gone, in metres.
     parallax: vec4<f32>,
+    // Where the `_rm` map's alpha is under 1, the paint there
+    // (`material::OdysseyParams::paint`): x the clear coat's strength, y its
+    // roughness, z what is added to the roughness under it, w how bright
+    // the lights' highlights on the coat are.
+    paint: vec4<f32>,
 }
 
 // What changes every frame, over a material's own values
@@ -2401,8 +2408,33 @@ fn derive_pbr(base_rgb: vec3<f32>, texel_a: f32, rm_texel: vec4<f32>) -> PbrProp
     return PbrProps(roughness, metalness, f0, cavity, shiny);
 }
 
-// Cook-Torrance GGX microfacet specular term including NdotL cosine factor.
+// A painted texel's clear coat (`params.paint`): x its share, y its
+// roughness, z how bright the lights' highlights on it are. Zero off the
+// paint.
+var<private> coat: vec3<f32>;
+
+const COAT_F0: f32 = 0.04;
+// The light fittings are lamps, not points: on a coat smoother than this
+// their highlight would shrink under a pixel.
+const COAT_LIGHT_ROUGH: f32 = 0.16;
+// How strongly a full coat asks the SSR pass to reflect (`ssr.wesl`).
+const COAT_SSR: f32 = 0.55;
+
+// The paint's specular, with its clear coat over it when the texel has
+// one.
 fn ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
+    var spec = ggx_lobe(n, v, l, roughness, f0);
+    if coat.x > 0.0 {
+        let omv = 1.0 - max(dot(n, v), 0.0);
+        let omv2 = omv * omv;
+        let coat_f = COAT_F0 + (1.0 - COAT_F0) * (omv2 * omv2 * omv);
+        spec = spec * (1.0 - coat.x * coat_f) + ggx_lobe(n, v, l, max(coat.y, COAT_LIGHT_ROUGH), vec3<f32>(COAT_F0)) * (coat.x * coat.z);
+    }
+    return spec;
+}
+
+// Cook-Torrance GGX microfacet specular term including NdotL cosine factor.
+fn ggx_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f32>) -> vec3<f32> {
     let ndotl = max(dot(n, l), 0.0);
     if ndotl <= 1e-4 {
         return vec3<f32>(0.0);
@@ -2434,10 +2466,10 @@ fn ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f
 // more at a slant, where the ray crosses more texels.
 const PARALLAX_MIN_STEPS: f32 = 8.0;
 const PARALLAX_MAX_STEPS: f32 = 32.0;
-// Past these distances (metres) the effect fades out, so that the far
-// hull does not swim under the steps as the camera moves.
-const PARALLAX_FADE_NEAR: f32 = 30.0;
-const PARALLAX_FADE_FAR: f32 = 70.0;
+// A deep map crossed over many texels takes up to PARALLAX_DEEP_STEPS, so
+// that no step passes over a rim's corner (one step per this many texels).
+const PARALLAX_TEXELS_PER_STEP: f32 = 1.5;
+const PARALLAX_DEEP_STEPS: f32 = 96.0;
 // Under this cosine between the view and the surface the effect fades out,
 // where the ray would cross the texture too far to stay put.
 const PARALLAX_GRAZE_LOW: f32 = 0.08;
@@ -2446,6 +2478,49 @@ const PARALLAX_SURFACE: f32 = 128.0 / 255.0;
 // How far above the surface the march begins, as a share of the depth:
 // the height of a raised plate up to 160 of 255.
 const PARALLAX_RAISE: f32 = 0.25;
+// What `parallax_steepness` counts as a wall. A wall shows the texture
+// blurred by this many mips and darkened from its top to its foot.
+const PARALLAX_WALL_MIP: f32 = 1.0;
+const PARALLAX_WALL_AREA_MIP: f32 = 3.0;
+const PARALLAX_WALL_DEEP: f32 = 0.03;
+const PARALLAX_WALL_LOW: f32 = 1.0;
+const PARALLAX_WALL_HIGH: f32 = 3.0;
+const PARALLAX_WALL_BLUR: f32 = 4.0;
+const PARALLAX_WALL_TOP: f32 = 0.55;
+const PARALLAX_WALL_FLOOR: f32 = 0.2;
+// How far inside a recess, from the foot of its far wall, the wall reads
+// its colour when the bottom of the range lies past that wall.
+const PARALLAX_WALL_FOOT_TEXELS: f32 = 3.0;
+// Secant steps between the last layer above the height map and the first
+// under it, so that a deep map does not show the layers as terraces.
+const PARALLAX_REFINE: u32 = 3u;
+
+// The self-shadow's march toward the light, and how steeply a raised edge
+// must stand over the ray to shade it fully. An edge lower than the bias or
+// nearer than the near limit (metres) casts nothing, so that the texture's
+// grain does not speckle flat plates. A light this close to grazing casts
+// nothing either: its march would cross the texture too far.
+const PARALLAX_SHADOW_STEPS: f32 = 12.0;
+const PARALLAX_SHADOW_SOFT: f32 = 6.0;
+const PARALLAX_SHADOW_BIAS: f32 = 0.002;
+const PARALLAX_SHADOW_NEAR: f32 = 0.015;
+const PARALLAX_SHADOW_GRAZE_LOW: f32 = 0.15;
+const PARALLAX_SHADOW_GRAZE_HIGH: f32 = 0.35;
+// On a wall the march reads the height map this many times coarser, so
+// that the rim's texel steps do not cut the shadow into teeth.
+const PARALLAX_SHADOW_WALL_BLUR: f32 = 4.0;
+
+// Where `parallax_uv` met the height map: its UVs, its depth as a share of
+// `params.parallax.x` and the fade (in w), and the surface's UV gradients
+// and normal for `parallax_shadow`. A fade of 0 marks no hit.
+var<private> parallax_hit: vec4<f32>;
+var<private> parallax_grad_u: vec3<f32>;
+var<private> parallax_grad_v: vec3<f32>;
+var<private> parallax_normal: vec3<f32>;
+var<private> parallax_duv: vec4<f32>;
+// How much the hit lies on a steep wall of the height map (0 to 1), whose
+// colour is the rim's texels stretched down it.
+var<private> parallax_wall: f32;
 
 fn parallax_depth_at(uv: vec2<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> f32 {
     let h = textureSampleGrad(height_texture, base_sampler, uv, duv1, duv2).r;
@@ -2477,7 +2552,7 @@ fn parallax_uv(
     var n = face * inverseSqrt(face_len2);
     n = select(n, -n, dot(n, v) < 0.0);
     let ndotv = dot(n, v);
-    let fade = (1.0 - smoothstep(PARALLAX_FADE_NEAR, PARALLAX_FADE_FAR, dist))
+    let fade = (1.0 - smoothstep(params.parallax.z, params.parallax.w, dist))
         * smoothstep(PARALLAX_GRAZE_LOW, PARALLAX_GRAZE_HIGH, ndotv);
     if fade <= 0.001 {
         return uv;
@@ -2491,20 +2566,122 @@ fn parallax_uv(
     let grad_u = (dp2perp * duv1.x + dp1perp * duv2.x) / det;
     let grad_v = (dp2perp * duv1.y + dp1perp * duv2.y) / det;
     let shift = -(params.parallax.x * fade / ndotv) * vec2<f32>(dot(grad_u, v), dot(grad_v, v));
-    let count = u32(mix(PARALLAX_MAX_STEPS, PARALLAX_MIN_STEPS, ndotv));
+    let crossed = length(shift * vec2<f32>(textureDimensions(height_texture))) * (1.0 + PARALLAX_RAISE);
+    let count = u32(clamp(
+        max(mix(PARALLAX_MAX_STEPS, PARALLAX_MIN_STEPS, ndotv), crossed / PARALLAX_TEXELS_PER_STEP),
+        PARALLAX_MIN_STEPS,
+        PARALLAX_DEEP_STEPS,
+    ));
     let layer = (1.0 + PARALLAX_RAISE) / f32(count);
+    parallax_grad_u = grad_u;
+    parallax_grad_v = grad_v;
+    parallax_normal = n;
+    parallax_duv = vec4<f32>(duv1, duv2);
     var ray = -PARALLAX_RAISE;
     var gap = parallax_depth_at(uv + shift * ray, duv1, duv2) - ray;
     for (var i = 0u; i < count; i = i + 1u) {
         let next_ray = ray + layer;
         let next_gap = parallax_depth_at(uv + shift * next_ray, duv1, duv2) - next_ray;
         if next_gap <= 0.0 {
-            return uv + shift * (ray + layer * gap / max(gap - next_gap, 1e-5));
+            var above = ray;
+            var above_gap = gap;
+            var below = next_ray;
+            var below_gap = next_gap;
+            for (var k = 0u; k < PARALLAX_REFINE; k = k + 1u) {
+                let mid = above + (below - above) * above_gap / max(above_gap - below_gap, 1e-5);
+                let mid_gap = parallax_depth_at(uv + shift * mid, duv1, duv2) - mid;
+                if mid_gap > 0.0 {
+                    above = mid;
+                    above_gap = mid_gap;
+                } else {
+                    below = mid;
+                    below_gap = mid_gap;
+                }
+            }
+            let hit = above + (below - above) * above_gap / max(above_gap - below_gap, 1e-5);
+            parallax_hit = vec4<f32>(uv + shift * hit, hit, fade);
+            parallax_wall = parallax_steepness(parallax_hit.xy, grad_u, grad_v) * fade;
+            // A wall hit reads every texture where the ray reaches the
+            // bottom of the range, which moves with each pixel, instead of
+            // the rim's few texels stretched down the wall. In a recess
+            // shallower than the range, that point lies past the far wall on
+            // the plate beyond, so there the wall reads the recess just short
+            // of its foot instead.
+            let far = uv + shift;
+            let dims = vec2<f32>(textureDimensions(height_texture));
+            let toward = shift * dims;
+            let back = toward * inverseSqrt(max(dot(toward, toward), 1e-8)) / dims;
+            let foot = parallax_hit.xy - back * PARALLAX_WALL_FOOT_TEXELS;
+            let past = smoothstep(0.0, 0.1, hit - parallax_depth_level(far, PARALLAX_WALL_MIP));
+            return mix(parallax_hit.xy, mix(far, foot, past), parallax_wall);
         }
         ray = next_ray;
         gap = next_gap;
     }
-    return uv + shift;
+    parallax_hit = vec4<f32>(uv + shift, 1.0, fade);
+    return parallax_hit.xy;
+}
+
+// How much `uv` lies on a wall of the height map, from 0 to 1: a slope
+// steeper than PARALLAX_WALL_LOW to PARALLAX_WALL_HIGH (metres of drop per
+// metre along the surface) on the map's mip PARALLAX_WALL_MIP, where the map
+// averaged over PARALLAX_WALL_AREA_MIP lies deeper than PARALLAX_WALL_DEEP.
+// A seam or a greeble is too narrow to sink that average, so it stays
+// plate. Both read mips, which change smoothly as `uv` slides along an edge.
+fn parallax_steepness(uv: vec2<f32>, grad_u: vec3<f32>, grad_v: vec3<f32>) -> f32 {
+    let step = exp2(PARALLAX_WALL_MIP) / vec2<f32>(textureDimensions(height_texture));
+    let east = parallax_depth_level(uv + vec2<f32>(step.x, 0.0), PARALLAX_WALL_MIP);
+    let west = parallax_depth_level(uv - vec2<f32>(step.x, 0.0), PARALLAX_WALL_MIP);
+    let north = parallax_depth_level(uv + vec2<f32>(0.0, step.y), PARALLAX_WALL_MIP);
+    let south = parallax_depth_level(uv - vec2<f32>(0.0, step.y), PARALLAX_WALL_MIP);
+    let metres = 2.0 * step / max(vec2<f32>(length(grad_u), length(grad_v)), vec2<f32>(1e-6));
+    let slope = length(vec2<f32>(east - west, north - south) * params.parallax.x / metres);
+    let area = parallax_depth_level(uv, PARALLAX_WALL_AREA_MIP) * params.parallax.x;
+    return smoothstep(PARALLAX_WALL_LOW, PARALLAX_WALL_HIGH, slope)
+        * smoothstep(PARALLAX_WALL_DEEP, PARALLAX_WALL_DEEP + 0.02, area);
+}
+
+fn parallax_depth_level(uv: vec2<f32>, level: f32) -> f32 {
+    let h = textureSampleLevel(height_texture, base_sampler, uv, level).r;
+    return clamp((PARALLAX_SURFACE - h) / PARALLAX_SURFACE, -PARALLAX_RAISE, 1.0);
+}
+
+// The colour of a wall hit: the texture blurred over PARALLAX_WALL_BLUR
+// mips, so the rim's texels do not streak, and darker the deeper it lies.
+fn parallax_wall_colour(colour: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let blurred = textureSampleBias(base_texture, base_sampler, uv, view.mip_bias + PARALLAX_WALL_BLUR).rgb;
+    let lit = mix(PARALLAX_WALL_TOP, PARALLAX_WALL_FLOOR, clamp(parallax_hit.z, 0.0, 1.0));
+    return mix(colour, blurred * lit, parallax_wall);
+}
+
+// How much of the light from `light` reaches the point `parallax_uv` found,
+// past the raised parts of the height map between it and the light: 1 in
+// the open, darker where an edge stands over the ray, softer the farther
+// the edge is.
+fn parallax_shadow(light: vec3<f32>) -> f32 {
+    let fade = parallax_hit.w;
+    let ndotl = dot(parallax_normal, light);
+    let strength = params.parallax.y * fade * (1.0 - parallax_wall)
+        * smoothstep(PARALLAX_SHADOW_GRAZE_LOW, PARALLAX_SHADOW_GRAZE_HIGH, ndotl);
+    if strength <= 0.001 {
+        return 1.0;
+    }
+    let rise = ndotl;
+    let bias = PARALLAX_SHADOW_BIAS / params.parallax.x;
+    let near = PARALLAX_SHADOW_NEAR / params.parallax.x;
+    let reach = parallax_hit.z + PARALLAX_RAISE;
+    let shift = (params.parallax.x * fade / rise)
+        * vec2<f32>(dot(parallax_grad_u, light), dot(parallax_grad_v, light));
+    let layer = reach / PARALLAX_SHADOW_STEPS;
+    let duv = parallax_duv * mix(1.0, PARALLAX_SHADOW_WALL_BLUR, parallax_wall);
+    var blocked = 0.0;
+    for (var i = 1.0; i <= PARALLAX_SHADOW_STEPS; i = i + 1.0) {
+        let up = layer * i;
+        let over = parallax_hit.z - up - parallax_depth_at(parallax_hit.xy + shift * up, duv.xy, duv.zw);
+        blocked = max(blocked, (over - bias) / max(up, near));
+    }
+    let lit = 1.0 - clamp(blocked * PARALLAX_SHADOW_SOFT * rise, 0.0, 1.0);
+    return mix(1.0, lit, strength);
 }
 
 fn compute_shading_normal(
@@ -4394,6 +4571,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     // frame shown. The lightmap and the env map take none: they are soft
     // light, not the surface's detail.
     var texel = textureSampleBias(base_texture, base_sampler, uv, view.mip_bias);
+@if(HAS_HEIGHT_MAP) {
+    if parallax_wall > 0.001 {
+        texel = vec4<f32>(parallax_wall_colour(texel.rgb, uv), texel.a);
+    }
+}
     // A texture without alpha (DXT1 kept in blocks): its transparent texel
     // is opaque black, as the games drew DXT1.
     if (params.flags & OPAQUE_TEXTURE) != 0u {
@@ -4547,10 +4729,20 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 }
         if (params.flags & HAS_NORMAL_MAP) != 0u {
             bump_texel = textureSampleBias(bump_normal_texture, base_sampler, uv, view.mip_bias);
+@if(HAS_HEIGHT_MAP) {
+            // A wall's normals are the rim's stretched like its colour.
+            bump_texel = mix(bump_texel, vec4<f32>(0.5, 0.5, 1.0, 1.0), parallax_wall);
+}
         }
 @if(HAS_PBR_RM_TEX) {
         if (params.flags & HAS_PBR_RM) != 0u {
             rm_texel = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias);
+@if(HAS_HEIGHT_MAP) {
+            if parallax_wall > 0.001 {
+                let wall_rm = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias + PARALLAX_WALL_BLUR);
+                rm_texel = mix(rm_texel, wall_rm, parallax_wall);
+            }
+}
         }
 }
     }
@@ -4640,6 +4832,18 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 @if(ENHANCED_LIGHTING) {
     if pbr_on {
         pbr = derive_pbr(base.rgb, texel.a, rm_texel);
+@if(HAS_PBR_RM_TEX) {
+        if params.paint.x > 0.0 && (params.flags & HAS_PBR_RM) != 0u {
+            let normal_px = length(fwidth(shade_normal));
+            let coat_share = 1.0 - rm_texel.a;
+            if coat_share > 0.004 {
+                pbr.roughness = min(pbr.roughness + params.paint.z * coat_share, 1.0);
+                // A bumpy patch smaller than a pixel widens the coat's mirror.
+                let coat_rough = min(sqrt(params.paint.y * params.paint.y + 0.5 * normal_px * normal_px), 0.6);
+                coat = vec3<f32>(params.paint.x * coat_share, coat_rough, params.paint.w);
+            }
+        }
+}
         if params.remaster.x > 0.001 && (params.flags & ROOM) != 0u && geom_normal.y > 0.85 {
             // Keep rainwater puddles on walkable deck/plaza elevation, never down in the pit abyss.
             let deck_band = select(1.0, 1.0 - smoothstep(0.9, 2.0, abs(in.world_position.y - params.remaster.w)), params.remaster.z > 0.001);
@@ -5620,6 +5824,23 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 }
     }
 }
+    // The height map's raised parts shade the baked light from its main
+    // direction: the sun where it reaches, else the directional lightmap's.
+    var parallax_vis = 1.0;
+@if(HAS_HEIGHT_MAP) {
+    if enhanced && raw_has_normal && !water {
+        var light_dir = dom_dir;
+        var light_weight = select(0.0, clamp(dir_str * 1.2, 0.0, 1.0), dir_str > 0.12);
+        if probe_list.sun_way.w > 0.5 {
+            let sun_t = select(1.0, smoothstep(0.02, 0.28, lightmap_texel.a), (params.flags & HAS_LIGHTMAP) != 0u);
+            light_dir = safe_normalize(mix(light_dir, probe_list.sun_way.xyz, sun_t), probe_list.sun_way.xyz);
+            light_weight = mix(light_weight, 1.0, sun_t);
+        }
+        if light_weight > 0.01 {
+            parallax_vis = mix(1.0, parallax_shadow(light_dir), light_weight);
+        }
+    }
+}
     if enhanced && !water && !opaque_water {
         // The colour so far is the games' own, worked out on stored values
         // and stopped at 1. A fight's lights are added to it as linear
@@ -5629,11 +5850,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         // light would. A fragment that no fight's light reaches keeps its
         // stored colour bit for bit.
         var extra = vec3<f32>(0.0);
-        let hdr_over = (baked_over + hybrid_over) * contact_vis;
-        pbr_spec = pbr_spec * contact_vis;
-        if contact_vis < 0.999 {
+        let surface_vis = contact_vis * parallax_vis;
+        let hdr_over = (baked_over + hybrid_over) * surface_vis;
+        pbr_spec = pbr_spec * surface_vis;
+        if surface_vis < 0.999 {
             let keep_glow = min(self_lit, colour);
-            let cs_gamma = pow(max(contact_vis, 1e-4), 1.0 / 2.2);
+            let cs_gamma = pow(max(surface_vis, 1e-4), 1.0 / 2.2);
             colour = keep_glow + (colour - keep_glow) * mix(1.0, cs_gamma, 0.78);
         }
         let combat_diffuse = select(1.0, (1.0 - pbr.metalness * 0.35) * pbr.cavity, pbr_on);
@@ -5729,12 +5951,16 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             }
 }
             var rt_dir_mod = 1.0;
+            var rt_vis = contact_vis;
             let rt_dom_len = length(rt_dom);
             if pbr_on && raw_has_normal && rt_dom_len > 0.01 {
                 let d_dir = rt_dom / rt_dom_len;
                 let g_ndotl = max(dot(geom_normal, d_dir), 0.15);
                 let s_ndotl = max(dot(shade_normal, d_dir), 0.0);
                 rt_dir_mod = clamp(s_ndotl / g_ndotl, 0.35, 1.85);
+@if(HAS_HEIGHT_MAP) {
+                rt_vis = rt_vis * parallax_shadow(d_dir);
+}
             }
             var ddgi_res = vec4<f32>(0.0);
             if (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 1) != 0 {
@@ -5751,13 +5977,13 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 rt_spec = fight_highlights_pbr(in.world_position.xyz, shade_normal, geom_normal, view_dir, pbr.roughness, pbr.f0, room, near, in.position.xy);
                 if rt_dom_len > 0.01 {
                     let d_dir = rt_dom / rt_dom_len;
-                    rt_spec = rt_spec + ggx_spec(shade_normal, view_dir, d_dir, pbr.roughness, pbr.f0) * (min(rt_dom_len, 4.0) * 0.45 * contact_vis);
+                    rt_spec = rt_spec + ggx_spec(shade_normal, view_dir, d_dir, pbr.roughness, pbr.f0) * (min(rt_dom_len, 4.0) * 0.45 * rt_vis);
                 }
                 if probe_list.sun_way.w > 0.5 && rt_sun1_vis > 0.01 {
-                    rt_spec = rt_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (rt_sun1_vis * contact_vis);
+                    rt_spec = rt_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (rt_sun1_vis * rt_vis);
                 }
                 if probe_list.sun2_way.w > 0.5 && c2_vis > 0.01 {
-                    rt_spec = rt_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (c2_vis * contact_vis);
+                    rt_spec = rt_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (c2_vis * rt_vis);
                 }
             }
             var rt_ibl = vec3<f32>(0.0);
@@ -5769,7 +5995,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
                 rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
             }
-            var rt_lit = rt_irrad * rt_dir_mod * contact_vis + gi_lin;
+            var rt_lit = rt_irrad * rt_dir_mod * rt_vis + gi_lin;
             if dark_room_light() > 0.001 {
                 let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
                 rt_lit = apply_dark_room_lift(rt_lit, geom_normal, raw_has_normal, ao_lin);
@@ -6062,10 +6288,15 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             } else if pbr.roughness < 0.34 {
                 ssr_refl = clamp((0.34 - pbr.roughness) * 1.45, 0.0, 0.36);
             }
-            if pbr.roughness < 0.34 && ssr_refl > 0.14 {
+            var ssr_rough = pbr.roughness;
+            if coat.x > 0.4 {
+                ssr_refl = max(ssr_refl, coat.x * COAT_SSR);
+                ssr_rough = min(ssr_rough, coat.y);
+            }
+            if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 let r_min = select(0.0, 1.0, puddle_deck > 0.1);
                 let s_max = select(15.0, 14.0, puddle_deck > 0.1);
-                let r_bin = u32(clamp(round((pbr.roughness / 0.52) * 15.0), r_min, 15.0));
+                let r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), r_min, 15.0));
                 let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, s_max));
                 alpha = 2.0 + f32(r_bin * 16u + s_bin);
             } else {

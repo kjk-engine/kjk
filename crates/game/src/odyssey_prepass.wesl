@@ -29,6 +29,7 @@ struct OdysseyParams {
     glow: vec4<f32>,
     remaster: vec4<f32>,
     parallax: vec4<f32>,
+    paint: vec4<f32>,
 }
 
 struct Animated {

@@ -1575,7 +1575,16 @@ pub struct OdysseyParams {
     /// x: how deep, in metres, the black of a `<tex>_h` height map lies
     /// under the surface (parallax occlusion mapping, `KJK_REMASTER`
     /// only). 0 without a height map.
+    /// y: how dark its raised parts make the parts under them, away from
+    /// the main light (0 for no self-shadowing).
+    /// z, w: the distances in metres where the effect starts to fade and
+    /// where it is gone.
     pub parallax: Vec4,
+    /// Where a `<tex>_rm` map's alpha is under 1, the paint there (its share
+    /// is 1 minus the alpha, `KJK_REMASTER` only): x the clear coat's
+    /// strength, y its roughness, z what is added to the roughness of the
+    /// paint under it, w how bright the lights' highlights on the coat are.
+    pub paint: Vec4,
 }
 
 /// An Odyssey mesh's material. Its bind group is made by hand
@@ -2122,13 +2131,21 @@ impl OdysseyMaterial {
     }
 
     /// Attaches a companion height map (`<diffuse>_h`) under `KJK_REMASTER`,
-    /// its black `depth` metres under the surface.
-    pub fn height_map(mut self, map: Option<Handle<Image>>, depth: f32) -> OdysseyMaterial {
+    /// with the `parallax` values of `MaterialParams::parallax`.
+    pub fn height_map(mut self, map: Option<Handle<Image>>, parallax: Vec4) -> OdysseyMaterial {
         if let Some(handle) = map
-            && depth > 0.0
+            && parallax.x > 0.0
         {
             self.height_map = Some(handle);
-            self.params.parallax.x = depth;
+            self.params.parallax = parallax;
+        }
+        self
+    }
+
+    /// Sets the paint of the `_rm` map's coated texels (`OdysseyParams::paint`).
+    pub fn paint(mut self, paint: Vec4) -> OdysseyMaterial {
+        if self.pbr_rm.is_some() {
+            self.params.paint = paint;
         }
         self
     }
@@ -2259,6 +2276,7 @@ impl OdysseyMaterial {
                 ),
                 remaster: Vec4::ZERO,
                 parallax: Vec4::ZERO,
+                paint: Vec4::ZERO,
             },
             base,
             lightmap,
@@ -2376,6 +2394,7 @@ impl OdysseyMaterial {
         self.params.remaster = Vec4::ZERO;
         self.height_map = None;
         self.params.parallax = Vec4::ZERO;
+        self.params.paint = Vec4::ZERO;
         self.surface = Surface::Opaque;
         self.culled = true;
         self
@@ -2416,6 +2435,7 @@ impl OdysseyMaterial {
         self.params.remaster = Vec4::ZERO;
         self.height_map = None;
         self.params.parallax = Vec4::ZERO;
+        self.params.paint = Vec4::ZERO;
         self.motion_only = true;
         self
     }

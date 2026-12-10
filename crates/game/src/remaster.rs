@@ -122,6 +122,20 @@ pub struct LookFile {
     /// How deep, in metres, the black of a `<tex>_h` height map lies under
     /// the surface.
     pub parallax_depth: f32,
+    /// How dark a raised part of a height map makes what lies under it
+    /// away from the main light, from 0 (no self-shadowing) to 1.
+    pub parallax_shadow: f32,
+    /// The distances, in metres, past which parallax starts to fade and
+    /// is gone, so that the far hull does not swim as the camera moves.
+    pub parallax_fade: [f32; 2],
+    /// Whether ray-traced reflections fill what screen-space reflections
+    /// miss. `KJK_RT_REFLECTIONS` wins when it is set.
+    pub rt_reflections: Option<bool>,
+    /// The paint where a `<tex>_rm` map's alpha is under 1
+    /// (`OdysseyParams::paint`): the clear coat's share and roughness, how
+    /// much rougher the paint under it is, and how bright the lights'
+    /// highlights on the coat are.
+    pub paint: Vec4,
     pub steam: Vec<SteamPlume>,
     pub traffic: Vec<TrafficLane>,
     pub cones: Vec<LightCone>,
@@ -148,6 +162,14 @@ fn get_vec3(table: &toml_edit::Table, key: &str) -> Option<[f32; 3]> {
             .or_else(|| v.as_integer().map(|i| i as f32))
     };
     Some([val(0)?, val(1)?, val(2)?])
+}
+
+/// A look value, or the number in `env` when that is set.
+fn tuned(table: &toml_edit::Table, key: &str, env: &str) -> Option<f32> {
+    std::env::var(env)
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .or_else(|| get_f32(table, key))
 }
 
 /// Loads `<KJK_REMASTER>/looks/<module>.toml` when `KJK_REMASTER` is set.
@@ -189,6 +211,35 @@ pub fn load_look(module: &str) -> Option<LookFile> {
             .clamp(0.0, 1.0),
         emissive_strength: get_f32(table, "emissive_strength").unwrap_or(0.0).max(0.0),
         parallax_depth: get_f32(table, "parallax_depth").unwrap_or(0.04).max(0.0),
+        parallax_shadow: get_f32(table, "parallax_shadow")
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0),
+        parallax_fade: {
+            let near = get_f32(table, "parallax_fade_near")
+                .unwrap_or(30.0)
+                .max(0.0);
+            [
+                near,
+                get_f32(table, "parallax_fade_far")
+                    .unwrap_or(70.0)
+                    .max(near + 1.0),
+            ]
+        },
+        rt_reflections: table.get("rt_reflections").and_then(|v| v.as_bool()),
+        paint: Vec4::new(
+            tuned(table, "clear_coat", "KJK_CLEAR_COAT")
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0),
+            tuned(table, "clear_coat_roughness", "KJK_CLEAR_COAT_ROUGHNESS")
+                .unwrap_or(0.07)
+                .clamp(0.03, 0.5),
+            tuned(table, "paint_roughen", "KJK_PAINT_ROUGHEN")
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0),
+            tuned(table, "clear_coat_highlight", "KJK_CLEAR_COAT_HIGHLIGHT")
+                .unwrap_or(1.0)
+                .clamp(0.0, 16.0),
+        ),
         steam: Vec::new(),
         traffic: Vec::new(),
         cones: Vec::new(),
@@ -280,11 +331,15 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         }
     }
     info!(
-        "KJK_REMASTER: loaded {} (water={:.2}, emissive={:.2}, parallax={:.3}, height_fog={:.2}, steam={}, traffic={}, cones={}, rain={})",
+        "KJK_REMASTER: loaded {} (water={:.2}, emissive={:.2}, parallax={:.3} shadow={:.2} fade={:.0}..{:.0}, paint={:?}, height_fog={:.2}, steam={}, traffic={}, cones={}, rain={})",
         path.display(),
         look.water_amount,
         look.emissive_strength,
         look.parallax_depth,
+        look.parallax_shadow,
+        look.parallax_fade[0],
+        look.parallax_fade[1],
+        look.paint.to_array(),
         look.height_fog_density,
         look.steam.len(),
         look.traffic.len(),
@@ -821,6 +876,11 @@ fn apply_remaster_on_scene(
         }
         if let Some(v) = look.tonemap {
             visual.tonemap = v;
+        }
+        if let Some(v) = look.rt_reflections
+            && std::env::var_os("KJK_RT_REFLECTIONS").is_none()
+        {
+            visual.rt_reflections = v;
         }
     }
     let quad = steam_assets
