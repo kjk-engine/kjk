@@ -490,6 +490,40 @@ pub fn read(files: &[(String, PathBuf)]) -> Found {
     found
 }
 
+/// The lowercase names of the folders of `override/` that the manifests
+/// among `files` name. A manifest is a top-level `kjk-mod-*.toml`
+/// (`Manifest`). It names a folder when one of its own files, or one of
+/// the files it was built on, lies one folder down or deeper
+/// (`override/<folder>/<file>`). A manifest that does not read names no
+/// folder, and `read` notes it.
+///
+/// The start lists only these folders of `override/`, besides `kjk-bake`
+/// and `kjk-ja` (`active::override_files`). The checks of a mod's files
+/// then find every file it names.
+pub fn folders_named(files: &[(String, PathBuf)]) -> std::collections::BTreeSet<String> {
+    let mut named = std::collections::BTreeSet::new();
+    let manifests = (files.iter()).filter(|(inside, _)| {
+        !inside.contains('/') && inside.starts_with("kjk-mod-") && inside.ends_with(".toml")
+    });
+    for (_, path) in manifests {
+        let read = std::fs::read_to_string(path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| Manifest::parse(&text));
+        let Ok(manifest) = read else {
+            continue;
+        };
+        for (file, ..) in manifest.files.iter().chain(&manifest.needs) {
+            let file = file.to_ascii_lowercase();
+            if let Some((folder, _)) =
+                (file.strip_prefix("override/")).and_then(|inside| inside.split_once('/'))
+            {
+                named.insert(folder.to_string());
+            }
+        }
+    }
+    named
+}
+
 /// What the mods were built on that is not installed, or is another
 /// version, as notes for the person (`Manifest::needs`). `files` is every
 /// file of the game's override folder by its lowercase path inside it, and

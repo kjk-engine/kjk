@@ -15579,6 +15579,157 @@ fn level_edit_mod_export() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The kjk mods found at the start in a large `override/` folder
+/// (`level_edit::active::override_files`, proposed 2026-12-10, awaiting
+/// approval), in a folder the test makes. The folder holds 5,000 textures
+/// at its top and 200 folders of 10 files each, as a texture pack has
+/// them. An exported mod with a kept bake, a collision box and a script is
+/// copied into it, and the mod was built on a file one folder down. The
+/// listing holds the bake's lightmap, the mod's manifest, every file the
+/// manifest lists, and the file it was built on. It holds no file of the
+/// texture pack's folders. Read from the listing, the mod gives the same
+/// levels, bakes and manifest as it gives read from every file of its
+/// export, with no notes. Without the kjk files, the listing is empty. The
+/// test prints how long the listing took, and does not check it. No
+/// installs.
+#[test]
+fn kjk_mods_found_in_a_large_override() {
+    use level_edit::{BoxRole, CollisionBox, Edit, Editor, Project, git, mods};
+    use std::path::{Path, PathBuf};
+
+    // Every file under `folder`, by its lowercase path inside it.
+    fn every_file(folder: &Path, inside: &str, files: &mut Vec<(String, PathBuf)>) {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let inside = if inside.is_empty() {
+                name
+            } else {
+                format!("{inside}/{name}")
+            };
+            if entry.path().is_dir() {
+                every_file(&entry.path(), &inside, files);
+            } else {
+                files.push((inside, entry.path()));
+            }
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("kjk-large-override-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let folder = root.join("project");
+    let mut editor = Editor::new(Project::new(
+        &folder,
+        "k1",
+        "tar_m02aa",
+        "m02aa",
+        git::empty(),
+    ));
+    editor
+        .apply(Edit::AddBox(CollisionBox {
+            name: "ledge".into(),
+            centre: [4.0, 4.0, 2.0],
+            size: [2.0, 1.0, 0.3],
+            yaw: 30.0,
+            role: BoxRole::Solid,
+        }))
+        .unwrap();
+    editor.project.save("kjk test").unwrap();
+    std::fs::write(folder.join("kje_door.ncs"), b"the door's script").unwrap();
+    let baked = root.join("baked");
+    std::fs::create_dir_all(&baked).unwrap();
+    std::fs::write(baked.join("lm0.png"), b"png").unwrap();
+    level_edit::lighting::keep_bake(&folder, "tar_m02aa", &baked).unwrap();
+    // The file of another mod that this one was built on.
+    let patched = root.join("k_patched.utc");
+    std::fs::write(&patched, b"a patched creature").unwrap();
+    let built_on = "override/patch/k_patched.utc";
+    let exported = root.join("export");
+    let needs = [(built_on.to_string(), patched.clone())];
+    mods::export(&editor.project, &exported, &needs).unwrap();
+    let mut mod_files = Vec::new();
+    every_file(&exported.join("override"), "", &mut mod_files);
+    mod_files.sort();
+
+    // The texture pack, then the mod and the file it was built on.
+    let overrides = root.join("installed").join("Override");
+    std::fs::create_dir_all(&overrides).unwrap();
+    for n in 0..5_000 {
+        std::fs::write(overrides.join(format!("tex_{n:05}.tga")), b"").unwrap();
+    }
+    for n in 0..200 {
+        let pack = overrides.join(format!("pack_{n:03}"));
+        std::fs::create_dir_all(&pack).unwrap();
+        for m in 0..10 {
+            std::fs::write(pack.join(format!("tex_{m}.tga")), b"").unwrap();
+        }
+    }
+    for (inside, from) in &mod_files {
+        let to = overrides.join(inside);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(from, to).unwrap();
+    }
+    std::fs::create_dir_all(overrides.join("Patch")).unwrap();
+    std::fs::copy(&patched, overrides.join("Patch").join("k_patched.utc")).unwrap();
+
+    let started = std::time::Instant::now();
+    let files = level_edit::active::override_files(&overrides);
+    eprintln!(
+        "listed {} files of the override folder in {:.1} ms",
+        files.len(),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    let listed = |inside: &str| files.iter().any(|(had, _)| had == inside);
+    assert!(listed("kjk-bake/tar_m02aa/lm0.png"));
+    assert!(listed("kjk-mod-project.toml"));
+    assert!(listed("patch/k_patched.utc"));
+    assert!(!files.iter().any(|(had, _)| had.starts_with("pack_")));
+    let mut sorted = files.clone();
+    sorted.sort();
+    assert_eq!(files, sorted, "the listing is sorted");
+
+    let found = mods::read(&files);
+    assert_eq!(found.notes, Vec::<String>::new());
+    assert_eq!(found.mods.len(), 1);
+    for (path, ..) in &found.mods[0].files {
+        let inside = path.strip_prefix("override/").unwrap_or(path);
+        assert!(
+            path.starts_with("modules/") || listed(inside),
+            "the listing has {path}"
+        );
+    }
+    assert_eq!(
+        mods::needs_notes(&found.mods, &files, &[]),
+        Vec::<String>::new()
+    );
+    let whole = mods::read(&mod_files);
+    let modules = |found: &mods::Found| -> Vec<String> {
+        (found.levels.iter())
+            .map(|(module, ..)| module.clone())
+            .collect()
+    };
+    assert_eq!(modules(&found), modules(&whole));
+    assert_eq!(modules(&found), ["tar_m02aa"]);
+    assert_eq!(
+        found.bakes.keys().collect::<Vec<_>>(),
+        whole.bakes.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(found.mods, whole.mods);
+    assert_eq!(found.world, whole.world);
+
+    // Without the kjk files, no kjk mod is installed.
+    for (inside, _) in &files {
+        if inside.starts_with("kjk-") && !inside.contains('/') {
+            std::fs::remove_file(overrides.join(inside)).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(overrides.join("kjk-bake")).unwrap();
+    assert_eq!(
+        level_edit::active::override_files(&overrides),
+        Vec::<(String, PathBuf)>::new()
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// What two machines that play a level editor project together compare
 /// (`level_edit::active::with_scripts`, `docs/LEVEL-EDIT.md`; proposed
 /// 2026-11-23, awaiting approval), in a folder the test makes. The

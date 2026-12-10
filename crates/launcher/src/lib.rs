@@ -999,7 +999,7 @@ pub fn run() -> ExitCode {
     // Without one, the mods in the games' override folders give theirs,
     // to a command that reads a game's data.
     if cli.project.is_none() && reads_mods(cli.command.as_ref()) {
-        cli_project::activate_mods();
+        launch_times::timed("kjk mods", cli_project::activate_mods);
     }
     // The runs that play (a module, the menu, a session) read the installs:
     // opened on threads now, they are read while the rest starts.

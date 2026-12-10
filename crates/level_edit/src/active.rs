@@ -470,66 +470,28 @@ pub fn activate_mods(discovery: &Discovery) -> &'static [Active] {
         let Some(install) = discovery.get(game) else {
             continue;
         };
-        // The game's `override/`, in whatever case it is named, and every
-        // file under it by its lowercase path inside it. The folder alone
-        // is listed, not the install, so a start stays quick.
-        let Some(folder) = std::fs::read_dir(&install.data_root)
-            .ok()
-            .and_then(|entries| {
-                entries.flatten().map(|entry| entry.path()).find(|path| {
-                    path.is_dir()
-                        && (path.file_name().and_then(|name| name.to_str()))
-                            .is_some_and(|name| name.eq_ignore_ascii_case("override"))
-                })
-            })
-        else {
+        // The game's `override/`, in whatever case it is named, and the
+        // files under it that a kjk mod may use (`override_files`). The
+        // folder alone is listed, not the install, so a start stays quick.
+        let Some(folder) = folder_named(&install.data_root, "override") else {
             continue;
         };
-        let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
-        let mut folders = vec![(String::new(), folder.clone())];
-        while let Some((inside, at)) = folders.pop() {
-            for entry in std::fs::read_dir(&at).into_iter().flatten().flatten() {
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                let inside = if inside.is_empty() {
-                    name
-                } else {
-                    format!("{inside}/{name}")
-                };
-                let path = entry.path();
-                if path.is_dir() {
-                    // A bake lies two folders down (`kjk-bake/<module>/`).
-                    if inside.matches('/').count() < 2 {
-                        folders.push((inside, path));
-                    }
-                } else {
-                    files.push((inside, path));
-                }
-            }
-        }
-        files.sort();
+        let files = override_files(&folder);
         let mut found = crate::mods::read(&files);
         // What the mods were built on: a file of the override folder, or
         // a mod file of the game's `modules/` folder. A mod's own module
         // file, a new map's, is looked for there too.
         if !found.mods.is_empty() {
-            let modules: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&install.data_root)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| {
-                    path.is_dir()
-                        && (path.file_name().and_then(|name| name.to_str()))
-                            .is_some_and(|name| name.eq_ignore_ascii_case("modules"))
-                })
-                .flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten())
-                .map(|entry| {
-                    (
-                        entry.file_name().to_string_lossy().to_ascii_lowercase(),
-                        entry.path(),
-                    )
-                })
-                .collect();
+            let modules: Vec<(String, std::path::PathBuf)> =
+                (folder_named(&install.data_root, "modules").into_iter())
+                    .flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten())
+                    .map(|entry| {
+                        (
+                            entry.file_name().to_string_lossy().to_ascii_lowercase(),
+                            entry.path(),
+                        )
+                    })
+                    .collect();
             let notes = crate::mods::needs_notes(&found.mods, &files, &modules);
             found.notes.extend(notes);
             found
@@ -552,6 +514,103 @@ pub fn activate_mods(discovery: &Discovery) -> &'static [Active] {
     }
     let _ = ACTIVE.set(actives);
     all()
+}
+
+/// Whether `entry` is a folder (`Some(true)`) or a file (`Some(false)`).
+/// The listing of a folder tells each entry's kind on Windows and on most
+/// Unix file systems, so this costs no call of its own there. A symbolic
+/// link or a Windows junction is followed with one call, as
+/// `vfs::dir_index` follows it. A link to nothing is `None`.
+fn is_folder(entry: &std::fs::DirEntry) -> Option<bool> {
+    let kind = entry.file_type().ok()?;
+    if kind.is_symlink() {
+        std::fs::metadata(entry.path())
+            .ok()
+            .map(|meta| meta.is_dir())
+    } else {
+        Some(kind.is_dir())
+    }
+}
+
+/// The folder of `folder` named `name` in any case, such as a game's
+/// `Override` or `modules`.
+fn folder_named(folder: &Path, name: &str) -> Option<std::path::PathBuf> {
+    (std::fs::read_dir(folder).ok()?.flatten())
+        .find(|entry| {
+            (entry.file_name().to_str()).is_some_and(|found| found.eq_ignore_ascii_case(name))
+                && is_folder(entry) == Some(true)
+        })
+        .map(|entry| entry.path())
+}
+
+/// Adds to `files` the files of `folder`, which is `inside` in
+/// `override/`, and the files of its subfolders `depth - 1` levels down.
+/// Each file is added by its lowercase path inside `override/`.
+fn list_files(
+    inside: &str,
+    folder: &Path,
+    depth: usize,
+    files: &mut Vec<(String, std::path::PathBuf)>,
+) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        let inside = format!("{inside}/{name}");
+        match is_folder(&entry) {
+            Some(true) if depth > 1 => list_files(&inside, &entry.path(), depth - 1, files),
+            Some(false) => files.push((inside, entry.path())),
+            _ => {}
+        }
+    }
+}
+
+/// The files of a game's `override/` folder that the kjk mods in it may
+/// use, each by its lowercase path inside the folder (`/` between
+/// folders), sorted. `mods::read` and the checks of the mods' files take
+/// this listing. The order matters, because `mods::read` digests the mods'
+/// files in it and lets a later file win a clash.
+///
+/// Every path a kjk mod uses starts with a top-level entry whose name
+/// starts with `kjk-`, or lies in a folder that a mod's manifest names
+/// (`mods::folders_named`). So the top level is read once. When no file
+/// there starts with `kjk-` and neither `kjk-bake` nor `kjk-ja` is there,
+/// no kjk mod is installed, and the listing is empty. Otherwise the
+/// listing holds every top-level file, and the files of `kjk-bake`,
+/// `kjk-ja` and the folders the manifests name, two levels deep, as a bake
+/// lies (`kjk-bake/<module>/<file>`).
+///
+/// A texture pack can hold 20,000 files. Listing every one of them at
+/// every start, with one more call for each to ask whether it is a folder,
+/// makes a start about a second slower on Windows, even without a kjk mod.
+///
+/// A symbolic link is followed. A link to nothing is left out, so a mod's
+/// file that is such a link is reported as missing.
+pub fn override_files(folder: &Path) -> Vec<(String, std::path::PathBuf)> {
+    let mut files = Vec::new();
+    let mut folders: std::collections::BTreeMap<String, Vec<std::path::PathBuf>> =
+        std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        match is_folder(&entry) {
+            Some(true) => folders.entry(name).or_default().push(entry.path()),
+            Some(false) => files.push((name, entry.path())),
+            None => {}
+        }
+    }
+    let own = [crate::lighting::BAKES, crate::mods::JA_FOLDER];
+    let any = (files.iter()).any(|(name, _)| name.starts_with("kjk-"))
+        || own.iter().any(|name| folders.contains_key(*name));
+    if !any {
+        return Vec::new();
+    }
+    let mut wanted = crate::mods::folders_named(&files);
+    wanted.extend(own.map(str::to_string));
+    for name in wanted {
+        for path in folders.get(&name).into_iter().flatten() {
+            list_files(&name, path, 2, &mut files);
+        }
+    }
+    files.sort();
+    files
 }
 
 /// The active project `project` makes: what its solid props and boxes add
