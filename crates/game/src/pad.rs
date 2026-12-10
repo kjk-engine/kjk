@@ -1887,6 +1887,15 @@ const DEALT: Rumble = Rumble {
 /// the pad: mostly the strong motor, a short, solid knock, firmer than a
 /// shot's tick that lands and lighter than a hit taken. A critical blow
 /// knocks harder (`MELEE_CRITICAL`).
+/// A bolt the player's blade turns, deflected or reflected, chosen or
+/// wild: a quick, crisp zap, mostly the weak motor's buzz with a little
+/// weight, as short as the lightest tick, so a run of them stays a
+/// crackle rather than a hum.
+const DEFLECTED: Rumble = Rumble {
+    strong: 0.15,
+    weak: 0.35,
+    seconds: 0.04,
+};
 const MELEE_CONTACT: Rumble = Rumble {
     strong: 0.45,
     weak: 0.15,
@@ -1943,6 +1952,13 @@ fn thrown_hit(event: &sim::combat::Event, away: bool) -> bool {
     away && matches!(event.weapon, Some(sim::combat::Delivery::Saber(_)))
 }
 
+/// Whether the last deflection's zap (`DEFLECTED`), sent at sim ms `last`,
+/// has ended by `now`, so a new one does not overlap it.
+pub(crate) fn zap_done(last: Option<u64>, now: u64) -> bool {
+    let lasts = (DEFLECTED.seconds * 1000.0).round() as u64;
+    last.is_none_or(|last| now < last || now - last >= lasts)
+}
+
 /// The player's own character's hits, as the damage numbers follow them
 /// (`floaty_view`): each fighter's events not yet seen, those that landed
 /// on the player or that the player dealt, and the player's melee blows that
@@ -1952,6 +1968,7 @@ fn felt(
     seat: Option<Res<crate::sim_host::OwnSeat>>,
     mut seen: Local<BTreeMap<sim::SimId, u16>>,
     mut was_away: Local<Option<(sim::SimId, bool, bool)>>,
+    mut zapped: Local<Option<u64>>,
     mut clock: Local<Option<u64>>,
     mut shakes: MessageWriter<Rumble>,
 ) {
@@ -1962,6 +1979,7 @@ fn felt(
     if moved(&mut clock, snapshot.time_ms).is_none() {
         seen.clear();
         *was_away = None;
+        *zapped = None;
     }
     let Some(me) = crate::cast::me(snapshot, seat.map_or(sim::Seat(0), |seat| seat.0)) else {
         return;
@@ -1996,6 +2014,7 @@ fn felt(
     // strikes a crowd is one tick, not one for each it strikes.
     let mut struck = false;
     let mut dealt = false;
+    let mut turned = false;
     for entity in &snapshot.entities {
         let Some(fighter) = entity.fighter.as_ref() else {
             continue;
@@ -2013,6 +2032,16 @@ fn felt(
                     let most = entity.sheet.as_ref().map_or(0, |sheet| sheet.max_hp);
                     let share = event.damage as f32 / (f32::from(most.max(1)) * 100.0);
                     shakes.write(taken(share));
+                } else if event.result == sim::combat::Outcome::Deflected
+                    && !turned
+                    && zap_done(*zapped, snapshot.time_ms)
+                {
+                    // A bolt turned: one zap at a time, so a burst turned at
+                    // once, or bolts turned on steps closer together than a
+                    // zap lasts, never add up in the motors.
+                    shakes.write(DEFLECTED);
+                    turned = true;
+                    *zapped = Some(snapshot.time_ms);
                 }
             } else if event.by == Some(me) && !thrown_hit(event, away) {
                 if melee_contact(event) {

@@ -11,6 +11,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("rumble strengths", rumble_strengths()),
         ("rumble saber throw", rumble_saber_throw()),
         ("rumble crowd", rumble_crowd()),
+        ("rumble deflections never stack", rumble_deflections_stack()),
         ("camera chords", camera_chords()),
         ("pad crouch toggle", pad_crouch_toggle()),
         ("crouch press while running", crouch_press_while_running()),
@@ -1658,7 +1659,9 @@ fn rumble_saber_throw() -> Result<String, String> {
 /// times (the shakes add up in the motors); a held Force Lightning's hits
 /// on them tick nothing, its hum being the held shake (`forced`), also on
 /// the frame after it is let go; a hit taken in the same frame still
-/// shakes; and once the power is long let go, its hits tick again.
+/// shakes; and once the power is long let go, its hits tick again. A bolt
+/// the player's blade turns zaps once (`DEFLECTED`), and a burst of three
+/// turned in one frame zaps once too.
 fn rumble_crowd() -> Result<String, String> {
     use sim::combat::force::{Channel, Power};
     use sim::combat::{Event, Location, Outcome};
@@ -1699,15 +1702,27 @@ fn rumble_crowd() -> Result<String, String> {
         from: 0,
         target: None,
     };
+    let turned = |by| Event {
+        result: Outcome::Deflected,
+        damage: 0,
+        weapon: Some(sim::combat::sheet::Delivery::Blaster(
+            sim::combat::sheet::Blaster::Repeater,
+        )),
+        ..hit(by)
+    };
     // Each frame: whether the player holds lightning, whether the crowd is
-    // struck, and whether the player is hit.
+    // struck, whether the player is hit, and how many bolts the player's
+    // blade turns.
     let frames = [
-        ("settling", false, false, false),
-        ("grenade on three", false, true, false),
-        ("lightning on three", true, true, false),
-        ("lightning on three, hit taken", true, true, true),
-        ("let go, last hits", false, true, false),
-        ("power on three later", false, true, false),
+        ("settling", false, false, false, 0),
+        ("grenade on three", false, true, false, 0),
+        ("lightning on three", true, true, false, 0),
+        ("lightning on three, hit taken", true, true, true, 0),
+        ("let go, last hits", false, true, false, 0),
+        ("power on three later", false, true, false, 0),
+        ("a bolt turned", false, false, false, 1),
+        ("a burst of three turned", false, false, false, 3),
+        ("nothing", false, false, false, 0),
     ];
     let mut app = App::new();
     app.add_message::<Rumble>()
@@ -1715,11 +1730,14 @@ fn rumble_crowd() -> Result<String, String> {
         .add_systems(Update, felt);
     let mut player = me;
     let mut log = Vec::new();
-    for (step, (name, holding, struck, taken_hit)) in frames.into_iter().enumerate() {
+    for (step, (name, holding, struck, taken_hit, bolts)) in frames.into_iter().enumerate() {
         if let Some(fighter) = player.fighter.as_mut() {
             fighter.force.channel = holding.then_some(lightning);
             if taken_hit {
                 fighter.record(hit(crowd[0].id));
+            }
+            for _ in 0..bolts {
+                fighter.record(turned(crowd[1].id));
             }
         }
         for foe in &mut crowd {
@@ -1742,15 +1760,120 @@ fn rumble_crowd() -> Result<String, String> {
             .world_mut()
             .resource_mut::<Messages<Rumble>>()
             .drain()
-            .map(|shake| if shake == DEALT { "dealt" } else { "taken" })
+            .map(|shake| {
+                if shake == DEALT {
+                    "dealt"
+                } else if shake == DEFLECTED {
+                    "turned"
+                } else {
+                    "taken"
+                }
+            })
             .collect();
         log.push((name, felt));
     }
-    let want: [&[&str]; 6] = [&[], &["dealt"], &[], &["taken"], &[], &["dealt"]];
+    let want: [&[&str]; 9] = [
+        &[],
+        &["dealt"],
+        &[],
+        &["taken"],
+        &[],
+        &["dealt"],
+        &["turned"],
+        &["turned"],
+        &[],
+    ];
     check(
         log.iter().zip(want).all(|((_, felt), want)| felt == want),
         format!("{log:?}"),
     )
+}
+
+/// Play's hit shakes (`felt`) as bolts are turned on every step, at
+/// several step lengths and frame rates (a 16 ms step at 60 fps, a 10 ms
+/// step, and a snapshot every frame at 240 fps), with a wild deflection on
+/// the same step as a chosen one: at no moment do two zaps overlap (each
+/// starts once the last has ended), a steady stream still zaps, and a
+/// second's turning never adds up past one zap's strength.
+fn rumble_deflections_stack() -> Result<String, String> {
+    use sim::combat::{Event, Location, Outcome};
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let shooter = sim::SimId(start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1);
+    let turned = |wild| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(shooter),
+        result: Outcome::Deflected,
+        location: Location::None,
+        damage: 0,
+        weapon: None,
+        at: None,
+        visual: None,
+        wild,
+    };
+    let lasts = (DEFLECTED.seconds * 1000.0).round() as u64;
+    let mut report = Vec::new();
+    let mut fine = true;
+    for step_ms in [5u64, 10, 16, 25, 50] {
+        let mut app = App::new();
+        app.add_message::<Rumble>()
+            .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+            .add_systems(Update, felt);
+        let mut player = me;
+        let mut sent = Vec::new();
+        for step in 0..200u64 {
+            let now = 1000 + step * step_ms;
+            if step > 0
+                && let Some(fighter) = player.fighter.as_mut()
+            {
+                fighter.record(turned(false));
+                fighter.record(turned(true));
+            }
+            let mut snapshot = start.clone();
+            snapshot.time_ms = now;
+            if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+                *own = player;
+            }
+            app.insert_resource(crate::sim_host::PresentedSnapshot(
+                sim::Presented::new(snapshot),
+                Vec::new(),
+            ));
+            app.update();
+            let count = app
+                .world_mut()
+                .resource_mut::<Messages<Rumble>>()
+                .drain()
+                .filter(|shake| *shake == DEFLECTED)
+                .count();
+            sent.extend(std::iter::repeat_n(now, count));
+        }
+        let overlaps = sent
+            .windows(2)
+            .filter(|pair| pair[1] - pair[0] < lasts)
+            .count();
+        // How many zaps are under way at the busiest moment.
+        let most = sent
+            .iter()
+            .map(|at| {
+                sent.iter()
+                    .filter(|other| **other <= *at && *at < **other + lasts)
+                    .count()
+            })
+            .max()
+            .unwrap_or(0);
+        fine &= overlaps == 0 && most == 1 && sent.len() > 10;
+        report.push(format!(
+            "{step_ms} ms steps: {} zaps, {overlaps} overlapping, at most {most} at once",
+            sent.len()
+        ));
+    }
+    check(fine, report.join("; "))
 }
 
 /// The shakes' strengths stay in order: a scratch is lighter than a heavy
@@ -1773,6 +1896,7 @@ fn rumble_strengths() -> Result<String, String> {
         SABER_CAUGHT,
         PERFECT_BLOCK,
         INJECTED,
+        DEFLECTED,
     ];
     let in_range = all.iter().all(|shake| {
         (0.0..=1.0).contains(&shake.strong)
@@ -1794,7 +1918,9 @@ fn rumble_strengths() -> Result<String, String> {
             && INJECTED.strong < MELEE_CONTACT.strong
             && INJECTED.seconds < MELEE_CONTACT.seconds
             && total(&SABER_THROWN) < total(&SABER_CAUGHT)
-            && SABER_THROWN.strong < SABER_CAUGHT.strong,
+            && SABER_THROWN.strong < SABER_CAUGHT.strong
+            && total(&DEFLECTED) < total(&MELEE_CONTACT)
+            && DEFLECTED.seconds <= USED.seconds,
         format!(
             "scratch {scratch:?}, heavy {heavy:?}, in range {in_range}, block strongest {strongest}, tick lightest {lightest}"
         ),
