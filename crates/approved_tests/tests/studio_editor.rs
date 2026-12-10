@@ -673,7 +673,66 @@ fn studio_file_names() {
     assert!(project.save().is_err());
     assert!(!project.folder.exists());
 
+    // Mixed-case existing files on APFS/NTFS must survive save() and normalize to lowercase
+    let (case_root, mut case_proj) = sample_project("mixed_case_save", "k1", "ebo_m12aa", "m12aa");
+    let ov_dir = case_proj.folder.join("override");
+    let areas_dir = case_proj.folder.join("areas");
+    std::fs::create_dir_all(&ov_dir).expect("mkdir override");
+    std::fs::create_dir_all(&areas_dir).expect("mkdir areas");
+    std::fs::write(ov_dir.join("MyNpc.utc"), sample_utc("OLD_NPC").write())
+        .expect("write MyNpc.utc");
+    std::fs::write(ov_dir.join("M12AA.git"), git::empty().write()).expect("write M12AA.git");
+    std::fs::write(areas_dir.join("EBO_M12AA.toml"), "module = \"ebo_m12aa\"\n")
+        .expect("write EBO_M12AA.toml");
+    case_proj.templates.insert(
+        "mynpc".into(),
+        Template {
+            restype: ResType::UTC,
+            from: "mynpc".into(),
+            gff: sample_utc("NEW_NPC"),
+        },
+    );
+    case_proj.area_file.boxes.push(CollisionBox {
+        name: "test-mod.box-1".into(),
+        centre: [0.0; 3],
+        size: [1.0; 3],
+        yaw: 0.0,
+        role: BoxRole::Solid,
+    });
+    case_proj.save().expect("save preserves mixed-case files");
+    let ov_names: Vec<String> = std::fs::read_dir(&ov_dir)
+        .expect("read override")
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    assert!(
+        ov_names.contains(&"mynpc.utc".to_string()),
+        "mynpc.utc must survive and be lowercase: {ov_names:?}"
+    );
+    assert!(
+        ov_names.contains(&"m12aa.git".to_string()),
+        "m12aa.git must survive and be lowercase: {ov_names:?}"
+    );
+    assert!(
+        !ov_names.contains(&"MyNpc.utc".to_string()),
+        "MyNpc.utc must not remain beside mynpc.utc: {ov_names:?}"
+    );
+    let area_names: Vec<String> = std::fs::read_dir(&areas_dir)
+        .expect("read areas")
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    assert!(
+        area_names.contains(&"ebo_m12aa.toml".to_string()),
+        "ebo_m12aa.toml must survive and be lowercase: {area_names:?}"
+    );
+    let reopened = Project::open(&case_proj.folder).expect("reopen mixed-case project");
+    let npc = reopened.templates.get("mynpc").expect("mynpc reopened");
+    assert_eq!(npc.gff.root.bytes("Tag"), Some(b"NEW_NPC".as_slice()));
+    assert_eq!(reopened.area_file.boxes.len(), 1);
+
     let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(case_root);
 }
 
 /// Agent-link command refusals, folder path containment (including rejecting
@@ -1619,6 +1678,50 @@ fn studio_templates() {
         "new base property has neutral UpgradeType 255"
     );
     assert_eq!(props[1].uint("ChanceAppear"), Some(100));
+
+    // Windows-1252 byte length check for accented tags in Change::Tag, Change::Link, and Project::save
+    let accented = "é".repeat(20); // 20 Windows-1252 bytes, 40 UTF-8 bytes
+    tsl_editor
+        .change_template(
+            Target::Object(Kind::Door, 0),
+            &Change::Tag(accented.clone()),
+            (&read, &taken),
+        )
+        .expect("20-char accented tag fits Windows-1252");
+    tsl_editor
+        .change_template(
+            Target::Object(Kind::Door, 0),
+            &Change::Link(Link {
+                module: "danm13".into(),
+                to: accented.clone(),
+                to_door: true,
+            }),
+            (&read, &taken),
+        )
+        .expect("linking to 20-char accented tag fits Windows-1252");
+    assert!(
+        tsl_editor.project.problems().is_empty(),
+        "20-char accented tag must not fail project validation: {:?}",
+        tsl_editor.project.problems()
+    );
+    tsl_editor
+        .save()
+        .expect("saving 20-char accented tag succeeds");
+    let too_long = "é".repeat(33);
+    assert!(
+        tsl_editor
+            .change_template(
+                Target::Object(Kind::Door, 0),
+                &Change::Link(Link {
+                    module: "danm13".into(),
+                    to: too_long,
+                    to_door: true,
+                }),
+                (&read, &taken),
+            )
+            .is_err(),
+        "33-char accented link tag must still be rejected"
+    );
 
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(tsl_root);

@@ -106,7 +106,7 @@ pub fn set_link(item: &mut GffStruct, link: &Link) -> Result<(), String> {
     if link.leads() && !crate::resource_name(&link.module) {
         return Err(format!("{:?} is not a valid module name", link.module));
     }
-    if link.to.len() > TAG_LEN {
+    if crate::game_bytes(&link.to).len() > TAG_LEN {
         return Err(format!("a tag has at most {TAG_LEN} characters"));
     }
     let flags = match (link.leads(), link.to.is_empty(), link.to_door) {

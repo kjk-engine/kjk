@@ -1414,7 +1414,7 @@ fn check_level_contents(
 
 fn check_git_entries(owner: &str, git: &Gff, out: &mut Vec<Problem>) {
     for entry in git::entries(git) {
-        if entry.tag.len() > TAG_LEN {
+        if crate::game_bytes(&entry.tag).len() > TAG_LEN {
             out.push(Problem::new(format!(
                 "{owner}: {:?} #{} has a tag longer than {TAG_LEN} characters.",
                 entry.kind, entry.index
@@ -1485,14 +1485,24 @@ fn remove_if_exists(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Removes obsolete `.git`, `.are`, `.dlg`, and template files from
-/// `override/`, preserving `.nss` scripts and any unrelated mod assets.
-/// Requires exact lowercase filename equality so mixed-case stale copies
-/// are removed on case-sensitive filesystems (findings 27, 65, 66).
-fn clean_override(override_dir: &Path, kept: &BTreeSet<String>) -> Result<(), String> {
-    let Ok(entries) = std::fs::read_dir(override_dir) else {
+/// Cleans obsolete managed files in `dir` after Stage 3 commit.
+///
+/// On case-sensitive filesystems, a stale mixed-case copy beside the freshly
+/// written lowercase file is removed. On case-insensitive, case-preserving
+/// filesystems (APFS, NTFS), Stage 2 overwrote the existing mixed-case entry
+/// in place without changing its directory name, so it is normalized to
+/// lowercase via a two-step rename instead of being deleted (findings 27, 65,
+/// 66).
+fn clean_dir_entries(
+    dir: &Path,
+    kept: &BTreeSet<String>,
+    is_managed: impl Fn(&Path) -> bool,
+) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(());
     };
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    let mut present: BTreeSet<String> = BTreeSet::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() {
@@ -1501,41 +1511,51 @@ fn clean_override(override_dir: &Path, kept: &BTreeSet<String>) -> Result<(), St
         let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        let owned = file_name.to_string();
+        present.insert(owned.clone());
+        files.push((owned, path));
+    }
+    for (file_name, path) in files {
+        if !is_managed(&path) || kept.contains(&file_name) {
             continue;
-        };
-        let ext_lower = ext.to_ascii_lowercase();
-        let managed = matches!(ext_lower.as_str(), "git" | "are" | "dlg")
-            || template::TYPES.iter().any(|&(_, e)| e == ext_lower);
-        if managed && !kept.contains(file_name) {
+        }
+        let lower = file_name.to_ascii_lowercase();
+        if kept.contains(&lower) && !present.contains(&lower) {
+            let target = dir.join(&lower);
+            let temp = dir.join(format!("{lower}.casefix"));
+            remove_if_exists(&temp)?;
+            std::fs::rename(&path, &temp).map_err(|err| format!("{}: {err}", path.display()))?;
+            std::fs::rename(&temp, &target).map_err(|err| {
+                let _ = std::fs::rename(&temp, &path);
+                format!("{}: {err}", target.display())
+            })?;
+            present.insert(lower);
+        } else {
             remove_if_exists(&path)?;
         }
     }
     Ok(())
 }
 
-fn clean_toml_dir(dir: &Path, kept: &BTreeSet<String>) -> Result<(), String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(());
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
+/// Removes obsolete `.git`, `.are`, `.dlg`, and template files from
+/// `override/`, preserving `.nss` scripts and any unrelated mod assets.
+fn clean_override(override_dir: &Path, kept: &BTreeSet<String>) -> Result<(), String> {
+    clean_dir_entries(override_dir, kept, |path| {
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            return false;
         };
-        if path
-            .extension()
+        let ext_lower = ext.to_ascii_lowercase();
+        matches!(ext_lower.as_str(), "git" | "are" | "dlg")
+            || template::TYPES.iter().any(|&(_, e)| e == ext_lower)
+    })
+}
+
+fn clean_toml_dir(dir: &Path, kept: &BTreeSet<String>) -> Result<(), String> {
+    clean_dir_entries(dir, kept, |path| {
+        path.extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
-            && !kept.contains(file_name)
-        {
-            remove_if_exists(&path)?;
-        }
-    }
-    Ok(())
+    })
 }
 
 struct StudioMeta {
