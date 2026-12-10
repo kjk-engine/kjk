@@ -150,6 +150,10 @@ packed mods with a damaged module and lips file, and checks that reading
 them never panics.
 `pack_stops_on_link_loops_and_depth` checks that `kjk mod pack` ends with an
 error on a link loop and on a folder 70 levels deep.
+`shared_folder_links_are_read_once` gives a mod folder two links to one
+shared folder. It checks that the walk of the mod folder reads the shared
+folder once, through the first link, and that `kjk mod pack` packs its file
+once, under its own path.
 `pack_names_limits_and_unsynced_files` checks that `kjk mod pack` reports
 the limits of a packed mod, and warns about each `.rim` file, `.erf` file
 and `dialog.tlk` of a redistributable mod, with `--features rig`.

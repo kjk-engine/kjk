@@ -957,15 +957,14 @@ fn quests_read_from_a_packed_mod() {
 }
 
 /// Listing a mod folder's files ends with an error when a link leads back
-/// into a folder the walk has read, and when the folders nest more than
-/// 64 deep.
+/// to a folder that holds it, and when the folders nest more than 64 deep.
 #[cfg(unix)]
 #[test]
 fn mod_folder_walk_stops_on_loops_and_depth() {
     let scratch = Scratch::new("walk-limits");
     let [looped, deep] = walk_traps(&scratch);
     for (root, expected) in [
-        (&looped, "already read"),
+        (&looped, "form a loop"),
         (&deep, "more than 64 folders deep"),
     ] {
         let listed = record::ModSource::open(root)
@@ -993,15 +992,61 @@ fn walk_traps(scratch: &Scratch) -> [PathBuf; 2] {
     [looped, deep]
 }
 
-/// Packing a mod folder ends with an error when a link leads back into a
-/// folder the walk has packed, and when the folders nest more than 64 deep.
+/// A mod folder whose `records/` folder holds two links, `a` and `b`, to
+/// one folder `shared/` of the mod.
+#[cfg(unix)]
+fn shared_links(scratch: &Scratch) -> PathBuf {
+    let root = scratch.folder(
+        "shared-links",
+        &[
+            ("mod.toml", STUDIO_MOD),
+            ("records/top.rec.toml", b""),
+            ("shared/x.rec.toml", b""),
+        ],
+    );
+    for name in ["a", "b"] {
+        std::os::unix::fs::symlink(root.join("shared"), root.join("records").join(name)).unwrap();
+    }
+    root
+}
+
+/// Two links to one folder are not a loop. The walk of a mod folder reads
+/// the folder through the first link and skips the second. `kjk mod pack`
+/// packs the folder's files once, under their own path.
+#[cfg(unix)]
+#[test]
+fn shared_folder_links_are_read_once() {
+    let scratch = Scratch::new("shared-links");
+    let root = shared_links(&scratch);
+    let listed = record::ModSource::open(&root)
+        .unwrap()
+        .list_subdir("records", "")
+        .unwrap();
+    assert_eq!(listed, ["records/a/x.rec.toml", "records/top.rec.toml"]);
+    let packed = scratch.path().join("shared-links.kjkmod");
+    fs::write(
+        &packed,
+        KjkmArchive::pack_dir(&root, Compression::Store).unwrap(),
+    )
+    .unwrap();
+    let archive = KjkmArchive::open(&packed).unwrap();
+    let mut entries: Vec<&str> = archive.entries().iter().map(|e| e.path.as_str()).collect();
+    entries.sort();
+    assert_eq!(
+        entries,
+        ["mod.toml", "records/top.rec.toml", "shared/x.rec.toml"]
+    );
+}
+
+/// Packing a mod folder ends with an error when a link leads back to a
+/// folder that holds it, and when the folders nest more than 64 deep.
 #[cfg(unix)]
 #[test]
 fn pack_stops_on_link_loops_and_depth() {
     let scratch = Scratch::new("pack-limits");
     let [looped, deep] = walk_traps(&scratch);
     for (root, expected) in [
-        (&looped, "already packed"),
+        (&looped, "form a loop"),
         (&deep, "more than 64 folders deep"),
     ] {
         let packed = KjkmArchive::pack_dir(root, Compression::Store);

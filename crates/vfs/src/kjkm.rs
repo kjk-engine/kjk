@@ -787,37 +787,57 @@ fn collect_dir_files(
     dir: &Path,
     out: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), KjkmError> {
-    collect_dir_files_in(root, dir, 0, &mut BTreeSet::new(), out)
+    collect_dir_files_in(root, dir, &mut Vec::new(), &mut BTreeSet::new(), out)
 }
 
 /// The deepest folder `pack_dir` enters below the mod's folder.
 pub const MAX_PACK_DEPTH: usize = 64;
 
-/// Collects the files of `dir`, a resolved folder `depth` levels below
-/// `root`. `entered` holds every folder the walk has entered, by its
-/// resolved path. A link that leads to a folder the walk has already
-/// entered ends the walk with an error, so a link back to a parent folder
-/// cannot make it recurse forever. A folder deeper than [`MAX_PACK_DEPTH`]
-/// also ends it with an error.
+/// Collects the files of `dir`, a resolved folder below `root`. `through`
+/// holds the resolved folders from `root` to `dir`'s parent, and `packed`
+/// every folder the walk has packed. A link to a folder on `through`, such as
+/// a link back to a parent folder, is a loop and ends the walk with an
+/// error. A folder already packed through another link is skipped, so its
+/// files are packed once. A folder deeper than [`MAX_PACK_DEPTH`] also ends
+/// the walk with an error.
 fn collect_dir_files_in(
     root: &Path,
     dir: &Path,
-    depth: usize,
-    entered: &mut BTreeSet<PathBuf>,
+    through: &mut Vec<PathBuf>,
+    packed: &mut BTreeSet<PathBuf>,
     out: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), KjkmError> {
-    if depth > MAX_PACK_DEPTH {
+    if through.len() > MAX_PACK_DEPTH {
         return Err(KjkmError::InvalidPath {
             path: dir.display().to_string(),
             reason: format!("the folder is more than {MAX_PACK_DEPTH} folders deep"),
         });
     }
-    if !entered.insert(dir.to_path_buf()) {
+    if through.iter().any(|on_path| on_path == dir) {
         return Err(KjkmError::InvalidPath {
             path: dir.display().to_string(),
-            reason: "a link leads to this folder, which is already packed".to_string(),
+            reason: "a link leads back to this folder, which holds it, so the links form a loop"
+                .to_string(),
         });
     }
+    if !packed.insert(dir.to_path_buf()) {
+        return Ok(());
+    }
+    through.push(dir.to_path_buf());
+    let collected = collect_entries(root, dir, through, packed, out);
+    through.pop();
+    collected
+}
+
+/// Collects the files and folders directly inside `dir` for
+/// [`collect_dir_files_in`].
+fn collect_entries(
+    root: &Path,
+    dir: &Path,
+    through: &mut Vec<PathBuf>,
+    packed: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), KjkmError> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .collect();
@@ -847,7 +867,7 @@ fn collect_dir_files_in(
             });
         }
         if resolved.is_dir() {
-            collect_dir_files_in(root, &resolved, depth + 1, entered, out)?;
+            collect_dir_files_in(root, &resolved, through, packed, out)?;
         } else if resolved.is_file() {
             let rel = resolved
                 .strip_prefix(root)

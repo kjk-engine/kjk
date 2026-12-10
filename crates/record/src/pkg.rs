@@ -131,15 +131,18 @@ impl ModSource {
 /// The deepest folder a walk of a mod folder enters.
 pub const MAX_WALK_DEPTH: usize = 64;
 
-/// A walk of a mod folder that follows links into folders. It keeps every
-/// folder it entered by its resolved path. A link that leads to a folder the
-/// walk has already entered ends the walk with an error, so a link loop
-/// stops at once and no folder is read twice. A folder deeper than
-/// [`MAX_WALK_DEPTH`] also ends the walk with an error.
+/// A walk of a mod folder that follows links into folders. A link to a
+/// folder on the way from the mod's folder to the link, such as a link back
+/// to its parent, is a loop, and it ends the walk with an error. A folder
+/// that the walk has already read through another link is skipped, so no
+/// folder is read twice. A folder deeper than [`MAX_WALK_DEPTH`] also ends
+/// the walk with an error.
 #[derive(Default)]
 struct Walk {
-    entered: BTreeSet<PathBuf>,
-    depth: usize,
+    /// Every folder the walk has read, by its resolved path.
+    read: BTreeSet<PathBuf>,
+    /// The resolved folders from the mod's folder to the one being read.
+    path: Vec<PathBuf>,
 }
 
 impl Walk {
@@ -150,7 +153,7 @@ impl Walk {
         ext: &str,
         out: &mut Vec<String>,
     ) -> Result<(), String> {
-        if self.depth > MAX_WALK_DEPTH {
+        if self.path.len() > MAX_WALK_DEPTH {
             return Err(format!(
                 "{} is more than {MAX_WALK_DEPTH} folders deep",
                 dir.display()
@@ -158,16 +161,19 @@ impl Walk {
         }
         let resolved =
             fs::canonicalize(dir).map_err(|err| format!("reading {}: {err}", dir.display()))?;
-        if !self.entered.insert(resolved.clone()) {
+        if self.path.contains(&resolved) {
             return Err(format!(
-                "{} leads to {}, a folder the walk has already read",
+                "{} leads back to {}, a folder that holds it, so the links form a loop",
                 dir.display(),
                 resolved.display()
             ));
         }
-        self.depth += 1;
+        if !self.read.insert(resolved.clone()) {
+            return Ok(());
+        }
+        self.path.push(resolved);
         let walked = collect_rel_files(self, root, dir, ext, out);
-        self.depth -= 1;
+        self.path.pop();
         walked
     }
 }
@@ -179,9 +185,15 @@ fn collect_rel_files(
     ext: &str,
     out: &mut Vec<String>,
 ) -> Result<(), String> {
-    let entries = fs::read_dir(dir).map_err(|err| format!("reading {}: {err}", dir.display()))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
+    // In name order, so that the first of two links to one folder is the
+    // one the walk follows, on every file system.
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|err| format!("reading {}: {err}", dir.display()))?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    entries.sort();
+    for path in entries {
         let Ok(rel) = path.strip_prefix(root) else {
             continue;
         };
