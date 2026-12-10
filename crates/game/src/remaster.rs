@@ -16,6 +16,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::lifecycle_view::SceneCamera;
 use crate::material::{AreaLight, Lighting, OdysseyMaterial, Surface};
+use crate::rain_fall::{RainMaterial, RainSetup};
 use crate::scene::{SceneContent, SceneEntity, game_to_bevy};
 use crate::visual_settings::{TonemapMode, VisualSettings};
 
@@ -88,15 +89,32 @@ pub struct LightCone {
     pub alpha: f32,
 }
 
-/// Outdoor camera-local ambient rain configuration (strictly clipped to `rain_zones`).
+/// The falling rain (`rain_fall`), drawn only inside `zones`.
 #[derive(Clone, Debug)]
 pub struct RainConfig {
+    /// Drops in the middle layer, the near layer and the far haze.
     pub count: usize,
+    pub near_count: usize,
+    pub far_count: usize,
+    /// Half the middle layer's width round the camera, and its height (metres).
     pub radius: f32,
     pub height: f32,
     pub speed: f32,
+    /// The wind in KOTOR game coordinates `(x, y)`, metres a second.
+    pub wind: [f32; 2],
+    /// How long a streak lasts on the screen (seconds).
+    pub streak: f32,
+    /// A middle-layer drop's width (metres).
+    pub width: f32,
     pub alpha: f32,
     pub tint: [f32; 3],
+    /// The light every drop has, lit or not.
+    pub ambient: [f32; 3],
+    /// How strongly the area's lights and the light cones light the drops.
+    pub light_gain: f32,
+    pub cone_gain: f32,
+    /// How bright the far haze of rain is against the middle layer.
+    pub haze: f32,
     /// Outdoor bounding boxes `(min, max)` in KOTOR game coords where rain is permitted.
     pub zones: Vec<([f32; 3], [f32; 3])>,
 }
@@ -350,19 +368,41 @@ pub fn load_look(module: &str) -> Option<LookFile> {
                 }
             }
         }
-        let count = rain_tbl
-            .get("count")
-            .and_then(|v| v.as_integer())
-            .map(|n| n.clamp(0, 160) as usize)
-            .unwrap_or(64);
+        let get_count = |key: &str, default: usize| {
+            rain_tbl
+                .get(key)
+                .and_then(|v| v.as_integer())
+                .map_or(default, |n| n.clamp(0, 200_000) as usize)
+        };
+        let count = get_count("count", 16_000);
         if count > 0 {
+            let wind = rain_tbl
+                .get("wind")
+                .and_then(|v| v.as_array())
+                .and_then(|a| {
+                    let val = |i: usize| {
+                        let v = a.get(i)?;
+                        v.as_float().or_else(|| v.as_integer().map(|n| n as f64))
+                    };
+                    Some([val(0)? as f32, val(1)? as f32])
+                })
+                .unwrap_or([1.4, 0.8]);
             look.rain = Some(RainConfig {
                 count,
+                near_count: get_count("near_count", 1_500),
+                far_count: get_count("far_count", 8_000),
                 radius: get_f32(rain_tbl, "radius").unwrap_or(16.0).max(4.0),
-                height: get_f32(rain_tbl, "height").unwrap_or(14.0).max(4.0),
+                height: get_f32(rain_tbl, "height").unwrap_or(24.0).max(4.0),
                 speed: get_f32(rain_tbl, "speed").unwrap_or(15.0).max(2.0),
-                alpha: get_f32(rain_tbl, "alpha").unwrap_or(0.18).clamp(0.01, 0.8),
+                wind,
+                streak: get_f32(rain_tbl, "streak").unwrap_or(1.0 / 30.0).clamp(0.002, 0.2),
+                width: get_f32(rain_tbl, "width").unwrap_or(0.004).clamp(0.0005, 0.05),
+                alpha: get_f32(rain_tbl, "alpha").unwrap_or(0.18).clamp(0.0, 20.0),
                 tint: get_vec3(rain_tbl, "tint").unwrap_or([0.65, 0.78, 0.86]),
+                ambient: get_vec3(rain_tbl, "ambient").unwrap_or([0.02, 0.022, 0.026]),
+                light_gain: get_f32(rain_tbl, "light_gain").unwrap_or(1.0).max(0.0),
+                cone_gain: get_f32(rain_tbl, "cone_gain").unwrap_or(1.0).max(0.0),
+                haze: get_f32(rain_tbl, "haze").unwrap_or(10.0).max(0.0),
                 zones,
             });
         }
@@ -654,28 +694,12 @@ struct RemasterLightBeam {
     width: f32,
 }
 
-/// View-only camera-local outdoor raindrop streak (clipped to outdoor `rain_zones`).
-#[derive(Component)]
-struct RemasterRainDrop {
-    seed: Vec3,
-    radius: f32,
-    height: f32,
-    speed: f32,
-    streak_len: f32,
-    streak_w: f32,
-}
-
-/// Outdoor rain AABBs in Bevy world space for the active scene.
-#[derive(Resource, Default)]
-struct RemasterRainZones(Vec<(Vec3, Vec3)>);
-
 /// Cached procedural meshes and textures for remaster atmosphere effects.
 #[derive(Resource, Default)]
 struct RemasterSteamAssets {
     mesh: Option<Handle<Mesh>>,
     texture: Option<Handle<Image>>,
     streak_tex: Option<Handle<Image>>,
-    rain_tex: Option<Handle<Image>>,
     cone_tex: Option<Handle<Image>>,
 }
 
@@ -764,40 +788,6 @@ fn make_streak_texture() -> Image {
     )
 }
 
-/// Delicate additive raindrop streak texture (vertical along V).
-fn make_rain_texture() -> Image {
-    const W: u32 = 16;
-    const H: u32 = 64;
-    let mut data = vec![0u8; (W * H * 4) as usize];
-    for y in 0..H {
-        let v = (y as f32 + 0.5) / H as f32;
-        // Soft taper at top (v=0) and bright droplet bead near bottom (v=0.82).
-        let env_y = (v / 0.82).min(1.0).powf(1.4) * ((1.0 - v) / 0.18).min(1.0);
-        for x in 0..W {
-            let u = (x as f32 + 0.5) / W as f32 * 2.0 - 1.0;
-            let env_x = (-u * u * 5.0).exp();
-            let a = (env_x * env_y).clamp(0.0, 1.0);
-            let v_u8 = (a * 255.0).round() as u8;
-            let idx = ((y * W + x) * 4) as usize;
-            data[idx] = v_u8;
-            data[idx + 1] = v_u8;
-            data[idx + 2] = v_u8;
-            data[idx + 3] = v_u8;
-        }
-    }
-    Image::new(
-        Extent3d {
-            width: W,
-            height: H,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::RENDER_WORLD,
-    )
-}
-
 /// Soft 2D Gaussian volumetric beam billboard texture (zero hard edges from any angle!).
 /// U in [0..1] = across beam width (tapers from narrow top to wide soft Gaussian bottom),
 /// V in [0..1] = along beam length (0 = lamp fixture, 1 = smooth misty fade-out).
@@ -869,10 +859,10 @@ fn apply_remaster_on_scene(
     scene: Option<Res<SceneContent>>,
     mut visual: Option<ResMut<VisualSettings>>,
     mut steam_assets: ResMut<RemasterSteamAssets>,
-    mut rain_zones: ResMut<RemasterRainZones>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
+    mut rain_materials: ResMut<Assets<RainMaterial>>,
     old_atmos: Query<Entity, With<RemasterAtmosEntity>>,
 ) {
     if !is_active() {
@@ -885,7 +875,6 @@ fn apply_remaster_on_scene(
     for e in &old_atmos {
         commands.entity(e).despawn();
     }
-    rain_zones.0.clear();
     let module = crate::warmup::module_of(&scene.0.name);
     let Some(look) = load_look(&module) else {
         return;
@@ -1089,50 +1078,52 @@ fn apply_remaster_on_scene(
         }
     }
 
-    // 4. Camera-local outdoor night rain streaks (strictly clipped to `rain_zone` AABBs)
+    // 4. Falling rain, drawn only inside the `rain_zone` boxes (`rain_fall`)
     if let Some(rain) = &look.rain {
-        for (mn, mx) in &rain.zones {
-            let a = to_bevy * Vec3::from_array(*mn);
-            let b = to_bevy * Vec3::from_array(*mx);
-            rain_zones.0.push((a.min(b), a.max(b)));
-        }
-        let rain_tex = steam_assets
-            .rain_tex
-            .get_or_insert_with(|| images.add(make_rain_texture()))
-            .clone();
-        let mat = OdysseyMaterial::new(
-            Vec4::new(rain.tint[0], rain.tint[1], rain.tint[2], rain.alpha),
-            Some(rain_tex),
-            None,
-            None,
-            Surface::Additive,
-            &lighting,
-            &unlit_area,
-        )
-        .faded_additive();
-        let mat_handle = materials.add(mat);
-        for i in 0..rain.count {
-            let fi = i as f32 + 1.0;
-            let sx = ((fi * 12.9898).sin() * 43_758.547).fract();
-            let sy = ((fi * 78.233).sin() * 43_758.547).fract();
-            let sz = ((fi * 37.719).sin() * 43_758.547).fract();
-            commands.spawn((
-                Mesh3d(quad.clone()),
-                MeshMaterial3d(mat_handle.clone()),
-                Transform::from_scale(Vec3::ZERO),
-                Aabb::from_min_max(Vec3::splat(-2.0), Vec3::splat(2.0)),
-                SceneEntity,
-                RemasterAtmosEntity,
-                RemasterRainDrop {
-                    seed: Vec3::new(sx, sy, sz),
-                    radius: rain.radius,
-                    height: rain.height,
-                    speed: rain.speed * (0.85 + 0.30 * sz),
-                    streak_len: 0.52 + 0.34 * sx,
-                    streak_w: 0.015 + 0.008 * sy,
-                },
-            ));
-        }
+        let zones = rain
+            .zones
+            .iter()
+            .map(|(mn, mx)| {
+                let a = to_bevy * Vec3::from_array(*mn);
+                let b = to_bevy * Vec3::from_array(*mx);
+                (a.min(b), a.max(b))
+            })
+            .collect();
+        let cones = look
+            .cones
+            .iter()
+            .map(|cone| {
+                let at = to_bevy * Vec3::from_array(cone.pos);
+                let way = (to_bevy * Vec3::from_array(cone.dir)).normalize_or(Vec3::NEG_Y);
+                let half_angle = ((cone.bottom_radius - cone.top_radius) / cone.length).atan();
+                let colour = Vec3::from_array(cone.tint) * (cone.alpha / 0.1);
+                (at, way, cone.length, half_angle.cos(), colour)
+            })
+            .collect();
+        let setup = RainSetup {
+            near_count: rain.near_count as u32,
+            count: rain.count as u32,
+            far_count: rain.far_count as u32,
+            radius: rain.radius,
+            height: rain.height,
+            speed: rain.speed,
+            wind: to_bevy * Vec3::new(rain.wind[0], rain.wind[1], 0.0),
+            streak_s: rain.streak,
+            width_m: rain.width,
+            alpha: rain.alpha,
+            tint: Vec3::from_array(rain.tint),
+            ambient: Vec3::from_array(rain.ambient),
+            light_gain: rain.light_gain,
+            cone_gain: rain.cone_gain,
+            haze: rain.haze,
+            zones,
+            cones,
+        };
+        commands.spawn((
+            crate::rain_fall::spawn(&setup, &mut meshes, &mut rain_materials, &mut images),
+            SceneEntity,
+            RemasterAtmosEntity,
+        ));
     }
 }
 
@@ -1140,12 +1131,10 @@ fn apply_remaster_on_scene(
 fn animate_remaster_atmosphere(
     time: Res<Time>,
     cameras: Query<&GlobalTransform, SceneCamera>,
-    rain_zones: Res<RemasterRainZones>,
     mut puffs: Query<
         (&RemasterSteamPuff, &mut Transform),
         (
             Without<RemasterTrafficStreak>,
-            Without<RemasterRainDrop>,
             Without<RemasterLightBeam>,
         ),
     >,
@@ -1153,7 +1142,6 @@ fn animate_remaster_atmosphere(
         (&RemasterTrafficStreak, &mut Transform),
         (
             Without<RemasterSteamPuff>,
-            Without<RemasterRainDrop>,
             Without<RemasterLightBeam>,
         ),
     >,
@@ -1162,15 +1150,6 @@ fn animate_remaster_atmosphere(
         (
             Without<RemasterSteamPuff>,
             Without<RemasterTrafficStreak>,
-            Without<RemasterRainDrop>,
-        ),
-    >,
-    mut drops: Query<
-        (&RemasterRainDrop, &mut Transform),
-        (
-            Without<RemasterSteamPuff>,
-            Without<RemasterTrafficStreak>,
-            Without<RemasterLightBeam>,
         ),
     >,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
@@ -1251,45 +1230,6 @@ fn animate_remaster_atmosphere(
             tf.scale = Vec3::ZERO;
         }
     }
-
-    // 4. Animate camera-local outdoor rain streaks (hidden indoors!)
-    let fall_dir = Vec3::new(0.09, -1.0, -0.05).normalize();
-    for (drop, mut tf) in &mut drops {
-        let span = drop.radius * 2.0;
-        let wx =
-            ((drop.seed.x * span - cam_pos.x + t * 1.1).rem_euclid(span)) - drop.radius + cam_pos.x;
-        let wz =
-            ((drop.seed.z * span - cam_pos.z - t * 0.6).rem_euclid(span)) - drop.radius + cam_pos.z;
-        let wy = ((drop.seed.y * drop.height - t * drop.speed - cam_pos.y).rem_euclid(drop.height))
-            - drop.height * 0.35
-            + cam_pos.y;
-        let pos = Vec3::new(wx, wy, wz);
-        let in_outdoor_zone = rain_zones.0.is_empty()
-            || rain_zones.0.iter().any(|(mn, mx)| {
-                pos.x >= mn.x
-                    && pos.x <= mx.x
-                    && pos.y >= mn.y
-                    && pos.y <= mx.y
-                    && pos.z >= mn.z
-                    && pos.z <= mx.z
-            });
-        let cam_d = (cam_pos - pos).length();
-        if !in_outdoor_zone || cam_d < 2.2 {
-            tf.scale = Vec3::ZERO;
-            continue;
-        }
-        let to_cam = (cam_pos - pos) / cam_d;
-        let right = fall_dir.cross(to_cam).normalize_or_zero();
-        if right.length_squared() < 1e-4 {
-            tf.scale = Vec3::ZERO;
-            continue;
-        }
-        let up = -fall_dir;
-        let fwd = right.cross(up).normalize_or_zero();
-        tf.translation = pos;
-        tf.rotation = Quat::from_mat3(&Mat3::from_cols(right, up, fwd));
-        tf.scale = Vec3::new(drop.streak_w, drop.streak_len, 1.0);
-    }
 }
 
 pub struct RemasterPlugin;
@@ -1299,8 +1239,8 @@ impl Plugin for RemasterPlugin {
         if !is_active() {
             return;
         }
-        app.init_resource::<RemasterSteamAssets>()
-            .init_resource::<RemasterRainZones>()
+        app.add_plugins(crate::rain_fall::RainFallPlugin)
+            .init_resource::<RemasterSteamAssets>()
             .add_systems(
                 Update,
                 (apply_remaster_on_scene, animate_remaster_atmosphere).chain(),
