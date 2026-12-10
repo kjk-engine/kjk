@@ -514,7 +514,7 @@ struct Stand {
     /// the inverse transpose of `axes`, which keeps a normal at right angles
     /// to its surface when the scale differs along the axes.
     normal_axes: [[f32; 3]; 3],
-    /// Whether the scales along the three axes multiply to less than 0. A
+    /// Whether the scale is below 0 along one axis or along all three. A
     /// mirrored model's triangles are wound the other way round.
     mirrored: bool,
     light_at: [f32; 3],
@@ -525,10 +525,12 @@ impl Stand {
     /// degrees) or its `angle` (yaw alone), its `modelscale` (else its
     /// `modelscale_vec`, else 1) and its `zoffset`.
     ///
-    /// None when one of these is not a finite number, or when the scale
-    /// along an axis is 0, which would flatten the model. Such a model was
-    /// placed with its corners at no number, or flat with normals of no
-    /// length.
+    /// None when one of these is not a finite number, or when 1 divided by
+    /// the scale along an axis is not a finite number. A scale of 0 would
+    /// flatten the model. A scale so small that 1 divided by it is too large
+    /// for a float (below about 3 × 10⁻³⁹) would turn its normals by an
+    /// infinite amount. Such a model was placed with its corners at no
+    /// number, flat with normals of no length, or with normals of no number.
     fn of(entity: &Entity) -> Option<Stand> {
         let number = |key: &str| entity.get(key)?.trim().parse::<f32>().ok();
         let finite = |v: [f32; 3]| v.iter().all(|part| part.is_finite());
@@ -540,7 +542,8 @@ impl Stand {
             _ => entity.vector("modelscale_vec").unwrap_or([1.0; 3]),
         };
         let zoffset = number("zoffset").unwrap_or(0.0);
-        if !finite(angles) || !finite(scale) || scale.contains(&0.0) || !zoffset.is_finite() {
+        let finite_inverse = scale.iter().all(|part| part.recip().is_finite());
+        if !finite(angles) || !finite(scale) || !finite_inverse || !zoffset.is_finite() {
             return None;
         }
         let (forward, right, up) = collision::trig::angle_vectors(angles);
@@ -549,7 +552,10 @@ impl Stand {
             origin,
             axes: std::array::from_fn(|axis| axes[axis].map(|part| part * scale[axis])),
             normal_axes: std::array::from_fn(|axis| axes[axis].map(|part| part / scale[axis])),
-            mirrored: scale.iter().product::<f32>() < 0.0,
+            // The sign of each scale, not of their product. The product of
+            // three small scales can come out as 0, and a mirrored model
+            // was then wound as if it were not.
+            mirrored: scale.iter().filter(|part| **part < 0.0).count() % 2 == 1,
             light_at: [origin[0], origin[1], origin[2] + zoffset + 1.0],
         })
     }

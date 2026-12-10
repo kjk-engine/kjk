@@ -1234,17 +1234,22 @@ fn ja_light_grid_unbounded_world() {
 /// 41 of the PR #767 review, proposed 2026-12-10, awaiting approval), on a
 /// level the test makes with one model of one tilted triangle. No installs.
 ///
-/// The level places the model three times: as it is, mirrored by a scale of
-/// -1 along its up axis, and stretched by a scale of 4 along its forward
-/// axis. Each placed triangle's normals are at right angles to it. The
-/// stretched model's normals used to lean along the stretch. Each placed
-/// triangle faces the way its normals point. The mirrored model's triangle
-/// used to face away from them.
+/// The level places the model four times: as it is, mirrored by a scale of
+/// -1 along its up axis, stretched by a scale of 4 along its forward axis,
+/// and shrunk to 10⁻¹⁶ of its size and mirrored along its forward axis.
+/// Each placed triangle's normals are at right angles to it. The stretched
+/// model's normals used to lean along the stretch. Each placed triangle
+/// faces the way its normals point. The mirrored model's triangle used to
+/// face away from them. So did the shrunk one's, because the product of its
+/// three scales, -10⁻⁴⁸, comes out as 0 in a float, and the model counted as
+/// mirrored only when that product was below 0.
 ///
-/// Three more of the level's static models are left out: one whose origin
-/// is no number, one whose scale along an axis is 0, and one whose height
-/// for its light is infinite. They used to be placed, the first with
-/// corners at no number and the second flat.
+/// Four more of the level's static models are left out: one whose origin
+/// is no number, one whose scale along an axis is 0, one whose scale along
+/// an axis is 10⁻³⁹, and one whose height for its light is infinite. They
+/// used to be placed, the first with corners at no number, the second flat
+/// and the third with normals of no number, because 1 divided by 10⁻³⁹ is
+/// too large for a float.
 #[test]
 fn ja_static_models_placed() {
     use asset_ja::level::{Paint, level};
@@ -1267,6 +1272,11 @@ fn ja_static_models_placed() {
             placed(&[("origin", "200 0 0"), ("modelscale_vec", "4 1 1")]),
             placed(&[("origin", "nan 0 0")]),
             placed(&[("origin", "300 0 0"), ("modelscale_vec", "1 0 1")]),
+            placed(&[
+                ("origin", "0 0 0"),
+                ("modelscale_vec", "-1e-16 1e-16 1e-16"),
+            ]),
+            placed(&[("origin", "500 0 0"), ("modelscale_vec", "1e-39 1 1")]),
             placed(&[("origin", "400 0 0"), ("zoffset", "inf")]),
         ],
         ..Bsp::default()
@@ -1295,28 +1305,31 @@ fn ja_static_models_placed() {
     let made = level("probe", &bsp, &md3, &Paint::Shaders);
     assert_eq!(
         (made.tally.static_models, made.tally.static_missing),
-        (3, 3)
+        (4, 4)
     );
-    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // In 64-bit floats, so that the shrunk triangle's size does not come
+    // out as 0.
+    let wide = |v: [f32; 3]| v.map(f64::from);
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     // For each triangle: the cosine between its face's normal, worked out
     // from its corners as they are wound, and its first corner's normal.
-    let facing: Vec<f32> = (made.model.meshes.iter())
+    let facing: Vec<f64> = (made.model.meshes.iter())
         .flat_map(|mesh| {
             mesh.indices.chunks(3).map(|corners| {
-                let [a, b, c] = [0, 1, 2].map(|i| mesh.positions[corners[i] as usize]);
+                let [a, b, c] = [0, 1, 2].map(|i| wide(mesh.positions[corners[i] as usize]));
                 let (u, v) = (sub(b, a), sub(c, a));
                 let face = [
                     u[1] * v[2] - u[2] * v[1],
                     u[2] * v[0] - u[0] * v[2],
                     u[0] * v[1] - u[1] * v[0],
                 ];
-                let normal = mesh.normals[corners[0] as usize];
+                let normal = wide(mesh.normals[corners[0] as usize]);
                 dot(face, normal) / (dot(face, face) * dot(normal, normal)).sqrt()
             })
         })
         .collect();
-    assert_eq!(facing.len(), 3, "{facing:?}");
+    assert_eq!(facing.len(), 4, "{facing:?}");
     let first = facing[0].signum();
     assert!(
         facing
