@@ -29,11 +29,15 @@ const RAYS_PER_PROBE: u32 = 32u;
 
 const MAX_LIGHTS: u32 = 32u;
 const LIGHT_COMBAT: u32 = 1u;
-const FITTED_CELLS: u32 = 520u;
+const VIS_ROOMS: u32 = 128u;
+const FITTED_SCALES: u32 = 520u;
+const FITTED_CELLS: u32 = 648u;
 const FITTED_COLOUR_MOST: f32 = 4.0;
 const FIGHT_CORE: f32 = 0.45;
 // Rooms (bit 1) + placeables/doors (bit 2), excluding characters (bit 0 only).
 const RAY_STATIC: u32 = 6u;
+const RAY_ROOM: u32 = 0x40000u;
+const NO_ROOM: u32 = 255u;
 const GOLDEN_ANGLE: f32 = 2.39996323;
 
 struct DdgiHeader {
@@ -90,11 +94,19 @@ struct LightList {
     lights: array<GpuLight, 32>,
 }
 
+struct RayTri {
+    w0: u32,
+    w1: u32,
+    w2: u32,
+}
+
 @group(0) @binding(0) var<storage, read_write> ddgi: DdgiVolume;
 @group(0) @binding(1) var<uniform> gi_params: RtGiParams;
 @group(0) @binding(2) var scene_rays: acceleration_structure;
 @group(0) @binding(3) var<storage, read> lights: LightList;
 @group(0) @binding(4) var<storage, read> fitted: array<vec4<u32>>;
+@group(0) @binding(5) var<storage, read> ray_geoms: array<vec2<u32>>;
+@group(0) @binding(6) var<storage, read> ray_tris: array<RayTri>;
 
 var<workgroup> w_dir: array<vec4<f32>, 64>;
 var<workgroup> w_rad: array<vec4<f32>, 64>;
@@ -153,7 +165,89 @@ fn fitted_word(at: u32, len_words: u32) -> u32 {
     return fitted[min(vec_idx, max_vec4)][at % 4u];
 }
 
-fn eval_fitted_at(pos: vec3<f32>, surf_n: vec3<f32>, max_eval: u32) -> vec3<f32> {
+fn fitted_room_scale(room: u32, len_words: u32) -> f32 {
+    if room >= VIS_ROOMS || len_words <= (FITTED_SCALES + VIS_ROOMS) / 4u {
+        return 1.0;
+    }
+    let s = bitcast<f32>(fitted_word(FITTED_SCALES + room, len_words));
+    return select(1.0, s, s > 1e-4 && s < 64.0);
+}
+
+fn unpack_rgb9e5(v: u32) -> vec3<f32> {
+    if v == 0u {
+        return vec3<f32>(0.0);
+    }
+    let exp_i = i32((v >> 27u) & 31u) - 24;
+    let scale = exp2(f32(exp_i));
+    return vec3<f32>(
+        f32(v & 511u),
+        f32((v >> 9u) & 511u),
+        f32((v >> 18u) & 511u),
+    ) * scale;
+}
+
+fn oct_decode_n(packed: u32) -> vec3<f32> {
+    let e = unpack2x16snorm(packed);
+    var v = vec3<f32>(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    if v.z < 0.0 {
+        let sx = select(-1.0, 1.0, v.x >= 0.0);
+        let sy = select(-1.0, 1.0, v.y >= 0.0);
+        let vx = (1.0 - abs(v.y)) * sx;
+        let vy = (1.0 - abs(v.x)) * sy;
+        v.x = vx;
+        v.y = vy;
+    }
+    return select(vec3<f32>(0.0, 1.0, 0.0), normalize(v), dot(v, v) > 1e-8);
+}
+
+struct HitSurface {
+    albedo: vec3<f32>,
+    emissive: vec3<f32>,
+    normal: vec3<f32>,
+    room: u32,
+    has_emissive: bool,
+    has_normal: bool,
+}
+
+fn lookup_hit_surface(custom_data: u32, geom_idx: u32, prim_idx: u32, ray_dir: vec3<f32>) -> HitSurface {
+    let fallback_raw = -ray_dir + vec3<f32>(0.0, 0.2, 0.0);
+    let fallback_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(fallback_raw), dot(fallback_raw, fallback_raw) > 1e-8);
+    if (custom_data & RAY_ROOM) == 0u {
+        return HitSurface(vec3<f32>(0.42), vec3<f32>(0.0), fallback_n, NO_ROOM, false, false);
+    }
+    let n_geoms = arrayLength(&ray_geoms);
+    let n_tris = arrayLength(&ray_tris);
+    if n_geoms == 0u || n_tris == 0u {
+        return HitSurface(vec3<f32>(0.42), vec3<f32>(0.0), fallback_n, NO_ROOM, false, false);
+    }
+    let geom_slot = (custom_data & 0xffffu) + geom_idx;
+    if geom_slot >= n_geoms {
+        return HitSurface(vec3<f32>(0.42), vec3<f32>(0.0), fallback_n, NO_ROOM, false, false);
+    }
+    let gm = ray_geoms[min(geom_slot, n_geoms - 1u)];
+    let room = gm.y & 0xffu;
+    let tri_count = gm.y >> 8u;
+    if tri_count == 0u {
+        return HitSurface(vec3<f32>(0.42), vec3<f32>(0.0), fallback_n, room, false, false);
+    }
+    let tri_idx = gm.x + min(prim_idx, tri_count - 1u);
+    let tri = ray_tris[min(tri_idx, n_tris - 1u)];
+    let srgb = vec3<f32>(
+        f32(tri.w0 & 0xffu),
+        f32((tri.w0 >> 8u) & 0xffu),
+        f32((tri.w0 >> 16u) & 0xffu),
+    ) / 255.0;
+    let albedo = decode_22(srgb);
+    let has_emissive = ((tri.w0 >> 24u) & 1u) != 0u;
+    let emissive = select(vec3<f32>(0.0), unpack_rgb9e5(tri.w1), has_emissive);
+    var wn = oct_decode_n(tri.w2);
+    if dot(wn, -ray_dir) < 0.0 {
+        wn = -wn;
+    }
+    return HitSurface(albedo, emissive, wn, room, has_emissive, true);
+}
+
+fn eval_fitted_at(pos: vec3<f32>, surf_n: vec3<f32>, hit_room: u32, max_eval: u32, seed_in: u32) -> vec3<f32> {
     let len_words = arrayLength(&fitted);
     if len_words < 4u {
         return vec3<f32>(0.0);
@@ -175,9 +269,23 @@ fn eval_fitted_at(pos: vec3<f32>, surf_n: vec3<f32>, max_eval: u32) -> vec3<f32>
     let first = head.z + 2u * (listed >> 12u);
     let n_eval = min(count, max_eval);
     let stride = f32(count) / f32(n_eval);
-    let jitter = fract(sin(dot(pos, vec3<f32>(12.9898, 78.233, 37.719)) + gi_params.header.near_spacing_frame.w * 0.61803399) * 43758.5453);
+    var rng = seed_in | 1u;
+    rng = (rng ^ (rng >> 13u)) * 1274126177u;
+    let jitter = f32(rng & 0xffffu) / 65536.0;
     let max_idx = len_words - 1u;
-    var sum = vec3<f32>(0.0);
+    var linked = vec4<u32>(0xffffffffu);
+    let filter_room = hit_room < VIS_ROOMS && (2u + hit_room) <= max_idx;
+    if filter_room {
+        linked = fitted[min(2u + hit_room, max_idx)];
+    }
+
+    // 1-light RIS with 1 shadow ray (and near_lamp forgiveness) eliminates through-wall leaks
+    // from overhead lamps in adjacent rooms while costing only 1 short ray per hit.
+    var w_sum = 0.0;
+    var chosen_col = vec3<f32>(0.0);
+    var chosen_phat = 0.0;
+    var chosen_dir = vec3<f32>(0.0, 1.0, 0.0);
+    var chosen_dist = 0.0;
     for (var i = 0u; i < n_eval; i++) {
         let entry_idx = min(u32((f32(i) + jitter) * stride), count - 1u);
         let base_word = first + 2u * entry_idx;
@@ -190,6 +298,12 @@ fn eval_fitted_at(pos: vec3<f32>, surf_n: vec3<f32>, max_eval: u32) -> vec3<f32>
             continue;
         }
         let rest = fitted[min(base_word + 1u, max_idx)];
+        let l_room = rest.w >> 24u;
+        if filter_room && l_room < VIS_ROOMS {
+            if (linked[l_room >> 5u] & (1u << (l_room & 31u))) == 0u {
+                continue;
+            }
+        }
         let radius = bitcast<f32>(rest.y);
         let way = unpack4x8snorm(rest.z);
         let half = place.w - radius;
@@ -199,8 +313,12 @@ fn eval_fitted_at(pos: vec3<f32>, surf_n: vec3<f32>, max_eval: u32) -> vec3<f32>
         if edge >= 1.0 {
             continue;
         }
-        let toward = to_light * inverseSqrt(max(sq, 1e-8));
-        let ndotl = 0.22 + 0.78 * max(dot(surf_n, toward), 0.0);
+        let inv_d = inverseSqrt(max(sq, 1e-8));
+        let toward = to_light * inv_d;
+        let ndotl = max(dot(surf_n, toward), 0.0);
+        if ndotl <= 1e-4 {
+            continue;
+        }
         var cone = 1.0;
         if way.w > 0.0 {
             let dir_out = -dot(unpack4x8snorm(rest.w).xyz, toward);
@@ -209,9 +327,36 @@ fn eval_fitted_at(pos: vec3<f32>, surf_n: vec3<f32>, max_eval: u32) -> vec3<f32>
         let win = 1.0 - edge * edge;
         let falloff = win * win / (1.0 + edge / (FIGHT_CORE * FIGHT_CORE));
         let col = vec3<f32>(vec3<u32>(rest.x, rest.x >> 10u, rest.x >> 20u) & vec3<u32>(1023u));
-        sum = sum + col * (falloff * ndotl * cone);
+        let contrib = col * (falloff * ndotl * cone);
+        let phat = luma3(contrib);
+        if phat <= 1e-5 {
+            continue;
+        }
+        w_sum = w_sum + phat;
+        rng = rng * 747796405u + 2891336453u;
+        let u = f32((rng >> 8u) & 0xffffu) / 65536.0;
+        if u * w_sum < phat {
+            chosen_col = contrib;
+            chosen_phat = phat;
+            chosen_dir = toward;
+            chosen_dist = sq * inv_d;
+        }
     }
-    return sum * (FITTED_COLOUR_MOST / 1023.0) * select(1.0, f32(count) / f32(n_eval), count > n_eval);
+    if chosen_phat <= 1e-5 {
+        return vec3<f32>(0.0);
+    }
+    let near_v = 1.0 - smoothstep(0.5, 1.0, chosen_dist);
+    var vis = 1.0;
+    if near_v < 0.99 {
+        let shadow_d = max(chosen_dist - 0.35, 0.0);
+        if shadow_d > 0.08 && trace_occluded(pos + surf_n * 0.06, chosen_dir, min(shadow_d, 18.0)) {
+            vis = near_v;
+        }
+    }
+    let scale_n = select(1.0, f32(count) / f32(n_eval), count > n_eval);
+    let room_gain = fitted_room_scale(hit_room, len_words);
+    let est = chosen_col * (min(w_sum / chosen_phat, 16.0) * vis * scale_n * (FITTED_COLOUR_MOST / 1023.0) * room_gain);
+    return est;
 }
 
 fn trace_occluded(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32) -> bool {
@@ -471,10 +616,18 @@ fn trace_probe_ray(
     } else {
         hit_dist = hit.t;
         let hit_pos = probe_pos + ray_dir * hit.t;
-        let hit_n_raw = -ray_dir + vec3<f32>(0.0, 0.2, 0.0);
-        let hit_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(hit_n_raw), dot(hit_n_raw, hit_n_raw) > 1e-8);
-        let max_fitted = select(18u, 12u, is_far);
-        var direct = eval_fitted_at(hit_pos, hit_n, max_fitted);
+        let surf = lookup_hit_surface(hit.instance_custom_data, hit.geometry_index, hit.primitive_index, ray_dir);
+        let hit_n = surf.normal;
+        let max_fitted = select(16u, 10u, is_far);
+        let ris_seed = bitcast<u32>(cell.x) * 374761393u
+            + bitcast<u32>(cell.y) * 668265263u
+            + bitcast<u32>(cell.z) * 2147483647u
+            + ray_idx * 26699u
+            + u32(frame_f) * 48611u;
+        var direct = vec3<f32>(0.0);
+        if !surf.has_emissive {
+            direct = eval_fitted_at(hit_pos, hit_n, surf.room, max_fitted, ris_seed);
+        }
         var s1_vis = 1.0;
         var s1_traced = false;
         if gi_params.sun1_dir_on.w > 0.5 {
@@ -513,10 +666,19 @@ fn trace_probe_ray(
         if need_dyn {
             bounce_dyn = sample_cascade_prev(false, bounce_pos, hit_n, true).rgb;
         }
-        let albedo_approx = 0.42;
-        hit_rad = sanitize_hdr(min((direct + combat) * albedo_approx + bounce_static * 0.30, vec3<f32>(4.0)));
+        // Physical cosine-weighted diffuse transport matching `detail_bake/gpu.wgsl`:
+        // `direct` already carries the receiving room's set `b` scale; emissive surfaces
+        // contribute direct linear radiance scaled moderately by the room scale.
+        let len_words = arrayLength(&fitted);
+        let emissive_scale = clamp(fitted_room_scale(surf.room, len_words), 0.5, 2.5);
+        let emissive_term = surf.emissive * emissive_scale;
+        let diffuse_bounce = (direct + combat + bounce_static * 0.85) * surf.albedo;
+        hit_rad = sanitize_hdr(min(emissive_term + diffuse_bounce, vec3<f32>(6.0)));
         if need_dyn {
-            dyn_rad = sanitize_hdr(min(combat * 0.48 + bounce_dyn * 0.28, vec3<f32>(3.0)));
+            // Keep a minimum reflectance floor for combat bounce so lightsabers stay vivid
+            // near dark walls in baked areas under Auto while picking up bright wall tints.
+            let dyn_albedo = max(surf.albedo, vec3<f32>(0.38));
+            dyn_rad = sanitize_hdr(min(combat * dyn_albedo * 1.15 + bounce_dyn * dyn_albedo * 0.55, vec3<f32>(3.0)));
         }
     }
 
@@ -716,8 +878,9 @@ fn update_far(
     // Pair-aligned stagger keeps both probes in a 64-thread workgroup on the same cadence.
     let pair_id = wg_id.x;
     var do_trace = true;
-    // Sleep invalid/occluded probes (`vis[0].w >= 0.45`, where sample weight is already 0) at 1/16 rate.
-    if same_cell && cs.w > 16 && vis0_w >= 0.45 && ((pair_id ^ frame_u) & 15u) != 0u {
+    // Sleep invalid/occluded probes (`vis[0].w >= 0.45`, where sample weight is already 0) at 1/16 rate
+    // once they have had enough updates to finish walking out of a wall.
+    if same_cell && cs.w > 32 && vis0_w >= 0.45 && ((pair_id ^ frame_u) & 15u) != 0u {
         do_trace = false;
     } else if same_cell && ((pair_id ^ frame_u) & 3u) != 0u {
         // Stagger all existing C1 probes 4x; adaptive 1/(age+1) alpha converges smoothly without bursts.
