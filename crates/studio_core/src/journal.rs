@@ -243,6 +243,222 @@ pub fn drop_quest(jrl: &mut Gff, tag: &str) -> Result<(), String> {
 /// number, text and whether it closes the quest.
 pub type Shown = (String, String, Vec<(u32, String, bool)>);
 
+/// The quest tag of a `global.jrl` category struct.
+pub fn category_tag(category: &GffStruct) -> String {
+    tag_of(category)
+}
+
+/// Finds a quest category in `jrl` by case-insensitive tag.
+pub fn category_by_tag<'a>(jrl: &'a Gff, tag: &str) -> Option<&'a GffStruct> {
+    jrl.root
+        .list("Categories")
+        .iter()
+        .find(|category| tag_of(category).eq_ignore_ascii_case(tag))
+}
+
+/// Replaces an existing quest with the same tag or appends `category` to
+/// `jrl`, returning whether an earlier quest was replaced.
+pub fn upsert_category(jrl: &mut Gff, category: GffStruct) -> bool {
+    let tag = tag_of(&category);
+    let categories = list(&mut jrl.root, "Categories");
+    if let Some(slot) = categories
+        .iter_mut()
+        .find(|existing| tag_of(existing).eq_ignore_ascii_case(&tag))
+    {
+        *slot = category;
+        true
+    } else {
+        categories.push(category);
+        false
+    }
+}
+
+/// Serializes `categories` (the project's own quests and its edits of game
+/// quests) into a valid Tier-1 `records/quests.rec.toml` document for
+/// `game` (`"k1"` or `"tsl"`).
+pub fn write_quests_rec(game: &str, categories: &[GffStruct]) -> String {
+    let mut out = format!(
+        "record = {}\n\n[fields.Categories]\nadd = [\n",
+        crate::quoted(&format!("{game}:override/jrl/global"))
+    );
+    for category in categories {
+        let tag = tag_of(category);
+        let name = category.locstring("Name");
+        let priority = category.int("Priority").unwrap_or(4);
+        let planet = category.int("PlanetID").unwrap_or(-1);
+        let plot = category.int("PlotIndex").unwrap_or(-1);
+        let comment = category
+            .bytes("Comment")
+            .map(crate::game_text)
+            .unwrap_or_else(String::new);
+        out.push_str("  { ");
+        out.push_str(&format!("Tag = {}", crate::quoted(&tag)));
+        out.push_str(&format!(", Name = {}", format_locstring(name)));
+        out.push_str(&format!(
+            ", Priority = {priority}, PlanetID = {planet}, PlotIndex = {plot}"
+        ));
+        if !comment.is_empty() {
+            out.push_str(&format!(", Comment = {}", crate::quoted(&comment)));
+        }
+        out.push_str(", EntryList = [");
+        for (idx, entry) in category.list("EntryList").iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            let id = entry.int("ID").unwrap_or(0);
+            let text = entry.locstring("Text");
+            let end = entry.int("End").unwrap_or(0);
+            let xp = entry.float("XP_Percentage").unwrap_or(0.0);
+            out.push_str(&format!(
+                "{{ ID = {id}, Text = {}, End = {end}, XP_Percentage = {xp:?} }}",
+                format_locstring(text)
+            ));
+        }
+        out.push_str("] },\n");
+    }
+    out.push_str("]\n");
+    out
+}
+
+fn format_locstring(loc: Option<&LocString>) -> String {
+    let Some(loc) = loc else {
+        return "{ text = \"\" }".to_string();
+    };
+    let text = loc
+        .strings
+        .first()
+        .map(|(_, bytes)| crate::game_text(bytes));
+    match (loc.strref != u32::MAX, text) {
+        (true, Some(text)) => format!(
+            "{{ strref = {}, text = {} }}",
+            loc.strref,
+            crate::quoted(&text)
+        ),
+        (true, None) => format!("{{ strref = {} }}", loc.strref),
+        (false, Some(text)) => format!("{{ text = {} }}", crate::quoted(&text)),
+        (false, None) => "{ text = \"\" }".to_string(),
+    }
+}
+
+/// Parses a `records/quests.rec.toml` file back into `GffStruct` quest
+/// categories using `record::parse_record_toml`.
+pub fn read_quests_rec(toml_src: &str, source_file: &str) -> Result<Vec<GffStruct>, String> {
+    let patches = record::parse_record_toml(toml_src, source_file)?;
+    let mut out = Vec::new();
+    for patch in patches {
+        let Some(op) = patch.fields.get("Categories") else {
+            continue;
+        };
+        let record::FieldOp::ListMut { add, .. } = op else {
+            return Err(format!(
+                "{source_file}: `Categories` must be a list mutation"
+            ));
+        };
+        for item in add {
+            let record::FieldValue::Table(map) = item else {
+                return Err(format!(
+                    "{source_file}: every `Categories.add` item must be a table"
+                ));
+            };
+            out.push(quest_from_record_table(map, source_file)?);
+        }
+    }
+    Ok(out)
+}
+
+fn quest_from_record_table(
+    map: &std::collections::BTreeMap<String, record::FieldValue>,
+    source_file: &str,
+) -> Result<GffStruct, String> {
+    let tag = match map.get("Tag") {
+        Some(record::FieldValue::Str(s)) => s.clone(),
+        _ => return Err(format!("{source_file}: quest entry missing string `Tag`")),
+    };
+    let name = locstring_from_record_value(map.get("Name"), source_file, "Name")?;
+    let priority = int_from_record_value(map.get("Priority")).unwrap_or(4) as u32;
+    let planet = int_from_record_value(map.get("PlanetID")).unwrap_or(-1) as i32;
+    let plot = int_from_record_value(map.get("PlotIndex")).unwrap_or(-1) as i32;
+    let comment = match map.get("Comment") {
+        Some(record::FieldValue::Str(s)) => crate::game_bytes(s),
+        _ => Vec::new(),
+    };
+    let mut entries = Vec::new();
+    if let Some(record::FieldValue::Array(items)) = map.get("EntryList") {
+        for (idx, entry_val) in items.iter().enumerate() {
+            let record::FieldValue::Table(emap) = entry_val else {
+                return Err(format!(
+                    "{source_file}: `EntryList` elements must be tables"
+                ));
+            };
+            let id = int_from_record_value(emap.get("ID")).unwrap_or(0) as u32;
+            let text = locstring_from_record_value(emap.get("Text"), source_file, "Text")?;
+            let end = int_from_record_value(emap.get("End")).unwrap_or(0) as u16;
+            let xp = match emap.get("XP_Percentage") {
+                Some(record::FieldValue::Float(f)) => *f as f32,
+                Some(record::FieldValue::Int(i)) => *i as f32,
+                _ => 0.0,
+            };
+            entries.push(GffStruct {
+                id: idx as u32,
+                fields: vec![
+                    field("ID", GffValue::Dword(id)),
+                    field("Text", GffValue::LocString(text)),
+                    field("End", GffValue::Word(end)),
+                    field("XP_Percentage", GffValue::Float(xp.to_bits())),
+                ],
+            });
+        }
+    }
+    Ok(GffStruct {
+        id: 0,
+        fields: vec![
+            field("Name", GffValue::LocString(name)),
+            field("Tag", GffValue::String(tag.as_bytes().to_vec())),
+            field("Priority", GffValue::Dword(priority)),
+            field("PlanetID", GffValue::Int(planet)),
+            field("PlotIndex", GffValue::Int(plot)),
+            field("Comment", GffValue::String(comment)),
+            field("EntryList", GffValue::List(entries)),
+        ],
+    })
+}
+
+fn int_from_record_value(val: Option<&record::FieldValue>) -> Option<i64> {
+    match val {
+        Some(record::FieldValue::Int(i)) => Some(*i),
+        Some(record::FieldValue::Bool(b)) => Some(i64::from(*b)),
+        _ => None,
+    }
+}
+
+fn locstring_from_record_value(
+    val: Option<&record::FieldValue>,
+    source_file: &str,
+    label: &str,
+) -> Result<LocString, String> {
+    match val {
+        Some(record::FieldValue::Str(s)) => Ok(LocString {
+            strref: u32::MAX,
+            strings: vec![(0, crate::game_bytes(s))],
+        }),
+        Some(record::FieldValue::Table(map)) => {
+            let strref = int_from_record_value(map.get("strref"))
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(u32::MAX);
+            let mut strings = Vec::new();
+            if let Some(record::FieldValue::Str(s)) = map.get("text") {
+                strings.push((0, crate::game_bytes(s)));
+            }
+            Ok(LocString { strref, strings })
+        }
+        None => Ok(LocString {
+            strref: u32::MAX,
+            strings: Vec::new(),
+        }),
+        _ => Err(format!("{source_file}: invalid `{label}` LocString value")),
+    }
+}
+
 /// The quest `tag` of the journal, if it has it.
 pub fn quest(jrl: &Gff, tag: &str) -> Option<Shown> {
     let category = jrl

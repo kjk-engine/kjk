@@ -19,6 +19,8 @@ pub mod journal;
 pub mod levels;
 pub mod links;
 pub mod nav;
+pub mod project;
+pub mod recover;
 pub mod scripts;
 pub mod settings;
 pub mod template;
@@ -30,6 +32,7 @@ pub use area::{
     Light, LightKind, LinkKind, NavLink, Panel, Prop, Shine, Source, Sun,
 };
 pub use git::{Entry as GitEntry, Kind};
+pub use project::{Level, OtherArea, Problem, Project, TestPlayMode};
 pub use template::{Change, Template};
 
 /// The default folder that holds Studio projects, as `var` (the
