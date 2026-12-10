@@ -518,3 +518,228 @@ fn room_model_copies_bounded() {
     assert!(why.contains("5000 nodes under a node"), "{why}");
     assert!(names(&mdl[..100]).is_err(), "a file of 100 bytes");
 }
+
+/// Up to `most` room models of `game`'s install that have animations, as
+/// (name, MDL, MDX), from the layouts in the install's own layers. None
+/// without the install.
+fn animated_rooms(game: vfs::Game, most: usize) -> Option<Vec<(String, Vec<u8>, Vec<u8>)>> {
+    use fmt_odyssey::ResType;
+    let discovery = approved_tests::discovery();
+    let install = discovery.get(game)?;
+    let index = vfs::DirIndex::of_install(install).expect("the install indexes");
+    let base = vfs::resolver::Resolver::base(game, &index, vfs::resolver::TextureQuality::High)
+        .expect("the install opens");
+    let read = |name: &str, restype| {
+        base.find(name, restype)
+            .and_then(|found| found.location.read().ok())
+    };
+    let mut layouts: Vec<String> = (base.every_layer(&index).iter())
+        .flat_map(|layer| {
+            (layer.resources.keys())
+                .filter(|(_, restype)| *restype == ResType::LYT)
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    layouts.sort();
+    layouts.dedup();
+    let mut rooms: Vec<(String, Vec<u8>, Vec<u8>)> = Vec::new();
+    for layout in layouts {
+        let Some(layout) = read(&layout, ResType::LYT)
+            .and_then(|bytes| fmt_odyssey::lyt::Layout::parse(&bytes).ok())
+        else {
+            continue;
+        };
+        for room in layout.rooms {
+            let name = room.model.to_ascii_lowercase();
+            if rooms.iter().any(|(known, _, _)| *known == name) {
+                continue;
+            }
+            let (Some(mdl), Some(mdx)) = (read(&name, ResType::MDL), read(&name, ResType::MDX))
+            else {
+                continue;
+            };
+            let animated = fmt_odyssey::mdl::Model::parse(&mdl, &mdx)
+                .is_ok_and(|model| !model.animations.is_empty());
+            if animated {
+                rooms.push((name, mdl, mdx));
+                if rooms.len() == most {
+                    return Some(rooms);
+                }
+            }
+        }
+    }
+    Some(rooms)
+}
+
+/// Each node of `before` beside the same node of `after`, which has the
+/// same tree, and whether it is one of the nodes named `names` with none of
+/// them above it.
+fn node_pairs<'a>(
+    (before, after): (&'a fmt_odyssey::mdl::Node, &'a fmt_odyssey::mdl::Node),
+    names: &std::collections::HashSet<String>,
+    inside: bool,
+    out: &mut Vec<(&'a fmt_odyssey::mdl::Node, &'a fmt_odyssey::mdl::Node, bool)>,
+) {
+    let named = !inside && names.contains(&before.name.to_ascii_lowercase());
+    out.push((before, after, named));
+    for pair in before.children.iter().zip(&after.children) {
+        node_pairs(pair, names, inside || named, out);
+    }
+}
+
+/// Room models with animations moved and turned
+/// (`fmt_odyssey::mdl::shifted` and `turned`, finding 37 of the PR #767
+/// review, proposed 2026-12-10, awaiting approval), on up to four such
+/// rooms of each KOTOR install. Skipped for a game that is not installed.
+///
+/// An animation's position keys are offsets from a node's place at rest. A
+/// model moved by 1, 2 and 3 metres has each child of its root moved by that
+/// much, in its header and in its position controller. Its animations are
+/// left as they were. They used to be moved too, so an animated node of a
+/// moved room was moved twice while it played.
+///
+/// A model turned a quarter of a turn has each child of its root turned,
+/// its place and its orientation. In each animation, the nodes of the same
+/// names are turned too: their position keys turn as offsets do, and their
+/// orientation keys turn, the three quaternions of a Bézier row included.
+/// Every other node of an animation is left as it was. That covers the
+/// nodes under such a node, and every node of an animation whose root is a
+/// node further down the model.
+#[test]
+fn room_models_moved_and_turned() {
+    use fmt_odyssey::mdl::{
+        CONTROLLER_ORIENTATION, CONTROLLER_POSITION, Model, Node, shifted, turned,
+        unpack_quaternion,
+    };
+    let near = |a: f32, b: f32| (a - b).abs() <= 1e-3 * a.abs().max(1.0);
+    let bits = |values: &[f32]| {
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+    // A quarter of a turn about Z: (x, y) to (-y, x), and a quaternion
+    // (x, y, z, w) turned by the half angle's sine and cosine.
+    let turn = |[x, y]: [f32; 2]| [-y, x];
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let spin = |q: [f32; 4]| {
+        [
+            half * (q[0] - q[1]),
+            half * (q[1] + q[0]),
+            half * (q[2] + q[3]),
+            half * (q[3] - q[2]),
+        ]
+    };
+    // The same turn, up to the quaternion's sign.
+    let same_turn = |a: [f32; 4], b: [f32; 4]| {
+        let tolerance = |a: f32, b: f32| (a - b).abs() <= 0.01;
+        (0..4).all(|i| tolerance(a[i], b[i])) || (0..4).all(|i| tolerance(a[i], -b[i]))
+    };
+    // Whether node `after` is node `before` turned, its place and its
+    // controllers.
+    let turned_node = |before: &Node, after: &Node| {
+        let [x, y] = turn([before.position[0], before.position[1]]);
+        assert!(
+            near(after.position[0], x) && near(after.position[1], y),
+            "{}",
+            before.name
+        );
+        for (old, new) in before.controllers.iter().zip(&after.controllers) {
+            match (old.kind, old.columns) {
+                (CONTROLLER_POSITION, 3) => {
+                    for (old, new) in old.values.chunks(3).zip(new.values.chunks(3)) {
+                        let [x, y] = turn([old[0], old[1]]);
+                        assert!(near(new[0], x) && near(new[1], y), "{}", before.name);
+                    }
+                }
+                (CONTROLLER_ORIENTATION, 4) => {
+                    for (old, new) in old.values.chunks(4).zip(new.values.chunks(4)) {
+                        let wanted = spin([old[0], old[1], old[2], old[3]]);
+                        assert!(
+                            same_turn([new[0], new[1], new[2], new[3]], wanted),
+                            "{}",
+                            before.name
+                        );
+                    }
+                }
+                (CONTROLLER_ORIENTATION, 2) => {
+                    for (old, new) in old.values.iter().zip(&new.values) {
+                        let wanted = spin(unpack_quaternion(old.to_bits()));
+                        assert!(
+                            same_turn(unpack_quaternion(new.to_bits()), wanted),
+                            "{}",
+                            before.name
+                        );
+                    }
+                }
+                _ => assert_eq!(bits(&old.values), bits(&new.values), "{}", before.name),
+            }
+        }
+    };
+    let unchanged = |before: &Node, after: &Node| {
+        assert_eq!(
+            bits(&before.position),
+            bits(&after.position),
+            "{}",
+            before.name
+        );
+        for (old, new) in before.controllers.iter().zip(&after.controllers) {
+            assert_eq!(bits(&old.values), bits(&new.values), "{}", before.name);
+        }
+    };
+
+    let mut checked = 0;
+    for game in [vfs::Game::Kotor1, vfs::Game::Kotor2] {
+        let Some(rooms) = animated_rooms(game, 4) else {
+            println!("{}: no install, skipped", game.key());
+            continue;
+        };
+        assert!(!rooms.is_empty(), "{}: no room with animations", game.key());
+        for (name, mdl, mdx) in rooms {
+            let before = Model::parse(&mdl, &mdx).unwrap();
+            let names: std::collections::HashSet<String> = (before.root.children.iter())
+                .map(|child| child.name.to_ascii_lowercase())
+                .collect();
+
+            let after = Model::parse(&turned(&mdl, (1.0, 0.0)).unwrap(), &mdx).unwrap();
+            for (old, new) in before.root.children.iter().zip(&after.root.children) {
+                turned_node(old, new);
+            }
+            for (old, new) in before.animations.iter().zip(&after.animations) {
+                let mut pairs = Vec::new();
+                node_pairs((&old.root, &new.root), &names, false, &mut pairs);
+                for (old, new, named) in pairs {
+                    if named {
+                        turned_node(old, new);
+                    } else {
+                        unchanged(old, new);
+                    }
+                }
+            }
+
+            match shifted(&mdl, [1.0, 2.0, 3.0]) {
+                Ok(moved) => {
+                    let after = Model::parse(&moved, &mdx).unwrap();
+                    for (old, new) in before.root.children.iter().zip(&after.root.children) {
+                        for axis in 0..3 {
+                            let by = (axis + 1) as f32;
+                            assert!(near(new.position[axis], old.position[axis] + by), "{name}");
+                        }
+                    }
+                    for (old, new) in before.animations.iter().zip(&after.animations) {
+                        let mut pairs = Vec::new();
+                        node_pairs((&old.root, &new.root), &names, false, &mut pairs);
+                        for (old, new, _) in pairs {
+                            unchanged(old, new);
+                        }
+                    }
+                }
+                Err(error) => assert!(error.to_string().contains("Bézier"), "{name}: {error}"),
+            }
+            println!("{}: {name} moved and turned", game.key());
+            checked += 1;
+        }
+    }
+    println!("{checked} rooms with animations moved and turned");
+}

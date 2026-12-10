@@ -1208,6 +1208,33 @@ impl Words {
             .collect()
     }
 
+    /// The offsets of the nodes in the model's animations that animate the
+    /// root's children `children`. An animation's node animates the model's
+    /// node of the same name number. An animation whose root is not the
+    /// model's root (its `root_name` names a node further down) has none of
+    /// them, and its nodes turn with the root's child they lie under. Each
+    /// animation's tree is walked down to such a node and not under it,
+    /// each node once.
+    fn animated(&self, children: &[usize]) -> Result<Vec<usize>, FormatError> {
+        let wanted = (children.iter())
+            .map(|&child| self.u16(child + 4))
+            .collect::<Result<std::collections::HashSet<u16>, _>>()?;
+        let mut found = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut nodes = self.animation_roots()?;
+        while let Some(at) = nodes.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            if wanted.contains(&self.u16(at + 4)?) {
+                found.push(at);
+            } else {
+                nodes.extend(self.children(at, UNDER_NODE)?);
+            }
+        }
+        Ok(found)
+    }
+
     /// The controllers of the node at `at`. A node of a type the games do
     /// not know has none. Refused when the node claims more than
     /// `MOST_CONTROLLERS`.
@@ -1290,9 +1317,12 @@ fn fmt_is_null(name: &str) -> bool {
 
 /// A copy of the model file `mdl` moved by `by`: each child of the root
 /// node is moved, its place in its node header and in its position
-/// controllers, and so are the same nodes in each animation. Everything
-/// under them moves with them, so no vertex changes and the MDX stays as
-/// it is. The model's bounding box moves too. A room cut from a Jedi
+/// controllers. Everything under them moves with them, so no vertex
+/// changes and the MDX stays as it is. The model's bounding box moves too.
+/// The animations are left as they are, because an animation's position
+/// keys are offsets from a node's place at rest (`asset_odyssey::anim`),
+/// and that place has moved. They used to be moved as well, so an
+/// animated node of a moved room was moved twice while it played. A room cut from a Jedi
 /// Academy level is built in the level's own coordinates, and its copy in
 /// a map is moved so that the map's place for it is its origin
 /// (`level_edit::map::room_copy`). Refused when a node or a controller
@@ -1332,11 +1362,6 @@ pub fn shifted(mdl: &[u8], by: [f32; 3]) -> Result<Vec<u8>, FormatError> {
     for child in copy.children(root, UNDER_ROOT)? {
         move_node(&mut copy, child)?;
     }
-    for animation_root in copy.animation_roots()? {
-        for child in copy.children(animation_root, UNDER_ROOT)? {
-            move_node(&mut copy, child)?;
-        }
-    }
     // The bounding box.
     let header = 80;
     for corner in 0..2 {
@@ -1362,9 +1387,10 @@ pub fn pack_quaternion(q: [f32; 4]) -> u32 {
 /// as a room of a new map is turned.
 /// Each child of the model's root node is turned: its place and its
 /// orientation, in its node header and in its position and orientation
-/// controllers, and so are the same nodes in each animation. Everything
-/// under them turns with them, so no vertex changes and the MDX stays as
-/// it is. The model's bounding box is made round the turned box. Refused
+/// controllers, and so are the nodes of the same name number in each
+/// animation (`Words::animated`). An animation's position keys are offsets
+/// from a node's place at rest, and they turn with it. Everything under
+/// them turns with them, so no vertex changes and the MDX stays as it is. The model's bounding box is made round the turned box. Refused
 /// when a node or a controller lies outside the file.
 pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError> {
     let mut copy = Words::of(mdl)?;
@@ -1411,8 +1437,13 @@ pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError
                         turn_at(copy, key.values + row * 12)?;
                     }
                 }
+                // A Bézier row is three quaternions, the value and its two
+                // control points. Turning is linear, so each is turned. Only
+                // the first of every row's three used to be, so the rest of
+                // the rows were read 16 bytes apart in place of 48.
                 (CONTROLLER_ORIENTATION, 4) => {
-                    for row in 0..key.rows {
+                    let quaternions = key.rows * if key.bezier { 3 } else { 1 };
+                    for row in 0..quaternions {
                         let at = key.values + row * 16;
                         let q = [
                             copy.f32(at)?,
@@ -1438,13 +1469,12 @@ pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError
         Ok(())
     };
     let root = copy.offset(40)?;
-    for child in copy.children(root, UNDER_ROOT)? {
+    let children = copy.children(root, UNDER_ROOT)?;
+    for &child in &children {
         turn_node(&mut copy, child)?;
     }
-    for animation_root in copy.animation_roots()? {
-        for child in copy.children(animation_root, UNDER_ROOT)? {
-            turn_node(&mut copy, child)?;
-        }
+    for node in copy.animated(&children)? {
+        turn_node(&mut copy, node)?;
     }
     // The bounding box round the turned box's corners.
     let box_at = 80 + 24;
