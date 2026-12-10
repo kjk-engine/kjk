@@ -34,12 +34,71 @@ use fmt_odyssey::dxt;
 use crate::scene::{placement, to_mat4};
 use crate::viewer::LoadedScene;
 
+/// How the rooms are lit, where `KJK_FITTED_LIGHTS` chose it (`chosen`). Without a choice, each area is lit
+/// as the options' Lighting setting says (`baked_area`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// The game's stored lightmaps alone.
+    Off,
+    /// The trial: the rooms keep half of their stored light, and the
+    /// fitted lights give the rest.
+    Live,
+    /// The rooms keep none of their stored light. Only the fitted lights
+    /// show, so the player can see what each one does.
+    LampsOnly,
+    /// The rooms show a bake of the fitted lights in place of their live
+    /// light. The rooms' lightmapped surfaces then show the baked lightmap
+    /// whole and take no fitted light. Doors, placeables and characters are
+    /// lit as under `Live`.
+    Baked,
+}
+
+impl Mode {
+    /// The shaders' trial for the mode (`shadows::ShadowDebug`): 0 for
+    /// `Off`, 7 for `Live`, 8 for `Baked` and 9 for `LampsOnly`.
+    fn trial(self) -> u32 {
+        match self {
+            Mode::Off => 0,
+            Mode::Live => 7,
+            Mode::Baked => 8,
+            Mode::LampsOnly => 9,
+        }
+    }
+}
+
 /// `KJK_FITTED_LIGHTS`, when it is set.
 fn variable() -> Option<&'static str> {
     static VALUE: OnceLock<Option<String>> = OnceLock::new();
     VALUE
         .get_or_init(|| std::env::var("KJK_FITTED_LIGHTS").ok())
         .as_deref()
+}
+
+/// The mode `KJK_FITTED_LIGHTS` names for every area: `off` is `Off`,
+/// `baked` is `Baked`, `lamps` is `LampsOnly`, and any other value is
+/// `Live`. `None` when the variable is not set.
+fn variable_mode() -> Option<Mode> {
+    variable().map(|value| match value {
+        "off" => Mode::Off,
+        "baked" => Mode::Baked,
+        "lamps" => Mode::LampsOnly,
+        _ => Mode::Live,
+    })
+}
+
+/// The mode chosen for every area: the one `KJK_FITTED_LIGHTS` names.
+/// `None` when the variable is not set. Each area is then lit as the
+/// options say (`baked_area`).
+pub fn chosen() -> Option<Mode> {
+    variable_mode()
+}
+
+/// The mode an area is drawn in, where `baked` says whether it is drawn
+/// under the bake (`LoadedScene::baked`): the chosen mode (`chosen`), else
+/// `Baked` for an area under the bake of Enhanced Lightmaps and `Off` for
+/// any other.
+pub fn mode_of_area(baked: bool) -> Mode {
+    chosen().unwrap_or(if baked { Mode::Baked } else { Mode::Off })
 }
 
 /// Whether an area is drawn under the baked trial, where `lightmaps` says
@@ -50,27 +109,26 @@ fn variable() -> Option<&'static str> {
 /// rooms' lightmapped surfaces show the baked lightmap whole and take no
 /// fitted light. Doors, placeables and characters are lit as under `on`.
 ///
-/// `KJK_FITTED_LIGHTS=baked` puts every area under it, with the baked
-/// lightmaps that `KJK_DETAIL_BAKE` names (`kjk detail-bake --lights`).
-/// Any other value of the variable puts no area under it. Without the
-/// variable, an area is under it when it loads with Enhanced Lightmaps and
-/// has a bake the game shows. Any other area, one the download lacks, one
-/// of the other game, or one whose files differ from the bake's, is drawn
-/// as under Enhanced.
+/// A chosen mode (`chosen`) decides for every area. `Baked` puts each one
+/// under it, with the baked lightmaps that `KJK_DETAIL_BAKE` names
+/// (`kjk detail-bake --lights`). Without a chosen mode, an area is under it when it loads
+/// with Enhanced Lightmaps and has a bake the game shows. Any other area,
+/// one the download lacks, one of the other game, or one whose files differ
+/// from the bake's, is drawn as under Enhanced.
 pub fn baked_area(lightmaps: bool, has_bake: bool) -> bool {
-    match variable() {
-        Some(value) => value == "baked",
+    match chosen() {
+        Some(mode) => mode == Mode::Baked,
         None => lightmaps && has_bake,
     }
 }
 
 /// Whether the fitted lights shine in an area, where `baked` says whether
-/// the area is drawn under the baked trial (`LoadedScene::baked`).
-/// `KJK_FITTED_LIGHTS` set to anything but `off` turns them on in every
-/// area. Without the variable they shine only in an area under the bake.
+/// the area is drawn under the baked trial (`LoadedScene::baked`). A
+/// chosen mode other than `Off` turns them on in every area. Without a
+/// chosen mode they shine only in an area under the bake.
 pub fn wanted_in(baked: bool) -> bool {
-    match variable() {
-        Some(value) => value != "off",
+    match chosen() {
+        Some(mode) => mode != Mode::Off,
         None => baked,
     }
 }
@@ -79,17 +137,6 @@ pub fn wanted_in(baked: bool) -> bool {
 /// areas running under Phase 6 HW RT (`RayStructures` available so live toggles work).
 pub fn wanted_in_rt(baked: bool) -> bool {
     wanted_in(baked) || (!baked && crate::ray_structures::available())
-}
-
-/// The shaders' trial that `KJK_FITTED_LIGHTS` asks for in every area: 8
-/// for `baked`, 0 for `off` or no variable, and 7 for any other value
-/// (`shadows::ShadowDebug`).
-pub fn trial_of_variable() -> u32 {
-    match variable() {
-        Some("baked") => 8,
-        Some("off") | None => 0,
-        Some(_) => 7,
-    }
 }
 
 /// Whether an area may show a bake: under `KJK_FITTED_LIGHTS=baked`, or,
@@ -130,12 +177,12 @@ pub fn in_shaders() -> bool {
     }) || baked_anywhere(crate::lighting_bakes::chosen())
 }
 
-/// The shaders' trial for area `baked` (`LoadedScene::baked`), when no
-/// variable sets it: 8 for an area under the bake of Enhanced Lightmaps, and
-/// 0 for any other. `None` when `KJK_FITTED_LIGHTS` is set, which decides
-/// for every area (`shadows::ShadowDebug`).
-pub fn trial_of_area(baked: bool) -> Option<u32> {
-    variable().is_none().then_some(if baked { 8 } else { 0 })
+/// The shaders' trial for an area, where `baked` says whether it is drawn
+/// under the bake (`LoadedScene::baked`). A chosen mode decides for every
+/// area (`Mode::trial`). Without one it is 8 for an area under the bake of
+/// Enhanced Lightmaps, and 0 for any other (`shadows::ShadowDebug`).
+pub fn trial_of_area(baked: bool) -> u32 {
+    mode_of_area(baked).trial()
 }
 
 /// Whether the fitted lights' grid holds lights (`note_grid`).
@@ -148,7 +195,87 @@ pub fn note_grid(filled: bool) -> bool {
     GRID_FILLED.swap(filled, Ordering::Relaxed)
 }
 
+/// The text of a rule file of `data/lights/` (`name`, such as
+/// `fittings.toml`): the one in the folder `KJK_LIGHT_DATA` names, where it
+/// names one that holds it, else the copy built into the program. The
+/// level editor saves its lights to such a folder, and play started from it
+/// reads them there.
+fn data_text(name: &str, built_in: &'static str) -> std::borrow::Cow<'static, str> {
+    std::env::var_os("KJK_LIGHT_DATA")
+        .filter(|folder| !folder.is_empty())
+        .and_then(|folder| std::fs::read_to_string(std::path::Path::new(&folder).join(name)).ok())
+        .map_or(
+            std::borrow::Cow::Borrowed(built_in),
+            std::borrow::Cow::Owned,
+        )
+}
+
+/// The text of the light data's `fittings.toml` (`data_text`): its
+/// `[[placed]]` lights.
+pub fn fittings_text() -> std::borrow::Cow<'static, str> {
+    data_text("fittings.toml", FITTINGS)
+}
+
+/// What `fittings.toml` places by hand, as read from one text of it
+/// (`fittings`).
+pub(crate) struct Fittings {
+    /// The text it was read from.
+    text: std::borrow::Cow<'static, str>,
+    /// The `[[placed]]` lights, by their area's name in lower case.
+    placed: BTreeMap<String, Vec<Light>>,
+}
+
+impl Fittings {
+    fn read(text: std::borrow::Cow<'static, str>) -> Fittings {
+        let mut placed: BTreeMap<String, Vec<Light>> = BTreeMap::new();
+        let doc = toml_edit::Document::parse(text.as_ref()).ok();
+        let tables = (doc.as_ref())
+            .and_then(|doc| doc.get("placed"))
+            .and_then(toml_edit::Item::as_array_of_tables);
+        for table in tables.into_iter().flatten() {
+            let Some(area) = table.get("area").and_then(toml_edit::Item::as_str) else {
+                continue;
+            };
+            let light = (|| {
+                Some(Light {
+                    at: three(table.get("at"))?,
+                    colour: three(table.get("colour"))?,
+                    radius: number(table.get("radius"))?,
+                    way: three(table.get("way")).unwrap_or(Vec3::ZERO),
+                    half: number(table.get("half")).unwrap_or(0.0),
+                    aim: three(table.get("aim")).unwrap_or(Vec3::ZERO),
+                    cone: number(table.get("cone")).unwrap_or(0.0),
+                })
+            })();
+            (placed.entry(area.to_ascii_lowercase()).or_default()).extend(light);
+        }
+        Fittings { text, placed }
+    }
+}
+
+/// `fittings.toml` as it was last read (`fittings`).
+static FITTINGS_READ: std::sync::Mutex<Option<std::sync::Arc<Fittings>>> =
+    std::sync::Mutex::new(None);
+
+/// What `fittings.toml` places by hand (`fittings_text`). The file is
+/// parsed once, and again only when its text has changed. That happens
+/// when the level editor saves to the folder `KJK_LIGHT_DATA` names.
+/// Before, every area that loaded parsed the file's 1,400 lines.
+pub(crate) fn fittings() -> std::sync::Arc<Fittings> {
+    let text = fittings_text();
+    let mut read = FITTINGS_READ
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(read) = read.as_ref().filter(|read| read.text == text) {
+        return read.clone();
+    }
+    let fresh = std::sync::Arc::new(Fittings::read(text));
+    *read = Some(fresh.clone());
+    fresh
+}
+
 /// A light of a fitting, in game space.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Light {
     pub at: Vec3,
     pub colour: Vec3,
@@ -422,9 +549,14 @@ pub fn switched_on(
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Each game's kinds, read once, from the folder `KJK_LIGHT_DATA` names or
+/// the copy built into the program (`data_text`).
 fn kinds() -> &'static [Kinds; 2] {
     static KINDS: OnceLock<[Kinds; 2]> = OnceLock::new();
-    KINDS.get_or_init(|| TABLES.map(|text| read_kinds(text).unwrap_or(Kinds::new())))
+    KINDS.get_or_init(|| {
+        [("k1.toml", TABLES[0]), ("tsl.toml", TABLES[1])]
+            .map(|(name, text)| read_kinds(&data_text(name, text)).unwrap_or(Kinds::new()))
+    })
 }
 
 fn number(item: Option<&toml_edit::Item>) -> Option<f32> {
@@ -482,32 +614,17 @@ fn read_kinds(text: &str) -> Option<Kinds> {
     Some(kinds)
 }
 
+/// The module a scene's name names. Play's scene is named for the
+/// player's body and the module (`play pmbal in danm13`, `play::compose`);
+/// a module's own scene is named for the module alone.
+fn module_of(scene: &str) -> &str {
+    scene.rsplit(" in ").next().unwrap_or(scene)
+}
+
 /// The lights placed by hand in the area `area` (`[[placed]]` in
 /// `fittings.toml`).
 fn placed(area: &str) -> Vec<Light> {
-    let Ok(doc) = toml_edit::Document::parse(FITTINGS) else {
-        return Vec::new();
-    };
-    let Some(tables) = (doc.get("placed")).and_then(toml_edit::Item::as_array_of_tables) else {
-        return Vec::new();
-    };
-    (tables.iter())
-        .filter(|table| {
-            (table.get("area").and_then(toml_edit::Item::as_str))
-                .is_some_and(|name| name.eq_ignore_ascii_case(area))
-        })
-        .filter_map(|table| {
-            Some(Light {
-                at: three(table.get("at"))?,
-                colour: three(table.get("colour"))?,
-                radius: number(table.get("radius"))?,
-                way: three(table.get("way")).unwrap_or(Vec3::ZERO),
-                half: number(table.get("half")).unwrap_or(0.0),
-                aim: three(table.get("aim")).unwrap_or(Vec3::ZERO),
-                cone: number(table.get("cone")).unwrap_or(0.0),
-            })
-        })
-        .collect()
+    (fittings().placed.get(&area.to_ascii_lowercase())).map_or_else(Vec::new, Vec::clone)
 }
 
 /// A texture's colours (0 to 1, as stored) at its first level no wider or
@@ -951,7 +1068,7 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
         rooms.resize(found.len(), out.room);
         lit_rooms.extend(out.lit_room);
     }
-    found.extend(placed(&loaded.name));
+    found.extend(placed(module_of(&loaded.name)));
     sources.resize(found.len(), "placed".to_string());
     let fittings = found.len();
     found.extend(fill(loaded, &lit_rooms));

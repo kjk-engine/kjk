@@ -2973,6 +2973,9 @@ impl<'t> Spawner<'t> {
         // reads the light from its vertex colours.
         let mut bits = lighting.bits();
         bits[10] |= u32::from(light.is_some()) << 4;
+        // A prop's glow that stands in for the room's light
+        // (`Placed::room_glow`) takes a material of its own too.
+        bits[10] |= u32::from(placed.room_glow) << 6;
         let enhanced_cutout_can_rescale = enhanced_surface == Surface::Cutout
             && material::alpha_mip_coverage_enabled()
             && texture
@@ -3094,6 +3097,7 @@ impl<'t> Spawner<'t> {
                     .shore_water(water_opt.is_none() && material::is_shore_water(texture, diffuse))
                     .lamp_texels(switched > 0.0)
                     .vertex_light(light.is_some())
+                    .room_glow(placed.room_glow)
                     .culled(culled)
                     .ranked(match (is_room, surface) {
                         (true, Surface::OpaqueAlpha) => texture
