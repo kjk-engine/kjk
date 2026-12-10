@@ -13,8 +13,9 @@
 //! So an object's scripts and its use are changed in a template of its
 //! own. The first change copies the object's template into the project
 //! under a new name (`kje1_metalbox001`), points the object's GIT entry at
-//! the copy, and changes the copy. The project's folder is read over the
-//! install's (`vfs::project`), so play makes the object from the copy.
+//! the copy, and changes the copy. The project's mod folder is mounted
+//! over the install through a profile, so play makes the object from the
+//! copy.
 
 use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue};

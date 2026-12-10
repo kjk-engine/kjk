@@ -319,6 +319,7 @@ dependencies = [
  "sim",
  "sim_core",
  "store",
+ "studio_core",
  "syn 2.0.119",
  "tracing",
  "ui",

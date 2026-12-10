@@ -3,8 +3,8 @@
 //! blocks, skill checks, navigation edits, and level data.
 //!
 //! Imported from PR #767's `crates/level_edit` (`c85128f65`) without the
-//! removed mod system (`active`, `mods`, `shipped`, `JaMap` or global
-//! state).
+//! removed mod system or global state, and built over `level_data` and
+//! `engine_api = "0.4"` mod folders.
 
 pub mod agent_link;
 pub mod area;
