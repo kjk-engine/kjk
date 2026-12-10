@@ -141,17 +141,15 @@ pub fn movers(bsp: &Bsp) -> Vec<Mover> {
             Kind::Door
         };
         // A part joins the first mover of its team of the same kind, door
-        // or lift. Teams' names are compared without their case. A part
-        // used to look at the first mover of its team only, and to start a
-        // mover of its own when that one was of the other kind.
+        // or lift. A part used to look at the first mover of its team only,
+        // and to start a mover of its own when that one was of the other
+        // kind. Teams' names are compared with their case, as the game's
+        // own `G_FindTeams` compares them (`strcmp`), so the teams `gate`
+        // and `GATE` are two teams.
         let team = entity.get("team").filter(|team| !team.is_empty());
         let joined = team.and_then(|team| {
-            (teams.iter().zip(&movers)).position(|(other, mover)| {
-                mover.kind == kind
-                    && other
-                        .as_deref()
-                        .is_some_and(|other| other.eq_ignore_ascii_case(team))
-            })
+            (teams.iter().zip(&movers))
+                .position(|(other, mover)| mover.kind == kind && other.as_deref() == Some(team))
         });
         let flags = entity
             .get("spawnflags")

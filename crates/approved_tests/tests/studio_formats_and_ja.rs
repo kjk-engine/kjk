@@ -1431,15 +1431,17 @@ fn ja_level_collision_parts() {
 /// the PR #767 review, proposed 2026-12-10, awaiting approval), on a level
 /// the test makes. No installs.
 ///
-/// A lift of the team `gate` comes first, then two doors of the teams
-/// `gate` and `GATE`. The two doors are one door of two parts, beside the
-/// lift. Each door used to look at the first mover of its team only, the
-/// lift, and to start a door of its own, and teams were compared with
-/// their case.
+/// A lift of the team `gate` comes first, then two doors of the team
+/// `gate`, then a door of the team `GATE`. The two doors of `gate` are one
+/// door of two parts, beside the lift. Each door used to look at the first
+/// mover of its team only, the lift, and to start a door of its own. The
+/// door of `GATE` is a door of its own, because the game compares teams'
+/// names with their case (`G_FindTeams`). The fix of finding 81 compared
+/// them without their case for a while, and joined it to the other two.
 ///
-/// The level drawn as it is has one door model for its door. Drawn by its
-/// rooms, it keeps its doors in its rooms and has no door models. It used
-/// to give a door model with no meshes.
+/// The level drawn as it is has a door model for each of its two doors.
+/// Drawn by its rooms, it keeps its doors in its rooms and has no door
+/// models. It used to give door models with no meshes.
 #[test]
 fn ja_door_teams_and_rooms() {
     use asset_ja::level::{Paint, Palette, level};
@@ -1456,12 +1458,14 @@ fn ja_door_teams_and_rooms() {
             model([0.0, 0.0, 0.0], [64.0, 64.0, 8.0]),
             model([100.0, 0.0, 0.0], [116.0, 64.0, 96.0]),
             model([100.0, 64.0, 0.0], [116.0, 128.0, 96.0]),
+            model([100.0, 128.0, 0.0], [116.0, 192.0, 96.0]),
         ],
         entities: vec![
             ja_entity(&[("classname", "worldspawn")]),
             mover("func_plat", "*1", "gate"),
             mover("func_door", "*2", "gate"),
-            mover("func_door", "*3", "GATE"),
+            mover("func_door", "*3", "gate"),
+            mover("func_door", "*4", "GATE"),
         ],
         ..Bsp::default()
     };
@@ -1469,15 +1473,15 @@ fn ja_door_teams_and_rooms() {
     let kinds: Vec<(Kind, usize)> = (found.iter())
         .map(|mover| (mover.kind, mover.parts.len()))
         .collect();
-    assert_eq!(kinds, [(Kind::Lift, 1), (Kind::Door, 2)]);
-    assert_eq!(doors(&found).len(), 1);
+    assert_eq!(kinds, [(Kind::Lift, 1), (Kind::Door, 2), (Kind::Door, 1)]);
+    assert_eq!(doors(&found).len(), 2);
 
     let no_static = |_: &str| None;
     assert_eq!(
         level("probe", &bsp, &no_static, &Paint::Shaders)
             .doors
             .len(),
-        1
+        2
     );
     let cutter = RoomCuts {
         names: vec![REST.to_string(), "room".to_string()],
