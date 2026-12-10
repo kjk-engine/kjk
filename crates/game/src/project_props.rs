@@ -14,7 +14,7 @@
 //! Jedi Academy prop is. A panel is a box with one of the game's textures
 //! (`panel_mesh`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use asset_odyssey::model::{IDENTITY, MeshIr, ModelIr, NodeIr};
 use asset_odyssey::texture::TextureIr;
@@ -99,9 +99,9 @@ const PROBE_RISE: f32 = 1.0;
 const FLOOR_BELOW: f32 = 3.0;
 const FLOOR_ABOVE: f32 = 0.5;
 
-/// The room's light at a prop standing at `at` (game space), as a glow.
-fn room_glow(scene: &LoadedScene, at: [f32; 3]) -> Option<[f32; 3]> {
-    let (room, sample) = floor_for(scene, at)?;
+/// The room's light at a prop whose resolved floor sample is `floor`, as a glow.
+fn room_glow(scene: &LoadedScene, floor: Option<(usize, bevy::math::Vec3)>) -> Option<[f32; 3]> {
+    let (room, sample) = floor?;
     let probe = scene
         .probes
         .light_at(&scene.rooms, Some(room), sample)
@@ -129,36 +129,108 @@ fn room_glow(scene: &LoadedScene, at: [f32; 3]) -> Option<[f32; 3]> {
     )
 }
 
-/// Where a prop standing at `at` reads its light: the room and the place a
-/// metre over the floor (`PROBE_RISE`).
-fn floor_for(scene: &LoadedScene, at: [f32; 3]) -> Option<(usize, bevy::math::Vec3)> {
-    let mut near: Option<(usize, f32)> = None;
-    let mut under: Option<(usize, f32)> = None;
-    let mut nearest: Option<(usize, f32, [f32; 3])> = None;
-    for (index, room) in scene.rooms.iter().enumerate() {
-        for [a, b, c] in &room.floor {
-            if let Some(z) = crate::scene::height_at(*a, *b, *c, at[0], at[1])
-                && z <= at[2] + FLOOR_ABOVE
-            {
-                if z >= at[2] - FLOOR_BELOW && near.is_none_or(|(_, higher)| z > higher) {
-                    near = Some((index, z));
-                }
-                if under.is_none_or(|(_, higher)| z > higher) {
-                    under = Some((index, z));
+/// Precomputed 2D room AABBs for fast floor queries across props (finding 61).
+struct RoomFloorBounds {
+    room: usize,
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+}
+
+struct FloorIndex {
+    rooms: Vec<RoomFloorBounds>,
+}
+
+impl FloorIndex {
+    fn new(scene: &LoadedScene) -> Self {
+        let mut rooms = Vec::with_capacity(scene.rooms.len());
+        for (index, room) in scene.rooms.iter().enumerate() {
+            if room.floor.is_empty() {
+                continue;
+            }
+            let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+            let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+            for tri in &room.floor {
+                for p in tri {
+                    min_x = min_x.min(p[0]);
+                    max_x = max_x.max(p[0]);
+                    min_y = min_y.min(p[1]);
+                    max_y = max_y.max(p[1]);
                 }
             }
-            let middle: [f32; 3] = std::array::from_fn(|axis| (a[axis] + b[axis] + c[axis]) / 3.0);
-            let away = (middle[0] - at[0]).powi(2) + (middle[1] - at[1]).powi(2);
-            if nearest.is_none_or(|(_, closer, _)| away < closer) {
-                nearest = Some((index, away, middle));
+            rooms.push(RoomFloorBounds {
+                room: index,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+            });
+        }
+        FloorIndex { rooms }
+    }
+
+    /// Where a prop standing at `at` reads its light: the room and the place a
+    /// metre over the floor (`PROBE_RISE`). Skips rooms whose 2D AABB does not
+    /// contain `(at[0], at[1])` before scanning triangles, and only scans for
+    /// the nearest floor centroid when no floor lies directly under `at`.
+    fn floor_for(&self, scene: &LoadedScene, at: [f32; 3]) -> Option<(usize, bevy::math::Vec3)> {
+        let mut near: Option<(usize, f32)> = None;
+        let mut under: Option<(usize, f32)> = None;
+        for bounds in &self.rooms {
+            if at[0] < bounds.min_x
+                || at[0] > bounds.max_x
+                || at[1] < bounds.min_y
+                || at[1] > bounds.max_y
+            {
+                continue;
+            }
+            for [a, b, c] in &scene.rooms[bounds.room].floor {
+                if let Some(z) = crate::scene::height_at(*a, *b, *c, at[0], at[1])
+                    && z <= at[2] + FLOOR_ABOVE
+                {
+                    if z >= at[2] - FLOOR_BELOW && near.is_none_or(|(_, higher)| z > higher) {
+                        near = Some((bounds.room, z));
+                    }
+                    if under.is_none_or(|(_, higher)| z > higher) {
+                        under = Some((bounds.room, z));
+                    }
+                }
             }
         }
-    }
-    let rise = |x: f32, y: f32, z: f32| bevy::math::Vec3::new(x, y, z + PROBE_RISE);
-    match (near.or(under), nearest) {
-        (Some((room, z)), _) => Some((room, rise(at[0], at[1], z))),
-        (None, Some((room, _, [x, y, z]))) => Some((room, rise(x, y, z))),
-        (None, None) => None,
+        let rise = |x: f32, y: f32, z: f32| bevy::math::Vec3::new(x, y, z + PROBE_RISE);
+        if let Some((room, z)) = near.or(under) {
+            return Some((room, rise(at[0], at[1], z)));
+        }
+        let mut nearest: Option<(usize, f32, [f32; 3])> = None;
+        for bounds in &self.rooms {
+            let dx = if at[0] < bounds.min_x {
+                bounds.min_x - at[0]
+            } else if at[0] > bounds.max_x {
+                at[0] - bounds.max_x
+            } else {
+                0.0
+            };
+            let dy = if at[1] < bounds.min_y {
+                bounds.min_y - at[1]
+            } else if at[1] > bounds.max_y {
+                at[1] - bounds.max_y
+            } else {
+                0.0
+            };
+            if nearest.is_some_and(|(_, closer, _)| dx * dx + dy * dy >= closer) {
+                continue;
+            }
+            for [a, b, c] in &scene.rooms[bounds.room].floor {
+                let middle: [f32; 3] =
+                    std::array::from_fn(|axis| (a[axis] + b[axis] + c[axis]) / 3.0);
+                let away = (middle[0] - at[0]).powi(2) + (middle[1] - at[1]).powi(2);
+                if nearest.is_none_or(|(_, closer, _)| away < closer) {
+                    nearest = Some((bounds.room, away, middle));
+                }
+            }
+        }
+        nearest.map(|(room, _, [x, y, z])| (room, rise(x, y, z)))
     }
 }
 
@@ -240,10 +312,18 @@ pub fn lay_out(made: &mut Placed, name: &str) -> usize {
         let mut positions = Vec::with_capacity(mesh.indices.len());
         let (mut normals, mut uv1, mut uv2) = (Vec::new(), Vec::new(), Vec::new());
         for triangle in mesh.indices.as_chunks::<3>().0 {
+            let (Some(&p0), Some(&p1), Some(&p2)) = (
+                mesh.positions.get(triangle[0] as usize),
+                mesh.positions.get(triangle[1] as usize),
+                mesh.positions.get(triangle[2] as usize),
+            ) else {
+                continue;
+            };
+            let tri_positions = [p0, p1, p2];
             let (left, top) = (block % across * GRID_BLOCK, block / across * GRID_BLOCK);
             for (corner, &at) in triangle.iter().enumerate() {
                 let at = at as usize;
-                positions.push(mesh.positions[at]);
+                positions.push(tri_positions[corner]);
                 normals.push(mesh.normals.get(at).copied().unwrap_or([0.0, 0.0, 1.0]));
                 uv1.push(mesh.uv1.get(at).copied().unwrap_or([0.0; 2]));
                 let (column, row) = (corner % 2, corner / 2);
@@ -320,15 +400,30 @@ fn lightmap_of(width: u32, height: u32, rgba: Vec<u8>) -> TextureIr {
     }
 }
 
-/// The name of the lightmap a bake gives `prop` (`kjk detail-bake`).
+/// The collision-free name of the lightmap a bake gives `prop`
+/// (`kjk detail-bake`). Appends an 8-hex-digit BLAKE3 suffix over the prop's
+/// kind and full un-sanitized name so names differing only in case,
+/// punctuation, or kind (`Prop` vs `Panel`) never collide (finding 79).
 pub fn baked_name(prop: SceneProp<'_>) -> String {
-    let name: String = (prop.name().chars())
+    let sanitized: String = (prop.name().chars())
         .map(|c| match c {
             'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' => c.to_ascii_lowercase(),
             _ => '_',
         })
         .collect();
-    format!("jprop_{name}")
+    let kind_tag = match prop {
+        SceneProp::Prop(_) => "prop:",
+        SceneProp::Panel(_) => "panel:",
+    };
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(kind_tag.as_bytes());
+    hasher.update(prop.name().as_bytes());
+    let hash = hasher.finalize();
+    let bytes = hash.as_bytes();
+    format!(
+        "jprop_{sanitized}_{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3]
+    )
 }
 
 /// The file beside a bake's lightmaps that lists the props it baked
@@ -346,10 +441,11 @@ pub fn baked_line(prop: SceneProp<'_>, name: &str) -> String {
     )
 }
 
-/// A [`BakeSource`] and the text of its `BAKED_PROPS`.
+/// A [`BakeSource`] and its `BAKED_PROPS` lines indexed into a `HashSet` for
+/// O(1) lookup per prop (finding 61).
 struct BakedProps {
     source: BakeSource,
-    text: String,
+    lines: HashSet<String>,
 }
 
 /// Reads `BAKED_PROPS` from each bake source in `bakes` (last winning first).
@@ -359,9 +455,15 @@ fn baked_props(bakes: &[BakeSource]) -> Vec<BakedProps> {
         .rev()
         .filter_map(|source| {
             let text = source.read_text(BAKED_PROPS)?;
+            let lines: HashSet<String> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .map(str::to_string)
+                .collect();
             Some(BakedProps {
                 source: source.clone(),
-                text,
+                lines,
             })
         })
         .collect()
@@ -371,8 +473,8 @@ fn baked_props(bakes: &[BakeSource]) -> Vec<BakedProps> {
 fn baked_lightmap(prop: SceneProp<'_>, bakes: &[BakedProps]) -> Option<TextureIr> {
     let name = baked_name(prop);
     let line = baked_line(prop, &name);
-    for BakedProps { source, text } in bakes {
-        if !text.lines().any(|listed| listed.trim() == line) {
+    for BakedProps { source, lines } in bakes {
+        if !lines.contains(&line) {
             continue;
         }
         let klm_file = format!("{name}.klm");
@@ -770,6 +872,7 @@ pub fn add(
     } else {
         Vec::new()
     };
+    let floor_index = (!props.is_empty()).then(|| FloorIndex::new(scene));
     for &prop in props {
         let key = prop.key();
         if !cache.contains_key(&key) {
@@ -786,17 +889,6 @@ pub fn add(
                 indices.push(Some(scene.models.len()));
                 let mut made = placed(model, prop);
                 let from_bake = under_bake.then(|| baked_lightmap(prop, &bakes)).flatten();
-                let floor = (under_bake && from_bake.is_none())
-                    .then(|| floor_for(scene, prop.position()))
-                    .flatten();
-                let baked = floor.and_then(|(room, sample)| {
-                    scene
-                        .probes
-                        .light_at(&scene.rooms, Some(room), sample)
-                        .ok()
-                        .filter(|probe| !probe.hybrid)
-                        .map(|probe| probe.light)
-                });
                 if let Some(lightmap) = from_bake {
                     let name = baked_name(prop);
                     lay_out(&mut made, &name);
@@ -805,6 +897,21 @@ pub fn add(
                     scene.models.push(made);
                     continue;
                 }
+                let floor = floor_index
+                    .as_ref()
+                    .and_then(|idx| idx.floor_for(scene, prop.position()));
+                let baked = if under_bake {
+                    floor.and_then(|(room, sample)| {
+                        scene
+                            .probes
+                            .light_at(&scene.rooms, Some(room), sample)
+                            .ok()
+                            .filter(|probe| !probe.hybrid)
+                            .map(|probe| probe.light)
+                    })
+                } else {
+                    None
+                };
                 match baked {
                     Some(light) => {
                         let name = format!("{}#baked", prop.name());
@@ -823,7 +930,7 @@ pub fn add(
                         made.room_glow = true;
                     }
                     None => {
-                        let glow = room_glow(scene, prop.position()).unwrap_or([PROP_GLOW; 3]);
+                        let glow = room_glow(scene, floor).unwrap_or([PROP_GLOW; 3]);
                         for mesh in &mut made.ir.meshes {
                             mesh.self_illum = glow;
                         }
