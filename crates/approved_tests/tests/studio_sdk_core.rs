@@ -1,0 +1,348 @@
+//! The kjk Studio port's SDK core (`docs/pr767-port/MASTER-PLAN.md`,
+//! milestone M2a): packed mods that behave like mod folders, and the profile
+//! digests that co-op joins and local caches depend on.
+//!
+//! The golden digests were recorded on the base of the port (`7441eb0b5`).
+//! Every later change must keep them, except where a case says which task
+//! changes it and why.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use vfs::Game;
+use vfs::kjkm::{Compression, KjkmArchive};
+use vfs::profile::{LayerKind, Profile, ProfileLayer, ProfileMount};
+
+/// A scratch folder, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "kjk-studio-sdk-core-{tag}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// A folder `name` holding `files` (relative path and bytes).
+    fn folder(&self, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+        let root = self.0.join(name);
+        fs::create_dir_all(&root).unwrap();
+        for (path, bytes) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        root
+    }
+
+    /// The folder `name` holding `files`, packed into `<name>.kjkmod`.
+    fn archive(&self, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+        let folder = self.folder(&format!("{name}-src"), files);
+        let path = self.0.join(format!("{name}.kjkmod"));
+        fs::write(
+            &path,
+            KjkmArchive::pack_dir(&folder, Compression::Store).unwrap(),
+        )
+        .unwrap();
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The smallest TSL install that opens (`phase3_handshake`'s fixture).
+fn install(scratch: &Scratch) -> PathBuf {
+    let mut key = vec![0u8; 64];
+    key[..8].copy_from_slice(b"KEY V1  ");
+    key[16..20].copy_from_slice(&64u32.to_le_bytes());
+    key[20..24].copy_from_slice(&64u32.to_le_bytes());
+    let talk = fmt_odyssey::tlk::Tlk {
+        language: 0,
+        entries: vec![fmt_odyssey::tlk::TlkEntry {
+            flags: 1,
+            sound: String::new(),
+            volume_variance: 0,
+            pitch_variance: 0,
+            sound_length: 0,
+            text: b"Stock".to_vec(),
+        }],
+        lent: BTreeMap::new(),
+    }
+    .write()
+    .unwrap();
+    scratch.folder(
+        "game",
+        &[
+            ("chitin.key", &key),
+            ("dialog.tlk", &talk),
+            ("data/models.bif", b"BIFFV1  "),
+            ("modules/001ebo.rim", b"RIM V1.0"),
+            ("override/base.2da", b"2DA V2.0\n"),
+            ("streamvoice/placeholder.wav", b"RIFF"),
+        ],
+    )
+}
+
+/// A mod that changes the simulation: a table in `override/`.
+const SIM_MOD: &[u8] = br#"
+[mod]
+id = "sith-bleed"
+name = "Sith Bleed"
+version = "1.0.0"
+game = "tsl"
+engine_api = "0.1"
+
+[capabilities]
+assets = true
+"#;
+
+/// A mod that changes only what the player sees.
+const CLIENT_MOD: &[u8] = br#"
+[mod]
+id = "hud-pack"
+name = "HUD Pack"
+version = "1.0.0"
+game = "tsl"
+engine_api = "0.1"
+
+[capabilities]
+ui = true
+assets = true
+"#;
+
+fn sim_mod_files() -> Vec<(&'static str, &'static [u8])> {
+    vec![
+        ("mod.toml", SIM_MOD),
+        ("override/bleed_table.2da", b"2DA V2.0\n"),
+    ]
+}
+
+fn client_mod_files() -> Vec<(&'static str, &'static [u8])> {
+    vec![
+        ("mod.toml", CLIENT_MOD),
+        ("override/custom_icon.tga", b"icon-bytes"),
+        ("ui/tokens.json", b"{}"),
+    ]
+}
+
+/// A TSL profile of the install's three layers and `mods` (a name, a kind
+/// and a path each), lowest first.
+fn profile(mods: &[(&str, LayerKind, &Path)]) -> Profile {
+    let stock = [
+        ("base", LayerKind::Install),
+        ("override", LayerKind::Override),
+        ("workshop", LayerKind::Workshop),
+    ]
+    .map(|(name, kind)| ProfileLayer {
+        name: name.into(),
+        kind,
+        enabled: true,
+        path: None,
+        namespace: None,
+    });
+    Profile {
+        schema_version: 1,
+        name: "golden".into(),
+        game: Game::Kotor2,
+        rules_override: None,
+        layers: stock
+            .into_iter()
+            .chain(mods.iter().map(|(name, kind, path)| ProfileLayer {
+                name: (*name).into(),
+                kind: *kind,
+                enabled: true,
+                path: Some(path.to_path_buf()),
+                namespace: None,
+            }))
+            .collect(),
+    }
+}
+
+fn hex(digest: Option<[u8; 32]>) -> String {
+    digest.map_or_else(
+        || "none".to_string(),
+        |digest| digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+    )
+}
+
+/// The fixed profiles of the golden test, each a name and its mod layers.
+/// A layer's path is relative to the scratch folder, because the profile's
+/// text is part of `full_profile_digest`.
+fn golden_profiles(
+    scratch: &Scratch,
+) -> Vec<(&'static str, Vec<(&'static str, LayerKind, PathBuf)>)> {
+    let relative = |path: PathBuf| path.strip_prefix(scratch.path()).unwrap().to_path_buf();
+    let sim_folder = relative(scratch.folder("sith-bleed", &sim_mod_files()));
+    let client_folder = relative(scratch.folder("hud-pack", &client_mod_files()));
+    let sim_archive = relative(scratch.archive("sith-bleed-packed", &sim_mod_files()));
+    let client_archive = relative(scratch.archive("hud-pack-packed", &client_mod_files()));
+    vec![
+        ("no_mods", vec![]),
+        (
+            "sim_folder",
+            vec![("sith-bleed", LayerKind::ModFolder, sim_folder)],
+        ),
+        (
+            "client_folder",
+            vec![("hud-pack", LayerKind::ModFolder, client_folder)],
+        ),
+        (
+            "client_archive",
+            vec![("hud-pack", LayerKind::KjkMod, client_archive)],
+        ),
+        (
+            "sim_archive",
+            vec![("sith-bleed", LayerKind::KjkMod, sim_archive)],
+        ),
+    ]
+}
+
+fn layers<'a>(
+    mods: &'a [(&'static str, LayerKind, PathBuf)],
+) -> Vec<(&'a str, LayerKind, &'a Path)> {
+    mods.iter()
+        .map(|(name, kind, path)| (*name, *kind, path.as_path()))
+        .collect()
+}
+
+/// Compares `actual` (a case's name and its digest) with `expected`, and
+/// lists every case that differs, with its new value, in one message.
+fn assert_golden(expected: &[(&str, &str)], actual: &[(String, String)]) {
+    let expected: BTreeMap<&str, &str> = expected.iter().copied().collect();
+    let wrong: Vec<String> = actual
+        .iter()
+        .filter(|(name, digest)| expected.get(name.as_str()) != Some(&digest.as_str()))
+        .map(|(name, digest)| format!("    (\"{name}\", \"{digest}\"),"))
+        .collect();
+    assert!(
+        wrong.is_empty() && expected.len() == actual.len(),
+        "golden digests changed; the values now are\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// The digests of the profile's mount alone (`vfs::profile`), which every
+/// install's `sim_profile_digest` and `full_profile_digest` start from.
+const GOLDEN_MOUNT: &[(&str, &str)] = &[
+    ("no_mods/sim", "none"),
+    ("no_mods/full", "none"),
+    (
+        "sim_folder/sim",
+        "46d22c2b64c56428bbeb6084e99e93cb67be11ecd7d843643790ce5b9359b772",
+    ),
+    (
+        "sim_folder/full",
+        "e71ddbdf450c166cca3e85cc7bb52d39ba8fb0ca109eb3461850c2ada315428e",
+    ),
+    ("client_folder/sim", "none"),
+    (
+        "client_folder/full",
+        "0ebc62a0a881c6467b46f4f382fe7d0caa6fe8ba53361e8c71fdaed9ed894179",
+    ),
+    ("client_archive/sim", "none"),
+    (
+        "client_archive/full",
+        "84f55a108b63e5355930344ce4b7311b0db99c64fcc8b60b390a6f9be07a49e1",
+    ),
+    (
+        "sim_archive/sim",
+        "09d741f219c4e0b41fdc3e753b09b64ce698b816f2bc67fbcac867cf768ccfd3",
+    ),
+    (
+        "sim_archive/full",
+        "7be65ca9894da54e3ffdff091d757841deab8abdf43860c8399a5bc9411d4b4d",
+    ),
+];
+
+/// `ProfileMount::sim_content_digest_with` and `content_digest_with` for each
+/// golden profile. The case `sim_archive/sim` hashes the whole archive into
+/// one section today. Task 6 of M2a collects an archive's simulation files
+/// one by one, like a folder's, so that case gets the value of
+/// `sim_folder/sim` there.
+#[test]
+fn golden_mount_digests() {
+    let scratch = Scratch::new("golden-mount");
+    let game_root = install(&scratch);
+    let mut actual = Vec::new();
+    for (name, mods) in golden_profiles(&scratch) {
+        let mount = ProfileMount::stage(
+            profile(&layers(&mods)),
+            Some(scratch.path()),
+            &game_root,
+            None,
+        )
+        .unwrap();
+        let (sim, _) = mount.sim_content_digest_with(&BTreeMap::new()).unwrap();
+        let full = mount.content_digest().unwrap();
+        actual.push((format!("{name}/sim"), hex(sim)));
+        actual.push((format!("{name}/full"), hex(full)));
+    }
+    assert_golden(GOLDEN_MOUNT, &actual);
+}
+
+/// The digests of an opened install (`Install::sim_profile_digest` and
+/// `Install::full_profile_digest`) for each golden profile that opens. On
+/// the base, an install with a packed mod among its layers does not open
+/// (M2a task 2), so the archive cases are not here yet.
+#[cfg(feature = "rig")]
+const GOLDEN_INSTALL: &[(&str, &str)] = &[
+    ("no_mods/sim", "none"),
+    ("no_mods/full", "none"),
+    (
+        "sim_folder/sim",
+        "5f18992c046072fa7d3ec30696988de5c4c2d2269f0e137435bbbe4e3768cc60",
+    ),
+    (
+        "sim_folder/full",
+        "8ab9d49cfc7d9e2d573a52bf83286d6aa423fc5a6e959735ed58859e7f4d349f",
+    ),
+    ("client_folder/sim", "none"),
+    (
+        "client_folder/full",
+        "f08333d5789d46fc25ae5749c2323f4e506dbb134a8410cd7d02de1aeaec9e54",
+    ),
+];
+
+/// The golden profiles opened as an install of the smallest TSL game.
+#[cfg(feature = "rig")]
+#[test]
+fn golden_install_digests() {
+    use kjk_game::installs::open_with_profile_in_store;
+    use kjk_game::profile::LoadedProfile;
+
+    let scratch = Scratch::new("golden-install");
+    let game_root = install(&scratch);
+    let discovery = vfs::discover(|var| {
+        (var == "KJK_KOTOR2").then(|| game_root.to_string_lossy().into_owned())
+    });
+    let store = store::Store::at(scratch.path().join("store"));
+    let mut actual = Vec::new();
+    for (name, mods) in golden_profiles(&scratch) {
+        if mods.iter().any(|(_, kind, _)| *kind == LayerKind::KjkMod) {
+            continue;
+        }
+        let loaded =
+            LoadedProfile::from_profile(profile(&layers(&mods)), Some(scratch.path())).unwrap();
+        let install =
+            open_with_profile_in_store(&discovery, Game::Kotor2, &loaded, None, &store).unwrap();
+        actual.push((format!("{name}/sim"), hex(install.sim_profile_digest())));
+        actual.push((format!("{name}/full"), hex(install.full_profile_digest())));
+    }
+    assert_golden(GOLDEN_INSTALL, &actual);
+}
