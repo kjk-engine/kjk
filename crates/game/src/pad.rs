@@ -1888,13 +1888,24 @@ const DEALT: Rumble = Rumble {
 /// shot's tick that lands and lighter than a hit taken. A critical blow
 /// knocks harder (`MELEE_CRITICAL`).
 /// A bolt the player's blade turns, deflected or reflected, chosen or
-/// wild: a quick, crisp zap, mostly the weak motor's buzz with a little
-/// weight, as short as the lightest tick, so a run of them stays a
-/// crackle rather than a hum.
+/// wild: an energy flick, the weak motor alone and the shortest shake of
+/// all, so a run of them stays a crackle rather than a hum. A blow blocked
+/// (`BLOCKED`) has weight a bolt does not.
 const DEFLECTED: Rumble = Rumble {
-    strong: 0.15,
+    strong: 0.0,
+    weak: 0.3,
+    seconds: 0.035,
+};
+/// A blow the player's guard turns (a blade, a sword, a staff): a short
+/// clash with some weight and a crisp edge, the weak motor a little ahead.
+/// A hit taken is a long thud led by the strong motor (`taken`), so a block
+/// and a wound never feel alike, and a turned bolt (`DEFLECTED`) is a
+/// lighter flick with no weight. Well under a perfect block. One knock at a
+/// time, so a flurry blocked stays separate knocks.
+const BLOCKED: Rumble = Rumble {
+    strong: 0.3,
     weak: 0.35,
-    seconds: 0.04,
+    seconds: 0.07,
 };
 const MELEE_CONTACT: Rumble = Rumble {
     strong: 0.45,
@@ -1952,11 +1963,27 @@ fn thrown_hit(event: &sim::combat::Event, away: bool) -> bool {
     away && matches!(event.weapon, Some(sim::combat::Delivery::Saber(_)))
 }
 
-/// Whether the last deflection's zap (`DEFLECTED`), sent at sim ms `last`,
-/// has ended by `now`, so a new one does not overlap it.
-pub(crate) fn zap_done(last: Option<u64>, now: u64) -> bool {
-    let lasts = (DEFLECTED.seconds * 1000.0).round() as u64;
+/// Whether the last `shake`, sent at sim ms `last`, has ended by `now`, so
+/// a new one does not overlap it (the motors add shakes that overlap).
+pub(crate) fn ended(last: Option<u64>, shake: Rumble, now: u64) -> bool {
+    let lasts = (shake.seconds * 1000.0).round() as u64;
     last.is_none_or(|last| now < last || now - last >= lasts)
+}
+
+/// What `felt` keeps from frame to frame, all cleared when the world's
+/// clock jumps (a loaded save, a new area).
+#[derive(Default)]
+struct FeltKept {
+    /// Whose saber was out of the hand and whose power held, last frame.
+    was_away: Option<(sim::SimId, bool, bool)>,
+    /// When the last turned bolt's zap was sent (sim ms).
+    zapped: Option<u64>,
+    /// When the last blocked blow's knock was sent (sim ms).
+    blocked: Option<u64>,
+    /// When the last hit's shake ends (sim ms) and its strength.
+    hurting: Option<(u64, f32)>,
+    /// Whose last perfect block it saw, and when it was.
+    perfect_at: Option<(sim::SimId, u64)>,
 }
 
 /// The player's own character's hits, as the damage numbers follow them
@@ -1967,8 +1994,7 @@ fn felt(
     presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
     seat: Option<Res<crate::sim_host::OwnSeat>>,
     mut seen: Local<BTreeMap<sim::SimId, u16>>,
-    mut was_away: Local<Option<(sim::SimId, bool, bool)>>,
-    mut zapped: Local<Option<u64>>,
+    mut kept: Local<FeltKept>,
     mut clock: Local<Option<u64>>,
     mut shakes: MessageWriter<Rumble>,
 ) {
@@ -1978,8 +2004,7 @@ fn felt(
     let snapshot = presented.0.current();
     if moved(&mut clock, snapshot.time_ms).is_none() {
         seen.clear();
-        *was_away = None;
-        *zapped = None;
+        *kept = FeltKept::default();
     }
     let Some(me) = crate::cast::me(snapshot, seat.map_or(sim::Seat(0), |seat| seat.0)) else {
         return;
@@ -1994,11 +2019,18 @@ fn felt(
         .and_then(|entity| entity.fighter.as_ref());
     let away_now = fighter.is_some_and(|fighter| fighter.saber.thrown.is_some());
     let held_now = fighter.is_some_and(|fighter| fighter.force.channel.is_some());
-    let (away, held) = match *was_away {
+    let (away, held) = match kept.was_away {
         Some((id, away, held)) if id == me => (away_now || away, held_now || held),
         _ => (away_now, held_now),
     };
-    *was_away = Some((me, away_now, held_now));
+    kept.was_away = Some((me, away_now, held_now));
+    // A perfect block this frame shakes as one (`perfected`), not also as
+    // an ordinary block.
+    let perfect_at = fighter.map_or(0, |fighter| fighter.saber.duel.perfect_at);
+    let perfect = kept
+        .perfect_at
+        .is_some_and(|(id, was)| id == me && perfect_at > was);
+    kept.perfect_at = Some((me, perfect_at));
     let landed = |event: &sim::combat::Event| {
         event.damage > 0
             && matches!(
@@ -2015,6 +2047,10 @@ fn felt(
     let mut struck = false;
     let mut dealt = false;
     let mut turned = false;
+    let mut blocked = false;
+    // The share of the player's most health its hits took this frame: one
+    // shake for them all, however many struck.
+    let mut hurt = 0.0f32;
     for entity in &snapshot.entities {
         let Some(fighter) = entity.fighter.as_ref() else {
             continue;
@@ -2030,18 +2066,27 @@ fn felt(
             if entity.id == me {
                 if landed(event) {
                     let most = entity.sheet.as_ref().map_or(0, |sheet| sheet.max_hp);
-                    let share = event.damage as f32 / (f32::from(most.max(1)) * 100.0);
-                    shakes.write(taken(share));
+                    hurt += event.damage as f32 / (f32::from(most.max(1)) * 100.0);
                 } else if event.result == sim::combat::Outcome::Deflected
                     && !turned
-                    && zap_done(*zapped, snapshot.time_ms)
+                    && ended(kept.zapped, DEFLECTED, snapshot.time_ms)
                 {
                     // A bolt turned: one zap at a time, so a burst turned at
                     // once, or bolts turned on steps closer together than a
                     // zap lasts, never add up in the motors.
                     shakes.write(DEFLECTED);
                     turned = true;
-                    *zapped = Some(snapshot.time_ms);
+                    kept.zapped = Some(snapshot.time_ms);
+                } else if event.result == sim::combat::Outcome::Parried
+                    && !blocked
+                    && !perfect
+                    && ended(kept.blocked, BLOCKED, snapshot.time_ms)
+                {
+                    // A blow the player's guard turned: one knock at a time,
+                    // as a turned bolt's zap.
+                    shakes.write(BLOCKED);
+                    blocked = true;
+                    kept.blocked = Some(snapshot.time_ms);
                 }
             } else if event.by == Some(me) && !thrown_hit(event, away) {
                 if melee_contact(event) {
@@ -2061,11 +2106,32 @@ fn felt(
             }
         }
     }
+    if hurt > 0.0
+        && let Some(shake) = hurt_shake(kept.hurting, hurt, snapshot.time_ms)
+    {
+        shakes.write(shake);
+        let ends = snapshot.time_ms + (shake.seconds * 1000.0).round() as u64;
+        kept.hurting = Some((ends, shake.strong + shake.weak));
+    }
+}
+
+/// The shake for hits that took `share` of the player's most health at sim
+/// ms `now`, if any, given the last hit's shake (`running`: when it ends and
+/// its strength). The motors add shakes that overlap, so hits do not stack:
+/// while the last hit's shake still runs, a new one is sent only if it is
+/// stronger, so a heavy hit still cuts through a graze, while a stream of
+/// fire drums as separate hits rather than holding the motors at full.
+pub(crate) fn hurt_shake(running: Option<(u64, f32)>, share: f32, now: u64) -> Option<Rumble> {
+    let shake = taken(share);
+    let strength = shake.strong + shake.weak;
+    let busy = running.is_some_and(|(ends, was)| now < ends && strength <= was);
+    (!busy).then_some(shake)
 }
 
 /// The kick a shot the player fires gives the pad, by the gun: a pistol's
 /// light and sharp (mostly the weak motor), a rifle's (and every other
-/// gun's) firmer, a repeater's the firmest and heaviest. Each is short, so
+/// gun's) firmer, a repeater's the firmest and heaviest, though lighter than
+/// a melee blow, as it fires ten a second. Each is short, so
 /// a gun that fires fast buzzes rather than shaking for as long as the
 /// trigger is held.
 fn shot_kick(blaster: sim::combat::sheet::Blaster) -> Rumble {
@@ -2077,9 +2143,9 @@ fn shot_kick(blaster: sim::combat::sheet::Blaster) -> Rumble {
             seconds: 0.05,
         },
         Blaster::Repeater => Rumble {
-            strong: 0.35,
-            weak: 0.35,
-            seconds: 0.07,
+            strong: 0.3,
+            weak: 0.3,
+            seconds: 0.06,
         },
         _ => Rumble {
             strong: 0.2,
@@ -2158,12 +2224,13 @@ const CAST: Rumble = Rumble {
 };
 
 /// A held power (lightning, drain, grip) buzzes in the pad all the while it
-/// is held, the weak motor alone, lighter than its cast: a shake of `HELD` asked for every `HELD_EVERY` seconds, each a
-/// little longer than the wait so that they join without a gap.
+/// is held, the weak motor alone, lighter than its cast: a shake of `HELD`
+/// asked for every `HELD_EVERY` seconds, each as long as the wait, so they
+/// join end to end and never overlap (the motors add shakes that do).
 const HELD: Rumble = Rumble {
     strong: 0.0,
     weak: 0.3,
-    seconds: 0.12,
+    seconds: 0.1,
 };
 const HELD_EVERY: f32 = 0.1;
 
@@ -2258,11 +2325,11 @@ fn forced(
 }
 
 /// A perfect block the player makes shakes the pad hardest of all, both
-/// motors, as long as the heaviest hit taken.
+/// motors: a punchy pop, shorter than the heaviest hit taken's long thud.
 const PERFECT_BLOCK: Rumble = Rumble {
     strong: 0.9,
     weak: 0.6,
-    seconds: 0.3,
+    seconds: 0.2,
 };
 
 /// The shake of a medpac, a stim or a repair kit the player injects, as its

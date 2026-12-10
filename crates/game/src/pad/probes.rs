@@ -12,6 +12,8 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("rumble saber throw", rumble_saber_throw()),
         ("rumble crowd", rumble_crowd()),
         ("rumble deflections never stack", rumble_deflections_stack()),
+        ("rumble hits taken never stack", rumble_hits_stack()),
+        ("rumble blocks", rumble_blocks()),
         ("camera chords", camera_chords()),
         ("pad crouch toggle", pad_crouch_toggle()),
         ("crouch press while running", crouch_press_while_running()),
@@ -1876,6 +1878,188 @@ fn rumble_deflections_stack() -> Result<String, String> {
     check(fine, report.join("; "))
 }
 
+/// Play's hit shakes (`felt`) under fire: a repeater's grazes every 100 ms
+/// (and two shooters' at once) on 16 ms steps never stack (each starts once
+/// the last has ended, two shooters' hits on one step are one shake), yet
+/// keep coming; a heavy hit while a graze still runs cuts through at once;
+/// and a graze while the heavy hit's shake runs adds nothing.
+fn rumble_hits_stack() -> Result<String, String> {
+    use sim::combat::{Event, Location, Outcome};
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let most = me.sheet.as_ref().map_or(1, |sheet| sheet.max_hp.max(1));
+    let shooter = sim::SimId(start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1);
+    // A hit that takes `share` of the player's most health (hundredths).
+    let hit = |share: f32| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(shooter),
+        result: Outcome::Hit,
+        location: Location::None,
+        damage: (share * f32::from(most) * 100.0).round().max(1.0) as i32,
+        weapon: None,
+        at: None,
+        visual: None,
+        wild: false,
+    };
+    // Each step's hits: two shooters' grazes every 100 ms, a heavy hit at
+    // 1500 ms (mid graze), and a graze at 1550 ms (under the heavy one).
+    let mut app = App::new();
+    app.add_message::<Rumble>()
+        .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+        .add_systems(Update, felt);
+    let mut player = me;
+    let mut sent: Vec<(u64, f32, f32)> = Vec::new();
+    for step in 0..125u64 {
+        let now = step * 16;
+        if let Some(fighter) = player.fighter.as_mut()
+            && step > 0
+        {
+            if now % 96 == 0 {
+                fighter.record(hit(0.01));
+                fighter.record(hit(0.01));
+            }
+            if now == 1504 {
+                fighter.record(hit(0.3));
+            }
+            if now == 1552 {
+                fighter.record(hit(0.01));
+            }
+        }
+        let mut snapshot = start.clone();
+        snapshot.time_ms = 1000 + now;
+        if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+            *own = player;
+        }
+        app.insert_resource(crate::sim_host::PresentedSnapshot(
+            sim::Presented::new(snapshot),
+            Vec::new(),
+        ));
+        app.update();
+        sent.extend(
+            app.world_mut()
+                .resource_mut::<Messages<Rumble>>()
+                .drain()
+                .map(|shake| (now, shake.strong + shake.weak, shake.seconds)),
+        );
+    }
+    let grazes: Vec<_> = sent.iter().filter(|(at, ..)| *at < 1504).collect();
+    let graze_overlaps = grazes
+        .windows(2)
+        .filter(|pair| (pair[1].0 - pair[0].0) as f32 / 1000.0 < pair[0].2)
+        .count();
+    let heavy = sent.iter().find(|(at, ..)| *at == 1504);
+    let heavy_strength = heavy.map_or(0.0, |shake| shake.1);
+    let under_heavy = sent
+        .iter()
+        .filter(|(at, ..)| *at > 1504 && heavy.is_some_and(|h| (*at - h.0) as f32 / 1000.0 < h.2))
+        .count();
+    check(
+        grazes.len() > 3 && graze_overlaps == 0 && heavy_strength > 1.2 && under_heavy == 0,
+        format!(
+            "{} grazes, {graze_overlaps} overlapping, heavy {heavy:?}, {under_heavy} under the heavy one; sent {sent:?}",
+            grazes.len()
+        ),
+    )
+}
+
+/// Play's hit and block shakes (`felt`, `perfected`) as the player's
+/// guard turns blows on 16 ms steps: a block knocks once (`BLOCKED`); a
+/// block on every step never overlaps the last knock (each waits for it to
+/// end) yet keeps knocking; two blows blocked on one step knock once; a
+/// perfect block shakes as one alone (`PERFECT_BLOCK`), not also as a
+/// block; and a hit taken still shakes as a hit.
+fn rumble_blocks() -> Result<String, String> {
+    use sim::combat::{Event, Location, Outcome};
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let foe = sim::SimId(start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1);
+    let blow = |result| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(foe),
+        result,
+        location: Location::None,
+        damage: if result == Outcome::Hit { 10 } else { 0 },
+        weapon: Some(sim::combat::sheet::Delivery::Melee),
+        at: None,
+        visual: None,
+        wild: false,
+    };
+    let mut app = App::new();
+    app.add_message::<Rumble>()
+        .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+        .add_systems(Update, (felt, perfected).chain());
+    let mut player = me;
+    let lasts = (BLOCKED.seconds * 1000.0).round() as u64;
+    let mut knocks = Vec::new();
+    let mut named = Vec::new();
+    for step in 0..80u64 {
+        let now = 1000 + step * 16;
+        if let Some(fighter) = player.fighter.as_mut() {
+            match step {
+                // A flurry: a block on every step, two on some.
+                1..=40 => {
+                    fighter.record(blow(Outcome::Parried));
+                    if step % 5 == 0 {
+                        fighter.record(blow(Outcome::Parried));
+                    }
+                }
+                // A perfect block, blocked and timed.
+                60 => {
+                    fighter.record(blow(Outcome::Parried));
+                    fighter.saber.duel.perfect_at = now;
+                }
+                70 => fighter.record(blow(Outcome::Hit)),
+                _ => {}
+            }
+        }
+        let mut snapshot = start.clone();
+        snapshot.time_ms = now;
+        if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+            *own = player;
+        }
+        app.insert_resource(crate::sim_host::PresentedSnapshot(
+            sim::Presented::new(snapshot),
+            Vec::new(),
+        ));
+        app.update();
+        for shake in app.world_mut().resource_mut::<Messages<Rumble>>().drain() {
+            if shake == BLOCKED {
+                knocks.push(now);
+                named.push((step, "block"));
+            } else if shake == PERFECT_BLOCK {
+                named.push((step, "perfect"));
+            } else {
+                named.push((step, "other"));
+            }
+        }
+    }
+    let flurry: Vec<_> = knocks.iter().filter(|at| **at < 1000 + 41 * 16).collect();
+    let overlaps = flurry
+        .windows(2)
+        .filter(|pair| *pair[1] - *pair[0] < lasts)
+        .count();
+    let late: Vec<_> = named.iter().filter(|(step, _)| *step >= 41).collect();
+    check(
+        flurry.len() > 5 && overlaps == 0 && late == [&(60, "perfect"), &(70, "other")],
+        format!(
+            "{} knocks in the flurry, {overlaps} overlapping; after it {late:?}",
+            flurry.len()
+        ),
+    )
+}
+
 /// The shakes' strengths stay in order: a scratch is lighter than a heavy
 /// hit, which stays within the motors' range; a perfect block is the
 /// strongest of all; the interact tick is the lightest; a melee critical
@@ -1897,6 +2081,7 @@ fn rumble_strengths() -> Result<String, String> {
         PERFECT_BLOCK,
         INJECTED,
         DEFLECTED,
+        BLOCKED,
     ];
     let in_range = all.iter().all(|shake| {
         (0.0..=1.0).contains(&shake.strong)
@@ -1920,6 +2105,18 @@ fn rumble_strengths() -> Result<String, String> {
             && total(&SABER_THROWN) < total(&SABER_CAUGHT)
             && SABER_THROWN.strong < SABER_CAUGHT.strong
             && total(&DEFLECTED) < total(&MELEE_CONTACT)
+            && total(&DEFLECTED) < total(&BLOCKED)
+            && DEFLECTED.seconds < BLOCKED.seconds
+            && DEFLECTED.strong < BLOCKED.strong
+            && PERFECT_BLOCK.seconds < heavy.seconds
+            && HELD.seconds <= HELD_EVERY
+            && total(&shot_kick(sim::combat::sheet::Blaster::Repeater)) <= total(&MELEE_CONTACT)
+            && total(&BLOCKED) < total(&scratch)
+            && BLOCKED.seconds < scratch.seconds
+            && BLOCKED.weak > BLOCKED.strong
+            && scratch.strong > scratch.weak
+            && BLOCKED.strong < scratch.strong
+            && total(&BLOCKED) < total(&PERFECT_BLOCK)
             && DEFLECTED.seconds <= USED.seconds,
         format!(
             "scratch {scratch:?}, heavy {heavy:?}, in range {in_range}, block strongest {strongest}, tick lightest {lightest}"
