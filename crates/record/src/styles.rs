@@ -290,8 +290,14 @@ pub fn style_files(mod_root: &Path) -> Result<Vec<String>, String> {
 /// Every lightsaber style the mod `by` at `mod_root` (a mod folder or a
 /// packed mod) declares, file by file in name order.
 pub fn mod_saber_styles(mod_root: &Path, by: &str) -> Result<Vec<SaberStyle>, String> {
+    mod_saber_styles_in(&ModSource::open(mod_root)?, by)
+}
+
+/// Every lightsaber style the mod `by` declares, read from its opened
+/// `source`.
+pub fn mod_saber_styles_in(source: &ModSource, by: &str) -> Result<Vec<SaberStyle>, String> {
     let mut styles = Vec::new();
-    for (rel, text) in ModSource::open(mod_root)?.texts("styles", ".toml", false)? {
+    for (rel, text) in source.texts("styles", ".toml", false)? {
         styles.extend(parse_style_toml(&text, &format!("{by}/{rel}"), by)?);
     }
     Ok(styles)

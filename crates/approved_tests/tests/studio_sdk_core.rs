@@ -2136,3 +2136,32 @@ fn sim_digest_covers_mod_scripts() {
         last = now;
     }
 }
+
+/// One install open reads each packed mod from disk once
+/// (`vfs::kjkm::opens_of`), however many readers read its files. The
+/// sample mod has records, a lightsaber style, text lines and UI files.
+/// Loading the profile reads it, and the install open reads it from the
+/// profile. Before, loading the profile read it 3 times, and the whole
+/// open read it 11 times.
+#[cfg(feature = "rig")]
+#[test]
+fn install_open_reads_a_packed_mod_once() {
+    use kjk_game::installs::open_with_profile_in_store;
+    use kjk_game::profile::LoadedProfile;
+
+    let scratch = Scratch::new("archive-opens");
+    let discovery = discovery_of(Game::Kotor2, &install(&scratch));
+    let packed = scratch.path().join("styles.kjkmod");
+    let folder = sample_mod("desann-tavion-styles");
+    let bytes = KjkmArchive::pack_dir(&folder, Compression::Store).unwrap();
+    fs::write(&packed, bytes).unwrap();
+    let mods = [("styles", LayerKind::KjkMod, Path::new("styles.kjkmod"))];
+    let loaded = LoadedProfile::from_profile(profile(&mods), Some(scratch.path())).unwrap();
+    assert_eq!(vfs::kjkm::opens_of(&packed), 1, "loading the profile");
+    let store = store::Store::at(scratch.path().join("store"));
+    let install =
+        open_with_profile_in_store(&discovery, Game::Kotor2, &loaded, None, &store).unwrap();
+    assert!(install.sim_profile_digest().is_some());
+    assert!(install.full_profile_digest().is_some());
+    assert_eq!(vfs::kjkm::opens_of(&packed), 1, "the whole install open");
+}

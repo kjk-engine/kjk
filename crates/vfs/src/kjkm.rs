@@ -269,6 +269,25 @@ impl PartialEq for KjkmArchive {
 
 impl Eq for KjkmArchive {}
 
+/// How many times [`KjkmArchive::open`] has read each archive file in this
+/// process, by the path it was given. It is a debug counter, which tests
+/// read with [`opens_of`] to check how often a packed mod is read from disk.
+static OPENS: std::sync::Mutex<BTreeMap<PathBuf, u64>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn count_open(path: &Path) {
+    if let Ok(mut opens) = OPENS.lock() {
+        *opens.entry(path.to_path_buf()).or_default() += 1;
+    }
+}
+
+/// How many times this process has read the archive at `path` from disk
+/// with [`KjkmArchive::open`]. A debug counter for tests.
+pub fn opens_of(path: &Path) -> u64 {
+    OPENS
+        .lock()
+        .map_or(0, |opens| opens.get(path).copied().unwrap_or(0))
+}
+
 impl KjkmArchive {
     /// Opens and validates a `.kjkmod` archive from disk without extracting any files.
     pub fn open(path: &Path) -> Result<Self, KjkmError> {
@@ -286,6 +305,7 @@ impl KjkmArchive {
                 meta.len()
             )));
         }
+        count_open(path);
         let raw = fs::read(path)?;
         let mut archive = Self::from_bytes(Arc::from(raw))?;
         archive.source_path = Some(path.to_path_buf());

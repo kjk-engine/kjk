@@ -18,10 +18,10 @@ use crate::id::{RecordId, gff_file_type};
 use crate::patch::{
     FieldOp, FieldValue, RecordPatch, parse_record_toml, validate_gff_label, validate_patch_offline,
 };
-use crate::pkg::ModSource;
-use crate::scripts::compile_mod_scripts;
+use crate::pkg::{ModSource, ModSources};
+use crate::scripts::compile_mod_scripts_in;
 use crate::solver::SolvedMod;
-use crate::text::{LineNumbers, TalkLine, assign, mod_text_lines, resolve_text_keys};
+use crate::text::{LineNumbers, TalkLine, assign, mod_text_lines_in, resolve_text_keys};
 use fmt_odyssey::text::CodePage;
 
 const MAX_REC_DIR_DEPTH: usize = 32;
@@ -326,27 +326,35 @@ impl RecordDB {
         mods: &[SolvedMod],
     ) -> Result<Self, RecordError> {
         let stock = vfs::resolver::StockTxiLookup::from_resolver(base);
-        let sim_indices = crate::sim_mod_indices_with_stock(mods, None, Some(&stock));
-        Self::build_with_sim_indices(game, index, base, mods, &sim_indices)
+        let sources = ModSources::default();
+        let sim_indices = crate::sim_mod_indices_with_stock(mods, None, Some(&stock), &sources);
+        Self::build_with_sim_indices(game, index, base, mods, &sim_indices, &sources)
     }
 
     /// Like [`Self::build`], reusing precomputed `sim_indices` (`(sim_mod_index,
-    /// solved_pos)`) so callers do not rescan mod folders.
+    /// solved_pos)`) so callers do not rescan mod folders. Each mod is read
+    /// from its source in `sources`, so a packed mod is not opened again.
     pub fn build_with_sim_indices(
         game: Game,
         index: &DirIndex,
         base: &Resolver,
         mods: &[SolvedMod],
         sim_indices: &[(u32, usize)],
+        sources: &ModSources,
     ) -> Result<Self, RecordError> {
+        let opened: Vec<ModSource> = mods
+            .iter()
+            .map(|m| sources.get(&m.root))
+            .collect::<Result<_, String>>()
+            .map_err(RecordError::Io)?;
         // Parse record patches first so any text-only mod referenced by a sim
         // mod's `@mod.key` is numbered alongside the sim mods instead of after
         // unrelated client-only text mods.
         let mut parsed_by_mod: Vec<(usize, Vec<RecordPatch>)> = Vec::new();
         let mut referenced_text_mods: BTreeSet<String> = BTreeSet::new();
-        for (pos, m) in mods.iter().enumerate() {
+        for (pos, (m, source)) in mods.iter().zip(&opened).enumerate() {
             let mut mod_patches = Vec::new();
-            for (rel, text) in mod_record_files(&m.root).map_err(RecordError::Io)? {
+            for (rel, text) in mod_record_files_in(source).map_err(RecordError::Io)? {
                 let display = format!("{}/{rel}", m.manifest.id);
                 let parsed = parse_record_toml(&text, &display).map_err(RecordError::Parse)?;
                 for patch in &parsed {
@@ -362,7 +370,7 @@ impl RecordDB {
         }
 
         let ordered_positions = talk_line_mod_order(mods, sim_indices, &referenced_text_mods);
-        let talk_lines = mods_talk_lines(base, mods, &ordered_positions)?;
+        let talk_lines = mods_talk_lines(base, mods, &opened, &ordered_positions)?;
         let numbers = LineNumbers::of(&talk_lines);
         let mut loaded: Vec<(String, Vec<RecordPatch>)> = Vec::with_capacity(parsed_by_mod.len());
         let mut referenced_talk_strrefs = BTreeSet::new();
@@ -385,16 +393,17 @@ impl RecordDB {
         let mut db = Self::build_from_patches(game, index, base, mods, &loaded)?;
         db.talk_lines = talk_lines;
         db.referenced_talk_strrefs = referenced_talk_strrefs;
-        let folders: Vec<(&str, &Path)> = mods
+        let folders: Vec<(&str, ModSource)> = mods
             .iter()
-            .map(|m| (m.manifest.id.as_str(), m.root.as_path()))
+            .zip(&opened)
+            .map(|(m, source)| (m.manifest.id.as_str(), source.clone()))
             .collect();
         let merged = match db.global_layer() {
             Some(layer) => base.with_layer(layer),
             None => base.clone(),
         };
-        for m in mods {
-            if !crate::scripts::mod_scripts(&m.root, game)
+        for (m, source) in mods.iter().zip(&opened) {
+            if !crate::scripts::mod_scripts_in(source, game)
                 .map_err(RecordError::Script)?
                 .is_empty()
             {
@@ -402,7 +411,8 @@ impl RecordDB {
             }
         }
         db.contributing_mods = contributing_mods;
-        let compiled = compile_mod_scripts(&merged, game, &folders).map_err(RecordError::Script)?;
+        let compiled =
+            compile_mod_scripts_in(&merged, game, &folders).map_err(RecordError::Script)?;
         for (resref, bytes) in compiled {
             db.global_resources
                 .insert((resref, ResType::NCS), bytes.into());
@@ -917,16 +927,18 @@ fn talk_line_mod_order(
 
 /// The talk-table lines of the text files of `mods`, in `ordered_positions`
 /// order, each mod's by key, numbered after the lines of `base`'s talk table
-/// and written in its code page.
+/// and written in its code page. `sources` holds each mod's opened source,
+/// at the mod's position.
 fn mods_talk_lines(
     base: &Resolver,
     mods: &[SolvedMod],
+    sources: &[ModSource],
     ordered_positions: &[usize],
 ) -> Result<Vec<TalkLine>, RecordError> {
     let mut lines = Vec::new();
     for &pos in ordered_positions {
-        let m = &mods[pos];
-        lines.extend(mod_text_lines(&m.root, &m.manifest.id).map_err(RecordError::Text)?);
+        let by = &mods[pos].manifest.id;
+        lines.extend(mod_text_lines_in(&sources[pos], by).map_err(RecordError::Text)?);
     }
     if lines.is_empty() {
         return Ok(Vec::new());
@@ -976,7 +988,13 @@ fn layer_from_parts(
 /// a mod folder or a packed mod, with its path inside the mod, in path
 /// order.
 pub fn mod_record_files(mod_root: &Path) -> Result<Vec<(String, String)>, String> {
-    ModSource::open(mod_root)?.texts("records", ".rec.toml", true)
+    mod_record_files_in(&ModSource::open(mod_root)?)
+}
+
+/// The record files of a mod, read from its opened `source`, as
+/// [`mod_record_files`] says.
+pub fn mod_record_files_in(source: &ModSource) -> Result<Vec<(String, String)>, String> {
+    source.texts("records", ".rec.toml", true)
 }
 
 /// Recursively collects `*.rec.toml` files under `dir`, returning `(rel_path, full_path)`

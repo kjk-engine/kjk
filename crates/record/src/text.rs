@@ -130,8 +130,14 @@ pub fn parse_text_toml(text: &str, display: &str, by: &str) -> Result<Vec<TextLi
 /// adds, sorted by key. A key that two of the mod's text files define is an
 /// error.
 pub fn mod_text_lines(mod_root: &Path, by: &str) -> Result<Vec<TextLine>, String> {
+    mod_text_lines_in(&ModSource::open(mod_root)?, by)
+}
+
+/// Every line the mod `by` adds, read from its opened `source`, as
+/// [`mod_text_lines`] says.
+pub fn mod_text_lines_in(source: &ModSource, by: &str) -> Result<Vec<TextLine>, String> {
     let mut lines: BTreeMap<String, TextLine> = BTreeMap::new();
-    for (rel, text) in ModSource::open(mod_root)?.texts("text", ".toml", false)? {
+    for (rel, text) in source.texts("text", ".toml", false)? {
         for line in parse_text_toml(&text, &format!("{by}/{rel}"), by)? {
             if lines.contains_key(&line.key) {
                 return Err(format!(

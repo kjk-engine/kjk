@@ -316,6 +316,25 @@ pub fn classify_mod_sim_impact_with_stock(
     cached_index: Option<&vfs::DirIndex>,
     stock: Option<&vfs::resolver::StockTxiLookup>,
 ) -> ModSimImpact {
+    let source = match root.is_file() {
+        true => match crate::pkg::ModSource::open(root) {
+            Ok(source) => source,
+            Err(_) => return ModSimImpact::SimAffecting,
+        },
+        false => crate::pkg::ModSource::Dir(root.to_path_buf()),
+    };
+    classify_mod_sim_impact_in(manifest, &source, materialized_dir, cached_index, stock)
+}
+
+/// Like [`classify_mod_sim_impact_with_stock`], for a mod's opened `source`,
+/// so a packed mod is not read from disk again.
+pub fn classify_mod_sim_impact_in(
+    manifest: &ModManifest,
+    source: &crate::pkg::ModSource,
+    materialized_dir: Option<&Path>,
+    cached_index: Option<&vfs::DirIndex>,
+    stock: Option<&vfs::resolver::StockTxiLookup>,
+) -> ModSimImpact {
     let caps = &manifest.capabilities;
     let has_sim_inputs = manifest
         .inputs
@@ -344,10 +363,13 @@ pub fn classify_mod_sim_impact_with_stock(
     // A level file with boxes, solid props or panels, links, a new map or
     // a Jedi Academy cut changes the simulation. A level file that cannot
     // be read counts as one that does.
-    if root.exists() {
-        let level_sim = crate::pkg::ModSource::open(root)
-            .and_then(|source| crate::level::mod_level_files(&source))
-            .map_or(true, |level| level.changes_sim);
+    let exists = match source {
+        crate::pkg::ModSource::Dir(root) => root.exists(),
+        crate::pkg::ModSource::Archive(_) => true,
+    };
+    if exists {
+        let level_sim =
+            crate::level::mod_level_files(source).map_or(true, |level| level.changes_sim);
         if level_sim {
             return ModSimImpact::SimAffecting;
         }
@@ -355,23 +377,22 @@ pub fn classify_mod_sim_impact_with_stock(
 
     let game = manifest.game;
     let is_mod_data = |rel: &str| vfs::sim_entry(game, rel) == Some(vfs::SimEntry::ModData);
-    if root.is_file() {
-        let Ok(archive) = vfs::kjkm::KjkmArchive::open(root) else {
-            return ModSimImpact::SimAffecting;
-        };
-        let archive = std::sync::Arc::new(archive);
-        let affects_sim = archive
-            .entries()
-            .iter()
-            .any(|entry| is_mod_data(&entry.path))
-            || vfs::profile::archive_sim_file_impact_with_stock(game, &archive, stock)
-                .map_or(true, |(has_sim, _)| has_sim);
-        return if affects_sim {
-            ModSimImpact::SimAffecting
-        } else {
-            ModSimImpact::ClientOnly
-        };
-    }
+    let root = match source {
+        crate::pkg::ModSource::Dir(root) => root.as_path(),
+        crate::pkg::ModSource::Archive(archive) => {
+            let affects_sim = archive
+                .entries()
+                .iter()
+                .any(|entry| is_mod_data(&entry.path))
+                || vfs::profile::archive_sim_file_impact_with_stock(game, archive, stock)
+                    .map_or(true, |(has_sim, _)| has_sim);
+            return if affects_sim {
+                ModSimImpact::SimAffecting
+            } else {
+                ModSimImpact::ClientOnly
+            };
+        }
+    };
 
     let built;
     let index = match cached_index {
@@ -427,15 +448,18 @@ pub fn mod_has_txi_or_tpc_files(manifest: &ModManifest, root: &Path) -> bool {
 /// simulation-affecting mods in solved load order. Client-only mods receive no
 /// `sim_mod_index` so inserting or reordering them never shifts sim mod indices.
 pub fn sim_mod_indices(solved: &[crate::SolvedMod]) -> Vec<(u32, usize)> {
-    sim_mod_indices_with_stock(solved, None, None)
+    sim_mod_indices_with_stock(solved, None, None, &crate::pkg::ModSources::default())
 }
 
 /// Like [`sim_mod_indices`], reusing prebuilt directory indices and comparing
-/// texture additive flags against `stock` when an install is open.
+/// texture additive flags against `stock` when an install is open. Each mod
+/// is read from its source in `sources`, so a packed mod is not opened
+/// again. A packed mod that cannot be opened changes the simulation.
 pub fn sim_mod_indices_with_stock(
     solved: &[crate::SolvedMod],
     built_indices: Option<&BTreeMap<PathBuf, std::sync::Arc<vfs::DirIndex>>>,
     stock: Option<&vfs::resolver::StockTxiLookup>,
+    sources: &crate::pkg::ModSources,
 ) -> Vec<(u32, usize)> {
     let mut next_index = 0u32;
     let mut out = Vec::new();
@@ -443,15 +467,21 @@ pub fn sim_mod_indices_with_stock(
         let cached_idx = built_indices
             .and_then(|map| map.get(&solved_mod.root))
             .map(std::sync::Arc::as_ref);
-        if classify_mod_sim_impact_with_stock(
-            &solved_mod.manifest,
-            &solved_mod.root,
-            None,
-            cached_idx,
-            stock,
-        )
-        .is_sim_affecting()
-        {
+        // A root that is not a file is read as a folder, as
+        // `classify_mod_sim_impact_with_stock` does, even when it is missing.
+        let root = &solved_mod.root;
+        let source = (sources.get(root)).or_else(|error| match root.is_file() {
+            true => Err(error),
+            false => Ok(crate::pkg::ModSource::Dir(root.clone())),
+        });
+        let affects_sim = match source {
+            Ok(source) => {
+                classify_mod_sim_impact_in(&solved_mod.manifest, &source, None, cached_idx, stock)
+                    .is_sim_affecting()
+            }
+            Err(_) => true,
+        };
+        if affects_sim {
             out.push((next_index, pos));
             next_index += 1;
         }
@@ -461,7 +491,7 @@ pub fn sim_mod_indices_with_stock(
 
 /// Maps each sim-affecting mod ID in `solved` to its `sim_mod_index`.
 pub fn sim_mod_index_map(solved: &[crate::SolvedMod]) -> BTreeMap<String, u32> {
-    sim_mod_indices_with_stock(solved, None, None)
+    sim_mod_indices(solved)
         .into_iter()
         .map(|(sim_idx, pos)| (solved[pos].manifest.id.clone(), sim_idx))
         .collect()

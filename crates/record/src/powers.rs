@@ -97,8 +97,13 @@ pub(crate) fn toml_files(mod_root: &Path, folder: &str) -> Result<Vec<String>, S
 /// Every power shape the mod `by` at `mod_root` (a mod folder or a packed
 /// mod) declares, file by file in name order.
 pub fn mod_power_shapes(mod_root: &Path, by: &str) -> Result<Vec<PowerShape>, String> {
+    mod_power_shapes_in(&ModSource::open(mod_root)?, by)
+}
+
+/// Every power shape the mod `by` declares, read from its opened `source`.
+pub fn mod_power_shapes_in(source: &ModSource, by: &str) -> Result<Vec<PowerShape>, String> {
     let mut shapes = Vec::new();
-    for (rel, text) in ModSource::open(mod_root)?.texts("powers", ".toml", false)? {
+    for (rel, text) in source.texts("powers", ".toml", false)? {
         shapes.extend(parse_power_toml(&text, &format!("{by}/{rel}"), by)?);
     }
     Ok(shapes)

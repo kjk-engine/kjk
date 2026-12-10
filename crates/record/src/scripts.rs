@@ -302,10 +302,24 @@ pub fn compile_mod_scripts(
     game: Game,
     mods: &[(&str, &Path)],
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let sources = mods
+        .iter()
+        .map(|(by, dir)| Ok((*by, ModSource::open(dir)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    compile_mod_scripts_in(resolver, game, &sources)
+}
+
+/// Like [`compile_mod_scripts`], with each mod's opened source in place of
+/// its folder.
+pub fn compile_mod_scripts_in(
+    resolver: &Resolver,
+    game: Game,
+    mods: &[(&str, ModSource)],
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut compiled = BTreeMap::new();
     let scripts = mods
         .iter()
-        .map(|(by, dir)| Ok((by.to_string(), mod_scripts(dir, game)?)))
+        .map(|(by, source)| Ok((by.to_string(), mod_scripts_in(source, game)?)))
         .collect::<Result<Vec<_>, String>>()?;
     if scripts.iter().all(|(_, scripts)| scripts.is_empty()) {
         return Ok(compiled);

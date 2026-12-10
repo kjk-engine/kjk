@@ -589,6 +589,25 @@ impl ProfileMount {
         install_root: &Path,
         clean_manifest: Option<&CleanManifest>,
     ) -> io::Result<Self> {
+        Self::stage_opened(
+            profile,
+            base_dir,
+            install_root,
+            clean_manifest,
+            &BTreeMap::new(),
+        )
+    }
+
+    /// Like [`Self::stage`], mounting the packed mods in `opened`, by their
+    /// file's path, as they are. A packed mod that is not in `opened` is
+    /// opened here.
+    pub fn stage_opened(
+        profile: Profile,
+        base_dir: Option<&Path>,
+        install_root: &Path,
+        clean_manifest: Option<&CleanManifest>,
+        opened: &BTreeMap<PathBuf, Arc<crate::kjkm::KjkmArchive>>,
+    ) -> io::Result<Self> {
         if !install_root.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -641,17 +660,19 @@ impl ProfileMount {
                         )
                     })?;
                     let path = resolve_layer_path(base_dir, raw);
-                    let opened = crate::kjkm::KjkmArchive::open(&path).map_err(|err| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            format!(
-                                "opening kjkmod layer {:?} ({}): {err}",
-                                layer.name,
-                                path.display()
-                            ),
-                        )
-                    })?;
-                    archive = Some(Arc::new(opened));
+                    archive = Some(match opened.get(&path) {
+                        Some(kept) => Arc::clone(kept),
+                        None => Arc::new(crate::kjkm::KjkmArchive::open(&path).map_err(|err| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                format!(
+                                    "opening kjkmod layer {:?} ({}): {err}",
+                                    layer.name,
+                                    path.display()
+                                ),
+                            )
+                        })?),
+                    });
                     path
                 }
                 LayerKind::MovieDuels => match &layer.path {

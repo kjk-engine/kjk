@@ -22,7 +22,7 @@ pub mod trust;
 
 pub use db::{
     ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, collect_rec_files, mod_record_files,
-    scan_static_conflicts,
+    mod_record_files_in, scan_static_conflicts,
 };
 pub use id::{
     CustomRecordPack, RecordId, TagId, gff_file_type, is_gff_restype, tag_id, validate_interface_id,
@@ -38,27 +38,28 @@ pub use manifest::{
     PresentationSection, ProvidedInterface, SIM_REPLACE_ENGINE_API, SUPPORTED_ENGINE_API,
     SUPPORTED_ENGINE_APIS, SUPPORTED_TIER, SUPPORTED_TIERS, ScriptsSection, SimSection,
     SimStageKey, ViewWasmSection, WASM_HOOKS, WasmSection, classify_mod_sim_impact,
-    classify_mod_sim_impact_with_stock, mod_has_txi_or_tpc_files, read_mod_file_bounded,
-    read_view_wasm_module, read_wasm_module, sim_mod_index_map, sim_mod_indices,
-    sim_mod_indices_with_stock, validate_mod_id,
+    classify_mod_sim_impact_in, classify_mod_sim_impact_with_stock, mod_has_txi_or_tpc_files,
+    read_mod_file_bounded, read_view_wasm_module, read_wasm_module, sim_mod_index_map,
+    sim_mod_indices, sim_mod_indices_with_stock, validate_mod_id,
 };
 pub use patch::{
     FieldOp, FieldValue, RecordPatch, parse_record_file, parse_record_toml, validate_patch_offline,
 };
-pub use pkg::ModSource;
+pub use pkg::{ModSource, ModSources};
 pub use powers::{
-    PowerShape, mod_power_shapes, parse_power_toml, power_files, power_shapes_digest,
+    PowerShape, mod_power_shapes, mod_power_shapes_in, parse_power_toml, power_files,
+    power_shapes_digest,
 };
 pub use scripts::{
-    Compiler, ModScript, ScriptFile, compile_mod_scripts, is_entry, mod_scripts, mod_scripts_in,
-    row_names,
+    Compiler, ModScript, ScriptFile, compile_mod_scripts, compile_mod_scripts_in, is_entry,
+    mod_scripts, mod_scripts_in, row_names,
 };
 pub use solver::{ModEntry, SolveError, SolvedMod, SolvedOrder, solve_order};
 pub use styles::{
-    BASE_STYLES, PERMILLE_RANGE, SaberStyle, mod_saber_styles, parse_style_toml,
-    saber_styles_digest, style_files, styles_allowed,
+    BASE_STYLES, PERMILLE_RANGE, SaberStyle, mod_saber_styles, mod_saber_styles_in,
+    parse_style_toml, saber_styles_digest, style_files, styles_allowed,
 };
 pub use text::{
-    LineNumbers, TalkLine, TextLine, assign, mod_text_lines, parse_text_toml, patch_text_keys,
-    resolve_text_keys, text_files, text_key, unwritable, valid_key,
+    LineNumbers, TalkLine, TextLine, assign, mod_text_lines, mod_text_lines_in, parse_text_toml,
+    patch_text_keys, resolve_text_keys, text_files, text_key, unwritable, valid_key,
 };

@@ -43,6 +43,10 @@ pub struct LoadedProfile {
     /// packed mods set. The profile's own `rules_override` is not counted.
     /// When it is above 0, the rule book is part of `sim_profile_digest`.
     pub mod_rule_count: usize,
+    /// The opened source of each mod folder and packed mod of the profile.
+    /// Each packed mod is read from disk once, when the profile loads, and
+    /// every reader of an install open reads it from here.
+    pub sources: record::ModSources,
 }
 
 impl LoadedProfile {
@@ -59,8 +63,12 @@ impl LoadedProfile {
         built_indices: &BTreeMap<PathBuf, Arc<DirIndex>>,
         stock: &StockTxiLookup,
     ) -> Result<Self, String> {
-        let sim_mod_indices =
-            record::sim_mod_indices_with_stock(&self.solved_mods, Some(built_indices), Some(stock));
+        let sim_mod_indices = record::sim_mod_indices_with_stock(
+            &self.solved_mods,
+            Some(built_indices),
+            Some(stock),
+            &self.sources,
+        );
         if sim_mod_indices == self.sim_mod_indices {
             return Ok(self.clone());
         }
@@ -131,6 +139,7 @@ impl LoadedProfile {
 
         let mut mod_entries = Vec::new();
         let mut plain_folders = Vec::new();
+        let mut sources = record::ModSources::default();
 
         for (idx, layer) in profile.layers.iter().enumerate() {
             if !layer.enabled {
@@ -149,6 +158,7 @@ impl LoadedProfile {
                             folder.display()
                         ));
                     }
+                    sources.insert(folder.clone(), record::ModSource::Dir(folder.clone()));
                     let manifest_path = folder.join("mod.toml");
                     if manifest_path.is_file() {
                         let manifest = record::ModManifest::from_file(&manifest_path)?;
@@ -185,6 +195,7 @@ impl LoadedProfile {
                             ));
                         }
                     }
+                    sources.insert(archive_path.clone(), source);
                     mod_entries.push(record::ModEntry {
                         manifest,
                         root: archive_path,
@@ -212,10 +223,10 @@ impl LoadedProfile {
             record::solve_order(&mod_entries, Some(profile.game)).map_err(|err| err.to_string())?;
         let solved_mods = solved.mods;
         for m in &solved_mods {
-            let source = record::ModSource::open(&m.root)?;
-            record::check_level_files(&m.manifest, &source)?;
+            record::check_level_files(&m.manifest, &sources.get(&m.root)?)?;
         }
-        let sim_mod_indices = record::sim_mod_indices(&solved_mods);
+        let sim_mod_indices =
+            record::sim_mod_indices_with_stock(&solved_mods, None, None, &sources);
         let (sim_mod_index_map, client_only_mods) =
             split_mod_labels(&solved_mods, &sim_mod_indices);
         let inputs =
@@ -261,7 +272,7 @@ impl LoadedProfile {
             if !folder.is_file() && !folder.join("rules").is_dir() {
                 continue;
             }
-            let source = record::ModSource::open(&folder)?;
+            let source = sources.get(&folder)?;
             for (rel, text) in source.texts("rules", ".toml", false)? {
                 let shown = match &source {
                     record::ModSource::Dir(_) => folder.join(&rel).display().to_string(),
@@ -311,6 +322,7 @@ impl LoadedProfile {
             applied_rule_files,
             applied_rule_count,
             mod_rule_count,
+            sources,
         })
     }
 }

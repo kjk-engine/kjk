@@ -1,7 +1,7 @@
 //! Unified [`ModSource`] abstraction over unpacked mod folders and direct
 //! zero-extraction `KJKM` v1 `.kjkmod` archives (PR 4.4).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -125,6 +125,39 @@ impl ModSource {
             ModSource::Dir(_) => None,
             ModSource::Archive(archive) => Some(archive.mod_digest()),
         }
+    }
+}
+
+/// The opened source of each mod of a profile, by its root: a mod folder,
+/// or a packed mod's file. A profile opens each packed mod once and gives
+/// these sources to every reader, so one install open reads each archive
+/// from disk once. A reader that asks for a root without an entry gets it
+/// opened then.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModSources(BTreeMap<PathBuf, ModSource>);
+
+impl ModSources {
+    /// Keeps `source` as the opened source of the mod at `root`.
+    pub fn insert(&mut self, root: PathBuf, source: ModSource) {
+        self.0.insert(root, source);
+    }
+
+    /// The source of the mod at `root`: the one kept for it, or else the
+    /// mod opened now.
+    pub fn get(&self, root: &Path) -> Result<ModSource, String> {
+        match self.0.get(root) {
+            Some(source) => Ok(source.clone()),
+            None => ModSource::open(root),
+        }
+    }
+
+    /// Every packed mod kept here, by its file's path.
+    pub fn archives(&self) -> BTreeMap<PathBuf, Arc<KjkmArchive>> {
+        let archives = self.0.iter().filter_map(|(root, source)| match source {
+            ModSource::Archive(archive) => Some((root.clone(), Arc::clone(archive))),
+            ModSource::Dir(_) => None,
+        });
+        archives.collect()
     }
 }
 

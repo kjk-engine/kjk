@@ -119,6 +119,10 @@ one rule value, once as a mod folder and once packed. It checks that the two
 installs have different simulation digests. One pair changes a rule of the
 engine, and the other a number that the mod defines for itself. It runs with
 `--features rig`.
+`install_open_reads_a_packed_mod_once` loads a profile with one packed
+sample mod and opens its install. It counts how often the archive is read
+from disk, and checks that the whole open reads it once, with
+`--features rig`.
 `failed_patch_keeps_a_later_packed_mod` opens a profile with a TSL patch
 layer that fails, followed by a packed mod. It checks that the install's
 base resolver reads the packed mod's table, with `--features rig`.

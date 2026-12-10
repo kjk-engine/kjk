@@ -151,11 +151,12 @@ pub fn open_with_profile_in_store(
     store: &store::Store,
 ) -> Result<Arc<Install>, String> {
     let found = find_install(discovery, game)?;
-    let mount = ProfileMount::stage(
+    let mount = ProfileMount::stage_opened(
         loaded.profile.clone(),
         Some(&loaded.base_dir),
         &found.data_root,
         manifest,
+        &loaded.sources.archives(),
     )
     .map_err(|e| e.to_string())?;
     opened(found, Some((loaded.profile.digest(), mount, loaded, store)))
@@ -291,9 +292,10 @@ fn opened(
                 let solved = &solved_mods[pos];
                 let (root, id) = (&solved.root, &solved.manifest.id);
                 sim_mod_order.push((sim_index, id.clone()));
-                shapes.extend(record::mod_power_shapes(root, id)?);
+                let source = refined.sources.get(root)?;
+                shapes.extend(record::mod_power_shapes_in(&source, id)?);
                 styles.extend(
-                    record::mod_saber_styles(root, id)?
+                    record::mod_saber_styles_in(&source, id)?
                         .into_iter()
                         .map(|style| record::SaberStyle {
                             load_index: sim_index,
@@ -309,6 +311,7 @@ fn opened(
                 &mount,
                 solved_mods,
                 &refined.sim_mod_indices,
+                &refined.sources,
                 materialization.reusable_pre_base,
             )?;
             let purity = mount.purity.clone();
@@ -662,6 +665,7 @@ fn materialize_profile_records(
     mount: &ProfileMount,
     solved_mods: &[record::SolvedMod],
     sim_mod_indices: &[(u32, usize)],
+    sources: &record::ModSources,
     reusable_pre_base: Option<Resolver>,
 ) -> Result<(Option<Arc<record::RecordDB>>, Option<Resolver>), String> {
     if !matches!(game, Game::Kotor1 | Game::Kotor2) || solved_mods.is_empty() {
@@ -669,7 +673,7 @@ fn materialize_profile_records(
     }
     let mut has_content = false;
     for solved in solved_mods {
-        let source = record::ModSource::open(&solved.root)?;
+        let source = sources.get(&solved.root)?;
         has_content |= !source.list_subdir("records", "")?.is_empty()
             || !source.list_subdir("text", "")?.is_empty()
             || !record::mod_scripts_in(&source, game)?.is_empty();
@@ -688,6 +692,7 @@ fn materialize_profile_records(
         &pre_rec,
         solved_mods,
         sim_mod_indices,
+        sources,
     )
     .map_err(|error| error.to_string())?;
     if db.is_empty() {
