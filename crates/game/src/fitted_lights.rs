@@ -195,40 +195,16 @@ pub fn note_grid(filled: bool) -> bool {
     GRID_FILLED.swap(filled, Ordering::Relaxed)
 }
 
-/// The text of a rule file of `data/lights/` (`name`, such as
-/// `fittings.toml`): the one in the folder `KJK_LIGHT_DATA` names, where it
-/// names one that holds it, else the copy built into the program. The
-/// level editor saves its lights to such a folder, and play started from it
-/// reads them there.
-fn data_text(name: &str, built_in: &'static str) -> std::borrow::Cow<'static, str> {
-    std::env::var_os("KJK_LIGHT_DATA")
-        .filter(|folder| !folder.is_empty())
-        .and_then(|folder| std::fs::read_to_string(std::path::Path::new(&folder).join(name)).ok())
-        .map_or(
-            std::borrow::Cow::Borrowed(built_in),
-            std::borrow::Cow::Owned,
-        )
-}
-
-/// The text of the light data's `fittings.toml` (`data_text`): its
-/// `[[placed]]` lights.
-pub fn fittings_text() -> std::borrow::Cow<'static, str> {
-    data_text("fittings.toml", FITTINGS)
-}
-
-/// What `fittings.toml` places by hand, as read from one text of it
-/// (`fittings`).
+/// What `fittings.toml` places by hand (`fittings`).
 pub(crate) struct Fittings {
-    /// The text it was read from.
-    text: std::borrow::Cow<'static, str>,
     /// The `[[placed]]` lights, by their area's name in lower case.
     placed: BTreeMap<String, Vec<Light>>,
 }
 
 impl Fittings {
-    fn read(text: std::borrow::Cow<'static, str>) -> Fittings {
+    fn read(text: &str) -> Fittings {
         let mut placed: BTreeMap<String, Vec<Light>> = BTreeMap::new();
-        let doc = toml_edit::Document::parse(text.as_ref()).ok();
+        let doc = toml_edit::Document::parse(text).ok();
         let tables = (doc.as_ref())
             .and_then(|doc| doc.get("placed"))
             .and_then(toml_edit::Item::as_array_of_tables);
@@ -249,29 +225,16 @@ impl Fittings {
             })();
             (placed.entry(area.to_ascii_lowercase()).or_default()).extend(light);
         }
-        Fittings { text, placed }
+        Fittings { placed }
     }
 }
 
-/// `fittings.toml` as it was last read (`fittings`).
-static FITTINGS_READ: std::sync::Mutex<Option<std::sync::Arc<Fittings>>> =
-    std::sync::Mutex::new(None);
-
-/// What `fittings.toml` places by hand (`fittings_text`). The file is
-/// parsed once, and again only when its text has changed. That happens
-/// when the level editor saves to the folder `KJK_LIGHT_DATA` names.
-/// Before, every area that loaded parsed the file's 1,400 lines.
-pub(crate) fn fittings() -> std::sync::Arc<Fittings> {
-    let text = fittings_text();
-    let mut read = FITTINGS_READ
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(read) = read.as_ref().filter(|read| read.text == text) {
-        return read.clone();
-    }
-    let fresh = std::sync::Arc::new(Fittings::read(text));
-    *read = Some(fresh.clone());
-    fresh
+/// What the `fittings.toml` built into the program places by hand. The
+/// file is parsed once in a run. Before, every area that loaded parsed the
+/// file's 1,400 lines.
+pub(crate) fn fittings() -> &'static Fittings {
+    static FITTINGS_READ: OnceLock<Fittings> = OnceLock::new();
+    FITTINGS_READ.get_or_init(|| Fittings::read(FITTINGS))
 }
 
 /// A light of a fitting, in game space.
@@ -549,14 +512,10 @@ pub fn switched_on(
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Each game's kinds, read once, from the folder `KJK_LIGHT_DATA` names or
-/// the copy built into the program (`data_text`).
+/// Each game's kinds, read once from the tables built into the program.
 fn kinds() -> &'static [Kinds; 2] {
     static KINDS: OnceLock<[Kinds; 2]> = OnceLock::new();
-    KINDS.get_or_init(|| {
-        [("k1.toml", TABLES[0]), ("tsl.toml", TABLES[1])]
-            .map(|(name, text)| read_kinds(&data_text(name, text)).unwrap_or(Kinds::new()))
-    })
+    KINDS.get_or_init(|| TABLES.map(|text| read_kinds(text).unwrap_or(Kinds::new())))
 }
 
 fn number(item: Option<&toml_edit::Item>) -> Option<f32> {
@@ -2534,20 +2493,16 @@ fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
 #[derive(Clone, Debug, Default)]
 pub struct LightInputs {
     /// The texts of the light data's `k1.toml`, `tsl.toml` and
-    /// `fittings.toml`, from the folder `KJK_LIGHT_DATA` names or built into
-    /// the program (`data_text`).
-    pub data: [std::borrow::Cow<'static, str>; 3],
+    /// `fittings.toml` built into the program, which `kinds` and `fittings`
+    /// read.
+    pub data: [&'static str; 3],
 }
 
 impl LightInputs {
     /// The inputs of every scene in this run.
     pub fn of_run() -> LightInputs {
         LightInputs {
-            data: [
-                data_text("k1.toml", TABLES[0]),
-                data_text("tsl.toml", TABLES[1]),
-                fittings_text(),
-            ],
+            data: [TABLES[0], TABLES[1], FITTINGS],
         }
     }
 }
