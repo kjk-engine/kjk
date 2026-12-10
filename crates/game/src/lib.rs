@@ -123,6 +123,7 @@ pub mod kotor_hud_model;
 mod landing_fx;
 pub mod launch_times;
 pub mod leader_view;
+pub mod level_data;
 pub mod lifecycle;
 mod lifecycle_view;
 #[cfg(feature = "probes")]

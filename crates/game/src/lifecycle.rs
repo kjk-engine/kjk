@@ -359,6 +359,16 @@ impl Installer {
         self.areas.bakes()
     }
 
+    /// The opened install this installer reads from.
+    pub fn install(&self) -> &Arc<Install> {
+        &self.install
+    }
+
+    /// The install's merged level data (`areas/`, `lighting/`, `bakes/`).
+    pub fn level_data(&self) -> &Arc<crate::level_data::LevelData> {
+        self.install.level_data()
+    }
+
     /// The install's files.
     pub(crate) fn index(&self) -> &DirIndex {
         &self.install.index

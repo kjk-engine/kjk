@@ -51,6 +51,9 @@ pub struct Install {
     loaded: Option<crate::profile::LoadedProfile>,
     /// The profile's WASM mods, in load order (`mod_hooks::wasm_mods`).
     wasm_mods: Vec<crate::mod_hooks::WasmMod>,
+    /// Merged Studio level data (`areas/`, `lighting/`, `bakes/`) built once
+    /// from the profile's layers through `ModSource` (plan section 5.6).
+    level_data: Arc<crate::level_data::LevelData>,
     /// The profile's mods as its levels carry them, loaded by the first plan
     /// that succeeds (`mods`). A load that fails is not kept, so the next
     /// plan tries again.
@@ -115,10 +118,18 @@ pub fn odyssey_native_profile(loaded: Option<&crate::profile::LoadedProfile>) ->
     })
 }
 
-/// Whether Jedi Academy assets are required for `loaded`: `false` when the
-/// profile operates in Odyssey-native mode ([`odyssey_native_profile`]).
+/// Whether Jedi Academy assets are required for `loaded`: `true` whenever an
+/// active mod declares `ja_assets` (in every walking mode, decision D25), or
+/// when the profile does not operate in Odyssey-native mode
+/// ([`odyssey_native_profile`]).
 pub fn ja_required_for_profile(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
-    !odyssey_native_profile(loaded)
+    let needs_ja_assets = loaded.is_some_and(|loaded| {
+        loaded
+            .solved_mods
+            .iter()
+            .any(|solved| solved.manifest.capabilities.ja_assets)
+    });
+    needs_ja_assets || !odyssey_native_profile(loaded)
 }
 
 /// `game`'s install, opened once a process (a caller asking while another
@@ -126,7 +137,7 @@ pub fn ja_required_for_profile(loaded: Option<&crate::profile::LoadedProfile>) -
 /// A game not found says why its folder was refused, when one was.
 pub fn open(discovery: &Discovery, game: Game) -> Result<Arc<Install>, String> {
     let found = find_install(discovery, game)?;
-    opened(found, None)
+    opened(found, None, discovery.get(Game::JediAcademy))
 }
 
 /// Opens `game`'s install with a validated staging profile without mutating
@@ -150,6 +161,26 @@ pub fn open_with_profile_in_store(
     manifest: Option<&CleanManifest>,
     store: &store::Store,
 ) -> Result<Arc<Install>, String> {
+    open_with_profile_in_store_with_ja(
+        discovery,
+        game,
+        loaded,
+        manifest,
+        store,
+        discovery.get(Game::JediAcademy),
+    )
+}
+
+/// Like [`open_with_profile_in_store`], taking the Jedi Academy install as an
+/// explicit argument instead of reading it from `discovery` (plan section 5.6).
+pub fn open_with_profile_in_store_with_ja(
+    discovery: &Discovery,
+    game: Game,
+    loaded: &crate::profile::LoadedProfile,
+    manifest: Option<&CleanManifest>,
+    store: &store::Store,
+    ja: Option<&vfs::Install>,
+) -> Result<Arc<Install>, String> {
     let found = find_install(discovery, game)?;
     let mount = ProfileMount::stage_opened(
         loaded.profile.clone(),
@@ -159,7 +190,7 @@ pub fn open_with_profile_in_store(
         &loaded.sources.archives(),
     )
     .map_err(|e| e.to_string())?;
-    opened(found, Some((loaded.profile.digest(), mount, loaded, store)))
+    opened(found, Some((loaded.profile.digest(), mount, loaded, store)), ja)
 }
 
 /// The campaigns this machine may begin a new game of: the KOTOR games
@@ -210,11 +241,12 @@ fn opened(
         &crate::profile::LoadedProfile,
         &store::Store,
     )>,
+    ja: Option<&vfs::Install>,
 ) -> Result<Arc<Install>, String> {
     let key_part = profile.as_ref().map(|(digest, mount, loaded, store)| {
         (
             *digest,
-            content_stamp(mount, loaded),
+            content_stamp(mount, loaded, ja),
             store.root().to_path_buf(),
         )
     });
@@ -254,6 +286,7 @@ fn opened(
         power_shapes,
         saber_styles,
         wasm_mods,
+        level_data,
         client_only_mods,
         loaded,
         purity,
@@ -261,6 +294,11 @@ fn opened(
         pre_base,
     ) = match profile {
         Some((_, mut mount, loaded, store)) => {
+            let level_data = Arc::new(crate::level_data::LevelData::from_profile(
+                &loaded.solved_mods,
+                &loaded.sources,
+                ja,
+            )?);
             let mut materialization =
                 materialize_profile_patches(found.game, &index, &mut mount, store)?;
             // Prebuild each virtual mod folder's directory index once so stock
@@ -331,6 +369,7 @@ fn opened(
             // whose mods set no rule leaves the section out and keeps the
             // digest it had before this section existed.
             let has_mod_rules = loaded.mod_rule_count > 0;
+            let areas_sim_digest = level_data.areas_sim_digest();
 
             let sim_profile_digest = if sim_overlay_digest.is_some()
                 || rec_sim_digest.is_some()
@@ -342,6 +381,7 @@ fn opened(
                 || has_sim_mods
                 || settings_digest.is_some()
                 || has_mod_rules
+                || areas_sim_digest.is_some()
             {
                 let mut hasher = blake3::Hasher::new();
                 hasher.update(b"kjk-profile-sim-v2\n");
@@ -389,6 +429,10 @@ fn opened(
                     hasher.update(b"mod_rules\n");
                     hasher.update(&mod_rules_digest(&loaded.rules));
                 }
+                if let Some(areas_sim) = areas_sim_digest {
+                    hasher.update(b"areas_sim\n");
+                    hasher.update(&areas_sim);
+                }
                 Some(*hasher.finalize().as_bytes())
             } else {
                 None
@@ -402,6 +446,7 @@ fn opened(
                 shapes,
                 styles,
                 wasm_mods,
+                level_data,
                 client_only_mods,
                 Some(refined),
                 purity,
@@ -417,6 +462,7 @@ fn opened(
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Arc::new(crate::level_data::LevelData::default()),
             Vec::new(),
             None,
             InstallPurity::Unknown,
@@ -429,6 +475,8 @@ fn opened(
         .flatten()
         .collect();
     notes.extend(patch_errors.iter().cloned());
+    notes.extend(level_data.changes.iter().map(ToString::to_string));
+    notes.extend(level_data.notes.iter().cloned());
     let install = Arc::new(Install {
         game: found.game,
         index,
@@ -445,6 +493,7 @@ fn opened(
         saber_styles: saber_styles.into(),
         loaded,
         wasm_mods,
+        level_data,
         mods: OnceLock::new(),
         purity,
         fingerprint: OnceLock::new(),
@@ -473,35 +522,72 @@ fn mod_rules_digest(rules: &rules::RuleBook) -> [u8; 32] {
 }
 
 /// What an install opened with a profile depends on besides the profile's
-/// text: the profile's rule book, and the files in its layers' folders and
-/// its mods' folders (`vfs::profile::folders_stamp`). A file rebuilt in
-/// place, such as a mod's `.wasm` module, changes the stamp, so the next
-/// open reads the folders again instead of serving the old install.
-fn content_stamp(mount: &ProfileMount, loaded: &crate::profile::LoadedProfile) -> [u8; 32] {
+/// text: the profile's rule book, the install folder's file sizes and times
+/// (`folders_stamp`), the content hashes of every mod folder layer
+/// (`mod_folders_stamp`), the `mod_digest` of every packed archive layer, and
+/// the explicit Jedi Academy install when any mod uses `ja_assets` (plan
+/// section 0 item 4 and section 5.6).
+fn content_stamp(
+    mount: &ProfileMount,
+    loaded: &crate::profile::LoadedProfile,
+    ja: Option<&vfs::Install>,
+) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"kjk-install-stamp-v1\n");
+    hasher.update(b"kjk-install-stamp-v2\n");
     hasher.update(&loaded.rules.edition().to_le_bytes());
     for (id, key, number) in loaded.rules.mods.iter() {
         hasher.update(format!("{id}.{key}={}\n", number.to_bits()).as_bytes());
     }
-    // The install's own layers sit at the install's folder, which is
-    // stamped whole. The mod folders leave out what is not part of a mod.
-    let (install, mods): (Vec<_>, Vec<_>) = mount.active_layers.iter().partition(|layer| {
-        matches!(
-            layer.kind,
-            LayerKind::Install | LayerKind::Override | LayerKind::Workshop | LayerKind::MovieDuels
-        )
-    });
-    hasher.update(&vfs::profile::folders_stamp(
-        install.iter().map(|layer| layer.path.as_path()),
-    ));
-    let mod_folders = mods.iter().map(|layer| layer.path.as_path()).chain(
-        loaded
+    // The install's own layers sit at the install's folder, stamped by sizes
+    // and times. Mod folders use cached content hashes; packed archives use
+    // their `mod_digest`.
+    let mut install_dirs = Vec::new();
+    let mut mod_dirs = Vec::new();
+    for layer in &mount.active_layers {
+        match layer.kind {
+            LayerKind::Install
+            | LayerKind::Override
+            | LayerKind::Workshop
+            | LayerKind::MovieDuels => install_dirs.push(layer.path.as_path()),
+            LayerKind::ModFolder | LayerKind::TslPatch => mod_dirs.push(layer.path.as_path()),
+            LayerKind::KjkMod => {
+                hasher.update(b"kjkmod\n");
+                hasher.update(layer.path.as_os_str().as_encoded_bytes());
+                hasher.update(b"\n");
+                if let Some(archive) = &layer.archive {
+                    hasher.update(&archive.mod_digest());
+                } else {
+                    hasher.update(b"missing\n");
+                }
+            }
+        }
+    }
+    for solved in &loaded.solved_mods {
+        if solved.root.is_dir() {
+            mod_dirs.push(solved.root.as_path());
+        } else if let Ok(source) = loaded.sources.get(&solved.root)
+            && let Some(digest) = source.archive_digest()
+        {
+            hasher.update(b"solved-kjkmod\n");
+            hasher.update(solved.root.as_os_str().as_encoded_bytes());
+            hasher.update(b"\n");
+            hasher.update(&digest);
+        }
+    }
+    hasher.update(&vfs::profile::folders_stamp(install_dirs));
+    hasher.update(&vfs::profile::mod_folders_stamp(mod_dirs));
+    if let Some(ja) = ja {
+        hasher.update(b"ja\n");
+        hasher.update(ja.data_root.as_os_str().as_encoded_bytes());
+        hasher.update(b"\n");
+        if loaded
             .solved_mods
             .iter()
-            .map(|solved| solved.root.as_path()),
-    );
-    hasher.update(&vfs::profile::mod_folders_stamp(mod_folders));
+            .any(|solved| solved.manifest.capabilities.ja_assets)
+        {
+            hasher.update(&vfs::profile::folders_stamp([ja.data_root.as_path()]));
+        }
+    }
     *hasher.finalize().as_bytes()
 }
 
@@ -715,8 +801,9 @@ fn materialize_profile_records(
 pub fn warm(discovery: &Discovery) {
     for found in &discovery.installs {
         let found = found.clone();
+        let ja = discovery.get(Game::JediAcademy).cloned();
         std::thread::spawn(move || {
-            if let Ok(install) = opened(&found, None) {
+            if let Ok(install) = opened(&found, None, ja.as_ref()) {
                 if matches!(install.game, Game::Kotor1 | Game::Kotor2) {
                     let _ = install.base();
                 }
@@ -1108,6 +1195,10 @@ impl Install {
                 hasher.update(b"record_db\n");
                 hasher.update(&rec_digest);
             }
+            if let Some(areas_sim) = self.level_data.areas_sim_digest() {
+                hasher.update(b"areas_sim\n");
+                hasher.update(&areas_sim);
+            }
             Some(*hasher.finalize().as_bytes())
         })
     }
@@ -1156,6 +1247,12 @@ impl Install {
     /// The profile's WASM mods, in load order.
     pub fn wasm_mods(&self) -> &[crate::mod_hooks::WasmMod] {
         &self.wasm_mods
+    }
+
+    /// Merged Studio level data (`areas/`, `lighting/`, `bakes/`) loaded for
+    /// this install.
+    pub fn level_data(&self) -> &Arc<crate::level_data::LevelData> {
+        &self.level_data
     }
 
     /// Whether this install was opened with a virtual profile mount.

@@ -2328,9 +2328,8 @@ fn pack_and_verify_leave_out_what_is_not_part_of_a_mod() {
 /// A mod with an area file and a table in `override/` has the same
 /// `sim_profile_digest` as a folder and packed. When the packed mod's light
 /// changes, `sim_profile_digest` stays the same and `full_profile_digest`
-/// changes. M2a does not hash area files into `sim_profile_digest` yet.
-/// M2b adds the `areas_sim` section and extends this test with a changed
-/// box.
+/// changes. When the packed mod's collision box changes, `sim_profile_digest`
+/// changes too (`areas_sim`).
 #[cfg(feature = "rig")]
 #[test]
 fn level_mod_folder_and_archive_share_sim_digest() {
@@ -2341,6 +2340,11 @@ fn level_mod_folder_and_archive_share_sim_digest() {
     let discovery = discovery_of(Game::Kotor2, &install(&scratch));
     let manifest = level_manifest("0.4", "areas = true");
     let brighter = String::from_utf8_lossy(BOX_AREA).replace("radius = 5.0", "radius = 9.0");
+    let moved_box = String::from_utf8_lossy(BOX_AREA).replace(
+        "centre = [4.0, 0.0, 1.0]",
+        "centre = [7.0, 0.0, 1.0]",
+    );
+    assert_ne!(moved_box.as_bytes(), BOX_AREA);
     let files = |area: &'static [u8]| -> Vec<(&str, &[u8])> {
         vec![
             ("mod.toml", &manifest),
@@ -2349,13 +2353,16 @@ fn level_mod_folder_and_archive_share_sim_digest() {
         ]
     };
     let brighter: &'static [u8] = Box::leak(brighter.into_bytes().into_boxed_slice());
+    let moved_box: &'static [u8] = Box::leak(moved_box.into_bytes().into_boxed_slice());
     scratch.folder("level-folder", &files(BOX_AREA));
     scratch.archive("level-packed", &files(BOX_AREA));
     scratch.archive("level-brighter", &files(brighter));
+    scratch.archive("level-moved-box", &files(moved_box));
     let layers = [
         ("level-folder", LayerKind::ModFolder),
         ("level-packed.kjkmod", LayerKind::KjkMod),
         ("level-brighter.kjkmod", LayerKind::KjkMod),
+        ("level-moved-box.kjkmod", LayerKind::KjkMod),
     ];
     let digests: Vec<(String, String)> = layers
         .iter()
@@ -2373,8 +2380,8 @@ fn level_mod_folder_and_archive_share_sim_digest() {
             )
         })
         .collect();
-    let [folder, packed, brighter] = &digests[..] else {
-        unreachable!("three layers")
+    let [folder, packed, brighter, moved_box] = &digests[..] else {
+        unreachable!("four layers")
     };
     assert_ne!(folder.0, "none", "the mod changes the simulation");
     assert_eq!(folder.0, packed.0, "a folder and its archive");
@@ -2383,6 +2390,10 @@ fn level_mod_folder_and_archive_share_sim_digest() {
         "a light is not part of the simulation"
     );
     assert_ne!(packed.1, brighter.1, "a light is part of the full digest");
+    assert_ne!(
+        packed.0, moved_box.0,
+        "a changed box changes the simulation digest"
+    );
 }
 
 /// A mod's compiled scripts and its script sources are part of the
