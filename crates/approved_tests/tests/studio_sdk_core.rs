@@ -672,6 +672,86 @@ fn record_readers_read_packed_mods() {
     }
 }
 
+/// A journal (`global.jrl`) with one quest for each of `tags`.
+fn journal(tags: &[&str]) -> Vec<u8> {
+    use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue};
+    let quest = |tag: &str| GffStruct {
+        id: 0,
+        fields: vec![GffField {
+            label: b"Tag".to_vec(),
+            value: GffValue::String(tag.as_bytes().to_vec()),
+        }],
+    };
+    Gff {
+        file_type: *b"JRL ",
+        root: GffStruct {
+            id: u32::MAX,
+            fields: vec![GffField {
+                label: b"Categories".to_vec(),
+                value: GffValue::List(tags.iter().map(|tag| quest(tag)).collect()),
+            }],
+        },
+    }
+    .write()
+}
+
+/// A mod that adds a quest to the journal in `records/quests.rec.toml`.
+const QUEST_MOD: &[(&str, &[u8])] = &[
+    ("mod.toml", STUDIO_MOD),
+    (
+        "records/quests.rec.toml",
+        br#"
+[[records]]
+record = "tsl:override/jrl/global"
+[records.fields]
+Categories = { add = [{ Tag = "kjk_hidden_hangar" }] }
+"#,
+    ),
+];
+
+/// A mod's quests in `records/quests.rec.toml` are read the same from its
+/// folder and from its packed archive. The merged journal holds the game's
+/// quest and the mod's quest, in that order.
+#[test]
+fn quests_read_from_a_packed_mod() {
+    let scratch = Scratch::new("quests");
+    let game_root = install(&scratch);
+    fs::write(
+        game_root.join("override/global.jrl"),
+        journal(&["stock_quest"]),
+    )
+    .unwrap();
+    let index = DirIndex::build(&game_root).unwrap();
+    let base = Resolver::base(Game::Kotor2, &index, TextureQuality::High).unwrap();
+    let manifest =
+        record::ModManifest::from_toml(std::str::from_utf8(STUDIO_MOD).unwrap()).unwrap();
+    let folder = scratch.folder("quest-folder", QUEST_MOD);
+    let packed = scratch.archive("quest-packed", QUEST_MOD);
+    for root in [folder, packed] {
+        let solved = [record::SolvedMod {
+            manifest: manifest.clone(),
+            root: root.clone(),
+            profile_index: Some(0),
+        }];
+        let db = record::RecordDB::build(Game::Kotor2, &index, &base, &solved).unwrap();
+        let merged = base.with_layer(db.global_layer().expect("the journal is merged"));
+        let bytes = merged.read("global", ResType::JRL).unwrap();
+        let journal = fmt_odyssey::gff::Gff::parse(&bytes).unwrap();
+        let tags: Vec<&[u8]> = journal
+            .root
+            .list("Categories")
+            .iter()
+            .filter_map(|quest| quest.bytes("Tag"))
+            .collect();
+        assert_eq!(
+            tags,
+            [&b"stock_quest"[..], b"kjk_hidden_hangar"],
+            "{}",
+            root.display()
+        );
+    }
+}
+
 /// Listing a mod folder's files ends with an error when a link leads back
 /// into a folder the walk has read, and when the folders nest more than
 /// 64 deep.

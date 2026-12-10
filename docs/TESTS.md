@@ -117,6 +117,9 @@ the modules that a mod folder and a packed mod add.
 `record_readers_read_packed_mods` reads the records, text lines, power
 shapes, saber styles and scripts of four sample mods from their folders and
 from packed copies, and checks that both give the same result.
+`quests_read_from_a_packed_mod` merges a mod's `records/quests.rec.toml`
+into the game's journal, once from the mod's folder and once from its
+packed archive. Both journals hold the game's quest and the mod's quest.
 `mod_folder_walk_stops_on_loops_and_depth` checks that a link loop and a
 folder 70 levels deep each end the walk of a mod folder with an error.
 `folder_and_archive_count_the_same_sim_files` checks that a mod folder and
