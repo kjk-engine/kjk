@@ -1447,6 +1447,7 @@ fn two_mods_area_files_merge() {
 }
 
 /// The area file of `001ebo` with one light and nothing else.
+#[cfg(feature = "rig")]
 const LIGHT_AREA: &[u8] = br#"
 schema_version = 1
 module = "001ebo"
@@ -1460,6 +1461,7 @@ radius = 5.0
 
 /// The `mod.toml` of a TSL mod named `level-mod` that asks for `api` and
 /// declares `capabilities` besides `assets`.
+#[cfg(feature = "rig")]
 fn level_manifest(api: &str, capabilities: &str) -> Vec<u8> {
     format!(
         "[mod]\nid = \"level-mod\"\nname = \"Level Mod\"\nversion = \"1.0.0\"\ngame = \"tsl\"\nengine_api = \"{api}\"\n\n[capabilities]\nassets = true\n{capabilities}\n"
@@ -1467,59 +1469,97 @@ fn level_manifest(api: &str, capabilities: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// The area file of `001ebo` with one light and one solid box.
+#[cfg(feature = "rig")]
+const BOX_AREA: &[u8] = br#"
+schema_version = 1
+module = "001ebo"
+
+[[light]]
+name = "studio.lamp-light"
+at = [3.0, 3.0, 2.0]
+colour = [1.0, 0.9, 0.8]
+radius = 5.0
+
+[[box]]
+name = "studio.crate-wall"
+centre = [4.0, 0.0, 1.0]
+size = [2.0, 0.5, 2.0]
+yaw = 0.0
+"#;
+
+/// How `kjk mod check` ends for a mod: it passes and reports the mod as
+/// `sim_affecting` or `client_only`, or it refuses the mod with an error
+/// that contains the text.
+#[cfg(feature = "rig")]
+enum Outcome {
+    Passes(&'static str),
+    Refused(&'static str),
+}
+
 /// A mod for [`level_files_need_api_and_capabilities`]: its engine API,
-/// its extra capability lines, its files besides `mod.toml`, and a piece
-/// of the error, or `None` when the mod passes.
+/// its extra capability lines, its files besides `mod.toml`, and how the
+/// check of the mod ends.
+#[cfg(feature = "rig")]
 struct CapabilityCase {
     api: &'static str,
     capabilities: &'static str,
     files: &'static [(&'static str, &'static [u8])],
-    refused: Option<&'static str>,
+    outcome: Outcome,
 }
 
+#[cfg(feature = "rig")]
 const CAPABILITY_CASES: &[CapabilityCase] = &[
     CapabilityCase {
         api: "0.4",
         capabilities: "areas = true",
         files: &[("areas/001ebo.toml", LIGHT_AREA)],
-        refused: None,
+        outcome: Outcome::Passes("client_only"),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "areas = true",
+        files: &[("areas/001ebo.toml", BOX_AREA)],
+        outcome: Outcome::Passes("sim_affecting"),
     },
     CapabilityCase {
         api: "0.4",
         capabilities: "",
         files: &[("areas/001ebo.toml", LIGHT_AREA)],
-        refused: Some("need the capabilities areas"),
+        outcome: Outcome::Refused("need the capabilities areas"),
     },
     CapabilityCase {
         api: "0.3",
         capabilities: "",
         files: &[("areas/001ebo.toml", LIGHT_AREA)],
-        refused: Some("need `[mod].engine_api = \"0.4\"` or newer"),
+        outcome: Outcome::Refused("need `[mod].engine_api = \"0.4\"` or newer"),
     },
     CapabilityCase {
         api: "0.3",
         capabilities: "areas = true",
         files: &[],
-        refused: Some("`capabilities.areas`, which needs `[mod].engine_api = \"0.4\"`"),
+        outcome: Outcome::Refused("`capabilities.areas`, which needs `[mod].engine_api = \"0.4\"`"),
     },
     CapabilityCase {
         api: "0.4",
         capabilities: "areas = true",
         files: &[("areas/danm13.toml", AREA_FILE.as_bytes())],
-        refused: Some("need the capabilities ja_assets"),
+        outcome: Outcome::Refused("need the capabilities ja_assets"),
     },
     CapabilityCase {
         api: "0.4",
         capabilities: "areas = true",
         files: &[("areas/notes.txt", b"notes")],
-        refused: Some("the areas/ folder holds only <module>.toml files"),
+        outcome: Outcome::Refused("the areas/ folder holds only <module>.toml files"),
     },
 ];
 
 /// `kjk mod check` and the game refuse a mod whose level files need an
 /// engine API or a capability the mod does not ask for, and a mod below
-/// engine API 0.4 that declares a level capability. The check of a folder
-/// and of the same mod packed come out the same.
+/// engine API 0.4 that declares a level capability. An area file with only
+/// a light leaves the mod client-only, and one with a box makes it change
+/// the simulation. The check of a folder and of the same mod packed come
+/// out the same.
 #[cfg(feature = "rig")]
 #[test]
 fn level_files_need_api_and_capabilities() {
@@ -1536,17 +1576,20 @@ fn level_files_need_api_and_capabilities() {
         let report: serde_json::Value = serde_json::from_str(&report).unwrap();
         let archive = scratch.archive(&format!("case-{n}"), &files);
         let source = record::ModSource::open(&archive).unwrap();
-        let packed = source
-            .manifest()
-            .and_then(|manifest| record::check_level_files(&manifest, &source));
-        match case.refused {
-            None => {
+        let packed = source.manifest().and_then(|manifest| {
+            record::check_level_files(&manifest, &source)?;
+            Ok(record::classify_mod_sim_impact(&manifest, &archive, None))
+        });
+        match case.outcome {
+            Outcome::Passes(impact) => {
                 assert_eq!(report["status"], "ok", "case {n}: {report}");
+                assert_eq!(report["sim_impact"], impact, "case {n}: {report}");
                 assert_eq!(report["level_files"], case.files.len(), "case {n}");
                 assert_eq!(report["level_capabilities"], serde_json::json!(["areas"]));
-                assert!(packed.is_ok(), "case {n}: {packed:?}");
+                let packed = packed.expect("the packed mod passes too");
+                assert_eq!(serde_json::json!(packed), impact, "case {n}");
             }
-            Some(refused) => {
+            Outcome::Refused(refused) => {
                 let error = report["error"].as_str();
                 assert!(
                     error.is_some_and(|error| error.contains(refused)),
@@ -1601,6 +1644,7 @@ fn mod_path_filter_names_what_is_not_part_of_a_mod() {
 
 /// The files of a mod folder that are not part of the mod: a kjk Studio
 /// project, a git repository, a build folder and a navigation file.
+#[cfg(feature = "rig")]
 const OUTSIDE_FILES: &[(&str, &[u8])] = &[
     (".kjk-studio/project.toml", b"name = \"first\""),
     (".git/HEAD", b"ref: refs/heads/main"),
@@ -1730,4 +1774,97 @@ fn pack_and_verify_leave_out_what_is_not_part_of_a_mod() {
         refused.contains("not part of a mod, such as .kjk-studio/project.toml"),
         "{refused}"
     );
+}
+
+/// A mod with an area file and a table in `override/` has the same
+/// `sim_profile_digest` as a folder and packed. When the packed mod's light
+/// changes, `sim_profile_digest` stays the same and `full_profile_digest`
+/// changes.
+#[cfg(feature = "rig")]
+#[test]
+fn level_mod_folder_and_archive_share_sim_digest() {
+    use kjk_game::installs::open_with_profile_in_store;
+    use kjk_game::profile::LoadedProfile;
+
+    let scratch = Scratch::new("level-sim-digest");
+    let discovery = discovery_of(Game::Kotor2, &install(&scratch));
+    let manifest = level_manifest("0.4", "areas = true");
+    let brighter = String::from_utf8_lossy(BOX_AREA).replace("radius = 5.0", "radius = 9.0");
+    let files = |area: &'static [u8]| -> Vec<(&str, &[u8])> {
+        vec![
+            ("mod.toml", &manifest),
+            ("override/bleed_table.2da", b"2DA V2.0\n"),
+            ("areas/001ebo.toml", area),
+        ]
+    };
+    let brighter: &'static [u8] = Box::leak(brighter.into_bytes().into_boxed_slice());
+    scratch.folder("level-folder", &files(BOX_AREA));
+    scratch.archive("level-packed", &files(BOX_AREA));
+    scratch.archive("level-brighter", &files(brighter));
+    let layers = [
+        ("level-folder", LayerKind::ModFolder),
+        ("level-packed.kjkmod", LayerKind::KjkMod),
+        ("level-brighter.kjkmod", LayerKind::KjkMod),
+    ];
+    let digests: Vec<(String, String)> = layers
+        .iter()
+        .enumerate()
+        .map(|(n, (path, kind))| {
+            let mods = [("level-mod", *kind, Path::new(path))];
+            let loaded = LoadedProfile::from_profile(profile(&mods), Some(scratch.path())).unwrap();
+            let store = store::Store::at(scratch.path().join(format!("store-{n}")));
+            let install =
+                open_with_profile_in_store(&discovery, Game::Kotor2, &loaded, None, &store)
+                    .unwrap();
+            (
+                hex(install.sim_profile_digest()),
+                hex(install.full_profile_digest()),
+            )
+        })
+        .collect();
+    let [folder, packed, brighter] = &digests[..] else {
+        unreachable!("three layers")
+    };
+    assert_ne!(folder.0, "none", "the mod changes the simulation");
+    assert_eq!(folder.0, packed.0, "a folder and its archive");
+    assert_eq!(
+        packed.0, brighter.0,
+        "a light is not part of the simulation"
+    );
+    assert_ne!(packed.1, brighter.1, "a light is part of the full digest");
+}
+
+/// A mod's compiled scripts and its script sources are part of the
+/// profile's simulation digest, because the game compiles a mod's sources
+/// itself. A script's debug notes (`*.ndb`) and a `.git/` folder are not.
+/// This replaces the PR's `level_edit_compared_scripts`.
+#[test]
+fn sim_digest_covers_mod_scripts() {
+    let scratch = Scratch::new("sim-scripts");
+    let game_root = install(&scratch);
+    let folder = scratch.folder("scripted", &[("mod.toml", SIM_MOD)]);
+    let mods = [("scripted", LayerKind::ModFolder, Path::new("scripted"))];
+    let digest = || {
+        let mount =
+            ProfileMount::stage(profile(&mods), Some(scratch.path()), &game_root, None).unwrap();
+        hex(mount.sim_content_digest_with(&BTreeMap::new()).unwrap().0)
+    };
+    // Each step writes one file, and says whether the digest changes.
+    let steps: &[(&str, &[u8], bool)] = &[
+        ("kje_a.ncs", b"one", true),
+        ("kje_a.nss", b"void main() {}", true),
+        ("kje_a.ndb", b"notes", false),
+        (".git/objects/12/34", b"a commit", false),
+        ("kje_a.ncs", b"two", true),
+        ("override/kje_b.ncs", b"two", true),
+    ];
+    let mut last = digest();
+    for (path, bytes, changes) in steps {
+        let path_on_disk = folder.join(path);
+        fs::create_dir_all(path_on_disk.parent().unwrap()).unwrap();
+        fs::write(path_on_disk, bytes).unwrap();
+        let now = digest();
+        assert_eq!(now != last, *changes, "{path}");
+        last = now;
+    }
 }

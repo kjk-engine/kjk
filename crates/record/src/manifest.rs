@@ -341,6 +341,18 @@ pub fn classify_mod_sim_impact_with_stock(
         return ModSimImpact::SimAffecting;
     }
 
+    // A level file with boxes, solid props or panels, links, a new map or
+    // a Jedi Academy cut changes the simulation. A level file that cannot
+    // be read counts as one that does.
+    if root.exists() {
+        let level_sim = crate::pkg::ModSource::open(root)
+            .and_then(|source| crate::level::mod_level_files(&source))
+            .map_or(true, |level| level.changes_sim);
+        if level_sim {
+            return ModSimImpact::SimAffecting;
+        }
+    }
+
     let game = manifest.game;
     let is_mod_data = |rel: &str| vfs::sim_entry(game, rel) == Some(vfs::SimEntry::ModData);
     if root.is_file() {

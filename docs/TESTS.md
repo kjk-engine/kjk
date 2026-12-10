@@ -155,9 +155,11 @@ replaces a box by name, removes another box and the sun, keeps the earlier
 mod's prop and light, and inherits `own_lights`. The merge lists every entry
 it replaced or removed. The test also merges two light kinds files and two
 maps.
-`level_files_need_api_and_capabilities` runs `kjk mod check` on six mods and
-checks the same mods packed, with `--features rig`. A mod with an area file
-and `capabilities.areas` passes. `kjk mod check` refuses a mod whose area
+`level_files_need_api_and_capabilities` runs `kjk mod check` on seven mods
+and checks the same mods packed, with `--features rig`. A mod with an area
+file and `capabilities.areas` passes. When the area file has only a light,
+the mod is client-only. When it also has a box, the mod changes the
+simulation. `kjk mod check` refuses a mod whose area
 file has no `capabilities.areas` in its `mod.toml`, and a mod whose area file
 has a Jedi Academy prop but no `capabilities.ja_assets`. It refuses a mod at
 `engine_api = "0.3"` that has an area file, and a mod at `engine_api = "0.3"`
@@ -180,6 +182,17 @@ change to a table in the mod's `override/` folder changes all five.
 are not part of the mod and the `target/` folder of a Rust crate inside the
 mod, and keeps a `ui/target/` folder of images. `kjk mod verify` refuses an
 archive that has a `.kjk-studio/project.toml` entry.
+`level_mod_folder_and_archive_share_sim_digest` opens a TSL install with a
+mod that has an area file and a table in `override/`, with
+`--features rig`. The mod as a folder and the mod packed give the same
+`sim_profile_digest`. When the packed mod's light changes,
+`sim_profile_digest` stays the same and `full_profile_digest` changes.
+`sim_digest_covers_mod_scripts` replaces the PR's
+`level_edit_compared_scripts`. It writes files into a mod folder one at a
+time. A compiled script, a changed compiled script, a script source and a
+compiled script in `override/` each change the profile's simulation digest,
+because the game compiles a mod's sources itself. A script's debug notes
+(`*.ndb`) and a commit in the mod's `.git/` folder leave it the same.
 The battle music probe "a blow stamped ahead of the clock: none" and the event
 clock probes (issue 864, https://github.com/kjk-engine/kjk/issues/864) were
 proposed 2026-11-29 and await approval. They are not approved tests, and they
