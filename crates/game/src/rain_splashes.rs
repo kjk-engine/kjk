@@ -146,7 +146,7 @@ fn read_look(module: &str) -> Option<SplashLook> {
         .unwrap_or_default();
     let look = SplashLook {
         on: true,
-        rate: get_f32(own, "rate").unwrap_or(14.0).clamp(0.0, 200.0),
+        rate: get_f32(own, "rate").unwrap_or(22.0).clamp(0.0, 200.0),
         radius: get_f32(own, "radius").unwrap_or(14.0).clamp(4.0, 40.0),
         life: get_f32(own, "life").unwrap_or(0.24).clamp(0.05, 1.0),
         height: [
@@ -389,6 +389,7 @@ fn pass(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    pass_times: Option<Res<crate::pass_times::PassTimes>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewCache>>,
     mut ctx: RenderContext,
 ) {
@@ -501,12 +502,22 @@ fn pass(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "rain_splashes");
+    let pairs = pass_times
+        .as_deref()
+        .and_then(|times| times.pairs("rain_splashes", 2));
+    if let (Some(times), Some(pairs)) = (&pass_times, &pairs) {
+        times.tie(ctx.command_encoder(), scene, pairs);
+    }
     {
         let mut cpass = ctx
             .command_encoder()
             .begin_compute_pass(&ComputePassDescriptor {
                 label: Some("rain_splashes_place"),
-                timestamp_writes: None,
+                timestamp_writes: pairs.as_ref().map(|pairs| wgpu::ComputePassTimestampWrites {
+                    query_set: &pairs.set,
+                    beginning_of_pass_write_index: Some(pairs.first),
+                    end_of_pass_write_index: Some(pairs.first + 1),
+                }),
             });
         cpass.set_pipeline(place);
         cpass.set_bind_group(0, &place_group, &[view_offset.offset]);
@@ -527,7 +538,7 @@ fn pass(
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: pairs.as_ref().map(|pairs| pairs.render(1)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
