@@ -569,8 +569,11 @@ fn walkmesh(floor: &[([[f32; 3]; 3], Ground)]) -> Walkmesh {
 /// `texture`'s first picture as an uncompressed 32-bit TGA, its rows in
 /// the order the texture keeps them (kjk reads a TGA's rows as they are
 /// stored, `fmt_odyssey::texture`). A texture of frames stacked one under
-/// another gives its first. `None` for a texture that is not plain colour,
-/// or larger than a TGA holds.
+/// another gives its first. When `texture.facts.alpha` is `false` (for
+/// example a reflection-masked opaque Jedi Academy wall whose raw alpha
+/// channel holds reflection weights), every written alpha byte is `255` so
+/// KOTOR does not treat the wall as transparent (finding 13). `None` for a
+/// texture that is not plain colour, or larger than a TGA holds.
 pub fn encode_tga(texture: &TextureIr) -> Option<Vec<u8>> {
     if texture.encoding != Encoding::Rgba8 {
         return None;
@@ -581,12 +584,14 @@ pub fn encode_tga(texture: &TextureIr) -> Option<Vec<u8>> {
     let texels = texture.mips.first()?;
     let count = width as usize * height as usize;
     let texels = texels.get(..count * 4)?;
+    let opaque = !texture.facts.alpha;
     let mut out = Vec::with_capacity(18 + count * 4);
     out.extend_from_slice(&[0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     out.extend_from_slice(&wide.to_le_bytes());
     out.extend_from_slice(&high.to_le_bytes());
     out.extend_from_slice(&[32, 8]);
     for &[red, green, blue, alpha] in texels.as_chunks::<4>().0 {
+        let alpha = if opaque { 255 } else { alpha };
         out.extend_from_slice(&[blue, green, red, alpha]);
     }
     Some(out)
