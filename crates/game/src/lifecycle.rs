@@ -410,18 +410,36 @@ impl Installer {
             .with_players(snapshot.players_for(module))
     }
 
+    /// Studio collision and navigation additions for `module` from this
+    /// install's `LevelData`.
+    fn area_additions(&self, module: &str) -> Option<session::AreaAdditions> {
+        let level_data = self.install.level_data();
+        let area = level_data.area(module).cloned().map(Arc::new);
+        let ja_prop_triangles = level_data.ja_prop_triangles(module).to_vec();
+        if area.is_none() && ja_prop_triangles.is_empty() {
+            None
+        } else {
+            Some(session::AreaAdditions {
+                area,
+                ja_prop_triangles,
+            })
+        }
+    }
+
     /// Plans `request`, and builds its scene when `scene` is asked for.
     /// `request`'s plan without the module's encounter overrides (I28): the
     /// module as the game has it, for before-and-after reports.
     #[cfg(feature = "probes")]
     pub fn plan_without_encounters(&self, request: &Request) -> Result<session::Plan, String> {
         let resolver = self.resolver(&request.module)?;
-        let mut plan = session::plan_with(
+        let additions = self.area_additions(&request.module);
+        let mut plan = session::plan_with_additions(
             &ResolverSource(&resolver),
             request,
             self.anims.clone(),
             self.overrides(false),
             Some(&self.areas),
+            additions.as_ref(),
             &|_| {},
         )
         .map_err(|error| error.to_string())?;
@@ -450,17 +468,19 @@ impl Installer {
         let resolver = self.resolver(&request.module)?;
         let open_ms = started.elapsed().as_secs_f64() * 1000.0;
         progress(OPENED);
+        let additions = self.area_additions(&request.module);
         // The scene needs only the module's IR, read again for it (a few
         // milliseconds): it is built beside the plan rather than after.
         let ((plan, plan_ms), scene) = std::thread::scope(|scope| {
             let scene = scene.then(|| scope.spawn(|| self.scene(&resolver, &request.module)));
             let started = Instant::now();
-            let plan = session::plan_with(
+            let plan = session::plan_with_additions(
                 &ResolverSource(&resolver),
                 request,
                 self.anims.clone(),
                 self.overrides(true),
                 Some(&self.areas),
+                additions.as_ref(),
                 &|done| progress(OPENED + done * (PLANNED - OPENED)),
             );
             let plan_ms = started.elapsed().as_secs_f64() * 1000.0;
