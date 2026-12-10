@@ -9,7 +9,7 @@ use crate::discover;
 /// Takes what the mods in the games' `override/` hold for kjk as this
 /// run's (`level_edit::active::activate_mods`), when no project was named:
 /// a mod the level editor exported plays without `--project`. A command
-/// that reads no game data does not call it (`reads_mods`).
+/// that reads no game data does not call it (`mods_taken`).
 pub(crate) fn activate_mods() {
     for active in level_edit::active::activate_mods(&discover()) {
         let levels: Vec<String> = (active.project.level_list().into_iter())
@@ -52,6 +52,18 @@ pub(crate) fn activate_mods() {
             );
         }
     }
+    shipped_notes();
+}
+
+/// Takes only the additions kjk ships for the games' own levels as this
+/// run's (`level_edit::active::activate_shipped`), and no mod of the games'
+/// `override/` folders. An official bake of the lighting download reads
+/// them so (`mods_taken`).
+pub(crate) fn activate_shipped() {
+    level_edit::active::activate_shipped(&discover());
+    eprintln!(
+        "kjk mods: this run is for the official lighting download. It reads no mod from the override folders."
+    );
     shipped_notes();
 }
 

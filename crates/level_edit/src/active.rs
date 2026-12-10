@@ -104,9 +104,10 @@ struct ShippedLevels {
     notes: Vec<String>,
 }
 
-/// Set when the run takes its project or its mods (`activate`,
-/// `activate_mods`). A run that takes neither plays without the shipped
-/// additions, as a check that builds an area on its own does.
+/// Set when the run takes its project, its mods or the shipped additions
+/// alone (`activate`, `activate_mods`, `activate_shipped`). A run that
+/// takes none of them plays without the shipped additions, as a check that
+/// builds an area on its own does.
 static SHIPPED: OnceLock<ShippedLevels> = OnceLock::new();
 
 /// Reads the shipped additions built into the program, once.
@@ -514,6 +515,18 @@ pub fn activate_mods(discovery: &Discovery) -> &'static [Active] {
     }
     let _ = ACTIVE.set(actives);
     all()
+}
+
+/// Takes only the additions kjk ships for the games' own levels
+/// (`shipped`) as this run's, and no mod of the games' `override/`
+/// folders. The official lighting download is baked so
+/// (`kjk detail-bake`, and `kjk play` with `KJK_FITTED_DUMP` set). The
+/// download is the same for every player, so a mod on the machine that
+/// bakes it must not change it.
+pub fn activate_shipped(discovery: &Discovery) {
+    take_shipped(discovery);
+    // No mod is read later in the run (`activate_mods`).
+    let _ = ACTIVE.set(Vec::new());
 }
 
 /// Whether `entry` is a folder (`Some(true)`) or a file (`Some(false)`).

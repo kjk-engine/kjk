@@ -896,14 +896,7 @@ enum StoreVerb {
 /// That overflows Windows' 1 MB main thread before anything prints; macOS and
 /// Linux give the main thread 8 MB. Release frames are a fraction of that.
 fn parse_cli() -> Cli {
-    const STACK: usize = 8 << 20;
-    std::thread::Builder::new()
-        .name("cli".into())
-        .stack_size(STACK)
-        .spawn(Cli::parse)
-        .expect("the command line's thread starts")
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    parsed(Cli::parse)
 }
 
 /// What winit and gilrs read from the environment, set for Linux before
@@ -929,20 +922,39 @@ fn linux_environment() {
     }
 }
 
-/// Whether `command` reads a game's data, and with it the mods for kjk in
-/// the games' override folders (`cli_project::activate_mods`). Reading them
-/// lists each override folder, digests the mods' files and builds their
-/// Jedi Academy rooms. The commands that only find the installs, look at
-/// the store, open a report, or work on movies or on the lighting download
-/// need none of that, so they start without it. `kjk installs` is one of
-/// them, and the launcher runs it at every start.
+/// Which mods for kjk a command reads (`mods_taken`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mods {
+    /// The mods in the games' override folders, and the additions kjk
+    /// ships for the games' own levels (`cli_project::activate_mods`).
+    All,
+    /// Only the additions kjk ships (`cli_project::activate_shipped`).
+    Shipped,
+    /// Neither.
+    None,
+}
+
+/// Which mods for kjk `command` reads. `dump` is whether
+/// `KJK_FITTED_DUMP` is set. A run with `--project` reads the project in
+/// their place.
 ///
-/// The list names the commands that skip the mods, and not the ones that
-/// read them. A command forgotten here starts a little slower. A command
+/// Reading the mods lists each override folder, digests the mods' files
+/// and builds their Jedi Academy rooms. The commands that only find the
+/// installs, look at the store, open a report, or work on movies or on the
+/// lighting download need none of that, so they read no mods. `kjk
+/// installs` is one of them, and the launcher runs it at every start. The
+/// list names the commands that skip the mods, and not the ones that read
+/// them. A command forgotten here starts a little slower. A command
 /// forgotten on a list of the ones that read them would play without its
 /// mods and say nothing.
-fn reads_mods(command: Option<&Command>) -> bool {
-    !matches!(
+///
+/// The official lighting download is baked with `kjk detail-bake`, from the
+/// lights that `kjk play --stage` writes with `KJK_FITTED_DUMP` set. Both
+/// read only the shipped additions, so a mod on the machine that bakes is
+/// not baked into every player's download. The level editor's bakes pass
+/// `--project`, so they still hold the project's props and lights.
+fn mods_taken(command: Option<&Command>, dump: bool) -> Mods {
+    let skips = matches!(
         command,
         Some(
             Command::Games
@@ -954,7 +966,45 @@ fn reads_mods(command: Option<&Command>) -> bool {
                 | Command::Movie { .. }
                 | Command::Lighting { .. }
         )
-    )
+    );
+    // `detail-bake` is one of the verbs with `probes`, and a command of
+    // its own in the SDK's build without them.
+    let bakes = match command {
+        #[cfg(feature = "probes")]
+        Some(Command::Verb(verbs::Verb::DetailBake(_))) => true,
+        #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
+        Some(Command::DetailBake(_)) => true,
+        _ => false,
+    };
+    if skips {
+        Mods::None
+    } else if bakes || dump {
+        Mods::Shipped
+    } else {
+        Mods::All
+    }
+}
+
+/// What `parse` gives, run on a thread with a stack of 8 MiB, as
+/// `parse_cli` needs it.
+fn parsed<T: Send + 'static>(parse: impl FnOnce() -> T + Send + 'static) -> T {
+    const STACK: usize = 8 << 20;
+    std::thread::Builder::new()
+        .name("cli".into())
+        .stack_size(STACK)
+        .spawn(parse)
+        .expect("the command line's thread starts")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// Which mods for kjk the command line `args` reads (`mods_taken`), with
+/// `KJK_FITTED_DUMP` set when `dump` is true. `args` starts with the
+/// program's name. An error says why the arguments do not parse.
+pub fn mods_taken_for(args: &[&str], dump: bool) -> Result<Mods, String> {
+    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    let cli = parsed(move || Cli::try_parse_from(args).map_err(|error| error.to_string()))?;
+    Ok(mods_taken(cli.command.as_ref(), dump))
 }
 
 /// Parses the command line and runs what it asks for.
@@ -998,8 +1048,13 @@ pub fn run() -> ExitCode {
     }
     // Without one, the mods in the games' override folders give theirs,
     // to a command that reads a game's data.
-    if cli.project.is_none() && reads_mods(cli.command.as_ref()) {
-        launch_times::timed("kjk mods", cli_project::activate_mods);
+    if cli.project.is_none() {
+        let dump = std::env::var_os("KJK_FITTED_DUMP").is_some();
+        match mods_taken(cli.command.as_ref(), dump) {
+            Mods::All => launch_times::timed("kjk mods", cli_project::activate_mods),
+            Mods::Shipped => launch_times::timed("kjk mods", cli_project::activate_shipped),
+            Mods::None => {}
+        }
     }
     // The runs that play (a module, the menu, a session) read the installs:
     // opened on threads now, they are read while the rest starts.

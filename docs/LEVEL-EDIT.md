@@ -2440,6 +2440,12 @@ The levels they name then get their boxes, props, lights, lamps and bake,
 as a project's levels do. kjk says at its start which levels it found.
 With `--project`, kjk plays that project and reads no mod's own files.
 
+The official bake of the lighting download reads no mod either. That bake
+is made with `kjk detail-bake` from the lights that `kjk play` writes when
+`KJK_FITTED_DUMP` is set. Both read only the additions kjk ships for the
+games' own levels, because the download is the same for every player. To
+dump the lights of your own mod, pass `--project` with the mod's project.
+
 kjk looks for these files in the game's `override/` alone. It does not
 look in the items of the Steam Workshop. A mod for kjk that is installed
 as a Workshop item plays with its ordinary game files, and without its

@@ -17435,6 +17435,40 @@ fn cut_clip_separates_body_29_from_camera_39() {
     assert_eq!(camera_cut_clip(1038), Some(("cut039".into(), false)));
 }
 
+/// Which mods for kjk each command reads (`kjk::mods_taken_for`, proposed
+/// 2026-12-10, awaiting approval). `detail-bake`, which bakes the official
+/// lighting download, reads only the additions kjk ships. So does `play`
+/// with `KJK_FITTED_DUMP` set, which writes the lights that bake starts
+/// from. `play` without it reads every mod. `games` reads none, with the
+/// variable set or not. No installs.
+#[cfg(feature = "rig")]
+#[test]
+fn mods_read_by_each_command() {
+    use kjk::{Mods, mods_taken_for};
+
+    let bake = ["kjk", "detail-bake", "tar_m03ae", "--lights", "lights.txt"];
+    let cases: [(&[&str], bool, Mods); 6] = [
+        (&bake, false, Mods::Shipped),
+        (&bake, true, Mods::Shipped),
+        (
+            &["kjk", "play", "--stage", "tar_m03ae"],
+            true,
+            Mods::Shipped,
+        ),
+        (&["kjk", "play", "--stage", "tar_m03ae"], false, Mods::All),
+        (&["kjk", "games"], false, Mods::None),
+        (&["kjk", "games"], true, Mods::None),
+    ];
+    for (args, dump, mods) in cases {
+        assert_eq!(
+            mods_taken_for(args, dump),
+            Ok(mods),
+            "{} with a dump {dump}",
+            args.join(" ")
+        );
+    }
+}
+
 /// `level_edit::shipped`, the additions kjk ships for the games' own levels
 /// (`docs/LEVEL-EDIT.md`, "Additions that ship with kjk"), and the two
 /// kinds of prop made for them. A level's kjk-only content reads back with
