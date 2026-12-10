@@ -136,6 +136,25 @@ error on a link loop and on a folder 70 levels deep.
 `pack_names_limits_and_unsynced_files` checks that `kjk mod pack` reports
 the limits of a packed mod, and warns about each `.rim` file, `.erf` file
 and `dialog.tlk` of a redistributable mod, with `--features rig`.
+The tests below in `studio_sdk_core` were proposed on 2026-12-10 for part 2
+of milestone M2a, and they await approval. None of them needs a game
+install.
+`level_files_round_trip_hash_and_refuse` reads an area file, a map, a light
+kinds file and a Jedi Academy cut, writes each one and reads it back. It
+checks that the simulation digest of each file changes when a box, a room or
+a cut changes, and stays the same when a light, the sky or a light kind
+changes. It also checks that bad values are refused with a message. The bad
+values are a number that is not finite, a box side under 0.02 metres, a prop
+scale outside 0.05 to 20, two entries of one kind with one name, a file name
+that differs from the file's module, a jump that rises more than 1.27 metres,
+two entries of one light kind, and a newer schema version.
+`kinds_read_kjks_own_light_data` reads kjk's own `data/lights/k1.toml` and
+`tsl.toml` as a mod's `lighting/kinds.toml`.
+`two_mods_area_files_merge` merges two mods' area files. The later mod
+replaces a box by name, removes another box and the sun, keeps the earlier
+mod's prop and light, and inherits `own_lights`. The merge lists every entry
+it replaced or removed. The test also merges two light kinds files and two
+maps.
 The battle music probe "a blow stamped ahead of the clock: none" and the event
 clock probes (issue 864, https://github.com/kjk-engine/kjk/issues/864) were
 proposed 2026-11-29 and await approval. They are not approved tests, and they

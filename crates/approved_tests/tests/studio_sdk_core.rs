@@ -1,6 +1,7 @@
 //! The kjk Studio port's SDK core (`docs/pr767-port/MASTER-PLAN.md`,
-//! milestone M2a): packed mods that behave like mod folders, and the profile
-//! digests that co-op joins and local caches depend on.
+//! milestone M2a): packed mods that behave like mod folders, the profile
+//! digests that co-op joins and local caches depend on, and the level files
+//! that kjk Studio adds to a mod (`level_data`).
 //!
 //! The golden digests were recorded on the base of the port (`7441eb0b5`).
 //! Every later change must keep them, except where a case says which task
@@ -1059,4 +1060,388 @@ fn pack_names_limits_and_unsynced_files() {
             "redistributable = {redistributable}: {report}"
         );
     }
+}
+
+/// An area file that has every kind of entry.
+const AREA_FILE: &str = r#"
+schema_version = 1
+module = "danm13"
+own_lights = true
+remove = ["box:base.door_block"]
+
+[[prop]]
+name = "studio.crate-1"
+source = "kotor"
+model = "plc_crate01"
+position = [8.0, 2.0, 0.0]
+yaw = 0.0
+scale = 1.0
+solid = true
+box_low = [-0.5, -0.5, 0.0]
+box_high = [0.5, 0.5, 1.0]
+
+[[prop]]
+name = "studio.statue"
+source = "ja"
+model = "models/map_objects/yavin/statue.md3"
+position = [2.0, 2.0, 0.0]
+yaw = 90.0
+scale = 1.5
+solid = false
+
+[[panel]]
+name = "studio.wall"
+texture = "nar_wall03"
+position = [12.4, -3.1, 0.0]
+size = [1.5, 0.2, 4.0]
+yaw = 90.0
+tile = 2.0
+offset = [0.0, 0.5]
+solid = true
+
+[[box]]
+name = "studio.ledge-1"
+centre = [12.0, 4.0, 2.5]
+size = [2.0, 1.0, 0.25]
+yaw = 0.0
+role = "walkable"
+
+[[link]]
+name = "studio.drop-1"
+kind = "drop"
+from = [10.0, 4.0, 3.0]
+to = [12.0, 4.0, 0.0]
+
+[[effect]]
+name = "studio.fire"
+source = "ja"
+effect = "env/fire"
+at = [1.0, 1.0, 0.0]
+
+[[light]]
+name = "studio.lamp-light"
+at = [3.0, 3.0, 2.0]
+colour = [1.0, 0.9, 0.8]
+radius = 5.0
+
+[[lamp]]
+name = "studio.lamp"
+model = "m13aa_01a"
+mesh = "m13aa_01a_lamp2"
+on = "room"
+at = [102.5, 64.0, 4.2]
+pitch = 45.0
+
+[sun]
+at = [0.0, 0.0, 500.0]
+colour = [1.0, 1.0, 0.9]
+multiplier = 1.0
+radius = 1000.0
+"#;
+
+/// A new map with a KOTOR room and a Jedi Academy room.
+const MAP_FILE: &str = r#"
+schema_version = 1
+module = "studio_map"
+title = "The Hidden Hangar"
+base = "danm13"
+entry = [0.0, 0.0, 0.0]
+entry_facing = 90.0
+ja_sky = "textures/skies/hoth"
+
+[module_scripts]
+Mod_OnModLoad = "studio_onload"
+
+[[room]]
+model = "m13aa_01a"
+from = [100.0, 50.0, 0.0]
+position = [0.0, 0.0, 0.0]
+yaw = 90.0
+
+[[room]]
+ja_level = "maps/t1_sour.bsp"
+ja_room = "hangar"
+from = [0.0, 0.0, 0.0]
+position = [20.0, 0.0, 0.0]
+dry = true
+"#;
+
+/// Two light kinds, one of them no lamp.
+const KINDS_FILE: &str = r#"
+schema_version = 1
+
+[[kind]]
+texture = "plc_comppnl2"
+on = "placeable"
+form = "faint"
+colour = [1.0, 1.0, 1.0]
+reach = 3.0
+strength = 0.5
+cone = 0.2
+tint = true
+
+[[kind]]
+texture = "plc_bed1"
+on = "placeable"
+lamp = false
+"#;
+
+/// A Jedi Academy level cut into one room and the rest.
+const CUT_FILE: &str = r#"
+schema_version = 1
+level = "maps/t1_sour.bsp"
+digest = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+rest = "the rest of the level"
+
+[[room]]
+name = "hangar"
+
+[[cut]]
+room = "hangar"
+up = 12.0
+down = 1.0
+margin = 0.1
+points = [[150.0, -110.0, 2.4], [162.0, -110.0, 2.4], [156.0, -95.0, 2.4]]
+"#;
+
+/// A replacement in a level file's text: the text to find and what to put
+/// in its place.
+type Edit = (&'static str, &'static str);
+
+/// A level file kind for the round trip test. `sim_edit` changes the
+/// file's simulation part, and `client_edit` changes only what the player
+/// sees. Each of `bad` is an edit and a part of the error it must give.
+struct LevelCase {
+    path: &'static str,
+    text: &'static str,
+    sim_edit: Option<Edit>,
+    client_edit: Option<Edit>,
+    bad: &'static [(&'static str, &'static str, &'static str)],
+}
+
+const LEVEL_CASES: &[LevelCase] = &[
+    LevelCase {
+        path: "areas/danm13.toml",
+        text: AREA_FILE,
+        sim_edit: Some(("size = [2.0, 1.0, 0.25]", "size = [2.0, 1.0, 0.5]")),
+        client_edit: Some(("colour = [1.0, 0.9, 0.8]", "colour = [0.2, 0.9, 0.8]")),
+        bad: &[
+            (
+                "position = [8.0, 2.0, 0.0]",
+                "position = [nan, 2.0, 0.0]",
+                "finite",
+            ),
+            (
+                "size = [2.0, 1.0, 0.25]",
+                "size = [2.0, 1.0, 0.01]",
+                "under 0.02",
+            ),
+            ("scale = 1.5", "scale = 30.0", "from 0.05 to 20"),
+            (
+                "name = \"studio.statue\"",
+                "name = \"studio.crate-1\"",
+                "two prop entries",
+            ),
+            ("module = \"danm13\"", "module = \"danm14\"", "file name"),
+            ("kind = \"drop\"", "kind = \"jump\"", "rise at most 1.27"),
+            ("box:base.door_block", "box:studio.ledge-1", "sets itself"),
+            (
+                "solid = false",
+                "solid = false\nshiny = true",
+                "unknown field",
+            ),
+        ],
+    },
+    LevelCase {
+        path: "maps/studio_map.toml",
+        text: MAP_FILE,
+        sim_edit: Some(("position = [20.0, 0.0, 0.0]", "position = [21.0, 0.0, 0.0]")),
+        client_edit: Some(("skies/hoth", "skies/yavin")),
+        bad: &[
+            (
+                "model = \"m13aa_01a\"",
+                "model = \"a_model_name_far_too_long\"",
+                "1 to 16",
+            ),
+            (
+                "module = \"studio_map\"",
+                "module = \"studio_map_too_long\"",
+                "1 to 12",
+            ),
+            ("entry_facing = 90.0", "entry_facing = inf", "finite"),
+            ("ja_room = \"hangar\"", "", "either a model"),
+        ],
+    },
+    LevelCase {
+        path: "lighting/kinds.toml",
+        text: KINDS_FILE,
+        sim_edit: None,
+        client_edit: Some(("strength = 0.5", "strength = 0.7")),
+        bad: &[
+            (
+                "texture = \"plc_bed1\"",
+                "texture = \"PLC_COMPPNL2\"",
+                "listed twice",
+            ),
+            ("form = \"faint\"", "form = \"glow\"", "is not one of"),
+            ("reach = 3.0", "reach = 0.0", "reach must be above 0"),
+        ],
+    },
+    LevelCase {
+        path: "ja/cuts/t1_sour.toml",
+        text: CUT_FILE,
+        sim_edit: Some(("up = 12.0", "up = 13.0")),
+        client_edit: None,
+        bad: &[
+            ("room = \"hangar\"", "room = \"bridge\"", "not listed"),
+            (", [156.0, -95.0, 2.4]]", "]", "fewer than three points"),
+            ("digest = \"2d71", "digest = \"zz71", "64 hexadecimal"),
+            ("maps/t1_sour.bsp", "maps/t2_sour.bsp", "file name"),
+        ],
+    },
+];
+
+/// The level file at `path` read from `text`.
+fn read_level(path: &str, text: &str) -> Result<level_data::LevelFile, String> {
+    let path = level_data::LevelPath::of(path).expect("a level file's path")?;
+    level_data::LevelFile::read(&path, text.as_bytes())
+}
+
+/// `text` with the first `from` made `to`.
+fn edited(text: &str, (from, to): Edit) -> String {
+    assert!(text.contains(from), "the sample has {from:?}");
+    text.replacen(from, to, 1)
+}
+
+/// Each kind of level file reads, writes and reads back the same. Its
+/// simulation digest changes with its simulation part and with nothing
+/// else. Bad values, a wrong file name and a newer schema are refused with
+/// a message that says what is wrong.
+#[test]
+fn level_files_round_trip_hash_and_refuse() {
+    for case in LEVEL_CASES {
+        let read = |text: &str| read_level(case.path, text);
+        let file = read(case.text).unwrap_or_else(|error| panic!("{}: {error}", case.path));
+        let written = file.write().expect("the file is written");
+        let again = read(&written).unwrap_or_else(|error| panic!("{}: {error}", case.path));
+        assert_eq!(again, file, "{}: read back", case.path);
+        assert_eq!(
+            again.write().unwrap(),
+            written,
+            "{}: written again",
+            case.path
+        );
+        let digest = file.sim_digest();
+        assert_eq!(digest.is_some(), case.sim_edit.is_some(), "{}", case.path);
+        if let Some(edit) = case.sim_edit {
+            let changed = read(&edited(case.text, edit)).unwrap();
+            assert_ne!(changed.sim_digest(), digest, "{}: {edit:?}", case.path);
+        }
+        if let Some(edit) = case.client_edit {
+            let changed = read(&edited(case.text, edit)).unwrap();
+            assert_ne!(changed, file, "{}: {edit:?}", case.path);
+            assert_eq!(changed.sim_digest(), digest, "{}: {edit:?}", case.path);
+        }
+        let newer = ("schema_version = 1", "schema_version = 2", "schema_version");
+        for &(from, to, expected) in case.bad.iter().chain([&newer]) {
+            let error = read(&edited(case.text, (from, to)))
+                .expect_err(&format!("{}: {from:?} made {to:?}", case.path));
+            assert!(error.contains(expected), "{}: {error}", case.path);
+        }
+    }
+}
+
+/// kjk's own light kinds (`data/lights/k1.toml` and `tsl.toml`) read as a
+/// mod's `lighting/kinds.toml`, so a mod can use the same layout. Each kind
+/// is listed once.
+#[test]
+fn kinds_read_kjks_own_light_data() {
+    for game in ["k1", "tsl"] {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../data/lights/{game}.toml"));
+        let text = format!("schema_version = 1\n{}", fs::read_to_string(path).unwrap());
+        let kinds =
+            level_data::KindsFile::parse(&text).unwrap_or_else(|error| panic!("{game}: {error}"));
+        assert!(
+            kinds.kinds.len() > 100,
+            "{game}: {} kinds",
+            kinds.kinds.len()
+        );
+    }
+}
+
+/// The area file of `danm13` whose entries and fields are `text`.
+fn area(text: &str) -> level_data::AreaFile {
+    level_data::AreaFile::parse(&format!("schema_version = 1\nmodule = \"danm13\"\n{text}"))
+        .unwrap()
+}
+
+/// A box of 1 metre each way, named `name`, with `height` as its height.
+fn box_entry(name: &str, height: f32) -> String {
+    format!(
+        "\n[[box]]\nname = \"{name}\"\ncentre = [0.0, 0.0, 0.0]\nsize = [1.0, 1.0, {height:?}]\nyaw = 0.0\n"
+    )
+}
+
+/// Two mods' area files merge entry by entry. The later mod replaces one
+/// box by name, removes another and the sun, keeps the earlier mod's prop
+/// and light, and inherits `own_lights`. The merge lists each entry it
+/// replaced or removed. Light kinds and maps merge in the same order.
+#[test]
+fn two_mods_area_files_merge() {
+    let light = "\n[[light]]\nname = \"base.light\"\nat = [0.0, 0.0, 2.0]\ncolour = [1.0, 1.0, 1.0]\nradius = 4.0\n";
+    let prop = "\n[[prop]]\nname = \"base.crate\"\nsource = \"kotor\"\nmodel = \"plc_crate01\"\nposition = [0.0, 0.0, 0.0]\nyaw = 0.0\nscale = 1.0\nsolid = false\n";
+    let sun = "\n[sun]\nat = [0.0, 0.0, 500.0]\ncolour = [1.0, 1.0, 1.0]\nmultiplier = 1.0\nradius = 1000.0\n";
+    let base = area(&format!(
+        "own_lights = true\n{}{}{prop}{light}{sun}",
+        box_entry("base.door_block", 2.0),
+        box_entry("base.ledge", 1.0),
+    ));
+    let studio = area(&format!(
+        "remove = [\"box:base.door_block\", \"sun\"]\n{}",
+        box_entry("base.ledge", 3.0)
+    ));
+    let merged = level_data::merge_areas([("base", &base), ("studio", &studio)]).unwrap();
+    let area = &merged.value;
+    let boxes: Vec<(&str, f32)> = area
+        .boxes
+        .iter()
+        .map(|b| (b.name.as_str(), b.size[2]))
+        .collect();
+    assert_eq!(boxes, [("base.ledge", 3.0)]);
+    assert_eq!(area.props, base.props);
+    assert_eq!(area.lights, base.lights);
+    assert_eq!(area.own_lights, Some(true));
+    assert_eq!(area.sun, None);
+    let changes: Vec<String> = merged.changes.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        changes,
+        [
+            "The mod studio removes box:base.door_block of the mod base in areas/danm13.toml.",
+            "The mod studio replaces box:base.ledge of the mod base in areas/danm13.toml.",
+            "The mod studio removes sun of the mod base in areas/danm13.toml.",
+        ]
+    );
+
+    let kinds = |strength: &str| {
+        level_data::KindsFile::parse(&KINDS_FILE.replace("strength = 0.5", strength)).unwrap()
+    };
+    let (first, second) = (kinds("strength = 0.5"), kinds("strength = 0.9"));
+    let merged_kinds = level_data::merge_kinds([("base", &first), ("studio", &second)]);
+    assert_eq!(merged_kinds.value, second.kinds);
+    assert_eq!(merged_kinds.changes.len(), 2, "both kinds are replaced");
+
+    let map = level_data::MapFile::parse(MAP_FILE).unwrap();
+    let moved = level_data::MapFile {
+        title: "Moved".into(),
+        ..map.clone()
+    };
+    let merged_map =
+        level_data::merge_unit("maps/studio_map.toml", [("base", &map), ("studio", &moved)])
+            .unwrap();
+    assert_eq!(merged_map.value, moved);
+    assert_eq!(
+        merged_map.changes[0].to_string(),
+        "The mod studio replaces maps/studio_map.toml of the mod base."
+    );
 }

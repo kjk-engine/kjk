@@ -296,6 +296,7 @@ dependencies = [
  "game",
  "glam 0.33.11",
  "launcher",
+ "level_data",
  "loose",
  "loose_wear",
  "mod_abi",
@@ -4379,6 +4380,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
+name = "level_data"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "serde",
+ "toml_edit",
+]
+
+[[package]]
 name = "lexical"
 version = "7.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7192,6 +7202,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

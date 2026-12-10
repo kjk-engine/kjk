@@ -1,0 +1,16 @@
+[package]
+name = "level_data"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The files kjk Studio adds to a mod: area additions, new maps, light kinds, bakes and Jedi Academy room cuts. Their schemas, readers, writers, checks, merge across mods and simulation digests. It reads no files itself."
+
+[dependencies]
+blake3.workspace = true
+serde.workspace = true
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+
+[lints]
+workspace = true

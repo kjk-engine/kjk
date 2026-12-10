@@ -27,6 +27,7 @@ collision_odyssey = { workspace = true, features = ["probes"] }
 fmt_ja.workspace = true
 fmt_odyssey.workspace = true
 glam.workspace = true
+level_data.workspace = true
 loose = { workspace = true, features = ["probes"] }
 loose_wear.workspace = true
 mod_abi.workspace = true
