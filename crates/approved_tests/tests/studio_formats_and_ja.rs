@@ -1011,3 +1011,121 @@ fn ja_static_models_placed() {
         "{facing:?}"
     );
 }
+
+/// The collision of a Jedi Academy level (`asset_ja::level_collision`,
+/// finding 42 of the PR #767 review, proposed 2026-12-10, awaiting
+/// approval), on a level the test makes. No installs.
+///
+/// The level's world has a box 128 units wide whose top is at height 0. An
+/// entity names the world (`*0`) and gives it an origin 4,096 units away.
+/// The box still stands where the world puts it, so a line down through
+/// the middle of its top meets it. The origin used to move the whole world.
+///
+/// A door of the level is a curved surface of 3 by 3 points. Its triangles
+/// are now solid, closed and open, as a door's brushes are. They used to be
+/// left out, so the door was walked through.
+///
+/// A brush of 257 sides, more than the 256 the builder takes, is left out
+/// and counted. Its corners used to be sought among every three of its
+/// sides, which takes time that grows with the fourth power of the sides.
+#[test]
+fn ja_level_collision_parts() {
+    use asset_ja::level_collision::collision;
+    use collision::{CollisionWorld, Contents, Extents, UNIT};
+    use fmt_ja::bsp::{
+        Brush, BrushSide, Bsp, Entity, Model, Plane, STOPS_ALL, STYLES, Shader, Surface,
+        SurfaceKind, Vertex,
+    };
+    let entity = |pairs: &[(&str, &str)]| {
+        Entity(
+            (pairs.iter())
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+        )
+    };
+    let plane = |normal: [f32; 3], dist: f32| Plane { normal, dist };
+    // The box from -64 to 64 across and from -64 to 0 in height, and 251
+    // more planes that bound nothing for the second brush.
+    let mut planes = vec![
+        plane([1.0, 0.0, 0.0], 64.0),
+        plane([-1.0, 0.0, 0.0], 64.0),
+        plane([0.0, 1.0, 0.0], 64.0),
+        plane([0.0, -1.0, 0.0], 64.0),
+        plane([0.0, 0.0, 1.0], 0.0),
+        plane([0.0, 0.0, -1.0], 64.0),
+    ];
+    planes.extend((1..=251).map(|far| plane([1.0, 0.0, 0.0], 64.0 + far as f32)));
+    let brush_sides: Vec<BrushSide> = (0..planes.len() as u32)
+        .map(|plane| BrushSide { plane, shader: 0 })
+        .collect();
+    let vertex = |x: f32, y: f32| Vertex {
+        position: [x, y, 200.0],
+        st: [0.0; 2],
+        lightmap_st: [[0.0; 2]; STYLES],
+        normal: [0.0, 0.0, 1.0],
+        color: [[255; 4]; STYLES],
+    };
+    let vertices: Vec<Vertex> = (0..9)
+        .map(|at| vertex((at % 3) as f32 * 32.0, (at / 3) as f32 * 32.0))
+        .collect();
+    let bsp = Bsp {
+        shaders: vec![Shader {
+            name: "textures/probe/solid".into(),
+            surface_flags: 0,
+            content_flags: STOPS_ALL,
+        }],
+        planes,
+        brushes: vec![
+            Brush {
+                sides: (0, 6),
+                shader: 0,
+            },
+            Brush {
+                sides: (0, 257),
+                shader: 0,
+            },
+        ],
+        brush_sides,
+        vertices,
+        surfaces: vec![Surface {
+            shader: 0,
+            kind: SurfaceKind::Patch,
+            vertices: (0, 9),
+            indices: (0, 0),
+            lightmaps: [None; STYLES],
+            patch: (3, 3),
+        }],
+        models: vec![
+            Model {
+                min: [-4096.0; 3],
+                max: [4096.0; 3],
+                surfaces: (0, 0),
+                brushes: (0, 2),
+            },
+            Model {
+                min: [0.0, 0.0, 200.0],
+                max: [64.0, 64.0, 200.0],
+                surfaces: (0, 1),
+                brushes: (0, 0),
+            },
+        ],
+        entities: vec![
+            entity(&[("classname", "worldspawn")]),
+            entity(&[
+                ("classname", "func_group"),
+                ("model", "*0"),
+                ("origin", "4096 0 0"),
+            ]),
+            entity(&[("classname", "func_door"), ("model", "*1"), ("angle", "90")]),
+        ],
+        ..Bsp::default()
+    };
+    let made = collision(&bsp);
+    let (above, below) = ([0.0, 0.0, 10.0 * UNIT], [0.0, 0.0, -10.0 * UNIT]);
+    let met = made
+        .level
+        .trace(above, below, &Extents::POINT, Contents::SOLID);
+    assert!(met.fraction < 1.0, "the world's box stands where it is");
+    assert_eq!((made.tally.solid, made.tally.many_sides), (1, 1));
+    assert!(made.tally.curve_triangles > 0, "{:?}", made.tally);
+}

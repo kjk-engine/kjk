@@ -188,7 +188,8 @@ fn facts(name: &str, checked: &Checked) -> serde_json::Value {
         "brushes": {
             "solid": tally.solid, "player_clip": tally.player_clip,
             "other_contents": tally.other_contents, "doors": tally.doors,
-            "no_solid": tally.no_solid, "curve_triangles": tally.curve_triangles,
+            "no_solid": tally.no_solid, "many_sides": tally.many_sides,
+            "curve_triangles": tally.curve_triangles,
         },
         "collision": {
             "brushes": stats.brushes, "planes": stats.planes, "depth": stats.depth,
@@ -273,10 +274,11 @@ pub fn run(discovery: &Discovery, level: &str) -> ExitCode {
                 checked.build_ms
             );
             outln!(
-                "  {} brushes of doors, closed and open; left out: {} brushes of other contents, {} that bound no solid",
+                "  {} brushes of doors, closed and open; left out: {} brushes of other contents, {} that bound no solid, {} of more than 256 sides",
                 tally.doors,
                 tally.other_contents,
-                tally.no_solid
+                tally.no_solid,
+                tally.many_sides
             );
             outln!("  collision digest {}", checked.built.level.digest());
             outln!(

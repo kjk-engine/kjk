@@ -480,10 +480,14 @@ fn facing(vertices: &[Vertex], triangle: [u32; 3]) -> [u32; 3] {
 
 /// Where each moving part rests: the `origin` of the entity that stands
 /// for it. A part built round an origin keeps its vertices relative to it.
+///
+/// The world, model 0, never moves. An entity that names it (`*0`) with an
+/// origin used to move the whole level by that origin.
 pub(crate) fn rests(bsp: &Bsp) -> BTreeMap<usize, [f32; 3]> {
     bsp.entities
         .iter()
         .filter_map(|entity| Some((entity.model()?, entity.vector("origin")?)))
+        .filter(|&(model, _)| model != 0)
         .collect()
 }
 

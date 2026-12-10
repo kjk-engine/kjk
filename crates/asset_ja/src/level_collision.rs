@@ -127,7 +127,11 @@ pub struct Tally {
     /// no solid.
     pub other_contents: usize,
     pub no_solid: usize,
-    /// Triangles of curved surfaces added as solids.
+    /// Brushes left out because they have more than `MOST_SIDES` (256)
+    /// sides.
+    pub many_sides: usize,
+    /// Triangles of curved surfaces added as solids, the world's and those
+    /// of the moving parts (doors, lifts and the like).
     pub curve_triangles: usize,
     /// Triangles of any shape that are floor: a solid brush lies under
     /// them.
@@ -161,9 +165,17 @@ fn meeting(a: (V, f64), b: (V, f64), c: (V, f64)) -> Option<V> {
     }))
 }
 
+/// The most sides of a brush that `hull` builds. The largest brushes of
+/// Jedi Academy's own levels have 138 sides (four brushes of
+/// `mp/siege_korriban`), and every other brush has 128 or fewer. `hull`
+/// takes time that grows with the fourth power of the sides, so a damaged
+/// brush with thousands of sides took hours.
+const MOST_SIDES: usize = 256;
+
 /// A brush as the builder takes it: its corners (units), its planes'
 /// normals, and its edges as pairs of corners. `None` where the planes
-/// bound no solid.
+/// bound no solid. The caller leaves out a brush of more than
+/// `MOST_SIDES` sides before it gets here.
 #[allow(clippy::type_complexity)]
 fn hull(planes: &[(V, f64)]) -> Option<(Vec<V>, Vec<[f32; 3]>, Vec<(usize, usize)>)> {
     let mut corners: Vec<V> = Vec::new();
@@ -314,6 +326,10 @@ pub fn collision(bsp: &Bsp) -> LevelCollision {
                     planes.push(plane);
                 }
             }
+            if planes.len() > MOST_SIDES {
+                tally.many_sides += 1;
+                continue;
+            }
             let Some((corners, faces, edges)) = hull(&planes) else {
                 tally.no_solid += 1;
                 continue;
@@ -367,6 +383,47 @@ pub fn collision(bsp: &Bsp) -> LevelCollision {
             };
             if !added {
                 tally.no_solid += 1;
+            }
+        }
+        // A moving part's curved surfaces, where it rests, as the world's
+        // are added below. A door's are added closed and open, as its
+        // brushes are. They used to be left out, so a curved door or lift
+        // was walked through.
+        if index == 0 {
+            continue;
+        }
+        for surface in bsp.model_surfaces(index) {
+            let shader = &bsp.shaders[surface.shader as usize];
+            if surface.kind != SurfaceKind::Patch
+                || contents(shader.content_flags) != Some(Contents::SOLID)
+            {
+                continue;
+            }
+            let ground = ground_of(shader.surface_flags);
+            let (vertices, triangles) = crate::level::triangles(bsp, surface);
+            for triangle in triangles {
+                let corners = |moved: [f32; 3]| {
+                    triangle.map(|at| {
+                        metres(
+                            vertices[at as usize].position.map(f64::from),
+                            std::array::from_fn(|axis| offset[axis] + moved[axis]),
+                        )
+                    })
+                };
+                let added = match door {
+                    Some((door, moves)) => {
+                        let owned = |states: u8| Tag {
+                            entity: Some(door),
+                            states,
+                            ..Tag::level(Contents::SOLID, 0).on(ground)
+                        };
+                        let closed = builder.triangle(corners([0.0; 3]), owned(1));
+                        builder.triangle(corners(moves), owned(0b110)) && closed
+                    }
+                    None => builder
+                        .triangle(corners([0.0; 3]), Tag::level(Contents::SOLID, 0).on(ground)),
+                };
+                tally.curve_triangles += usize::from(added);
             }
         }
     }
