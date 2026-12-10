@@ -768,12 +768,27 @@ fn check_single_mod(
         Ok(check) => check,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let map_check = match maps_and_cuts_checked(
+        manifest.game,
+        &[(&manifest, mod_dir)],
+        true,
+        discovery,
+        &mut warnings,
+    ) {
+        Ok(check) => check,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
     let mut skipped_checks = Vec::new();
     if scripts.compiled.is_none() {
         skipped_checks.push(scripts.said(manifest.game));
     }
     if ja_check.checked.is_none()
         && let Some(line) = ja_check.said()
+    {
+        skipped_checks.push(line);
+    }
+    if map_check.kotor_checked.is_none()
+        && let Some(line) = map_check.said(manifest.game)
     {
         skipped_checks.push(line);
     }
@@ -793,6 +808,9 @@ fn check_single_mod(
     };
     let ja_clause = ja_check
         .said()
+        .map_or_else(String::new, |line| format!(", {line}"));
+    let map_clause = map_check
+        .said(manifest.game)
         .map_or_else(String::new, |line| format!(", {line}"));
 
     let out = match format {
@@ -820,13 +838,14 @@ fn check_single_mod(
             "level_files": level.files,
             "level_capabilities": level.needs.iter().map(|need| need.key()).collect::<Vec<_>>(),
             "ja_assets_checked": ja_check.checked,
+            "kotor_map_rooms_checked": map_check.kotor_checked,
             "skipped_checks": skipped_checks,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s){}, {}, {} warning(s)",
+            "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s){}{}, {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             manifest.id,
             manifest.version,
@@ -844,6 +863,7 @@ fn check_single_mod(
             text_count,
             level.files,
             ja_clause,
+            map_clause,
             scripts.said(manifest.game),
             warnings.len(),
         ),
@@ -1167,12 +1187,21 @@ fn check_profile(
         Ok(check) => check,
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let map_check = match maps_and_cuts_checked(game, &mods, false, discovery, &mut warnings) {
+        Ok(check) => check,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
     let mut skipped_checks = Vec::new();
     if scripts.compiled.is_none() {
         skipped_checks.push(scripts.said(loaded.profile.game));
     }
     if ja_check.checked.is_none()
         && let Some(line) = ja_check.said()
+    {
+        skipped_checks.push(line);
+    }
+    if map_check.kotor_checked.is_none()
+        && let Some(line) = map_check.said(loaded.profile.game)
     {
         skipped_checks.push(line);
     }
@@ -1191,6 +1220,9 @@ fn check_profile(
         .collect();
     let ja_clause = ja_check
         .said()
+        .map_or_else(String::new, |line| format!(", {line}"));
+    let map_clause = map_check
+        .said(loaded.profile.game)
         .map_or_else(String::new, |line| format!(", {line}"));
     let out = match format {
         OutputFormat::Json => json!({
@@ -1214,6 +1246,7 @@ fn check_profile(
             "level_files": level_files,
             "level_changes": level_changes,
             "ja_assets_checked": ja_check.checked,
+            "kotor_map_rooms_checked": map_check.kotor_checked,
             "skipped_checks": skipped_checks,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
@@ -1221,7 +1254,7 @@ fn check_profile(
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s), {} level replacement(s){}, {}, {} warning(s)",
+            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s), {} level replacement(s){}{}, {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             loaded.profile.name,
             loaded.profile.game.key(),
@@ -1237,6 +1270,7 @@ fn check_profile(
             level_files,
             level_changes.len(),
             ja_clause,
+            map_clause,
             scripts.said(loaded.profile.game),
             warnings.len(),
         ),
@@ -1536,15 +1570,47 @@ impl JaCheck {
     }
 }
 
+/// What `kjk mod check` found of KOTOR source rooms referenced by `maps/*.toml`.
+pub(crate) struct MapRoomCheck {
+    /// How many KOTOR room models were verified against the stock install, or
+    /// `None` when checks were skipped because no game install was found.
+    kotor_checked: Option<usize>,
+    /// Why checks were skipped when `kotor_checked` is `None`.
+    not_checked: &'static str,
+}
+
+impl MapRoomCheck {
+    fn skipped(why: &'static str) -> Self {
+        Self {
+            kotor_checked: None,
+            not_checked: why,
+        }
+    }
+
+    fn said(&self, game: Game) -> Option<String> {
+        match self.kotor_checked {
+            Some(0) => None,
+            Some(count) => Some(format!("{count} KOTOR map room(s) checked")),
+            None => Some(format!(
+                "KOTOR map room checks skipped, because {}",
+                self.not_checked.replace("{game}", game.key())
+            )),
+        }
+    }
+}
+
 /// Validates every mod's level files (`areas/`, `lighting/`, `bakes/`,
-/// `maps/`, `ja/`) offline and merges `areas/`, `lighting/kinds.toml` and
-/// `bakes/` across `mods` in load order so every entry that a later mod
-/// replaces or removes in an earlier mod is reported.
+/// `maps/`, `ja/`) offline and merges `areas/`, `maps/`, `ja/cuts/`,
+/// `lighting/kinds.toml` and `bakes/` across `mods` in load order so every
+/// entry or unit that a later mod replaces or removes in an earlier mod is
+/// reported.
 fn profile_level_files_checked(
     mods: &[(&ModManifest, &Path)],
 ) -> Result<(usize, Vec<level_data::Change>), String> {
     let mut total_files = 0usize;
     let mut area_layers: BTreeMap<String, Vec<(String, level_data::AreaFile)>> = BTreeMap::new();
+    let mut map_layers: BTreeMap<String, Vec<(String, level_data::MapFile)>> = BTreeMap::new();
+    let mut cut_layers: BTreeMap<String, Vec<(String, level_data::CutFile)>> = BTreeMap::new();
     let mut kind_layers: Vec<(String, level_data::KindsFile)> = Vec::new();
     let mut bake_layers: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
@@ -1563,6 +1629,26 @@ fn profile_level_files_checked(
                     .entry(module)
                     .or_default()
                     .push((manifest.id.clone(), area));
+            }
+        }
+        for (rel, text) in source.texts("maps", ".toml", false)? {
+            if let Some(Ok(level_data::LevelPath::Map(module))) = level_data::LevelPath::of(&rel) {
+                let map = level_data::MapFile::parse(&text)
+                    .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+                map_layers
+                    .entry(module)
+                    .or_default()
+                    .push((manifest.id.clone(), map));
+            }
+        }
+        for (rel, text) in source.texts("ja/cuts", ".toml", false)? {
+            if let Some(Ok(level_data::LevelPath::Cut(stem))) = level_data::LevelPath::of(&rel) {
+                let cut = level_data::CutFile::parse(&text)
+                    .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+                cut_layers
+                    .entry(stem)
+                    .or_default()
+                    .push((manifest.id.clone(), cut));
             }
         }
         for (rel, text) in source.texts("lighting", ".toml", false)? {
@@ -1596,6 +1682,22 @@ fn profile_level_files_checked(
             changes.extend(merged.changes);
         }
     }
+    for (module, layers) in &map_layers {
+        let file = format!("maps/{module}.toml");
+        if let Some(merged) =
+            level_data::merge_unit(&file, layers.iter().map(|(id, map)| (id.as_str(), map)))
+        {
+            changes.extend(merged.changes);
+        }
+    }
+    for (stem, layers) in &cut_layers {
+        let file = format!("ja/cuts/{stem}.toml");
+        if let Some(merged) =
+            level_data::merge_unit(&file, layers.iter().map(|(id, cut)| (id.as_str(), cut)))
+        {
+            changes.extend(merged.changes);
+        }
+    }
     let merged_kinds =
         level_data::merge_kinds(kind_layers.iter().map(|(id, kinds)| (id.as_str(), kinds)));
     changes.extend(merged_kinds.changes);
@@ -1617,16 +1719,152 @@ fn profile_level_files_checked(
     Ok((total_files, changes))
 }
 
-/// Checks Jedi Academy prop models and ambient effects referenced in `mods`
-/// against an installed Jedi Academy copy (decision D25). When no Jedi Academy
-/// install is found, returns [`JaCheck::skipped`] without adding a warning so
-/// `kjk mod check --strict` still passes.
+/// Checks every map recipe (`maps/<module>.toml`) across `mods`:
+/// - Every Jedi Academy room must name a cut (and a room within that cut)
+///   provided by the mod or a required mod.
+/// - Every KOTOR room must name a room model that exists in the stock game
+///   install (skipped cleanly without a warning when no install is present).
+pub(crate) fn maps_and_cuts_checked(
+    game: Game,
+    mods: &[(&ModManifest, &Path)],
+    alone: bool,
+    discovery: &vfs::Discovery,
+    warnings: &mut Vec<String>,
+) -> Result<MapRoomCheck, String> {
+    let mut maps: Vec<(String, String, level_data::MapFile)> = Vec::new();
+    let mut cuts_by_level: BTreeMap<String, level_data::CutFile> = BTreeMap::new();
+    let mut has_unfound_required = false;
+
+    for &(manifest, root) in mods {
+        let source = record::ModSource::open(root)?;
+        for (rel, text) in source.texts("ja/cuts", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Cut(_))) = level_data::LevelPath::of(&rel) else {
+                continue;
+            };
+            let cut = level_data::CutFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            cuts_by_level.insert(map_build::ja_files::level_path(&cut.level), cut);
+        }
+        for (rel, text) in source.texts("maps", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Map(_))) = level_data::LevelPath::of(&rel) else {
+                continue;
+            };
+            let map = level_data::MapFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            maps.push((manifest.id.clone(), rel, map));
+        }
+
+        // When checking a single mod that declares required mods, also load
+        // cuts from any required mod sitting beside it on disk.
+        if alone && !manifest.requires_mods.is_empty() {
+            let parent = root.parent();
+            for req_id in &manifest.requires_mods {
+                let found_req = parent.and_then(|dir| {
+                    let folder = dir.join(req_id);
+                    if folder.is_dir() {
+                        return Some(folder);
+                    }
+                    let packed = dir.join(format!("{req_id}.kjkmod"));
+                    if packed.is_file() {
+                        return Some(packed);
+                    }
+                    None
+                });
+                let Some(req_path) = found_req else {
+                    has_unfound_required = true;
+                    continue;
+                };
+                if let Ok(req_source) = record::ModSource::open(&req_path)
+                    && let Ok(req_cuts) = req_source.texts("ja/cuts", ".toml", false)
+                {
+                    for (rel, text) in req_cuts {
+                        if let Some(Ok(level_data::LevelPath::Cut(_))) =
+                            level_data::LevelPath::of(&rel)
+                            && let Ok(cut) = level_data::CutFile::parse(&text)
+                        {
+                            cuts_by_level
+                                .entry(map_build::ja_files::level_path(&cut.level))
+                                .or_insert(cut);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut kotor_rooms: Vec<(String, String, String)> = Vec::new();
+    for (mod_id, rel, map) in &maps {
+        for room in &map.rooms {
+            match &room.source {
+                level_data::map::RoomSource::Ja { level, room: name } => {
+                    let norm = map_build::ja_files::level_path(level);
+                    match cuts_by_level.get(&norm) {
+                        Some(cut) => {
+                            let valid_room =
+                                cut.rest == *name || cut.rooms.iter().any(|r| r == name);
+                            if !valid_room {
+                                return Err(format!(
+                                    "mod {mod_id}: {rel}: Jedi Academy room {name:?} is not defined in the cut for `{norm}`"
+                                ));
+                            }
+                        }
+                        None if alone && has_unfound_required => {
+                            warnings.push(format!(
+                                "mod {mod_id}: {rel}: no cut for Jedi Academy level `{norm}` was found in this mod. A required mod must provide it; check the profile to verify"
+                            ));
+                        }
+                        None => {
+                            return Err(format!(
+                                "mod {mod_id}: {rel}: Jedi Academy room {name:?} references `{norm}`, which has no cut file in `ja/cuts/`"
+                            ));
+                        }
+                    }
+                }
+                level_data::map::RoomSource::Kotor { model } => {
+                    kotor_rooms.push((mod_id.clone(), rel.clone(), model.clone()));
+                }
+            }
+        }
+    }
+
+    if kotor_rooms.is_empty() || !matches!(game, Game::Kotor1 | Game::Kotor2) {
+        return Ok(MapRoomCheck {
+            kotor_checked: Some(0),
+            not_checked: "",
+        });
+    }
+    let Some(found) = discovery.get(game) else {
+        return Ok(MapRoomCheck::skipped("no {game} install was found"));
+    };
+    let index = DirIndex::of_install(found).map_err(|err| err.to_string())?;
+    let stock = map_build::StockKotorSource::new(game, &index, TextureQuality::High);
+    for (mod_id, rel, model) in &kotor_rooms {
+        if !stock.has_room(model)? {
+            return Err(format!(
+                "mod {mod_id}: {rel}: KOTOR room model `{model}` was not found in the stock {} install",
+                game.key()
+            ));
+        }
+    }
+    Ok(MapRoomCheck {
+        kotor_checked: Some(kotor_rooms.len()),
+        not_checked: "",
+    })
+}
+
+/// Checks Jedi Academy prop models, ambient effects, cut `.bsp` digests and
+/// map sky boxes referenced in `mods` against an installed Jedi Academy copy
+/// (decision D25). When no Jedi Academy install is found, returns
+/// [`JaCheck::skipped`] without adding a warning so `kjk mod check --strict`
+/// still passes.
 fn ja_assets_checked(
     mods: &[(&ModManifest, &Path)],
     discovery: &vfs::Discovery,
 ) -> Result<JaCheck, String> {
     let mut needs_ja = false;
     let mut refs: Vec<(String, String, String)> = Vec::new();
+    let mut cuts: Vec<(String, String, level_data::CutFile)> = Vec::new();
+    let mut skies: Vec<(String, String, String, String)> = Vec::new();
     for &(manifest, root) in mods {
         if manifest.capabilities.ja_assets {
             needs_ja = true;
@@ -1657,6 +1895,33 @@ fn ja_assets_checked(
                 ));
             }
         }
+        for (rel, text) in source.texts("ja/cuts", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Cut(_))) = level_data::LevelPath::of(&rel) else {
+                continue;
+            };
+            let cut = level_data::CutFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            needs_ja = true;
+            cuts.push((manifest.id.clone(), rel, cut));
+        }
+        for (rel, text) in source.texts("maps", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Map(_))) = level_data::LevelPath::of(&rel) else {
+                continue;
+            };
+            let map = level_data::MapFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            if map
+                .rooms
+                .iter()
+                .any(|room| matches!(room.source, level_data::map::RoomSource::Ja { .. }))
+            {
+                needs_ja = true;
+            }
+            if let Some(farbox) = map.ja_sky {
+                needs_ja = true;
+                skies.push((manifest.id.clone(), rel, map.module, farbox));
+            }
+        }
     }
     if !needs_ja {
         return Ok(JaCheck {
@@ -1677,8 +1942,17 @@ fn ja_assets_checked(
             ));
         }
     }
+    let files = map_build::ja_files::Files::with_store(&stack, None);
+    for (mod_id, rel, cut) in &cuts {
+        map_build::check_ja_cut_digest(&files, cut)
+            .map_err(|err| format!("mod {mod_id}: {rel}: {err}"))?;
+    }
+    for (mod_id, rel, module, farbox) in &skies {
+        map_build::ja::build_sky(&files, module, farbox)
+            .map_err(|err| format!("mod {mod_id}: {rel}: {err}"))?;
+    }
     Ok(JaCheck {
-        checked: Some(refs.len()),
+        checked: Some(refs.len() + cuts.len() + skies.len()),
         not_checked: "",
     })
 }

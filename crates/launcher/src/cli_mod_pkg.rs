@@ -2,17 +2,22 @@
 //! verification commands (`keygen`, `pack`, `sign`, `verify`, `test`) with
 //! structured `KJK-*` diagnostic codes and fix hints.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use fmt_odyssey::ResType;
+use fmt_odyssey::erf::Erf;
 use record::pkg::{Compression, KjkmArchive, ModSource};
 use record::trust::{
     TofuStore, TrustRing, generate_signing_key, hex_encode, read_key_file, sign_kjkm, verify_kjkm,
     write_key_file,
 };
 use serde_json::{Value, json};
+use vfs::resolver::{Resolver, TextureQuality};
+use vfs::{DirIndex, Discovery, Game};
 
 use crate::cli_mod::OutputFormat;
 
@@ -105,6 +110,21 @@ pub fn exec_pack(
     key_path: Option<&Path>,
     format: OutputFormat,
 ) -> (ExitCode, String) {
+    let discovery = kjk_game::discover();
+    exec_pack_with_discovery(dir, out_path, compression, key_path, format, &discovery)
+}
+
+/// Like [`exec_pack`], using an explicit [`vfs::Discovery`] to locate the stock
+/// game install when checking `modules/*.mod` files for copied stock room files
+/// (decision D26).
+pub fn exec_pack_with_discovery(
+    dir: &Path,
+    out_path: Option<&Path>,
+    compression: PackCompression,
+    key_path: Option<&Path>,
+    format: OutputFormat,
+    discovery: &Discovery,
+) -> (ExitCode, String) {
     let manifest_path = dir.join("mod.toml");
     let manifest = match record::ModManifest::from_file(&manifest_path) {
         Ok(m) => m,
@@ -124,6 +144,24 @@ pub fn exec_pack(
             err,
             "Fix level file or capability errors (`kjk mod check <dir>`) before packing.",
         );
+    }
+    let mut map_warnings = Vec::new();
+    if let Err(err) = crate::cli_mod::maps_and_cuts_checked(
+        manifest.game,
+        &[(&manifest, dir)],
+        true,
+        discovery,
+        &mut map_warnings,
+    ) {
+        return diag_error(
+            format,
+            "KJK-M001",
+            err,
+            "Fix map recipe or cut reference errors (`kjk mod check <dir>`) before packing.",
+        );
+    }
+    if let Err((code, err, hint)) = check_redistributable_mod_archives(&manifest, dir, discovery) {
+        return diag_error(format, code, err, hint);
     }
     if matches!(format, OutputFormat::Text) {
         eprintln!("{}", pack_limits_text());
@@ -240,6 +278,180 @@ pub fn exec_pack(
         ),
     };
     (ExitCode::SUCCESS, out)
+}
+
+/// Checks that a redistributable KOTOR mod's `modules/*.mod` archives do not
+/// contain copied stock room files (models, walkmeshes or lightmap textures),
+/// comparing resource hashes against the stock install alone (plan section
+/// 5.10, decision D26).
+///
+/// When `manifest.redistributable` is `true` and the mod contains at least one
+/// `modules/*.mod` archive, a missing game install is refused because the copy
+/// check cannot run without the game installed.
+fn check_redistributable_mod_archives(
+    manifest: &record::ModManifest,
+    dir: &Path,
+    discovery: &Discovery,
+) -> Result<(), (&'static str, String, &'static str)> {
+    if !manifest.redistributable || !matches!(manifest.game, Game::Kotor1 | Game::Kotor2) {
+        return Ok(());
+    }
+    let mod_archives = collect_module_mod_files(dir).map_err(|err| {
+        (
+            "KJK-M002",
+            err,
+            "Ensure all `modules/*.mod` files are readable.",
+        )
+    })?;
+    if mod_archives.is_empty() {
+        return Ok(());
+    }
+    let Some(found) = discovery.get(manifest.game) else {
+        return Err((
+            "KJK-M003",
+            format!(
+                "Mod {:?} sets `redistributable = true` and contains {} (`modules/*.mod`), \
+                 but no {} install was found. Checking `modules/*.mod` for copied stock room files \
+                 requires the {} game installed (set {}).",
+                manifest.id,
+                mod_archives[0].0,
+                manifest.game.key(),
+                manifest.game.key(),
+                manifest.game.env_var(),
+            ),
+            "Install the game (or set its directory environment variable) so `kjk mod pack` can verify `modules/*.mod`, or set `redistributable = false` in mod.toml.",
+        ));
+    };
+
+    // Index candidate room-file resources from every `modules/*.mod` by
+    // `(restype, byte_size)` so we only read and hash stock resources with the
+    // same type and length.
+    type Candidate = ([u8; 32], String, String);
+    let mut candidates: HashMap<(ResType, u64), Vec<Candidate>> = HashMap::new();
+    for (rel, full_path) in &mod_archives {
+        let bytes = fs::read(full_path).map_err(|err| {
+            (
+                "KJK-M002",
+                format!("reading {rel}: {err}"),
+                "Ensure every `modules/*.mod` archive is readable.",
+            )
+        })?;
+        let erf = Erf::parse(&bytes).map_err(|err| {
+            (
+                "KJK-M002",
+                format!("{rel}: failed to parse ERF/MOD archive: {err}"),
+                "Fix or rebuild the broken `modules/*.mod` archive.",
+            )
+        })?;
+        for entry in &erf.entries {
+            if !is_room_file_type(entry.restype) || entry.size == 0 {
+                continue;
+            }
+            let start = entry.offset as usize;
+            let Some(end) = start.checked_add(entry.size as usize) else {
+                continue;
+            };
+            let Some(payload) = bytes.get(start..end) else {
+                continue;
+            };
+            let hash = *blake3::hash(payload).as_bytes();
+            candidates
+                .entry((entry.restype, payload.len() as u64))
+                .or_default()
+                .push((hash, rel.clone(), entry.resref.to_ascii_lowercase()));
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(());
+    }
+
+    let stock_index = DirIndex::of_install(found)
+        .map_err(|err| {
+            (
+                "KJK-M003",
+                err.to_string(),
+                "Verify the game install folder is readable.",
+            )
+        })?
+        .without_workshop();
+    let stock_base =
+        Resolver::stock(manifest.game, &stock_index, TextureQuality::High).map_err(|err| {
+            (
+                "KJK-M003",
+                err.to_string(),
+                "Verify the stock game install archives are readable.",
+            )
+        })?;
+
+    for layer in stock_base.every_layer(&stock_index) {
+        for ((stock_resref, stock_restype), location) in &layer.resources {
+            let Some(entries) = candidates.get(&(*stock_restype, location.size)) else {
+                continue;
+            };
+            let Ok(stock_bytes) = location.read() else {
+                continue;
+            };
+            let stock_hash = *blake3::hash(&stock_bytes).as_bytes();
+            if let Some((_, mod_rel, mod_resref)) =
+                entries.iter().find(|(hash, _, _)| *hash == stock_hash)
+            {
+                return Err((
+                    "KJK-M003",
+                    format!(
+                        "Mod {:?} sets `redistributable = true`, but {mod_rel} contains `{mod_resref}` \
+                         (type 0x{:04x}), which matches stock game file `{stock_resref}` from `{}`.",
+                        manifest.id, stock_restype.0, layer.name,
+                    ),
+                    "Store new maps as recipes in `maps/<module>.toml` instead of copying stock room files into `modules/*.mod`, or set `redistributable = false` in mod.toml.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_room_file_type(restype: ResType) -> bool {
+    matches!(
+        restype,
+        ResType::MDL | ResType::MDX | ResType::WOK | ResType::TPC | ResType::TGA
+    )
+}
+
+fn collect_module_mod_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut out = Vec::new();
+    let entries = fs::read_dir(dir).map_err(|err| format!("reading {}: {err}", dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.eq_ignore_ascii_case("modules") {
+            continue;
+        }
+        let sub =
+            fs::read_dir(&path).map_err(|err| format!("reading {}: {err}", path.display()))?;
+        for file_entry in sub.flatten() {
+            let file_path = file_entry.path();
+            if !file_path.is_file() {
+                continue;
+            }
+            let Some(file_name) = file_path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let rel = format!("modules/{file_name}");
+            if vfs::not_part_of_mod(&rel) {
+                continue;
+            }
+            if file_name.to_ascii_lowercase().ends_with(".mod") {
+                out.push((rel.to_ascii_lowercase(), file_path));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
 }
 
 /// The hard limits of a packed mod, which `kjk mod pack` names before it
