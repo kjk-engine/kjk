@@ -245,51 +245,107 @@ struct State {
     also: (Option<Target>, Vec<Target>),
 }
 
-/// Reuses `Arc` instances across undo snapshots whenever a value is equal
-/// to the last cached copy (finding 36).
-fn share<T: Clone + PartialEq>(cached: &mut Arc<T>, current: &T) -> Arc<T> {
-    if **cached != *current {
-        *cached = Arc::new(current.clone());
-    }
-    Arc::clone(cached)
+/// Tracks which fields or map keys of `Editor::project` / `Editor::drafts`
+/// changed since `SnapshotCache` was last synced so unchanged entries share
+/// `Arc` pointers in O(1) without deep structural `PartialEq` scans
+/// (finding 36).
+#[derive(Debug, Clone, Default)]
+struct Dirty {
+    git: bool,
+    area_file: bool,
+    own_quest_tags: bool,
+    map: bool,
+    kinds: bool,
+    levels: bool,
+    are: bool,
+    templates_all: bool,
+    templates_keys: BTreeSet<String>,
+    others_all: bool,
+    others_keys: BTreeSet<String>,
+    conversations_all: bool,
+    conversations_keys: BTreeSet<String>,
+    drafts_all: bool,
+    drafts_keys: BTreeSet<String>,
 }
 
-fn share_opt<T: Clone + PartialEq>(
-    cached: &mut Option<Arc<T>>,
-    current: &Option<T>,
-) -> Option<Arc<T>> {
-    match current {
-        None => {
-            *cached = None;
-            None
-        }
-        Some(value) => {
-            if cached.as_deref() != Some(value) {
-                *cached = Some(Arc::new(value.clone()));
-            }
-            cached.clone()
+impl Dirty {
+    fn mark_all(&mut self) {
+        self.git = true;
+        self.area_file = true;
+        self.own_quest_tags = true;
+        self.map = true;
+        self.kinds = true;
+        self.levels = true;
+        self.are = true;
+        self.templates_all = true;
+        self.others_all = true;
+        self.conversations_all = true;
+        self.drafts_all = true;
+    }
+
+    fn mark_target(&mut self, target: Target) {
+        match target {
+            Target::Object(..) => self.git = true,
+            Target::Prop(_)
+            | Target::Panel(_)
+            | Target::Box(_)
+            | Target::Light(_)
+            | Target::Lamp(_)
+            | Target::Effect(_)
+            | Target::Sun => self.area_file = true,
+            Target::Room(_) | Target::Entry => self.map = true,
+            Target::Fitted(_) => {}
         }
     }
 }
 
-fn share_map<T: Clone + PartialEq>(
+fn sync_map_cache<T: Clone>(
     cached: &mut BTreeMap<String, Arc<T>>,
     current: &BTreeMap<String, T>,
-) -> BTreeMap<String, Arc<T>> {
-    cached.retain(|k, _| current.contains_key(k));
-    let mut out = BTreeMap::new();
-    for (k, v) in current {
-        let arc = match cached.get(k) {
-            Some(existing) if **existing == *v => Arc::clone(existing),
-            _ => {
-                let fresh = Arc::new(v.clone());
-                cached.insert(k.clone(), Arc::clone(&fresh));
-                fresh
-            }
-        };
-        out.insert(k.clone(), arc);
+    dirty_all: bool,
+    dirty_keys: &BTreeSet<String>,
+) {
+    if dirty_all {
+        *cached = current
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::new(v.clone())))
+            .collect();
+        return;
     }
-    out
+    for key in dirty_keys {
+        match current.get(key) {
+            Some(value) => {
+                cached.insert(key.clone(), Arc::new(value.clone()));
+            }
+            None => {
+                cached.remove(key);
+            }
+        }
+    }
+}
+
+fn restore_map<T: Clone>(
+    current: &mut BTreeMap<String, T>,
+    cached: &BTreeMap<String, Arc<T>>,
+    target: &BTreeMap<String, Arc<T>>,
+    dirty_all: bool,
+    dirty_keys: &BTreeSet<String>,
+) {
+    if dirty_all {
+        *current = target
+            .iter()
+            .map(|(k, v)| (k.clone(), (**v).clone()))
+            .collect();
+        return;
+    }
+    current.retain(|k, _| target.contains_key(k));
+    for (k, arc) in target {
+        let same = !dirty_keys.contains(k)
+            && cached.get(k).is_some_and(|existing| Arc::ptr_eq(existing, arc));
+        if !same {
+            current.insert(k.clone(), (**arc).clone());
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -368,6 +424,7 @@ pub struct Editor {
     /// `State::id`, storing `(snapshot, edits_applied)`.
     batch_pins: BTreeMap<u64, (State, usize)>,
     cache: SnapshotCache,
+    dirty: Dirty,
     /// The run of edits the last edit belongs to, if made by `apply_run`.
     run: Option<(String, u64, std::time::Duration)>,
     /// Counts every change of the project (edits, undos, redos).
@@ -396,6 +453,7 @@ impl Editor {
             redo: Vec::new(),
             batch_pins: BTreeMap::new(),
             cache,
+            dirty: Dirty::default(),
             run: None,
             changes: 0,
             state_id: 0,
@@ -549,20 +607,77 @@ impl Editor {
         self.redo.len()
     }
 
+    /// Marks every cached snapshot field dirty so direct mutations to
+    /// `self.project` or `self.drafts` made outside `Editor` methods are picked
+    /// up by the next undo snapshot.
+    pub fn invalidate_snapshot_cache(&mut self) {
+        self.dirty.mark_all();
+    }
+
+    fn sync_cache(&mut self) {
+        let dirty = std::mem::take(&mut self.dirty);
+        if dirty.git {
+            self.cache.git = Arc::new(self.project.git.clone());
+        }
+        if dirty.area_file {
+            self.cache.area_file = Arc::new(self.project.area_file.clone());
+        }
+        if dirty.own_quest_tags {
+            self.cache.own_quest_tags = Arc::new(self.project.own_quest_tags.clone());
+        }
+        if dirty.map {
+            self.cache.map = self.project.map.as_ref().map(|m| Arc::new(m.clone()));
+        }
+        if dirty.kinds {
+            self.cache.kinds = Arc::new(self.project.kinds.clone());
+        }
+        if dirty.levels {
+            self.cache.levels = Arc::new(self.project.levels.clone());
+        }
+        if dirty.are {
+            self.cache.are = self.project.are.as_ref().map(|a| Arc::new(a.clone()));
+        }
+        sync_map_cache(
+            &mut self.cache.templates,
+            &self.project.templates,
+            dirty.templates_all,
+            &dirty.templates_keys,
+        );
+        sync_map_cache(
+            &mut self.cache.others,
+            &self.project.others,
+            dirty.others_all,
+            &dirty.others_keys,
+        );
+        sync_map_cache(
+            &mut self.cache.conversations,
+            &self.project.conversations,
+            dirty.conversations_all,
+            &dirty.conversations_keys,
+        );
+        sync_map_cache(
+            &mut self.cache.drafts,
+            &self.drafts,
+            dirty.drafts_all,
+            &dirty.drafts_keys,
+        );
+    }
+
     fn state(&mut self) -> State {
+        self.sync_cache();
         State {
             id: self.state_id,
-            git: share(&mut self.cache.git, &self.project.git),
-            area_file: share(&mut self.cache.area_file, &self.project.area_file),
-            templates: share_map(&mut self.cache.templates, &self.project.templates),
-            own_quest_tags: share(&mut self.cache.own_quest_tags, &self.project.own_quest_tags),
-            map: share_opt(&mut self.cache.map, &self.project.map),
-            kinds: share(&mut self.cache.kinds, &self.project.kinds),
-            levels: share(&mut self.cache.levels, &self.project.levels),
-            others: share_map(&mut self.cache.others, &self.project.others),
-            are: share_opt(&mut self.cache.are, &self.project.are),
-            conversations: share_map(&mut self.cache.conversations, &self.project.conversations),
-            drafts: share_map(&mut self.cache.drafts, &self.drafts),
+            git: Arc::clone(&self.cache.git),
+            area_file: Arc::clone(&self.cache.area_file),
+            templates: self.cache.templates.clone(),
+            own_quest_tags: Arc::clone(&self.cache.own_quest_tags),
+            map: self.cache.map.clone(),
+            kinds: Arc::clone(&self.cache.kinds),
+            levels: Arc::clone(&self.cache.levels),
+            others: self.cache.others.clone(),
+            are: self.cache.are.clone(),
+            conversations: self.cache.conversations.clone(),
+            drafts: self.cache.drafts.clone(),
             selected: self.selected,
             also: self.also.clone(),
         }
@@ -801,33 +916,66 @@ impl Editor {
     }
 
     fn apply_state_fields(&mut self, state: &State) {
-        self.project.git = (*state.git).clone();
-        self.project.area_file = (*state.area_file).clone();
-        self.project.templates = state
-            .templates
-            .iter()
-            .map(|(k, v)| (k.clone(), (**v).clone()))
-            .collect();
-        self.project.own_quest_tags = (*state.own_quest_tags).clone();
-        self.project.map = state.map.as_deref().cloned();
-        self.project.kinds = (*state.kinds).clone();
-        self.project.levels = (*state.levels).clone();
-        self.project.others = state
-            .others
-            .iter()
-            .map(|(k, v)| (k.clone(), (**v).clone()))
-            .collect();
-        self.project.are = state.are.as_deref().cloned();
-        self.project.conversations = state
-            .conversations
-            .iter()
-            .map(|(k, v)| (k.clone(), (**v).clone()))
-            .collect();
-        self.drafts = state
-            .drafts
-            .iter()
-            .map(|(k, v)| (k.clone(), (**v).clone()))
-            .collect();
+        let dirty = std::mem::take(&mut self.dirty);
+        if dirty.git || !Arc::ptr_eq(&self.cache.git, &state.git) {
+            self.project.git = (*state.git).clone();
+        }
+        if dirty.area_file || !Arc::ptr_eq(&self.cache.area_file, &state.area_file) {
+            self.project.area_file = (*state.area_file).clone();
+        }
+        restore_map(
+            &mut self.project.templates,
+            &self.cache.templates,
+            &state.templates,
+            dirty.templates_all,
+            &dirty.templates_keys,
+        );
+        if dirty.own_quest_tags || !Arc::ptr_eq(&self.cache.own_quest_tags, &state.own_quest_tags) {
+            self.project.own_quest_tags = (*state.own_quest_tags).clone();
+        }
+        let same_map = match (&self.cache.map, &state.map) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if dirty.map || !same_map {
+            self.project.map = state.map.as_deref().cloned();
+        }
+        if dirty.kinds || !Arc::ptr_eq(&self.cache.kinds, &state.kinds) {
+            self.project.kinds = (*state.kinds).clone();
+        }
+        if dirty.levels || !Arc::ptr_eq(&self.cache.levels, &state.levels) {
+            self.project.levels = (*state.levels).clone();
+        }
+        restore_map(
+            &mut self.project.others,
+            &self.cache.others,
+            &state.others,
+            dirty.others_all,
+            &dirty.others_keys,
+        );
+        let same_are = match (&self.cache.are, &state.are) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if dirty.are || !same_are {
+            self.project.are = state.are.as_deref().cloned();
+        }
+        restore_map(
+            &mut self.project.conversations,
+            &self.cache.conversations,
+            &state.conversations,
+            dirty.conversations_all,
+            &dirty.conversations_keys,
+        );
+        restore_map(
+            &mut self.drafts,
+            &self.cache.drafts,
+            &state.drafts,
+            dirty.drafts_all,
+            &dirty.drafts_keys,
+        );
         self.selected = state.selected;
         self.also = state.also.clone();
         // Refresh cache pointers directly from the restored snapshot so
@@ -947,7 +1095,9 @@ impl Editor {
         self.project
             .templates
             .insert(name.clone(), Template { restype, from, gff });
+        self.dirty.templates_keys.insert(name.clone());
         git::set_template(&mut self.project.git, kind, index, &name);
+        self.dirty.git = true;
         Ok(name)
     }
 
@@ -974,9 +1124,19 @@ impl Editor {
             }
         }
         used.extend(encounter_creatures);
-        self.project
+        let dropped: Vec<String> = self
+            .project
             .templates
-            .retain(|name, made| used.contains(name) || !crate::template::of_objects(made.restype));
+            .iter()
+            .filter(|(name, made)| {
+                !used.contains(*name) && crate::template::of_objects(made.restype)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in dropped {
+            self.project.templates.remove(&name);
+            self.dirty.templates_keys.insert(name);
+        }
     }
 
     fn change_template_in(
@@ -1004,6 +1164,7 @@ impl Editor {
                     .ok_or_else(|| format!("{target:?} does not exist"))?;
                 let mut item = item.clone();
                 template::apply_entry_for_game(&mut item, change, is_tsl)?;
+                self.dirty.git = true;
                 for field in item.fields {
                     let label = String::from_utf8_lossy(&field.label).into_owned();
                     git::set_entry_field(&mut self.project.git, kind, index, &label, field.value);
@@ -1027,6 +1188,7 @@ impl Editor {
                             self.fork_or_own_template(kind, index, ResType::UTT, (read, taken))?;
                         if let Some(made) = self.project.templates.get_mut(&resref) {
                             template::set_trigger_type(&mut made.gff, 1);
+                            self.dirty.templates_keys.insert(resref);
                         }
                         self.gc_unused_templates();
                     }
@@ -1039,6 +1201,7 @@ impl Editor {
                     .ok_or_else(|| format!("{target:?} does not exist"))?;
                 let mut item = item.clone();
                 template::apply_entry_for_game(&mut item, change, is_tsl)?;
+                self.dirty.git = true;
                 for field in item.fields {
                     let label = String::from_utf8_lossy(&field.label).into_owned();
                     git::set_entry_field(&mut self.project.git, kind, index, &label, field.value);
@@ -1053,6 +1216,7 @@ impl Editor {
                     if template_available {
                         let resref =
                             self.fork_or_own_template(kind, index, restype, (read, taken))?;
+                        self.dirty.templates_keys.insert(resref.clone());
                         let made = self
                             .project
                             .templates
@@ -1071,6 +1235,7 @@ impl Editor {
                     .ok_or_else(|| format!("{target:?} does not exist"))?;
                 let mut item = item.clone();
                 template::apply_entry_for_game(&mut item, change, is_tsl)?;
+                self.dirty.git = true;
                 for field in item.fields {
                     let label = String::from_utf8_lossy(&field.label).into_owned();
                     git::set_entry_field(&mut self.project.git, kind, index, &label, field.value);
@@ -1082,6 +1247,7 @@ impl Editor {
                     .ok_or_else(|| format!("{target:?} does not exist"))?;
                 let mut item = item.clone();
                 template::apply_entry_for_game(&mut item, change, is_tsl)?;
+                self.dirty.git = true;
                 for field in item.fields {
                     let label = String::from_utf8_lossy(&field.label).into_owned();
                     git::set_entry_field(&mut self.project.git, kind, index, &label, field.value);
@@ -1095,6 +1261,7 @@ impl Editor {
         // per finding 28!).
         let restype = template::restype(kind).ok_or("this object has no template")?;
         let resref = self.fork_or_own_template(kind, index, restype, (read, taken))?;
+        self.dirty.templates_keys.insert(resref.clone());
         let made = self
             .project
             .templates
@@ -1135,8 +1302,99 @@ impl Editor {
         }
     }
 
+    fn mark_edit_dirty(&mut self, edit: &Edit) {
+        match edit {
+            Edit::Move(target, _)
+            | Edit::Turn(target, _)
+            | Edit::Duplicate(target)
+            | Edit::Delete(target) => self.dirty.mark_target(*target),
+            Edit::AddObject { .. } | Edit::Outline(..) | Edit::SpawnPoints(..) => {
+                self.dirty.git = true;
+            }
+            Edit::AddProp(_)
+            | Edit::AddPanel(_)
+            | Edit::SetProp(..)
+            | Edit::SetPanel(..)
+            | Edit::SetSun(_)
+            | Edit::AddLink(_)
+            | Edit::RemoveLink(_)
+            | Edit::AddBox(_)
+            | Edit::Resize(..)
+            | Edit::Scale(..)
+            | Edit::ScalePanel(..)
+            | Edit::AddLight(_)
+            | Edit::AddLamp(_)
+            | Edit::SetLamp(..)
+            | Edit::AddEffect(_)
+            | Edit::SetEffect(..)
+            | Edit::SetLight(..)
+            | Edit::Role(..)
+            | Edit::PutLowerBox(_)
+            | Edit::RemoveAreaEntry(..) => {
+                self.dirty.area_file = true;
+            }
+            Edit::AddRoom(_) => {
+                self.dirty.map = true;
+            }
+            Edit::SetLevel(..) => {
+                self.dirty.levels = true;
+            }
+            Edit::SetKind(_) => {
+                self.dirty.kinds = true;
+            }
+            Edit::MarkQuestOwned(_) | Edit::UnmarkQuestOwned(_) => {
+                self.dirty.own_quest_tags = true;
+            }
+            Edit::LinkOther { area, .. }
+            | Edit::AddOther { area, .. }
+            | Edit::DropOther(area) => {
+                self.dirty.others_keys.insert(area.to_ascii_lowercase());
+            }
+            Edit::SetTemplate { name, .. }
+            | Edit::ImportTemplate { name, .. }
+            | Edit::DropTemplate(name) => {
+                self.dirty.templates_keys.insert(name.to_ascii_lowercase());
+            }
+            Edit::NewConversation { name, .. }
+            | Edit::Conversation(name, _)
+            | Edit::DropConversation(name) => {
+                self.dirty
+                    .conversations_keys
+                    .insert(name.to_ascii_lowercase());
+            }
+            Edit::Area { change, .. } => match change {
+                crate::settings::AreaChange::Property(..) => self.dirty.git = true,
+                crate::settings::AreaChange::Are(..) => self.dirty.are = true,
+                crate::settings::AreaChange::DryRoom(..) => {
+                    if self.project.map.is_some() {
+                        self.dirty.map = true;
+                    } else {
+                        self.dirty.are = true;
+                    }
+                }
+                crate::settings::AreaChange::ModuleScript(..)
+                | crate::settings::AreaChange::JaSky(..) => self.dirty.map = true,
+            },
+            Edit::SetDraft(name, _) => {
+                self.dirty.drafts_keys.insert(name.to_ascii_lowercase());
+            }
+            Edit::ReplaceDrafts(_) => {
+                self.dirty.drafts_all = true;
+            }
+            Edit::Paste { clip, .. } => {
+                if !clip.entries.is_empty() {
+                    self.dirty.git = true;
+                }
+                if !crate::project::area_is_empty(&clip.area) {
+                    self.dirty.area_file = true;
+                }
+            }
+        }
+    }
+
     fn change(&mut self, edit: Edit) -> Result<Option<Target>, String> {
         let missing = |target: Target| format!("{target:?} does not exist");
+        self.mark_edit_dirty(&edit);
 
         match edit {
             Edit::Move(target, to) => {
@@ -1548,9 +1806,15 @@ impl Editor {
             }
             Edit::Paste { clip, at, taken } => {
                 finite(at, "the place a copy is pasted at")?;
-                let added = crate::clip::paste(&mut self.project, &clip, at, &|name| {
+                let result = crate::clip::paste(&mut self.project, &clip, at, &|name| {
                     taken.iter().any(|had| had.eq_ignore_ascii_case(name))
-                })?;
+                });
+                for key in self.project.templates.keys() {
+                    if !self.cache.templates.contains_key(key) {
+                        self.dirty.templates_keys.insert(key.clone());
+                    }
+                }
+                let added = result?;
                 self.pasted = added.clone();
                 Ok(added.first().copied())
             }
@@ -1952,6 +2216,7 @@ impl Editor {
                             if self.users(&template) == 0 {
                                 if let Some(made) = self.project.templates.get_mut(&template) {
                                     crate::template::set_trigger_type(&mut made.gff, 1);
+                                    self.dirty.templates_keys.insert(template.clone());
                                 }
                             } else {
                                 let from = existing.from.clone();
@@ -1969,6 +2234,7 @@ impl Editor {
                                         gff,
                                     },
                                 );
+                                self.dirty.templates_keys.insert(fresh.clone());
                                 used_template = fresh;
                             }
                         } else if let Some(mut gff) = trigger_template {
@@ -1985,6 +2251,7 @@ impl Editor {
                                     gff,
                                 },
                             );
+                            self.dirty.templates_keys.insert(fresh.clone());
                             used_template = fresh;
                         }
                     }
@@ -2323,6 +2590,7 @@ impl Editor {
         if let Some(drafts) = drafts {
             self.drafts = drafts;
         }
+        self.dirty.mark_all();
         self.keep(before);
         self.redo.clear();
         self.run = None;

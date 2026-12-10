@@ -3059,7 +3059,25 @@ fn studio_command_bus_parity_and_batch_undo() {
     assert_eq!(ed_win.project.area_file, ed_script.project.area_file);
     assert_eq!(ed_win.project.area_file, ed_agent.project.area_file);
 
-    // Finding 36: Arc sharing across undo snapshots for unchanged templates
+    // Finding 36: O(1) Arc sharing across undo snapshots for unchanged templates
+    // (including a large global.jrl while editing boxes or other templates)
+    let mut big_jrl = journal::empty();
+    for i in 0..100 {
+        let tag = format!("q_big_{i}");
+        journal::add_quest(&mut big_jrl, &tag, &format!("Quest {i}")).expect("add quest");
+        journal::set_entry(&mut big_jrl, &tag, 10, &format!("Body for quest {i}."), false)
+            .expect("set quest entry");
+    }
+    ed_win
+        .apply(Edit::SetTemplate {
+            name: journal::NAME.into(),
+            template: Box::new(Template {
+                restype: ResType::JRL,
+                from: journal::NAME.into(),
+                gff: big_jrl,
+            }),
+        })
+        .expect("set large journal");
     ed_win
         .apply(Edit::SetTemplate {
             name: "big_item".into(),
@@ -3079,6 +3097,35 @@ fn studio_command_bus_parity_and_batch_undo() {
     assert!(
         ed_win.undo_template_arc_shared("big_item"),
         "unchanged templates must share Arc pointers across undo snapshots (finding 36)"
+    );
+    assert!(
+        ed_win.undo_template_arc_shared(journal::NAME),
+        "unchanged global.jrl must share Arc pointers across undo snapshots in O(1)"
+    );
+    // Editing another template updates only that key while keeping global.jrl shared
+    ed_win
+        .apply(Edit::SetTemplate {
+            name: "big_item".into(),
+            template: Box::new(Template {
+                restype: ResType::UTI,
+                from: "big_item".into(),
+                gff: sample_utp("ITEM_V2"),
+            }),
+        })
+        .expect("update big_item");
+    assert!(
+        ed_win.undo_template_arc_shared(journal::NAME),
+        "updating big_item must keep global.jrl Arc shared"
+    );
+    assert!(ed_win.undo(), "undo big_item update");
+    assert_eq!(
+        ed_win.project.templates["big_item"].gff.root.bytes("Tag"),
+        Some(b"ITEM".as_slice())
+    );
+    assert!(ed_win.redo(), "redo big_item update");
+    assert_eq!(
+        ed_win.project.templates["big_item"].gff.root.bytes("Tag"),
+        Some(b"ITEM_V2".as_slice())
     );
 
     // Findings 44 & 45: recovery clear/discard + take restores kind_originals,
