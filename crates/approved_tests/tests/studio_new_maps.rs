@@ -1,0 +1,1375 @@
+//! Tests for the kjk Studio port's resolver provider and `map_build` core
+//! (`docs/pr767-port/MASTER-PLAN.md`, milestone M2c part 1):
+//!
+//! - `vfs::provider::ResourceProvider` attached to `Resolver`: `all_modules`,
+//!   `has_module`, `with_module` at `.mod` rank (`Rank::Erf2`), below
+//!   `override/` and above `chitin.key`.
+//! - Lazy room building (finding 25): constructing a `MapProvider`, listing
+//!   modules, opening a module and reading `module.ifo`/`.lyt`/`.vis` build
+//!   zero rooms, and requesting room 0 leaves room 1 unbuilt.
+//! - Content-addressed `store` caching and finding 79: second build hits the
+//!   store; raising `builder_version` or changing the Jedi Academy level
+//!   digest rebuilds; K1 and TSL do not collide in the store; a mismatched
+//!   Jedi Academy level digest is refused with a message naming the level.
+//! - Stock-install isolation (decision D1): source KOTOR rooms are read from
+//!   the stock install even when `override/`, Steam Workshop or a mod folder
+//!   overrides that room or its lightmap.
+//! - Finding 13: opaque Jedi Academy walls (`facts.alpha == false`) write
+//!   alpha `255` in their generated TGA so KOTOR keeps them opaque.
+//! - Combined KOTOR and Jedi Academy new maps (offline synthetic fixture, plus
+//!   real installs under `--features rig`, always headless).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr};
+use fmt_odyssey::ResType;
+use fmt_odyssey::bwm::{WalkFace, Walkmesh};
+use fmt_odyssey::erf::{ErfKind, write as write_erf};
+use fmt_odyssey::gff::Gff;
+use fmt_odyssey::lyt::Layout;
+use fmt_odyssey::mdl::{Model, WrittenMesh};
+use fmt_odyssey::texture::Texture;
+use fmt_odyssey::vis::Visibility;
+use level_data::cut::{Cut, CutFile};
+use level_data::map::{MapFile, MapRoom, RoomSource};
+use map_build::{
+    BUILDER_VERSION, JaInstall, MapProvider, check_ja_cut_digest, collect_ja_level_digests,
+    encode_tga, ja, ja_files, kotor, maps_sim_digest,
+};
+use store::Store;
+use vfs::kjkm::{Compression, KjkmArchive};
+use vfs::profile::{LayerKind, Profile, ProfileLayer, ProfileMount};
+use vfs::resolver::{Rank, Resolver, TextureQuality};
+use vfs::{DirIndex, Game, WorkshopFolder};
+
+/// A scratch folder, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "kjk-studio-new-maps-{tag}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn folder(&self, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+        let root = self.0.join(name);
+        fs::create_dir_all(&root).unwrap();
+        for (rel, bytes) in files {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        root
+    }
+
+    fn store(&self, name: &str) -> Store {
+        Store::at(self.0.join(name))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Builds a valid uncompressed 32-bit TGA of `width x height` filled with one
+/// RGBA colour.
+fn solid_tga(width: u16, height: u16, rgba: [u8; 4]) -> Vec<u8> {
+    let count = width as usize * height as usize;
+    let mut out = Vec::with_capacity(18 + count * 4);
+    out.extend_from_slice(&[0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&[32, 8]);
+    let [r, g, b, a] = rgba;
+    for _ in 0..count {
+        out.extend_from_slice(&[b, g, r, a]);
+    }
+    out
+}
+
+/// Builds a minimal valid Odyssey room model (`mdl`, `mdx`) with one triangle
+/// at `z`, referencing `texture` and `lightmap`.
+fn synthetic_room_model(name: &str, z: f32, texture: &str, lightmap: &str) -> (Vec<u8>, Vec<u8>) {
+    let mesh = WrittenMesh {
+        name: format!("{name}_0"),
+        texture: texture.to_string(),
+        lightmap: lightmap.to_string(),
+        positions: vec![[0.0, 0.0, z], [4.0, 0.0, z], [0.0, 4.0, z]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        uv2: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        triangles: vec![[0, 1, 2]],
+        material: 4,
+        transparency_hint: 0,
+    };
+    fmt_odyssey::mdl::written(name, &[mesh]).expect("synthetic room model writes")
+}
+
+/// Builds a minimal valid Odyssey area walkmesh (`wok`) of one walkable
+/// triangle at `z`.
+fn synthetic_walkmesh(z: f32) -> Vec<u8> {
+    Walkmesh {
+        area: true,
+        use_positions: [[0.0; 3]; 4],
+        position: [0.0; 3],
+        vertices: vec![[0.0, 0.0, z], [4.0, 0.0, z], [0.0, 4.0, z]],
+        faces: vec![WalkFace {
+            vertices: [0, 1, 2],
+            material: 4,
+            normal: [0.0, 0.0, 1.0],
+            distance: -z,
+        }],
+        aabb: Vec::new(),
+        adjacency: vec![[-1, -1, -1]],
+        edges: vec![(0, -1), (1, -1), (2, -1)],
+        perimeters: vec![3],
+        aabb_word: 0,
+    }
+    .write()
+}
+
+/// Writes an empty valid `chitin.key`.
+fn empty_chitin_key() -> Vec<u8> {
+    let mut key = vec![0u8; 64];
+    key[..8].copy_from_slice(b"KEY V1  ");
+    key[16..20].copy_from_slice(&64u32.to_le_bytes());
+    key[20..24].copy_from_slice(&64u32.to_le_bytes());
+    key
+}
+
+/// Writes a minimal valid `dialog.tlk`.
+fn minimal_tlk() -> Vec<u8> {
+    fmt_odyssey::tlk::Tlk {
+        language: 0,
+        entries: vec![fmt_odyssey::tlk::TlkEntry {
+            flags: 1,
+            sound: String::new(),
+            volume_variance: 0,
+            pitch_variance: 0,
+            sound_length: 0,
+            text: b"Stock".to_vec(),
+        }],
+        lent: BTreeMap::new(),
+    }
+    .write()
+    .expect("minimal tlk writes")
+}
+
+/// Builds a synthetic KOTOR install on disk whose stock `patch.erf` holds two
+/// rooms (`m13aa_01a` at z = 1.0 and `m13aa_02a` at z = 2.0) and their
+/// lightmaps (`m13aa_01a_lm0`, `m13aa_02a_lm0`), plus a stock module
+/// `modules/danm13.mod`.
+fn synthetic_kotor_install(scratch: &Scratch, name: &str, game: Game) -> PathBuf {
+    let (mdl1, mdx1) = synthetic_room_model("m13aa_01a", 1.0, "dan_wall", "m13aa_01a_lm0");
+    let wok1 = synthetic_walkmesh(1.0);
+    let lm1 = solid_tga(4, 4, [20, 40, 60, 255]);
+
+    let (mdl2, mdx2) = synthetic_room_model("m13aa_02a", 2.0, "dan_wall", "m13aa_02a_lm0");
+    let wok2 = synthetic_walkmesh(2.0);
+    let lm2 = solid_tga(4, 4, [80, 90, 100, 255]);
+
+    let patch_erf = write_erf(
+        ErfKind::Erf,
+        &[
+            ("m13aa_01a".to_string(), ResType::MDL, mdl1),
+            ("m13aa_01a".to_string(), ResType::MDX, mdx1),
+            ("m13aa_01a".to_string(), ResType::WOK, wok1),
+            ("m13aa_01a_lm0".to_string(), ResType::TGA, lm1),
+            ("m13aa_02a".to_string(), ResType::MDL, mdl2),
+            ("m13aa_02a".to_string(), ResType::MDX, mdx2),
+            ("m13aa_02a".to_string(), ResType::WOK, wok2),
+            ("m13aa_02a_lm0".to_string(), ResType::TGA, lm2),
+        ],
+    )
+    .expect("patch.erf writes");
+
+    let stock_mod = write_erf(
+        ErfKind::Mod,
+        &[(
+            "danm13".to_string(),
+            ResType::LYT,
+            b"roomcount 0\ndone\n".to_vec(),
+        )],
+    )
+    .expect("danm13.mod writes");
+
+    let key = empty_chitin_key();
+    let tlk = minimal_tlk();
+    let stream_rel = match game {
+        Game::Kotor2 => "streamvoice/placeholder.wav",
+        _ => "streamwaves/placeholder.wav",
+    };
+
+    scratch.folder(
+        name,
+        &[
+            ("chitin.key", &key),
+            ("dialog.tlk", &tlk),
+            ("data/models.bif", b"BIFFV1  "),
+            ("patch.erf", &patch_erf),
+            ("modules/danm13.mod", &stock_mod),
+            (stream_rel, b"RIFF"),
+        ],
+    )
+}
+
+/// Builds a minimal valid Jedi Academy RBSP v1 level with one solid floor
+/// brush and one planar square surface at `z_units` (in JA units, 1 unit =
+/// 0.0254 m) using `shader_name`.
+fn synthetic_ja_bsp(shader_name: &str, z_units: f32) -> Vec<u8> {
+    let mut lumps: [Vec<u8>; 18] = std::array::from_fn(|_| Vec::new());
+
+    // Lump 0: entities
+    lumps[0] = b"{\n\"classname\" \"worldspawn\"\n}\n\0".to_vec();
+
+    // Lump 1: shaders (72 bytes each: 64-byte name, surface_flags u32, content_flags u32)
+    let mut shader = vec![0u8; 72];
+    let name_bytes = shader_name.as_bytes();
+    let copy_len = name_bytes.len().min(63);
+    shader[..copy_len].copy_from_slice(&name_bytes[..copy_len]);
+    // surface_flags = 0 (stone), content_flags = 1 (CONTENTS_SOLID)
+    shader[64..68].copy_from_slice(&0u32.to_le_bytes());
+    shader[68..72].copy_from_slice(&1u32.to_le_bytes());
+    lumps[1] = shader;
+
+    // Lump 2: planes (6 box planes for a floor slab from (-128,-128,z-16) to (128,128,z))
+    let box_planes: [([f32; 3], f32); 6] = [
+        ([1.0, 0.0, 0.0], 128.0),
+        ([-1.0, 0.0, 0.0], 128.0),
+        ([0.0, 1.0, 0.0], 128.0),
+        ([0.0, -1.0, 0.0], 128.0),
+        ([0.0, 0.0, 1.0], z_units),
+        ([0.0, 0.0, -1.0], -(z_units - 16.0)),
+    ];
+    for (normal, dist) in box_planes {
+        for axis in normal {
+            lumps[2].extend_from_slice(&axis.to_le_bytes());
+        }
+        lumps[2].extend_from_slice(&dist.to_le_bytes());
+    }
+
+    // Lump 7: models (world model *0: 40 bytes)
+    let min = [-128.0f32, -128.0, z_units - 16.0];
+    let max = [128.0f32, 128.0, z_units + 64.0];
+    for v in min.into_iter().chain(max) {
+        lumps[7].extend_from_slice(&v.to_le_bytes());
+    }
+    // surfaces (first=0, count=1), brushes (first=0, count=1)
+    lumps[7].extend_from_slice(&0i32.to_le_bytes());
+    lumps[7].extend_from_slice(&1i32.to_le_bytes());
+    lumps[7].extend_from_slice(&0i32.to_le_bytes());
+    lumps[7].extend_from_slice(&1i32.to_le_bytes());
+
+    // Lump 8: brushes (12 bytes: first_side=0, count=6, shader=0)
+    lumps[8].extend_from_slice(&0i32.to_le_bytes());
+    lumps[8].extend_from_slice(&6i32.to_le_bytes());
+    lumps[8].extend_from_slice(&0u32.to_le_bytes());
+
+    // Lump 9: brush_sides (12 bytes each: plane u32, shader u32, draw_surf u32)
+    for plane_idx in 0u32..6 {
+        lumps[9].extend_from_slice(&plane_idx.to_le_bytes());
+        lumps[9].extend_from_slice(&0u32.to_le_bytes());
+        lumps[9].extend_from_slice(&0u32.to_le_bytes());
+    }
+
+    // Lump 10: vertices (80 bytes each: 4 corners of a horizontal quad at z_units)
+    // Quake 3 / JA planar indices are wound CW from above so asset_ja flips them to CCW.
+    let corners = [
+        ([-128.0f32, -128.0, z_units], [0.0f32, 0.0]),
+        ([-128.0f32, 128.0, z_units], [0.0f32, 1.0]),
+        ([128.0f32, 128.0, z_units], [1.0f32, 1.0]),
+        ([128.0f32, -128.0, z_units], [1.0f32, 0.0]),
+    ];
+    for (pos, st) in corners {
+        for v in pos {
+            lumps[10].extend_from_slice(&v.to_le_bytes());
+        }
+        for v in st {
+            lumps[10].extend_from_slice(&v.to_le_bytes());
+        }
+        // 4 lightmap_st pairs (32 bytes)
+        for _ in 0..4 {
+            lumps[10].extend_from_slice(&0.5f32.to_le_bytes());
+            lumps[10].extend_from_slice(&0.5f32.to_le_bytes());
+        }
+        // normal (12 bytes)
+        for v in [0.0f32, 0.0, 1.0] {
+            lumps[10].extend_from_slice(&v.to_le_bytes());
+        }
+        // 4 RGBA vertex colours (16 bytes)
+        for _ in 0..4 {
+            lumps[10].extend_from_slice(&[200, 200, 200, 255]);
+        }
+    }
+
+    // Lump 11: indices (6 u32s = 2 triangles, CW from above)
+    for idx in [0u32, 1, 2, 0, 2, 3] {
+        lumps[11].extend_from_slice(&idx.to_le_bytes());
+    }
+
+    // Lump 13: surfaces (148 bytes)
+    let mut surf = vec![0u8; 148];
+    surf[0..4].copy_from_slice(&0u32.to_le_bytes()); // shader 0
+    surf[4..8].copy_from_slice(&(-1i32).to_le_bytes()); // fog
+    surf[8..12].copy_from_slice(&1i32.to_le_bytes()); // SurfaceKind::Planar
+    surf[12..16].copy_from_slice(&0i32.to_le_bytes()); // first_vertex
+    surf[16..20].copy_from_slice(&4i32.to_le_bytes()); // vertex_count
+    surf[20..24].copy_from_slice(&0i32.to_le_bytes()); // first_index
+    surf[24..28].copy_from_slice(&6i32.to_le_bytes()); // index_count
+    // lightmap styles/bytes: 2 * 4 = 8 bytes at 28..36 (all 0)
+    // lightmap numbers: 4 i32s at 36..52 -> [0, -1, -1, -1]
+    surf[36..40].copy_from_slice(&0i32.to_le_bytes());
+    for slot in 1..4 {
+        surf[36 + slot * 4..40 + slot * 4].copy_from_slice(&(-1i32).to_le_bytes());
+    }
+    lumps[13] = surf;
+
+    // Lump 14: 1 lightmap (128 * 128 * 3 bytes)
+    lumps[14] = vec![160u8; 128 * 128 * 3];
+
+    // Assemble RBSP v1 header (8 + 18 * 8 = 152 bytes) + lump payloads.
+    let header_len = 8 + 18 * 8;
+    let mut out = vec![0u8; header_len];
+    out[..4].copy_from_slice(b"RBSP");
+    out[4..8].copy_from_slice(&1i32.to_le_bytes());
+    for (index, data) in lumps.iter().enumerate() {
+        let offset = out.len() as i32;
+        let len = data.len() as i32;
+        let at = 8 + index * 8;
+        out[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+        out[at + 4..at + 8].copy_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(data);
+    }
+    out
+}
+
+/// Builds a synthetic Jedi Academy root folder holding `maps/test_wall.bsp`,
+/// a shader file, and its TGA texture.
+fn synthetic_ja_root(
+    scratch: &Scratch,
+    name: &str,
+    shader_text: &str,
+    tex_rgba: [u8; 4],
+    bsp_bytes: &[u8],
+) -> PathBuf {
+    let tga = solid_tga(4, 4, tex_rgba);
+    scratch.folder(
+        name,
+        &[
+            ("base/maps/test_wall.bsp", bsp_bytes),
+            ("base/shaders/test.shader", shader_text.as_bytes()),
+            ("base/textures/test/wall.tga", &tga),
+        ],
+    )
+}
+
+/// A `CutFile` cutting the whole synthetic room (`hall`) out of
+/// `maps/test_wall.bsp`.
+fn synthetic_ja_cut(bsp_bytes: &[u8]) -> CutFile {
+    let cut = CutFile {
+        level: "maps/test_wall.bsp".to_string(),
+        digest: ja::level_digest(bsp_bytes),
+        rest: "rest".to_string(),
+        rooms: vec!["hall".to_string()],
+        cuts: vec![Cut {
+            room: "hall".to_string(),
+            points: vec![
+                [-5.0, -5.0, -1.0],
+                [5.0, -5.0, -1.0],
+                [5.0, 5.0, -1.0],
+                [-5.0, 5.0, -1.0],
+            ],
+            up: 10.0,
+            down: 5.0,
+            margin: 0.2,
+        }],
+    };
+    cut.check().expect("synthetic cut valid");
+    cut
+}
+
+/// A `MapFile` with the given rooms.
+fn map_recipe(module: &str, rooms: Vec<MapRoom>) -> MapFile {
+    let map = MapFile {
+        module: module.to_string(),
+        title: "Test Map".to_string(),
+        base: "danm13".to_string(),
+        entry: [1.0, 2.0, 0.0],
+        entry_facing: 90.0,
+        module_scripts: BTreeMap::from([("Mod_OnModLoad".to_string(), "my_onload".to_string())]),
+        ja_sky: None,
+        rooms,
+    };
+    map.check().expect("map recipe valid");
+    map
+}
+
+fn kotor_room(model: &str, position: [f32; 3], yaw: f32) -> MapRoom {
+    MapRoom {
+        source: RoomSource::Kotor {
+            model: model.to_string(),
+        },
+        from: [0.0, 0.0, 0.0],
+        position,
+        yaw,
+        dry: false,
+    }
+}
+
+fn ja_room(level: &str, room: &str, position: [f32; 3], yaw: f32) -> MapRoom {
+    MapRoom {
+        source: RoomSource::Ja {
+            level: level.to_string(),
+            room: room.to_string(),
+        },
+        from: [0.0, 0.0, 0.0],
+        position,
+        yaw,
+        dry: true,
+    }
+}
+
+#[test]
+fn provider_lists_modules_and_mounts_at_mod_rank() {
+    let scratch = Scratch::new("provider-rank");
+    let install_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
+    let mod_folder = scratch.folder(
+        "folder-mod",
+        &[
+            (
+                "modules/folder_mod.mod",
+                &write_erf(ErfKind::Mod, &[]).unwrap(),
+            ),
+            ("override/new_map.git", b"GIT_OVERRIDE_BYTES"),
+            ("override/new_map_01.wok", b"WOK_OVERRIDE_BYTES"),
+        ],
+    );
+    let archive_src = scratch.folder(
+        "archive-mod-src",
+        &[
+            (
+                "mod.toml",
+                br#"
+[mod]
+id = "packed-mod"
+name = "Packed Mod"
+version = "1.0.0"
+game = "k1"
+engine_api = "0.4"
+
+[capabilities]
+assets = true
+"#,
+            ),
+            (
+                "modules/packed_mod.mod",
+                &write_erf(ErfKind::Mod, &[]).unwrap(),
+            ),
+        ],
+    );
+    let archive_path = scratch.path().join("packed-mod.kjkmod");
+    fs::write(
+        &archive_path,
+        KjkmArchive::pack_dir(&archive_src, Compression::Store).unwrap(),
+    )
+    .unwrap();
+
+    let index = DirIndex::build(&install_root).unwrap();
+    let profile = Profile {
+        schema_version: 1,
+        name: "provider-test".into(),
+        game: Game::Kotor1,
+        rules_override: None,
+        layers: vec![
+            ProfileLayer {
+                name: "base".into(),
+                kind: LayerKind::Install,
+                enabled: true,
+                path: None,
+                namespace: None,
+            },
+            ProfileLayer {
+                name: "folder-mod".into(),
+                kind: LayerKind::ModFolder,
+                enabled: true,
+                path: Some(mod_folder),
+                namespace: None,
+            },
+            ProfileLayer {
+                name: "packed-mod".into(),
+                kind: LayerKind::KjkMod,
+                enabled: true,
+                path: Some(archive_path),
+                namespace: None,
+            },
+        ],
+    };
+    let mount = ProfileMount::stage(profile, None, &install_root, None).unwrap();
+    let base = Resolver::base_with_profile(Game::Kotor1, &index, TextureQuality::High, &mount)
+        .expect("base resolver");
+
+    let recipe = map_recipe(
+        "new_map",
+        vec![
+            kotor_room("m13aa_01a", [10.0, 0.0, 0.0], 0.0),
+            kotor_room("m13aa_02a", [20.0, 0.0, 0.0], 90.0),
+        ],
+    );
+    let provider = Arc::new(MapProvider::new(
+        Game::Kotor1,
+        &index,
+        TextureQuality::High,
+        BTreeMap::from([("new_map".to_string(), recipe)]),
+        BTreeMap::new(),
+        None,
+        Some(scratch.store("store")),
+    ));
+    let base = base.with_provider(Arc::clone(&provider) as Arc<dyn vfs::ResourceProvider>);
+
+    // `all_modules` lists install, folder, archive and recipe modules together.
+    let modules = base.all_modules();
+    assert_eq!(
+        modules,
+        vec!["danm13", "folder_mod", "new_map", "packed_mod"]
+    );
+    assert!(base.has_module(&index, "new_map"));
+
+    // Mounting `new_map` serves IFO, LYT, VIS and room files at Rank::Erf2.
+    let mod_res = base
+        .with_module(&index, "new_map")
+        .expect("with_module opens recipe map");
+
+    let ifo_found = mod_res.find("module", ResType::IFO).expect("module.ifo");
+    assert_eq!(ifo_found.layer.rank, Rank::Erf2);
+    let ifo = Gff::parse(&ifo_found.location.read().unwrap()).expect("IFO parses");
+    assert_eq!(
+        ifo.root.resref("Mod_Entry_Area").as_deref(),
+        Some("new_map")
+    );
+    assert_eq!(
+        ifo.root.resref("Mod_OnModLoad").as_deref(),
+        Some("my_onload")
+    );
+
+    let lyt_found = mod_res.find("new_map", ResType::LYT).expect("new_map.lyt");
+    assert_eq!(lyt_found.layer.rank, Rank::Erf2);
+    let lyt = Layout::parse(&lyt_found.location.read().unwrap()).expect("LYT parses");
+    assert_eq!(lyt.rooms.len(), 2);
+    assert_eq!(lyt.rooms[0].model, "new_map_01");
+    assert_eq!(lyt.rooms[0].position, [10.0, 0.0, 0.0]);
+    assert_eq!(lyt.rooms[1].model, "new_map_02");
+    assert_eq!(lyt.rooms[1].position, [20.0, 0.0, 0.0]);
+
+    let vis_found = mod_res.find("new_map", ResType::VIS).expect("new_map.vis");
+    assert_eq!(vis_found.layer.rank, Rank::Erf2);
+    let vis = Visibility::parse(&vis_found.location.read().unwrap());
+    assert_eq!(vis.rooms.len(), 2);
+
+    // Room 1 MDL is served from provider at Rank::Erf2.
+    let mdl_found = mod_res
+        .find("new_map_01", ResType::MDL)
+        .expect("new_map_01.mdl");
+    assert_eq!(mdl_found.layer.rank, Rank::Erf2);
+    let mdx_bytes = mod_res
+        .read("new_map_01", ResType::MDX)
+        .expect("new_map_01.mdx");
+    let parsed_mdl =
+        Model::parse(&mdl_found.location.read().unwrap(), &mdx_bytes).expect("MDL parses");
+    assert_eq!(parsed_mdl.name, "new_map_01");
+
+    // Mod `override/` (Rank::Directory) beats the provider (Rank::Erf2) just
+    // as it beats a `.mod` archive, and the provider sits in `shadowed`.
+    let wok_found = mod_res
+        .find("new_map_01", ResType::WOK)
+        .expect("new_map_01.wok");
+    assert_eq!(wok_found.layer.rank, Rank::Directory);
+    assert_eq!(wok_found.location.read().unwrap(), b"WOK_OVERRIDE_BYTES");
+    assert_eq!(wok_found.shadowed.len(), 1);
+    assert_eq!(wok_found.shadowed[0].0.rank, Rank::Erf2);
+
+    // Authored `.git` in mod `override/` resolves cleanly alongside the recipe.
+    assert_eq!(
+        mod_res.read("new_map", ResType::GIT).as_deref(),
+        Some(&b"GIT_OVERRIDE_BYTES"[..])
+    );
+}
+
+#[test]
+fn provider_builds_rooms_lazily() {
+    let scratch = Scratch::new("lazy");
+    let kotor_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
+    let bsp = synthetic_ja_bsp("textures/test/wall", 0.0);
+    let ja_root = synthetic_ja_root(
+        &scratch,
+        "ja",
+        "textures/test/wall\n{\n  {\n    map textures/test/wall.tga\n  }\n}\n",
+        [180, 120, 90, 255],
+        &bsp,
+    );
+    let cut = synthetic_ja_cut(&bsp);
+
+    let recipe = map_recipe(
+        "lazy_map",
+        vec![
+            kotor_room("m13aa_01a", [0.0, 0.0, 0.0], 0.0),
+            ja_room("maps/test_wall.bsp", "hall", [15.0, 0.0, 0.0], 0.0),
+        ],
+    );
+    let index = DirIndex::build(&kotor_root).unwrap();
+    let provider = Arc::new(MapProvider::new(
+        Game::Kotor1,
+        &index,
+        TextureQuality::High,
+        BTreeMap::from([("lazy_map".to_string(), recipe)]),
+        BTreeMap::from([("test_wall".to_string(), cut)]),
+        Some(JaInstall::Root(ja_root)),
+        Some(scratch.store("store")),
+    ));
+    let base = Resolver::base(Game::Kotor1, &index, TextureQuality::High)
+        .unwrap()
+        .with_provider(Arc::clone(&provider) as Arc<dyn vfs::ResourceProvider>);
+
+    // Construction, module listing, `module_owners`, mounting, and reading
+    // IFO/LYT/VIS must build ZERO rooms.
+    assert_eq!(provider.stats().rooms_loaded(), 0);
+    assert!(base.all_modules().contains(&"lazy_map".to_string()));
+    assert!(base.has_module(&index, "lazy_map"));
+    let _ = base.module_owners(&index, ResType::UTI);
+    assert_eq!(provider.stats().rooms_loaded(), 0);
+
+    let mod_res = base.with_module(&index, "lazy_map").unwrap();
+    assert_eq!(provider.stats().rooms_loaded(), 0);
+    assert_eq!(provider.stats().meta_built, 0);
+
+    assert!(mod_res.read("module", ResType::IFO).is_some());
+    assert!(mod_res.read("lazy_map", ResType::LYT).is_some());
+    assert!(mod_res.read("lazy_map", ResType::VIS).is_some());
+    assert_eq!(provider.stats().meta_built, 1);
+    assert_eq!(provider.stats().rooms_loaded(), 0);
+
+    // Asking for room 0 builds ONLY room 0 (the KOTOR room); the JA room
+    // (room 1) stays unbuilt.
+    assert!(mod_res.read("lazy_map_01", ResType::MDL).is_some());
+    assert_eq!(provider.stats().rooms_loaded(), 1);
+    assert_eq!(provider.stats().cache_misses, 1);
+
+    // Reading another file of room 0 does not rebuild room 0 or touch room 1.
+    assert!(mod_res.read("lazy_map_01", ResType::WOK).is_some());
+    assert_eq!(provider.stats().rooms_loaded(), 1);
+
+    // Asking for room 1 now builds the JA room.
+    assert!(mod_res.read("lazy_map_02", ResType::MDL).is_some());
+    assert_eq!(provider.stats().rooms_loaded(), 2);
+    assert_eq!(provider.stats().cache_misses, 2);
+}
+
+#[test]
+fn store_caches_rooms_by_version_digest_and_game() {
+    let scratch = Scratch::new("cache");
+    let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
+    let tsl_root = synthetic_kotor_install(&scratch, "tsl", Game::Kotor2);
+    let k1_index = DirIndex::build(&k1_root).unwrap();
+    let tsl_index = DirIndex::build(&tsl_root).unwrap();
+    let store = scratch.store("shared-store");
+
+    let shader = "textures/test/wall\n{\n  {\n    map textures/test/wall.tga\n  }\n}\n";
+    let bsp_v1 = synthetic_ja_bsp("textures/test/wall", 0.0);
+    let ja_root_v1 = synthetic_ja_root(&scratch, "ja-v1", shader, [100, 150, 200, 255], &bsp_v1);
+    let cut_v1 = synthetic_ja_cut(&bsp_v1);
+
+    let recipe = map_recipe(
+        "cache_map",
+        vec![
+            kotor_room("m13aa_01a", [0.0, 0.0, 0.0], 0.0),
+            ja_room("maps/test_wall.bsp", "hall", [12.0, 0.0, 0.0], 0.0),
+        ],
+    );
+
+    let open = |game: Game,
+                index: &DirIndex,
+                ja_root: &Path,
+                cut: &CutFile,
+                version: u32|
+     -> (Arc<MapProvider>, Resolver) {
+        let provider = Arc::new(
+            MapProvider::new(
+                game,
+                index,
+                TextureQuality::High,
+                BTreeMap::from([("cache_map".to_string(), recipe.clone())]),
+                BTreeMap::from([("test_wall".to_string(), cut.clone())]),
+                Some(JaInstall::Root(ja_root.to_path_buf())),
+                Some(store.clone()),
+            )
+            .with_builder_version(version),
+        );
+        let res = Resolver::base(game, index, TextureQuality::High)
+            .unwrap()
+            .with_provider(Arc::clone(&provider) as Arc<dyn vfs::ResourceProvider>)
+            .with_module(index, "cache_map")
+            .unwrap();
+        (provider, res)
+    };
+
+    // 1. First load on K1 misses the store for both rooms.
+    let (p1, r1) = open(
+        Game::Kotor1,
+        &k1_index,
+        &ja_root_v1,
+        &cut_v1,
+        BUILDER_VERSION,
+    );
+    let first_kotor = r1.read("cache_map_01", ResType::MDL).unwrap();
+    let first_ja = r1.read("cache_map_02", ResType::MDL).unwrap();
+    assert_eq!(p1.stats().cache_misses, 2);
+    assert_eq!(p1.stats().cache_hits, 0);
+
+    // 2. Second load on K1 with a fresh MapProvider hits the store for both
+    //    rooms and serves identical bytes.
+    let (p2, r2) = open(
+        Game::Kotor1,
+        &k1_index,
+        &ja_root_v1,
+        &cut_v1,
+        BUILDER_VERSION,
+    );
+    assert_eq!(r2.read("cache_map_01", ResType::MDL).unwrap(), first_kotor);
+    assert_eq!(r2.read("cache_map_02", ResType::MDL).unwrap(), first_ja);
+    assert_eq!(p2.stats().cache_hits, 2);
+    assert_eq!(p2.stats().cache_misses, 0);
+
+    // 3. Raising BUILDER_VERSION invalidates the cache and rebuilds.
+    let (p3, r3) = open(
+        Game::Kotor1,
+        &k1_index,
+        &ja_root_v1,
+        &cut_v1,
+        BUILDER_VERSION + 1,
+    );
+    assert!(r3.read("cache_map_01", ResType::MDL).is_some());
+    assert!(r3.read("cache_map_02", ResType::MDL).is_some());
+    assert_eq!(p3.stats().cache_misses, 2);
+    assert_eq!(p3.stats().cache_hits, 0);
+
+    // 4. K1 and TSL never collide in the store (finding 79): TSL misses first,
+    //    then hits its own entry.
+    let (p_tsl_1, r_tsl_1) = open(
+        Game::Kotor2,
+        &tsl_index,
+        &ja_root_v1,
+        &cut_v1,
+        BUILDER_VERSION,
+    );
+    assert!(r_tsl_1.read("cache_map_01", ResType::MDL).is_some());
+    assert!(r_tsl_1.read("cache_map_02", ResType::MDL).is_some());
+    assert_eq!(p_tsl_1.stats().cache_misses, 2);
+    assert_eq!(p_tsl_1.stats().cache_hits, 0);
+
+    let (p_tsl_2, r_tsl_2) = open(
+        Game::Kotor2,
+        &tsl_index,
+        &ja_root_v1,
+        &cut_v1,
+        BUILDER_VERSION,
+    );
+    assert!(r_tsl_2.read("cache_map_01", ResType::MDL).is_some());
+    assert!(r_tsl_2.read("cache_map_02", ResType::MDL).is_some());
+    assert_eq!(p_tsl_2.stats().cache_hits, 2);
+    assert_eq!(p_tsl_2.stats().cache_misses, 0);
+
+    // 5. Changing the JA level bytes with an updated cut digest misses and
+    //    rebuilds the JA room while the KOTOR room still hits.
+    let bsp_v2 = synthetic_ja_bsp("textures/test/wall", 32.0);
+    let ja_root_v2 = synthetic_ja_root(&scratch, "ja-v2", shader, [100, 150, 200, 255], &bsp_v2);
+    let cut_v2 = synthetic_ja_cut(&bsp_v2);
+    assert_ne!(cut_v1.digest, cut_v2.digest);
+
+    let (p_v2, r_v2) = open(
+        Game::Kotor1,
+        &k1_index,
+        &ja_root_v2,
+        &cut_v2,
+        BUILDER_VERSION,
+    );
+    assert!(r_v2.read("cache_map_01", ResType::MDL).is_some());
+    assert!(r_v2.read("cache_map_02", ResType::MDL).is_some());
+    assert_eq!(p_v2.stats().cache_hits, 1);
+    assert_eq!(p_v2.stats().cache_misses, 1);
+
+    // 6. Installing a different JA level WITHOUT updating the cut is refused
+    //    with a message naming the level, even though `store` has a cached
+    //    entry for `cut_v1`!
+    let (p_bad, r_bad) = open(
+        Game::Kotor1,
+        &k1_index,
+        &ja_root_v2,
+        &cut_v1,
+        BUILDER_VERSION,
+    );
+    assert!(r_bad.read("cache_map_02", ResType::MDL).is_none());
+    let problems = r_bad.provider_problems();
+    assert_eq!(problems.len(), 1);
+    assert!(
+        problems[0].problem.contains("maps/test_wall.bsp"),
+        "expected error naming level, got: {}",
+        problems[0].problem
+    );
+    let digest_errors = p_bad.check_ja_digests();
+    assert_eq!(digest_errors.len(), 1);
+    assert!(digest_errors[0].contains("maps/test_wall.bsp"));
+}
+
+#[test]
+fn stock_kotor_rooms_ignore_override_workshop_and_mods() {
+    let scratch = Scratch::new("stock-only");
+    let install_root = synthetic_kotor_install(&scratch, "tsl", Game::Kotor2);
+
+    // Poison `override/` with modified room geometry (z = 99.0) and lightmap.
+    let (bad_mdl, bad_mdx) = synthetic_room_model("m13aa_01a", 99.0, "dan_wall", "m13aa_01a_lm0");
+    let bad_wok = synthetic_walkmesh(99.0);
+    let bad_lm = solid_tga(4, 4, [255, 0, 0, 255]);
+    fs::create_dir_all(install_root.join("override")).unwrap();
+    fs::write(install_root.join("override/m13aa_01a.mdl"), &bad_mdl).unwrap();
+    fs::write(install_root.join("override/m13aa_01a.mdx"), &bad_mdx).unwrap();
+    fs::write(install_root.join("override/m13aa_01a.wok"), &bad_wok).unwrap();
+    fs::write(install_root.join("override/m13aa_01a_lm0.tga"), &bad_lm).unwrap();
+
+    // Poison a Steam Workshop item with another modified copy.
+    let ws_root = scratch.folder(
+        "ws-12345",
+        &[
+            ("override/m13aa_01a.mdl", &bad_mdl),
+            ("override/m13aa_01a.wok", &bad_wok),
+            ("override/m13aa_01a_lm0.tga", &bad_lm),
+        ],
+    );
+    let ws_index = DirIndex::build(&ws_root).unwrap();
+
+    // Poison an active profile mod folder with another modified copy.
+    let mod_root = scratch.folder(
+        "room-override-mod",
+        &[
+            ("override/m13aa_01a.mdl", &bad_mdl),
+            ("override/m13aa_01a.wok", &bad_wok),
+            ("override/m13aa_01a_lm0.tga", &bad_lm),
+        ],
+    );
+
+    let index = DirIndex::build(&install_root)
+        .unwrap()
+        .with_workshop(vec![WorkshopFolder {
+            id: 12345,
+            files: ws_index,
+        }]);
+
+    let profile = Profile {
+        schema_version: 1,
+        name: "modded".into(),
+        game: Game::Kotor2,
+        rules_override: None,
+        layers: vec![
+            ProfileLayer {
+                name: "base".into(),
+                kind: LayerKind::Install,
+                enabled: true,
+                path: None,
+                namespace: None,
+            },
+            ProfileLayer {
+                name: "override".into(),
+                kind: LayerKind::Override,
+                enabled: true,
+                path: None,
+                namespace: None,
+            },
+            ProfileLayer {
+                name: "workshop".into(),
+                kind: LayerKind::Workshop,
+                enabled: true,
+                path: None,
+                namespace: None,
+            },
+            ProfileLayer {
+                name: "room-override-mod".into(),
+                kind: LayerKind::ModFolder,
+                enabled: true,
+                path: Some(mod_root),
+                namespace: None,
+            },
+        ],
+    };
+    let mount = ProfileMount::stage(profile, None, &install_root, None).unwrap();
+
+    // Sanity check: the player's modded resolver DOES see the overridden room.
+    let modded_base =
+        Resolver::base_with_profile(Game::Kotor2, &index, TextureQuality::High, &mount).unwrap();
+    let modded_wok =
+        Walkmesh::parse(&modded_base.read("m13aa_01a", ResType::WOK).unwrap()).unwrap();
+    assert_eq!(modded_wok.vertices[0][2], 99.0);
+
+    // Place `m13aa_01a` twice so room 2 has `own_light = true` and copies its
+    // lightmap under `lm<14hex>`.
+    let recipe = map_recipe(
+        "stock_map",
+        vec![
+            kotor_room("m13aa_01a", [0.0, 0.0, 0.0], 0.0),
+            kotor_room("m13aa_01a", [10.0, 0.0, 0.0], 0.0),
+        ],
+    );
+    let provider = Arc::new(MapProvider::new(
+        Game::Kotor2,
+        &index,
+        TextureQuality::High,
+        BTreeMap::from([("stock_map".to_string(), recipe)]),
+        BTreeMap::new(),
+        None,
+        Some(scratch.store("store")),
+    ));
+    let mod_res = modded_base
+        .with_provider(provider)
+        .with_module(&index, "stock_map")
+        .unwrap();
+
+    // Both built rooms' walkmeshes come from stock z = 1.0 (NOT z = 99.0).
+    let built_wok_1 =
+        Walkmesh::parse(&mod_res.read("stock_map_01", ResType::WOK).unwrap()).unwrap();
+    let built_wok_2 =
+        Walkmesh::parse(&mod_res.read("stock_map_02", ResType::WOK).unwrap()).unwrap();
+    assert_eq!(built_wok_1.vertices[0][2], 1.0);
+    assert_eq!(built_wok_2.vertices[0][2], 1.0);
+    assert_eq!(built_wok_2.vertices[0][0], 10.0);
+
+    // Room 2's relit lightmap copy comes from the stock TGA ([20, 40, 60, 255]),
+    // NOT the red override TGA ([255, 0, 0, 255]).
+    let own_lm_name = kotor::own_lightmap("stock_map_02", "m13aa_01a_lm0");
+    let lm_bytes = mod_res
+        .read(&own_lm_name, ResType::TGA)
+        .expect("copied lightmap resolves");
+    let expected_stock_lm = solid_tga(4, 4, [20, 40, 60, 255]);
+    assert_eq!(lm_bytes, expected_stock_lm);
+}
+
+#[test]
+fn opaque_ja_walls_stay_opaque_finding_13() {
+    // Table check on `encode_tga` + `Texture::parse_tga`.
+    let cases = [
+        ("opaque reflection-masked wall", false, 64u8, 255u8, false),
+        ("genuinely transparent wall", true, 64u8, 64u8, true),
+        (
+            "transparent flag with full alpha",
+            true,
+            255u8,
+            255u8,
+            false,
+        ),
+    ];
+    for (label, facts_alpha, input_alpha, expected_alpha, expected_has_alpha) in cases {
+        let tex = TextureIr {
+            width: 2,
+            height: 2,
+            encoding: Encoding::Rgba8,
+            mips: vec![vec![
+                10,
+                20,
+                30,
+                input_alpha,
+                40,
+                50,
+                60,
+                input_alpha,
+                70,
+                80,
+                90,
+                input_alpha,
+                100,
+                110,
+                120,
+                input_alpha,
+            ]],
+            cube: false,
+            frames: 1,
+            facts: TextureFacts {
+                alpha: facts_alpha,
+                ..TextureFacts::default()
+            },
+            faces: Vec::new(),
+            frame_mips: Vec::new(),
+        };
+        let tga = encode_tga(&tex).expect("encode_tga succeeds");
+        let parsed = Texture::parse_tga(&tga).expect("TGA parses back");
+        assert_eq!(
+            parsed.has_alpha(),
+            expected_has_alpha,
+            "{label}: has_alpha mismatch"
+        );
+        // Verify every encoded pixel's alpha byte in the 32-bit BGRA payload.
+        for pixel in tga[18..].as_chunks::<4>().0 {
+            assert_eq!(pixel[3], expected_alpha, "{label}: pixel alpha mismatch");
+        }
+    }
+
+    // End-to-end check through a synthetic JA level with a two-stage
+    // reflection shader (`tcGen environment` followed by `blendFunc blend`),
+    // where `ja_files::textures` marks `facts.alpha = false` even though the
+    // wall TGA has alpha = 80.
+    let scratch = Scratch::new("finding-13");
+    let kotor_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
+    let reflection_shader = "\
+textures/test/wall
+{
+    {
+        map textures/test/wall.tga
+        tcGen environment
+    }
+    {
+        map textures/test/wall.tga
+        blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA
+    }
+}
+";
+    let bsp = synthetic_ja_bsp("textures/test/wall", 0.0);
+    let ja_root = synthetic_ja_root(&scratch, "ja", reflection_shader, [140, 150, 160, 80], &bsp);
+    let cut = synthetic_ja_cut(&bsp);
+
+    let recipe = map_recipe(
+        "opaque_map",
+        vec![ja_room("maps/test_wall.bsp", "hall", [0.0, 0.0, 0.0], 0.0)],
+    );
+    let index = DirIndex::build(&kotor_root).unwrap();
+    let provider = Arc::new(MapProvider::new(
+        Game::Kotor1,
+        &index,
+        TextureQuality::High,
+        BTreeMap::from([("opaque_map".to_string(), recipe)]),
+        BTreeMap::from([("test_wall".to_string(), cut)]),
+        Some(JaInstall::Root(ja_root)),
+        Some(scratch.store("store")),
+    ));
+    let mod_res = Resolver::base(Game::Kotor1, &index, TextureQuality::High)
+        .unwrap()
+        .with_provider(provider)
+        .with_module(&index, "opaque_map")
+        .unwrap();
+
+    // Load the built JA room MDL, find its wall texture name, and verify the
+    // served TGA is opaque (`has_alpha() == false`).
+    let mdl_bytes = mod_res.read("opaque_map_01", ResType::MDL).unwrap();
+    let mdx_bytes = mod_res.read("opaque_map_01", ResType::MDX).unwrap();
+    let model = Model::parse(&mdl_bytes, &mdx_bytes).unwrap();
+    let tex_name = model
+        .nodes()
+        .into_iter()
+        .filter_map(|node| node.mesh.as_ref())
+        .find_map(|mesh| (!mesh.textures[0].is_empty()).then(|| mesh.textures[0].clone()))
+        .expect("JA room mesh names its texture");
+    let parsed_tex = mod_res
+        .read_texture(&tex_name)
+        .expect("JA wall texture resolves")
+        .expect("JA wall texture parses");
+    assert!(
+        !parsed_tex.has_alpha(),
+        "reflection-masked opaque JA wall {tex_name} must not become transparent"
+    );
+}
+
+#[test]
+fn combined_kotor_and_ja_map_and_maps_sim_digest() {
+    let scratch = Scratch::new("combined");
+    let kotor_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
+    let shader = "textures/test/wall\n{\n  {\n    map textures/test/wall.tga\n  }\n}\n";
+    let bsp = synthetic_ja_bsp("textures/test/wall", 0.0);
+    let ja_root = synthetic_ja_root(&scratch, "ja", shader, [120, 140, 160, 255], &bsp);
+    let cut = synthetic_ja_cut(&bsp);
+
+    // Recipe combining 2 KOTOR rooms (same source twice -> second gets own
+    // lightmaps) and 1 Jedi Academy room (rotated 90 degrees).
+    let recipe = map_recipe(
+        "combo_map",
+        vec![
+            kotor_room("m13aa_01a", [0.0, 0.0, 0.0], 0.0),
+            kotor_room("m13aa_01a", [10.0, 0.0, 0.0], 90.0),
+            ja_room("maps/test_wall.bsp", "hall", [25.0, 0.0, 0.0], 90.0),
+        ],
+    );
+    let maps = BTreeMap::from([("combo_map".to_string(), recipe.clone())]);
+    let cuts = BTreeMap::from([("test_wall".to_string(), cut.clone())]);
+
+    // Check `maps_sim_digest` helpers for M2c part 2.
+    assert_eq!(
+        maps_sim_digest(&BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new()),
+        None
+    );
+    let ja_stack = ja_files::stack_from_root(&ja_root).unwrap();
+    let files = ja_files::Files::with_store(&ja_stack, None);
+    let verified = check_ja_cut_digest(&files, &cut).expect("cut digest verifies");
+    let collected = collect_ja_level_digests(&files, &maps, &cuts).expect("digests collect");
+    assert_eq!(
+        collected.get("maps/test_wall.bsp").map(String::as_str),
+        Some(verified.as_str())
+    );
+
+    let base_digest = maps_sim_digest(&maps, &cuts, &collected).expect("non-empty digest");
+
+    // Changing `ja_sky` leaves `maps_sim_digest` unchanged.
+    let mut sky_recipe = recipe.clone();
+    sky_recipe.ja_sky = Some("textures/skies/hoth".to_string());
+    let sky_maps = BTreeMap::from([("combo_map".to_string(), sky_recipe)]);
+    assert_eq!(
+        maps_sim_digest(&sky_maps, &cuts, &collected),
+        Some(base_digest)
+    );
+
+    // Moving a room changes `maps_sim_digest`.
+    let mut moved_recipe = recipe;
+    moved_recipe.rooms[0].position[0] += 1.0;
+    let moved_maps = BTreeMap::from([("combo_map".to_string(), moved_recipe)]);
+    assert_ne!(
+        maps_sim_digest(&moved_maps, &cuts, &collected),
+        Some(base_digest)
+    );
+
+    // Changing the JA level digest changes `maps_sim_digest`.
+    let other_digests = BTreeMap::from([("maps/test_wall.bsp".to_string(), "f".repeat(64))]);
+    assert_ne!(
+        maps_sim_digest(&maps, &cuts, &other_digests),
+        Some(base_digest)
+    );
+
+    // Build and verify all 3 rooms through Resolver.
+    let index = DirIndex::build(&kotor_root).unwrap();
+    let provider = Arc::new(MapProvider::new(
+        Game::Kotor1,
+        &index,
+        TextureQuality::High,
+        maps,
+        cuts,
+        Some(JaInstall::Root(ja_root)),
+        Some(scratch.store("store")),
+    ));
+    assert!(provider.has_ja_rooms("combo_map"));
+    assert!(!provider.is_ja_room("combo_map", "combo_map_01"));
+    assert!(!provider.is_ja_room("combo_map", "combo_map_02"));
+    assert!(provider.is_ja_room("combo_map", "combo_map_03"));
+
+    let mod_res = Resolver::base(Game::Kotor1, &index, TextureQuality::High)
+        .unwrap()
+        .with_provider(provider)
+        .with_module(&index, "combo_map")
+        .unwrap();
+
+    for room_name in ["combo_map_01", "combo_map_02", "combo_map_03"] {
+        let mdl = mod_res.read(room_name, ResType::MDL).expect("room MDL");
+        let mdx = mod_res.read(room_name, ResType::MDX).expect("room MDX");
+        let parsed = Model::parse(&mdl, &mdx).expect("room MDL parses");
+        assert_eq!(parsed.name, room_name);
+        let wok = mod_res.read(room_name, ResType::WOK).expect("room WOK");
+        let parsed_wok = Walkmesh::parse(&wok).expect("room WOK parses");
+        assert!(!parsed_wok.faces.is_empty(), "{room_name} has floor faces");
+    }
+
+    // Room 3's JA texture and lightmap atlas resolve cleanly.
+    let ja_mdl = Model::parse(
+        &mod_res.read("combo_map_03", ResType::MDL).unwrap(),
+        &mod_res.read("combo_map_03", ResType::MDX).unwrap(),
+    )
+    .unwrap();
+    let ja_mesh = ja_mdl
+        .nodes()
+        .into_iter()
+        .filter_map(|node| node.mesh.as_ref())
+        .next()
+        .expect("JA room has a mesh");
+    assert!(mod_res.read_texture(&ja_mesh.textures[0]).is_some());
+    assert!(mod_res.read_texture(&ja_mesh.textures[1]).is_some());
+    assert!(map_build::whole_lightmap(&ja_mesh.textures[1]));
+}
+
+#[cfg(feature = "rig")]
+#[test]
+fn combined_kotor_and_ja_map_on_real_installs() {
+    let discovery = kjk_game::discover();
+    let Some((game, kotor_install)) = [Game::Kotor1, Game::Kotor2]
+        .into_iter()
+        .find_map(|game| Some((game, discovery.get(game)?)))
+    else {
+        eprintln!("combined_kotor_and_ja_map_on_real_installs: skipped (no KOTOR install)");
+        return;
+    };
+    let Some(ja_install) = discovery.get(Game::JediAcademy) else {
+        eprintln!("combined_kotor_and_ja_map_on_real_installs: skipped (no Jedi Academy install)");
+        return;
+    };
+
+    let kotor_index = DirIndex::of_install(kotor_install).expect("kotor index");
+    let stock_base = Resolver::stock(game, &kotor_index, TextureQuality::High).expect("stock");
+    let stock_index = kotor_index.without_workshop();
+
+    // Pick a real stock KOTOR room model + position from the first module that
+    // has a layout with at least one room in the stock install.
+    let (base_module, room_model, room_from) = Resolver::modules_of_install(&stock_index)
+        .into_iter()
+        .find_map(|module| {
+            let res = stock_base.with_module(&stock_index, &module).ok()?;
+            let ifo = Gff::parse(&res.read("module", ResType::IFO)?).ok()?;
+            let area = ifo.root.resref("Mod_Entry_Area")?;
+            let lyt = Layout::parse(&res.read(&area, ResType::LYT)?).ok()?;
+            let placed = lyt
+                .rooms
+                .into_iter()
+                .find(|placed| res.find(&placed.model, ResType::MDL).is_some())?;
+            Some((module, placed.model, placed.position))
+        })
+        .expect("stock KOTOR install has at least one room");
+
+    // Pick a real Jedi Academy BSP level and cut a room around its player start.
+    let ja_stack = ja_files::stack_from_install(ja_install).expect("ja stack");
+    let files = ja_files::Files::new(&ja_stack);
+    let ja_level = ["maps/t1_sour.bsp", "maps/yavin1b.bsp"]
+        .into_iter()
+        .find(|path| files.contains(path))
+        .map(str::to_string)
+        .or_else(|| {
+            files
+                .names()
+                .find(|name| name.starts_with("maps/") && name.ends_with(".bsp"))
+                .map(str::to_string)
+        })
+        .expect("JA install has at least one BSP");
+    let bsp_bytes = files.read(&ja_level).expect("read JA BSP");
+    let bsp = fmt_ja::bsp::parse(&bsp_bytes).expect("parse JA BSP");
+    let center = bsp
+        .models
+        .first()
+        .map(|world| {
+            std::array::from_fn(|axis| 0.5 * (world.min[axis] + world.max[axis]) * collision::UNIT)
+        })
+        .unwrap_or([0.0; 3]);
+    let cut = CutFile {
+        level: ja_level.clone(),
+        digest: ja::level_digest(&bsp_bytes),
+        rest: "rest".to_string(),
+        rooms: vec!["slice".to_string()],
+        cuts: vec![Cut {
+            room: "slice".to_string(),
+            points: vec![
+                [center[0] - 8.0, center[1] - 8.0, center[2] - 4.0],
+                [center[0] + 8.0, center[1] - 8.0, center[2] - 4.0],
+                [center[0] + 8.0, center[1] + 8.0, center[2] - 4.0],
+                [center[0] - 8.0, center[1] + 8.0, center[2] - 4.0],
+            ],
+            up: 16.0,
+            down: 8.0,
+            margin: 0.2,
+        }],
+    };
+    cut.check().expect("real JA cut valid");
+
+    let recipe = MapFile {
+        module: "real_combo".to_string(),
+        title: "Real Combo".to_string(),
+        base: base_module,
+        entry: [0.0, 0.0, 0.0],
+        entry_facing: 0.0,
+        module_scripts: BTreeMap::new(),
+        ja_sky: None,
+        rooms: vec![
+            MapRoom {
+                source: RoomSource::Kotor { model: room_model },
+                from: room_from,
+                position: [0.0, 0.0, 0.0],
+                yaw: 0.0,
+                dry: false,
+            },
+            MapRoom {
+                source: RoomSource::Ja {
+                    level: ja_level.clone(),
+                    room: "slice".to_string(),
+                },
+                from: center,
+                position: [50.0, 0.0, 0.0],
+                yaw: 0.0,
+                dry: true,
+            },
+        ],
+    };
+    recipe.check().expect("real recipe valid");
+
+    let scratch = Scratch::new("real-combo");
+    let store = scratch.store("store");
+
+    let build_provider = || {
+        Arc::new(MapProvider::new(
+            game,
+            &kotor_index,
+            TextureQuality::High,
+            BTreeMap::from([("real_combo".to_string(), recipe.clone())]),
+            BTreeMap::from([(level_data::cut::file_stem(&ja_level), cut.clone())]),
+            Some(JaInstall::Install(ja_install.clone())),
+            Some(store.clone()),
+        ))
+    };
+
+    let p1 = build_provider();
+    let mod_res = Resolver::base(game, &kotor_index, TextureQuality::High)
+        .unwrap()
+        .with_provider(Arc::clone(&p1) as Arc<dyn vfs::ResourceProvider>)
+        .with_module(&kotor_index, "real_combo")
+        .unwrap();
+
+    // Lazy before any room file is requested.
+    assert!(mod_res.read("module", ResType::IFO).is_some());
+    assert_eq!(p1.stats().rooms_loaded(), 0);
+
+    // Room 1 (KOTOR) builds cleanly without touching JA.
+    let k_mdl = Model::parse(
+        &mod_res.read("real_combo_01", ResType::MDL).unwrap(),
+        &mod_res
+            .read("real_combo_01", ResType::MDX)
+            .unwrap_or_else(Vec::new),
+    )
+    .unwrap();
+    assert_eq!(k_mdl.name, "real_combo_01");
+    assert_eq!(p1.stats().rooms_loaded(), 1);
+
+    // Room 2 (real JA cut) builds cleanly and its light grid samples.
+    let j_mdl = Model::parse(
+        &mod_res.read("real_combo_02", ResType::MDL).unwrap(),
+        &mod_res.read("real_combo_02", ResType::MDX).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(j_mdl.name, "real_combo_02");
+    assert_eq!(p1.stats().rooms_loaded(), 2);
+    assert!(
+        p1.grid_light("real_combo", "real_combo_02", [50.0, 0.0, 0.0])
+            .is_some()
+    );
+
+    // Second load with a fresh MapProvider hits the store for both rooms.
+    let p2 = build_provider();
+    let mod_res_2 = Resolver::base(game, &kotor_index, TextureQuality::High)
+        .unwrap()
+        .with_provider(Arc::clone(&p2) as Arc<dyn vfs::ResourceProvider>)
+        .with_module(&kotor_index, "real_combo")
+        .unwrap();
+    assert!(mod_res_2.read("real_combo_01", ResType::MDL).is_some());
+    assert!(mod_res_2.read("real_combo_02", ResType::MDL).is_some());
+    assert_eq!(p2.stats().cache_hits, 2);
+    assert_eq!(p2.stats().cache_misses, 0);
+}

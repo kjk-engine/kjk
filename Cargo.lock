@@ -299,6 +299,7 @@ dependencies = [
  "level_data",
  "loose",
  "loose_wear",
+ "map_build",
  "mod_abi",
  "net",
  "original_find",

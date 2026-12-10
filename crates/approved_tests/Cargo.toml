@@ -30,6 +30,7 @@ glam.workspace = true
 level_data.workspace = true
 loose = { workspace = true, features = ["probes"] }
 loose_wear.workspace = true
+map_build.workspace = true
 mod_abi.workspace = true
 net = { workspace = true, features = ["probes"] }
 original_find.workspace = true
