@@ -429,6 +429,8 @@ pub fn run(discovery: &Discovery, game: &str, only: Option<&str>) -> ExitCode {
                 install_modules: Default::default(),
                 power_shapes: Default::default(),
                 saber_styles: Default::default(),
+                provider: None,
+                mounted_providers: Vec::new(),
             };
             own.layers.retain(|layer| !layer.resources.is_empty());
             add(&own, &format!("{module}/"));

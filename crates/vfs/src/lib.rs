@@ -13,6 +13,7 @@ pub mod mod_layer;
 #[cfg(feature = "probes")]
 pub mod probes;
 pub mod profile;
+pub mod provider;
 pub mod resolver;
 pub mod rows;
 mod sim_files;
@@ -22,6 +23,7 @@ pub use discover::{
     Discovery, Install, JA_MOD_VAR, MAX_WORKSHOP_ITEMS, MovieDuels, Refusal, Source, Store,
     WORKSHOP_VAR, WorkshopItem, WorkshopItems, discover, install_at, movie_duels_archive,
 };
+pub use provider::ResourceProvider;
 pub use sim_files::{SimEntry, sim_entry};
 
 /// Whether a lowercased file name is the metadata a file browser leaves in

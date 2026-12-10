@@ -62,6 +62,7 @@ use crate::chitin::Chitin;
 use crate::lent::{LENT, LENT_FILES, Lent};
 use crate::mod_layer::{FileRow, ModFile, ModLayer, dir_files};
 use crate::profile::MountedMod;
+use crate::provider::{ModuleManifest, MountedProvider, ResourceProvider};
 use crate::rows::ROWS;
 use crate::{DirIndex, FileCopy, Game};
 use rules::rows::RowMaps;
@@ -462,6 +463,12 @@ pub struct Resolver {
     /// The lightsaber styles the profile's mods declare (`styles/*.toml`),
     /// in load order; none without a mod that declares any.
     pub saber_styles: Arc<[crate::profile::SaberStyle]>,
+    /// Optional lazy resource provider (such as `map_build`) mounted by
+    /// [`Self::with_module`] at the rank of a `.mod` file ([`Rank::Erf2`]).
+    pub provider: Option<Arc<dyn ResourceProvider>>,
+    /// Provided modules mounted by [`Self::with_module`], each at
+    /// [`Rank::Erf2`].
+    pub mounted_providers: Vec<Arc<MountedProvider>>,
 }
 
 struct ModuleSources<'a> {
@@ -470,6 +477,7 @@ struct ModuleSources<'a> {
     mods: Vec<FileCopy<'a>>,
     overlay_mods: Vec<(String, ModFile<'a>)>,
     overlay_rims: Vec<(String, ModFile<'a>)>,
+    provider_manifest: Option<ModuleManifest>,
 }
 
 /// `dialog.tlk`: where it is, and once read, its strings (`None` when it
@@ -816,6 +824,35 @@ impl Resolver {
         Self::base_with_options(game, index, quality, true, true, Vec::new())
     }
 
+    /// The stock install alone: `chitin.key` and its BIF files, the global RIM
+    /// files, `texturepacks/`, global lips and `patch.erf`, with no
+    /// `override/`, no Steam Workshop items and no mod layers (decision D1).
+    pub fn stock(
+        game: Game,
+        index: &DirIndex,
+        quality: TextureQuality,
+    ) -> Result<Resolver, ResolveError> {
+        let stock_index = index.without_workshop();
+        Self::base_with_options(game, &stock_index, quality, false, false, Vec::new())
+    }
+
+    /// This resolver with `provider` attached as its lazy module resource
+    /// provider. Constructing or attaching a provider builds no rooms.
+    pub fn with_provider(&self, provider: Arc<dyn ResourceProvider>) -> Resolver {
+        let mut resolver = self.clone();
+        resolver.provider = Some(provider);
+        resolver
+    }
+
+    /// Any build problems recorded by lazily mounted providers on this
+    /// resolver.
+    pub fn provider_problems(&self) -> Vec<LayerProblem> {
+        self.mounted_providers
+            .iter()
+            .flat_map(|mounted| mounted.problems())
+            .collect()
+    }
+
     /// Like [`Resolver::base`], configured from a read-only [`crate::profile::ProfileMount`].
     pub fn base_with_profile(
         game: Game,
@@ -940,6 +977,8 @@ impl Resolver {
             install_modules: Resolver::modules_of_install(index).into(),
             power_shapes: Arc::default(),
             saber_styles: Arc::default(),
+            provider: None,
+            mounted_providers: Vec::new(),
         };
 
         let chitin =
@@ -1081,7 +1120,15 @@ impl Resolver {
         let mods = index.copies(&mod_rel);
         let overlay_mods = self.mod_copies(&mod_rel);
         let overlay_rims = self.mod_copies(&rim_rel);
-        if rims.is_empty() && mods.is_empty() && overlay_rims.is_empty() && overlay_mods.is_empty()
+        let provider_manifest = self
+            .provider
+            .as_ref()
+            .and_then(|provider| provider.describe(&module));
+        if rims.is_empty()
+            && mods.is_empty()
+            && overlay_rims.is_empty()
+            && overlay_mods.is_empty()
+            && provider_manifest.is_none()
         {
             return Err(ResolveError::NoSuchModule(module));
         }
@@ -1091,6 +1138,7 @@ impl Resolver {
             mods,
             overlay_mods,
             overlay_rims,
+            provider_manifest,
         })
     }
 
@@ -1122,6 +1170,7 @@ impl Resolver {
             mods,
             overlay_mods,
             overlay_rims,
+            provider_manifest,
         } = self.module_sources(index, module)?;
         let mut resolver = self.clone();
         // The game folder's lips, then each item's, its module's and its
@@ -1145,13 +1194,25 @@ impl Resolver {
             }
         }
         // A `.mod` is the whole module: the games then read none of its
-        // RIMs or its `_dlg.erf` (`CExoResMan::AsyncLoad`).
-        if !mods.is_empty() || !overlay_mods.is_empty() {
+        // RIMs or its `_dlg.erf` (`CExoResMan::AsyncLoad`). A provider's
+        // module mounts at the same `.mod` rank (`Rank::Erf2`, decision D1).
+        if !mods.is_empty() || !overlay_mods.is_empty() || provider_manifest.is_some() {
             for copy in mods {
                 resolver.open_archive(copy.name, copy.path, Rank::Erf2);
             }
             for (name, file) in overlay_mods {
                 resolver.open_mod_archive(name, file, Rank::Erf2);
+            }
+            if let (Some(provider), Some(manifest)) = (&self.provider, provider_manifest) {
+                resolver
+                    .mounted_providers
+                    .retain(|mounted| mounted.module() != manifest.module);
+                resolver
+                    .mounted_providers
+                    .push(Arc::new(MountedProvider::new(
+                        Arc::clone(provider),
+                        manifest,
+                    )));
             }
         } else {
             let dlg_rel = format!("modules/{module}_dlg.erf");
@@ -1577,6 +1638,14 @@ impl Resolver {
                     .filter_map(|(rel, ..)| module_name(rel)),
             );
         }
+        if let Some(provider) = &self.provider {
+            names.extend(
+                provider
+                    .modules()
+                    .into_iter()
+                    .map(|name| name.to_ascii_lowercase()),
+            );
+        }
         names.sort();
         names.dedup();
         names
@@ -1614,6 +1683,13 @@ impl Resolver {
                 for layer in resolver.layers {
                     if seen.insert(layer.name.clone()) {
                         layers.push(layer);
+                    }
+                }
+                for mounted in &resolver.mounted_providers {
+                    for layer in mounted.shared_meta_and_built() {
+                        if seen.insert(layer.name.clone()) {
+                            layers.push(layer);
+                        }
                     }
                 }
             }
@@ -1694,19 +1770,65 @@ impl Resolver {
         resrefs(resref).find_map(|resref| self.find_exact(&resref, restype))
     }
 
-    fn find_exact(&self, resref: &str, restype: ResType) -> Option<Resolved<'_>> {
+    fn find_exact<'a>(&'a self, resref: &str, restype: ResType) -> Option<Resolved<'a>> {
         let key = (resref.to_string(), restype);
-        let mut winner: Option<(&Layer, &Location)> = None;
-        let mut shadowed = Vec::new();
-        for layer in self.layers.iter().rev() {
-            if let Some(location) = layer.resources.get(&key) {
-                if winner.is_none() {
-                    winner = Some((&**layer, location));
-                } else {
-                    shadowed.push((&**layer, location));
+        if self.mounted_providers.is_empty() {
+            let mut winner: Option<(&'a Layer, &'a Location)> = None;
+            let mut shadowed = Vec::new();
+            for layer in self.layers.iter().rev() {
+                if let Some(location) = layer.resources.get(&key) {
+                    if winner.is_none() {
+                        winner = Some((&**layer, location));
+                    } else {
+                        shadowed.push((&**layer, location));
+                    }
+                } else if layer.hidden.contains(&key) {
+                    break;
                 }
+            }
+            let (layer, location) = winner?;
+            return Some(Resolved {
+                layer,
+                location,
+                shadowed,
+            });
+        }
+        let mut winner: Option<(&'a Layer, &'a Location)> = None;
+        let mut shadowed = Vec::new();
+        let mut hidden = false;
+        let mut visit = |layer: &'a Layer, location: &'a Location| {
+            if winner.is_none() {
+                winner = Some((layer, location));
+            } else {
+                shadowed.push((layer, location));
+            }
+        };
+        for layer in self.layers.iter().rev() {
+            if layer.rank <= Rank::Erf2 {
+                continue;
+            }
+            if let Some(location) = layer.resources.get(&key) {
+                visit(layer, location);
             } else if layer.hidden.contains(&key) {
+                hidden = true;
                 break;
+            }
+        }
+        if !hidden {
+            for mounted in self.mounted_providers.iter().rev() {
+                if let Some((layer, location)) = mounted.find(&key) {
+                    visit(layer, location);
+                }
+            }
+            for layer in self.layers.iter().rev() {
+                if layer.rank > Rank::Erf2 {
+                    continue;
+                }
+                if let Some(location) = layer.resources.get(&key) {
+                    visit(layer, location);
+                } else if layer.hidden.contains(&key) {
+                    break;
+                }
             }
         }
         let (layer, location) = winner?;
@@ -1797,15 +1919,36 @@ impl Resolver {
         Some(parsed)
     }
 
+    /// The rank and stack order of `target`, including lazily mounted
+    /// provider layers at `Rank::Erf2` after the archive layers of that rank.
+    fn layer_order(&self, target: &Layer) -> Option<(Rank, usize)> {
+        if let Some(index) = self
+            .layers
+            .iter()
+            .position(|own| std::ptr::eq(&**own, target))
+        {
+            return Some((self.layers[index].rank, index));
+        }
+        let mut base = self.layers.len();
+        for mounted in &self.mounted_providers {
+            if let Some(slot) = mounted.layer_slot(target) {
+                return Some((Rank::Erf2, base + slot));
+            }
+            base += mounted.slot_count();
+        }
+        None
+    }
+
     /// The loose TXI of `name` that may lay out the frames of a TPC found in
     /// `layer`: one from that layer or from a layer above it. A TXI from a
     /// layer below the TPC was shipped for the texture the TPC replaces,
     /// such as a stock TGA of the same name, so its frames describe another
     /// image. `Texture::parse_tpc_with_txi` says what the TXI changes.
     fn txi_beside(&self, name: &str, layer: &Layer) -> Option<Vec<u8>> {
-        let at = |layer: &Layer| (self.layers.iter()).position(|own| std::ptr::eq(&**own, layer));
         let txi = self.find(name, ResType::TXI)?;
-        (at(txi.layer) >= at(layer))
+        self.layer_order(txi.layer)
+            .zip(self.layer_order(layer))
+            .is_some_and(|(txi_at, layer_at)| txi_at >= layer_at)
             .then(|| txi.location.read().ok())
             .flatten()
     }
@@ -1845,7 +1988,23 @@ impl Resolver {
         resrefs(resref).find_map(|resref| {
             let key = (resref, restype);
             for layer in self.layers.iter().rev() {
-                if layer.rank >= Rank::Directory {
+                if layer.rank >= Rank::Directory || layer.rank <= Rank::Erf2 {
+                    continue;
+                }
+                if let Some(location) = layer.resources.get(&key) {
+                    return location.read().ok();
+                }
+                if layer.hidden.contains(&key) {
+                    return None;
+                }
+            }
+            for mounted in self.mounted_providers.iter().rev() {
+                if let Some((_, location)) = mounted.find(&key) {
+                    return location.read().ok();
+                }
+            }
+            for layer in self.layers.iter().rev() {
+                if layer.rank > Rank::Erf2 {
                     continue;
                 }
                 if let Some(location) = layer.resources.get(&key) {
@@ -1867,13 +2026,13 @@ impl Resolver {
 
     /// Every resref of `restype` in any layer, lowercase, once each.
     pub fn names(&self, restype: ResType) -> Vec<String> {
-        self.names_in(restype, |_| true)
+        self.names_in(restype, true, |_| true)
     }
 
     /// Every resref of `restype` in a module's own archives (`with_module`'s
     /// layers), lowercase, once each.
     pub fn module_names(&self, restype: ResType) -> Vec<String> {
-        self.names_in(restype, |layer| {
+        self.names_in(restype, true, |layer| {
             let name = in_folder(&layer.name);
             name.starts_with("modules/") || name.starts_with("lips/")
         })
@@ -1882,10 +2041,15 @@ impl Resolver {
     /// Every resref of `restype` in an `override/` folder, the game's own or
     /// a Workshop item's, lowercase, once each: the files mods add.
     pub fn override_names(&self, restype: ResType) -> Vec<String> {
-        self.names_in(restype, |layer| in_folder(&layer.name) == "override")
+        self.names_in(restype, false, |layer| in_folder(&layer.name) == "override")
     }
 
-    fn names_in(&self, restype: ResType, keep: impl Fn(&Layer) -> bool) -> Vec<String> {
+    fn names_in(
+        &self,
+        restype: ResType,
+        include_providers: bool,
+        keep: impl Fn(&Layer) -> bool,
+    ) -> Vec<String> {
         let mut names: Vec<String> = self
             .layers
             .iter()
@@ -1894,6 +2058,11 @@ impl Resolver {
             .filter(|(_, kind)| *kind == restype)
             .map(|(name, _)| name.to_ascii_lowercase())
             .collect();
+        if include_providers {
+            for mounted in &self.mounted_providers {
+                names.extend(mounted.names(restype));
+            }
+        }
         names.sort();
         names.dedup();
         names
@@ -1903,7 +2072,26 @@ impl Resolver {
     pub fn all(&self) -> BTreeMap<&ResKey, Resolved<'_>> {
         let mut all = BTreeMap::new();
         let mut hidden = BTreeSet::new();
-        for layer in self.layers.iter().rev().map(|layer| &**layer) {
+        let ordered = self
+            .layers
+            .iter()
+            .rev()
+            .filter(|layer| layer.rank > Rank::Erf2)
+            .map(|layer| &**layer)
+            .chain(
+                self.mounted_providers
+                    .iter()
+                    .rev()
+                    .flat_map(|mounted| mounted.materialized_layers().into_iter().rev()),
+            )
+            .chain(
+                self.layers
+                    .iter()
+                    .rev()
+                    .filter(|layer| layer.rank <= Rank::Erf2)
+                    .map(|layer| &**layer),
+            );
+        for layer in ordered {
             for (key, location) in &layer.resources {
                 if hidden.contains(key) {
                     continue;

@@ -140,6 +140,17 @@ impl DirIndex {
         self
     }
 
+    /// A copy of this index without its Steam Workshop items, for reading
+    /// the stock install alone (`Resolver::stock`).
+    pub fn without_workshop(&self) -> DirIndex {
+        DirIndex {
+            files: self.files.clone(),
+            collisions: self.collisions.clone(),
+            workshop: Vec::new(),
+            ja_mod: self.ja_mod.clone(),
+        }
+    }
+
     /// The Workshop items, lowest first: of two holding a file, the last
     /// one's wins (`LoadSteamMods`, journal 2026-11-05-override-precedence).
     pub fn workshop(&self) -> &[WorkshopFolder] {
