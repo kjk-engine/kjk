@@ -2044,7 +2044,10 @@ const CAPABILITY_CASES: &[CapabilityCase] = &[
     CapabilityCase {
         api: "0.4",
         capabilities: "maps = true\nja_assets = true",
-        files: &[("maps/studio_map.toml", JA_ROOM_MAP)],
+        files: &[
+            ("maps/studio_map.toml", JA_ROOM_MAP),
+            ("ja/cuts/t1_sour.toml", CUT_FILE.as_bytes()),
+        ],
         outcome: Outcome::Passes("sim_affecting", &["maps", "ja_assets"]),
     },
     CapabilityCase {
