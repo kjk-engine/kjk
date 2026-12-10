@@ -621,3 +621,74 @@ fn all_modules_lists_mod_modules() {
         ["001ebo", "new_folder", "new_packed"]
     );
 }
+
+/// The sample mods of `samples/mods/`.
+fn sample_mod(id: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../samples/mods")
+        .join(id)
+}
+
+/// Everything the record readers read from the mod at `root`: its record
+/// files, its text lines, its power shapes, its saber styles and its
+/// scripts with their bytes.
+fn mod_readout(root: &Path) -> String {
+    let scripts = record::mod_scripts(root, Game::Kotor2).map(|scripts| {
+        scripts
+            .iter()
+            .map(|script| (script.resref.clone(), script.rel.clone(), script.read()))
+            .collect::<Vec<_>>()
+    });
+    format!(
+        "records {:?}\ntext {:?}\npowers {:?}\nstyles {:?}\nscripts {scripts:?}",
+        record::mod_record_files(root),
+        record::mod_text_lines(root, "sample"),
+        record::mod_power_shapes(root, "sample"),
+        record::mod_saber_styles(root, "sample"),
+    )
+}
+
+/// The record files, text lines, power shapes, saber styles and scripts of
+/// each sample mod read the same from its folder and from its packed
+/// archive. Each sample has at least one of them.
+#[test]
+fn record_readers_read_packed_mods() {
+    let scratch = Scratch::new("record-readers");
+    let samples = [
+        ("desann-tavion-styles", "styles Ok([SaberStyle"),
+        ("storm-bolt", "powers Ok([PowerShape"),
+        ("sith-bleed", "\"override/sith_bleed.nss\""),
+        ("mandalorian-jetpack", "feats.rec.toml"),
+    ];
+    for (id, expected) in samples {
+        let folder = sample_mod(id);
+        let packed = scratch.path().join(format!("{id}.kjkmod"));
+        fs::write(&packed, KjkmArchive::pack_dir(&folder, Compression::Store).unwrap()).unwrap();
+        let from_folder = mod_readout(&folder);
+        assert!(from_folder.contains(expected), "{id}: {from_folder}");
+        assert!(!from_folder.contains("Err("), "{id}: {from_folder}");
+        assert_eq!(mod_readout(&packed), from_folder, "{id}");
+    }
+}
+
+/// Listing a mod folder's files ends with an error when a link leads back
+/// into a folder the walk has read, and when the folders nest more than
+/// 64 deep.
+#[cfg(unix)]
+#[test]
+fn mod_folder_walk_stops_on_loops_and_depth() {
+    let scratch = Scratch::new("walk-limits");
+    let looped = scratch.folder("looped", &[("records/a.rec.toml", b"")]);
+    std::os::unix::fs::symlink(looped.join("records"), looped.join("records/again")).unwrap();
+    let deep = scratch.folder("deep", &[]);
+    let deepest = (0..70).fold(deep.join("records"), |dir, n| dir.join(format!("d{n}")));
+    fs::create_dir_all(&deepest).unwrap();
+    fs::write(deepest.join("z.rec.toml"), b"").unwrap();
+    for (root, expected) in [(&looped, "already read"), (&deep, "more than 64 folders deep")] {
+        let listed = record::ModSource::open(root)
+            .unwrap()
+            .list_subdir("records", "");
+        let error = listed.expect_err("the walk stops");
+        assert!(error.contains(expected), "{}: {error}", root.display());
+    }
+}

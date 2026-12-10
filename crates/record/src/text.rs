@@ -17,7 +17,6 @@
 //! The text is stored as bytes in the talk table's code page.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use fmt_odyssey::text::CodePage;
@@ -26,6 +25,7 @@ use toml_edit::DocumentMut;
 
 use crate::id::RecordId;
 use crate::patch::{FieldOp, FieldValue, RecordPatch};
+use crate::pkg::ModSource;
 use crate::powers::toml_files;
 
 /// One line a mod adds to the talk table, as its text file writes it.
@@ -126,13 +126,12 @@ pub fn parse_text_toml(text: &str, display: &str, by: &str) -> Result<Vec<TextLi
         .collect()
 }
 
-/// Every line the mod `by` in `mod_dir` adds, sorted by key. A key that two
-/// of the mod's text files define is an error.
-pub fn mod_text_lines(mod_dir: &Path, by: &str) -> Result<Vec<TextLine>, String> {
+/// Every line the mod `by` at `mod_root` (a mod folder or a packed mod)
+/// adds, sorted by key. A key that two of the mod's text files define is an
+/// error.
+pub fn mod_text_lines(mod_root: &Path, by: &str) -> Result<Vec<TextLine>, String> {
     let mut lines: BTreeMap<String, TextLine> = BTreeMap::new();
-    for (rel, full) in text_files(mod_dir)? {
-        let text = fs::read_to_string(&full)
-            .map_err(|err| format!("reading {}: {err}", full.display()))?;
+    for (rel, text) in ModSource::open(mod_root)?.texts("text", ".toml", false)? {
         for line in parse_text_toml(&text, &format!("{by}/{rel}"), by)? {
             if lines.contains_key(&line.key) {
                 return Err(format!(

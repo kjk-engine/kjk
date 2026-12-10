@@ -18,6 +18,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item, TableLike};
+
+use crate::pkg::ModSource;
 pub use vfs::profile::PowerShape;
 
 /// The keys of one `[[power]]` entry.
@@ -113,13 +115,11 @@ pub(crate) fn toml_files(mod_dir: &Path, folder: &str) -> Result<Vec<(String, Pa
     Ok(files)
 }
 
-/// Every power shape the mod `by` in `mod_dir` declares, file by file in
-/// name order.
-pub fn mod_power_shapes(mod_dir: &Path, by: &str) -> Result<Vec<PowerShape>, String> {
+/// Every power shape the mod `by` at `mod_root` (a mod folder or a packed
+/// mod) declares, file by file in name order.
+pub fn mod_power_shapes(mod_root: &Path, by: &str) -> Result<Vec<PowerShape>, String> {
     let mut shapes = Vec::new();
-    for (rel, full) in power_files(mod_dir)? {
-        let text = fs::read_to_string(&full)
-            .map_err(|err| format!("reading {}: {err}", full.display()))?;
+    for (rel, text) in ModSource::open(mod_root)?.texts("powers", ".toml", false)? {
         shapes.extend(parse_power_toml(&text, &format!("{by}/{rel}"), by)?);
     }
     Ok(shapes)

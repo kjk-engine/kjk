@@ -17,13 +17,13 @@
 //! names a stance set is a question for the machine that plays the mod,
 //! because the sets come from Movie Duels, and `kjk mod check` reports it.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item, TableLike};
 pub use vfs::profile::SaberStyle;
 
 use crate::ModManifest;
+use crate::pkg::ModSource;
 use crate::powers::toml_files;
 
 /// The keys of one `[[style]]` entry.
@@ -287,13 +287,11 @@ pub fn style_files(mod_dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     toml_files(mod_dir, "styles")
 }
 
-/// Every lightsaber style the mod `by` in `mod_dir` declares, file by file
-/// in name order.
-pub fn mod_saber_styles(mod_dir: &Path, by: &str) -> Result<Vec<SaberStyle>, String> {
+/// Every lightsaber style the mod `by` at `mod_root` (a mod folder or a
+/// packed mod) declares, file by file in name order.
+pub fn mod_saber_styles(mod_root: &Path, by: &str) -> Result<Vec<SaberStyle>, String> {
     let mut styles = Vec::new();
-    for (rel, full) in style_files(mod_dir)? {
-        let text = fs::read_to_string(&full)
-            .map_err(|err| format!("reading {}: {err}", full.display()))?;
+    for (rel, text) in ModSource::open(mod_root)?.texts("styles", ".toml", false)? {
         styles.extend(parse_style_toml(&text, &format!("{by}/{rel}"), by)?);
     }
     Ok(styles)

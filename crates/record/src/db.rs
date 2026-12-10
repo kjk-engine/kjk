@@ -16,8 +16,9 @@ use vfs::{DirIndex, Game};
 
 use crate::id::{RecordId, gff_file_type};
 use crate::patch::{
-    FieldOp, FieldValue, RecordPatch, parse_record_file, validate_gff_label, validate_patch_offline,
+    FieldOp, FieldValue, RecordPatch, parse_record_toml, validate_gff_label, validate_patch_offline,
 };
+use crate::pkg::ModSource;
 use crate::scripts::compile_mod_scripts;
 use crate::solver::SolvedMod;
 use crate::text::{LineNumbers, TalkLine, assign, mod_text_lines, resolve_text_keys};
@@ -344,15 +345,10 @@ impl RecordDB {
         let mut parsed_by_mod: Vec<(usize, Vec<RecordPatch>)> = Vec::new();
         let mut referenced_text_mods: BTreeSet<String> = BTreeSet::new();
         for (pos, m) in mods.iter().enumerate() {
-            let records_dir = m.root.join("records");
-            if !records_dir.is_dir() {
-                continue;
-            }
-            let files = collect_rec_files(&records_dir, &records_dir)?;
             let mut mod_patches = Vec::new();
-            for (rel, full_path) in files {
-                let display = format!("{}/records/{rel}", m.manifest.id);
-                let parsed = parse_record_file(&full_path, &display).map_err(RecordError::Parse)?;
+            for (rel, text) in mod_record_files(&m.root).map_err(RecordError::Io)? {
+                let display = format!("{}/{rel}", m.manifest.id);
+                let parsed = parse_record_toml(&text, &display).map_err(RecordError::Parse)?;
                 for patch in &parsed {
                     for (id, _) in crate::text::patch_text_keys(patch) {
                         referenced_text_mods.insert(id);
@@ -976,6 +972,13 @@ fn layer_from_parts(
     })
 }
 
+/// The text of every `records/**/*.rec.toml` file of the mod at `mod_root`,
+/// a mod folder or a packed mod, with its path inside the mod, in path
+/// order.
+pub fn mod_record_files(mod_root: &Path) -> Result<Vec<(String, String)>, String> {
+    ModSource::open(mod_root)?.texts("records", ".rec.toml", true)
+}
+
 /// Recursively collects `*.rec.toml` files under `dir`, returning `(rel_path, full_path)`
 /// pairs sorted deterministically by relative path. Guards against symlink cycles using a
 /// canonicalized visited-directory set and [`MAX_REC_DIR_DEPTH`].
@@ -1047,15 +1050,10 @@ pub fn scan_static_conflicts(
     let mut tracker = ProvenanceTracker::default();
 
     for m in solved_mods {
-        let records_dir = m.root.join("records");
-        if !records_dir.is_dir() {
-            continue;
-        }
-        let files = collect_rec_files(&records_dir, &records_dir).map_err(|e| e.to_string())?;
-        for (rel, full_path) in files {
+        for (rel, text) in mod_record_files(&m.root)? {
             file_count += 1;
-            let display = format!("{}/records/{rel}", m.manifest.id);
-            let patches = parse_record_file(&full_path, &display)?;
+            let display = format!("{}/{rel}", m.manifest.id);
+            let patches = parse_record_toml(&text, &display)?;
             for patch in patches {
                 patch_count += 1;
                 if patch.record.game() != expected_game {

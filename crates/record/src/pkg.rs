@@ -1,10 +1,12 @@
 //! Unified [`ModSource`] abstraction over unpacked mod folders and direct
 //! zero-extraction `KJKM` v1 `.kjkmod` archives (PR 4.4).
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use vfs::kjkm::MAX_ENTRY_UNCOMPRESSED;
 pub use vfs::kjkm::{
     Compression, KjkmArchive, KjkmEntry, KjkmError, Sig1Trailer, compute_mod_digest,
     sig1_signing_message, validate_kjkm_path,
@@ -76,11 +78,38 @@ impl ModSource {
                     return Ok(Vec::new());
                 }
                 let mut out = Vec::new();
-                collect_rel_files(root, &dir, ext, &mut out)?;
+                let mut walk = Walk::default();
+                walk.collect(root, &dir, ext, &mut out)?;
                 out.sort();
                 Ok(out)
             }
         }
+    }
+
+    /// The text of every file under `subdir/` whose name ends with `suffix`
+    /// (compared without case), with its path inside the mod, in path
+    /// order. With `nested` false, only the files directly inside `subdir/`
+    /// count. Each file is read with the packed mod's limit for one entry.
+    pub fn texts(
+        &self,
+        subdir: &str,
+        suffix: &str,
+        nested: bool,
+    ) -> Result<Vec<(String, String)>, String> {
+        let prefix = format!("{}/", subdir.trim_matches('/'));
+        let suffix = suffix.to_ascii_lowercase();
+        let mut out = Vec::new();
+        for rel in self.list_subdir(subdir, "")? {
+            let Some(rest) = rel.get(prefix.len()..) else {
+                continue;
+            };
+            if !rest.to_ascii_lowercase().ends_with(&suffix) || (!nested && rest.contains('/')) {
+                continue;
+            }
+            let text = self.read_to_string(&rel, MAX_ENTRY_UNCOMPRESSED as u64)?;
+            out.push((rel, text));
+        }
+        Ok(out)
     }
 
     /// Returns the compressor- & signature-independent `mod_digest` if backed
@@ -93,7 +122,52 @@ impl ModSource {
     }
 }
 
+/// The deepest folder a walk of a mod folder enters.
+pub const MAX_WALK_DEPTH: usize = 64;
+
+/// A walk of a mod folder that follows links into folders. It keeps every
+/// folder it entered by its resolved path. A link that leads to a folder the
+/// walk has already entered ends the walk with an error, so a link loop
+/// stops at once and no folder is read twice. A folder deeper than
+/// [`MAX_WALK_DEPTH`] also ends the walk with an error.
+#[derive(Default)]
+struct Walk {
+    entered: BTreeSet<PathBuf>,
+    depth: usize,
+}
+
+impl Walk {
+    fn collect(
+        &mut self,
+        root: &Path,
+        dir: &Path,
+        ext: &str,
+        out: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if self.depth > MAX_WALK_DEPTH {
+            return Err(format!(
+                "{} is more than {MAX_WALK_DEPTH} folders deep",
+                dir.display()
+            ));
+        }
+        let resolved =
+            fs::canonicalize(dir).map_err(|err| format!("reading {}: {err}", dir.display()))?;
+        if !self.entered.insert(resolved.clone()) {
+            return Err(format!(
+                "{} leads to {}, a folder the walk has already read",
+                dir.display(),
+                resolved.display()
+            ));
+        }
+        self.depth += 1;
+        let walked = collect_rel_files(self, root, dir, ext, out);
+        self.depth -= 1;
+        walked
+    }
+}
+
 fn collect_rel_files(
+    walk: &mut Walk,
     root: &Path,
     dir: &Path,
     ext: &str,
@@ -103,7 +177,7 @@ fn collect_rel_files(
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_rel_files(root, &path, ext, out)?;
+            walk.collect(root, &path, ext, out)?;
         } else if path.is_file() {
             let matches_ext = ext.is_empty()
                 || path

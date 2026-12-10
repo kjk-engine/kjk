@@ -20,7 +20,7 @@ mod text;
 pub mod trust;
 
 pub use db::{
-    ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, collect_rec_files,
+    ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, collect_rec_files, mod_record_files,
     scan_static_conflicts,
 };
 pub use id::{
