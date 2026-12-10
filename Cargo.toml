@@ -41,6 +41,7 @@ patcher = { path = "crates/patcher" }
 record = { path = "crates/record" }
 level_data = { path = "crates/level_data" }
 map_build = { path = "crates/map_build" }
+studio_core = { path = "crates/studio_core" }
 ui = { path = "crates/ui" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }

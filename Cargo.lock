@@ -6831,6 +6831,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
+name = "studio_core"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "blake3",
+ "collision",
+ "collision_odyssey",
+ "fmt_ja",
+ "fmt_odyssey",
+ "level_data",
+ "map_build",
+ "record",
+ "script_ncs",
+ "serde",
+ "store",
+ "toml_edit",
+ "vfs",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
