@@ -4023,6 +4023,25 @@ pub(crate) fn spawn_scene(
             light_rooms.push(room);
         }
     }
+    // A mod's sun (`sun`): in place of the game's, the first light that
+    // reaches a sun's distance, or as a sun of its own where there is none.
+    if let Some(sun) = &loaded.sun {
+        let gpu = GpuLight {
+            position_radius: (game_to_bevy() * Vec3::from_array(sun.at)).extend(sun.radius),
+            color_multiplier: Vec3::from_array(sun.colour).extend(sun.multiplier),
+            kind: UVec4::new(0, 2, 0, 0),
+            ..Default::default()
+        };
+        match (lights.iter()).position(|light: &GpuLight| {
+            light.position_radius.w >= crate::shadows::SUN_RADIUS && light.kind.x == 0
+        }) {
+            Some(at) => lights[at] = gpu,
+            None => {
+                lights.push(gpu);
+                light_rooms.push(None);
+            }
+        }
+    }
     // `KJK_FOUND_LIGHTS=<file>`: the lights of that file join the area's
     // lamps (`kjk room-light-fit --found`, step 10). Shadows are cast from
     // them too. A trial's switch.
@@ -4099,10 +4118,14 @@ pub(crate) fn spawn_scene(
             Err(error) => warn!("KJK_FOUND_LIGHTS: {path}: {error}"),
         }
     }
-    // `KJK_FITTED_LIGHTS=on`: the area's own light fittings shine
-    // (`fitted_lights`). They reach the rooms and every object, as a
-    // fight's light does. A trial's switch.
-    if crate::fitted_lights::wanted_in_rt(loaded.baked) {
+    // Record the scene's resolved lighting mode so `fitted_lights::in_shaders()`
+    // turns `FITTED_LIGHTS` on for scenes with mod lighting and off again for
+    // areas without it (finding 10).
+    crate::fitted_lights::note_scene_mode(loaded.lighting_mode);
+    // `KJK_FITTED_LIGHTS=on` or mod lighting (D23): the area's own light fittings
+    // shine (`fitted_lights`). They reach the rooms and every object, as a
+    // fight's light does.
+    if crate::fitted_lights::wanted_in_rt_mode(loaded.lighting_mode, loaded.baked) {
         let prebuilt = if std::env::var_os("KJK_FITTED_DUMP").is_none()
             && loaded.lit
             && let Some(prebuilt) = loaded.fitted_lights.clone()

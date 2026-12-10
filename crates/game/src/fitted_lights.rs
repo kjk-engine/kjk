@@ -57,7 +57,7 @@ pub enum Mode {
 impl Mode {
     /// The shaders' trial for the mode (`shadows::ShadowDebug`): 0 for
     /// `Off`, 7 for `Live`, 8 for `Baked` and 9 for `LampsOnly`.
-    fn trial(self) -> u32 {
+    pub fn trial(self) -> u32 {
         match self {
             Mode::Off => 0,
             Mode::Live => 7,
@@ -102,6 +102,60 @@ pub fn mode_of_area(baked: bool) -> Mode {
     chosen().unwrap_or(if baked { Mode::Baked } else { Mode::Off })
 }
 
+/// Whether the player's Lighting option is Classic (rather than Enhanced or
+/// Enhanced Lightmaps). Under Classic lighting (decision D23), mod lights,
+/// mod lamps, and mod bakes stay off.
+pub fn classic() -> bool {
+    let value = match crate::rolloff::forced() {
+        Some(forced) => Some(forced.to_string()),
+        None => crate::settings::stored().get("display.lighting").cloned(),
+    };
+    !crate::rolloff::LightingMode::named(value.as_deref().unwrap_or("classic")).enhanced()
+}
+
+/// Resolves the fitted-lights `Mode` and whether baked lightmaps are active
+/// (`LoadedScene::baked`) for a module under decision D23.
+///
+/// Priority when `override_mode` (`KJK_FITTED_LIGHTS`) is `None`:
+/// - Explicit `--bake <folder>` override with an accepted bake: `(Mode::Baked, true)`.
+/// - Classic lighting: `(Mode::Off, false)` (mod lights, lamps, and bakes stay off).
+/// - Mod bake present and accepted: `(Mode::Baked, true)`.
+/// - Mod adds `[[light]]` or `[[lamp]]` or sets `own_lights = true` with no
+///   accepted mod bake: `(Mode::Live, false)` (live lighting instead of the
+///   official bake).
+/// - Enhanced Lightmaps (`lightmaps`) with an accepted official bake:
+///   `(Mode::Baked, true)`.
+/// - Otherwise: `(Mode::Off, false)`.
+pub fn resolve_mode(
+    override_mode: Option<Mode>,
+    classic: bool,
+    lightmaps: bool,
+    has_bake_override: bool,
+    has_mod_bake: bool,
+    has_mod_lights: bool,
+    has_accepted_bake: bool,
+) -> (Mode, bool) {
+    if let Some(mode) = override_mode {
+        return (mode, mode == Mode::Baked);
+    }
+    if has_bake_override && has_accepted_bake {
+        return (Mode::Baked, true);
+    }
+    if classic {
+        return (Mode::Off, false);
+    }
+    if has_mod_bake && has_accepted_bake {
+        return (Mode::Baked, true);
+    }
+    if has_mod_lights {
+        return (Mode::Live, false);
+    }
+    if lightmaps && has_accepted_bake {
+        return (Mode::Baked, true);
+    }
+    (Mode::Off, false)
+}
+
 /// Whether an area is drawn under the baked trial, where `lightmaps` says
 /// whether it loads with Enhanced Lightmaps (`lighting_bakes::next_area`)
 /// and `has_bake` whether it has a bake the game shows
@@ -111,7 +165,7 @@ pub fn mode_of_area(baked: bool) -> Mode {
 /// fitted light. Doors, placeables and characters are lit as under `on`.
 ///
 /// A chosen mode (`chosen`) decides for every area. `Baked` puts each one
-/// under it, with the baked lightmaps that `KJK_DETAIL_BAKE` names
+/// under it, with the baked lightmaps from `--bake <folder>`
 /// (`kjk detail-bake --lights`). Without a chosen mode, an area is under it when it loads
 /// with Enhanced Lightmaps and has a bake the game shows. Any other area,
 /// one the download lacks, one of the other game, or one whose files differ
@@ -121,6 +175,18 @@ pub fn baked_area(lightmaps: bool, has_bake: bool) -> bool {
         Some(mode) => mode == Mode::Baked,
         None => lightmaps && has_bake,
     }
+}
+
+/// Whether the fitted lights shine in an area whose resolved mode is `mode`.
+pub fn wanted_in_mode(mode: Mode) -> bool {
+    mode != Mode::Off
+}
+
+/// Whether the fitted lights grid should be built for an area whose resolved
+/// mode is `mode`, including unbaked areas running under Phase 6 HW RT
+/// (`RayStructures` available so live toggles work).
+pub fn wanted_in_rt_mode(mode: Mode, baked: bool) -> bool {
+    wanted_in_mode(mode) || (!baked && crate::ray_structures::available())
 }
 
 /// Whether the fitted lights shine in an area, where `baked` says whether
@@ -143,12 +209,24 @@ pub fn wanted_in_rt(baked: bool) -> bool {
 /// Whether an area may show a bake: under `KJK_FITTED_LIGHTS=baked`, or,
 /// without the variable, when the area loads with Enhanced Lightmaps
 /// (`lightmaps`). The download's folders are read then
-/// (`viewer::bake_folders`).
+/// (`viewer::bake_folders_for`).
 pub fn baked_anywhere(lightmaps: bool) -> bool {
     match variable() {
         Some(value) => value == "baked",
         None => lightmaps,
     }
+}
+
+/// Whether the currently drawn scene uses fitted lights (`Mode != Mode::Off`).
+/// Updated on every scene swap (`settings::follow_area`, `scene::spawn_scene`)
+/// so `FITTED_LIGHTS` turns on for scenes with mod lighting and back off for
+/// areas without it (finding 10).
+static ACTIVE_SCENE_FITTED: AtomicBool = AtomicBool::new(false);
+
+/// Records the active scene's resolved lighting mode so `in_shaders()` follows
+/// it without latching `FITTED_LIGHTS` on for the rest of the process.
+pub fn note_scene_mode(mode: Mode) {
+    ACTIVE_SCENE_FITTED.store(mode != Mode::Off, Ordering::Relaxed);
 }
 
 /// Whether the shaders hold the fitted lights and the trials that use them
@@ -157,8 +235,9 @@ pub fn baked_anywhere(lightmaps: bool) -> bool {
 /// `KJK_SHADOW_DEBUG=7` (the light kinds' trial), under `KJK_FOUND_LIGHTS`
 /// (whose lights may shine in a cone), and under `KJK_MODEL_LIGHT`. Without
 /// any of these, they do while the area drawn loaded with Enhanced
-/// Lightmaps (`lighting_bakes::chosen`). Otherwise the shaders leave that
-/// code out.
+/// Lightmaps (`lighting_bakes::chosen`) or resolved to a live/baked fitted
+/// lighting mode (`note_scene_mode`). Otherwise the shaders leave that code
+/// out.
 ///
 /// Left in, that code cost GPU time under Classic and Enhanced lighting,
 /// although none of it ran there. Under Classic on an RTX 4070 Ti SUPER, the
@@ -176,6 +255,7 @@ pub fn in_shaders() -> bool {
             || std::env::var_os("KJK_FOUND_LIGHTS").is_some()
             || crate::light_probes::term_mode() != 0
     }) || baked_anywhere(crate::lighting_bakes::chosen())
+        || ACTIVE_SCENE_FITTED.load(Ordering::Relaxed)
 }
 
 /// The shaders' trial for an area, where `baked` says whether it is drawn
@@ -258,6 +338,7 @@ pub struct Light {
 }
 
 /// What a kind of fitting does (an entry of `data/lights/<game>.toml`).
+#[derive(Clone)]
 struct Kind {
     form: String,
     colour: Vec3,
@@ -467,6 +548,15 @@ pub fn switched_on(
     wanted: bool,
     stored: impl FnOnce() -> Option<TextureIr>,
 ) -> f32 {
+    switched_on_with(mesh, wanted, kinds(), stored)
+}
+
+fn switched_on_with(
+    mesh: &asset_odyssey::model::MeshIr,
+    wanted: bool,
+    all_kinds: &[Kinds; 2],
+    stored: impl FnOnce() -> Option<TextureIr>,
+) -> f32 {
     if !wanted || mesh.skin.is_some() || mesh.self_illum.iter().any(|&v| v > 0.0) {
         return 0.0;
     }
@@ -474,7 +564,7 @@ pub fn switched_on(
         return 0.0;
     };
     let key = (texture.to_ascii_lowercase(), false);
-    let lamp = (kinds().iter())
+    let lamp = (all_kinds.iter())
         .any(|game| matches!(game.get(&key), Some(Some(kind)) if kind.form != "faint"));
     if !lamp || mesh.uv2.len() != mesh.positions.len() {
         return 0.0;
@@ -520,6 +610,68 @@ pub fn switched_on(
 fn kinds() -> &'static [Kinds; 2] {
     static KINDS: OnceLock<[Kinds; 2]> = OnceLock::new();
     KINDS.get_or_init(|| TABLES.map(|text| read_kinds(text).unwrap_or(Kinds::new())))
+}
+
+/// Built-in kinds with `level_data`'s `lighting/kinds.toml` overrides layered
+/// on top without mutating global state.
+enum KindsRef {
+    BuiltIn(&'static [Kinds; 2]),
+    Merged([Kinds; 2]),
+}
+
+impl std::ops::Deref for KindsRef {
+    type Target = [Kinds; 2];
+
+    fn deref(&self) -> &[Kinds; 2] {
+        match self {
+            KindsRef::BuiltIn(k) => k,
+            KindsRef::Merged(k) => k,
+        }
+    }
+}
+
+fn kind_from_shine(shine: &level_data::kinds::Shine) -> Kind {
+    Kind {
+        form: shine.form.clone(),
+        colour: Vec3::from_array(shine.colour),
+        reach: shine.reach,
+        strength: shine.strength,
+        cone: shine.cone,
+        line: shine.line,
+        gather: shine.gather,
+        off: shine.off,
+        bright: shine.bright,
+        longest: shine.longest,
+        tint: shine.tint,
+        always: shine.always,
+        grow: shine.grow,
+        dark: shine.dark,
+        lift: shine.lift,
+        door: shine.door,
+    }
+}
+
+fn kinds_for(game: Option<vfs::Game>, level_data: &crate::level_data::LevelData) -> KindsRef {
+    if level_data.kinds.is_empty() {
+        return KindsRef::BuiltIn(kinds());
+    }
+    let mut merged = kinds().clone();
+    let targets: &[usize] = match game {
+        Some(vfs::Game::Kotor1) => &[0],
+        Some(vfs::Game::Kotor2) => &[1],
+        _ => &[0, 1],
+    };
+    for light_kind in &level_data.kinds {
+        let key = (
+            light_kind.texture.to_ascii_lowercase(),
+            light_kind.on == level_data::area::Fixture::Placeable,
+        );
+        let value = light_kind.shine.as_ref().map(kind_from_shine);
+        for &idx in targets {
+            merged[idx].insert(key.clone(), value.clone());
+        }
+    }
+    KindsRef::Merged(merged)
 }
 
 fn number(item: Option<&toml_edit::Item>) -> Option<f32> {
@@ -584,10 +736,39 @@ fn module_of(scene: &str) -> &str {
     scene.rsplit(" in ").next().unwrap_or(scene)
 }
 
-/// The lights placed by hand in the area `area` (`[[placed]]` in
-/// `fittings.toml`).
-fn placed(area: &str) -> Vec<Light> {
-    (fittings().placed.get(&area.to_ascii_lowercase())).map_or_else(Vec::new, Vec::clone)
+/// The lights placed by hand in `module` under decision D23:
+/// - Under Classic lighting (`classic == true`), both built-in and mod lights
+///   stay off.
+/// - Under Enhanced lighting, a mod's `[[light]]` entries add to the built-in
+///   `[[placed]]` entries of `fittings.toml`, unless the mod sets
+///   `own_lights = true`, which turns off the built-in lights first.
+pub fn placed_for_area(
+    module: &str,
+    level_data: &crate::level_data::LevelData,
+    classic: bool,
+) -> Vec<Light> {
+    if classic {
+        return Vec::new();
+    }
+    let area = level_data.area(module);
+    let own_lights = area.and_then(|a| a.own_lights).unwrap_or(false);
+    let mut out = if own_lights {
+        Vec::new()
+    } else {
+        (fittings().placed.get(&module.to_ascii_lowercase())).map_or_else(Vec::new, Vec::clone)
+    };
+    if let Some(area) = area {
+        out.extend(area.lights.iter().map(|light| Light {
+            at: Vec3::from_array(light.at),
+            colour: Vec3::from_array(light.colour),
+            radius: light.radius,
+            way: Vec3::from_array(light.way),
+            half: light.half,
+            aim: Vec3::from_array(light.aim),
+            cone: light.cone,
+        }));
+    }
+    out
 }
 
 /// A texture's colours (0 to 1, as stored) at its first level no wider or
@@ -735,16 +916,53 @@ pub(crate) fn falloff(distance: f32, radius: f32) -> f32 {
 /// rule data knows, the lights placed by hand in its area, and the rooms'
 /// hidden lamps (the module doc).
 pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
+    explained(loaded)
+        .into_iter()
+        .map(|(light, _, _)| light)
+        .collect()
+}
+
+/// `lights`, each with where it comes from: its kind's texture for a
+/// fitting's light, `placed` for one placed by hand, `hidden lamp` for a
+/// room's hidden lamp; and whether its fitting is on a placeable (the
+/// kind's `on`).
+pub fn explained(loaded: &LoadedScene) -> Vec<(Light, String, bool)> {
+    explain(
+        loaded,
+        std::env::var("KJK_FITTED_DUMP").ok().as_deref(),
+        false,
+    )
+}
+
+/// Writes `loaded`'s lights to `path` as `KJK_FITTED_DUMP` would have the
+/// game write them, for `kjk detail-bake --lights`, lit as under the live
+/// trial (`Mode::Live`) without mutating any global mode state (finding 85).
+pub fn dump_lights(loaded: &LoadedScene, path: &str) {
+    explain(loaded, Some(path), true);
+}
+
+fn explain(
+    loaded: &LoadedScene,
+    dump_to: Option<&str>,
+    force_live: bool,
+) -> Vec<(Light, String, bool)> {
     let doors: BTreeSet<usize> = loaded.doors.iter().map(|door| door.model).collect();
     // The doors are among them. A door sheds light only as a force field
     // (`FIELD_CHROMA`).
+    // A lamp placed by hand counts as a placeable's model or a room's by its
+    // kind (`lamps`); it is never a room of the layout.
+    let lamps: BTreeMap<usize, bool> = (loaded.lamps.iter())
+        .filter_map(|&(model, on)| Some((model?, on)))
+        .collect();
     let placeables: BTreeSet<usize> = (loaded.instance_models.values().copied())
         .chain(doors.iter().copied())
+        .chain(lamps.iter().filter(|(_, on)| **on).map(|(model, _)| *model))
         .collect();
     let room_of = |model: usize| (loaded.rooms.iter()).position(|room| room.model == Some(model));
     // The glowing meshes of rooms and placeables: the model, the mesh,
     // and whether it is on a placeable.
-    let [k1, tsl] = kinds();
+    let all = kinds_for(loaded.game, &loaded.level_data);
+    let [k1, tsl] = &*all;
     // A kind that shines where its mesh does not glow (`always`).
     let always = |texture: &str, on: bool| {
         let key = (texture.to_ascii_lowercase(), on);
@@ -752,6 +970,7 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
             .iter()
             .any(|game| matches!(game.get(&key), Some(Some(kind)) if kind.always))
     };
+    let switched_wanted = force_live || wanted_in_rt_mode(loaded.lighting_mode, loaded.baked);
     // How much each lamp of a room that does not glow in the files shines
     // (`switched_on`), by its model and mesh.
     let mut switched: BTreeMap<(usize, usize), f32> = BTreeMap::new();
@@ -760,7 +979,7 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
             continue;
         }
         for (index, mesh) in placed.ir.meshes.iter().enumerate() {
-            let share = switched_on(mesh, wanted_in_rt(loaded.baked), || {
+            let share = switched_on_with(mesh, switched_wanted, &all, || {
                 loaded.stored_lightmap(mesh.lightmap.as_ref()?).cloned()
             });
             if share > 0.0 {
@@ -769,7 +988,9 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
         }
     }
     let glowing: Vec<(usize, usize, bool)> = (loaded.models.iter().enumerate())
-        .filter(|(model, _)| room_of(*model).is_some() || placeables.contains(model))
+        .filter(|(model, _)| {
+            room_of(*model).is_some() || placeables.contains(model) || lamps.contains_key(model)
+        })
         .flat_map(|(model, placed)| {
             let on = placeables.contains(&model);
             let switched = &switched;
@@ -790,15 +1011,22 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
             .unwrap_or("")
             .to_ascii_lowercase()
     };
-    // The scene has no word of which game it is from, and a few textures
-    // are in both games' data with other entries. It is of the game whose
-    // data knows more of its glowing meshes.
     let known = |game: &Kinds| {
         (glowing.iter())
             .filter(|(model, mesh, on)| game.contains_key(&(name(*model, *mesh), *on)))
             .count()
     };
-    let game = if known(tsl) > known(k1) { tsl } else { k1 };
+    let game = match loaded.game {
+        Some(vfs::Game::Kotor1) => k1,
+        Some(vfs::Game::Kotor2) => tsl,
+        _ => {
+            if known(tsl) > known(k1) {
+                tsl
+            } else {
+                k1
+            }
+        }
+    };
 
     // Pre-decode each unique glowing texture once so worker threads only
     // read shared `LampTexture`s.
@@ -832,6 +1060,7 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
     struct GlowingOut {
         lights: Vec<Light>,
         source: String,
+        on: bool,
         room: Option<usize>,
         lit_room: Option<usize>,
     }
@@ -980,6 +1209,7 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
         Some(GlowingOut {
             lights,
             source: texture,
+            on,
             room,
             lit_room,
         })
@@ -1021,6 +1251,8 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
     let mut found = Vec::new();
     // What each light is from, for `KJK_FITTED_DUMP`.
     let mut sources: Vec<String> = Vec::new();
+    // Whether each light's fitting is on a placeable.
+    let mut on_placeable: Vec<bool> = Vec::new();
     // The room each light is in, where it is from a room's own mesh.
     let mut rooms: Vec<Option<usize>> = Vec::new();
     // The rooms that have a fitting's light.
@@ -1028,10 +1260,16 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
     for out in glowing_results.into_iter().flatten() {
         found.extend(out.lights);
         sources.resize(found.len(), out.source);
+        on_placeable.resize(found.len(), out.on);
         rooms.resize(found.len(), out.room);
         lit_rooms.extend(out.lit_room);
     }
-    found.extend(placed(module_of(&loaded.name)));
+    let classic_off = !force_live && loaded.lighting_mode == Mode::Off && classic();
+    found.extend(placed_for_area(
+        module_of(&loaded.name),
+        &loaded.level_data,
+        classic_off,
+    ));
     sources.resize(found.len(), "placed".to_string());
     let fittings = found.len();
     found.extend(fill(loaded, &lit_rooms));
@@ -1044,10 +1282,13 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
     }
     level(loaded, &mut found, &rooms, fittings);
 
-    if let Ok(path) = std::env::var("KJK_FITTED_DUMP") {
-        dump(loaded, &found, &sources, &switched, &path);
+    if let Some(path) = dump_to {
+        dump(loaded, &found, &sources, &switched, path);
     }
-    found
+    on_placeable.resize(found.len(), false);
+    (found.into_iter().zip(sources).zip(on_placeable))
+        .map(|((light, source), on)| (light, source, on))
+        .collect()
 }
 
 /// What `light` gives a surface at `at` that faces `normal`, by its
@@ -2500,19 +2741,37 @@ pub struct LightInputs {
     /// `fittings.toml` built into the program, which `kinds` and `fittings`
     /// read.
     pub data: [&'static str; 3],
+    /// Digest of merged `lighting/kinds.toml` overrides from active mods, if any.
+    pub own_kinds: Option<[u8; 32]>,
+    /// Digest of this module's lighting data (`own_lights`, `lights`, `lamps`,
+    /// `sun`) from active mods, if any. Quests, scripts, boxes, props, panels,
+    /// links, and effects are excluded so non-lighting edits do not invalidate
+    /// the fitted-lights grid cache.
+    pub level: Option<[u8; 32]>,
 }
 
 impl LightInputs {
-    /// The inputs of every scene in this run.
+    /// The inputs of a scene with no active mod level data.
     pub fn of_run() -> LightInputs {
         LightInputs {
             data: [TABLES[0], TABLES[1], FITTINGS],
+            own_kinds: None,
+            level: None,
+        }
+    }
+
+    /// The inputs of `module`'s scene using `level_data`.
+    pub fn of(module: &str, level_data: &crate::level_data::LevelData) -> LightInputs {
+        LightInputs {
+            data: [TABLES[0], TABLES[1], FITTINGS],
+            own_kinds: level_data.kinds_digest(),
+            level: level_data.area_lighting_digest(module),
         }
     }
 }
 
 /// The key of `loaded`'s grid of fitted lights in the store, for the game
-/// `game_key`. It covers the scene's rooms, doors and placeables, with
+/// `game_key`. It covers the scene's rooms, doors, placeables and lamps, with
 /// their models and textures, the modes that choose whether the lights
 /// shine, and `inputs`. A scene whose lights would differ has another key,
 /// so a light data file changed does not leave the old lights in the
@@ -2535,12 +2794,21 @@ pub fn grid_key(loaded: &LoadedScene, game_key: &str, inputs: &LightInputs) -> s
     hasher.update(&[
         u8::from(loaded.lit),
         u8::from(loaded.baked),
-        u8::from(wanted_in(loaded.baked)),
-        u8::from(wanted_in_rt(loaded.baked)),
+        loaded.lighting_mode.trial() as u8,
+        u8::from(wanted_in_mode(loaded.lighting_mode)),
+        u8::from(wanted_in_rt_mode(loaded.lighting_mode, loaded.baked)),
     ]);
     hash_str(&mut hasher, variable().unwrap_or(""));
     for text in &inputs.data {
         hash_str(&mut hasher, text);
+    }
+    hasher.update(&[u8::from(inputs.own_kinds.is_some())]);
+    if let Some(own_kinds) = &inputs.own_kinds {
+        hasher.update(own_kinds);
+    }
+    hasher.update(&[u8::from(inputs.level.is_some())]);
+    if let Some(level) = &inputs.level {
+        hasher.update(level);
     }
 
     hasher.update(&(loaded.rooms.len() as u64).to_le_bytes());
@@ -2567,10 +2835,16 @@ pub fn grid_key(loaded: &LoadedScene, game_key: &str, inputs: &LightInputs) -> s
         hasher.update(&obj.to_le_bytes());
         hasher.update(&(model as u64).to_le_bytes());
     }
+    hasher.update(&(loaded.lamps.len() as u64).to_le_bytes());
+    for &(model, on) in &loaded.lamps {
+        hasher.update(&(model.unwrap_or(usize::MAX) as u64).to_le_bytes());
+        hasher.update(&[u8::from(on)]);
+    }
 
     let mut relevant: BTreeSet<usize> = loaded.rooms.iter().filter_map(|r| r.model).collect();
     relevant.extend(loaded.doors.iter().map(|d| d.model));
     relevant.extend(loaded.instance_models.values().copied());
+    relevant.extend(loaded.lamps.iter().filter_map(|(model, _)| *model));
     let mut tex_names: BTreeSet<&str> = BTreeSet::new();
     for idx in relevant {
         let Some(placed) = loaded.models.get(idx) else {
@@ -2693,7 +2967,7 @@ pub fn grid_key(loaded: &LoadedScene, game_key: &str, inputs: &LightInputs) -> s
 pub fn build_for_scene(loaded: &LoadedScene, game_key: &str) -> Prebuilt {
     let kind = format!("bake/{game_key}/{GRID_CACHE_FORMAT}");
     let cached = store::Store::open().map(|store| {
-        let inputs = LightInputs::of_run();
+        let inputs = LightInputs::of(module_of(&loaded.name), &loaded.level_data);
         (store, grid_key(loaded, game_key, &inputs))
     });
     if let Some((store, key)) = &cached

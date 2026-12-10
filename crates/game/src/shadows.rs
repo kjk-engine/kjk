@@ -1755,8 +1755,12 @@ fn upload(
         // `baked` is the same trial with the rooms' light baked, and `lamps`
         // keeps none of it (`fitted_lights::trial_of_area`).
         debug: debug.0.unwrap_or_else(|| {
-            let baked = scene.as_ref().is_some_and(|scene| scene.0.baked);
-            crate::fitted_lights::trial_of_area(baked)
+            scene
+                .as_ref()
+                .map_or(crate::fitted_lights::Mode::Off, |scene| {
+                    scene.0.lighting_mode
+                })
+                .trial()
         }),
         low: u32::from(settings.low()),
         rays: u32::from(settings == ShadowSettings::Ultra),

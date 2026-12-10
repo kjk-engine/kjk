@@ -51,6 +51,8 @@ pub struct Installer {
     /// Its plans open the sealed ways whatever the process does
     /// (`playtest_links`).
     links: bool,
+    /// Optional `--bake <folder>` override for module scenes.
+    bake_folder: Option<std::path::PathBuf>,
 }
 
 /// What a loading screen needs to pick its hint. It holds where the hints
@@ -327,7 +329,17 @@ impl Installer {
             anims,
             areas,
             links: false,
+            bake_folder: None,
         })
+    }
+
+    /// Sets an explicit `--bake <folder>` override for scenes loaded by this
+    /// installer.
+    pub fn with_bake_folder(self, bake_folder: Option<std::path::PathBuf>) -> Self {
+        Installer {
+            bake_folder,
+            ..self
+        }
     }
 
     /// The same, its plans opening the ways the games keep sealed
@@ -557,7 +569,14 @@ impl Installer {
                     crate::ambience::preread(resolver, module, resref)
                 })
             });
-            let scene = viewer::module_scene(resolver, self.game, &ir, area);
+            let scene = viewer::module_scene_with(
+                resolver,
+                self.game,
+                &ir,
+                area,
+                Arc::clone(self.install.level_data()),
+                self.bake_folder.as_deref(),
+            );
             (
                 scene,
                 sound.join().expect("the sound's thread does not panic"),

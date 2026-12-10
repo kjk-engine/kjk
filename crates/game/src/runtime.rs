@@ -395,7 +395,10 @@ pub fn run(options: RunOptions) -> AppExit {
         app.add_plugins((
             crate::sim_host::SimHostPlugin::dormant(),
             crate::play_view::PlayViewPlugin,
-            crate::combat_fx::CombatFxPlugin,
+            (
+                crate::combat_fx::CombatFxPlugin,
+                crate::ambient_fx::AmbientFxPlugin,
+            ),
             crate::sound::SoundPlugin,
             (
                 crate::blade_fx::BladeFxPlugin,

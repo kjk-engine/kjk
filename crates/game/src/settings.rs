@@ -3695,6 +3695,7 @@ fn follow_area(
     };
     let fitted = crate::fitted_lights::in_shaders();
     crate::lighting_bakes::note_shown(scene.0.lightmaps);
+    crate::fitted_lights::note_scene_mode(scene.0.lighting_mode);
     if crate::fitted_lights::in_shaders() != fitted
         && let Some(mut materials) = materials
     {

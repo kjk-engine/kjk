@@ -836,7 +836,7 @@ pub fn load_for(
         sabers,
         blade_textures,
         lost_blade_textures,
-        effects,
+        mut effects,
         powers,
         blades,
         mut sounds,
@@ -848,6 +848,17 @@ pub fn load_for(
         anims.get(sim::motion::Anim::BOTH_ROLL_F).length_ms()
     )];
     notes.extend(ja_notes);
+    if let Some(installer) = stage.installer.as_ref() {
+        let ambient = crate::ambient_fx::names(Some(installer.level_data()));
+        if !ambient.is_empty() {
+            let extra_fx = crate::combat_fx::load(&own, &ambient, &[], &mut notes);
+            let extra_sounds: Vec<String> = extra_fx.sounds().map(String::from).collect();
+            if !extra_sounds.is_empty() {
+                sounds.extend(crate::sound::load(&own, extra_sounds, &mut notes));
+            }
+            effects.extend(extra_fx);
+        }
+    }
     // KOTOR 1 for the bodies and the weapons (JA's own body on the course
     // goes without both).
     // The module stage's installer has the base layers open already.
