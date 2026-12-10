@@ -92,25 +92,19 @@ pub fn import_old_project(
     let mod_id = sanitize_mod_id(raw_id)?;
 
     let mut level_pairs: Vec<(String, String)> = vec![(home_module.clone(), home_area.clone())];
-    if let Some(arr) = doc.get("levels").and_then(toml_edit::Item::as_array) {
-        for item in arr.iter() {
-            if let Some(pair) = item.as_array()
-                && pair.len() == 2
-                && let (Some(m), Some(a)) = (
-                    pair.get(0).and_then(|v| v.as_str()),
-                    pair.get(1).and_then(|v| v.as_str()),
-                )
-            {
-                let pair = (m.to_ascii_lowercase(), a.to_ascii_lowercase());
-                if !level_pairs.contains(&pair) {
-                    level_pairs.push(pair);
-                }
-            }
+    for pair in parse_pair_array(&doc, "levels") {
+        if !level_pairs.contains(&pair) {
+            level_pairs.push(pair);
         }
     }
 
-    let mut other_pairs: Vec<(String, String)> = Vec::new();
-    if let Some(tbl) = doc.get("others").and_then(toml_edit::Item::as_table) {
+    // Legacy 0.20.x `project.toml` stores `others = [[module, area], ...]` as
+    // an array of pairs (matching `levels`). Fall back to an `[others]` table
+    // only if a hand-written file used `area = "module"`.
+    let mut other_pairs: Vec<(String, String)> = parse_pair_array(&doc, "others");
+    if other_pairs.is_empty()
+        && let Some(tbl) = doc.get("others").and_then(toml_edit::Item::as_table)
+    {
         for (area, val) in tbl.iter() {
             if let Some(module) = val.as_str() {
                 other_pairs.push((module.to_ascii_lowercase(), area.to_ascii_lowercase()));
@@ -278,14 +272,21 @@ pub fn import_override_export(
     let mut removable = Vec::new();
     let mut warnings = Vec::new();
 
+    let install_root = override_folder.parent().unwrap_or(override_folder);
+    let allowed_roots = [
+        override_folder.to_path_buf(),
+        install_root.join("modules"),
+    ];
+
     // Locate kjk-mod-<name>.toml if present.
     let manifest_file = find_legacy_mod_manifest(override_folder, mod_name_filter)?;
     let (raw_name, version, listed_files) = match &manifest_file {
         Some(path) => {
-            removable.push(path.clone());
-            let text = std::fs::read_to_string(path)
-                .map_err(|err| format!("{}: {err}", path.display()))?;
-            parse_legacy_mod_manifest(&text, path)?
+            let resolved_manifest = crate::inside(path, &allowed_roots)?;
+            removable.push(resolved_manifest.clone());
+            let text = std::fs::read_to_string(&resolved_manifest)
+                .map_err(|err| format!("{}: {err}", resolved_manifest.display()))?;
+            parse_legacy_mod_manifest(&text, &resolved_manifest)?
         }
         None => {
             let name = mod_name_filter.unwrap_or("imported-override-mod");
@@ -296,7 +297,8 @@ pub fn import_override_export(
     let mod_id = sanitize_mod_id(&raw_name)?;
 
     // Gather all relevant files in override_folder (manifest-listed + kjk-* prefix).
-    let mut area_files: BTreeMap<String, AreaFile> = BTreeMap::new();
+    // Maps lowercase module name -> (lowercase area resref, AreaFile).
+    let mut area_files: BTreeMap<String, (String, AreaFile)> = BTreeMap::new();
     let mut gits: BTreeMap<String, Gff> = BTreeMap::new();
     let mut ares: BTreeMap<String, Gff> = BTreeMap::new();
     let mut templates: BTreeMap<String, Template> = BTreeMap::new();
@@ -308,16 +310,9 @@ pub fn import_override_export(
 
     let mut candidates: Vec<PathBuf> = Vec::new();
     if !listed_files.is_empty() {
-        let install_root = override_folder.parent().unwrap_or(override_folder);
         for rel in &listed_files {
-            let norm = rel.replace('\\', "/");
-            let path = if norm.to_ascii_lowercase().starts_with("override/") {
-                override_folder.join(&norm["override/".len()..])
-            } else if norm.to_ascii_lowercase().starts_with("modules/") {
-                install_root.join(&norm)
-            } else {
-                override_folder.join(&norm)
-            };
+            let path =
+                resolve_manifest_path(rel, override_folder, install_root, &allowed_roots)?;
             if path.is_file() {
                 candidates.push(path);
             }
@@ -336,8 +331,10 @@ pub fn import_override_export(
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if name.starts_with("kjk-") {
-                candidates.push(path);
+            if name.starts_with("kjk-")
+                && let Ok(resolved) = crate::inside(&path, &allowed_roots)
+            {
+                candidates.push(resolved);
             }
         }
     }
@@ -353,14 +350,17 @@ pub fn import_override_export(
             removable.push(path.clone());
         }
 
-        if let Some(area) = lower
+        if let Some(stem_area) = lower
             .strip_prefix("kjk-area-")
             .and_then(|rest| rest.strip_suffix(".toml"))
         {
             let src = std::fs::read_to_string(&path)
                 .map_err(|err| format!("{}: {err}", path.display()))?;
-            let parsed = parse_legacy_area(&src, area, &mod_id)?;
-            area_files.insert(area.to_string(), parsed);
+            let (hdr_module, hdr_area) = parse_legacy_area_header(&src)?;
+            let area_name = hdr_area.unwrap_or_else(|| stem_area.to_string());
+            let module_name = hdr_module.unwrap_or_else(|| area_name.clone());
+            let parsed = parse_legacy_area(&src, &module_name, &mod_id)?;
+            area_files.insert(module_name, (area_name, parsed));
             continue;
         }
         if lower.starts_with("kjk-lighting") && lower.ends_with(".toml") {
@@ -451,48 +451,61 @@ pub fn import_override_export(
         ));
     }
 
-    let home_module = area_files
-        .keys()
-        .next()
-        .or_else(|| gits.keys().next())
-        .cloned()
-        .unwrap_or_else(|| "imported".to_string());
-    let home_git = gits.remove(&home_module).unwrap_or_else(crate::git::empty);
+    let (home_module, home_area, home_area_file) = if let Some((module, (area, area_file))) =
+        area_files.pop_first()
+    {
+        (module, area, Some(area_file))
+    } else if let Some(area) = gits.keys().next().cloned() {
+        (area.clone(), area, None)
+    } else {
+        ("imported".to_string(), "imported".to_string(), None)
+    };
+    let home_git = gits.remove(&home_area).unwrap_or_else(crate::git::empty);
     let mut project = Project::new(
         &mod_id,
         &raw_name,
         dest_folder.to_path_buf(),
         game,
         &home_module,
-        &home_module,
+        &home_area,
         home_git,
     )?;
     project.version = version;
-    if let Some(area) = area_files.remove(&home_module) {
+    if let Some(area) = home_area_file {
         project.area_file = area;
     }
-    project.are = ares.remove(&home_module);
+    project.are = ares.remove(&home_area);
     project.templates = templates;
     project.own_quest_tags = own_quest_tags;
     project.conversations = conversations;
     project.kinds = kinds;
 
     // Any remaining modules from the export become parked levels.
-    let extra_modules: std::collections::BTreeSet<String> =
-        area_files.keys().chain(gits.keys()).cloned().collect();
-    for module in extra_modules {
-        let git = gits.remove(&module).unwrap_or_else(crate::git::empty);
-        let area_file = area_files.remove(&module).unwrap_or_else(|| AreaFile {
-            module: module.clone(),
-            ..AreaFile::default()
-        });
-        let are = ares.remove(&module);
+    for (module, (area, area_file)) in area_files {
+        let git = gits.remove(&area).unwrap_or_else(crate::git::empty);
+        let are = ares.remove(&area);
         project.parked.insert(
-            module.clone(),
+            module,
             Level {
-                area: module,
+                area,
                 git,
                 area_file,
+                are,
+                map: None,
+            },
+        );
+    }
+    for (area, git) in gits {
+        let are = ares.remove(&area);
+        project.parked.insert(
+            area.clone(),
+            Level {
+                area: area.clone(),
+                git,
+                area_file: AreaFile {
+                    module: area,
+                    ..AreaFile::default()
+                },
                 are,
                 map: None,
             },
@@ -1051,7 +1064,21 @@ fn parse_legacy_mod_manifest(
         .map(normalize_version)
         .unwrap_or_else(|| "0.1.0".to_string());
     let mut files = Vec::new();
-    if let Some(arr) = doc.get("files").and_then(toml_edit::Item::as_array) {
+    // Real `kjk-editor` 0.20.x manifests list entries in `[[file]]` tables
+    // with `path`, `size`, and `hash` (`c85128f65:crates/level_edit/src/mods.rs`).
+    if let Some(tables) = doc
+        .get("file")
+        .and_then(toml_edit::Item::as_array_of_tables)
+    {
+        for tbl in tables.iter() {
+            if let Some(s) = tbl.get("path").and_then(toml_edit::Item::as_str) {
+                files.push(s.to_string());
+            }
+        }
+    }
+    if files.is_empty()
+        && let Some(arr) = doc.get("files").and_then(toml_edit::Item::as_array)
+    {
         for val in arr.iter() {
             if let Some(s) = val.as_str() {
                 files.push(s.to_string());
@@ -1059,6 +1086,79 @@ fn parse_legacy_mod_manifest(
         }
     }
     Ok((name, version, files))
+}
+
+fn parse_pair_array(doc: &toml_edit::DocumentMut, key: &str) -> Vec<(String, String)> {
+    let Some(arr) = doc.get(key).and_then(toml_edit::Item::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let pair = item.as_array()?;
+            if pair.len() != 2 {
+                return None;
+            }
+            let module = pair.get(0)?.as_str()?.to_ascii_lowercase();
+            let area = pair.get(1)?.as_str()?.to_ascii_lowercase();
+            Some((module, area))
+        })
+        .collect()
+}
+
+fn parse_legacy_area_header(text: &str) -> Result<(Option<String>, Option<String>), String> {
+    let doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|err| format!("legacy area TOML parse error: {err}"))?;
+    let module = doc
+        .get("module")
+        .and_then(toml_edit::Item::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let area = doc
+        .get("area")
+        .and_then(toml_edit::Item::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    Ok((module, area))
+}
+
+/// Validates and resolves a path entry from a legacy `kjk-mod-*.toml`
+/// manifest, rejecting absolute paths, drive prefixes, `..` traversal, and
+/// symlinks escaping `[override_folder, install_root/modules]`.
+fn resolve_manifest_path(
+    rel: &str,
+    override_folder: &Path,
+    install_root: &Path,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let norm = rel.replace('\\', "/");
+    let trimmed = norm.trim();
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains(':') {
+        return Err(format!("Unsafe legacy manifest path {rel:?}."));
+    }
+    let rel_path = Path::new(trimmed);
+    for comp in rel_path.components() {
+        match comp {
+            std::path::Component::Normal(_) | std::path::Component::CurDir => {}
+            std::path::Component::Prefix(_)
+            | std::path::Component::RootDir
+            | std::path::Component::ParentDir => {
+                return Err(format!("Unsafe legacy manifest path {rel:?}."));
+            }
+        }
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let candidate = if lower.starts_with("override/") {
+        override_folder.join(&trimmed["override/".len()..])
+    } else if lower.starts_with("modules/") {
+        install_root.join(trimmed)
+    } else {
+        override_folder.join(trimmed)
+    };
+    crate::inside(&candidate, allowed_roots)
+        .map_err(|_| format!("Legacy manifest path {rel:?} escapes the install folders."))
 }
 
 fn opt_str(table: &toml_edit::Table, key: &str) -> String {

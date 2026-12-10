@@ -2417,15 +2417,24 @@ fn studio_finding_5_encounter_creatures_preserved() {
 fn studio_importer_old_project_and_override_export() {
     let root = temp_dir("importer");
 
-    // 1. Legacy 0.20.x project folder
+    // 1. Legacy 0.20.x project folder (real c85128f65 schema including `others = [[module, area]]`)
     let old_proj = root.join("old-proj");
     std::fs::create_dir_all(old_proj.join("modules")).expect("mkdir old");
     std::fs::write(
         old_proj.join("project.toml"),
-        "game = \"k1\"\nmodule = \"danm13\"\narea = \"m13aa\"\nversion = \"2\"\n",
+        "game = \"k1\"\nmodule = \"danm13\"\narea = \"m13aa\"\nversion = \"2\"\nothers = [[\"danm14\", \"m14aa\"]]\n",
     )
     .expect("project.toml");
     std::fs::write(old_proj.join("m13aa.git"), git::empty().write()).expect("git");
+    let mut other_git = git::empty();
+    git::add_from(
+        &mut other_git,
+        Kind::Trigger,
+        ("my_trig", None),
+        [3.0, 4.0, 0.0],
+        0.0,
+    );
+    std::fs::write(old_proj.join("m14aa.git"), other_git.write()).expect("other git");
     std::fs::write(
         old_proj.join("kjk-area.toml"),
         r#"
@@ -2467,6 +2476,12 @@ at = [1.0, 2.0, 2.5]
     assert!(!opened.area_file.lights[0].name.is_empty());
     assert_eq!(opened.area_file.lamps.len(), 1);
     assert!(!opened.area_file.lamps[0].name.is_empty());
+    let imported_other = opened
+        .others
+        .get("m14aa")
+        .expect("others = [[module, area]] must be imported");
+    assert_eq!(imported_other.module, "danm14");
+    assert_eq!(git::entries(&imported_other.git).len(), 1);
     let manifest = ModManifest::from_toml(
         &std::fs::read_to_string(dest_proj.join("mod.toml")).expect("mod.toml"),
     )
@@ -2474,27 +2489,66 @@ at = [1.0, 2.0, 2.5]
     assert!(!manifest.redistributable);
     check_level_files(&manifest, &ModSource::Dir(dest_proj.clone())).expect("check imported");
 
-    // 2. Legacy override/kjk-* export
+    // 2. Legacy override/kjk-* export using real c85128f65 `[[file]]` tables and `module != area`
     let fake_install = root.join("install");
     let ov = fake_install.join("override");
     std::fs::create_dir_all(&ov).expect("mkdir override");
     std::fs::write(
         ov.join("kjk-mod-my_legacy.toml"),
-        "name = \"my_legacy\"\nversion = \"1\"\nfiles = [\"override/kjk-area-danm13.toml\", \"override/danm13.git\"]\n",
+        r#"
+name = "my_legacy"
+version = "1"
+levels = ["ebo_m12aa"]
+quests = []
+
+[[file]]
+path = "override/kjk-area-m12aa.toml"
+size = 100
+hash = "abc"
+
+[[file]]
+path = "override/m12aa.git"
+size = 64
+hash = "def"
+
+[[file]]
+path = "override/m12aa.are"
+size = 64
+hash = "ghi"
+
+[[file]]
+path = "override/my_npc.utc"
+size = 64
+hash = "jkl"
+"#,
     )
     .expect("manifest");
-    std::fs::write(ov.join("danm13.git"), git::empty().write()).expect("git");
+    std::fs::write(ov.join("m12aa.git"), git::empty().write()).expect("git");
+    std::fs::write(ov.join("m12aa.are"), sample_are(&["m12aa_01a"]).write()).expect("are");
+    std::fs::write(ov.join("my_npc.utc"), sample_utc("EBON_NPC").write()).expect("utc");
     std::fs::write(
-        ov.join("kjk-area-danm13.toml"),
-        "[[light]]\nat = [0.0, 1.0, 2.0]\ncolour = [1.0, 1.0, 1.0]\nradius = 4.0\n",
+        ov.join("kjk-area-m12aa.toml"),
+        "module = \"ebo_m12aa\"\narea = \"m12aa\"\n\n[[light]]\nat = [0.0, 1.0, 2.0]\ncolour = [1.0, 1.0, 1.0]\nradius = 4.0\n",
     )
     .expect("area");
 
     let dest_ov = root.join("imported-override");
     let ov_report =
         import_override_export(&ov, &dest_ov, "k1", Some("my_legacy")).expect("import override");
-    assert_eq!(ov_report.removable_old_files.len(), 3);
+    assert_eq!(ov_report.removable_old_files.len(), 5);
+    assert!(
+        dest_ov.join("areas").join("ebo_m12aa.toml").is_file(),
+        "must write areas/<module>.toml using module header from kjk-area-*.toml"
+    );
+    assert!(
+        !dest_ov.join("areas").join("m12aa.toml").exists(),
+        "must not write areas/<area>.toml when module != area"
+    );
     let opened_ov = Project::open(&dest_ov).expect("open override import");
+    assert_eq!(opened_ov.module, "ebo_m12aa");
+    assert_eq!(opened_ov.area, "m12aa");
+    assert!(opened_ov.are.is_some());
+    assert!(opened_ov.templates.contains_key("my_npc"));
     assert_eq!(opened_ov.area_file.lights.len(), 1);
     assert!(opened_ov.area_file.lights[0].name.starts_with("my_legacy."));
     let ov_manifest = ModManifest::from_toml(
@@ -2502,6 +2556,40 @@ at = [1.0, 2.0, 2.5]
     )
     .expect("valid ov manifest");
     check_level_files(&ov_manifest, &ModSource::Dir(dest_ov.clone())).expect("check ov import");
+
+    // 3. Path traversal and absolute paths in legacy manifests must be rejected
+    let outside_note = root.join("outside-note.txt");
+    std::fs::write(&outside_note, "do not touch").expect("write outside");
+    for (case_label, bad_path) in [
+        ("parent_traversal", "../../outside-note.txt".to_string()),
+        (
+            "absolute_path",
+            outside_note.to_string_lossy().into_owned(),
+        ),
+    ] {
+        let bad_install = root.join(format!("bad-install-{case_label}"));
+        let bad_ov = bad_install.join("override");
+        std::fs::create_dir_all(&bad_ov).expect("mkdir bad ov");
+        std::fs::write(
+            bad_ov.join("kjk-mod-evil.toml"),
+            format!(
+                "name = \"evil\"\nversion = \"1\"\n\n[[file]]\npath = {:?}\nsize = 12\nhash = \"0\"\n",
+                bad_path
+            ),
+        )
+        .expect("write bad manifest");
+        let err = import_override_export(
+            &bad_ov,
+            &root.join(format!("dest-bad-{case_label}")),
+            "k1",
+            Some("evil"),
+        )
+        .expect_err("unsafe manifest path must fail");
+        assert!(
+            err.contains("Unsafe") || err.contains("escapes"),
+            "{case_label}: unexpected error: {err}"
+        );
+    }
 
     let _ = std::fs::remove_dir_all(root);
 }
