@@ -937,11 +937,7 @@ impl Resolver {
             rows: Arc::default(),
             overlay_dirs,
             mod_layers: Vec::new(),
-            install_modules: std::iter::once(index)
-                .chain(index.workshop().iter().map(|item| &item.files))
-                .flat_map(DirIndex::iter)
-                .filter_map(|(rel, _)| module_name(rel))
-                .collect(),
+            install_modules: Resolver::modules_of_install(index).into(),
             power_shapes: Arc::default(),
             saber_styles: Arc::default(),
         };
@@ -1548,6 +1544,22 @@ impl Resolver {
             resources,
             hidden: BTreeSet::new(),
         })
+    }
+
+    /// Every module of the install `index` alone, sorted by name, from its
+    /// files and its Workshop items' files. It needs no resolver, so it is
+    /// the cheap way to ask whether an install has a module when no profile
+    /// is open. With a profile open, [`Self::all_modules`] also lists the
+    /// modules of the profile's mods.
+    pub fn modules_of_install(index: &DirIndex) -> Vec<String> {
+        let mut names: Vec<String> = std::iter::once(index)
+            .chain(index.workshop().iter().map(|item| &item.files))
+            .flat_map(DirIndex::iter)
+            .filter_map(|(rel, _)| module_name(rel))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Every module this resolver can open with [`Self::with_module`], by

@@ -230,8 +230,7 @@ fn install_with(discovery: &Discovery, module: &str, game: Option<&str>) -> Resu
             continue;
         };
         let index = DirIndex::of_install(install).map_err(|error| format!("{}: {error}", game.key()))?;
-        let base = Resolver::base(game, &index, TextureQuality::High).map_err(|error| format!("{}: {error}", game.key()))?;
-        if base.all_modules().iter().any(|name| name == module) {
+        if Resolver::modules_of_install(&index).iter().any(|name| name == module) {
             return Ok((game, index));
         }
     }

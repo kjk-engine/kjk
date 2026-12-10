@@ -146,14 +146,7 @@ pub fn run(
                 return ExitCode::FAILURE;
             }
         };
-        let base = match Resolver::base(game, &index, TextureQuality::High) {
-            Ok(base) => base,
-            Err(error) => {
-                eprintln!("{}: {error}", game.key());
-                return ExitCode::FAILURE;
-            }
-        };
-        if !base.all_modules().contains(&module) {
+        if !Resolver::modules_of_install(&index).contains(&module) {
             continue;
         }
         return match fit_module(game, &index, &module, every_glow, out, free) {

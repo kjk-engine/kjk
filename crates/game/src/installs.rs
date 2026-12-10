@@ -177,11 +177,9 @@ pub fn campaigns(discovery: &Discovery) -> Vec<Game> {
 pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
     let has = |game| {
         open(discovery, game).is_ok_and(|install| {
-            install.base().is_ok_and(|base| {
-                base.all_modules()
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(module))
-            })
+            Resolver::modules_of_install(&install.index)
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(module))
         })
     };
     [Game::Kotor1, Game::Kotor2]

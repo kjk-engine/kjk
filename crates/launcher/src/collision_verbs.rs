@@ -148,13 +148,7 @@ fn build_all(discovery: &Discovery, game: &str, clip: ClipChoice) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let names = match vfs::DirIndex::of_install(install) {
-        Ok(index) => match vfs::resolver::Resolver::base(key, &index, vfs::resolver::TextureQuality::High) {
-            Ok(base) => base.all_modules(),
-            Err(error) => {
-                eprintln!("{error}");
-                return ExitCode::FAILURE;
-            }
-        },
+        Ok(index) => vfs::resolver::Resolver::modules_of_install(&index),
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::FAILURE;
