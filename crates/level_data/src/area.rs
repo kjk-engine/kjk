@@ -1,7 +1,7 @@
 //! `areas/<module>.toml`: what a mod adds to one area of the game. That is
 //! props, panels, collision boxes, navigation links, ambient effects,
 //! placed lights, lamps and the sun. The fields come from the level editor
-//! of PR #767 (`level_edit::area::KjkArea` at `c85128f65`).
+//! of PR #767 (its `KjkArea` type at `c85128f65`).
 //!
 //! ```toml
 //! schema_version = 1

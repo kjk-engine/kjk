@@ -2,7 +2,7 @@
 //! title, the module it is lit as, its rooms, where the player starts and
 //! its module scripts. The game builds the map's files from the player's
 //! own installs (plan section 5.10). The fields come from the PR's
-//! `kjk-map.toml` (`level_edit::map::NewMap` at `c85128f65`). The PR's
+//! `kjk-map.toml` (its `NewMap` type at `c85128f65`). The PR's
 //! separate Jedi Academy map file is not kept. A Jedi Academy room of a map
 //! is placed here, beside the KOTOR rooms.
 //!

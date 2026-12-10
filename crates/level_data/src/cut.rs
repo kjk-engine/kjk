@@ -3,7 +3,7 @@
 //! player's Jedi Academy install. The cut keeps only the rooms' names and
 //! the cuts in the order they were made. Each cut names the room it gives
 //! its inside to and the shape the author placed. The fields come from the
-//! PR's `level_edit::ja_rooms::JaRooms` at `c85128f65`.
+//! PR's `JaRooms` type at `c85128f65`.
 //!
 //! The file's name is the level's path without `maps/` and `.bsp`, with
 //! every separator made a `-`. `maps/mp/ffa3.bsp` is `ja/cuts/mp-ffa3.toml`.
