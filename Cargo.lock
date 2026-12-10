@@ -8749,10 +8749,12 @@ dependencies = [
  "bumps",
  "commands",
  "image",
+ "level_data",
  "replay_corpus",
  "resvg",
  "rules",
  "serde_json",
+ "toml_edit",
 ]
 
 [[package]]

@@ -12,12 +12,15 @@ bumps.workspace = true
 # `cargo xtask console` writes docs/CONSOLE.md from the table of commands.
 commands.workspace = true
 image = { workspace = true, features = ["ico"] }
+# `cargo xtask publish-lights`: reads a mod's lighting and area files.
+level_data.workspace = true
 # `cargo xtask replay-corpus`: its list, manifest and verdict.
 replay_corpus.workspace = true
 # Renders the logo (docs/logo/kjk.svg) into the icons (`src/icon.rs`).
 resvg = { version = "0.49", default-features = false }
 serde_json.workspace = true
 rules.workspace = true
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 
 [lints]
 workspace = true
