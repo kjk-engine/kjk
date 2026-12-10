@@ -177,6 +177,7 @@ pub mod rain;
 pub mod report;
 pub mod report_perf;
 pub mod reticle_view;
+mod room_flat_light;
 pub mod rt_direct;
 pub mod rt_gi;
 mod rulebook_text;

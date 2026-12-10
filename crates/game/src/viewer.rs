@@ -432,6 +432,7 @@ impl LoadedScene {
             shadowed: self.lit,
             probed: self.lit,
             dark_unlit: self.baked && self.dark_unlit,
+            baked: self.baked,
             fitted: crate::fitted_lights::wanted_in(self.baked),
         }
     }

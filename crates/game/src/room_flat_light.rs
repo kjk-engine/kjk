@@ -1,0 +1,213 @@
+//! Baked light for a room's meshes without a lightmap, under the baked trial
+//! (`KJK_FITTED_LIGHTS=baked`).
+//!
+//! Such a mesh (`material::Lighting::room_flat`) is static, so the shader
+//! gives it no ambient light, and the trial takes the game's lamps that lit
+//! it away. Only its own self-illumination was left. The Refugee Landing
+//! Pad (301nara) fills the hole in its floor under the Ebon Hawk with one,
+//! a grate panel of `nar_tr03` with a self-illumination of 0.3, and it
+//! showed as a black rectangle in the lit floor (10 December 2026).
+//!
+//! A vertex of such a mesh that lies in the plane of a lightmapped surface
+//! of the same room takes that surface's baked light, read at the nearest
+//! point of it. The panel then shows the light of the floor around it. The
+//! mesh takes the light as its vertex colour, as a placeable that the bake
+//! lit does (`placeable_light`), and the shader reads it in place of the
+//! probes (`odyssey.wesl`'s `VERTEX_LIGHT`). A mesh that is not in the plane
+//! of any lightmapped surface, a lamp hung in the air, keeps its light as
+//! it was. An area whose bake asks for its unlit rooms to be dark
+//! (`AreaLight::dark_unlit`, Nar Shaddaa's tunnels) is left out.
+
+use std::collections::BTreeMap;
+
+use asset_odyssey::model::{Matrix, MeshIr, ModelIr};
+use asset_odyssey::texture::{Encoding, TextureIr};
+use bevy::math::Vec3;
+
+use crate::remaster_glb::{transform_dir, transform_point};
+use crate::stored_fill::StoredTexels;
+
+/// A vertex is in a surface's plane when it is at most this far off it
+/// (metres).
+const PLANE_GAP: f32 = 0.15;
+/// A surface is the vertex's own way when their normals' cosine is at
+/// least this.
+const SAME_WAY: f32 = 0.8;
+/// The farthest point of a surface a vertex reads its light from (metres).
+const REACH: f32 = 20.0;
+/// The share of a mesh's vertices that must find a surface for the mesh to
+/// take the light. The rest take the mean of the others.
+const FOUND_SHARE: f32 = 0.75;
+/// The shader shows a lightmap stored as 8 bits at twice its level, and a
+/// `.klm` one at its level (`odyssey.wesl`'s `BAKED_GAIN`). A vertex's
+/// light is stored as the 8-bit lightmaps are.
+const BAKED_GAIN: f32 = 2.0;
+
+/// One lightmapped triangle in the model's space.
+struct Lit<'a> {
+    corners: [Vec3; 3],
+    uv2: [[f32; 2]; 3],
+    normal: Vec3,
+    map: &'a (StoredTexels, f32),
+}
+
+/// Whether mesh `part` of room `ir` is drawn as `Lighting::room_flat`.
+pub fn is_room_flat(ir: &ModelIr, part: &MeshIr) -> bool {
+    part.lightmap.is_none() && !part.referenced && !ir.in_room_object(part)
+}
+
+/// The light of each vertex of each mesh of `draw` that is drawn as
+/// `room_flat` and lies in the plane of a lightmapped mesh of `draw`, by
+/// the mesh's number. `irs` holds the lightmaps the room is drawn with,
+/// the bake's.
+pub fn light(
+    ir: &ModelIr,
+    draw: &[MeshIr],
+    irs: &BTreeMap<String, TextureIr>,
+) -> Vec<Option<Vec<[f32; 3]>>> {
+    let mut found = vec![None; draw.len()];
+    if !draw.iter().any(|part| is_room_flat(ir, part)) {
+        return found;
+    }
+    let world = |part: &MeshIr| -> Matrix {
+        ir.nodes
+            .get(part.node)
+            .map_or(asset_odyssey::model::IDENTITY, |node| node.world)
+    };
+    let mut maps: BTreeMap<&str, Option<(StoredTexels, f32)>> = BTreeMap::new();
+    for part in draw {
+        if let Some(name) = part.lightmap.as_deref() {
+            maps.entry(name).or_insert_with(|| {
+                let texture = irs.get(name)?;
+                let scale = if texture.encoding == Encoding::Rgba16Float {
+                    1.0 / BAKED_GAIN
+                } else {
+                    1.0
+                };
+                Some((StoredTexels::of(texture)?, scale))
+            });
+        }
+    }
+    let mut lit = Vec::new();
+    for part in draw {
+        let Some(Some(map)) = part.lightmap.as_deref().and_then(|name| maps.get(name)) else {
+            continue;
+        };
+        if part.uv2.len() != part.positions.len() {
+            continue;
+        }
+        let m = world(part);
+        let points: Vec<Vec3> = (part.positions.iter())
+            .map(|p| Vec3::from_array(transform_point(&m, *p)))
+            .collect();
+        for tri in part.indices.as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(|k| k as usize);
+            if a.max(b).max(c) >= points.len() {
+                continue;
+            }
+            let corners = [points[a], points[b], points[c]];
+            let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
+            if normal.length_squared() < 1e-10 {
+                continue;
+            }
+            lit.push(Lit {
+                corners,
+                uv2: [part.uv2[a], part.uv2[b], part.uv2[c]],
+                normal: normal.normalize(),
+                map,
+            });
+        }
+    }
+    if lit.is_empty() {
+        return found;
+    }
+    for (index, part) in draw.iter().enumerate() {
+        if !is_room_flat(ir, part) || part.positions.is_empty() {
+            continue;
+        }
+        let m = world(part);
+        let mut light: Vec<Option<[f32; 3]>> = Vec::with_capacity(part.positions.len());
+        for (k, p) in part.positions.iter().enumerate() {
+            let at = Vec3::from_array(transform_point(&m, *p));
+            let normal = part
+                .normals
+                .get(k)
+                .map(|n| Vec3::from_array(transform_dir(&m, *n)));
+            light.push(read(&lit, at, normal));
+        }
+        let hits: Vec<[f32; 3]> = light.iter().flatten().copied().collect();
+        if (hits.len() as f32) < FOUND_SHARE * light.len() as f32 {
+            continue;
+        }
+        let mean = hits
+            .iter()
+            .fold([0.0; 3], |sum, c| [0, 1, 2].map(|i| sum[i] + c[i]))
+            .map(|c| c / hits.len() as f32);
+        found[index] = Some(light.into_iter().map(|c| c.unwrap_or(mean)).collect());
+    }
+    found
+}
+
+/// The baked light at the nearest point of the triangles of `lit` whose
+/// plane holds `at` and that face the way of `normal`.
+fn read(lit: &[Lit], at: Vec3, normal: Option<Vec3>) -> Option<[f32; 3]> {
+    let mut best: Option<(f32, &Lit, [f32; 3])> = None;
+    for tri in lit {
+        if normal.is_some_and(|n| n.dot(tri.normal) < SAME_WAY) {
+            continue;
+        }
+        if (at - tri.corners[0]).dot(tri.normal).abs() > PLANE_GAP {
+            continue;
+        }
+        let (point, weights) = closest(tri.corners, at);
+        let distance = point.distance(at);
+        if distance > REACH || best.is_some_and(|(d, _, _)| d <= distance) {
+            continue;
+        }
+        best = Some((distance, tri, weights));
+    }
+    let (_, tri, w) = best?;
+    let u = w[0] * tri.uv2[0][0] + w[1] * tri.uv2[1][0] + w[2] * tri.uv2[2][0];
+    let v = w[0] * tri.uv2[0][1] + w[1] * tri.uv2[1][1] + w[2] * tri.uv2[2][1];
+    let (texels, scale) = tri.map;
+    Some((texels.at(u, v) * *scale).to_array())
+}
+
+/// The point of triangle `t` nearest `p`, and its barycentric weights
+/// (Ericson, Real-Time Collision Detection, 5.1.5).
+fn closest(t: [Vec3; 3], p: Vec3) -> (Vec3, [f32; 3]) {
+    let [a, b, c] = t;
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, [1.0, 0.0, 0.0]);
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, [0.0, 1.0, 0.0]);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return (a + ab * v, [1.0 - v, v, 0.0]);
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, [0.0, 0.0, 1.0]);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return (a + ac * w, [1.0 - w, 0.0, w]);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (b + (c - b) * w, [0.0, 1.0 - w, w]);
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let (v, w) = (vb * denom, vc * denom);
+    (a + ab * v + ac * w, [1.0 - v - w, v, w])
+}

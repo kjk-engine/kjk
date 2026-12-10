@@ -922,6 +922,7 @@ fn apply_remaster_on_scene(
         probed: false,
         fitted: false,
         dark_unlit: false,
+        baked: false,
     };
 
     // 1. Rising lit steam / exhaust plumes

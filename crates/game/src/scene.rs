@@ -2389,6 +2389,11 @@ impl<'t> Spawner<'t> {
         let draw: &[asset_odyssey::model::MeshIr] = remastered
             .as_deref()
             .map_or(&placed.ir.meshes, |m| m.as_slice());
+        let mut room_flat_light = if is_room && self.area.baked && !self.area.dark_unlit {
+            crate::room_flat_light::light(&placed.ir, draw, self.irs)
+        } else {
+            Vec::new()
+        };
         for (part_index, part) in draw.iter().enumerate() {
             // The mesh's baked light, where the bake gave every vertex one.
             // The bake lit the mesh with its long triangles split
@@ -2408,6 +2413,7 @@ impl<'t> Spawner<'t> {
                 (Some(_), Some(divided)) => divided,
                 _ => part,
             };
+            let light = light.or_else(|| room_flat_light.get_mut(part_index)?.take());
             let merge = (room_merge || prop_merge).then(|| StaticMerge {
                 part_index,
                 dynamic: &dyn_nodes,

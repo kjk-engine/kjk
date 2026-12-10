@@ -975,6 +975,10 @@ pub struct AreaLight {
     /// Its bake asks for its rooms' surfaces with no lightmap to be dark
     /// (`DARK_UNLIT`, `unlit.txt` in the bake's folder).
     pub dark_unlit: bool,
+    /// It is drawn under the baked trial (`LoadedScene::baked`), so its
+    /// rooms' meshes without a lightmap take the bake's light
+    /// (`room_flat_light`).
+    pub baked: bool,
     /// The area's fitted lights shine (`fitted_lights::wanted_in`), so a
     /// room's lamp that the files do not set to glow may glow
     /// (`fitted_lights::switched_on`).
@@ -990,6 +994,7 @@ impl AreaLight {
             shadowed: false,
             probed: false,
             dark_unlit: false,
+            baked: false,
             fitted: false,
         }
     }
