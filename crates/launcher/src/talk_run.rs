@@ -340,13 +340,14 @@ pub fn try_conversation(
     (dialog, on): (&str, &str),
     picks: Vec<u8>,
     seconds: u64,
+    profile: Option<&kjk_game::profile::LoadedProfile>,
 ) -> ExitCode {
     let go = || -> Result<Vec<String>, String> {
         let game = Game::from_key(game)
             .filter(|game| *game != Game::JediAcademy)
             .ok_or(format!("{game:?}: use k1 or tsl"))?;
         let anims = std::sync::Arc::new(sim::motion::AnimTable::stand_in());
-        let installer = Installer::new(discovery, game, anims)?;
+        let installer = Installer::open_with_profile(discovery, game, anims, true, profile)?;
         // Read through the install's layers.
         let dialog = dialog_name(dialog);
         let bytes = installer

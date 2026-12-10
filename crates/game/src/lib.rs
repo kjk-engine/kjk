@@ -377,6 +377,7 @@ fn net_play_options<'a>(
         seat: 0,
         made: None,
         profile: None,
+        bake: None,
     }
 }
 
@@ -426,6 +427,8 @@ pub struct HostSpec<'a> {
     pub lobby: Option<solo::OpenNet>,
     /// Optional validated mod staging profile and runtime rulebook overlay.
     pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
+    /// Optional `--bake <folder>` override for baked lightmaps.
+    pub bake: Option<std::path::PathBuf>,
     /// Overrides whether the host allows client-only mods (`None` defaults to
     /// `false` on duel and other player-against-player stages and `true` in
     /// co-op).
@@ -508,6 +511,7 @@ pub fn host_session(
         globals,
         made: spec.made.map(persona::Made::Desc),
         profile: spec.profile.clone(),
+        bake: spec.bake.clone(),
         ..net_play_options(spec.stage, spec.arrive, spec.moves, spec.seats, spec.sheet)
     };
     let mut loaded = play::load(discovery, &play_options)?;
@@ -727,6 +731,8 @@ pub struct JoinSpec<'a> {
     pub status: &'a (dyn Fn(String) + Sync),
     /// Optional validated mod staging profile and runtime rulebook overlay.
     pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
+    /// Optional `--bake <folder>` override for baked lightmaps.
+    pub bake: Option<std::path::PathBuf>,
 }
 
 /// A joined session ready to run: the host answered, its stage loaded
@@ -807,6 +813,7 @@ pub fn join_session(
         trace: spec.trace,
         sim_blades: spec.sim_blades,
         profile: spec.profile,
+        bake: spec.bake,
         ..net_play_options(
             &stage,
             arrive.as_deref(),

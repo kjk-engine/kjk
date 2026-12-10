@@ -9,7 +9,9 @@ use collision::audit::{self, LeakKind, Region, Report};
 use serde_json::json;
 use vfs::Discovery;
 
-use crate::collision_verbs::{ClipChoice, Doors, Loaded, load, set_doors, write_facts};
+use crate::collision_verbs::{
+    ClipChoice, Doors, Loaded, load, load_with_profile, set_doors, write_facts,
+};
 
 /// The rooms' walkable walkmesh faces as a level of their own, and their
 /// bounds.
@@ -72,8 +74,12 @@ fn audited(
     module: &str,
     clip: ClipChoice,
     options: &Options,
+    profile: Option<&kjk_game::profile::LoadedProfile>,
 ) -> Result<Audited, String> {
-    Ok(audit_loaded(load(discovery, game, module, clip)?, options))
+    Ok(audit_loaded(
+        load_with_profile(discovery, game, module, clip, profile)?,
+        options,
+    ))
 }
 
 /// What an area that is a minigame is: the player rides a swoop along its
@@ -154,14 +160,15 @@ impl Audited {
     }
 }
 
-pub fn run(
+pub fn run_with_profile(
     discovery: &Discovery,
     game: &str,
     module: &str,
     clip: ClipChoice,
     options: &Options,
+    profile: Option<&kjk_game::profile::LoadedProfile>,
 ) -> ExitCode {
-    let audited = match audited(discovery, game, module, clip, options) {
+    let audited = match audited(discovery, game, module, clip, options, profile) {
         Ok(audited) => audited,
         Err(error) => {
             eprintln!("{error}");

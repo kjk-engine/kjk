@@ -46,12 +46,14 @@ pub fn run(
     on: Option<&str>,
     seconds: f32,
     (debug, all): (Option<&str>, bool),
+    profile: Option<&kjk_game::profile::LoadedProfile>,
 ) -> ExitCode {
     match tried(
         discovery,
         (game, module, script),
         (on, seconds),
         (debug, all),
+        profile,
     ) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
@@ -68,6 +70,7 @@ fn tried(
     (game, module, script): (&str, &str, &str),
     (on, seconds): (Option<&str>, f32),
     (debug, all): (Option<&str>, bool),
+    profile: Option<&kjk_game::profile::LoadedProfile>,
 ) -> Result<bool, String> {
     let debug = debug
         .map(|path| {
@@ -82,7 +85,8 @@ fn tried(
         .filter(|game| *game != Game::JediAcademy)
         .ok_or(format!("{game:?}: use k1 or tsl"))?;
     let anims = std::sync::Arc::new(sim::motion::AnimTable::stand_in());
-    let installer = crate::lifecycle::Installer::new(discovery, game, anims)?;
+    let installer =
+        crate::lifecycle::Installer::open_with_profile(discovery, game, anims, true, profile)?;
     // Read through the module's layers.
     let script = script_name(script);
     let bytes = installer

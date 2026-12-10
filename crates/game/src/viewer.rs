@@ -3137,8 +3137,24 @@ impl Source for OwnItems<'_> {
 }
 
 pub fn load_module(discovery: &Discovery, game: &str, module: &str) -> Result<LoadedScene, String> {
+    load_module_with(discovery, game, module, None, None)
+}
+
+/// Like [`load_module`], opening the install with `profile` (when matching
+/// `game`) and an optional `--bake <folder>` override.
+pub fn load_module_with(
+    discovery: &Discovery,
+    game: &str,
+    module: &str,
+    profile: Option<&crate::profile::LoadedProfile>,
+    bake: Option<&std::path::Path>,
+) -> Result<LoadedScene, String> {
     let game = game_of(game)?;
-    let resolver = resolver(discovery, game, Some(module))?;
+    let install = match profile.filter(|loaded| loaded.profile.game == game) {
+        Some(loaded) => crate::installs::open_with_profile(discovery, game, loaded, None)?,
+        None => crate::installs::open(discovery, game)?,
+    };
+    let resolver = install.resolver(Some(module))?;
     let ir = ModuleIr::build(module, &ResolverSource(&resolver))
         .map_err(|refusal| format!("{module}: {refusal:?}"))?;
     let area = ir
@@ -3147,7 +3163,14 @@ pub fn load_module(discovery: &Discovery, game: &str, module: &str) -> Result<Lo
         .position(|area| area.resref == ir.entry_area)
         .or((!ir.areas.is_empty()).then_some(0))
         .ok_or(format!("{module}: no area"))?;
-    module_scene(&resolver, game, &ir, area)
+    module_scene_with(
+        &resolver,
+        game,
+        &ir,
+        area,
+        Arc::clone(install.level_data()),
+        bake,
+    )
 }
 
 /// A room model's own clips: its `animloop…` clips in the model's order,

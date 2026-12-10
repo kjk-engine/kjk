@@ -275,6 +275,13 @@ struct Cli {
     /// resolution put back (when a display setting stops the game starting)
     #[arg(long, global = true)]
     reset_display: bool,
+    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
+    #[arg(long, global = true)]
+    profile: Option<std::path::PathBuf>,
+    /// Load a single area's baked lightmaps from this folder in place of mod
+    /// bakes and the official lighting download
+    #[arg(long, global = true)]
+    bake: Option<std::path::PathBuf>,
 }
 
 fn parse_size(text: &str) -> Result<(u32, u32), String> {
@@ -986,6 +993,31 @@ pub fn asked(args: &[&str]) -> Result<Asked, String> {
     }
 }
 
+/// Parses a `kjk` command line (without the program name) and returns the
+/// parsed global `--profile` path, for tests verifying that `--profile` reaches
+/// every command.
+pub fn parse_global_profile(args: &[&str]) -> Result<Option<std::path::PathBuf>, String> {
+    let line: Vec<String> = std::iter::once("kjk")
+        .chain(args.iter().copied())
+        .map(String::from)
+        .collect();
+    let cli =
+        on_cli_thread(move || Cli::try_parse_from(line)).map_err(|error| error.to_string())?;
+    Ok(cli.profile)
+}
+
+/// Parses a `kjk` command line (without the program name) and returns the
+/// parsed global `--bake` path.
+pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, String> {
+    let line: Vec<String> = std::iter::once("kjk")
+        .chain(args.iter().copied())
+        .map(String::from)
+        .collect();
+    let cli =
+        on_cli_thread(move || Cli::try_parse_from(line)).map_err(|error| error.to_string())?;
+    Ok(cli.bake)
+}
+
 /// A `--cmds` script read as `kjk play` reads it before the run starts: its
 /// commands parsed (`console::parse`), and every line for the console's
 /// table checked against the table (`commands_verb::check_script`). A run
@@ -1078,15 +1110,28 @@ pub fn run() -> ExitCode {
     if let Some(notice) = cli.notice {
         session_flow::notice_at_start(notice);
     }
+    session_flow::set_bake(cli.bake.clone());
     match cli.command {
         #[cfg(feature = "probes")]
-        Some(Command::Verb(verb)) => verbs::run(verb, cli.size),
+        Some(Command::Verb(verb)) => verbs::run(verb, cli.size, cli.profile.as_deref()),
         #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
-        Some(Command::DetailBake(args)) => editor_tools::detail_bake(args, None),
+        Some(Command::DetailBake(args)) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            editor_tools::detail_bake(args, profile.as_deref())
+        }
         #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
         Some(Command::Collision {
             verb: editor_tools::CollisionTools::Audit(args),
-        }) => editor_tools::audit(args),
+        }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            editor_tools::audit(args, profile.as_deref())
+        }
         // A plain start (no script, no save, not back from a game) whose
         // games are not all found, or that never had its setup, opens on
         // the setup.
@@ -1096,14 +1141,32 @@ pub fn run() -> ExitCode {
             && !session_flow::skips_logos()
             && setup::needed(&discover()) =>
         {
+            if let Some(path) = cli.profile.as_deref() {
+                let loaded = match cli_profile::load_flag(Some(path)) {
+                    Ok(Some(loaded)) => loaded,
+                    Ok(None) => unreachable!(),
+                    Err(code) => return code,
+                };
+                session_flow::set_profile(path.to_path_buf(), loaded);
+            }
             play("", false, size, runtime::Scene::Setup { start: false })
         }
-        None => play(
-            cli.cmds.as_deref().unwrap_or(""),
-            cli.headless,
-            size,
-            runtime::Scene::Empty,
-        ),
+        None => {
+            if let Some(path) = cli.profile.as_deref() {
+                let loaded = match cli_profile::load_flag(Some(path)) {
+                    Ok(Some(loaded)) => loaded,
+                    Ok(None) => unreachable!(),
+                    Err(code) => return code,
+                };
+                session_flow::set_profile(path.to_path_buf(), loaded);
+            }
+            play(
+                cli.cmds.as_deref().unwrap_or(""),
+                cli.headless,
+                size,
+                runtime::Scene::Empty,
+            )
+        }
         Some(Command::Setup { start }) => play(
             cli.cmds.as_deref().unwrap_or(""),
             cli.headless,
@@ -1115,18 +1178,30 @@ pub fn run() -> ExitCode {
             module,
             cmds,
             headless,
-        }) => match viewer::load_module(&discover(), &game, &module) {
-            Ok(loaded) => play(
-                cmds.as_deref().unwrap_or(""),
-                headless,
-                size,
-                runtime::Scene::Loaded(Box::new(loaded)),
-            ),
-            Err(error) => {
-                eprintln!("{error}");
-                ExitCode::FAILURE
+        }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            match viewer::load_module_with(
+                &discover(),
+                &game,
+                &module,
+                profile.as_deref(),
+                cli.bake.as_deref(),
+            ) {
+                Ok(loaded) => play(
+                    cmds.as_deref().unwrap_or(""),
+                    headless,
+                    size,
+                    runtime::Scene::Loaded(Box::new(loaded)),
+                ),
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         Some(Command::View {
             game,
             model,
@@ -1320,13 +1395,20 @@ pub fn run() -> ExitCode {
             seconds,
             debug,
             all,
-        }) => script_try::run(
-            &discover(),
-            (&game, &module, &script),
-            on.as_deref(),
-            seconds,
-            (debug.as_deref(), all),
-        ),
+        }) => {
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            script_try::run(
+                &discover(),
+                (&game, &module, &script),
+                on.as_deref(),
+                seconds,
+                (debug.as_deref(), all),
+                profile.as_deref(),
+            )
+        }
         #[cfg(feature = "editor_tools")]
         Some(Command::TryConversation {
             game,
@@ -1336,7 +1418,19 @@ pub fn run() -> ExitCode {
             picks,
             seconds,
         }) => {
-            talk_run::try_conversation(&discover(), &game, &module, (&dialog, &on), picks, seconds)
+            let profile = match cli_profile::load_flag(cli.profile.as_deref()) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            talk_run::try_conversation(
+                &discover(),
+                &game,
+                &module,
+                (&dialog, &on),
+                picks,
+                seconds,
+                profile.as_deref(),
+            )
         }
         Some(Command::Extract {
             game,
@@ -1415,9 +1509,9 @@ pub fn run() -> ExitCode {
             StoreVerb::Gc { days, dry_run } => store_verbs::gc(days, dry_run),
             StoreVerb::Check => store_verbs::check(),
         },
-        Some(Command::Play(args)) => cli_play::run(*args, size),
-        Some(Command::Host(args)) => cli_host::run(*args, size),
-        Some(Command::Join(args)) => cli_join::run(args, size),
+        Some(Command::Play(args)) => cli_play::run(*args, size, cli.profile.as_deref(), cli.bake),
+        Some(Command::Host(args)) => cli_host::run(*args, size, cli.profile.as_deref(), cli.bake),
+        Some(Command::Join(args)) => cli_join::run(args, size, cli.profile.as_deref(), cli.bake),
     }
 }
 
@@ -1465,7 +1559,8 @@ fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -
         eprintln!("on to the main menu: {error}");
     }
     if session_flow::to_menu() && !headless {
-        let error = session_flow::restart_into_menu();
+        let profile = session_flow::active_profile_path();
+        let error = session_flow::restart_into_menu(profile.as_deref());
         eprintln!("back to the main menu: {error}");
     }
     match exit {

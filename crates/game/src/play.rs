@@ -109,6 +109,8 @@ pub struct Options<'a> {
     pub made: Option<crate::persona::Made<'a>>,
     /// Optional validated mod staging profile and runtime rulebook overlay.
     pub profile: Option<Arc<crate::profile::LoadedProfile>>,
+    /// Optional `--bake <folder>` override for baked lightmaps.
+    pub bake: Option<std::path::PathBuf>,
 }
 
 /// Everything a play run needs: the scene to draw, the sim to host, the
@@ -804,10 +806,11 @@ pub fn load_for(
         .unwrap_or_else(|| Arc::new(rules::RuleBook::defaults()));
     let (stage, ja) = std::thread::scope(|scope| {
         let profile = options.profile.as_deref();
+        let bake = options.bake.as_deref();
         let stage_anims = Arc::new(anims.clone());
         let stage = scope.spawn(move || {
             timed("kotor stage", || {
-                Stage::named_with_profile(
+                Stage::named_with_profile_and_bake(
                     discovery,
                     stage_name,
                     arrive,
@@ -816,6 +819,7 @@ pub fn load_for(
                     seats,
                     players,
                     profile,
+                    bake,
                 )
             })
         });

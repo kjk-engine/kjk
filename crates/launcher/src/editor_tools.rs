@@ -310,14 +310,17 @@ pub(crate) struct AuditArgs {
 }
 
 /// Runs `kjk collision audit`.
-pub(crate) fn audit(args: AuditArgs) -> ExitCode {
+pub(crate) fn audit(
+    args: AuditArgs,
+    profile: Option<&kjk_game::profile::LoadedProfile>,
+) -> ExitCode {
     let AuditArgs {
-            module,
-            cell,
-            doors,
-            show,
-            zoom,
-            seeds,
+        module,
+        cell,
+        doors,
+        show,
+        zoom,
+        seeds,
     } = args;
     let from_walkmesh = match seeds.as_str() {
         "starts" => false,
@@ -331,7 +334,7 @@ pub(crate) fn audit(args: AuditArgs) -> ExitCode {
         eprintln!("--doors {doors}: use openable, closed or all");
         return ExitCode::from(2);
     };
-    collision_audit::run(
+    collision_audit::run_with_profile(
         &discover(),
         &module.game,
         &module.module,
@@ -343,6 +346,7 @@ pub(crate) fn audit(args: AuditArgs) -> ExitCode {
             zoom,
             from_walkmesh,
         },
+        profile,
     )
 }
 

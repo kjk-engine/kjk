@@ -509,7 +509,11 @@ impl Blocks {
     }
 }
 
-pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
+pub(crate) fn run(
+    verb: Verb,
+    size: Option<(u32, u32)>,
+    profile_flag: Option<&std::path::Path>,
+) -> ExitCode {
     match verb {
         Verb::Trace {
             pkg,
@@ -555,7 +559,13 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 (free, free_keep, free_dark)
             },
         ),
-        Verb::DetailBake(args) => crate::editor_tools::detail_bake(args, None),
+        Verb::DetailBake(args) => {
+            let profile = match crate::cli_profile::load_flag(profile_flag) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            crate::editor_tools::detail_bake(args, profile.as_deref())
+        }
         Verb::Clips { game } => clips::run(&discover(), &game),
         Verb::Sweep {
             game,
@@ -686,7 +696,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 watch,
             ),
         },
-        Verb::Sim { verb } => sim(verb, size.unwrap_or(scene::HEADLESS_SIZE)),
+        Verb::Sim { verb } => sim(verb, size.unwrap_or(scene::HEADLESS_SIZE), profile_flag),
         Verb::Playthrough {
             game,
             module,
@@ -1092,7 +1102,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 follow,
             } => pace_verbs::pace(&discover(), &game, seconds, only.as_deref(), &follow),
         },
-        Verb::Collision { verb } => collision(verb),
+        Verb::Collision { verb } => collision(verb, profile_flag),
         Verb::Combat { verb } => match verb {
             CombatVerb::Roster { game, module } => {
                 combat_verbs::roster(&discover(), &game, &module)
@@ -2330,11 +2340,6 @@ pub(crate) enum SimVerb {
     /// Play a recording back and check it reaches the hashes it recorded.
     Replay {
         file: std::path::PathBuf,
-        /// The mod profile (`profiles/<name>.toml`) the recording was made
-        /// with. A recording made with a profile replays only with a profile
-        /// of the same digest.
-        #[arg(long)]
-        profile: Option<std::path::PathBuf>,
         /// Write the snapshot's bytes at every checkpoint, after every module
         /// install, and at the end into this folder, for the converted replay
         /// corpus check (`docs/EQUIVALENCE.md`).
@@ -2424,11 +2429,6 @@ pub(crate) enum SimVerb {
         /// Play this recording instead of live input
         #[arg(long)]
         replay: Option<std::path::PathBuf>,
-        /// The mod profile (`profiles/<name>.toml`) the recording or session
-        /// uses. A recording made with a profile replays only with a profile
-        /// of the same digest.
-        #[arg(long)]
-        profile: Option<std::path::PathBuf>,
         #[command(flatten)]
         world: SimWorldArgs,
         /// Commands to run, e.g. 'wait 5s; dump; screenshot; quit'
@@ -2477,7 +2477,7 @@ pub(crate) fn verb_asked(verb: Verb) -> Result<crate::Asked, String> {
     })
 }
 
-fn collision(verb: CollisionVerb) -> ExitCode {
+fn collision(verb: CollisionVerb, profile_flag: Option<&std::path::Path>) -> ExitCode {
     match verb {
         CollisionVerb::Build { module } => {
             collision_verbs::build(&discover(), &module.game, &module.module, module.clip())
@@ -2509,7 +2509,13 @@ fn collision(verb: CollisionVerb) -> ExitCode {
             routes,
             seed,
         ),
-        CollisionVerb::Audit(args) => crate::editor_tools::audit(args),
+        CollisionVerb::Audit(args) => {
+            let profile = match crate::cli_profile::load_flag(profile_flag) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
+            };
+            crate::editor_tools::audit(args, profile.as_deref())
+        }
         CollisionVerb::Trace {
             module,
             from,
@@ -2562,7 +2568,7 @@ fn collision(verb: CollisionVerb) -> ExitCode {
     }
 }
 
-fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
+fn sim(verb: SimVerb, size: (u32, u32), profile_flag: Option<&std::path::Path>) -> ExitCode {
     match verb {
         SimVerb::Determinism {
             ticks,
@@ -2572,11 +2578,10 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
         SimVerb::Record { file, ticks, world } => sim_verbs::record(&world.setup(), ticks, &file),
         SimVerb::Replay {
             file,
-            profile,
             keep_checkpoints,
             keep_every,
             converted,
-        } => match crate::cli_profile::load_flag(profile.as_deref()) {
+        } => match crate::cli_profile::load_flag(profile_flag) {
             Ok(profile) => sim_verbs::replay(
                 &discover(),
                 &file,
@@ -2645,12 +2650,11 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
         SimVerb::Skeleton { saber, step } => skeleton_probe::skeleton(&discover(), &saber, step),
         SimVerb::View {
             replay,
-            profile,
             world,
             cmds,
             headless,
         } => {
-            let profile = match crate::cli_profile::load_flag(profile.as_deref()) {
+            let profile = match crate::cli_profile::load_flag(profile_flag) {
                 Ok(profile) => profile,
                 Err(code) => return code,
             };

@@ -100,9 +100,6 @@ pub(crate) struct PlayArgs {
     /// Academy's) or `advanced` (kjk's Advanced rules; docs/SABER-RULES.md)
     #[arg(long, value_parser = parse_saber_rules)]
     saber_rules: Option<sim::combat::saber::SaberRules>,
-    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
-    #[arg(long)]
-    profile: Option<std::path::PathBuf>,
 }
 
 /// Where a run starts, and the state it starts in, set by hand. `kjk play`
@@ -319,7 +316,12 @@ pub(crate) fn parse_made(text: &str) -> Result<(u8, String, String), String> {
 }
 
 /// `kjk play`: the stage (or a recording) loaded while the window opens.
-pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
+pub(crate) fn run(
+    args: PlayArgs,
+    size: (u32, u32),
+    profile_flag: Option<&std::path::Path>,
+    bake: Option<std::path::PathBuf>,
+) -> ExitCode {
     let PlayArgs {
         start,
         body,
@@ -339,12 +341,14 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
         seat,
         aim,
         saber_rules,
-        profile,
     } = args;
-    let profile = match crate::cli_profile::load_flag(profile.as_deref()) {
+    let profile = match crate::cli_profile::load_flag(profile_flag) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    if let (Some(path), Some(loaded)) = (profile_flag, profile.as_ref()) {
+        crate::session_flow::set_profile(path.to_path_buf(), std::sync::Arc::clone(loaded));
+    }
     let Start {
         stage,
         arrive,
@@ -492,6 +496,7 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
             })
             .or(kit.then_some(persona::Made::Kit)),
         profile,
+        bake,
     };
     runtime::open_screens(installs::game_of_module_for(
         &discover(),

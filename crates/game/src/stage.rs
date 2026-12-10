@@ -194,7 +194,7 @@ impl Stage {
         players: u8,
     ) -> Result<Stage, String> {
         Self::module_with_profile(
-            discovery, module, arrival, anims, scene, seats, players, None,
+            discovery, module, arrival, anims, scene, seats, players, None, None,
         )
     }
 
@@ -208,10 +208,12 @@ impl Stage {
         seats: u8,
         players: u8,
         profile: Option<&crate::profile::LoadedProfile>,
+        bake: Option<&std::path::Path>,
     ) -> Result<Stage, String> {
         let installer = crate::launch_times::timed("kotor stage/installer", || {
             let game = crate::installs::game_of_module_for(discovery, module, profile);
             Installer::open_with_profile(discovery, game, anims, true, profile)
+                .map(|installer| installer.with_bake_folder(bake.map(std::path::Path::to_path_buf)))
         })?;
         let installer = Arc::new(installer);
         let request = installer
@@ -357,9 +359,10 @@ impl Stage {
         scene: bool,
         seats: u8,
     ) -> Result<Stage, String> {
-        Self::module_arena_with_profile(discovery, module, arrival, anims, scene, seats, None)
+        Self::module_arena_with_profile(discovery, module, arrival, anims, scene, seats, None, None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn module_arena_with_profile(
         discovery: &Discovery,
         module: &str,
@@ -368,9 +371,10 @@ impl Stage {
         scene: bool,
         seats: u8,
         profile: Option<&crate::profile::LoadedProfile>,
+        bake: Option<&std::path::Path>,
     ) -> Result<Stage, String> {
         let mut stage = Stage::module_with_profile(
-            discovery, module, arrival, anims, scene, seats, 1, profile,
+            discovery, module, arrival, anims, scene, seats, 1, profile, bake,
         )?;
         let mut data = stage
             .level
@@ -424,6 +428,24 @@ impl Stage {
         players: u8,
         profile: Option<&crate::profile::LoadedProfile>,
     ) -> Result<Stage, String> {
+        Self::named_with_profile_and_bake(
+            discovery, name, arrival, anims, scene, seats, players, profile, None,
+        )
+    }
+
+    /// [`Self::named_with_profile`] with an optional `--bake <folder>` override.
+    #[allow(clippy::too_many_arguments)]
+    pub fn named_with_profile_and_bake(
+        discovery: &Discovery,
+        name: &str,
+        arrival: Option<&str>,
+        anims: Arc<AnimTable>,
+        scene: bool,
+        seats: u8,
+        players: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        bake: Option<&std::path::Path>,
+    ) -> Result<Stage, String> {
         match name {
             "course" => Ok(Stage::course(anims, seats)),
             "duel" => Ok(Stage::duel(anims, seats)),
@@ -446,6 +468,7 @@ impl Stage {
                 scene,
                 seats,
                 profile,
+                bake,
             )
             .map(Stage::without_creatures)
             .and_then(|stage| stage.with_debug_terminal_with_profile(discovery, profile)),
@@ -457,11 +480,11 @@ impl Stage {
             }
             _ if let Some(module) = name.strip_prefix("arena@") => {
                 Stage::module_arena_with_profile(
-                    discovery, module, arrival, anims, scene, seats, profile,
+                    discovery, module, arrival, anims, scene, seats, profile, bake,
                 )
             }
             module => Stage::module_with_profile(
-                discovery, module, arrival, anims, scene, seats, players, profile,
+                discovery, module, arrival, anims, scene, seats, players, profile, bake,
             ),
         }
     }
