@@ -392,7 +392,7 @@ An area file or a map also needs `ja_assets` when it uses a Jedi Academy asset. 
 ### Rules for every level file
 
 - Each TOML file starts with `schema_version = 1`. A file with another version is refused.
-- The name of an area file or a map is its `module` field followed by `.toml`. A module name has at most 16 characters, and the name of a new map has at most 12. The name of a cut is the name of its level without `.bsp`.
+- The name of an area file or a map is its `module` field followed by `.toml`. A module name has at most 16 characters, and the name of a new map has at most 12. The name of a cut file is its level's path without `maps/` and `.bsp`, with every `/`, `\` and `:` replaced by `-`, followed by `.toml`. For example, the level `maps/mp/ffa3.bsp` gives `ja/cuts/mp-ffa3.toml`.
 - Every number is finite. A box or a panel is at least 0.02 metres along each side. A prop's scale is from 0.05 to 20. A light's radius is above 0, and its colour, cone and half are at least 0. The sun's colour and multiplier are at least 0, and its radius is at least 100 metres. A light kind's reach is above 0, and its colour, strength and cone are at least 0. A light kind may have a `reason`, a text that says why it was changed. The reason does not change how the kind shines.
 - Every entry has a `name`. Two entries of one kind in one file may not have the same name. kjk Studio names a new entry with the project's mod ID first, such as `my-adventure.box-1`, so that two unrelated mods never use the same name by chance.
 - A file in a level folder that is not one of the files above is refused, such as `areas/notes.txt`.

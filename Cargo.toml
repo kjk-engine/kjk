@@ -40,7 +40,7 @@ fonts = { path = "crates/fonts" }
 patcher = { path = "crates/patcher" }
 record = { path = "crates/record" }
 level_data = { path = "crates/level_data" }
-ui ={ path = "crates/ui" }
+ui = { path = "crates/ui" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
 game = { path = "crates/game" }

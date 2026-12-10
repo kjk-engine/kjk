@@ -38,8 +38,8 @@ const NOT_MOD_FOLDERS: [&str; 3] = [".git", ".claude", ".kjk-studio"];
 /// is not part of the mod. A folder's path ends with `/`. The files and
 /// folders that are not part of a mod are a file browser's system files,
 /// the folders `.git/`, `.claude/` and `.kjk-studio/`, a `target/` folder at
-/// the top of the mod (where a WASM mod's build writes), and kjk Studio's
-/// `*.ndb` navigation files. Walks of a mod folder skip them, and
+/// the top of the mod (where a WASM mod's build writes), and a compiled
+/// script's debug notes (`NAME.ndb`). Walks of a mod folder skip them, and
 /// `kjk mod verify` refuses an archive that has them. A walk of a game
 /// install never uses this rule.
 pub fn not_part_of_mod(rel: &str) -> bool {
