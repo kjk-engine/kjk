@@ -4120,8 +4120,14 @@ pub(crate) fn spawn_scene(
     }
     // Record the scene's resolved lighting mode so `fitted_lights::in_shaders()`
     // turns `FITTED_LIGHTS` on for scenes with mod lighting and off again for
-    // areas without it (finding 10).
+    // areas without it (finding 10). `settings::follow_area` runs before
+    // `spawn_scene` when `SettingsPlugin` is active; checking here as well
+    // re-specializes existing materials in viewer-only apps without settings.
+    let fitted_before = crate::fitted_lights::in_shaders();
     crate::fitted_lights::note_scene_mode(loaded.lighting_mode);
+    if crate::fitted_lights::in_shaders() != fitted_before {
+        for _ in stores.materials.iter_mut() {}
+    }
     // `KJK_FITTED_LIGHTS=on` or mod lighting (D23): the area's own light fittings
     // shine (`fitted_lights`). They reach the rooms and every object, as a
     // fight's light does.

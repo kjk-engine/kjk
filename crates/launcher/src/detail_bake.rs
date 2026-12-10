@@ -226,7 +226,7 @@ fn holds_lightmaps(set: &Path) -> bool {
 /// The install of `game` (or of either KOTOR game) that has module
 /// `module`, opened through `installs::open_with_profile` when `profile`
 /// matches `game`.
-fn install_with(
+pub(crate) fn install_with(
     discovery: &Discovery,
     module: &str,
     game: Option<&str>,
@@ -458,7 +458,9 @@ fn texture_mean(texture: &TextureIr) -> Option<(Vec3, f32)> {
         alpha_sum += alpha;
     }
     let count = texels.len() as f32;
-    let colour = if alpha_sum > 1e-6 {
+    let alpha_is_opacity =
+        texture.facts.alpha && texture.facts.envmap.is_none() && texture.facts.bumpmap.is_none();
+    let colour = if alpha_is_opacity && alpha_sum > 1e-6 {
         weighted / alpha_sum
     } else {
         plain / count
@@ -2018,6 +2020,54 @@ pub fn probes() -> sim::probe::Checks {
         ("only the longest lightmaps lose texels", fit(&[(64, 4), (32, 4)], 0, 3 * MIB), vec![2, 4]),
     ];
 
+    let rgba = vec![
+        255, 0, 0, 0, // matte red
+        255, 0, 0, 0, // matte red
+        255, 0, 0, 0, // matte red
+        0, 0, 255, 255, // metallic blue trim
+    ];
+    let envmap_tex = TextureIr {
+        width: 2,
+        height: 2,
+        encoding: Encoding::Rgba8,
+        mips: vec![rgba.clone()],
+        cube: false,
+        frames: 1,
+        facts: TextureFacts {
+            alpha: true,
+            envmap: Some("cm_baremetal".into()),
+            ..TextureFacts::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    let opacity_tex = TextureIr {
+        width: 2,
+        height: 2,
+        encoding: Encoding::Rgba8,
+        mips: vec![rgba],
+        cube: false,
+        frames: 1,
+        facts: TextureFacts {
+            alpha: true,
+            ..TextureFacts::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    let env_mean = texture_mean(&envmap_tex);
+    let op_mean = texture_mean(&opacity_tex);
+    let mean_ok = matches!(
+        (env_mean, op_mean),
+        (Some((env_c, env_cov)), Some((op_c, op_cov)))
+            if env_cov == 1.0
+                && env_c.x > 0.7
+                && env_c.z < 0.3
+                && (op_cov - 0.25).abs() < 1e-6
+                && op_c.x < 1e-5
+                && op_c.z > 0.99
+    );
+
     vec![
         (
             "envmap_and_bumpmap_alpha_masks_stay_solid_occluders",
@@ -2048,6 +2098,13 @@ pub fn probes() -> sim::probe::Checks {
                     .map(|(name, got, want)| format!("{name}: {got:?} (expected {want:?})"))
                     .collect::<Vec<_>>()
                     .join("; "),
+            ),
+        ),
+        (
+            "texture_mean_only_weights_diffuse_by_opacity_alpha",
+            check(
+                mean_ok,
+                format!("env_mean={env_mean:?}, op_mean={op_mean:?}"),
             ),
         ),
     ]

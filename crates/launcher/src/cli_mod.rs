@@ -1644,7 +1644,7 @@ fn ja_assets_checked(
                     refs.push((
                         manifest.id.clone(),
                         rel.clone(),
-                        prop.model.to_ascii_lowercase(),
+                        fmt_ja::game_path(&prop.model),
                     ));
                 }
             }
@@ -1669,9 +1669,9 @@ fn ja_assets_checked(
     };
     let index = DirIndex::of_install(found).map_err(|err| err.to_string())?;
     let stack = vfs::ja::JaStack::open(&index);
-    let all = stack.all();
+    let base = stack.base();
     for (mod_id, rel, asset) in &refs {
-        if !all.contains_key(asset.as_str()) {
+        if !base.contains_key(asset.as_str()) {
             return Err(format!(
                 "mod {mod_id}: {rel}: Jedi Academy asset `{asset}` was not found in the Jedi Academy install"
             ));

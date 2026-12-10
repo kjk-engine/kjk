@@ -699,11 +699,12 @@ pub fn load_for(
     // without Jedi Academy (`JaAssets::StandIn`). With Jedi Academy
     // installed, every profile loads its files, so the cast can still
     // switch between the two rig modes while the game runs.
+    let ja_installed = discovery.get(vfs::Game::JediAcademy).is_some();
+    if let Some(loaded) = options.profile.as_deref() {
+        crate::installs::check_ja_assets_requirement(&loaded.solved_mods, ja_installed)?;
+    }
     let odyssey_profile = !crate::installs::ja_required_for_profile(options.profile.as_deref());
-    let ja_assets = session::odyssey_anim::JaAssets::plan(
-        discovery.get(vfs::Game::JediAcademy).is_some(),
-        odyssey_profile,
-    );
+    let ja_assets = session::odyssey_anim::JaAssets::plan(ja_installed, odyssey_profile);
     let stand_in = ja_assets == session::odyssey_anim::JaAssets::StandIn;
     let stack = &if stand_in {
         bevy::log::info!(

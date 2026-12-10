@@ -33,10 +33,43 @@ pub enum BakeSource {
 
 impl BakeSource {
     /// Constructs a [`BakeSource`] for `module` inside `source` (`bakes/<module>`).
+    /// On a directory source, matches the module subdirectory case-insensitively
+    /// so mixed-case folders like `bakes/DanM13/` open on case-sensitive filesystems.
     pub fn from_mod_source(source: &ModSource, module: &str) -> Self {
         let module = module.to_ascii_lowercase();
         match source {
-            ModSource::Dir(root) => BakeSource::Dir(root.join("bakes").join(module)),
+            ModSource::Dir(root) => {
+                let bakes = root.join("bakes");
+                let direct = bakes.join(&module);
+                let resolved = std::fs::read_dir(&bakes)
+                    .ok()
+                    .and_then(|entries| {
+                        let mut exact: Option<PathBuf> = None;
+                        let mut case_folded: Vec<PathBuf> = Vec::new();
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if !path.is_dir() {
+                                continue;
+                            }
+                            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                                continue;
+                            };
+                            if name == module {
+                                exact = Some(path);
+                                break;
+                            }
+                            if name.eq_ignore_ascii_case(&module) {
+                                case_folded.push(path);
+                            }
+                        }
+                        exact.or_else(|| {
+                            case_folded.sort();
+                            case_folded.into_iter().next()
+                        })
+                    })
+                    .unwrap_or(direct);
+                BakeSource::Dir(resolved)
+            }
             ModSource::Archive(archive) => BakeSource::Archive {
                 archive: Arc::clone(archive),
                 prefix: format!("bakes/{module}"),
@@ -213,17 +246,7 @@ impl LevelData {
     ) -> Result<Self, String> {
         // Decision D25: refuse a mod declaring `ja_assets` when Jedi Academy
         // is missing, naming the mod clearly.
-        if ja.is_none()
-            && let Some(solved) = solved_mods
-                .iter()
-                .find(|solved| solved.manifest.capabilities.ja_assets)
-        {
-            return Err(format!(
-                "Mod {:?} requires Jedi Academy assets (capability `ja_assets`), but Jedi Academy is not installed (set {}).",
-                solved.manifest.id,
-                Game::JediAcademy.env_var()
-            ));
-        }
+        crate::installs::check_ja_assets_requirement(solved_mods, ja.is_some())?;
 
         let mut area_layers: BTreeMap<String, Vec<(String, AreaFile)>> = BTreeMap::new();
         let mut kind_layers: Vec<(String, KindsFile)> = Vec::new();

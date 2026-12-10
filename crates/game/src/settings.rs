@@ -3553,7 +3553,7 @@ impl Plugin for SettingsPlugin {
                 (
                     apply.after(crate::ui_view::Stepped),
                     sync_mod_inputs,
-                    follow_area,
+                    follow_area.before(crate::scene::spawn_scene),
                 ),
             );
     }

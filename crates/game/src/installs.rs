@@ -132,6 +132,26 @@ pub fn ja_required_for_profile(loaded: Option<&crate::profile::LoadedProfile>) -
     needs_ja_assets || !odyssey_native_profile(loaded)
 }
 
+/// Refuses a profile whose active mods declare `ja_assets` when Jedi Academy
+/// is not installed, naming the mod in the error message (decision D25).
+pub fn check_ja_assets_requirement(
+    solved_mods: &[record::SolvedMod],
+    ja_installed: bool,
+) -> Result<(), String> {
+    if !ja_installed
+        && let Some(solved) = solved_mods
+            .iter()
+            .find(|solved| solved.manifest.capabilities.ja_assets)
+    {
+        return Err(format!(
+            "Mod {:?} requires Jedi Academy assets (capability `ja_assets`), but Jedi Academy is not installed (set {}).",
+            solved.manifest.id,
+            Game::JediAcademy.env_var()
+        ));
+    }
+    Ok(())
+}
+
 /// `game`'s install, opened once a process (a caller asking while another
 /// thread opens it waits for that one; one that failed is tried again).
 /// A game not found says why its folder was refused, when one was.
@@ -1154,6 +1174,7 @@ impl Install {
                 && !has_inputs
                 && !has_components
                 && !has_rules
+                && self.level_data.areas_sim_digest().is_none()
             {
                 return None;
             }

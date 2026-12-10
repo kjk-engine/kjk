@@ -1139,11 +1139,18 @@ fn load_bake_source(source: crate::level_data::BakeSource) -> Option<Arc<BakeFol
     }))
 }
 
-/// Candidate bake sources for `(module, area)` following the bake priority:
-/// 1. Explicit `--bake <folder>` override (`bake_override`)
+/// Candidate bake sources for `(module, area)` ordered from lowest to highest
+/// priority (because `chosen_bake` and lightmap lookups prefer the last
+/// matching entry):
+/// 1. Official lighting download when Enhanced Lightmaps is active and not
+///    suppressed by D23 (`!classic && level_data.has_mod_lights(module)`)
 /// 2. Latest active mod's bake (`level_data.bake(module)`) when not Classic
-/// 3. None when not Classic and a mod adds lights/lamps or sets `own_lights = true` (D23 live)
-/// 4. Official lighting download when Enhanced Lightmaps is active
+/// 3. Developer `KJK_BAKE_DIR` folders (`VARIABLE_PATHS`)
+/// 4. Explicit `--bake <folder>` override (`bake_override`)
+///
+/// Collecting all applicable tiers allows an area that does not match
+/// `--bake` (for example after transitioning to a different module) to fall
+/// back cleanly to its mod bake or the official download.
 fn candidate_bakes_for(
     module: &str,
     area: &str,
@@ -1153,33 +1160,11 @@ fn candidate_bakes_for(
     classic: bool,
 ) -> Vec<Arc<BakeFolder>> {
     let mut out = Vec::new();
-    if let Some(path) = bake_override {
-        if let Some(folder) =
-            load_bake_source(crate::level_data::BakeSource::Dir(path.to_path_buf()))
-        {
-            out.push(folder);
-        }
-        for var_path in VARIABLE_PATHS.iter() {
-            if let Some(folder) =
-                load_bake_source(crate::level_data::BakeSource::Dir(var_path.clone()))
-            {
-                out.push(folder);
-            }
-        }
-        return out;
-    }
-    if !classic {
-        if let Some(mod_bake) = level_data.bake(module) {
-            if let Some(folder) = load_bake_source(mod_bake.clone()) {
-                out.push(folder);
-            }
-            return out;
-        }
-        if level_data.has_mod_lights(module) {
-            return out;
-        }
-    }
-    let download = lightmaps && crate::fitted_lights::baked_anywhere(lightmaps);
+    let suppress_official = !classic && level_data.has_mod_lights(module);
+    let download = !classic
+        && !suppress_official
+        && lightmaps
+        && crate::fitted_lights::baked_anywhere(lightmaps);
     if download {
         for (index, path) in DOWNLOAD_PATHS.iter().enumerate() {
             let matches_area = path
@@ -1211,11 +1196,23 @@ fn candidate_bakes_for(
             }
         }
     }
+    if !classic
+        && let Some(mod_bake) = level_data.bake(module)
+        && let Some(folder) = load_bake_source(mod_bake.clone())
+    {
+        out.push(folder);
+    }
     for var_path in VARIABLE_PATHS.iter() {
         if let Some(folder) = load_bake_source(crate::level_data::BakeSource::Dir(var_path.clone()))
         {
             out.push(folder);
         }
+    }
+    if let Some(path) = bake_override
+        && let Some(folder) =
+            load_bake_source(crate::level_data::BakeSource::Dir(path.to_path_buf()))
+    {
+        out.push(folder);
     }
     out
 }
@@ -5130,4 +5127,20 @@ fn next_supermodel(model: &ModelIr, seen: &mut Vec<String>) -> Option<String> {
     }
     seen.push(name.clone());
     Some(name)
+}
+
+/// Directory paths of candidate bake sources in priority order (lowest to
+/// highest), exposed for `approved_tests`.
+pub fn candidate_bake_paths_for(
+    module: &str,
+    area: &str,
+    level_data: &crate::level_data::LevelData,
+    bake_override: Option<&std::path::Path>,
+    lightmaps: bool,
+    classic: bool,
+) -> Vec<Option<std::path::PathBuf>> {
+    candidate_bakes_for(module, area, level_data, bake_override, lightmaps, classic)
+        .into_iter()
+        .map(|folder| folder.source.dir_path().map(std::path::Path::to_path_buf))
+        .collect()
 }
