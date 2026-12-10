@@ -13,7 +13,11 @@
 //!
 //! An area with no picture keeps the old behaviour: a missed reflection adds
 //! nothing. `env_strength` in the area's look file scales the picture's
-//! share (1 when unset).
+//! share (1 when unset). The picture's nearby floodlights and walls would
+//! land in the wrong place if it counted as infinitely far, so with
+//! `env_origin` (where it was shot) and `env_radius` a reflection is read
+//! where its ray leaves a sphere of that radius around the origin. The views
+//! are blurred when they load (`env_blur`).
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
@@ -41,6 +45,8 @@ pub const FACES: [(f32, f32); 6] = [
 pub struct AreaEnvMap {
     pub image: Option<Handle<Image>>,
     pub strength: f32,
+    /// The sphere's centre in Bevy space and its radius (0 for infinitely far).
+    pub sphere: Vec4,
 }
 
 /// Loads the area's picture when the scene changes.
@@ -79,6 +85,9 @@ pub(crate) fn load_on_scene(
         );
         return;
     }
+    let look = crate::remaster::load_look(&module);
+    let blur = look.as_ref().and_then(|look| look.env_blur).unwrap_or(1.5);
+    let picture = blurred(&picture, width, blur * width as f32 / 100.0);
     let image = Image::new(
         Extent3d {
             width,
@@ -90,9 +99,19 @@ pub(crate) fn load_on_scene(
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::RENDER_WORLD,
     );
-    let strength = crate::remaster::load_look(&module)
+    let strength = look
+        .as_ref()
         .and_then(|look| look.env_strength)
         .unwrap_or(1.0);
+    let sphere = match look
+        .as_ref()
+        .and_then(|look| look.env_origin.zip(look.env_radius))
+    {
+        Some((origin, radius)) => {
+            (crate::scene::game_to_bevy() * Vec3::from_array(origin)).extend(radius.max(0.0))
+        }
+        None => Vec4::ZERO,
+    };
     info!(
         "KJK_REMASTER: {} lights missed reflections (strength {strength})",
         path.display()
@@ -100,5 +119,22 @@ pub(crate) fn load_on_scene(
     *env = AreaEnvMap {
         image: Some(images.add(image)),
         strength,
+        sphere,
     };
+}
+
+/// Each view blurred on its own, so no view bleeds into the next. Puddles and
+/// wet paint reflect the surroundings softly, and a sharp nearby shape (a
+/// floodlight bank, the hull) cut by a puddle's edge reads as a blotch.
+fn blurred(picture: &image::RgbaImage, side: u32, sigma: f32) -> image::RgbaImage {
+    if sigma <= 0.0 {
+        return picture.clone();
+    }
+    let mut out = image::RgbaImage::new(side, side * 6);
+    for face in 0..6 {
+        let view = image::imageops::crop_imm(picture, 0, face * side, side, side).to_image();
+        let soft = image::imageops::blur(&view, sigma);
+        image::imageops::replace(&mut out, &soft, 0, i64::from(face * side));
+    }
+    out
 }

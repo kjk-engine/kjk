@@ -134,6 +134,15 @@ pub struct LookFile {
     /// How much of the area's surroundings picture a reflection that
     /// screen-space reflections miss takes (`env_map`, 1 when unset).
     pub env_strength: Option<f32>,
+    /// Where the surroundings picture was shot, in game coordinates.
+    pub env_origin: Option<[f32; 3]>,
+    /// The radius in metres of the sphere a missed reflection is projected
+    /// onto around `env_origin`, about how far the area's nearby lights and
+    /// walls stand. Without it the picture counts as infinitely far.
+    pub env_radius: Option<f32>,
+    /// How soft the surroundings are in reflections: the blur's radius as a
+    /// share of a view's side, in percent (1.5 when unset).
+    pub env_blur: Option<f32>,
     /// The paint where a `<tex>_rm` map's alpha is under 1
     /// (`OdysseyParams::paint`): the clear coat's share and roughness, how
     /// much rougher the paint under it is, and how bright the lights'
@@ -230,6 +239,9 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         },
         rt_reflections: table.get("rt_reflections").and_then(|v| v.as_bool()),
         env_strength: get_f32(table, "env_strength"),
+        env_origin: get_vec3(table, "env_origin"),
+        env_radius: get_f32(table, "env_radius"),
+        env_blur: get_f32(table, "env_blur"),
         paint: Vec4::new(
             tuned(table, "clear_coat", "KJK_CLEAR_COAT")
                 .unwrap_or(0.0)

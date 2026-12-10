@@ -70,6 +70,7 @@ struct SsrParams {
     bounds: UVec4,
     frame_debug: UVec4,
     wave_time: Vec4,
+    env_sphere: Vec4,
 }
 
 fn debug_mode() -> u32 {
@@ -542,9 +543,9 @@ fn pass(
         .as_deref()
         .and_then(|env| env.image.as_ref())
         .and_then(|image| gpu_images.get(image));
-    let env_strength = match (env_view, env.as_deref()) {
-        (Some(_), Some(env)) => env.strength,
-        _ => 0.0,
+    let (env_strength, env_sphere) = match (env_view, env.as_deref()) {
+        (Some(_), Some(env)) => (env.strength, env.sphere),
+        _ => (0.0, Vec4::ZERO),
     };
     let env_bindings = device.create_bind_group(
         "ssr_env",
@@ -560,13 +561,15 @@ fn pass(
             rt_debug_mode(),
         ),
         wave_time: Vec4::new(time.elapsed_secs(), visual.ssr_strength, env_strength, 0.0),
+        env_sphere,
     };
-    let mut param_bytes = [0u8; 48];
+    let mut param_bytes = [0u8; 64];
     for (idx, word) in bounds
         .to_array()
         .into_iter()
         .chain(params.frame_debug.to_array())
         .chain(params.wave_time.to_array().map(f32::to_bits))
+        .chain(params.env_sphere.to_array().map(f32::to_bits))
         .enumerate()
     {
         param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_le_bytes());
@@ -576,7 +579,7 @@ fn pass(
         .or_insert_with(|| ViewSsrCache {
             param_buf: device.create_buffer(&BufferDescriptor {
                 label: Some("ssr_params"),
-                size: 48,
+                size: 64,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),

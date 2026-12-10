@@ -18,6 +18,9 @@ struct SsrParams {
     // x: elapsed_secs for ocean SSR wave ripples, y: SSR strength, z: the
     // area surroundings' share of a missed reflection (0 without them), w: unused.
     wave_time: vec4<f32>,
+    // xyz: where the surroundings were shot, w: the radius of the sphere a
+    // missed reflection is projected onto (0 for infinitely far).
+    env_sphere: vec4<f32>,
 }
 
 fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
@@ -593,9 +596,24 @@ fn env_sample(dir: vec3<f32>) -> vec3<f32> {
 
 // A reflection that found nothing on screen takes the area's surroundings,
 // weighted as a screen hit would be (`ssr.wave_time.z` is their share).
-fn env_reflection(src: vec4<f32>, refl_dir: vec3<f32>, max_weight: f32, max_w: f32, atten_base: f32, half_mode: bool) -> vec4<f32> {
-    let weight = clamp(max_weight * ssr.wave_time.z, 0.0, max_w);
-    let refl = sanitize_hdr(env_sample(refl_dir) * weight);
+// The ray from `origin` is read where it leaves the sphere around the shot's
+// point, so nearby lights land where they stand.
+fn env_reflection(src: vec4<f32>, origin: vec3<f32>, refl_dir: vec3<f32>, max_weight: f32, max_w: f32, atten_base: f32, half_mode: bool) -> vec4<f32> {
+    // Below the horizon the surroundings are the ground, which is on screen
+    // or seen from the wrong place in the picture: a down-facing coat would
+    // mirror the floodlit floor in stripes.
+    let above = smoothstep(-0.05, 0.15, refl_dir.y);
+    let weight = clamp(max_weight * ssr.wave_time.z * above, 0.0, max_w);
+    var dir = refl_dir;
+    let radius = ssr.env_sphere.w;
+    if radius > 0.0 {
+        let oc = origin - ssr.env_sphere.xyz;
+        let b = dot(oc, refl_dir);
+        let t = -b + sqrt(max(b * b - dot(oc, oc) + radius * radius, 0.0));
+        let exit = oc + refl_dir * max(t, 0.0);
+        dir = select(refl_dir, normalize(exit), dot(exit, exit) > 1e-6);
+    }
+    let refl = sanitize_hdr(env_sample(dir) * weight);
     if half_mode {
         let debug_isolated = ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u;
         return vec4<f32>(refl, select(clamp(weight * atten_base, 0.0, 1.0), 1.0, debug_isolated));
@@ -720,6 +738,9 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     var hit_t = 0.0;
     var best_delta = 0.0;
     var best_thick = 1.0;
+    // The ray passed behind something drawn in front of it (a hull above a
+    // puddle), so it cannot see the area's surroundings either.
+    var blocked = false;
     let max_steps = select(select(18u, 10u, half_mode), select(22u, 14u, half_mode), is_water_ssr);
     let max_dist = select(select(18.0, 12.0, half_mode), 140.0, is_water_ssr);
     let step_mult = select(select(1.20, 1.32, half_mode), select(1.24, 1.32, half_mode), is_water_ssr);
@@ -756,6 +777,9 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
                 clamp(0.32 + cur_step * 1.15, 0.32, 4.0),
                 is_water_ssr,
             );
+            if delta >= thickness && occ_dist > 0.5 {
+                blocked = true;
+            }
             if delta > 0.015 && delta < thickness && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6) {
                 found = true;
                 hit_uv = uv;
@@ -787,9 +811,10 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
             );
         }
 }
-        if ssr.wave_time.z > 0.0 {
+        if ssr.wave_time.z > 0.0 && !blocked {
             return env_reflection(
                 src,
+                origin,
                 refl_dir,
                 max_weight * weight_fade,
                 select(0.78, 0.82, is_water_ssr) * max(str_scale, 1.0),
