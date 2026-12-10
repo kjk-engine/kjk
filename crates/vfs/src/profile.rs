@@ -557,6 +557,14 @@ pub struct MountedLayer {
     pub archive: Option<Arc<crate::kjkm::KjkmArchive>>,
 }
 
+/// One mod layer of a [`ProfileMount`]: a folder of loose files, or a
+/// packed mod.
+#[derive(Clone, Copy, Debug)]
+pub enum MountedMod<'a> {
+    Folder(&'a Path),
+    Archive(&'a Arc<crate::kjkm::KjkmArchive>),
+}
+
 /// Scoped virtual mount state for a [`Profile`].
 ///
 /// Holds ordered read-only layers and the detected [`InstallPurity`] of the
@@ -754,6 +762,26 @@ impl ProfileMount {
             self.active_layers[idx].materialized_path = Some(path.clone());
         }
         self.materialized_overlays.push((name, path));
+    }
+
+    /// Every mod layer in ascending profile precedence: `ModFolder` layers,
+    /// materialized `TslPatch` layers and packed mods (`KjkMod`).
+    pub fn mod_layers(&self) -> impl Iterator<Item = (&str, MountedMod<'_>)> {
+        self.active_layers.iter().filter_map(|layer| {
+            let name = layer.name.as_str();
+            match layer.kind {
+                LayerKind::ModFolder => Some((name, MountedMod::Folder(layer.path.as_path()))),
+                LayerKind::TslPatch => layer
+                    .materialized_path
+                    .as_deref()
+                    .map(|path| (name, MountedMod::Folder(path))),
+                LayerKind::KjkMod => layer
+                    .archive
+                    .as_ref()
+                    .map(|archive| (name, MountedMod::Archive(archive))),
+                _ => None,
+            }
+        })
     }
 
     /// Returns all active virtual overlay directories (`ModFolder` layers and

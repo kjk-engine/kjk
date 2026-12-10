@@ -425,6 +425,7 @@ pub fn run(discovery: &Discovery, game: &str, only: Option<&str>) -> ExitCode {
                 lent: None,
                 rows: Default::default(),
                 overlay_dirs: Vec::new(),
+                mod_layers: Vec::new(),
                 power_shapes: Default::default(),
                 saber_styles: Default::default(),
             };

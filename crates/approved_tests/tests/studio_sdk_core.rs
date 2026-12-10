@@ -11,9 +11,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use vfs::Game;
+use fmt_odyssey::ResType;
+use fmt_odyssey::erf::{ErfKind, write as write_erf};
 use vfs::kjkm::{Compression, KjkmArchive};
 use vfs::profile::{LayerKind, Profile, ProfileLayer, ProfileMount};
+use vfs::resolver::{Resolver, TextureQuality};
+use vfs::{DirIndex, Game};
 
 /// A scratch folder, removed when dropped.
 struct Scratch(PathBuf);
@@ -409,4 +412,180 @@ fn install_opens_with_a_packed_mod() {
         install.sim_profile_digest().is_some(),
         "the packed mod's table changes the simulation"
     );
+}
+
+/// An ERF of `kind` holding `entries` (a name, a type and bytes each).
+fn erf(kind: ErfKind, entries: &[(&str, ResType, &[u8])]) -> Vec<u8> {
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|(name, restype, bytes)| ((*name).into(), *restype, bytes.to_vec()))
+        .collect();
+    write_erf(kind, &entries).unwrap()
+}
+
+/// A talk table whose one line is `text`.
+fn talk_table(text: &[u8]) -> Vec<u8> {
+    fmt_odyssey::tlk::Tlk {
+        language: 0,
+        entries: vec![fmt_odyssey::tlk::TlkEntry {
+            flags: 1,
+            sound: String::new(),
+            volume_variance: 0,
+            pitch_variance: 0,
+            sound_length: 0,
+            text: text.to_vec(),
+        }],
+        lent: BTreeMap::new(),
+    }
+    .write()
+    .unwrap()
+}
+
+/// The resolver of the smallest TSL install under the profile of `mods`
+/// (a name, a kind and a path relative to the scratch folder each), with
+/// the install's index.
+fn resolver_for(
+    scratch: &Scratch,
+    game_root: &Path,
+    mods: &[(&str, LayerKind, &Path)],
+) -> (DirIndex, Resolver) {
+    let mount = ProfileMount::stage(profile(mods), Some(scratch.path()), game_root, None).unwrap();
+    let index = DirIndex::build(game_root).unwrap();
+    let resolver =
+        Resolver::base_with_profile(Game::Kotor2, &index, TextureQuality::High, &mount).unwrap();
+    (index, resolver)
+}
+
+/// What a test reads through a resolver: a resource of module `001ebo`, a
+/// resource of a module's lips file, the talk table's first line, or a
+/// music file.
+#[derive(Clone, Copy, Debug)]
+enum Read {
+    Module(&'static str, ResType),
+    Talk,
+    Music(&'static str),
+}
+
+impl Read {
+    fn from(self, index: &DirIndex, resolver: &Resolver) -> Option<Vec<u8>> {
+        match self {
+            Read::Module(resref, restype) => resolver
+                .with_module(index, "001ebo")
+                .ok()?
+                .read(resref, restype),
+            Read::Talk => Some(resolver.talk.get()?.entries.first()?.text.clone()),
+            Read::Music(resref) => resolver
+                .stream("streammusic", resref, ResType::WAV)?
+                .read()
+                .ok(),
+        }
+    }
+}
+
+const STUDIO_MOD: &[u8] = br#"
+[mod]
+id = "studio-files"
+name = "Studio Files"
+version = "1.0.0"
+game = "tsl"
+engine_api = "0.1"
+
+[capabilities]
+assets = true
+"#;
+
+/// A module, a lips file, `dialog.tlk` and a music file of a mod read the
+/// same from its folder and from its packed archive.
+#[test]
+fn archive_files_read_as_from_a_folder() {
+    let scratch = Scratch::new("archive-files");
+    let game_root = install(&scratch);
+    let module = erf(
+        ErfKind::Mod,
+        &[("conv_a", ResType::DLG, b"mod-conversation")],
+    );
+    let lips = erf(
+        ErfKind::Mod,
+        &[("line01", ResType::LIP, b"LIP V1.0 modded")],
+    );
+    let talk = talk_table(b"Modded line");
+    let cases: [(&str, &[u8], Read, &[u8]); 4] = [
+        (
+            "modules/001ebo.mod",
+            &module,
+            Read::Module("conv_a", ResType::DLG),
+            b"mod-conversation",
+        ),
+        (
+            "lips/001ebo_loc.mod",
+            &lips,
+            Read::Module("line01", ResType::LIP),
+            b"LIP V1.0 modded",
+        ),
+        ("dialog.tlk", &talk, Read::Talk, b"Modded line"),
+        (
+            "streammusic/mus_mod.wav",
+            b"RIFF-modded-music",
+            Read::Music("mus_mod"),
+            b"RIFF-modded-music",
+        ),
+    ];
+    for (n, (path, bytes, read, expected)) in cases.into_iter().enumerate() {
+        let files = [("mod.toml", STUDIO_MOD), (path, bytes)];
+        let folder = format!("folder-{n}");
+        scratch.folder(&folder, &files);
+        let packed = scratch.archive(&format!("packed-{n}"), &files);
+        for (kind, layer) in [
+            (LayerKind::ModFolder, PathBuf::from(&folder)),
+            (LayerKind::KjkMod, packed),
+        ] {
+            let (index, resolver) =
+                resolver_for(&scratch, &game_root, &[("studio-files", kind, &layer)]);
+            assert_eq!(
+                read.from(&index, &resolver).as_deref(),
+                Some(expected),
+                "{path} read from a {kind:?} layer"
+            );
+        }
+    }
+}
+
+/// Of a mod folder and a packed mod that hold the same file, the layer
+/// later in the profile's load order wins, whichever kind it is. This holds
+/// for a file of `override/` and for a resource of a module.
+#[test]
+fn folder_and_archive_follow_load_order() {
+    let scratch = Scratch::new("load-order");
+    let game_root = install(&scratch);
+    let module = |text: &[u8]| erf(ErfKind::Mod, &[("conv_a", ResType::DLG, text)]);
+    fn layer_files<'a>(table: &'a [u8], conv: &'a [u8]) -> [(&'a str, &'a [u8]); 3] {
+        [
+            ("mod.toml", STUDIO_MOD),
+            ("override/shared.2da", table),
+            ("modules/001ebo.mod", conv),
+        ]
+    }
+    let (folder_conv, packed_conv) = (module(b"folder-conv"), module(b"packed-conv"));
+    scratch.folder("loose", &layer_files(b"2DA V2.0\nfolder", &folder_conv));
+    let packed = scratch.archive("packed", &layer_files(b"2DA V2.0\npacked", &packed_conv));
+    let folder = (LayerKind::ModFolder, PathBuf::from("loose"), "folder");
+    let archive = (LayerKind::KjkMod, packed, "packed");
+    for (lower, upper) in [(&folder, &archive), (&archive, &folder)] {
+        let (index, resolver) = resolver_for(
+            &scratch,
+            &game_root,
+            &[("lower", lower.0, &lower.1), ("upper", upper.0, &upper.1)],
+        );
+        let winner = upper.2.as_bytes();
+        let table = resolver.read("shared", ResType::TWO_DA).unwrap();
+        assert!(table.ends_with(winner), "override file: {} wins", upper.2);
+        let conv = Read::Module("conv_a", ResType::DLG)
+            .from(&index, &resolver)
+            .unwrap();
+        assert!(
+            conv.starts_with(winner),
+            "module resource: {} wins",
+            upper.2
+        );
+    }
 }

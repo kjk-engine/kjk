@@ -540,6 +540,12 @@ impl KjkmArchive {
         self.index.contains_key(&path.to_ascii_lowercase())
     }
 
+    /// The entry at `path`, compared without case.
+    pub fn entry(&self, path: &str) -> Option<&KjkmEntry> {
+        let &idx = self.index.get(&path.to_ascii_lowercase())?;
+        self.entries.get(idx)
+    }
+
     /// Reads, decompresses (with strict `uncompressed_len` cap), and
     /// BLAKE3-verifies the requested entry on demand.
     pub fn read_entry(&self, path: &str) -> Result<Vec<u8>, KjkmError> {

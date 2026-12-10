@@ -9,6 +9,7 @@ pub mod fingerprint;
 pub mod ja;
 pub mod kjkm;
 pub mod lent;
+pub mod mod_layer;
 #[cfg(feature = "probes")]
 pub mod probes;
 pub mod profile;
