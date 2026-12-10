@@ -93,9 +93,10 @@ pub(crate) fn run(
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    if let (Some(path), Some(loaded)) = (profile_flag, profile.as_ref()) {
-        crate::session_flow::set_profile(path.to_path_buf(), std::sync::Arc::clone(loaded));
-    }
+    let run_profile = profile_flag
+        .zip(profile.as_ref())
+        .map(|(path, loaded)| (path.to_path_buf(), std::sync::Arc::clone(loaded)));
+    let run_bake = bake.clone();
     if args.headless
         && args.cmds.is_none()
         && args.lobby_script.is_none()
@@ -135,6 +136,8 @@ pub(crate) fn run(
         args.headless,
         size,
         None,
+        run_profile,
+        run_bake,
         || join_session(&discover(), spec),
     )
 }

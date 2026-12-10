@@ -346,9 +346,10 @@ pub(crate) fn run(
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    if let (Some(path), Some(loaded)) = (profile_flag, profile.as_ref()) {
-        crate::session_flow::set_profile(path.to_path_buf(), std::sync::Arc::clone(loaded));
-    }
+    let run_profile = profile_flag
+        .zip(profile.as_ref())
+        .map(|(path, loaded)| (path.to_path_buf(), std::sync::Arc::clone(loaded)));
+    let run_bake = bake.clone();
     let Start {
         stage,
         arrive,
@@ -508,6 +509,8 @@ pub(crate) fn run(
         headless,
         size,
         Some(options.stage),
+        run_profile,
+        run_bake,
         || {
             play::load(&discover(), &options).map(|mut loaded| {
                 loaded.view.audit_log = audit_log;

@@ -53,6 +53,7 @@ sim_core.workspace = true
 tracing.workspace = true
 ui = { workspace = true, features = ["probes"] }
 vfs = { workspace = true, features = ["probes"] }
+xtask = { path = "../../xtask" }
 # The WASM mod host and the adversarial modules its test builds
 # (`phase2a3_wasm_host`), a profile's WASM mods (`phase2a3_wasm_mods`,
 # `session/wasm-mods`) and the step time with WASM hooks

@@ -342,96 +342,15 @@ pub fn try_conversation(
     seconds: u64,
     profile: Option<&kjk_game::profile::LoadedProfile>,
 ) -> ExitCode {
-    let go = || -> Result<Vec<String>, String> {
-        let game = Game::from_key(game)
-            .filter(|game| *game != Game::JediAcademy)
-            .ok_or(format!("{game:?}: use k1 or tsl"))?;
-        let anims = std::sync::Arc::new(sim::motion::AnimTable::stand_in());
-        let installer = Installer::open_with_profile(discovery, game, anims, true, profile)?;
-        // Read through the install's layers.
-        let dialog = dialog_name(dialog);
-        let bytes = installer
-            .resolver(module)?
-            .read(&dialog, fmt_odyssey::ResType::DLG)
-            .ok_or(format!("{dialog}.dlg is not found"))?;
-        let dlg = fmt_odyssey::dlg::Dlg::parse(&bytes)
-            .map_err(|error| format!("{dialog}.dlg: {error}"))?;
-        // The scripts the conversation itself runs: its nodes' actions,
-        // its links' conditions, and the ones at its end.
-        let scripts: std::collections::BTreeSet<String> = (dlg.entries.iter())
-            .chain(&dlg.replies)
-            .flat_map(|node| {
-                [&node.script.script, &node.script2.script]
-                    .into_iter()
-                    .chain(node.links.iter().map(|link| &link.active.script))
-            })
-            .chain(dlg.starts.iter().map(|link| &link.active.script))
-            .chain([&dlg.on_end, &dlg.on_abort])
-            .filter(|script| !script.is_empty())
-            .map(|script| script.to_ascii_lowercase())
-            .collect();
-        let run = Run {
-            seconds,
-            picks,
-            talk: Some(crate::by_hand::Talk {
-                tag: on.to_string(),
-                dialog: Some(dialog.clone()),
-            }),
-            read_ms: 500,
-            added: Some((dialog.clone(), dlg)),
-            ..Run::default()
-        };
-        let Played {
-            world,
-            library,
-            names,
-            ..
-        } = play(&installer, module, &run)?;
-        let report = world.script_report();
-        let talk = |strref| installer.text(strref);
-        let mut tokens = BTreeMap::new();
-        let mut lines: Vec<String> = report
-            .talk
-            .iter()
-            .flat_map(|line| transcript(&talk, &library, &names, (&mut tokens, None), line))
-            .collect();
-        if lines.is_empty() {
-            lines.push(format!(
-                "{dialog} said nothing: no line's condition held, or {on} did not talk"
-            ));
-        }
-        // What the conversation's own scripts called: a door a line's
-        // script unlocks or opens shows here, and nowhere in the lines
-        // themselves. The trace marks each script's run, and its deferred
-        // code's (`script_try::run_of`), and the calls that follow are
-        // that run's.
-        let mut called = Vec::new();
-        let mut own = false;
-        for line in report.trace_lines() {
-            if let Some((script, _)) = crate::script_try::run_of(&line) {
-                own = scripts.contains(&script.to_ascii_lowercase());
-            }
-            if own {
-                called.push(line.trim_end().to_string());
-            }
-        }
-        if !called.is_empty() {
-            lines.push("-- what the conversation's scripts called:".to_string());
-            let kept = called.len().min(MOST_CALLS);
-            lines.extend(called.iter().take(kept).cloned());
-            if called.len() > kept {
-                lines.push(format!("… {} more calls …", called.len() - kept));
-            }
-        }
-        for fault in &report.faults {
-            lines.push(format!("fault: {fault}"));
-        }
-        for name in report.missing.keys() {
-            lines.push(format!("missing script: {name}"));
-        }
-        Ok(lines)
-    };
-    match go() {
+    match try_conversation_lines(
+        discovery,
+        game,
+        module,
+        (dialog, on),
+        picks,
+        seconds,
+        profile,
+    ) {
         Ok(lines) => {
             for line in &lines {
                 outln!("{line}");
@@ -443,4 +362,102 @@ pub fn try_conversation(
             ExitCode::FAILURE
         }
     }
+}
+
+pub(crate) fn try_conversation_lines(
+    discovery: &Discovery,
+    game: &str,
+    module: &str,
+    (dialog, on): (&str, &str),
+    picks: Vec<u8>,
+    seconds: u64,
+    profile: Option<&kjk_game::profile::LoadedProfile>,
+) -> Result<Vec<String>, String> {
+    let game = Game::from_key(game)
+        .filter(|game| *game != Game::JediAcademy)
+        .ok_or(format!("{game:?}: use k1 or tsl"))?;
+    let anims = std::sync::Arc::new(sim::motion::AnimTable::stand_in());
+    let installer = Installer::open_with_profile(discovery, game, anims, true, profile)?;
+    // Read through the install's layers.
+    let dialog = dialog_name(dialog);
+    let bytes = installer
+        .resolver(module)?
+        .read(&dialog, fmt_odyssey::ResType::DLG)
+        .ok_or(format!("{dialog}.dlg is not found"))?;
+    let dlg =
+        fmt_odyssey::dlg::Dlg::parse(&bytes).map_err(|error| format!("{dialog}.dlg: {error}"))?;
+    // The scripts the conversation itself runs: its nodes' actions,
+    // its links' conditions, and the ones at its end.
+    let scripts: std::collections::BTreeSet<String> = (dlg.entries.iter())
+        .chain(&dlg.replies)
+        .flat_map(|node| {
+            [&node.script.script, &node.script2.script]
+                .into_iter()
+                .chain(node.links.iter().map(|link| &link.active.script))
+        })
+        .chain(dlg.starts.iter().map(|link| &link.active.script))
+        .chain([&dlg.on_end, &dlg.on_abort])
+        .filter(|script| !script.is_empty())
+        .map(|script| script.to_ascii_lowercase())
+        .collect();
+    let run = Run {
+        seconds,
+        picks,
+        talk: Some(crate::by_hand::Talk {
+            tag: on.to_string(),
+            dialog: Some(dialog.clone()),
+        }),
+        read_ms: 500,
+        added: Some((dialog.clone(), dlg)),
+        ..Run::default()
+    };
+    let Played {
+        world,
+        library,
+        names,
+        ..
+    } = play(&installer, module, &run)?;
+    let report = world.script_report();
+    let talk = |strref| installer.text(strref);
+    let mut tokens = BTreeMap::new();
+    let mut lines: Vec<String> = report
+        .talk
+        .iter()
+        .flat_map(|line| transcript(&talk, &library, &names, (&mut tokens, None), line))
+        .collect();
+    if lines.is_empty() {
+        lines.push(format!(
+            "{dialog} said nothing: no line's condition held, or {on} did not talk"
+        ));
+    }
+    // What the conversation's own scripts called: a door a line's
+    // script unlocks or opens shows here, and nowhere in the lines
+    // themselves. The trace marks each script's run, and its deferred
+    // code's (`script_try::run_of`), and the calls that follow are
+    // that run's.
+    let mut called = Vec::new();
+    let mut own = false;
+    for line in report.trace_lines() {
+        if let Some((script, _)) = crate::script_try::run_of(&line) {
+            own = scripts.contains(&script.to_ascii_lowercase());
+        }
+        if own {
+            called.push(line.trim_end().to_string());
+        }
+    }
+    if !called.is_empty() {
+        lines.push("-- what the conversation's scripts called:".to_string());
+        let kept = called.len().min(MOST_CALLS);
+        lines.extend(called.iter().take(kept).cloned());
+        if called.len() > kept {
+            lines.push(format!("… {} more calls …", called.len() - kept));
+        }
+    }
+    for fault in &report.faults {
+        lines.push(format!("fault: {fault}"));
+    }
+    for name in report.missing.keys() {
+        lines.push(format!("missing script: {name}"));
+    }
+    Ok(lines)
 }

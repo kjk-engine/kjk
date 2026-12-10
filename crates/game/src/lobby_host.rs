@@ -898,12 +898,17 @@ fn start(world: &mut World, mut host: LobbyHost) {
         let mut ui = world.resource_mut::<Ui>();
         ui.vm.lobby = None;
     }
+    let context = world
+        .get_resource::<crate::session_flow::RunContext>()
+        .cloned()
+        .unwrap_or_else(crate::session_flow::RunContext::default);
     let job = crate::session_flow::host_from_lobby(
         save,
         chosen.character.clone(),
         chosen.game,
         host.port,
         net,
+        context,
     );
     crate::session_flow::show_job(world, job, image);
 }

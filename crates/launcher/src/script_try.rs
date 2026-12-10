@@ -65,7 +65,7 @@ pub fn run(
 }
 
 /// Whether the script ran without a fault.
-fn tried(
+pub(crate) fn tried(
     discovery: &Discovery,
     (game, module, script): (&str, &str, &str),
     (on, seconds): (Option<&str>, f32),

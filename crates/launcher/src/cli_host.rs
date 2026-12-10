@@ -210,9 +210,10 @@ pub(crate) fn run(
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    if let (Some(path), Some(loaded)) = (profile_flag, profile.as_ref()) {
-        crate::session_flow::set_profile(path.to_path_buf(), std::sync::Arc::clone(loaded));
-    }
+    let run_profile = profile_flag
+        .zip(profile.as_ref())
+        .map(|(path, loaded)| (path.to_path_buf(), std::sync::Arc::clone(loaded)));
+    let run_bake = bake.clone();
     if args.lobby.is_some() && args.load.is_none() {
         eprintln!("--lobby: the lobby needs the save --load names");
         return ExitCode::from(2);
@@ -275,6 +276,8 @@ pub(crate) fn run(
         args.headless,
         size,
         Some(stage),
+        run_profile,
+        run_bake,
         move || match (lobby, id) {
             (Some(guests), Some(id)) => {
                 let discovery = discover();

@@ -283,6 +283,517 @@ records = true
     );
 }
 
+/// `area_additions::apply_clip` preserves built-in `.clip` files when additions
+/// are absent or empty, appends solid boxes, solid props/panels, and Jedi
+/// Academy prop triangles when present, and `edit_nav_faces` handles
+/// `Walkable`, `Floor`, and `Block` boxes.
+#[test]
+fn area_additions_clip_and_nav_faces() {
+    use std::sync::Arc;
+
+    use collision::clip_file::ClipFile;
+    use level_data::area::{AreaFile, BoxRole, CollisionBox, Panel, Prop, Source};
+    use session::area_additions::{AreaAdditions, apply_clip, edit_nav_faces};
+
+    let built_in = ClipFile::parse(
+        "box wall_a 0 0 0 1 1 2\naccept crate 2 2 1 0.5\nleave cutout 3 3 0 4 4 2\nwalls whole\n",
+    )
+    .expect("built-in clip parses");
+
+    // `None` and empty additions must keep the incoming built-in clip intact.
+    assert_eq!(
+        apply_clip(Some(built_in.clone()), None),
+        Some(built_in.clone()),
+        "None additions must preserve built-in ClipFile"
+    );
+    assert_eq!(apply_clip(None, None), None);
+    assert_eq!(
+        apply_clip(Some(built_in.clone()), Some(&AreaAdditions::default())),
+        Some(built_in.clone()),
+        "empty additions must preserve built-in ClipFile"
+    );
+
+    // Non-solid boxes alone (`Floor` / `Block`) add no hulls and preserve the clip.
+    let non_solid_area = Arc::new(AreaFile {
+        module: "001ebo".into(),
+        boxes: vec![
+            CollisionBox {
+                name: "m.floor".into(),
+                centre: [0.0, 0.0, 0.0],
+                size: [2.0, 2.0, 0.2],
+                yaw: 0.0,
+                role: BoxRole::Floor,
+            },
+            CollisionBox {
+                name: "m.block".into(),
+                centre: [5.0, 0.0, 0.0],
+                size: [1.0, 1.0, 1.0],
+                yaw: 0.0,
+                role: BoxRole::Block,
+            },
+        ],
+        ..AreaFile::default()
+    });
+    let non_solid_additions = AreaAdditions {
+        area: Some(Arc::clone(&non_solid_area)),
+        ja_prop_triangles: Vec::new(),
+    };
+    assert_eq!(
+        apply_clip(Some(built_in.clone()), Some(&non_solid_additions)),
+        Some(built_in.clone()),
+        "non-solid boxes must preserve built-in ClipFile without adding hulls"
+    );
+    assert_eq!(apply_clip(None, Some(&non_solid_additions)), None);
+
+    // Solid box, walkable box, solid KOTOR prop, solid panel, and JA triangles all append.
+    let solid_area = Arc::new(AreaFile {
+        module: "001ebo".into(),
+        boxes: vec![
+            CollisionBox {
+                name: "m.solid".into(),
+                centre: [1.0, 2.0, 0.5],
+                size: [2.0, 2.0, 1.0],
+                yaw: 0.0,
+                role: BoxRole::Solid,
+            },
+            CollisionBox {
+                name: "m.walkable".into(),
+                centre: [4.0, 0.0, 0.5],
+                size: [2.0, 2.0, 1.0],
+                yaw: 0.0,
+                role: BoxRole::Walkable,
+            },
+            CollisionBox {
+                name: "m.floor".into(),
+                centre: [8.0, 0.0, 0.0],
+                size: [2.0, 2.0, 0.2],
+                yaw: 0.0,
+                role: BoxRole::Floor,
+            },
+        ],
+        props: vec![Prop {
+            name: "m.prop".into(),
+            source: Source::Kotor,
+            model: "plc_crate".into(),
+            position: [0.0, 4.0, 0.0],
+            yaw: 0.0,
+            scale: 1.0,
+            solid: true,
+            bounds: Some(([-0.5, -0.5, 0.0], [0.5, 0.5, 1.0])),
+        }],
+        panels: vec![Panel {
+            name: "m.panel".into(),
+            texture: "tex".into(),
+            position: [0.0, -4.0, 1.0],
+            size: [2.0, 0.2, 2.0],
+            yaw: 0.0,
+            scale: 1.0,
+            tile: 1.0,
+            offset: [0.0, 0.0],
+            solid: true,
+        }],
+        ..AreaFile::default()
+    });
+    let ja_tri = [[10.0, 0.0, 0.0], [11.0, 0.0, 0.0], [10.0, 1.0, 0.0]];
+    let full_additions = AreaAdditions {
+        area: Some(solid_area),
+        ja_prop_triangles: vec![ja_tri],
+    };
+    let merged = apply_clip(Some(built_in.clone()), Some(&full_additions))
+        .expect("merged clip must be Some");
+    assert_eq!(merged.brushes, built_in.brushes);
+    assert_eq!(merged.accepts, built_in.accepts);
+    assert_eq!(merged.leaves, built_in.leaves);
+    assert_eq!(merged.whole_walls, built_in.whole_walls);
+    // Solid box + Walkable box + solid prop + solid panel = 4 hulls; Floor adds none.
+    assert_eq!(merged.added.hulls.len(), 4);
+    assert_eq!(merged.added.triangles, vec![ja_tri]);
+
+    // When built-in clip is None, additions still create a ClipFile with hulls and triangles.
+    let created = apply_clip(None, Some(&full_additions)).expect("clip created from additions");
+    assert!(created.brushes.is_empty());
+    assert_eq!(created.added.hulls.len(), 4);
+    assert_eq!(created.added.triangles, vec![ja_tri]);
+
+    // `edit_nav_faces`: Walkable and Floor add top faces; Block cuts and removes covered floor.
+    let base_floor = vec![
+        [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]],
+        [[0.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]],
+    ];
+    assert_eq!(edit_nav_faces(base_floor.clone(), None), base_floor);
+
+    let nav_additions = AreaAdditions {
+        area: Some(Arc::new(AreaFile {
+            module: "001ebo".into(),
+            boxes: vec![
+                CollisionBox {
+                    name: "m.walk".into(),
+                    centre: [20.0, 0.0, 1.0],
+                    size: [2.0, 2.0, 2.0],
+                    yaw: 0.0,
+                    role: BoxRole::Walkable,
+                },
+                CollisionBox {
+                    name: "m.floor".into(),
+                    centre: [30.0, 0.0, 0.5],
+                    size: [2.0, 2.0, 1.0],
+                    yaw: 0.0,
+                    role: BoxRole::Floor,
+                },
+                CollisionBox {
+                    name: "m.block".into(),
+                    centre: [5.0, 5.0, 0.0],
+                    size: [4.0, 4.0, 2.0],
+                    yaw: 0.0,
+                    role: BoxRole::Block,
+                },
+            ],
+            ..AreaFile::default()
+        })),
+        ja_prop_triangles: Vec::new(),
+    };
+    let edited = edit_nav_faces(base_floor, Some(&nav_additions));
+    // Walkable box top (z = 2.0) and Floor box top (z = 1.0) each contribute 2 triangles.
+    let walk_tops = edited
+        .iter()
+        .filter(|tri| tri.iter().all(|p| (p[2] - 2.0).abs() < 1e-4))
+        .count();
+    let floor_tops = edited
+        .iter()
+        .filter(|tri| tri.iter().all(|p| (p[2] - 1.0).abs() < 1e-4))
+        .count();
+    assert_eq!(walk_tops, 2, "Walkable box must add 2 top triangles");
+    assert_eq!(floor_tops, 2, "Floor box must add 2 top triangles");
+    // No surviving face may have its centroid inside the Block box [3..7, 3..7, -1..1].
+    let inside_block = edited.iter().any(|tri| {
+        let cx = (tri[0][0] + tri[1][0] + tri[2][0]) / 3.0;
+        let cy = (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0;
+        let cz = (tri[0][2] + tri[1][2] + tri[2][2]) / 3.0;
+        (3.0..=7.0).contains(&cx) && (3.0..=7.0).contains(&cy) && (-1.0..=1.0).contains(&cz)
+    });
+    assert!(
+        !inside_block,
+        "Block box must remove every nav face inside its footprint"
+    );
+    // Floor outside the Block box must still exist at z = 0.0.
+    let outside_base = edited
+        .iter()
+        .filter(|tri| tri.iter().all(|p| p[2].abs() < 1e-4))
+        .count();
+    assert!(
+        outside_base > 0,
+        "base floor outside the Block box must remain"
+    );
+}
+
+/// `xtask::publish_lights::publish_lights_to` writes all five outputs, skips
+/// new maps, preserves existing built-in entries in D23 additive mode
+/// (idempotently), and replaces or clears entries only when `own_lights = true`.
+#[test]
+fn publish_lights_outputs_and_additive_mode() {
+    use xtask::publish_lights::{count_area_tables, publish_lights_to};
+
+    // 1. All five outputs with `own_lights = true` and skipping new maps.
+    let scratch = Scratch::new("publish-lights-all-five");
+    let mod_dir = scratch.folder(
+        "mod",
+        &[
+            (
+                "mod.toml",
+                b"[mod]\nid = \"lit-mod\"\nname = \"Lit Mod\"\nversion = \"0.1.0\"\ngame = \"k1\"\nengine_api = \"0.4\"\n",
+            ),
+            (
+                "lighting/kinds.toml",
+                br#"schema_version = 1
+
+[[kind]]
+texture = "dan_lamp01"
+on = "room"
+form = "point"
+colour = [1.0, 0.8, 0.5]
+reach = 6.0
+strength = 1.5
+reason = "warm courtyard lamp"
+
+[[kind]]
+texture = "dan_dead01"
+on = "placeable"
+lamp = false
+reason = "not a lamp"
+"#,
+            ),
+            (
+                "areas/danm13.toml",
+                br#"schema_version = 1
+module = "danm13"
+own_lights = true
+
+[[light]]
+name = "lit-mod.win1"
+texture = "dan_win01"
+at = [1.0, 2.0, 3.0]
+colour = [0.9, 0.8, 0.7]
+radius = 8.0
+reason = "courtyard window"
+
+[[lamp]]
+name = "lit-mod.lamp1"
+model = "plc_lamp"
+mesh = "bulb"
+on = "room"
+at = [4.0, 5.0, 2.5]
+yaw = 90.0
+reason = "courtyard sconce"
+"#,
+            ),
+            (
+                "maps/newmap.toml",
+                b"schema_version = 1\nmodule = \"newmap\"\n",
+            ),
+            (
+                "areas/newmap.toml",
+                br#"schema_version = 1
+module = "newmap"
+own_lights = true
+
+[[light]]
+name = "lit-mod.new1"
+at = [0.0, 0.0, 2.0]
+colour = [1.0, 1.0, 1.0]
+radius = 4.0
+"#,
+            ),
+            (".kjk-studio/levels/danm13.txt", b"m13aa_01a 0.25\n"),
+            (".kjk-studio/levels/newmap.txt", b"nm_01a 0.3\n"),
+            (
+                ".kjk-studio/bake-levels.toml",
+                b"[modules.danm13]\nof = \"lit\"\nnote = \"Published from test\"\n[modules.danm13.rooms]\nm13aa_01b = 0.4\n",
+            ),
+        ],
+    );
+    let out_dir = scratch.folder(
+        "lights",
+        &[
+            (
+                "k1.toml",
+                b"[[kind]]\ntexture = \"dan_lamp01\"\non = \"room\"\nform = \"point\"\ncolour = [0.2, 0.2, 0.2]\nreach = 2.0\nstrength = 0.5\n",
+            ),
+            (
+                "fittings.toml",
+                br#"[[placed]]
+game = "k1"
+area = "danm13"
+at = [9.0, 9.0, 9.0]
+colour = [0.1, 0.1, 0.1]
+radius = 2.0
+
+[[placed]]
+game = "k1"
+area = "tar_m02aa"
+at = [1.0, 1.0, 1.0]
+colour = [0.5, 0.5, 0.5]
+radius = 5.0
+
+[[lamp]]
+game = "k1"
+area = "danm13"
+model = "old_lamp"
+on = "room"
+at = [0.0, 0.0, 1.0]
+
+[[lamp]]
+game = "k1"
+area = "tar_m02aa"
+model = "keep_lamp"
+on = "room"
+at = [2.0, 2.0, 2.0]
+"#,
+            ),
+            (
+                "bake.toml",
+                b"[modules.danm13]\nshare = 0.5\nceiling = 1.0\n",
+            ),
+        ],
+    );
+
+    let summary = publish_lights_to(&mod_dir, &out_dir).expect("publish succeeds");
+    assert_eq!(summary.game, "k1");
+    assert_eq!(summary.kinds, 2);
+    assert_eq!(summary.placed_areas, 1);
+    assert_eq!(summary.placed_lights, 1);
+    assert_eq!(summary.lamp_areas, 1);
+    assert_eq!(summary.lamps, 1);
+    assert_eq!(summary.level_files, 1);
+
+    let k1_toml = fs::read_to_string(out_dir.join("k1.toml")).unwrap();
+    assert!(k1_toml.contains("dan_lamp01"));
+    assert!(k1_toml.contains("reach = 6.0"));
+    assert!(k1_toml.contains("dan_dead01"));
+    assert!(k1_toml.contains("lamp = false"));
+
+    let fittings = fs::read_to_string(out_dir.join("fittings.toml")).unwrap();
+    assert!(fittings.contains("[[fitting]]"));
+    assert_eq!(count_area_tables(&fittings, "placed", "k1", "danm13"), 1);
+    assert!(fittings.contains("dan_win01"));
+    assert!(!fittings.contains("[9.0, 9.0, 9.0]"));
+    assert_eq!(count_area_tables(&fittings, "placed", "k1", "tar_m02aa"), 1);
+    assert_eq!(count_area_tables(&fittings, "placed", "k1", "newmap"), 0);
+    assert_eq!(count_area_tables(&fittings, "lamp", "k1", "danm13"), 1);
+    assert!(fittings.contains("plc_lamp"));
+    assert!(!fittings.contains("old_lamp"));
+    assert_eq!(count_area_tables(&fittings, "lamp", "k1", "tar_m02aa"), 1);
+
+    let level_txt = fs::read_to_string(out_dir.join("levels/danm13.txt")).unwrap();
+    assert!(level_txt.contains("# Published from test"));
+    assert!(level_txt.contains("m13aa_01a 0.2500"));
+    assert!(level_txt.contains("m13aa_01b 0.4000"));
+    assert!(!out_dir.join("levels/newmap.txt").exists());
+
+    let bake_toml = fs::read_to_string(out_dir.join("bake.toml")).unwrap();
+    assert!(bake_toml.contains("levels = \"levels/danm13.txt\""));
+    assert!(!bake_toml.contains("share"));
+    assert!(!bake_toml.contains("ceiling"));
+    assert!(!bake_toml.contains("newmap"));
+
+    // 2. D23 additive mode (`own_lights` unset) preserves existing built-in entries and is idempotent.
+    let add_scratch = Scratch::new("publish-lights-additive");
+    let add_mod = add_scratch.folder(
+        "mod",
+        &[
+            (
+                "mod.toml",
+                b"[mod]\nid = \"add-mod\"\nname = \"Add Mod\"\nversion = \"0.1.0\"\ngame = \"tsl\"\nengine_api = \"0.4\"\n",
+            ),
+            (
+                "areas/602dan.toml",
+                br#"schema_version = 1
+module = "602dan"
+
+[[light]]
+name = "add-mod.extra"
+at = [10.0, 20.0, 3.0]
+colour = [1.0, 0.9, 0.8]
+radius = 6.0
+
+[[lamp]]
+name = "add-mod.extra-lamp"
+model = "plc_extra"
+on = "room"
+at = [10.0, 20.0, 3.5]
+"#,
+            ),
+        ],
+    );
+    let add_out = add_scratch.folder(
+        "lights",
+        &[(
+            "fittings.toml",
+            br#"[[placed]]
+game = "tsl"
+area = "602dan"
+at = [1.0, 2.0, 3.0]
+colour = [0.8, 0.8, 0.8]
+radius = 5.0
+
+[[placed]]
+game = "tsl"
+area = "602dan"
+at = [4.0, 5.0, 3.0]
+colour = [0.7, 0.7, 0.7]
+radius = 5.0
+
+[[placed]]
+game = "tsl"
+area = "001ebo"
+at = [0.0, 0.0, 2.0]
+colour = [0.6, 0.6, 0.6]
+radius = 4.0
+
+[[lamp]]
+game = "tsl"
+area = "602dan"
+model = "plc_builtin"
+on = "room"
+at = [1.0, 2.0, 3.5]
+"#,
+        )],
+    );
+    let first = publish_lights_to(&add_mod, &add_out).expect("first additive publish");
+    assert_eq!(first.placed_lights, 1);
+    assert_eq!(first.lamps, 1);
+    let add_fittings = fs::read_to_string(add_out.join("fittings.toml")).unwrap();
+    assert_eq!(
+        count_area_tables(&add_fittings, "placed", "tsl", "602dan"),
+        3
+    );
+    assert_eq!(
+        count_area_tables(&add_fittings, "placed", "tsl", "001ebo"),
+        1
+    );
+    assert_eq!(count_area_tables(&add_fittings, "lamp", "tsl", "602dan"), 2);
+
+    let second = publish_lights_to(&add_mod, &add_out).expect("second additive publish");
+    assert_eq!(second.placed_lights, 0);
+    assert_eq!(second.lamps, 0);
+    let after_fittings = fs::read_to_string(add_out.join("fittings.toml")).unwrap();
+    assert_eq!(
+        count_area_tables(&after_fittings, "placed", "tsl", "602dan"),
+        3
+    );
+    assert_eq!(
+        count_area_tables(&after_fittings, "lamp", "tsl", "602dan"),
+        2
+    );
+
+    // 3. `own_lights = true` with empty lists clears existing entries for that area only.
+    let clr_scratch = Scratch::new("publish-lights-clear");
+    let clr_mod = clr_scratch.folder(
+        "mod",
+        &[
+            (
+                "mod.toml",
+                b"[mod]\nid = \"clear-mod\"\nname = \"Clear Mod\"\nversion = \"0.1.0\"\ngame = \"tsl\"\nengine_api = \"0.4\"\n",
+            ),
+            (
+                "areas/602dan.toml",
+                b"schema_version = 1\nmodule = \"602dan\"\nown_lights = true\n",
+            ),
+        ],
+    );
+    let clr_out = clr_scratch.folder(
+        "lights",
+        &[(
+            "fittings.toml",
+            br#"[[placed]]
+game = "tsl"
+area = "602dan"
+at = [1.0, 2.0, 3.0]
+colour = [0.8, 0.8, 0.8]
+radius = 5.0
+
+[[placed]]
+game = "tsl"
+area = "001ebo"
+at = [0.0, 0.0, 2.0]
+colour = [0.6, 0.6, 0.6]
+radius = 4.0
+"#,
+        )],
+    );
+    let clr_summary = publish_lights_to(&clr_mod, &clr_out).expect("clear own_lights");
+    assert_eq!(clr_summary.placed_areas, 1);
+    assert_eq!(clr_summary.placed_lights, 0);
+    let clr_fittings = fs::read_to_string(clr_out.join("fittings.toml")).unwrap();
+    assert_eq!(
+        count_area_tables(&clr_fittings, "placed", "tsl", "602dan"),
+        0
+    );
+    assert_eq!(
+        count_area_tables(&clr_fittings, "placed", "tsl", "001ebo"),
+        1
+    );
+}
+
 #[cfg(feature = "rig")]
 mod rig_tests {
     use super::*;
@@ -326,6 +837,12 @@ mod rig_tests {
         let var = game.env_var();
         let root = root.to_string_lossy().into_owned();
         vfs::discover(|name| (name == var).then(|| root.clone()))
+    }
+
+    fn discovery_only(game: Game, root: &Path) -> vfs::Discovery {
+        let mut discovery = discovery_of(game, root);
+        discovery.installs.retain(|install| install.game == game);
+        discovery
     }
 
     fn profile(mods: &[(&str, LayerKind, &Path)]) -> Profile {
@@ -450,7 +967,7 @@ mod rig_tests {
     #[test]
     fn box_changes_sim_digest_and_light_changes_full_digest() {
         let scratch = Scratch::new("box-vs-light");
-        let discovery = discovery_of(Game::Kotor2, &tsl_install(&scratch));
+        let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
         let manifest = level_manifest("studio-case", "tsl", "areas = true\nlighting = true");
 
         let base_area = r#"schema_version = 1
@@ -564,7 +1081,7 @@ strength = 0.5
     #[test]
     fn profile_without_studio_data_keeps_m2a_golden_digests() {
         let scratch = Scratch::new("golden-m2a");
-        let discovery = discovery_of(Game::Kotor2, &tsl_install(&scratch));
+        let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
         let sim_mod = br#"
 [mod]
 id = "sith-bleed"
@@ -880,63 +1397,99 @@ assets = true
     }
 
     /// Global `--profile` and `--bake` flags reach every command that reads mod
-    /// data, including the main menu, `--load`, and menu restarts.
+    /// data, including the main menu, `--load`, menu restarts, CLI dispatch in
+    /// `lib.rs` / `verbs.rs`, and the underlying command handlers.
     #[test]
     fn profile_flag_reaches_every_command() {
+        let scratch = Scratch::new("profile-wiring");
+        let missing_profile = scratch.path().join("missing-profile.toml");
+        let missing_str = missing_profile.to_string_lossy().into_owned();
         let profile_path = Path::new("profiles/dev.toml");
-        let cases: &[(&str, &[&str])] = &[
-            ("main_menu", &["--profile", "profiles/dev.toml"]),
+
+        let cases: &[(&str, Vec<&str>)] = &[
+            (
+                "main_menu",
+                vec!["--profile", missing_str.as_str(), "--headless"],
+            ),
             (
                 "load_save",
-                &["--load", "0001", "--profile", "profiles/dev.toml"],
+                vec![
+                    "--load",
+                    "0001",
+                    "--profile",
+                    missing_str.as_str(),
+                    "--headless",
+                ],
             ),
-            ("play_after", &["play", "--profile", "profiles/dev.toml"]),
-            ("play_before", &["--profile", "profiles/dev.toml", "play"]),
-            ("host", &["host", "--profile", "profiles/dev.toml"]),
+            (
+                "play_after",
+                vec!["play", "--profile", missing_str.as_str(), "--headless"],
+            ),
+            (
+                "play_before",
+                vec!["--profile", missing_str.as_str(), "play", "--headless"],
+            ),
+            (
+                "host",
+                vec!["host", "--profile", missing_str.as_str(), "--headless"],
+            ),
             (
                 "join",
-                &["join", "127.0.0.1:7777", "--profile", "profiles/dev.toml"],
+                vec![
+                    "join",
+                    "127.0.0.1:7777",
+                    "--profile",
+                    missing_str.as_str(),
+                    "--headless",
+                ],
             ),
             (
                 "module",
-                &["module", "k1", "danm13", "--profile", "profiles/dev.toml"],
+                vec![
+                    "module",
+                    "k1",
+                    "danm13",
+                    "--profile",
+                    missing_str.as_str(),
+                    "--headless",
+                ],
             ),
             (
                 "detail_bake",
-                &[
+                vec![
                     "detail-bake",
                     "danm13",
                     "--lights",
                     "out",
                     "--profile",
-                    "profiles/dev.toml",
+                    missing_str.as_str(),
                 ],
             ),
             (
                 "collision_audit",
-                &[
+                vec![
                     "collision",
                     "audit",
                     "k1",
                     "danm13",
                     "--profile",
-                    "profiles/dev.toml",
+                    missing_str.as_str(),
                 ],
             ),
             (
                 "try_script",
-                &[
+                vec![
                     "try-script",
                     "k1",
                     "danm13",
                     "k_test",
                     "--profile",
-                    "profiles/dev.toml",
+                    missing_str.as_str(),
                 ],
             ),
             (
                 "try_conversation",
-                &[
+                vec![
                     "try-conversation",
                     "k1",
                     "danm13",
@@ -944,22 +1497,28 @@ assets = true
                     "--on",
                     "vandar",
                     "--profile",
-                    "profiles/dev.toml",
+                    missing_str.as_str(),
                 ],
             ),
             (
                 "sim_replay",
-                &[
+                vec![
                     "sim",
                     "replay",
                     "demo.kjkr",
                     "--profile",
-                    "profiles/dev.toml",
+                    missing_str.as_str(),
                 ],
             ),
             (
                 "sim_view",
-                &["sim", "view", "--profile", "profiles/dev.toml"],
+                vec![
+                    "sim",
+                    "view",
+                    "--profile",
+                    missing_str.as_str(),
+                    "--headless",
+                ],
             ),
         ];
 
@@ -968,8 +1527,40 @@ assets = true
                 .unwrap_or_else(|err| panic!("{label}: parse failed: {err}"));
             assert_eq!(
                 parsed.as_deref(),
-                Some(profile_path),
-                "{label}: --profile did not reach command"
+                Some(missing_profile.as_path()),
+                "{label}: --profile did not parse into Cli::profile"
+            );
+            // Dispatching with a missing `--profile` must fail immediately at
+            // `cli_profile::load_flag` (exit code 2), catching any command arm
+            // in `lib.rs` or `verbs.rs` that forgets to forward `cli.profile`.
+            let exit = kjk::dispatch_cli_for_test(argv)
+                .unwrap_or_else(|err| panic!("{label}: dispatch parse failed: {err}"));
+            assert_eq!(
+                exit,
+                std::process::ExitCode::from(2),
+                "{label}: command handler ignored --profile"
+            );
+        }
+
+        // Exercise real profile wiring into every underlying handler with a
+        // loaded profile whose mod declares `ja_assets = true` and a discovery
+        // without Jedi Academy. Every handler must open/validate the profile
+        // and return the mod-specific error rather than ignoring `profile`.
+        let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
+        let manifest = level_manifest("ja-wiring-probe", "tsl", "areas = true\nja_assets = true");
+        let mod_dir = scratch.folder("ja-wiring-probe", &[("mod.toml", &manifest)]);
+        let rel = mod_dir.strip_prefix(scratch.path()).unwrap();
+        let mods = [("ja-wiring-probe", LayerKind::ModFolder, rel)];
+        let loaded = std::sync::Arc::new(
+            LoadedProfile::from_profile(profile(&mods), Some(scratch.path())).unwrap(),
+        );
+        for (handler, result) in kjk::verify_profile_handlers(&discovery, &loaded) {
+            let err = result.expect_err(&format!(
+                "{handler} must reject ja_assets profile when Jedi Academy is missing"
+            ));
+            assert!(
+                err.contains("ja-wiring-probe"),
+                "{handler} did not forward LoadedProfile to level/JA validation, got: {err}"
             );
         }
 
@@ -988,21 +1579,29 @@ assets = true
             Some(bake_dir)
         );
 
-        // Menu restart forwards `--profile`.
-        let args: Vec<String> = restart_into_menu_args(Some("bye"), Some(profile_path))
-            .into_iter()
-            .map(|s| s.to_string_lossy().into_owned())
-            .collect();
+        // Menu restart forwards both `--profile` and `--bake`, and omits them when absent.
+        let args: Vec<String> =
+            restart_into_menu_args(Some("bye"), Some(profile_path), Some(bake_dir))
+                .into_iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect();
         assert_eq!(
             args,
             vec![
                 "--back-to-menu".to_string(),
                 "--profile".to_string(),
                 "profiles/dev.toml".to_string(),
+                "--bake".to_string(),
+                "custom/bake".to_string(),
                 "--notice".to_string(),
                 "bye".to_string(),
             ]
         );
+        let bare_args: Vec<String> = restart_into_menu_args(None, None, None)
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(bare_args, vec!["--back-to-menu".to_string()]);
     }
 
     /// A file in a mod folder saved twice in quick succession (within the 2s
@@ -1011,7 +1610,7 @@ assets = true
     #[test]
     fn install_cache_sees_quick_folder_edits_and_archive_repacks() {
         let scratch = Scratch::new("cache-freshness");
-        let discovery = discovery_of(Game::Kotor2, &tsl_install(&scratch));
+        let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
         let manifest = level_manifest("cache-mod", "tsl", "areas = true");
         let store = store::Store::at(scratch.path().join("store"));
 
@@ -1108,7 +1707,7 @@ assets = true
     #[test]
     fn area_cache_keys_change_with_mod() {
         let scratch = Scratch::new("area-cache-keys");
-        let discovery = discovery_of(Game::Kotor2, &tsl_install(&scratch));
+        let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
         let manifest = level_manifest("cache-key-mod", "tsl", "areas = true");
         let store = store::Store::at(scratch.path().join("store"));
 
@@ -1525,7 +2124,7 @@ assets = true
     #[test]
     fn ja_assets_refused_without_ja_and_skipped_in_mod_check() {
         let scratch = Scratch::new("ja-assets-d25");
-        let discovery = discovery_of(Game::Kotor2, &tsl_install(&scratch));
+        let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
         let manifest = level_manifest("ja-decor-mod", "tsl", "areas = true\nja_assets = true");
         let area = "schema_version = 1\nmodule = \"001ebo\"\n[[prop]]\nname = \"ja.p1\"\nsource = \"ja\"\nmodel = \"models/map_objects/test/crate.md3\"\nposition = [0.0, 0.0, 0.0]\nyaw = 0.0\nscale = 1.0\nsolid = false\n";
         let mod_dir = scratch.folder(
@@ -1752,5 +2351,170 @@ assets = true
         };
         let side = project_props::lay_out(&mut placed, "lm_test");
         assert!(side > 0);
+    }
+
+    /// `BakeSource::from_mod_source` matches mixed-case module folders under
+    /// `bakes/` (such as `bakes/DanM13/`) case-insensitively and preserves the
+    /// on-disk directory name so folder mods work on case-sensitive filesystems.
+    #[test]
+    fn bake_source_matches_mixed_case_module_dir() {
+        let scratch = Scratch::new("mixed-case-bake");
+        let texel = asset_odyssey::lightmap::pack_texel([0.75, 0.5, 0.25, 1.0]);
+        let raw_mip0: Vec<u8> = std::iter::repeat_n(texel, 4).flatten().collect();
+        let klm = encode_klm_mip0_bytes(2, 2, &raw_mip0).unwrap();
+        let manifest = level_manifest("mixed-bake", "k1", "lighting = true");
+        let mod_dir = scratch.folder(
+            "mixed-bake",
+            &[
+                ("mod.toml", &manifest),
+                ("bakes/DanM13/m13aa_01a.klm", &klm),
+            ],
+        );
+
+        let source = ModSource::open(&mod_dir).unwrap();
+        let bake = BakeSource::from_mod_source(&source, "danm13");
+        assert!(bake.has_lightmaps(), "mixed-case bakes/DanM13 must load");
+        assert_eq!(
+            bake.dir_path()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str()),
+            Some("DanM13"),
+            "BakeSource::from_mod_source must resolve actual mixed-case directory name"
+        );
+        assert_eq!(bake.read("m13aa_01a.klm").as_deref(), Some(klm.as_slice()));
+
+        let solved = SolvedMod {
+            manifest: record::ModManifest::from_toml(std::str::from_utf8(&manifest).unwrap())
+                .unwrap(),
+            root: mod_dir.clone(),
+            profile_index: Some(0),
+        };
+        let mut sources = record::ModSources::default();
+        sources.insert(mod_dir, source);
+        let ld = LevelData::from_profile(&[solved], &sources, None).unwrap();
+        let found = ld
+            .bake("danm13")
+            .expect("LevelData must index mixed-case bake");
+        assert!(found.has_lightmaps());
+    }
+
+    /// On the main `play`/`host`/`join` path (`play::load`), a profile whose
+    /// active mod declares `ja_assets` fails with a message naming that mod
+    /// when Jedi Academy is absent, even under Odyssey-native locomotion (D25).
+    #[test]
+    fn play_load_names_ja_assets_mod_when_ja_missing() {
+        let scratch = Scratch::new("play-ja-missing");
+        let discovery = discovery_only(Game::Kotor2, &tsl_install(&scratch));
+        let manifest = concat!(
+            "[mod]\n",
+            "id = \"odyssey-ja-mod\"\n",
+            "name = \"Odyssey JA Mod\"\n",
+            "version = \"0.1.0\"\n",
+            "game = \"tsl\"\n",
+            "engine_api = \"0.4\"\n",
+            "[capabilities]\n",
+            "areas = true\n",
+            "ja_assets = true\n",
+            "sim_replace = true\n",
+            "[sim]\n",
+            "replaces = [\"combat.action\"]\n",
+            "locomotion_mode = \"ground_nav\"\n",
+        );
+        let mod_dir = scratch.folder("odyssey-ja-mod", &[("mod.toml", manifest.as_bytes())]);
+        let rel = mod_dir.strip_prefix(scratch.path()).unwrap();
+        let mods = [("odyssey-ja-mod", LayerKind::ModFolder, rel)];
+        let loaded = std::sync::Arc::new(
+            LoadedProfile::from_profile(profile(&mods), Some(scratch.path())).unwrap(),
+        );
+        let options = kjk_game::play::Options {
+            aim: None,
+            stage: "001ebo",
+            arrive: None,
+            bodies: kjk_game::play::bodies("", "").unwrap(),
+            moves: None,
+            camera: None,
+            quirks: false,
+            trace: None,
+            hostile: &[],
+            allies: &[],
+            seats: 1,
+            sheet: sim::combat::Sheet::dev_soldier(),
+            guests: sim::Guests::Avatars,
+            sim_blades: false,
+            replay: None,
+            seat: 0,
+            globals: &[],
+            scripts: &[],
+            followers: &[],
+            gold: None,
+            xp: None,
+            items: &[],
+            talk: None,
+            at: None,
+            party: &[],
+            save: None,
+            inexact: None,
+            story: None,
+            made: None,
+            profile: Some(loaded),
+            bake: None,
+        };
+        let err = match kjk_game::play::load(&discovery, &options) {
+            Ok(_) => {
+                panic!("play::load must refuse ja_assets profile when Jedi Academy is missing")
+            }
+            Err(err) => err,
+        };
+        assert!(
+            err.contains("odyssey-ja-mod"),
+            "play::load missing-JA error must name the mod, got: {err}"
+        );
+    }
+
+    /// `detail_bake::probes` verifies opacity-only alpha colour weighting, and
+    /// `viewer::candidate_bake_paths_for` orders mod bakes before `--bake` so
+    /// non-matching overrides fall back across areas while Classic skips mod bakes.
+    #[test]
+    fn detail_bake_texture_mean_and_candidate_bakes_order() {
+        for (name, outcome) in kjk::probes::detail_bake() {
+            if let Err(err) = outcome {
+                panic!("detail_bake probe {name} failed: {err}");
+            }
+        }
+
+        let scratch = Scratch::new("candidate-bakes");
+        let texel = asset_odyssey::lightmap::pack_texel([0.75, 0.5, 0.25, 1.0]);
+        let raw_mip0: Vec<u8> = std::iter::repeat_n(texel, 4).flatten().collect();
+        let klm = encode_klm_mip0_bytes(2, 2, &raw_mip0).unwrap();
+        let mod_bake_dir = scratch.folder("mod_bake", &[("m13aa_01a.klm", &klm)]);
+        let cli_bake_dir = scratch.folder("cli_bake", &[("m02aa_01a.klm", &klm)]);
+
+        let mut ld = LevelData::default();
+        ld.bakes
+            .insert("danm13".into(), BakeSource::Dir(mod_bake_dir.clone()));
+
+        let enhanced = kjk_game::viewer::candidate_bake_paths_for(
+            "danm13",
+            "m13aa",
+            &ld,
+            Some(&cli_bake_dir),
+            false,
+            false,
+        );
+        assert_eq!(
+            enhanced,
+            vec![Some(mod_bake_dir), Some(cli_bake_dir.clone())],
+            "mod bake must precede --bake override so fallback works across areas"
+        );
+
+        let classic = kjk_game::viewer::candidate_bake_paths_for(
+            "danm13",
+            "m13aa",
+            &ld,
+            Some(&cli_bake_dir),
+            false,
+            true,
+        );
+        assert_eq!(classic, vec![Some(cli_bake_dir)]);
     }
 }

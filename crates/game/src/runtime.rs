@@ -53,6 +53,10 @@ pub struct RunOptions {
     /// mode the game is set to. Without a title the run opens as the game
     /// does, in the player's display mode.
     pub tool_window: Option<&'static str>,
+    /// Active `--profile` (path and loaded state) for main-menu and `--load` sessions.
+    pub profile: Option<(PathBuf, std::sync::Arc<crate::profile::LoadedProfile>)>,
+    /// Active `--bake <folder>` override for main-menu and `--load` sessions.
+    pub bake: Option<PathBuf>,
 }
 
 /// Adds a program's own plugins to the game's app (`RunOptions::plugins`).
@@ -187,6 +191,10 @@ pub fn run(options: RunOptions) -> AppExit {
         app.insert_resource(backup);
     }
     app.insert_resource(RunFolder(folder.clone()))
+        .insert_resource(crate::session_flow::RunContext {
+            profile: options.profile,
+            bake: options.bake,
+        })
         .insert_resource(player)
         .insert_resource(Manifest(serde_json::json!({
             "run": folder.file_name().map(|name| name.to_string_lossy().into_owned()),

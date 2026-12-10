@@ -34,60 +34,24 @@ static CAME_BACK: AtomicBool = AtomicBool::new(false);
 /// What the main menu says on opening: why the game left for it
 /// (`back_to_menu_saying`), carried across the restart (`--notice`).
 static NOTICE: Mutex<Option<String>> = Mutex::new(None);
-/// The profile passed via global `--profile` for the main menu / `--load`
-/// (both its path for `restart_into_menu` and its loaded state).
-static MENU_PROFILE: Mutex<
-    Option<(
+
+/// Active `--profile` and `--bake` options carried from [`crate::runtime::RunOptions`]
+/// into the app for sessions launched from the main menu, `--load`, or a co-op lobby.
+#[derive(Resource, Clone, Default)]
+pub struct RunContext {
+    pub profile: Option<(
         std::path::PathBuf,
         std::sync::Arc<crate::profile::LoadedProfile>,
     )>,
-> = Mutex::new(None);
-/// Optional `--bake <folder>` override passed to the main menu / `--load`.
-static MENU_BAKE: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
-
-/// Stores the active profile for sessions launched from the main menu or
-/// `--load`, and carries its path across `restart_into_menu`.
-pub fn set_profile(
-    path: std::path::PathBuf,
-    profile: std::sync::Arc<crate::profile::LoadedProfile>,
-) {
-    *MENU_PROFILE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((path, profile));
+    pub bake: Option<std::path::PathBuf>,
 }
 
-/// The loaded profile active for main-menu / `--load` sessions, if any.
-pub fn active_profile() -> Option<std::sync::Arc<crate::profile::LoadedProfile>> {
-    MENU_PROFILE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(|(_, profile)| std::sync::Arc::clone(profile))
-}
-
-/// The path of the profile active for main-menu / `--load` sessions, if any.
-pub fn active_profile_path() -> Option<std::path::PathBuf> {
-    MENU_PROFILE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(|(path, _)| path.clone())
-}
-
-/// Stores the `--bake <folder>` override for sessions launched from the main
-/// menu or `--load`.
-pub fn set_bake(bake: Option<std::path::PathBuf>) {
-    *MENU_BAKE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = bake;
-}
-
-/// The `--bake <folder>` override active for main-menu / `--load` sessions.
-pub fn active_bake() -> Option<std::path::PathBuf> {
-    MENU_BAKE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+impl RunContext {
+    fn loaded_profile(&self) -> Option<std::sync::Arc<crate::profile::LoadedProfile>> {
+        self.profile
+            .as_ref()
+            .map(|(_, profile)| std::sync::Arc::clone(profile))
+    }
 }
 
 fn take(slot: &Mutex<Option<String>>) -> Option<String> {
@@ -149,11 +113,16 @@ pub fn skips_logos() -> bool {
 pub fn restart_into_menu_args(
     notice: Option<&str>,
     profile: Option<&std::path::Path>,
+    bake: Option<&std::path::Path>,
 ) -> Vec<std::ffi::OsString> {
     let mut args = vec![std::ffi::OsString::from("--back-to-menu")];
     if let Some(profile) = profile {
         args.push(std::ffi::OsString::from("--profile"));
         args.push(profile.as_os_str().to_os_string());
+    }
+    if let Some(bake) = bake {
+        args.push(std::ffi::OsString::from("--bake"));
+        args.push(bake.as_os_str().to_os_string());
     }
     if let Some(notice) = notice {
         args.push(std::ffi::OsString::from("--notice"));
@@ -163,15 +132,18 @@ pub fn restart_into_menu_args(
 }
 
 /// This program again, on its main menu, in place of this process (on
-/// Windows, beside it as this one ends), keeping `profile` when given.
-pub fn restart_into_menu(profile: Option<&std::path::Path>) -> std::io::Error {
+/// Windows, beside it as this one ends), keeping `profile` and `bake` when given.
+pub fn restart_into_menu(
+    profile: Option<&std::path::Path>,
+    bake: Option<&std::path::Path>,
+) -> std::io::Error {
     let program = match std::env::current_exe() {
         Ok(program) => program,
         Err(error) => return error,
     };
     let mut command = std::process::Command::new(program);
     let notice = take_notice();
-    command.args(restart_into_menu_args(notice.as_deref(), profile));
+    command.args(restart_into_menu_args(notice.as_deref(), profile, bake));
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -268,6 +240,7 @@ impl SessionFlowPlugin {
 impl Plugin for SessionFlowPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Flow>()
+            .init_resource::<RunContext>()
             .add_systems(
                 Update,
                 (crate::lobby_host::frame, crate::lobby_guest::frame, start)
@@ -363,7 +336,7 @@ fn show_loading(ui: &mut Ui, image: Option<String>) {
 }
 
 /// `kjk play`'s options on `stage`, the new game's module, alone.
-fn solo_options(stage: &str) -> Result<play::Options<'_>, String> {
+fn solo_options<'a>(stage: &'a str, context: &RunContext) -> Result<play::Options<'a>, String> {
     Ok(play::Options {
         aim: None,
         stage,
@@ -394,15 +367,15 @@ fn solo_options(stage: &str) -> Result<play::Options<'_>, String> {
         inexact: None,
         story: None,
         made: None,
-        profile: active_profile(),
-        bake: active_bake(),
+        profile: context.loaded_profile(),
+        bake: context.bake.clone(),
     })
 }
 
 /// Prepares `intent` on a thread of its own; what it does goes to
 /// `sender`, then the session (or why not). A `player`'s game keeps the
 /// seat tokens of the hosts it joins (`seat_tokens`).
-fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
+fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver<Progress> {
     let (sender, receiver) = channel();
     // The options may have changed on the menu since the program started.
     if !matches!(intent, SessionIntent::Join { .. }) {
@@ -475,7 +448,7 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                             inexact: Some(&inexact),
                             made: character.as_ref().map(crate::persona::Made::Desc),
                             globals: &globals,
-                            ..solo_options(stage)?
+                            ..solo_options(stage, &context)?
                         };
                         let saved = save.is_some();
                         play::load(&discovery, &options).map_err(|why| {
@@ -491,7 +464,7 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                 restore(&id, &status, &sender).and_then(|story| {
                     let options = play::Options {
                         story: Some(&story),
-                        ..solo_options(new_game(None))?
+                        ..solo_options(new_game(None), &context)?
                     };
                     play::load(&discovery, &options)
                 })
@@ -514,7 +487,7 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                     .map(|(_, meta)| meta.mods)
                     .unwrap_or_else(Vec::new);
                 let saved = save.is_some();
-                let profile = active_profile();
+                let profile = context.loaded_profile();
                 let opened = crate::lobby_host::choose(&discovery, save, character, campaign)
                     .and_then(|chosen| {
                         if let Some(made) = &chosen.character {
@@ -553,15 +526,15 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                             trace: None,
                             remember: player,
                             status: &status,
-                            profile: active_profile(),
-                            bake: active_bake(),
+                            profile: context.loaded_profile(),
+                            bake: context.bake.clone(),
                         },
                     )
                 })
             }
             SessionIntent::Sandbox => {
                 status("Loading the combat sandbox".into());
-                solo_options(crate::arena::SANDBOX).and_then(|options| {
+                solo_options(crate::arena::SANDBOX, &context).and_then(|options| {
                     let options = play::Options {
                         sheet: crate::arena::sheet(),
                         ..options
@@ -571,7 +544,7 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
             }
             SessionIntent::Warp { module, arrival } => {
                 status(format!("Loading {module}"));
-                solo_options(&module).and_then(|options| {
+                solo_options(&module, &context).and_then(|options| {
                     let options = play::Options {
                         arrive: arrival.as_deref(),
                         ..options
@@ -595,6 +568,7 @@ pub(crate) fn host_from_lobby(
     game: vfs::Game,
     port: u16,
     net: crate::solo::OpenNet,
+    context: RunContext,
 ) -> Receiver<Progress> {
     let (sender, receiver) = channel();
     std::thread::spawn(move || {
@@ -635,8 +609,8 @@ pub(crate) fn host_from_lobby(
                     steam: true,
                     status: &status,
                     lobby: Some(net),
-                    profile: active_profile(),
-                    bake: active_bake(),
+                    profile: context.loaded_profile(),
+                    bake: context.bake.clone(),
                     allow_client_mods: None,
                 },
             )
@@ -679,7 +653,7 @@ fn restore(
 fn start(
     mut ui: ResMut<Ui>,
     mut intents: ResMut<UiIntents>,
-    mut flow: ResMut<Flow>,
+    (mut flow, context): (ResMut<Flow>, Res<RunContext>),
     (mut made, player): (
         ResMut<crate::character::Made>,
         Option<Res<crate::crash::PlayerRun>>,
@@ -789,7 +763,7 @@ fn start(
                 };
                 show_loading(&mut ui, image);
                 let player = player.as_ref().is_some_and(|player| player.0);
-                flow.job = Some(Mutex::new(prepare(session, player)));
+                flow.job = Some(Mutex::new(prepare(session, player, context.clone())));
             }
             Intent::Session(session) => {
                 warn!(target: "session", ?session, "a session is already starting");

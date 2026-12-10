@@ -324,6 +324,7 @@ dependencies = [
  "vfs",
  "wasm-encoder",
  "wasm_host",
+ "xtask",
 ]
 
 [[package]]

@@ -1018,6 +1018,112 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
     Ok(cli.bake)
 }
 
+/// Parses and dispatches a `kjk` command line through the same command match as
+/// [`run`] without process-wide startup side effects, for tests verifying that
+/// `--profile` reaches every command handler in `lib.rs` and `verbs.rs`.
+pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
+    let line: Vec<String> = std::iter::once("kjk")
+        .chain(args.iter().copied())
+        .map(String::from)
+        .collect();
+    let cli =
+        on_cli_thread(move || Cli::try_parse_from(line)).map_err(|error| error.to_string())?;
+    let size = cli.size.unwrap_or(scene::HEADLESS_SIZE);
+    Ok(dispatch(cli, size))
+}
+
+/// Invokes every profile-aware command handler with `discovery` and `profile`
+/// directly, returning each handler's `Result` so tests can verify that
+/// `LoadedProfile` actually reaches `open_with_profile` / `LevelData` in every
+/// path (`play`, `module`, `collision audit`, `detail-bake`, `try-script`,
+/// `try-conversation`, and `sim`).
+#[cfg(feature = "probes")]
+pub fn verify_profile_handlers(
+    discovery: &vfs::Discovery,
+    profile: &std::sync::Arc<kjk_game::profile::LoadedProfile>,
+) -> Vec<(&'static str, Result<(), String>)> {
+    let play_res = play::bodies("", "").and_then(|bodies| {
+        let options = play::Options {
+            aim: None,
+            stage: "001ebo",
+            arrive: None,
+            bodies,
+            moves: None,
+            camera: None,
+            quirks: false,
+            trace: None,
+            hostile: &[],
+            allies: &[],
+            seats: 1,
+            sheet: sim::combat::Sheet::dev_soldier(),
+            guests: sim::Guests::Avatars,
+            sim_blades: false,
+            replay: None,
+            seat: 0,
+            globals: &[],
+            scripts: &[],
+            followers: &[],
+            gold: None,
+            xp: None,
+            items: &[],
+            talk: None,
+            at: None,
+            party: &[],
+            save: None,
+            inexact: None,
+            story: None,
+            made: None,
+            profile: Some(std::sync::Arc::clone(profile)),
+            bake: None,
+        };
+        play::load(discovery, &options).map(|_| ())
+    });
+    let module_res =
+        viewer::load_module_with(discovery, "tsl", "001ebo", Some(profile.as_ref()), None)
+            .map(|_| ());
+    let collision_res = collision_verbs::load_with_profile(
+        discovery,
+        "tsl",
+        "001ebo",
+        collision_verbs::ClipChoice::BuiltIn,
+        Some(profile.as_ref()),
+    )
+    .map(|_| ());
+    let detail_bake_res =
+        detail_bake::install_with(discovery, "001ebo", Some("tsl"), Some(profile.as_ref()))
+            .map(|_| ());
+    let script_res = script_try::tried(
+        discovery,
+        ("tsl", "001ebo", "k_test"),
+        (None, 1.0),
+        (None, false),
+        Some(profile.as_ref()),
+    )
+    .map(|_| ());
+    let talk_res = talk_run::try_conversation_lines(
+        discovery,
+        "tsl",
+        "001ebo",
+        ("dlg", "npc"),
+        Vec::new(),
+        1,
+        Some(profile.as_ref()),
+    )
+    .map(|_| ());
+    let sim_res = levels::Installers::with_profile(Some(std::sync::Arc::clone(profile)))
+        .get(discovery, "tsl")
+        .map(|_| ());
+    vec![
+        ("play::load", play_res),
+        ("viewer::load_module_with", module_res),
+        ("collision_verbs::load_with_profile", collision_res),
+        ("detail_bake::install_with", detail_bake_res),
+        ("script_try::tried", script_res),
+        ("talk_run::try_conversation_lines", talk_res),
+        ("sim_verbs::Installers::with_profile", sim_res),
+    ]
+}
+
 /// A `--cmds` script read as `kjk play` reads it before the run starts: its
 /// commands parsed (`console::parse`), and every line for the console's
 /// table checked against the table (`commands_verb::check_script`). A run
@@ -1058,7 +1164,7 @@ pub fn run() -> ExitCode {
     sim::combat::choose::log_choices(
         std::env::var_os("KJK_CHOICE_LOG").is_some_and(|value| value == "1"),
     );
-    let cli = parse_cli();
+    let mut cli = parse_cli();
     let size = cli.size.unwrap_or(scene::HEADLESS_SIZE);
     if cli.playtest_links {
         lifecycle::open_playtest_links();
@@ -1097,20 +1203,22 @@ pub fn run() -> ExitCode {
     if cli.command.is_none() {
         kjk_game::runtime::open_screens_default();
     }
-    if let Some(id) = cli.load {
-        if cli.command.is_some() || !saves::valid_id(&id) {
-            eprintln!("--load {id}: a save's id (quick, 0001, k1-03, …), with no other command");
-            return ExitCode::from(2);
-        }
-        session_flow::load_at_start(id);
-    }
     if cli.back_to_menu {
         session_flow::came_back();
     }
-    if let Some(notice) = cli.notice {
+    if let Some(notice) = cli.notice.take() {
         session_flow::notice_at_start(notice);
     }
-    session_flow::set_bake(cli.bake.clone());
+    dispatch(cli, size)
+}
+
+fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
+    if let Some(id) = &cli.load
+        && (cli.command.is_some() || !saves::valid_id(id))
+    {
+        eprintln!("--load {id}: a save's id (quick, 0001, k1-03, …), with no other command");
+        return ExitCode::from(2);
+    }
     match cli.command {
         #[cfg(feature = "probes")]
         Some(Command::Verb(verb)) => verbs::run(verb, cli.size, cli.profile.as_deref()),
@@ -1138,33 +1246,46 @@ pub fn run() -> ExitCode {
         None if cli.cmds.is_none()
             && !cli.headless
             && !cli.back_to_menu
+            && cli.load.is_none()
             && !session_flow::skips_logos()
             && setup::needed(&discover()) =>
         {
-            if let Some(path) = cli.profile.as_deref() {
-                let loaded = match cli_profile::load_flag(Some(path)) {
-                    Ok(Some(loaded)) => loaded,
+            let profile = match cli.profile.as_deref() {
+                Some(path) => match cli_profile::load_flag(Some(path)) {
+                    Ok(Some(loaded)) => Some((path.to_path_buf(), loaded)),
                     Ok(None) => unreachable!(),
                     Err(code) => return code,
-                };
-                session_flow::set_profile(path.to_path_buf(), loaded);
-            }
-            play("", false, size, runtime::Scene::Setup { start: false })
+                },
+                None => None,
+            };
+            play_with_context(
+                "",
+                false,
+                size,
+                runtime::Scene::Setup { start: false },
+                profile,
+                cli.bake,
+            )
         }
         None => {
-            if let Some(path) = cli.profile.as_deref() {
-                let loaded = match cli_profile::load_flag(Some(path)) {
-                    Ok(Some(loaded)) => loaded,
+            let profile = match cli.profile.as_deref() {
+                Some(path) => match cli_profile::load_flag(Some(path)) {
+                    Ok(Some(loaded)) => Some((path.to_path_buf(), loaded)),
                     Ok(None) => unreachable!(),
                     Err(code) => return code,
-                };
-                session_flow::set_profile(path.to_path_buf(), loaded);
+                },
+                None => None,
+            };
+            if let Some(id) = cli.load {
+                session_flow::load_at_start(id);
             }
-            play(
+            play_with_context(
                 cli.cmds.as_deref().unwrap_or(""),
                 cli.headless,
                 size,
                 runtime::Scene::Empty,
+                profile,
+                cli.bake,
             )
         }
         Some(Command::Setup { start }) => play(
@@ -1524,16 +1645,42 @@ fn launch(
     headless: bool,
     size: (u32, u32),
     module: Option<&str>,
+    profile: Option<(
+        std::path::PathBuf,
+        std::sync::Arc<kjk_game::profile::LoadedProfile>,
+    )>,
+    bake: Option<std::path::PathBuf>,
     load: impl FnOnce() -> Result<play::Loaded, String> + Send,
 ) -> ExitCode {
     let (launching, launched) = session_flow::launch(module);
     std::thread::scope(|scope| {
         scope.spawn(|| launching.ready(load()));
-        play(script, headless, size, runtime::Scene::Launch(launched))
+        play_with_context(
+            script,
+            headless,
+            size,
+            runtime::Scene::Launch(launched),
+            profile,
+            bake,
+        )
     })
 }
 
 fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -> ExitCode {
+    play_with_context(script, headless, size, scene, None, None)
+}
+
+fn play_with_context(
+    script: &str,
+    headless: bool,
+    size: (u32, u32),
+    scene: runtime::Scene,
+    profile: Option<(
+        std::path::PathBuf,
+        std::sync::Arc<kjk_game::profile::LoadedProfile>,
+    )>,
+    bake: Option<std::path::PathBuf>,
+) -> ExitCode {
     let commands = match cmds_script(script) {
         Ok(commands) => commands,
         Err(error) => {
@@ -1541,6 +1688,8 @@ fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -
             return ExitCode::from(2);
         }
     };
+    let restart_profile = profile.as_ref().map(|(path, _)| path.clone());
+    let restart_bake = bake.clone();
     let options = runtime::RunOptions {
         commands,
         script: script.to_string(),
@@ -1552,6 +1701,8 @@ fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -
         asks_before_closing: false,
         tool_window: None,
         sound: false,
+        profile,
+        bake,
     };
     let exit = runtime::run(options);
     if setup::finished() && !headless {
@@ -1559,8 +1710,8 @@ fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -
         eprintln!("on to the main menu: {error}");
     }
     if session_flow::to_menu() && !headless {
-        let profile = session_flow::active_profile_path();
-        let error = session_flow::restart_into_menu(profile.as_deref());
+        let error =
+            session_flow::restart_into_menu(restart_profile.as_deref(), restart_bake.as_deref());
         eprintln!("back to the main menu: {error}");
     }
     match exit {
