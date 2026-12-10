@@ -1131,6 +1131,17 @@ impl Plugin for OdysseyMaterialPlugin {
                 &crate::water_sdf::WATER_SDF_PARAMS,
                 crate::shader_data::buffer_of(&crate::water_sdf::WaterSdfParams::default()),
             );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&crate::rain::RAIN_MAP, crate::rain::empty_image());
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .insert(
+                &crate::rain::RAIN_MAP_PARAMS,
+                crate::shader_data::buffer_of(&crate::rain::RainMapParams::default()),
+            );
         crate::dangly::init_sway(app);
         app.init_resource::<AreaLights>()
             .init_resource::<Animated>()
@@ -1762,6 +1773,10 @@ pub struct OdysseyBound {
     emissive_map: Option<Handle<Image>>,
     #[texture(33, visibility(fragment))]
     height_map: Option<Handle<Image>>,
+    #[texture(34, visibility(fragment), filterable = false)]
+    rain_map: Handle<Image>,
+    #[storage(35, read_only, visibility(fragment))]
+    rain_map_params: Handle<ShaderBuffer>,
 }
 
 /// The binding of the scene's acceleration structure (`odyssey.wesl`'s
@@ -1804,6 +1819,8 @@ impl OdysseyMaterial {
             water_sdf_params: crate::water_sdf::WATER_SDF_PARAMS,
             emissive_map: self.emissive_map.clone(),
             height_map: self.height_map.clone(),
+            rain_map: crate::rain::RAIN_MAP,
+            rain_map_params: crate::rain::RAIN_MAP_PARAMS,
         }
     }
 }

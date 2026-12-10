@@ -3,26 +3,347 @@
 //! surfaces and puddles all ask it, so they agree on where it rains.
 //!
 //! The CPU side is `RainExposure::at`; the shader side is `rain_exposure` in
-//! `odyssey.wesl`. Both answer 1 everywhere for now. A rain occlusion map
-//! (a top-down depth picture of the area) will answer them both.
+//! `odyssey.wesl`. Both read the area's rain occlusion map (`RainMap`): a
+//! top-down picture of the highest solid surface above each point of the
+//! area, made once as the area loads.
+//!
+//! The map is drawn on the CPU from the rooms', doors' and placeables'
+//! meshes, not from the walkmesh (which has no roofs, awnings or hulls) and
+//! not by a GPU render from above: the loader thread already holds every
+//! mesh, the CPU side needs the same heights with no read-back, and an area
+//! of 100 000 triangles draws in a few milliseconds.
+//!
+//! `KJK_RAIN_EXPOSURE_DEBUG=1` paints the exposure over every surface: red
+//! under cover, blue under open sky.
 
+use std::sync::Arc;
+
+use asset_odyssey::texture::Blending;
+use bevy::asset::{RenderAssetUsages, uuid_handle};
+use bevy::image::ImageSampler;
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, ShaderType, TextureDimension, TextureFormat};
+use bevy::render::storage::ShaderBuffer;
+
+use crate::viewer::LoadedScene;
+
+pub const RAIN_MAP: Handle<Image> = uuid_handle!("3c1e9a57-0b2d-4f68-a4c1-5d7e8f90a1b2");
+pub const RAIN_MAP_PARAMS: Handle<ShaderBuffer> =
+    uuid_handle!("4d2f0b68-1c3e-4079-b5d2-6e8f9a01b2c3");
+
+/// The size of a map cell. A quarter metre places the edge of an awning or
+/// a hull to a hand's width, finer than the soft edge (`SOFT_EDGE_M`) blurs.
+const CELL_M: f32 = 0.25;
+/// The most cells a side may have; a bigger area gets bigger cells.
+/// 1024 × 1024 heights are 4 MB on the card.
+const MAX_CELLS: usize = 1024;
+/// How far the map reaches past the walkable rooms.
+const MARGIN_M: f32 = 6.0;
+/// Geometry this far above the highest walkable floor is sky or skyline,
+/// never a roof (Nar Shaddaa's sky dome sits a kilometre up).
+const SKY_ABOVE_FLOOR_M: f32 = 60.0;
+/// A surface must stand this far above a point to keep rain off it, so a
+/// floor's own bumps, kerbs and plates never cover it.
+const COVER_BIAS_M: f32 = 0.35;
+/// The half-width of the soft edge between wet and dry.
+const SOFT_EDGE_M: f32 = 0.4;
+/// The height of a cell nothing covers.
+const OPEN_SKY: f32 = -1.0e6;
+
+/// The area's rain occlusion map: the highest solid surface above each
+/// cell, in Bevy space.
+pub struct RainMap {
+    /// The cells' corner with the least X and Z.
+    pub min: Vec2,
+    pub cell: f32,
+    pub width: usize,
+    pub depth: usize,
+    /// Row by row along Z, `OPEN_SKY` where nothing stands.
+    pub heights: Vec<f32>,
+}
+
+/// The shader's view of `RainMap` (`odyssey.wesl`'s `RainMapParams`).
+#[derive(Clone, Copy, Debug, Default, ShaderType)]
+pub struct RainMapParams {
+    /// `(min_x, min_z, 1 / cell, cell)`.
+    pub bounds: Vec4,
+    /// `(width, depth, active, debug)`.
+    pub info: Vec4,
+    /// `(cover_bias, soft_edge, 0, 0)`.
+    pub extra: Vec4,
+}
+
+impl RainMap {
+    fn height(&self, x: i64, z: i64) -> f32 {
+        if x < 0 || z < 0 || x >= self.width as i64 || z >= self.depth as i64 {
+            return OPEN_SKY;
+        }
+        self.heights[z as usize * self.width + x as usize]
+    }
+
+    /// The share of four cells around `cell` that leave a point at `y` open,
+    /// weighted as a bilinear sample weighs them.
+    fn open_bilinear(&self, cell: Vec2, y: f32) -> f32 {
+        let g = cell - 0.5;
+        let i = g.floor();
+        let f = g - i;
+        let (x, z) = (i.x as i64, i.y as i64);
+        let open = |dx: i64, dz: i64| f32::from(self.height(x + dx, z + dz) <= y);
+        let top = open(0, 0) * (1.0 - f.x) + open(1, 0) * f.x;
+        let bottom = open(0, 1) * (1.0 - f.x) + open(1, 1) * f.x;
+        top * (1.0 - f.y) + bottom * f.y
+    }
+
+    /// As `rain_exposure` in `odyssey.wesl` answers it.
+    pub fn exposure(&self, world: Vec3) -> f32 {
+        let cell = (Vec2::new(world.x, world.z) - self.min) / self.cell;
+        let y = world.y + COVER_BIAS_M;
+        let r = SOFT_EDGE_M / self.cell;
+        let mut open = 0.0;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                open += self.open_bilinear(cell + Vec2::new(dx as f32, dz as f32) * r, y);
+            }
+        }
+        let e = open / 9.0;
+        e * e * (3.0 - 2.0 * e)
+    }
+
+    fn params(&self) -> RainMapParams {
+        RainMapParams {
+            bounds: Vec4::new(self.min.x, self.min.y, 1.0 / self.cell, self.cell),
+            info: Vec4::new(
+                self.width as f32,
+                self.depth as f32,
+                1.0,
+                if debug_view() { 1.0 } else { 0.0 },
+            ),
+            extra: Vec4::new(COVER_BIAS_M, SOFT_EDGE_M, 0.0, 0.0),
+        }
+    }
+
+    fn image(&self) -> Image {
+        let mut image = Image::new_uninit(
+            Extent3d {
+                width: self.width as u32,
+                height: self.depth as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            TextureFormat::R32Float,
+            RenderAssetUsages::default(),
+        );
+        image.data = Some(self.heights.iter().flat_map(|h| h.to_le_bytes()).collect());
+        image.sampler = ImageSampler::nearest();
+        image
+    }
+}
+
+fn debug_view() -> bool {
+    std::env::var("KJK_RAIN_EXPOSURE_DEBUG").is_ok_and(|v| v != "0" && !v.is_empty())
+}
 
 /// What the CPU asks before it places rain, a splash or a drip.
 #[derive(Resource, Default)]
-pub struct RainExposure;
+pub struct RainExposure(Option<Arc<RainMap>>);
 
 impl RainExposure {
     /// The share of the rain that reaches `world`, a point in Bevy space.
-    pub fn at(&self, _world: Vec3) -> f32 {
-        1.0
+    pub fn at(&self, world: Vec3) -> f32 {
+        self.0.as_ref().map_or(1.0, |map| map.exposure(world))
     }
+}
+
+/// A placeholder `RAIN_MAP`: one open cell.
+pub fn empty_image() -> Image {
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::R32Float,
+        RenderAssetUsages::default(),
+    );
+    image.data = Some(OPEN_SKY.to_le_bytes().to_vec());
+    image.sampler = ImageSampler::nearest();
+    image
+}
+
+/// Draws the area's rain occlusion map from its rooms', doors' and
+/// placeables' solid meshes. `None` for a scene with no walkable room.
+pub fn build(scene: &LoadedScene) -> Option<Arc<RainMap>> {
+    let started = std::time::Instant::now();
+    let to_bevy = crate::scene::game_to_bevy();
+    let walkable: Vec<usize> = scene
+        .rooms
+        .iter()
+        .filter(|room| !crate::fight_rooms::seen_only(room))
+        .filter_map(|room| room.model)
+        .collect();
+    let mut solid = vec![false; scene.models.len()];
+    for idx in scene.rooms.iter().filter_map(|room| room.model) {
+        solid[idx] = true;
+    }
+    for &idx in scene.instance_models.values() {
+        if let Some(s) = solid.get_mut(idx) {
+            *s = true;
+        }
+    }
+
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for &idx in &walkable {
+        let placed = &scene.models[idx];
+        let frame = crate::scene::placement(placed);
+        for mesh in &placed.ir.meshes {
+            let node = frame * crate::scene::to_mat4(&placed.ir.nodes[mesh.node].world);
+            for p in &mesh.positions {
+                let v = to_bevy * node.transform_point3(Vec3::from_array(*p));
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+    }
+    if lo.x > hi.x {
+        return None;
+    }
+    let sky_y = hi.y + SKY_ABOVE_FLOOR_M;
+    let min = Vec2::new(lo.x, lo.z) - MARGIN_M;
+    let span = Vec2::new(hi.x, hi.z) + MARGIN_M - min;
+    let cell = CELL_M.max(span.max_element() / MAX_CELLS as f32);
+    let width = ((span.x / cell).ceil() as usize).clamp(1, MAX_CELLS);
+    let depth = ((span.y / cell).ceil() as usize).clamp(1, MAX_CELLS);
+    let mut heights = vec![OPEN_SKY; width * depth];
+    let mut raise = |x: f32, z: f32, y: f32| {
+        let gx = ((x - min.x) / cell).floor();
+        let gz = ((z - min.y) / cell).floor();
+        if gx >= 0.0 && gz >= 0.0 && (gx as usize) < width && (gz as usize) < depth {
+            let h = &mut heights[gz as usize * width + gx as usize];
+            *h = h.max(y);
+        }
+    };
+
+    let mut triangles = 0usize;
+    for (idx, placed) in scene.models.iter().enumerate() {
+        if !solid[idx] {
+            continue;
+        }
+        let frame = crate::scene::placement(placed);
+        for mesh in &placed.ir.meshes {
+            if mesh.skin.is_some() || mesh.dangly.is_some() || mesh.alpha < 0.99 {
+                continue;
+            }
+            let facts = mesh.texture.as_deref().and_then(|name| {
+                scene
+                    .textures
+                    .get(name)
+                    .or_else(|| scene.textures.get(&name.to_ascii_lowercase()))
+                    .map(|ir| &ir.facts)
+            });
+            // Glass, light beams, decals and grates let the rain through.
+            if facts.is_some_and(|f| f.decal || f.blending != Blending::Default) {
+                continue;
+            }
+            let node = frame * crate::scene::to_mat4(&placed.ir.nodes[mesh.node].world);
+            let corners: Vec<Vec3> = mesh
+                .positions
+                .iter()
+                .map(|p| to_bevy * node.transform_point3(Vec3::from_array(*p)))
+                .collect();
+            for tri in mesh.indices.as_chunks::<3>().0 {
+                let (Some(&a), Some(&b), Some(&c)) = (
+                    corners.get(tri[0] as usize),
+                    corners.get(tri[1] as usize),
+                    corners.get(tri[2] as usize),
+                ) else {
+                    continue;
+                };
+                if a.y.min(b.y).min(c.y) > sky_y {
+                    continue;
+                }
+                let (t_lo, t_hi) = (a.min(b).min(c), a.max(b).max(c));
+                if t_hi.x < min.x
+                    || t_hi.z < min.y
+                    || t_lo.x > min.x + span.x
+                    || t_lo.z > min.y + span.y
+                {
+                    continue;
+                }
+                triangles += 1;
+                // Every cell whose centre the triangle covers.
+                let d = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
+                if d.abs() > 1e-8 {
+                    let gx0 = ((t_lo.x - min.x) / cell).floor().max(0.0) as usize;
+                    let gz0 = ((t_lo.z - min.y) / cell).floor().max(0.0) as usize;
+                    let gx1 = (((t_hi.x - min.x) / cell).floor().max(0.0) as usize).min(width - 1);
+                    let gz1 = (((t_hi.z - min.y) / cell).floor().max(0.0) as usize).min(depth - 1);
+                    for gz in gz0..=gz1 {
+                        let z = min.y + (gz as f32 + 0.5) * cell;
+                        for gx in gx0..=gx1 {
+                            let x = min.x + (gx as f32 + 0.5) * cell;
+                            let w0 = ((b.z - c.z) * (x - c.x) + (c.x - b.x) * (z - c.z)) / d;
+                            let w1 = ((c.z - a.z) * (x - c.x) + (a.x - c.x) * (z - c.z)) / d;
+                            let w2 = 1.0 - w0 - w1;
+                            if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                                raise(x, z, w0 * a.y + w1 * b.y + w2 * c.y);
+                            }
+                        }
+                    }
+                }
+                // Its edges too, so a wall, a rail or a sliver no cell
+                // centre falls in still stands in the map.
+                for (p, q) in [(a, b), (b, c), (c, a)] {
+                    let steps = ((p - q).xz().length() / (0.5 * cell)).ceil().max(1.0) as usize;
+                    for s in 0..=steps {
+                        let v = p.lerp(q, s as f32 / steps as f32);
+                        raise(v.x, v.z, v.y);
+                    }
+                }
+            }
+        }
+    }
+    info!(
+        "rain map: {width}x{depth} cells of {cell:.2} m from ({:.1}, {:.1}), {triangles} triangles, sky above {sky_y:.1} m, made in {:.1} ms",
+        min.x,
+        min.y,
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    Some(Arc::new(RainMap {
+        min,
+        cell,
+        width,
+        depth,
+        heights,
+    }))
+}
+
+/// Uploads the loaded area's rain map and hands it to `RainExposure`.
+fn update_rain_map(
+    scene: Res<crate::scene::SceneContent>,
+    mut exposure: ResMut<RainExposure>,
+    mut images: ResMut<Assets<Image>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    let map = scene.0.rain_map.clone().or_else(|| build(&scene.0));
+    let (image, params) = match &map {
+        Some(map) => (map.image(), map.params()),
+        None => (empty_image(), RainMapParams::default()),
+    };
+    let _ = images.insert(&RAIN_MAP, image);
+    if let Some(mut buffer) = buffers.get_mut(&RAIN_MAP_PARAMS) {
+        crate::shader_data::set(&mut buffer, &params);
+    }
+    exposure.0 = map;
 }
 
 pub struct RainPlugin;
 
 impl Plugin for RainPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RainExposure>();
+        app.init_resource::<RainExposure>().add_systems(
+            Update,
+            update_rain_map.run_if(resource_exists_and_changed::<crate::scene::SceneContent>),
+        );
     }
 }
