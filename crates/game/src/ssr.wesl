@@ -18,7 +18,7 @@ struct SsrParams {
     frame_debug: vec4<u32>,
     // x: elapsed_secs for ocean SSR wave ripples, y: SSR strength, z: the
     // area surroundings' share of a missed reflection (0 without them), w: how
-    // hard it rains (`rain::RainIntensity`), which rings the puddles.
+    // much rain falls (`rain::RainIntensity`), which rings the puddles.
     wave_time: vec4<f32>,
     // xyz: where the surroundings were shot, w: the radius of the sphere a
     // missed reflection is projected onto (0 for infinitely far).

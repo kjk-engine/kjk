@@ -158,8 +158,8 @@ impl RainExposure {
     }
 }
 
-/// How hard it rains in the loaded area (`remaster::LookFile::rain_intensity`),
-/// 0 where it does not rain.
+/// How much rain falls in the loaded area (`remaster::LookFile::rain_amount`):
+/// 1 in heavy rain, 2.5 in a downpour, 0 where it does not rain.
 #[derive(Resource, ExtractResource, Clone, Copy, Default)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct RainIntensity(pub f32);
@@ -349,7 +349,7 @@ fn update_rain_map(
     let module = crate::warmup::module_of(&scene.0.name);
     intensity.0 = crate::remaster::load_look(&module)
         .filter(|look| look.rain.is_some())
-        .map_or(0.0, |look| look.rain_intensity);
+        .map_or(0.0, |look| look.rain_amount());
 }
 
 pub struct RainPlugin;

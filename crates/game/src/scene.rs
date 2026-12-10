@@ -2917,7 +2917,7 @@ impl<'t> Spawner<'t> {
                         .remaster
                         .as_ref()
                         .filter(|look| look.rain.is_some() && wet != Vec4::ZERO)
-                        .map_or(Vec4::ZERO, |look| Vec4::new(look.rain_intensity, 1.0, 0.0, 0.0));
+                        .map_or(Vec4::ZERO, |look| Vec4::new(look.rain_amount(), 1.0, 0.0, 0.0));
                     let diffuse_handle = if enhanced && surface == Surface::Cutout {
                         cutout_diffuse.clone().or_else(|| handle(texture))
                     } else {

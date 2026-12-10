@@ -150,7 +150,7 @@ fn read_look(module: &str) -> Option<SplashLook> {
     let look = SplashLook {
         on: true,
         rate: get_f32(own, "rate").unwrap_or(22.0).clamp(0.0, 200.0)
-            * crate::remaster::load_look(module).map_or(1.0, |look| look.rain_intensity),
+            * crate::remaster::load_look(module).map_or(1.0, |look| look.rain_amount()),
         radius: get_f32(own, "radius").unwrap_or(14.0).clamp(4.0, 40.0),
         life: get_f32(own, "life").unwrap_or(0.24).clamp(0.05, 1.0),
         height: [

@@ -292,9 +292,11 @@ pub fn spawn(
         Layer {
             across_m: 140.0,
             height_m: 48.0,
-            width_m: 0.12,
+            width_m: 0.05,
             gain: setup.haze,
-            length: 1.8,
+            // Far drops drawn as short dashes drift like snow; long thin
+            // streaks read as rain falling.
+            length: 6.0,
             fade_in: (setup.radius * 0.8, setup.radius * 1.4),
             fade_out: (55.0, 70.0),
         },

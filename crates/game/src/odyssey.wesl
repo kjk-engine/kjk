@@ -67,8 +67,8 @@ struct OdysseyParams {
     // lights' highlights on the water film are, w how strongly water runs
     // down in streaks. All 0 when dry.
     wet: vec4<f32>,
-    // The rain falling on it (`material::OdysseyParams::rain`): x how hard
-    // it rains, from 0 to 1, y 1 where the look has rain.
+    // The rain falling on it (`material::OdysseyParams::rain`): x how much,
+    // 1 in heavy rain and 2.5 in a downpour, y 1 where the look has rain.
     rain: vec4<f32>,
 }
 

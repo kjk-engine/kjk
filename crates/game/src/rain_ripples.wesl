@@ -30,15 +30,24 @@ fn ring_layer(p: vec2<f32>, t: f32, seed: f32, drops: f32) -> vec2<f32> {
     return dir * (wave * env);
 }
 
-// `drops` is how hard it rains, from 0 to 1. At 1 the four layers ring
-// about 21 times a square metre a second, the splashes' rate in a downpour.
+// `drops` is how much rain falls: 1 in heavy rain, 2.5 in a downpour. At 1
+// the first four layers ring about 21 times a square metre a second, the
+// splashes' rate; past 1 two finer layers fill in, to about 50 at 2.5.
 fn rings(world_xz: vec2<f32>, t: f32, drops: f32) -> vec2<f32> {
     if drops <= 0.0 {
         return vec2<f32>(0.0);
     }
-    let r1 = ring_layer(world_xz * 1.55, t, 1.0, drops);
-    let r2 = ring_layer(world_xz * 2.35 + vec2<f32>(17.3, 9.1), t * 1.13, 5.7, drops);
-    let r3 = ring_layer(world_xz * 3.1 + vec2<f32>(3.9, 27.4), t * 0.94, 9.3, drops);
-    let r4 = ring_layer(world_xz * 3.9 + vec2<f32>(31.6, 12.2), t * 1.07, 13.1, drops);
-    return (r1 + r2 * 0.72 + (r3 + r4) * 0.55) * 0.048;
+    let heavy = min(drops, 1.0);
+    let r1 = ring_layer(world_xz * 1.55, t, 1.0, heavy);
+    let r2 = ring_layer(world_xz * 2.35 + vec2<f32>(17.3, 9.1), t * 1.13, 5.7, heavy);
+    let r3 = ring_layer(world_xz * 3.1 + vec2<f32>(3.9, 27.4), t * 0.94, 9.3, heavy);
+    let r4 = ring_layer(world_xz * 3.9 + vec2<f32>(31.6, 12.2), t * 1.07, 13.1, heavy);
+    var rip = r1 + r2 * 0.72 + (r3 + r4) * 0.55;
+    if drops > 1.0 {
+        let pour = (drops - 1.0) / 1.5;
+        let r5 = ring_layer(world_xz * 4.6 + vec2<f32>(7.7, 41.3), t * 1.02, 17.9, pour);
+        let r6 = ring_layer(world_xz * 5.3 + vec2<f32>(23.1, 5.5), t * 0.97, 21.7, pour);
+        rip += (r5 + r6) * 0.45;
+    }
+    return rip * 0.048;
 }

@@ -1606,9 +1606,9 @@ pub struct OdysseyParams {
     /// z how bright the lights' highlights on the water film are, w how
     /// strongly water runs down in streaks. All 0 when dry.
     pub wet: Vec4,
-    /// The rain falling on it (`remaster::LookFile::rain_intensity`): x how
-    /// hard it rains, from 0 to 1, which sets how many drops ring the
-    /// puddles; y 1 where the look has rain. All 0 elsewhere, where puddles
+    /// The rain falling on it: x how much (`remaster::LookFile::rain_amount`,
+    /// 1 in heavy rain, 2.5 in a downpour), which sets how many drops ring
+    /// the puddles; y 1 where the look has rain. All 0 elsewhere, where puddles
     /// keep every ring.
     pub rain: Vec4,
 }

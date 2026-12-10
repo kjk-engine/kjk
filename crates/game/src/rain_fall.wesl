@@ -214,6 +214,8 @@ fn vertex(vertex: Vertex) -> Out {
     var speed = rain.fall.w * (0.8 + 0.4 * r.w);
     if layer == 0u {
         speed *= 1.15;
+    } else if layer == 2u {
+        speed *= 1.4;
     }
     let velocity = vec3<f32>(rain.fall.x, -speed, rain.fall.z);
     let eye = view.world_position;
