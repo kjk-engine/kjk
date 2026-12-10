@@ -327,8 +327,41 @@ pub fn paste(
     validated.check()?;
 
     let by: [f32; 3] = std::array::from_fn(|axis| at[axis] - clip.centre[axis]);
+    if !by.iter().all(|v| v.is_finite()) {
+        return Err("paste offset must be finite".into());
+    }
     let moved =
         |point: [f32; 3]| -> [f32; 3] { std::array::from_fn(|axis| point[axis] + by[axis]) };
+    let check_finite = |point: [f32; 3], what: &str| -> Result<(), String> {
+        if point.iter().all(|v| v.is_finite()) {
+            Ok(())
+        } else {
+            Err(format!("pasted {what} position is not finite"))
+        }
+    };
+
+    // Validate every translated position before mutating the project.
+    for (_, item) in &clip.entries {
+        check_finite(moved(git::entry_position(item)), "object")?;
+    }
+    for prop in &clip.area.props {
+        check_finite(moved(prop.position), "prop")?;
+    }
+    for panel in &clip.area.panels {
+        check_finite(moved(panel.position), "panel")?;
+    }
+    for shape in &clip.area.boxes {
+        check_finite(moved(shape.centre), "box")?;
+    }
+    for effect in &clip.area.effects {
+        check_finite(moved(effect.at), "effect")?;
+    }
+    for lamp in &clip.area.lamps {
+        check_finite(moved(lamp.at), "lamp")?;
+    }
+    for light in &clip.area.lights {
+        check_finite(moved(light.at), "light")?;
+    }
 
     let mut renamed: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for (name, made) in &clip.templates {
@@ -374,99 +407,48 @@ pub fn paste(
         let entry =
             git::entry_at(&project.git, *kind, index).ok_or("a pasted object does not read")?;
         let next_pos = moved(entry.position);
-        if !next_pos.iter().all(|v| v.is_finite()) {
-            return Err("pasted object position is not finite".into());
-        }
         git::set_position(&mut project.git, *kind, index, next_pos);
         added.push(Target::Object(*kind, index));
     }
     for prop in &clip.area.props {
         let mut prop = prop.clone();
         prop.position = moved(prop.position);
-        if prop.name.is_empty()
-            || project
-                .area_file
-                .props
-                .iter()
-                .any(|had| had.name == prop.name)
-        {
-            prop.name = project.fresh_entry_name(EntryKind::Prop, "prop");
-        }
+        prop.name = project.fresh_entry_name(EntryKind::Prop, "prop");
         project.area_file.props.push(prop);
         added.push(Target::Prop(project.area_file.props.len() - 1));
     }
     for panel in &clip.area.panels {
         let mut panel = panel.clone();
         panel.position = moved(panel.position);
-        if panel.name.is_empty()
-            || project
-                .area_file
-                .panels
-                .iter()
-                .any(|had| had.name == panel.name)
-        {
-            panel.name = project.fresh_entry_name(EntryKind::Panel, "panel");
-        }
+        panel.name = project.fresh_entry_name(EntryKind::Panel, "panel");
         project.area_file.panels.push(panel);
         added.push(Target::Panel(project.area_file.panels.len() - 1));
     }
     for shape in &clip.area.boxes {
         let mut shape = shape.clone();
         shape.centre = moved(shape.centre);
-        if shape.name.is_empty()
-            || project
-                .area_file
-                .boxes
-                .iter()
-                .any(|had| had.name == shape.name)
-        {
-            shape.name = project.fresh_entry_name(EntryKind::Box, "box");
-        }
+        shape.name = project.fresh_entry_name(EntryKind::Box, "box");
         project.area_file.boxes.push(shape);
         added.push(Target::Box(project.area_file.boxes.len() - 1));
     }
     for effect in &clip.area.effects {
         let mut effect = effect.clone();
         effect.at = moved(effect.at);
-        if effect.name.is_empty()
-            || project
-                .area_file
-                .effects
-                .iter()
-                .any(|had| had.name == effect.name)
-        {
-            effect.name = project.fresh_entry_name(EntryKind::Effect, "effect");
-        }
+        effect.name = project.fresh_entry_name(EntryKind::Effect, "effect");
         project.area_file.effects.push(effect);
         added.push(Target::Effect(project.area_file.effects.len() - 1));
     }
     for lamp in &clip.area.lamps {
         let mut lamp = lamp.clone();
         lamp.at = moved(lamp.at);
-        if lamp.name.is_empty()
-            || project
-                .area_file
-                .lamps
-                .iter()
-                .any(|had| had.name == lamp.name)
-        {
-            lamp.name = project.fresh_entry_name(EntryKind::Lamp, "lamp");
-        }
+        lamp.name = project.fresh_entry_name(EntryKind::Lamp, "lamp");
         project.area_file.lamps.push(lamp);
         added.push(Target::Lamp(project.area_file.lamps.len() - 1));
     }
     for light in &clip.area.lights {
         let mut light = light.clone();
         light.at = moved(light.at);
-        if light.name.is_empty()
-            || project
-                .area_file
-                .lights
-                .iter()
-                .any(|had| had.name == light.name)
-        {
-            light.name = project.fresh_entry_name(EntryKind::Light, "light");
-        }
+        light.name = project.fresh_entry_name(EntryKind::Light, "light");
         project.area_file.lights.push(light);
         added.push(Target::Light(project.area_file.lights.len() - 1));
     }

@@ -71,6 +71,23 @@ pub fn entry_at(git: &Gff, kind: Kind, index: usize) -> Option<Entry> {
     item(git, kind, index).map(|item| entry(kind, index, item))
 }
 
+/// Reads the position of a GIT entry struct before it is inserted into a GIT.
+pub(crate) fn entry_position(item: &GffStruct) -> [f32; 3] {
+    if item.get("X").is_some() {
+        [
+            item.float("X").unwrap_or(0.0),
+            item.float("Y").unwrap_or(0.0),
+            item.float("Z").unwrap_or(0.0),
+        ]
+    } else {
+        [
+            item.float("XPosition").unwrap_or(0.0),
+            item.float("YPosition").unwrap_or(0.0),
+            item.float("ZPosition").unwrap_or(0.0),
+        ]
+    }
+}
+
 fn entry(kind: Kind, index: usize, item: &GffStruct) -> Entry {
     let template_label = if kind == Kind::Store {
         "ResRef"

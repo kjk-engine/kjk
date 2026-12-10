@@ -126,6 +126,11 @@ pub enum Edit {
         area: String,
         base: Option<Gff>,
         template: String,
+        /// Optional install `.utt` template for `template`, used when the
+        /// template is not yet in `project.templates` so a linked trigger
+        /// whose `.utt` has `Type != 1` can be forked with `Type = 1`
+        /// (finding 29).
+        trigger_template: Option<Gff>,
         position: [f32; 3],
         tag: String,
         link: crate::template::Link,
@@ -359,6 +364,9 @@ pub struct Editor {
     pub seen_on_placeable: Vec<bool>,
     undo: VecDeque<State>,
     redo: Vec<State>,
+    /// Pre-batch snapshots pinned while an undo batch is open, keyed by
+    /// `State::id`, storing `(snapshot, edits_applied)`.
+    batch_pins: BTreeMap<u64, (State, usize)>,
     cache: SnapshotCache,
     /// The run of edits the last edit belongs to, if made by `apply_run`.
     run: Option<(String, u64, std::time::Duration)>,
@@ -386,6 +394,7 @@ impl Editor {
             seen_on_placeable: Vec::new(),
             undo: VecDeque::new(),
             redo: Vec::new(),
+            batch_pins: BTreeMap::new(),
             cache,
             run: None,
             changes: 0,
@@ -504,10 +513,31 @@ impl Editor {
         self.state_id = self.changes;
     }
 
+    /// Pins the current snapshot as the start of an undo batch so even a batch
+    /// exceeding `UNDO_STEPS` edits collapses into one undo step when
+    /// [`Editor::join_undo_since_id`] is called.
+    pub fn begin_batch_undo(&mut self) -> u64 {
+        let id = self.state_id;
+        let snapshot = self.state();
+        self.batch_pins.entry(id).or_insert((snapshot, 0));
+        id
+    }
+
     fn keep(&mut self, before: State) {
+        for (_, count) in self.batch_pins.values_mut() {
+            *count += 1;
+        }
         self.undo.push_back(before);
         if self.undo.len() > UNDO_STEPS {
-            self.undo.pop_front();
+            let drop_idx = self
+                .batch_pins
+                .keys()
+                .filter_map(|start_id| self.undo.iter().position(|s| s.id == *start_id))
+                .min()
+                .filter(|&pos| pos + 1 < self.undo.len())
+                .map(|pos| pos + 1)
+                .unwrap_or(0);
+            self.undo.remove(drop_idx);
         }
     }
 
@@ -1874,6 +1904,7 @@ impl Editor {
                 area,
                 base,
                 template,
+                trigger_template,
                 position,
                 tag,
                 link,
@@ -1896,6 +1927,68 @@ impl Editor {
                         "the trigger's tag is too long, or its place is not a number".into(),
                     );
                 }
+                if let Some(had) = self.project.templates.get(&template)
+                    && had.restype != ResType::UTT
+                {
+                    return Err(Self::other_kind(&template, had.restype));
+                }
+                // Finding 29: when placing a linked trigger in another area,
+                // fork its `.utt` with `Type = 1` (transition) if the template
+                // currently has `Type != 1`.
+                let mut used_template = template.clone();
+                if link.leads() {
+                    let current_type = self
+                        .project
+                        .templates
+                        .get(&template)
+                        .and_then(|made| crate::template::trigger_type(&made.gff))
+                        .or_else(|| {
+                            trigger_template
+                                .as_ref()
+                                .and_then(crate::template::trigger_type)
+                        });
+                    if current_type.is_some_and(|kind_id| kind_id != 1) {
+                        if let Some(existing) = self.project.templates.get(&template) {
+                            if self.users(&template) == 0 {
+                                if let Some(made) = self.project.templates.get_mut(&template) {
+                                    crate::template::set_trigger_type(&mut made.gff, 1);
+                                }
+                            } else {
+                                let from = existing.from.clone();
+                                let mut gff = existing.gff.clone();
+                                crate::template::set_trigger_type(&mut gff, 1);
+                                let templates = &self.project.templates;
+                                let fresh = crate::template::fresh_name(&from, |cand| {
+                                    templates.contains_key(cand)
+                                });
+                                self.project.templates.insert(
+                                    fresh.clone(),
+                                    Template {
+                                        restype: ResType::UTT,
+                                        from,
+                                        gff,
+                                    },
+                                );
+                                used_template = fresh;
+                            }
+                        } else if let Some(mut gff) = trigger_template {
+                            crate::template::set_trigger_type(&mut gff, 1);
+                            let templates = &self.project.templates;
+                            let fresh = crate::template::fresh_name(&template, |cand| {
+                                cand == template || templates.contains_key(cand)
+                            });
+                            self.project.templates.insert(
+                                fresh.clone(),
+                                Template {
+                                    restype: ResType::UTT,
+                                    from: template.clone(),
+                                    gff,
+                                },
+                            );
+                            used_template = fresh;
+                        }
+                    }
+                }
                 let other = match self.project.others.entry(area.clone()) {
                     std::collections::btree_map::Entry::Occupied(held) => held.into_mut(),
                     std::collections::btree_map::Entry::Vacant(free) => {
@@ -1909,7 +2002,7 @@ impl Editor {
                 let index = git::add_from(
                     &mut other.git,
                     Kind::Trigger,
-                    (&template, None),
+                    (&used_template, None),
                     position,
                     0.0,
                 );
@@ -2157,8 +2250,7 @@ impl Editor {
                 if shape.name.is_empty() {
                     return Err("a replacement box must keep its name".into());
                 }
-                self.project.put_box(shape);
-                let at = self.project.area_file.boxes.len() - 1;
+                let at = self.project.put_box(shape);
                 Ok(Some(Target::Box(at)))
             }
             Edit::RemoveAreaEntry(kind, name) => {
@@ -2239,22 +2331,33 @@ impl Editor {
     }
 
     /// Joins every edit made since `start_state_id` into one undo step,
-    /// finding `start_state_id` by `State::id` so batches still collapse
-    /// cleanly even when the undo stack is at `UNDO_STEPS` (finding 47).
+    /// finding `start_state_id` by `State::id` (and using the pinned pre-batch
+    /// snapshot if `begin_batch_undo` was used) so batches collapse cleanly
+    /// even when the undo stack is at `UNDO_STEPS` or a batch exceeds 200
+    /// edits (finding 47).
     pub fn join_undo_since_id(&mut self, start_state_id: u64) -> usize {
         self.run = None;
-        let Some(pos) = self
+        let pinned = self.batch_pins.remove(&start_state_id);
+        if let Some(pos) = self
             .undo
             .iter()
             .position(|state| state.id == start_state_id)
-        else {
-            return 0;
-        };
-        let made = self.undo.len().saturating_sub(pos);
-        if made > 1 {
-            self.undo.truncate(pos + 1);
+        {
+            let kept = self.undo.len().saturating_sub(pos);
+            if kept > 1 {
+                self.undo.truncate(pos + 1);
+            }
+            return pinned.map_or(kept, |(_, count)| count.max(kept));
         }
-        made
+        if let Some((snapshot, count)) = pinned
+            && count > 0
+            && self.state_id != start_state_id
+        {
+            self.undo.clear();
+            self.undo.push_back(snapshot);
+            return count;
+        }
+        0
     }
 
     /// Joins every edit since the undo list was `depth` deep into one undo

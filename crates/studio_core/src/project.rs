@@ -288,9 +288,12 @@ impl Project {
     /// collide with any existing entry of `kind` in either the project or
     /// `lower_area`.
     pub fn fresh_entry_name(&self, kind: EntryKind, stem: &str) -> String {
-        let effective = self.effective_area();
         let taken = |candidate: &str| {
-            has_entry(&self.area_file, kind, candidate) || has_entry(&effective, kind, candidate)
+            has_entry(&self.area_file, kind, candidate)
+                || self
+                    .lower_area
+                    .as_ref()
+                    .is_some_and(|lower| has_entry(lower, kind, candidate))
         };
         let base = self.entry_name(stem);
         for n in 1usize.. {
@@ -362,46 +365,47 @@ impl Project {
 
     /// Replaces or adds a prop in `self.area_file` (D19 layered edit:
     /// editing a lower-mod prop writes a replacement of the same name into
-    /// `self.area_file` and clears any matching `remove` entry).
-    pub fn put_prop(&mut self, prop: level_data::area::Prop) {
+    /// `self.area_file` and clears any matching `remove` entry). Returns the
+    /// index of the updated or inserted entry.
+    pub fn put_prop(&mut self, prop: level_data::area::Prop) -> usize {
         self.clear_remove(EntryKind::Prop, &prop.name);
-        upsert_by_name(&mut self.area_file.props, prop, |p| &p.name);
+        upsert_by_name(&mut self.area_file.props, prop, |p| &p.name)
     }
 
-    /// Replaces or adds a panel in `self.area_file`.
-    pub fn put_panel(&mut self, panel: level_data::area::Panel) {
+    /// Replaces or adds a panel in `self.area_file`. Returns its index.
+    pub fn put_panel(&mut self, panel: level_data::area::Panel) -> usize {
         self.clear_remove(EntryKind::Panel, &panel.name);
-        upsert_by_name(&mut self.area_file.panels, panel, |p| &p.name);
+        upsert_by_name(&mut self.area_file.panels, panel, |p| &p.name)
     }
 
-    /// Replaces or adds a collision box in `self.area_file`.
-    pub fn put_box(&mut self, shape: level_data::area::CollisionBox) {
+    /// Replaces or adds a collision box in `self.area_file`. Returns its index.
+    pub fn put_box(&mut self, shape: level_data::area::CollisionBox) -> usize {
         self.clear_remove(EntryKind::Box, &shape.name);
-        upsert_by_name(&mut self.area_file.boxes, shape, |b| &b.name);
+        upsert_by_name(&mut self.area_file.boxes, shape, |b| &b.name)
     }
 
-    /// Replaces or adds a nav link in `self.area_file`.
-    pub fn put_link(&mut self, link: level_data::area::NavLink) {
+    /// Replaces or adds a nav link in `self.area_file`. Returns its index.
+    pub fn put_link(&mut self, link: level_data::area::NavLink) -> usize {
         self.clear_remove(EntryKind::Link, &link.name);
-        upsert_by_name(&mut self.area_file.links, link, |l| &l.name);
+        upsert_by_name(&mut self.area_file.links, link, |l| &l.name)
     }
 
-    /// Replaces or adds an ambient effect in `self.area_file`.
-    pub fn put_effect(&mut self, effect: level_data::area::Effect) {
+    /// Replaces or adds an ambient effect in `self.area_file`. Returns its index.
+    pub fn put_effect(&mut self, effect: level_data::area::Effect) -> usize {
         self.clear_remove(EntryKind::Effect, &effect.name);
-        upsert_by_name(&mut self.area_file.effects, effect, |e| &e.name);
+        upsert_by_name(&mut self.area_file.effects, effect, |e| &e.name)
     }
 
-    /// Replaces or adds a placed light in `self.area_file`.
-    pub fn put_light(&mut self, light: level_data::area::Light) {
+    /// Replaces or adds a placed light in `self.area_file`. Returns its index.
+    pub fn put_light(&mut self, light: level_data::area::Light) -> usize {
         self.clear_remove(EntryKind::Light, &light.name);
-        upsert_by_name(&mut self.area_file.lights, light, |l| &l.name);
+        upsert_by_name(&mut self.area_file.lights, light, |l| &l.name)
     }
 
-    /// Replaces or adds a placed lamp in `self.area_file`.
-    pub fn put_lamp(&mut self, lamp: level_data::area::Lamp) {
+    /// Replaces or adds a placed lamp in `self.area_file`. Returns its index.
+    pub fn put_lamp(&mut self, lamp: level_data::area::Lamp) -> usize {
         self.clear_remove(EntryKind::Lamp, &lamp.name);
-        upsert_by_name(&mut self.area_file.lamps, lamp, |l| &l.name);
+        upsert_by_name(&mut self.area_file.lamps, lamp, |l| &l.name)
     }
 
     /// Sets or removes the area's sun. Removing a sun set by a lower mod
@@ -1381,12 +1385,14 @@ fn remove_own_entry(area: &mut AreaFile, kind: EntryKind, name: &str) -> bool {
     }
 }
 
-fn upsert_by_name<T>(list: &mut Vec<T>, item: T, name: impl Fn(&T) -> &str) {
+fn upsert_by_name<T>(list: &mut Vec<T>, item: T, name: impl Fn(&T) -> &str) -> usize {
     let target = name(&item).to_string();
-    if let Some(slot) = list.iter_mut().find(|existing| name(existing) == target) {
-        *slot = item;
+    if let Some(pos) = list.iter().position(|existing| name(existing) == target) {
+        list[pos] = item;
+        pos
     } else {
         list.push(item);
+        list.len() - 1
     }
 }
 

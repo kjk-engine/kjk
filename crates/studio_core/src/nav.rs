@@ -70,13 +70,17 @@ pub fn link_problem(link: &NavLink) -> Option<String> {
     if !link.from.iter().chain(&link.to).all(|v| v.is_finite()) {
         return Some(format!("Link {:?} has a non-finite coordinate.", link.name));
     }
+    if link.from == link.to {
+        return Some(format!(
+            "Link {:?} starts and ends at the same point.",
+            link.name
+        ));
+    }
     let rise = link.to[2] - link.from[2];
     match link.kind {
-        LinkKind::Jump if rise.abs() > HIGHEST_JUMP => Some(format!(
+        LinkKind::Jump if rise > HIGHEST_JUMP => Some(format!(
             "Jump link {:?} rises {:.2} m, which exceeds the plain jump height of {:.2} m.",
-            link.name,
-            rise.abs(),
-            HIGHEST_JUMP
+            link.name, rise, HIGHEST_JUMP
         )),
         LinkKind::Drop if rise >= 0.0 => Some(format!(
             "Drop link {:?} must end lower than it starts.",

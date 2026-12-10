@@ -620,6 +620,29 @@ fn studio_nav_edits() {
         to: [2.0, 0.0, 1.0],
     };
     assert!(nav::link_problem(&ok_jump).is_none());
+    // Downward jumps of any drop height are allowed (matching level_data::NavLink::check)
+    let down_jump = NavLink {
+        name: "my-adventure.j_down".into(),
+        kind: LinkKind::Jump,
+        from: [0.0, 0.0, 3.0],
+        to: [3.0, 0.0, 1.0],
+    };
+    assert!(
+        nav::link_problem(&down_jump).is_none(),
+        "downward jump should be accepted: {:?}",
+        nav::link_problem(&down_jump)
+    );
+    // Zero-length links (from == to) must be rejected
+    let zero_link = NavLink {
+        name: "my-adventure.j_zero".into(),
+        kind: LinkKind::Jump,
+        from: [1.0, 2.0, 0.0],
+        to: [1.0, 2.0, 0.0],
+    };
+    assert!(
+        nav::link_problem(&zero_link).is_some(),
+        "zero-length link must be rejected"
+    );
     let high_jump = NavLink {
         to: [2.0, 0.0, 2.0],
         ..ok_jump
@@ -844,6 +867,63 @@ fn agent_link_limits() {
     assert!(
         editor.undo(),
         "one undo reverts entire batch even at UNDO_STEPS"
+    );
+    assert_eq!(editor.project.area_file.boxes.len(), 0);
+
+    // Mid-batch parse error and refused command must stop remaining lines in the batch
+    bus.run_agent_line(&mut editor, "begin")
+        .expect("begin parse-error batch");
+    bus.run_agent_line(&mut editor, "add box 0 0 0 1 1 1")
+        .expect("first box before parse error");
+    assert!(
+        bus.run_agent_line(&mut editor, "add box bad_float 0 0 1 1 1")
+            .is_err(),
+        "bad float fails parse"
+    );
+    let skipped = bus
+        .run_agent_line(&mut editor, "add box 5 0 0 1 1 1")
+        .expect_err("line after mid-batch parse error must be skipped");
+    assert!(
+        skipped.contains("Skipped"),
+        "expected skipped error, got: {skipped}"
+    );
+    assert!(
+        bus.run_agent_line(&mut editor, "end").is_err(),
+        "end reports batch stopped on error"
+    );
+    assert_eq!(
+        editor.project.area_file.boxes.len(),
+        1,
+        "only the command before the parse error ran"
+    );
+    assert!(editor.undo());
+    assert_eq!(editor.project.area_file.boxes.len(), 0);
+
+    // Mid-batch refused command (`recover`) must also stop the batch
+    bus.run_agent_line(&mut editor, "begin")
+        .expect("begin refusal batch");
+    assert!(bus.run_agent_line(&mut editor, "recover").is_err());
+    let skipped_refusal = bus
+        .run_agent_line(&mut editor, "add box 2 0 0 1 1 1")
+        .expect_err("line after refused command must be skipped");
+    assert!(skipped_refusal.contains("Skipped"));
+    assert!(bus.run_agent_line(&mut editor, "end").is_err());
+    assert_eq!(editor.project.area_file.boxes.len(), 0);
+
+    // Batch exceeding UNDO_STEPS (205 edits) must still collapse into 1 undo step
+    bus.run_agent_line(&mut editor, "begin")
+        .expect("begin 205-edit batch");
+    for i in 0..205 {
+        let line = format!("add box {i} 0 0 1 1 1");
+        bus.run_agent_line(&mut editor, &line)
+            .expect("add box in large batch");
+    }
+    bus.run_agent_line(&mut editor, "end")
+        .expect("end 205-edit batch");
+    assert_eq!(editor.project.area_file.boxes.len(), 205);
+    assert!(
+        editor.undo(),
+        "one undo must revert all 205 edits of a large batch"
     );
     assert_eq!(editor.project.area_file.boxes.len(), 0);
 
@@ -1758,6 +1838,63 @@ fn studio_templates() {
         "33-char accented link tag must still be rejected"
     );
 
+    // Finding 29: Edit::AddOther placing a linked trigger with a generic Type=0
+    // `.utt` forks `.utt` with Type=1; a Type=1 `.utt` is not forked.
+    editor
+        .apply(Edit::AddOther {
+            module: "ebo_m12aa".into(),
+            area: "m12aa".into(),
+            base: Some(git::empty()),
+            template: "g_tr_gen0".into(),
+            trigger_template: Some(sample_utt("GEN0", 0)),
+            position: [1.0, 2.0, 0.0],
+            tag: "TO_DAN".into(),
+            link: Link {
+                module: "danm13".into(),
+                to: "DEST_ENTRY".into(),
+                to_door: false,
+            },
+        })
+        .expect("add other linked trigger with Type=0 utt");
+    let other_entry =
+        git::entry_at(&editor.project.others["m12aa"].git, Kind::Trigger, 0).expect("other trig");
+    assert_ne!(
+        other_entry.template, "g_tr_gen0",
+        "vanilla Type=0 trigger template must be forked so vanilla is not overwritten"
+    );
+    let forked_utt = editor
+        .project
+        .templates
+        .get(&other_entry.template)
+        .expect("forked other trigger .utt in project.templates");
+    assert_eq!(
+        template::trigger_type(&forked_utt.gff),
+        Some(1),
+        "forked other-area trigger .utt must have Type = 1 (transition)"
+    );
+    let templates_before = editor.project.templates.len();
+    editor
+        .apply(Edit::AddOther {
+            module: "ebo_m12aa".into(),
+            area: "m12aa".into(),
+            base: None,
+            template: "g_tr_trans1".into(),
+            trigger_template: Some(sample_utt("TRANS1", 1)),
+            position: [4.0, 2.0, 0.0],
+            tag: "TO_DAN2".into(),
+            link: Link {
+                module: "danm13".into(),
+                to: "DEST_ENTRY".into(),
+                to_door: false,
+            },
+        })
+        .expect("add other linked trigger with Type=1 utt");
+    assert_eq!(
+        editor.project.templates.len(),
+        templates_before,
+        "Type=1 trigger template should not be forked unnecessarily"
+    );
+
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(tsl_root);
 }
@@ -2392,6 +2529,85 @@ fn studio_layered_lower_mod_area_edit_and_delete() {
     );
     assert!(merged.sun.is_none());
 
+    // Edit::PutLowerBox returns and selects the updated index (not always len - 1)
+    let mut ed_layer = Editor::new(project);
+    ed_layer
+        .apply(Edit::PutLowerBox(CollisionBox {
+            name: "lower-mod.box-keep".into(),
+            centre: [1.0, 0.0, 0.0],
+            size: [1.0, 1.0, 1.0],
+            yaw: 0.0,
+            role: BoxRole::Solid,
+        }))
+        .expect("add second box");
+    assert_eq!(ed_layer.project.area_file.boxes.len(), 2);
+    assert_eq!(ed_layer.selected, Some(Target::Box(1)));
+    ed_layer
+        .apply(Edit::PutLowerBox(CollisionBox {
+            name: "lower-mod.box-edit".into(),
+            centre: [7.0, 1.0, 0.0],
+            size: [2.0, 2.0, 1.0],
+            yaw: 0.0,
+            role: BoxRole::Walkable,
+        }))
+        .expect("update first box in place");
+    assert_eq!(
+        ed_layer.selected,
+        Some(Target::Box(0)),
+        "updating box at index 0 must select Target::Box(0)"
+    );
+
+    // clip::paste checks lower_area and mints a fresh <mod-id>.* name instead of
+    // shadowing a lower-mod entry, and rejects overflowing paste offsets before mutating.
+    let foreign_clip = Clip {
+        game: "k1".into(),
+        centre: [-f32::MAX, 0.0, 0.0],
+        entries: Vec::new(),
+        templates: Vec::new(),
+        area: AreaFile {
+            module: "clip".into(),
+            boxes: vec![CollisionBox {
+                name: "lower-mod.box-keep".into(),
+                centre: [0.0; 3],
+                size: [1.0; 3],
+                yaw: 0.0,
+                role: BoxRole::Solid,
+            }],
+            ..AreaFile::default()
+        },
+    };
+    assert!(
+        studio_core::clip::paste(
+            &mut ed_layer.project,
+            &foreign_clip,
+            [f32::MAX, 0.0, 0.0],
+            &|_| false
+        )
+        .is_err(),
+        "overflowing paste offset (at - centre = inf) must fail before mutating"
+    );
+    assert_eq!(ed_layer.project.area_file.boxes.len(), 2);
+
+    let valid_foreign_clip = Clip {
+        centre: [0.0; 3],
+        ..foreign_clip
+    };
+    let pasted = studio_core::clip::paste(
+        &mut ed_layer.project,
+        &valid_foreign_clip,
+        [3.0, 0.0, 0.0],
+        &|_| false,
+    )
+    .expect("paste foreign box");
+    assert_eq!(pasted, vec![Target::Box(2)]);
+    assert!(
+        ed_layer.project.area_file.boxes[2]
+            .name
+            .starts_with("my-adventure.box-"),
+        "pasted box must get a fresh <mod-id>.* name instead of shadowing lower_area: {:?}",
+        ed_layer.project.area_file.boxes[2].name
+    );
+
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -2865,7 +3081,8 @@ fn studio_command_bus_parity_and_batch_undo() {
         "unchanged templates must share Arc pointers across undo snapshots (finding 36)"
     );
 
-    // Findings 44 & 45: recovery clear/discard + take restores kind_originals
+    // Findings 44 & 45: recovery clear/discard + take restores kind_originals,
+    // and Command::ReplaceRecovered restores kinds, levels, and drafts in one undo step
     let rec_dir = root.join("recovery").join("parity-mod");
     ed_win
         .apply(Edit::SetKind(LightKind {
@@ -2875,6 +3092,9 @@ fn studio_command_bus_parity_and_batch_undo() {
             reason: "recovered".into(),
         }))
         .expect("set kind");
+    ed_win
+        .apply(Edit::SetLevel("m13aa_01a".into(), Some(0.65)))
+        .expect("set room level");
     let mut drafts = BTreeMap::new();
     drafts.insert("my_script".into(), "void main() {}\n".into());
     recover::write(&rec_dir, &ed_win.project, &drafts).expect("write recovery");
@@ -2915,6 +3135,75 @@ fn studio_command_bus_parity_and_batch_undo() {
     assert_eq!(
         taken.drafts.get("my_script").map(String::as_str),
         Some("void main() {}\n")
+    );
+
+    // Apply recovery through Command::ReplaceRecovered on a fresh editor and verify
+    // kinds, levels, and drafts all apply and revert in one undo step.
+    let mut ed_rec = mk_editor("rec");
+    let mut bus_rec = CommandBus::new(false);
+    bus_rec
+        .dispatch(
+            &mut ed_rec,
+            CommandSource::Window,
+            Command::ReplaceRecovered {
+                project: Box::new(taken.project),
+                drafts: taken.drafts,
+            },
+        )
+        .expect("apply recovery via Command::ReplaceRecovered");
+    assert_eq!(ed_rec.project.kinds.len(), 1);
+    assert_eq!(ed_rec.project.levels.get("m13aa_01a"), Some(&0.65));
+    assert_eq!(
+        ed_rec.drafts.get("my_script").map(String::as_str),
+        Some("void main() {}\n")
+    );
+    bus_rec
+        .dispatch(&mut ed_rec, CommandSource::Window, Command::Undo)
+        .expect("undo ReplaceRecovered");
+    assert!(ed_rec.project.kinds.is_empty());
+    assert!(ed_rec.project.levels.is_empty());
+    assert!(ed_rec.drafts.is_empty());
+
+    // Command::SetBlocks with empty script_name must fail without leaving a stray redo step
+    ed_rec
+        .apply(Edit::AddObject {
+            kind: Kind::Placeable,
+            template: "plc_crate".into(),
+            position: [0.0; 3],
+            facing: 0.0,
+            base: None,
+        })
+        .expect("add placeable");
+    let utp_bytes = sample_utp("CRATE").write();
+    let read_utp = |name: &str, rt: ResType| {
+        (name == "plc_crate" && rt == ResType::UTP).then(|| utp_bytes.clone())
+    };
+    let no_taken = |_: &str| false;
+    assert!(
+        bus_rec
+            .dispatch_with_install(
+                &mut ed_rec,
+                CommandSource::Window,
+                Command::SetBlocks {
+                    target: Target::Object(Kind::Placeable, 0),
+                    event: "OnUsed".into(),
+                    script_name: String::new(),
+                    blocks: Vec::new(),
+                },
+                (&read_utp, &no_taken),
+            )
+            .is_err(),
+        "SetBlocks with empty script_name must fail"
+    );
+    assert_eq!(
+        ed_rec.redo_depth(),
+        0,
+        "failed SetBlocks must not leave a stray redo step"
+    );
+    assert!(
+        bus_rec
+            .dispatch(&mut ed_rec, CommandSource::Window, Command::Redo)
+            .is_err()
     );
 
     // Plant stale .old sibling and confirm clear() deletes both without resurrecting .old (finding 44)

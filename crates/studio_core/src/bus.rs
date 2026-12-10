@@ -139,11 +139,11 @@ impl CommandBus {
     ) -> Result<CommandOutcome, String> {
         if source == CommandSource::AgentLink {
             if matches!(command, Command::ReplaceRecovered { .. }) {
-                return Err(
-                    "The agent link cannot take or discard a recovery copy. Choose in kjk \
-                     Studio's window."
-                        .into(),
-                );
+                let err = "The agent link cannot take or discard a recovery copy. Choose in kjk \
+                           Studio's window."
+                    .to_string();
+                self.agent.record_error(&err);
+                return Err(err);
             }
             if !matches!(command, Command::EndBatch)
                 && self.agent.batch_start.is_some()
@@ -193,9 +193,17 @@ impl CommandBus {
             Some("edit") => &words[1..],
             _ => &words[..],
         };
-        self.agent.allow_command(stripped)?;
-        let Some(cmd) = parse_line(trimmed)? else {
-            return Ok(None);
+        if let Err(err) = self.agent.allow_command(stripped) {
+            self.agent.record_error(&err);
+            return Err(err);
+        }
+        let cmd = match parse_line(trimmed) {
+            Ok(Some(cmd)) => cmd,
+            Ok(None) => return Ok(None),
+            Err(err) => {
+                self.agent.record_error(&err);
+                return Err(err);
+            }
         };
         self.dispatch(editor, CommandSource::AgentLink, cmd)
             .map(Some)
@@ -297,15 +305,19 @@ impl CommandBus {
                 "saved project".to_string()
             }
             Command::BeginBatch => {
-                let start = editor.state_id();
                 match source {
-                    CommandSource::AgentLink => self.agent.begin_batch(start)?,
+                    CommandSource::AgentLink => {
+                        let start = editor.state_id();
+                        self.agent.begin_batch(start)?;
+                        editor.begin_batch_undo();
+                    }
                     CommandSource::Window | CommandSource::Script => {
                         if self.script_batch_start.is_some() {
                             return Err(
                                 "A batch is already open; end it before starting another.".into()
                             );
                         }
+                        let start = editor.begin_batch_undo();
                         self.script_batch_start = Some(start);
                     }
                 }
@@ -332,7 +344,8 @@ impl CommandBus {
                 format!("updated script draft {name}")
             }
             Command::ReplaceRecovered { project, drafts } => {
-                editor.replace_content(*project, None, Some(drafts));
+                let lighting = (project.kinds.clone(), project.levels.clone());
+                editor.replace_content(*project, Some(lighting), Some(drafts));
                 "applied recovery copy".to_string()
             }
             Command::SetBlocks {
@@ -341,21 +354,27 @@ impl CommandBus {
                 script_name,
                 blocks,
             } => {
-                // Finding 48: validate template binding FIRST, write draft
-                // AND template change together, and collapse into 1 undo step.
+                // Finding 48: validate script name FIRST so an invalid name
+                // leaves neither template mutations nor a stray redo step.
+                let normalized_name = script_name.to_ascii_lowercase();
+                if !crate::resource_name(&normalized_name) {
+                    return Err(format!("{script_name:?} is not a valid script name"));
+                }
                 let start_id = editor.state_id();
                 let source = blocks::write(&blocks);
                 editor.change_template(
                     target,
-                    &template::Change::Script(event, script_name.clone()),
+                    &template::Change::Script(event, normalized_name.clone()),
                     install,
                 )?;
-                if let Err(err) = editor.apply(Edit::SetDraft(script_name.clone(), Some(source))) {
+                if let Err(err) =
+                    editor.apply(Edit::SetDraft(normalized_name.clone(), Some(source)))
+                {
                     editor.undo();
                     return Err(err);
                 }
                 editor.join_undo_since_id(start_id);
-                format!("updated logic blocks for {script_name}")
+                format!("updated logic blocks for {normalized_name}")
             }
             Command::ChangeTemplate { target, change } => {
                 editor.change_template(target, &change, install)?;
