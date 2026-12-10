@@ -1189,10 +1189,12 @@ conversation).
     sitting or kneeling character is framed by its head this way, for
     example one in the Jedi saber stance. A standing character keeps the
     hook's height, and the aim is never raised above it. A body with no
-    `camerahook` is aimed at its soles raised by its model's height, the
-    top of its meshes and its head's at rest (`Cast::model_height`; KOTOR
-    raises the body's position by 0.1 m and a height of the model's own
-    [verify]), else by 1.7 m.
+    `camerahook` is aimed at its soles raised by the top of its own model's
+    meshes at rest and 0.1 m (`Cast::talk_height`), as KOTOR raises the
+    body's position by 0.1 m and a height of the model's own [verify]. A
+    head hung on the body does not count, so a body of type B without the
+    hook (a mod's new body, issue 719) is aimed just over its neck, near
+    its eyes, and not at the top of its hair or ears. Else by 1.7 m.
   - *Side* (`Sides::side`): chosen as a pair first appears, and remembered
     for four pairs a conversation, the first slot overwritten. The pair
     reversed takes the other side, which keeps the camera on the same
