@@ -4853,10 +4853,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             let surf_luma = dot(base.rgb, LUMA);
             let relief = clamp(pbr.cavity * 0.60 + smoothstep(0.28, 0.72, surf_luma) * 0.40, 0.0, 1.0);
             let pd = remaster_puddle(in.world_position.xz, relief, params.remaster.x) * deck_band;
-            puddle_mask = pd.x;
+            // Rain fills the joints, slots and pits (low cavity) first, even between the pools.
+            let groove = (1.0 - smoothstep(0.38, 0.55, pbr.cavity)) * deck_band;
+            puddle_mask = max(pd.x, groove * mix(0.7, 1.0, pd.y));
             let damp = pd.y;
-            // Real water darkens and deepens the metal beneath it (never flat opaque grey).
-            let wet_darken = mix(1.0, 0.56, puddle_mask) * mix(1.0, 0.86, damp * (1.0 - puddle_mask));
+            // Water darkens what lies under it a little; its look comes from what it reflects.
+            let wet_darken = mix(1.0, 0.66, puddle_mask) * mix(1.0, 0.88, damp * (1.0 - puddle_mask));
             base = vec4<f32>(base.rgb * wet_darken, base.a);
             // Flatten normal inside pools while keeping a subtle 12% micro-texture bleed + animated raindrop ripples.
             var pool_n = normalize(mix(shade_normal, geom_normal, puddle_mask * 0.88));
@@ -6280,7 +6282,8 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 // so reflections follow natural curvy puddle shapes with zero square tile edges.
                 if puddle_mask > 0.15 {
                     let pd_ndotv = max(dot(geom_normal, view_dir), 0.0);
-                    let pd_fresnel = 0.08 + 0.92 * pow(1.0 - pd_ndotv, 3.4);
+                    // Floored above water's true 0.02 so a puddle seen from above still mirrors the lights.
+                    let pd_fresnel = 0.20 + 0.80 * pow(1.0 - pd_ndotv, 3.4);
                     ssr_refl = clamp(puddle_mask * pd_fresnel * 0.86, 0.0, 0.84);
                 }
             } else if (params.flags & HAS_PBR_RM) != 0u || pbr.shiny > 0.22 || pbr.metalness > 0.25 {
