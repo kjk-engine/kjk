@@ -437,11 +437,13 @@ fn sound_object_template_for_the_editor() {
 /// finding 8 of the PR #767 review, proposed 2026-12-10, awaiting
 /// approval). A run with a window and no script is a player's run, and only
 /// a player's run backs saves up and tells of a crash at the next start. A
-/// tool's window, such as `kjk try-conversation`, also has a window and no
-/// script. It used to count as a player's run, so closing it the hard way
-/// showed a crash notice at the next start of the game. A headless run and
-/// a run with a script are not players' runs, as before. The game is built
-/// only with `--features rig`.
+/// window opened by a tool, such as kjk Studio, also has a window and no
+/// script. The tool marks it with `RunOptions::tool_window`, which kjk
+/// Studio starts to set in milestone M4 of its port. Such a window used to
+/// count as a player's run, so closing it the hard way would have shown a
+/// crash notice at the next start of the game. A headless run and a run
+/// with a script are not players' runs, as before. The game is built only
+/// with `--features rig`.
 #[cfg(feature = "rig")]
 #[test]
 fn tool_window_is_not_a_player_run() {

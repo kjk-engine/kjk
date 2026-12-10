@@ -31,9 +31,11 @@ const CRASHES_KEPT: usize = 10;
 
 /// Whether the run is a player's: a window and no script (`kjk`, `kjk
 /// play`, `host`, `join`). Only those back saves up, autosave and tell of
-/// a crash; the panic hook and the breadcrumbs are every run's. A tool's
-/// window (`RunOptions::tool_window`), such as `kjk try-conversation`, is
-/// never a player's run, even though it has a window and no script.
+/// a crash; the panic hook and the breadcrumbs are every run's. A window
+/// opened by a tool, such as kjk Studio, is never a player's run, even
+/// though it has a window and no script. Such a tool sets
+/// `RunOptions::tool_window`. kjk Studio starts to set it in milestone M4
+/// of its port, and no command of `kjk` sets it.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerRun(pub bool);
 

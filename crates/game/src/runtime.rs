@@ -45,8 +45,10 @@ pub struct RunOptions {
     /// The level editor plays a level's music, its ambient sound and its
     /// sound objects through it, for its user to hear them.
     pub sound: bool,
-    /// The title of a tool's window (the level editor's picker, its model
-    /// viewer and the editor itself). A tool opens as a normal window,
+    /// The title of a window opened by a tool, such as kjk Studio, which
+    /// sets it from milestone M4 of its port. No command of `kjk` sets it.
+    /// Such a window is never a player's run (`crash::PlayerRun`). It opens
+    /// as a normal window,
     /// maximized, with a title bar and a close button, whatever display
     /// mode the game is set to. Without a title the run opens as the game
     /// does, in the player's display mode.
