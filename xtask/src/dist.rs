@@ -21,7 +21,7 @@
 //! `cargo xtask pgo` made (docs/RELEASE.md, "A profile-guided build").
 //!
 //! `--sdk` packs KJK-SDK instead, in a package of its
-//! own (`kjk-sdk-<version>-<os>-<arch>`), so the player's package
+//! own (`kjk-sdk-<os>-<arch>-<version>`), so the player's package
 //! is the same with or without it. It holds KJK-SDK
 //! (`kjk-sdk`, `crates/level_editor`, docs/LEVEL-EDIT.md), a `kjk`
 //! for the editor to start, and the light rule data the editor's bake reads
@@ -322,8 +322,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "windows" => "windows",
         _ => "linux",
     };
-    let package = if sdk { "kjk-sdk" } else { "kjk" };
-    let name = format!("{package}-{version}-{os}-{}", std::env::consts::ARCH);
+    let arch = std::env::consts::ARCH;
+    // The SDK's name puts the version last. The launcher, up to 0.6.0,
+    // installs the first file of a release whose name ends with the
+    // player's `-<os>-<arch>`, and the SDK's name must never end that way.
+    let name = if sdk {
+        format!("kjk-sdk-{os}-{arch}-{version}")
+    } else {
+        format!("kjk-{version}-{os}-{arch}")
+    };
     let stage = packages.join(&name);
     if stage.exists() {
         std::fs::remove_dir_all(&stage).map_err(|error| format!("{}: {error}", stage.display()))?;

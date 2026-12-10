@@ -50,6 +50,8 @@ jobs:
             echo "::notice::no NEXUS_API_KEY secret; nothing uploaded"
             exit 0
           fi
+          # The players' packages alone (`kjk-v0.6.0-linux-x86_64.tar.gz`).
+          # KJK-SDK's packages (`kjk-sdk-…`) are not uploaded to Nexus.
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir packages \
-            --pattern 'kjk-*.tar.gz' --pattern 'kjk-*.zip'
+            --pattern 'kjk-v*.tar.gz' --pattern 'kjk-v*.zip'
           bash .github/nexus-upload.sh "$TAG" packages/*

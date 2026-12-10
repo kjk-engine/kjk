@@ -59,6 +59,12 @@ zipped() {
 }
 
 for package in "$@"; do
+  # Only the players' packages go to Nexus. Any other file, such as a
+  # KJK-SDK package (kjk-sdk-linux-x86_64-v0.6.0.tar.gz), is left out.
+  if [[ $(basename "$package") != kjk-v"$version"-* ]]; then
+    echo "::notice::$(basename "$package") is not a player's package of $version; not uploaded"
+    continue
+  fi
   [[ $package == *.tar.gz ]] && package=$(zipped "$package")
   filename=$(basename "$package")
   platform=${filename#kjk-v"$version"-}

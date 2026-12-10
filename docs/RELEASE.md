@@ -58,8 +58,14 @@ cargo xtask dist --sdk               # build and pack KJK-SDK
 cargo xtask dist --sdk --skip-build  # pack the last build again
 ```
 
-The package is `kjk-sdk-<version>-<os>-<arch>`, a zip on Windows
-and a `.tar.gz` on macOS and Linux, in `target/packages/` too. It holds:
+The package is `kjk-sdk-<os>-<arch>-<version>`, a zip on Windows
+and a `.tar.gz` on macOS and Linux, in `target/packages/` too. Its name
+puts the version last, unlike the player's package. The launcher, up to
+version 0.6.0, installs the first file of a release whose name ends with
+`-<os>-<arch>` and the archive's extension. With the version last, no
+launcher can take the SDK's package for the game. The Nexus upload
+(`nexus-release.yml`) takes only the files whose names start with
+`kjk-v`, so it leaves the SDK's packages out too. It holds:
 
 - `kjk-sdk` (`KJK-SDK.app` on macOS).
 - A `kjk` for the editor to start (`kjk.app` on macOS). The editor runs

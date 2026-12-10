@@ -462,22 +462,15 @@ jobs:
           built="" missing="" no_editor=""
           for pair in "macos-aarch64:macOS (Apple silicon)" "windows-x86_64:Windows (x86-64)" "linux-x86_64:Linux (x86-64)"; do
             label=${pair#*:}
-            # The player's package of that OS. The SDK's has the
-            # same ending, so it is told apart by its name.
-            players=""
-            for file in packages/kjk-*-"${pair%%:*}".*; do
-              case "$(basename "$file")" in
-                kjk-sdk-*) ;;
-                *) if [ -e "$file" ]; then players=yes; fi ;;
-              esac
-            done
-            if [ -n "$players" ]; then
+            # The player's package ends with `-<os>-<arch>`. The SDK's
+            # package puts the version last, so it never ends that way.
+            if compgen -G "packages/kjk-*-${pair%%:*}.*" >/dev/null; then
               built+="${built:+, }$label"
             else
               missing+="${missing:+, }$label"
               echo "::warning::no $label package: it is not on the draft"
             fi
-            if ! compgen -G "packages/kjk-sdk-*-${pair%%:*}.*" >/dev/null; then
+            if ! compgen -G "packages/kjk-sdk-${pair%%:*}-*" >/dev/null; then
               no_editor+="${no_editor:+, }$label"
               echo "::warning::no $label SDK package: it is not on the draft"
             fi
