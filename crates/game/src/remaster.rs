@@ -148,6 +148,13 @@ pub struct LookFile {
     /// much rougher the paint under it is, and how bright the lights'
     /// highlights on the coat are.
     pub paint: Vec4,
+    /// How rain wets every surface under it (`OdysseyParams::wet`): x how
+    /// wet, from 0 (dry) to 1, y how dark the most porous surfaces turn
+    /// (the share of their colour they keep), z how bright the lights'
+    /// highlights on the water film are, w how strongly water runs down
+    /// in streaks on walls and hulls. x is 1 when the look has rain and 0
+    /// otherwise, unless `wetness` sets it.
+    pub wet: Vec4,
     pub steam: Vec<SteamPlume>,
     pub traffic: Vec<TrafficLane>,
     pub cones: Vec<LightCone>,
@@ -256,6 +263,20 @@ pub fn load_look(module: &str) -> Option<LookFile> {
                 .unwrap_or(1.0)
                 .clamp(0.0, 16.0),
         ),
+        wet: Vec4::new(
+            tuned(table, "wetness", "KJK_WETNESS")
+                .unwrap_or(if table.contains_key("rain") { 1.0 } else { 0.0 })
+                .clamp(0.0, 1.0),
+            tuned(table, "wet_darken", "KJK_WET_DARKEN")
+                .unwrap_or(0.40)
+                .clamp(0.1, 1.0),
+            tuned(table, "wet_highlight", "KJK_WET_HIGHLIGHT")
+                .unwrap_or(4.0)
+                .clamp(0.0, 16.0),
+            tuned(table, "wet_streaks", "KJK_WET_STREAKS")
+                .unwrap_or(1.0)
+                .clamp(0.0, 2.0),
+        ),
         steam: Vec::new(),
         traffic: Vec::new(),
         cones: Vec::new(),
@@ -347,7 +368,7 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         }
     }
     info!(
-        "KJK_REMASTER: loaded {} (water={:.2}, emissive={:.2}, parallax={:.3} shadow={:.2} fade={:.0}..{:.0}, paint={:?}, height_fog={:.2}, steam={}, traffic={}, cones={}, rain={})",
+        "KJK_REMASTER: loaded {} (water={:.2}, emissive={:.2}, parallax={:.3} shadow={:.2} fade={:.0}..{:.0}, paint={:?}, wet={:?}, height_fog={:.2}, steam={}, traffic={}, cones={}, rain={})",
         path.display(),
         look.water_amount,
         look.emissive_strength,
@@ -356,6 +377,7 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         look.parallax_fade[0],
         look.parallax_fade[1],
         look.paint.to_array(),
+        look.wet.to_array(),
         look.height_fog_density,
         look.steam.len(),
         look.traffic.len(),

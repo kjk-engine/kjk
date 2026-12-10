@@ -60,6 +60,11 @@ struct OdysseyParams {
     // roughness, z what is added to the roughness under it, w how bright
     // the lights' highlights on the coat are.
     paint: vec4<f32>,
+    // How rain wets the surface (`material::OdysseyParams::wet`): x how wet,
+    // y the share of its colour a porous surface keeps, z how bright the
+    // lights' highlights on the water film are, w how strongly water runs
+    // down in streaks. All 0 when dry.
+    wet: vec4<f32>,
 }
 
 // What changes every frame, over a material's own values
@@ -2419,6 +2424,9 @@ const COAT_F0: f32 = 0.04;
 const COAT_LIGHT_ROUGH: f32 = 0.16;
 // How strongly a full coat asks the SSR pass to reflect (`ssr.wesl`).
 const COAT_SSR: f32 = 0.55;
+// Rain's water film (`remaster_wet`): x its share, y its roughness, z the
+// share of the paint's own coat under it.
+var<private> wet_film: vec3<f32>;
 
 // The paint's specular, with its clear coat over it when the texel has
 // one.
@@ -4423,6 +4431,156 @@ fn remaster_puddle(world_xz: vec2<f32>, relief: f32, water_amount: f32) -> vec2<
     return vec2<f32>(puddle, damp);
 }
 
+// Rain on a surface (`params.wet`), after Lagarde's "Water drop" articles.
+// A porous surface (rough, not metal, not painted) soaks the water up and
+// turns darker and a little more saturated. Every wet surface also carries a
+// thin smooth film of water, lit like a clear coat. On walls and hulls the
+// film is thin except in streaks where water runs down, and drops slide down
+// those streaks. On the ground, drops land on the film in small rings.
+struct WetSurface {
+    // What the colour (as stored, gamma 2.2) is multiplied by.
+    colour: vec3<f32>,
+    roughness: f32,
+    // The film's share and its roughness.
+    film: f32,
+    film_rough: f32,
+    normal: vec3<f32>,
+}
+
+// Inside this distance, in metres, the drops sliding down and landing show.
+const WET_DROPS_FAR: f32 = 14.0;
+// How strongly a film asks the SSR pass to reflect off a wall or hull.
+const WET_SSR: f32 = 0.30;
+// How blurred the reflection in the film between the puddles is.
+const WET_DECK_SSR_ROUGH: f32 = 0.24;
+
+fn wet_hash(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+// Drops sliding down a wall along `h` (across, metres) and `y` (up, metres):
+// x how much of a drop or its trail covers the point, y how the drop's
+// surface bends along y, z how much of the drop's bead covers it.
+fn wet_drips(h: f32, y: f32, t: f32) -> vec3<f32> {
+    let lane_w = 0.11;
+    let lane = floor(h / lane_w);
+    let across = fract(h / lane_w) - 0.5;
+    let r1 = wet_hash(vec2<f32>(lane, 3.7));
+    let r2 = wet_hash(vec2<f32>(lane, 9.1));
+    // A third of the lanes carry a drop; it falls 0.6 to 1.4 m/s and comes
+    // back every 1.5 to 3.5 m.
+    if r1 > 0.34 {
+        return vec3<f32>(0.0);
+    }
+    let period = 1.5 + 2.0 * r2;
+    let speed = 0.6 + 0.8 * r1 / 0.34;
+    let along = fract((y + t * speed) / period + r2 * 7.3) * period;
+    let width = 0.012 + 0.008 * r2;
+    let off = across * lane_w + (r2 - 0.5) * 0.05;
+    // The head is a round bead, its trail a thin line above it.
+    let head = along - 0.02;
+    let bead = 1.0 - smoothstep(0.6, 1.0, length(vec2<f32>(off / width, head / (width * 1.6))));
+    let trail = (1.0 - smoothstep(0.25, 0.55, abs(off) / width)) * smoothstep(0.02, 0.06, along) * (1.0 - smoothstep(0.06, 0.45, along));
+    let cover = max(bead, trail * 0.6);
+    return vec3<f32>(cover, bead * clamp(head / width, -1.0, 1.0), bead);
+}
+
+fn remaster_wet(
+    world_pos: vec3<f32>,
+    base_rgb: vec3<f32>,
+    geom_normal: vec3<f32>,
+    shade_normal: vec3<f32>,
+    pbr: PbrProps,
+    coat_share: f32,
+    cam_d: f32,
+    normal_px: f32,
+) -> WetSurface {
+    var out = WetSurface(vec3<f32>(1.0), pbr.roughness, 0.0, 0.3, shade_normal);
+    let wet = params.wet.x * rain_exposure(world_pos);
+    if wet < 0.002 {
+        return out;
+    }
+    let up = geom_normal.y;
+    let top = smoothstep(0.55, 0.85, up);
+    let side = 1.0 - top;
+    // An underside only gets the water that creeps round its edges.
+    let reach = mix(0.22, 1.0, smoothstep(-0.65, -0.15, up));
+
+    // Streaks where water runs down a wall: thin wavy lines, long down the
+    // wall and narrow across it.
+    var streak = 0.0;
+    var drip = vec3<f32>(0.0);
+    let across_raw = vec2<f32>(-geom_normal.z, geom_normal.x);
+    let across_dir = select(vec2<f32>(1.0, 0.0), normalize(across_raw), dot(across_raw, across_raw) > 1e-6);
+    let h = dot(world_pos.xz, across_dir);
+    if side > 0.01 && params.wet.w > 0.0 {
+        let wobble = (remaster_gnoise2(vec2<f32>(h * 1.3, world_pos.y * 0.9)) - 0.5) * 0.35;
+        let s = remaster_fbm(vec2<f32>((h + wobble) * 9.0, world_pos.y * 0.45));
+        streak = smoothstep(0.52, 0.62, s) * side * min(params.wet.w, 1.0);
+        let drops_near = 1.0 - smoothstep(WET_DROPS_FAR * 0.6, WET_DROPS_FAR, cam_d);
+        if drops_near > 0.01 {
+            drip = wet_drips(h + wobble, world_pos.y, globals.time) * (drops_near * side);
+        }
+    }
+
+    // Porosity from the `_rm` map: rough, not metal and not under paint.
+    // A strongly coloured texel is most likely paint too.
+    let col = decode_22(base_rgb);
+    let luma = dot(col, LUMA);
+    let sat = (max3(col) - min(min(col.r, col.g), col.b)) / max(max3(col), 1e-3);
+    // The remaster's metalness reads 0.2 to 0.4 on plain concrete, so only
+    // a clearly metal texel counts as metal.
+    var porous = (1.0 - smoothstep(0.25, 0.75, pbr.metalness)) * smoothstep(0.15, 0.50, pbr.roughness);
+    porous = porous * (1.0 - coat_share) * (1.0 - 0.5 * smoothstep(0.25, 0.6, sat));
+
+    // How much water the surface holds: all of it on top, a thin share on a
+    // wall except in its streaks.
+    let soak = wet * reach * mix(mix(0.35, 1.0, streak), 1.0, top);
+    // A streak stands out from the damp wall around it, most on a porous one.
+    let keep = mix(1.0, mix(0.88, params.wet.y, porous), soak)
+        * mix(1.0, 0.78, streak * wet * (0.3 + 0.7 * porous));
+    // Water fills the pores, so the colour also saturates a little.
+    let saturate = 1.0 + 0.3 * porous * soak;
+    let wet_col = max(mix(vec3<f32>(luma), col, saturate), vec3<f32>(0.0)) * keep;
+    out.colour = pow(wet_col / max(col, vec3<f32>(1e-4)), vec3<f32>(1.0 / 2.2));
+    out.colour = select(vec3<f32>(pow(keep, 1.0 / 2.2)), out.colour, col > vec3<f32>(1e-4));
+    // A drop's trail is wetter than the wall; its bead gathers the light
+    // around it and shows as a small bright point.
+    out.colour = out.colour * mix(1.0, 0.8, drip.x - drip.z) * (1.0 + 0.7 * drip.z);
+
+    // The surface under the film turns a little smoother as it soaks.
+    out.roughness = pbr.roughness * mix(1.0, 0.82, soak * porous);
+
+    // The film: whole on top, thin on a wall, whole in a streak or a drop.
+    let film_cov = mix(mix(0.25, 0.95, streak), 1.0, top);
+    out.film = clamp(wet * reach * max(film_cov, drip.x), 0.0, 1.0);
+    out.film_rough = mix(mix(0.16, 0.09, streak), 0.10, top);
+    out.film_rough = mix(out.film_rough, 0.05, drip.x);
+    // Bumps smaller than a pixel widen the film's mirror, or its highlights
+    // break into single bright pixels.
+    out.film_rough = min(sqrt(out.film_rough * out.film_rough + 0.5 * normal_px * normal_px), 0.6);
+
+    // Water levels the small bumps under it, more on top than on a wall.
+    var n = normalize(mix(shade_normal, geom_normal, wet * mix(0.45 + 0.3 * streak, 0.6, top)));
+    // A drop bulges out of the wall.
+    if drip.x > 0.01 {
+        n = normalize(n + vec3<f32>(0.0, drip.y * 0.6, 0.0));
+    }
+    // Drops landing on the ground's film make small rings.
+    let ring_near = (1.0 - smoothstep(WET_DROPS_FAR * 0.5, WET_DROPS_FAR, cam_d)) * top * wet;
+    if ring_near > 0.01 {
+        let r1 = remaster_rain_ring_layer(world_pos.xz * 5.5, globals.time * 1.7, 2.3);
+        let r2 = remaster_rain_ring_layer(world_pos.xz * 7.9 + vec2<f32>(3.1, 7.7), globals.time * 1.9, 8.1);
+        let rip = (r1 + r2 * 0.8) * ring_near;
+        n = normalize(n + vec3<f32>(rip.x, 0.0, rip.y) * 0.09);
+        // The ring's crest catches less of the room's light than the flat
+        // film, so it also shows where no light shines in it.
+        out.colour = out.colour * (1.0 - 0.22 * min(length(rip), 1.0));
+    }
+    out.normal = n;
+    return out;
+}
+
 fn finish_surface(
     in: VertexOutput,
     lit: vec3<f32>,
@@ -4882,6 +5040,29 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             pbr.roughness = mix(dry_rough, 0.045, puddle_mask);
             pbr.f0 = mix(pbr.f0, vec3<f32>(0.04), puddle_mask * 0.75);
             pbr.shiny = select(pbr.shiny, puddle_mask * 0.78, deck_band > 0.1);
+        }
+        // Rain wets everything under it; the puddles keep their own look.
+        if params.wet.x > 0.0 && (params.flags & LAMP_TEXELS) == 0u {
+            let paint_share = select(0.0, coat.x / params.paint.x, params.paint.x > 0.0);
+            let cam_d = length(view.world_position - in.world_position.xyz);
+            let normal_px = length(fwidth(shade_normal));
+            let ws = remaster_wet(in.world_position.xyz, base.rgb, geom_normal, shade_normal, pbr, paint_share, cam_d, normal_px);
+            let dry = 1.0 - puddle_mask;
+            base = vec4<f32>(base.rgb * mix(vec3<f32>(1.0), ws.colour, dry), base.a);
+            pbr.roughness = mix(ws.roughness, pbr.roughness, puddle_mask);
+            shade_normal = normalize(mix(ws.normal, shade_normal, puddle_mask));
+            let film = ws.film * dry;
+            wet_film = vec3<f32>(film, ws.film_rough, coat.x);
+            // Paint already has its clear coat: the water on it keeps that
+            // coat rather than adding a second mirror over it.
+            if film > coat.x {
+                let painted = coat.x > 0.0;
+                coat = vec3<f32>(
+                    film,
+                    select(ws.film_rough, min(coat.y, ws.film_rough), painted),
+                    select(params.wet.z, max(coat.z, params.wet.z), painted),
+                );
+            }
         }
     }
 }
@@ -6283,6 +6464,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             alpha = select(17.0, 1.0, water_foam > 0.48 || shore_foam > 0.48);
         } else if pbr_on && !is_room_emissive {
             var ssr_refl = 0.0;
+            var ssr_rough = pbr.roughness;
             if puddle_deck > 0.1 {
                 // On remastered wet decks, drive SSR strictly from organic puddle_mask + dielectric Fresnel
                 // so reflections follow natural curvy puddle shapes with zero square tile edges.
@@ -6292,15 +6474,35 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                     let pd_fresnel = 0.20 + 0.80 * pow(1.0 - pd_ndotv, 3.4);
                     ssr_refl = clamp(puddle_mask * pd_fresnel * 0.86, 0.0, 0.84);
                 }
+                // The wet film between the puddles gives a dimmer, blurred
+                // reflection, strongest at a grazing view.
+                if wet_film.x > 0.0 {
+                    let film_ndotv = max(dot(geom_normal, view_dir), 0.0);
+                    let film_refl = wet_film.x * (0.16 + 0.45 * pow(1.0 - film_ndotv, 3.0));
+                    if film_refl > ssr_refl {
+                        ssr_refl = film_refl;
+                        ssr_rough = WET_DECK_SSR_ROUGH;
+                    }
+                }
             } else if (params.flags & HAS_PBR_RM) != 0u || pbr.shiny > 0.22 || pbr.metalness > 0.25 {
                 ssr_refl = clamp(max(pbr.shiny, pbr.metalness * 0.85), 0.0, 1.0);
             } else if pbr.roughness < 0.34 {
                 ssr_refl = clamp((0.34 - pbr.roughness) * 1.45, 0.0, 0.36);
             }
-            var ssr_rough = pbr.roughness;
-            if coat.x > 0.4 {
-                ssr_refl = max(ssr_refl, coat.x * COAT_SSR);
+            let paint_coat = select(coat.x, wet_film.z, wet_film.x > 0.0);
+            if paint_coat > 0.4 {
+                ssr_refl = max(ssr_refl, paint_coat * COAT_SSR);
                 ssr_rough = min(ssr_rough, coat.y);
+            } else if wet_film.x > 0.0 && puddle_deck <= 0.1 {
+                // A rough surface reflects only through its film, however
+                // metal its `_rm` map says it is.
+                let film_refl = wet_film.x * WET_SSR;
+                if ssr_rough >= 0.34 {
+                    ssr_refl = film_refl;
+                } else {
+                    ssr_refl = max(ssr_refl, film_refl);
+                }
+                ssr_rough = min(ssr_rough, wet_film.y + 0.06);
             }
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 let r_min = select(0.0, 1.0, puddle_deck > 0.1);
