@@ -1266,6 +1266,10 @@ fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -
         size,
         games: Box::new(|| games_manifest(&discover())),
         scene,
+        plugins: None,
+        asks_before_closing: false,
+        tool_window: None,
+        sound: false,
     };
     let exit = runtime::run(options);
     if setup::finished() && !headless {

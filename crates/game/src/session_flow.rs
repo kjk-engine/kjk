@@ -399,7 +399,9 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                         globals: &globals,
                         ..solo_options(stage)?
                     };
+                    let saved = save.is_some();
                     play::load(&discovery, &options)
+                        .map_err(|why| if saved { mod_gone(why) } else { why })
                 })
             }
             SessionIntent::Restore { save: id } => {
@@ -435,7 +437,7 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                         let _ = sender.send(Progress::Lobby(Box::new(host)));
                         return;
                     }
-                    Err(why) => Err(why),
+                    Err(why) => Err(mod_gone(why)),
                 }
             }
             SessionIntent::Join { address, name } => {
@@ -824,6 +826,21 @@ fn finish(world: &mut World) {
             };
             world.resource_mut::<Flow>().asking = asking;
         }
+    }
+}
+
+/// Why a save did not load, said for the player when its level is not in
+/// the game's folder (`vfs::resolver::ResolveError::missing_module`). Most
+/// often a mod added the level and is not installed now. A game's own
+/// level can be missing too, from a damaged install, so the message names
+/// both. Any other reason is left as it is.
+fn mod_gone(why: String) -> String {
+    match vfs::resolver::ResolveError::missing_module(&why) {
+        Some(level) => format!(
+            "Can't load save: level \"{level}\" is missing. If it came from a mod, reinstall that \
+             mod; otherwise, verify your game files."
+        ),
+        None => why,
     }
 }
 

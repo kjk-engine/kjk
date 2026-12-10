@@ -77,7 +77,7 @@ pub struct SceneContent(pub Box<LoadedScene>);
 /// The camera's direction in game space, kept so the fly controls and
 /// `camera` commands agree on it.
 #[derive(Component)]
-pub(crate) struct FlyCamera {
+pub struct FlyCamera {
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
 }
@@ -301,7 +301,7 @@ fn owner_tag(model: usize) -> bevy::mesh::MeshTag {
     bevy::mesh::MeshTag::new(crate::shadows::OWNER_TAG | model as u32)
 }
 
-pub(crate) fn span(points: impl IntoIterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
+pub fn span(points: impl IntoIterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
     points.into_iter().fold(None, |span, at| match span {
         None => Some((at, at)),
         Some((low, high)) => Some((low.min(at), high.max(at))),
@@ -331,7 +331,7 @@ pub(crate) fn room_bounds(loaded: &crate::viewer::LoadedScene) -> Vec<Option<(Ve
 
 /// The model's corners in its own frame, before it is placed: the lowest
 /// and the highest of its meshes' vertices at rest.
-pub(crate) fn local_bounds(placed: &crate::viewer::Placed) -> Option<(Vec3, Vec3)> {
+pub fn local_bounds(placed: &crate::viewer::Placed) -> Option<(Vec3, Vec3)> {
     span(placed.ir.meshes.iter().flat_map(|mesh| {
         let node = to_mat4(&placed.ir.nodes[mesh.node].world);
         mesh.positions
@@ -554,11 +554,11 @@ impl Plugin for ScenePlugin {
 
 /// The game's Z-up space to Bevy's Y-up: game +Z becomes +Y and game +Y
 /// becomes -Z (Bevy's forward).
-pub(crate) fn game_to_bevy() -> Quat {
+pub fn game_to_bevy() -> Quat {
     Quat::from_rotation_x(-FRAC_PI_2)
 }
 
-pub(crate) fn to_mat4(m: &Matrix) -> Mat4 {
+pub fn to_mat4(m: &Matrix) -> Mat4 {
     loose_wear::skin::to_mat4(m)
 }
 
@@ -577,7 +577,7 @@ pub(crate) fn camera_transform(pose: &CameraPose) -> Transform {
 
 /// Where a placed model's root sits in game space: its offset, turned by
 /// its facing, then its attachment (a head's `headhook`).
-pub(crate) fn placement(placed: &Placed) -> Mat4 {
+pub fn placement(placed: &Placed) -> Mat4 {
     let frame = Mat4::from_rotation_translation(
         Quat::from_rotation_z(placed.facing),
         Vec3::from_array(placed.offset),
@@ -1095,6 +1095,51 @@ fn apply_camera_request(
     }
 }
 
+/// How the fly controls take the keys and the mouse, where a program sets
+/// it (the level editor). Without it, W, A, S, D, Q and E always fly and the
+/// right mouse button looks.
+#[derive(Resource, Default)]
+pub struct FlyControls {
+    /// The keys fly only while the right mouse button is held, as in a
+    /// scene editor's viewport: the same keys pick tools otherwise.
+    pub keys_need_look: bool,
+    /// Nothing moves the camera: a text field has the keys, or the pointer
+    /// is over a panel.
+    pub paused: bool,
+    /// The keys that fly, as the program sets them (the level editor's
+    /// keys file). Without them, W, A, S, D, Q and E fly and Shift flies
+    /// faster.
+    pub keys: Option<FlyKeys>,
+}
+
+/// The keys that fly the camera: each direction's, and those that fly
+/// faster while held.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FlyKeys {
+    pub forward: Vec<KeyCode>,
+    pub back: Vec<KeyCode>,
+    pub left: Vec<KeyCode>,
+    pub right: Vec<KeyCode>,
+    pub down: Vec<KeyCode>,
+    pub up: Vec<KeyCode>,
+    pub faster: Vec<KeyCode>,
+}
+
+impl FlyKeys {
+    /// W, A, S, D, Q and E, and Shift to fly faster.
+    fn standard() -> FlyKeys {
+        FlyKeys {
+            forward: vec![KeyCode::KeyW],
+            back: vec![KeyCode::KeyS],
+            left: vec![KeyCode::KeyA],
+            right: vec![KeyCode::KeyD],
+            down: vec![KeyCode::KeyQ],
+            up: vec![KeyCode::KeyE],
+            faster: vec![KeyCode::ShiftLeft],
+        }
+    }
+}
+
 /// The way a free camera looking along `yaw` and `pitch` (degrees, the
 /// pitch above the level) flies forward, and the way to its right, which
 /// stays level (game space).
@@ -1119,7 +1164,7 @@ type FlyCameraOwners<'w> = (
 /// cursor, and nothing moves while a screen is open (a bug report's box
 /// takes typing).
 pub(crate) fn fly(
-    time: Res<Time>,
+    (time, controls): (Res<Time>, Option<Res<FlyControls>>),
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     motion: Option<Res<AccumulatedMouseMotion>>,
@@ -1143,6 +1188,9 @@ pub(crate) fn fly(
     let (Some(keys), Some(buttons), Some(motion)) = (keys, buttons, motion) else {
         return;
     };
+    if controls.as_ref().is_some_and(|controls| controls.paused) {
+        return;
+    }
     let walk = crate::walk::on();
     if walk && screens.is_some_and(|open| open.0) {
         return;
@@ -1151,6 +1199,11 @@ pub(crate) fn fly(
         && windows
             .iter()
             .any(|cursor| cursor.grab_mode != bevy::window::CursorGrabMode::None);
+    let keys_fly = !controls
+        .as_ref()
+        .is_some_and(|controls| controls.keys_need_look)
+        || buttons.pressed(MouseButton::Right)
+        || grabbed;
     for (mut transform, mut fly) in &mut cameras {
         let turned = (buttons.pressed(MouseButton::Right) || grabbed) && motion.delta != Vec2::ZERO;
         if turned {
@@ -1159,23 +1212,34 @@ pub(crate) fn fly(
             fly.pitch = (fly.pitch - motion.delta.y * 0.15).clamp(-most, most);
         }
         let (forward, right) = fly_axes(fly.yaw, fly.pitch);
+        let standard;
+        let fly_keys = match controls
+            .as_ref()
+            .and_then(|controls| controls.keys.as_ref())
+        {
+            Some(fly_keys) => fly_keys,
+            None => {
+                standard = FlyKeys::standard();
+                &standard
+            }
+        };
         let mut step = Vec3::ZERO;
-        for (key, direction) in [
-            (KeyCode::KeyW, forward),
-            (KeyCode::KeyS, -forward),
-            (KeyCode::KeyD, right),
-            (KeyCode::KeyA, -right),
-            (KeyCode::KeyE, Vec3::Z),
-            (KeyCode::KeyQ, -Vec3::Z),
+        for (codes, direction) in [
+            (&fly_keys.forward, forward),
+            (&fly_keys.back, -forward),
+            (&fly_keys.right, right),
+            (&fly_keys.left, -right),
+            (&fly_keys.up, Vec3::Z),
+            (&fly_keys.down, -Vec3::Z),
         ] {
-            if keys.pressed(key) {
+            if keys_fly && keys.any_pressed(codes.iter().copied()) {
                 step += direction;
             }
         }
         if !turned && step == Vec3::ZERO {
             continue;
         }
-        let speed = if keys.pressed(KeyCode::ShiftLeft) {
+        let speed = if keys.any_pressed(fly_keys.faster.iter().copied()) {
             20.0
         } else {
             5.0
@@ -2116,6 +2180,20 @@ type ImageKey = (String, u8, u16);
 type VariantImages = (Handle<Image>, Option<(Vec<Handle<Image>>, f32)>);
 
 impl SharedImages {
+    /// Puts `texture` in the place of the stock image uploaded as `name`,
+    /// so every mesh drawn with that image shows the new one. False when no
+    /// image of that name is loaded.
+    pub fn replace(&self, name: &str, texture: &TextureIr, images: &mut Assets<Image>) -> bool {
+        let Some(id) = self.known().get(&(name.to_string(), 0, 0)).copied() else {
+            return false;
+        };
+        if images.get_strong_handle(id).is_none() {
+            return false;
+        }
+        let _ = images.insert(id, material_image(texture));
+        true
+    }
+
     /// The stock (`variant = 0`) image of texture `name`: the one uploaded before when it is
     /// still loaded, else `texture` uploaded now.
     fn image(&self, name: &str, texture: &TextureIr, images: &mut Assets<Image>) -> Handle<Image> {
@@ -5688,6 +5766,13 @@ fn follow_paths(
         transform.translation = position;
         transform.rotation = rotation;
     }
+}
+
+/// `part` as the scene draws a lightmapped mesh of a level, for a program
+/// that changes such a mesh while it is shown (the level editor's rooms
+/// tool) to put in the old one's place.
+pub fn level_mesh(part: &asset_odyssey::model::MeshIr) -> Mesh {
+    odyssey_mesh(part, RenderAssetUsages::RENDER_WORLD, true, None)
 }
 
 /// `part` as a Bevy mesh: its positions, normals and diffuse UVs, the
