@@ -2904,6 +2904,14 @@ impl<'t> Spawner<'t> {
                     } else {
                         (None, 0.0, None, Vec4::ZERO, 0.0, 0.0, 0.0, Vec4::ZERO)
                     };
+                    let wet = match self.remaster {
+                        Some(ref look)
+                            if water_opt.is_none() && (is_room || rm_handle.is_some()) =>
+                        {
+                            look.wet
+                        }
+                        _ => Vec4::ZERO,
+                    };
                     let diffuse_handle = if enhanced && surface == Surface::Cutout {
                         cutout_diffuse.clone().or_else(|| handle(texture))
                     } else {
@@ -2924,6 +2932,7 @@ impl<'t> Spawner<'t> {
                     .bump_map(bump_handle, bump_is_normal, bump_scale)
                     .pbr_rm(rm_handle)
                     .paint(paint)
+                    .wet(wet)
                     .dir_lightmap(dir_handle)
                     .emissive_map(emissive_handle, emissive_strength)
                     .height_map(height_handle, parallax)
