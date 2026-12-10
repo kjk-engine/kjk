@@ -555,7 +555,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 (free, free_keep, free_dark)
             },
         ),
-        Verb::DetailBake(args) => crate::editor_tools::detail_bake(args),
+        Verb::DetailBake(args) => crate::editor_tools::detail_bake(args, None),
         Verb::Clips { game } => clips::run(&discover(), &game),
         Verb::Sweep {
             game,

@@ -1082,7 +1082,7 @@ pub fn run() -> ExitCode {
         #[cfg(feature = "probes")]
         Some(Command::Verb(verb)) => verbs::run(verb, cli.size),
         #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
-        Some(Command::DetailBake(args)) => editor_tools::detail_bake(args),
+        Some(Command::DetailBake(args)) => editor_tools::detail_bake(args, None),
         #[cfg(all(feature = "editor_tools", not(feature = "probes")))]
         Some(Command::Collision {
             verb: editor_tools::CollisionTools::Audit(args),

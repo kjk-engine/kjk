@@ -484,6 +484,10 @@ impl<'r> Reader<'r> {
         }
     }
 
+    pub(crate) fn module(&self) -> &str {
+        &self.module
+    }
+
     pub(crate) fn model(&mut self, name: &str) -> Option<Rc<Loaded>> {
         if let Some(found) = self.models.get(name) {
             return found.clone();

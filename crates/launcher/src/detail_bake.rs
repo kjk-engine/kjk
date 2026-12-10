@@ -18,14 +18,18 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use asset_odyssey::model::multiply;
 use asset_odyssey::module::{AreaIr, ModuleIr};
 use asset_odyssey::texture::{Blending, Encoding, TextureFacts, TextureIr};
 use bevy::math::{IVec3, Vec2, Vec3};
 use fmt_odyssey::dxt;
-use vfs::resolver::{Resolver, TextureQuality};
-use vfs::{DirIndex, Discovery, Game};
+use kjk_game::installs::{self, Install};
+use kjk_game::level_data::LevelData;
+use kjk_game::profile::LoadedProfile;
+use vfs::resolver::Resolver;
+use vfs::{Discovery, Game};
 
 use crate::light_probes::{Level, Surface};
 use crate::modules::ResolverSource;
@@ -118,19 +122,20 @@ pub fn run(
     discovery: &Discovery,
     module: &str,
     game: Option<&str>,
+    profile: Option<&LoadedProfile>,
     lights: &Path,
     options: &GpuOptions,
     out: &Path,
 ) -> ExitCode {
     let module = module.to_ascii_lowercase();
-    let (game, index) = match install_with(discovery, &module, game) {
+    let (game, install) = match install_with(discovery, &module, game, profile) {
         Ok(found) => found,
         Err(error) => {
             eprintln!("detail-bake: {error}");
             return ExitCode::FAILURE;
         }
     };
-    match bake_module(game, &index, &module, lights, options, out) {
+    match bake_module(game, &install, &module, lights, options, out) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("detail-bake: {error}");
@@ -146,16 +151,13 @@ pub fn default_out() -> PathBuf {
 
 fn bake_module(
     game: Game,
-    index: &DirIndex,
+    install: &Install,
     module: &str,
     lights: &Path,
     options: &GpuOptions,
     out: &Path,
 ) -> Result<(), String> {
-    let base = Resolver::base(game, index, TextureQuality::High).map_err(|e| e.to_string())?;
-    let resolver = base
-        .with_module(index, module)
-        .map_err(|error| error.to_string())?;
+    let resolver = install.resolver(Some(module))?;
     let built =
         ModuleIr::build(module, &ResolverSource(&resolver)).map_err(|error| format!("{error:?}"))?;
     let mut reader = Reader::new(&resolver, module);
@@ -166,7 +168,13 @@ fn bake_module(
     for area in &built.areas {
         let folder = out.join(&area.resref);
         std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
-        let report = gpu::bake_lights((&mut reader, &resolver, game), area, (&fitted, &far), options, &folder)?;
+        let report = gpu::bake_lights(
+            (&mut reader, &resolver, game, install.level_data()),
+            area,
+            (&fitted, &far),
+            options,
+            &folder,
+        )?;
         outln!("{report}");
         std::fs::write(folder.join("detail-bake.txt"), &report)
             .map_err(|error| format!("{}: {error}", folder.display()))?;
@@ -216,22 +224,35 @@ fn holds_lightmaps(set: &Path) -> bool {
 }
 
 /// The install of `game` (or of either KOTOR game) that has module
-/// `module`, indexed.
-fn install_with(discovery: &Discovery, module: &str, game: Option<&str>) -> Result<(Game, DirIndex), String> {
+/// `module`, opened through `installs::open_with_profile` when `profile`
+/// matches `game`.
+fn install_with(
+    discovery: &Discovery,
+    module: &str,
+    game: Option<&str>,
+    profile: Option<&LoadedProfile>,
+) -> Result<(Game, Arc<Install>), String> {
     let games = match game {
-        None => vec![Game::Kotor1, Game::Kotor2],
+        None => match profile {
+            Some(loaded) if loaded.profile.game != Game::JediAcademy => vec![loaded.profile.game],
+            _ => vec![Game::Kotor1, Game::Kotor2],
+        },
         Some(key) => match Game::from_key(key).filter(|game| *game != Game::JediAcademy) {
             Some(game) => vec![game],
             None => return Err("use k1 or tsl".to_string()),
         },
     };
     for game in games {
-        let Some(install) = discovery.get(game) else {
+        if discovery.get(game).is_none() {
             continue;
+        }
+        let install = match profile.filter(|loaded| loaded.profile.game == game) {
+            Some(loaded) => installs::open_with_profile(discovery, game, loaded, None)?,
+            None => installs::open(discovery, game)?,
         };
-        let index = DirIndex::of_install(install).map_err(|error| format!("{}: {error}", game.key()))?;
-        if Resolver::modules_of_install(&index).iter().any(|name| name == module) {
-            return Ok((game, index));
+        let modules = install.base()?.all_modules();
+        if modules.iter().any(|name| name.eq_ignore_ascii_case(module)) {
+            return Ok((game, install));
         }
     }
     Err(format!("no install found has module {module}"))
@@ -243,8 +264,14 @@ fn install_with(discovery: &Discovery, module: &str, game: Option<&str>) -> Resu
 /// that set of lightmaps baked earlier. The set is taken to be of the
 /// module's only area, or of the area that its folder or the folder above
 /// it is named after.
-pub fn fingerprint(discovery: &Discovery, module: &str, game: Option<&str>, stamp: Option<&Path>) -> ExitCode {
-    match print_or_stamp(discovery, &module.to_ascii_lowercase(), game, stamp) {
+pub fn fingerprint(
+    discovery: &Discovery,
+    module: &str,
+    game: Option<&str>,
+    profile: Option<&LoadedProfile>,
+    stamp: Option<&Path>,
+) -> ExitCode {
+    match print_or_stamp(discovery, &module.to_ascii_lowercase(), game, profile, stamp) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("detail-bake: {error}");
@@ -253,10 +280,15 @@ pub fn fingerprint(discovery: &Discovery, module: &str, game: Option<&str>, stam
     }
 }
 
-fn print_or_stamp(discovery: &Discovery, module: &str, game: Option<&str>, stamp: Option<&Path>) -> Result<(), String> {
-    let (game, index) = install_with(discovery, module, game)?;
-    let base = Resolver::base(game, &index, TextureQuality::High).map_err(|e| e.to_string())?;
-    let resolver = base.with_module(&index, module).map_err(|error| error.to_string())?;
+fn print_or_stamp(
+    discovery: &Discovery,
+    module: &str,
+    game: Option<&str>,
+    profile: Option<&LoadedProfile>,
+    stamp: Option<&Path>,
+) -> Result<(), String> {
+    let (_game, install) = install_with(discovery, module, game, profile)?;
+    let resolver = install.resolver(Some(module))?;
     let built = ModuleIr::build(module, &ResolverSource(&resolver)).map_err(|error| format!("{error:?}"))?;
     let prints: Vec<kjk_game::bake_fingerprint::Current> =
         (built.areas.iter()).map(|area| kjk_game::bake_fingerprint::current(&resolver, area)).collect();
@@ -304,6 +336,25 @@ struct Stored {
     /// How many new texels the bake writes to each side of a stored texel
     /// (`SCALE`, or more under `KJK_BAKE_TEXEL`).
     scale: usize,
+    /// The lightmap of a mod prop or panel (`texels`): the room it stands in,
+    /// whose level it takes, and its line of `props.txt`
+    /// (`project_props::baked_line`). `None` for a room's.
+    prop: Option<PropMap>,
+}
+
+/// What the bake knows of a prop's lightmap (`Stored::prop`).
+struct PropMap {
+    /// The room the prop stands in, as `room_of_name` names it.
+    room: String,
+    line: String,
+}
+
+/// The room a room's lightmap named `name` belongs to: its name before `_lm`.
+fn room_of_name(name: &str) -> String {
+    match name.rfind("_lm") {
+        Some(at) => name[..at].to_string(),
+        None => name.to_string(),
+    }
 }
 
 impl Stored {
@@ -362,7 +413,58 @@ fn read_stored(resolver: &Resolver, name: &str) -> Option<Stored> {
         texels,
         clamp: texture.facts.clamp,
         scale: SCALE,
+        prop: None,
     })
+}
+
+/// The mean colour of a prop's texture in linear light, from a small mip level
+/// (matching `albedo`), weighted by alpha so transparent pixels do not skew
+/// bounce light, and its effective occlusion coverage (`effective_coverage`,
+/// finding 12).
+fn texture_mean(texture: &TextureIr) -> Option<(Vec3, f32)> {
+    let size = |level: usize| {
+        (
+            (texture.width as usize >> level).max(1),
+            (texture.height as usize >> level).max(1),
+        )
+    };
+    let level = (0..texture.mips.len())
+        .find(|&level| size(level).0.max(size(level).1) <= 16)
+        .or(texture.mips.len().checked_sub(1))?;
+    let (width, height) = size(level);
+    let data = &texture.mips[level];
+    let rgba = match texture.encoding {
+        Encoding::Rgba8 => (data.len() >= width * height * 4).then(|| data.clone())?,
+        Encoding::Rgba16Float => asset_odyssey::lightmap::decode_rgba16f(data, width, height)?,
+        Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false)?,
+        Encoding::Bc3 => dxt::decode(data, width, height, true)?,
+    };
+    let texels: &[[u8; 4]] = &rgba.as_chunks::<4>().0[..(width * height).min(rgba.len() / 4)];
+    if texels.is_empty() {
+        return None;
+    }
+    let mut weighted = Vec3::ZERO;
+    let mut plain = Vec3::ZERO;
+    let mut alpha_sum = 0.0f32;
+    for &[r, g, b, a] in texels {
+        let colour = Vec3::new(
+            linear(f32::from(r) / 255.0),
+            linear(f32::from(g) / 255.0),
+            linear(f32::from(b) / 255.0),
+        );
+        let alpha = f32::from(a) / 255.0;
+        weighted += colour * alpha;
+        plain += colour;
+        alpha_sum += alpha;
+    }
+    let count = texels.len() as f32;
+    let colour = if alpha_sum > 1e-6 {
+        weighted / alpha_sum
+    } else {
+        plain / count
+    };
+    let coverage = effective_coverage(&texture.facts, alpha_sum / count);
+    Some((colour, coverage))
 }
 
 /// How opaque `facts` is for lightmap occlusion given the raw mean alpha of its
@@ -448,6 +550,9 @@ struct Facts {
     glow: Vec3,
     /// The mesh it belongs to, by its number in `Texels::names`.
     mesh: u32,
+    /// The prop it belongs to, by its number among `Texels::props`.
+    /// `None` for a room's or a placeable's.
+    prop: Option<u32>,
 }
 
 /// A placeable with a mesh the bake may light
@@ -666,6 +771,9 @@ struct Texels {
     /// How many new texels lie under the area's grass and on no drawn mesh
     /// (`grass_texels`).
     grass: usize,
+    /// The props and panels placed in the area by active mods, by name, each
+    /// with the box round its triangles (lowest and highest corner).
+    props: Vec<(String, Vec3, Vec3)>,
 }
 
 /// The box around every corner of `surfaces`.
@@ -693,6 +801,7 @@ fn bounds(surfaces: &[Surface]) -> (Vec3, Vec3) {
 fn texels(
     reader: &mut Reader,
     resolver: &Resolver,
+    level_data: &LevelData,
     area: &AreaIr,
     every_room: bool,
     occluders: &[&Still],
@@ -711,11 +820,13 @@ fn texels(
     // Each lightmap's surface in square metres and in stored texels, and the
     // triangles to give texels once its scale is known.
     let mut densities: Vec<(f32, f32)> = Vec::new();
-    #[allow(clippy::type_complexity)]
-    let mut pending: Vec<(usize, [Vec3; 3], [[f32; 2]; 3], Option<[Vec3; 3]>)> = Vec::new();
+    let mut pending: Vec<Waiting> = Vec::new();
     let mut surfaces: Vec<Surface> = Vec::new();
     let mut facts: Vec<Facts> = Vec::new();
     let mut names: Vec<String> = Vec::new();
+    // The room each room of the layout is, by its first lightmap's name
+    // (`room_of_name`).
+    let mut room_names: Vec<Option<String>> = vec![None; walkable.len()];
     let walkable_boxes: Vec<(Vec3, Vec3)> = objects
         .iter()
         .filter_map(|object| {
@@ -823,6 +934,9 @@ fn texels(
             let mesh_number = (names.len() - 1) as u32;
             let map = match mesh.lightmap.as_deref() {
                 Some(name) if mesh.uv2.len() == mesh.positions.len() => {
+                    if room_names[room].is_none() {
+                        room_names[room] = Some(room_of_name(&name.to_ascii_lowercase()));
+                    }
                     *map_of.entry(name.to_ascii_lowercase()).or_insert_with(|| {
                         let stored = read_stored(resolver, name)?;
                         claims.push(Vec::new());
@@ -870,6 +984,7 @@ fn texels(
                         uv: [a, b, c].map(|i| uv2(i).unwrap_or(Vec2::ZERO)),
                         glow: colour * glow,
                         mesh: mesh_number,
+                        prop: None,
                     });
                 }
                 let Some(map) = map else {
@@ -938,10 +1053,20 @@ fn texels(
                     uv: [Vec2::ZERO; 3],
                     glow: colour * glow,
                     mesh: mesh_number,
+                    prop: None,
                 });
             }
         }
     }
+    let props = prop_texels(
+        resolver,
+        level_data,
+        reader.module(),
+        (&placement, &room_names),
+        (&mut maps, &mut claims, &mut densities),
+        (&mut surfaces, &mut facts, &mut names),
+        &mut pending,
+    );
     // Each lightmap's scale, from how many metres its stored texel covers
     // (`scale_for`), and then its triangles' texels.
     for (map, stored) in maps.iter_mut().enumerate() {
@@ -979,7 +1104,184 @@ fn texels(
         unwalked,
         names,
         grass,
+        props,
     })
+}
+
+/// For each lightmap, the triangle each new texel belongs to.
+type Claims = Vec<Vec<Option<Claim>>>;
+
+/// One entry of `texels`'s list of triangles to give texels: the lightmap,
+/// the corners, their places on the lightmap and their normals.
+type Waiting = (usize, [Vec3; 3], [[f32; 2]; 3], Option<[Vec3; 3]>);
+
+/// Adds the props and panels of `module` from `level_data` to the bake: Jedi
+/// Academy props, KOTOR props and panels. Each one's triangles block rays, as
+/// a room's do, so it shades the rooms and the other props. Each gets a
+/// lightmap of its own, laid out as the game lays it out
+/// (`project_props::lay_out`), so the bake lights it as it lights a room.
+/// Its lightmap takes the level of the room it stands in: the room whose box
+/// with a walkable face holds it, else the room whose box is nearest.
+fn prop_texels(
+    resolver: &Resolver,
+    level_data: &LevelData,
+    module: &str,
+    (placement, room_names): (&Placement, &[Option<String>]),
+    (maps, claims, densities): (&mut Vec<Stored>, &mut Claims, &mut Vec<(f32, f32)>),
+    (surfaces, facts, names): (&mut Vec<Surface>, &mut Vec<Facts>, &mut Vec<String>),
+    pending: &mut Vec<Waiting>,
+) -> Vec<(String, Vec3, Vec3)> {
+    use kjk_game::project_props::{self, SceneProp};
+    let Some(area) = level_data.area(module) else {
+        return Vec::new();
+    };
+    let props: Vec<SceneProp<'_>> = area
+        .props
+        .iter()
+        .map(SceneProp::Prop)
+        .chain(area.panels.iter().map(SceneProp::Panel))
+        .collect();
+    if props.is_empty() {
+        return Vec::new();
+    }
+    let stack = if props.iter().any(|prop| prop.is_ja()) {
+        match level_data.ja_stack() {
+            Ok(stack) => Some(stack),
+            Err(why) => {
+                outln!("  the level's Jedi Academy props are not baked: {why}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let files = stack.as_deref().map(kjk_game::viewer_ja::Files::base);
+    let sources = project_props::Sources {
+        ja: files.as_ref(),
+        game: Some(resolver),
+    };
+    let mut models: BTreeMap<String, Result<project_props::PropModel, String>> = BTreeMap::new();
+    let mut means: HashMap<String, (Vec3, f32)> = HashMap::new();
+    let room_at = |at: [f32; 3]| -> Option<String> {
+        let inside = |b: &[f32; 6]| (0..3).all(|axis| at[axis] >= b[axis] && at[axis] <= b[axis + 3]);
+        let holding = (placement.walk_boxes.iter().enumerate())
+            .find(|(room, b)| b.is_some_and(|b| inside(&b)) && room_names[*room].is_some())
+            .map(|(room, _)| room);
+        let nearest = || {
+            (placement.boxes.iter().enumerate())
+                .filter(|(room, b)| b.is_some() && room_names[*room].is_some())
+                .min_by(|(_, a), (_, b)| {
+                    let away = |b: &Option<[f32; 6]>| {
+                        let b = b.unwrap_or([0.0; 6]);
+                        (0..3)
+                            .map(|axis| (at[axis] - (b[axis] + b[axis + 3]) / 2.0).powi(2))
+                            .sum::<f32>()
+                    };
+                    away(a).total_cmp(&away(b))
+                })
+                .map(|(room, _)| room)
+        };
+        holding.or_else(nearest).and_then(|room| room_names[room].clone())
+    };
+    let mut baked = Vec::new();
+    for prop in props {
+        let model = models
+            .entry(prop.key())
+            .or_insert_with(|| project_props::read_prop(sources, prop));
+        let model = match model {
+            Ok(model) => model,
+            Err(why) => {
+                outln!("  prop {} is not baked: {why}", prop.name());
+                continue;
+            }
+        };
+        let Some(room) = room_at(prop.position()) else {
+            outln!("  prop {} is not baked: it stands in no room", prop.name());
+            continue;
+        };
+        let mut made = project_props::placed(model, prop);
+        let name = project_props::baked_name(prop);
+        let side = project_props::lay_out(&mut made, &name);
+        let frame = kjk_game::scene::placement(&made);
+        maps.push(Stored {
+            name: name.clone(),
+            width: side,
+            height: side,
+            texels: vec![[0.0; 4]; side * side],
+            clamp: true,
+            scale: SCALE,
+            prop: Some(PropMap {
+                room,
+                line: project_props::baked_line(prop, &name),
+            }),
+        });
+        claims.push(Vec::new());
+        densities.push((0.0, 0.0));
+        let map = maps.len() - 1;
+        let number = baked.len() as u32;
+        let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for mesh in &made.ir.meshes {
+            names.push(format!(
+                "{} ({})",
+                prop.name(),
+                mesh.texture.as_deref().unwrap_or("no texture")
+            ));
+            let mesh_number = (names.len() - 1) as u32;
+            let (colour, coverage) = mesh.texture.as_deref().map_or((Vec3::splat(0.5), 1.0), |texture| {
+                *means.entry(texture.to_ascii_lowercase()).or_insert_with(|| {
+                    (model.textures.get(texture))
+                        .and_then(texture_mean)
+                        .unwrap_or((Vec3::splat(0.5), 1.0))
+                })
+            });
+            let opaque = coverage >= LAYER_ALPHA;
+            let corners = mesh.positions.as_chunks::<3>().0;
+            let normals = mesh.normals.as_chunks::<3>().0;
+            let places = mesh.uv2.as_chunks::<3>().0;
+            for ((corners, normals), uv) in corners.iter().zip(normals).zip(places) {
+                let [pa, pb, pc] = corners.map(|p| frame.transform_point3(Vec3::from_array(p)));
+                low = low.min(pa.min(pb).min(pc));
+                high = high.max(pa.max(pb).max(pc));
+                let front = (pb - pa).cross(pc - pa);
+                if front.length() < 1e-8 {
+                    continue;
+                }
+                let normal = front.normalize();
+                if opaque {
+                    surfaces.push(Surface {
+                        corners: [pa, pb, pc],
+                        uv: [Vec2::ZERO; 3],
+                        lightmap: None,
+                        texture: None,
+                        texture_uv: [Vec2::ZERO; 3],
+                        glow: Vec3::ZERO,
+                    });
+                    facts.push(Facts {
+                        normal,
+                        albedo: colour,
+                        map: Some(map),
+                        uv: uv.map(Vec2::from_array),
+                        glow: Vec3::ZERO,
+                        mesh: mesh_number,
+                        prop: Some(number),
+                    });
+                }
+                let stored = &maps[map];
+                let twice = (uv[1][0] - uv[0][0]) * (uv[2][1] - uv[0][1])
+                    - (uv[2][0] - uv[0][0]) * (uv[1][1] - uv[0][1]);
+                let density = &mut densities[map];
+                density.0 += front.length();
+                density.1 += twice.abs() * (stored.width * stored.height) as f32;
+                let shading = normals.map(|n| frame.transform_vector3(Vec3::from_array(n)).normalize_or_zero());
+                pending.push((map, [pa, pb, pc], *uv, Some(shading)));
+            }
+        }
+        baked.push((prop.name().to_string(), low, high));
+    }
+    if !baked.is_empty() {
+        outln!("  {} of the mod's props are baked", baked.len());
+    }
+    baked
 }
 
 /// Gives the new texels that the triangle `corners` covers on its lightmap

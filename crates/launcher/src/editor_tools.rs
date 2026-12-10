@@ -178,7 +178,10 @@ pub(crate) struct DetailBakeArgs {
 }
 
 /// Runs `kjk detail-bake`.
-pub(crate) fn detail_bake(args: DetailBakeArgs) -> ExitCode {
+pub(crate) fn detail_bake(
+    args: DetailBakeArgs,
+    profile: Option<&kjk_game::profile::LoadedProfile>,
+) -> ExitCode {
     let DetailBakeArgs {
         module,
         game,
@@ -205,7 +208,7 @@ pub(crate) fn detail_bake(args: DetailBakeArgs) -> ExitCode {
         out,
     } = args;
     if fingerprint || stamp.is_some() {
-        return detail_bake::fingerprint(&discover(), &module, game.as_deref(), stamp.as_deref());
+        return detail_bake::fingerprint(&discover(), &module, game.as_deref(), profile, stamp.as_deref());
     }
     let probe = match probe.as_deref().map(|text| {
         text.split_whitespace()
@@ -270,7 +273,15 @@ pub(crate) fn detail_bake(args: DetailBakeArgs) -> ExitCode {
         placeable_light,
         ambient_floor,
     };
-    detail_bake::run(&discover(), &module, game.as_deref(), &lights, &options, &out)
+    detail_bake::run(
+        &discover(),
+        &module,
+        game.as_deref(),
+        profile,
+        &lights,
+        &options,
+        &out,
+    )
 }
 
 /// The containment audit: where a player gets off the walkmesh by
