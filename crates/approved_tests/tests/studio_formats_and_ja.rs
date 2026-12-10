@@ -822,3 +822,65 @@ fn room_model_written_details() {
         [0, 0]
     );
 }
+
+/// The AABB tree of a turned walkmesh (`fmt_odyssey::bwm::Walkmesh::turned`,
+/// finding 39 of the PR #767 review, proposed 2026-12-10, awaiting
+/// approval), on trees the test makes over one face. No installs.
+///
+/// A chain of 100 boxes with the face's box at its end is made whole: the
+/// top box is the turned face's box. The boxes more than 64 down the chain
+/// used to keep their old places, and so did every box above them. A tree
+/// whose boxes are each other's children, a loop of a damaged file, is made
+/// too, and the walk ends.
+#[test]
+fn turned_walkmesh_boxes() {
+    use fmt_odyssey::bwm::{AabbEntry, WalkFace, Walkmesh};
+    let walkmesh = |aabb: Vec<AabbEntry>| Walkmesh {
+        area: true,
+        use_positions: [[0.0; 3]; 4],
+        position: [0.0; 3],
+        vertices: vec![[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 3.0, 0.0]],
+        faces: vec![WalkFace {
+            vertices: [0, 1, 2],
+            material: 4,
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.0,
+        }],
+        aabb,
+        adjacency: vec![[-1; 3]],
+        edges: Vec::new(),
+        perimeters: Vec::new(),
+        aabb_word: 0,
+    };
+    let entry = |face: i32, children: [u32; 2]| AabbEntry {
+        bounds: [0.0; 6],
+        face,
+        word: 0,
+        plane: 0,
+        children,
+    };
+    // A quarter of a turn round the zero point: (x, y) to (-y, x).
+    let turned = |aabb| walkmesh(aabb).turned([0.0; 3], [0.0; 3], (1.0, 0.0));
+    let face_box = [-3.0, 1.0, 0.0, 0.0, 2.0, 0.0];
+    let near = |a: [f32; 6], b: [f32; 6]| (0..6).all(|i| (a[i] - b[i]).abs() < 1e-5);
+
+    // Box i's children are box i + 1 twice, and box 100 is the face's.
+    let mut chain: Vec<AabbEntry> = (0..100u32).map(|i| entry(-1, [i + 1, i + 1])).collect();
+    chain.push(entry(0, [u32::MAX; 2]));
+    let made = turned(chain);
+    assert!(
+        near(made.aabb[0].bounds, face_box),
+        "{:?}",
+        made.aabb[0].bounds
+    );
+    assert!(made.aabb.iter().all(|entry| near(entry.bounds, face_box)));
+
+    // Boxes 0 and 1 are each other's children, and 1 also holds box 2,
+    // the face's.
+    let looped = turned(vec![
+        entry(-1, [1, 1]),
+        entry(-1, [0, 2]),
+        entry(0, [u32::MAX; 2]),
+    ]);
+    assert!(looped.aabb.iter().all(|entry| near(entry.bounds, face_box)));
+}

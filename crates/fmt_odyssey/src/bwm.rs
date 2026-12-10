@@ -316,62 +316,84 @@ impl Walkmesh {
             *transition = -1;
         }
         placed.aabb = self.aabb.clone();
-        let mut bounds: Vec<Option<[f32; 6]>> = vec![None; placed.aabb.len()];
-        for at in 0..placed.aabb.len() {
-            fit(&mut placed, &mut bounds, at, 0);
-        }
+        fit(&mut placed);
         placed
     }
 }
 
-/// Makes the AABB tree's box `at` round what it holds now: its face's
-/// corners, else its children's boxes. `done` keeps each box made, so a
-/// box shared or reached twice is made once.
-fn fit(
-    walkmesh: &mut Walkmesh,
-    done: &mut [Option<[f32; 6]>],
-    at: usize,
-    depth: usize,
-) -> [f32; 6] {
-    if let Some(made) = done[at] {
-        return made;
+/// Makes every box of the AABB tree round what it holds now: its face's
+/// corners, else its children's boxes. Each box is made once, after its
+/// children, in a walk that keeps its own stack, so a tree of any depth is
+/// made whole. A child that is one of the boxes still being made above it
+/// (a loop in a damaged tree) is left out of its parent's box. The walk
+/// used to stop 64 boxes down, and the boxes under that kept their old
+/// places.
+fn fit(walkmesh: &mut Walkmesh) {
+    #[derive(Clone, Copy)]
+    enum Fit {
+        New,
+        Open,
+        Made([f32; 6]),
     }
-    let mut made = walkmesh.aabb[at].bounds;
-    let entry = walkmesh.aabb[at];
-    let grow = |low: &mut [f32; 6], point: [f32; 3], first: &mut bool| {
-        for axis in 0..3 {
-            if *first {
-                low[axis] = point[axis];
-                low[axis + 3] = point[axis];
-            } else {
-                low[axis] = low[axis].min(point[axis]);
-                low[axis + 3] = low[axis + 3].max(point[axis]);
-            }
-        }
-        *first = false;
+    let len = walkmesh.aabb.len();
+    let mut boxes = vec![Fit::New; len];
+    // The face a box holds, when it names one the walkmesh has.
+    let face_of = |walkmesh: &Walkmesh, at: usize| {
+        usize::try_from(walkmesh.aabb[at].face)
+            .ok()
+            .and_then(|face| walkmesh.faces.get(face))
+            .copied()
     };
-    let mut first = true;
-    if let Some(face) = usize::try_from(entry.face)
-        .ok()
-        .and_then(|face| walkmesh.faces.get(face))
-        .copied()
-    {
-        for corner in face.vertices {
-            if let Some(&point) = walkmesh.vertices.get(corner as usize) {
-                grow(&mut made, point, &mut first);
+    for start in 0..len {
+        // Each entry is a box, and whether its children are made.
+        let mut stack = vec![(start, false)];
+        while let Some((at, children_made)) = stack.pop() {
+            if !children_made {
+                if !matches!(boxes[at], Fit::New) {
+                    continue;
+                }
+                boxes[at] = Fit::Open;
+                stack.push((at, true));
+                if face_of(walkmesh, at).is_none() {
+                    for child in walkmesh.aabb[at].children {
+                        let child = child as usize;
+                        if child < len && matches!(boxes[child], Fit::New) {
+                            stack.push((child, false));
+                        }
+                    }
+                }
+                continue;
             }
-        }
-    } else if depth < 64 {
-        for child in entry.children {
-            let child = child as usize;
-            if child < walkmesh.aabb.len() && child != at {
-                let low = fit(walkmesh, done, child, depth + 1);
-                grow(&mut made, [low[0], low[1], low[2]], &mut first);
-                grow(&mut made, [low[3], low[4], low[5]], &mut first);
+            let mut made = walkmesh.aabb[at].bounds;
+            let mut first = true;
+            let mut grow = |point: [f32; 3]| {
+                for axis in 0..3 {
+                    if first {
+                        made[axis] = point[axis];
+                        made[axis + 3] = point[axis];
+                    } else {
+                        made[axis] = made[axis].min(point[axis]);
+                        made[axis + 3] = made[axis + 3].max(point[axis]);
+                    }
+                }
+                first = false;
+            };
+            if let Some(face) = face_of(walkmesh, at) {
+                for corner in face.vertices {
+                    if let Some(&point) = walkmesh.vertices.get(corner as usize) {
+                        grow(point);
+                    }
+                }
+            } else {
+                for child in walkmesh.aabb[at].children {
+                    if let Some(Fit::Made(low)) = boxes.get(child as usize) {
+                        grow([low[0], low[1], low[2]]);
+                        grow([low[3], low[4], low[5]]);
+                    }
+                }
             }
+            walkmesh.aabb[at].bounds = made;
+            boxes[at] = Fit::Made(made);
         }
     }
-    walkmesh.aabb[at].bounds = made;
-    done[at] = Some(made);
-    made
 }
