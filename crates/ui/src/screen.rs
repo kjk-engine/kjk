@@ -100,6 +100,9 @@ pub trait Screen: Send + Sync {
     /// The pointer hovered cell `cell` of row `index` in a chain list without
     /// changing its chosen selection.
     fn hover_cell(&mut self, _list: &str, _index: usize, _cell: usize, _vm: &ViewModel) {}
+    /// A click on the minus arrow (`back`) or the plus arrow of the control
+    /// `tag`, whose state has arrows (`ControlState::arrows`).
+    fn arrow(&mut self, _tag: &str, _back: bool, _vm: &ViewModel, _out: &mut Vec<Intent>) {}
     /// A click, before the stack acts on it; true when the screen took it
     /// (a line that a click skips).
     fn clicked(&mut self, _vm: &ViewModel, _out: &mut Vec<Intent>) -> bool {
@@ -2606,8 +2609,18 @@ impl Entry {
                         row: None,
                     });
                     self.sound_click(gui, out);
-                    self.activate(gui, vm, out);
-                    self.double_click(gui, vm, &tag, out);
+                    // A control with arrows: a click on one steps back or
+                    // on, anywhere else presses it.
+                    let part = control
+                        .filter(|control| self.state(control, vm).arrows)
+                        .map_or(0, |control| crate::paint::button_arrow_at(control, at[0]));
+                    if part == 0 {
+                        self.activate(gui, vm, out);
+                        self.double_click(gui, vm, &tag, out);
+                    } else {
+                        self.screen
+                            .arrow(&tag, part == crate::paint::ROW_MINUS, vm, out);
+                    }
                 }
             }
         }

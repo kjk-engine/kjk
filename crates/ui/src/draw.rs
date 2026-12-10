@@ -492,10 +492,184 @@ pub const CORNER_NOTICES: &str = "display.corner_notices";
 /// to place it. `false` floats it over the target, as KOTOR 2 does.
 pub const TARGET_TOP: &str = "display.target_top";
 
+/// The settings of kjk's Reticle page (Interface, then Reticle): whether the
+/// crosshair shows while the character has its weapons away, a melee
+/// weapon readied, a blaster readied or aimed down its sights (the blaster's
+/// own reticle), a Force
+/// power under way, or a grenade readied. Each is `true` or `false`, and its
+/// default while unset (`RETICLES`). A medpac, a stim or an energy shield
+/// in use keeps the setting of what the character held when it was used.
+pub const RETICLE_AWAY: &str = "display.reticle.away";
+pub const RETICLE_MELEE: &str = "display.reticle.melee";
+pub const RETICLE_BLASTER: &str = "display.reticle.blaster";
+pub const RETICLE_BLASTER_ADS: &str = "display.reticle.blaster_ads";
+pub const RETICLE_FORCE: &str = "display.reticle.force";
+pub const RETICLE_GRENADE: &str = "display.reticle.grenade";
+
+/// The Reticle page's "First Person Reticle": while the camera looks through
+/// the character's own eyes (first person), the crosshair shows whatever is
+/// in hand, whatever the options above say (`RETICLES`). On unless its
+/// setting says `false`.
+pub const RETICLE_FIRST_PERSON: &str = "display.reticle.first_person";
+
+/// Whether "First Person Reticle" is on in `settings`: on unless set `false`.
+pub fn reticle_first_person(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(RETICLE_FIRST_PERSON).map(String::as_str) != Some("false")
+}
+
+/// The Reticle page's settings and their defaults, in the page's order: the
+/// crosshair shows with a blaster, aimed or not, or a grenade, and not
+/// otherwise.
+pub const RETICLES: [(&str, bool); 6] = [
+    (RETICLE_AWAY, false),
+    (RETICLE_MELEE, false),
+    (RETICLE_BLASTER, true),
+    (RETICLE_BLASTER_ADS, true),
+    (RETICLE_FORCE, false),
+    (RETICLE_GRENADE, true),
+];
+
+/// Whether the Reticle option `key` is on in `settings`: `true` or `false`
+/// as set, else its default (`RETICLES`).
+pub fn reticle_on(settings: &std::collections::BTreeMap<String, String>, key: &str) -> bool {
+    match settings.get(key).map(String::as_str) {
+        Some("true") => true,
+        Some("false") => false,
+        _ => RETICLES.iter().any(|(reticle, on)| *reticle == key && *on),
+    }
+}
+
+/// The setting of the camera page's "Low Health Vignette": `false` turns
+/// off the red vignette round the screen's edges at a quarter of the
+/// player's health or less (`game::low_health`). It is on unless the
+/// setting says `false`.
+pub const LOW_HEALTH_VIGNETTE: &str = "display.low_health_vignette";
+
+/// Whether "Low Health Vignette" is on in `settings`: on unless its setting
+/// says `false`.
+pub fn low_health_vignette(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(LOW_HEALTH_VIGNETTE).map(String::as_str) != Some("false")
+}
+
+/// The Health Screen Effects page's "Medpac and Stim Effect": a short cyan
+/// surge over the screen's edges when a medpac heals the player or its stim
+/// takes effect (`game::stim_fx`). On unless its setting says `false`.
+pub const STIM_EFFECT: &str = "display.stim_effect";
+
+/// Whether "Medpac and Stim Effect" is on in `settings`: on unless its
+/// setting says `false`.
+pub fn stim_effect(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(STIM_EFFECT).map(String::as_str) != Some("false")
+}
+
+/// The Health Screen Effects page's "Force Vignette": a slow cyan-blue
+/// swell at the screen's edges when a Force Heal lands on the player, or
+/// when the player casts a Force power on itself (`game::stim_fx`). On
+/// unless its setting says `false`. Its key keeps the name it had when the
+/// toggle was "Force Heal Effect", so a choice saved then still holds.
+pub const FORCE_VIGNETTE: &str = "display.force_heal_effect";
+
+/// Whether "Force Vignette" is on in `settings`: on unless its setting
+/// says `false`.
+pub fn force_vignette(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(FORCE_VIGNETTE).map(String::as_str) != Some("false")
+}
+
+/// The setting of kjk's Reticle option "Reticle on enemies":
+/// `true` draws the reticle round a hostile target too, in the games' red
+/// (`screens::hud::interaction_reticle_texture`). `false` draws it only
+/// round what the player may use or talk to. It is off unless set.
+pub const ENEMY_RETICLE: &str = "display.enemy_reticle";
+
+/// The setting of kjk's Reticle option "Enemy reticle style": `vanilla`
+/// (the games' combat reticle, also while unset), `glow` (Glow Outline: a thin red
+/// glow round the enemy's outline in the reticle's place, `game::target_glow`) or `dot` (the crosshair's dot on the enemy's chest,
+/// with a thin white glow round the dot). It sets how the interaction
+/// reticle round a hostile target is drawn, whether "Interaction reticle on
+/// enemies" or lock-on shows it.
+pub const ENEMY_RETICLE_STYLE: &str = "display.enemy_reticle_style";
+
+/// The setting of kjk's Reticle option "Lock-on reticle style": how the
+/// reticle on the enemy locked onto is drawn (`game::lock_on`): `vanilla`
+/// (the combat reticle), `glow` (Glow Outline) or `dot` (also while unset),
+/// as `ENEMY_RETICLE_STYLE` describes them.
+pub const LOCK_RETICLE_STYLE: &str = "display.lock_reticle_style";
+
+/// The lock-on reticle's style in `settings` (`LOCK_RETICLE_STYLE`): Dot
+/// unless it says otherwise.
+pub fn lock_reticle_style(
+    settings: &std::collections::BTreeMap<String, String>,
+) -> crate::vm::ReticleStyle {
+    match settings.get(LOCK_RETICLE_STYLE).map(String::as_str) {
+        Some("vanilla") => crate::vm::ReticleStyle::Vanilla,
+        Some("glow") => crate::vm::ReticleStyle::Glow,
+        _ => crate::vm::ReticleStyle::Dot,
+    }
+}
+
+/// The enemy reticle's style in `settings` (`ENEMY_RETICLE_STYLE`).
+pub fn enemy_reticle_style(
+    settings: &std::collections::BTreeMap<String, String>,
+) -> crate::vm::ReticleStyle {
+    match settings.get(ENEMY_RETICLE_STYLE).map(String::as_str) {
+        Some("glow") => crate::vm::ReticleStyle::Glow,
+        Some("dot") => crate::vm::ReticleStyle::Dot,
+        _ => crate::vm::ReticleStyle::Vanilla,
+    }
+}
+
+/// The setting of kjk's Reticle option "Interaction reticle on
+/// non-enemies": `false` takes the reticle away from every target that is
+/// not hostile (a door, a container, a corpse, a character the player may
+/// talk to). It is on unless the setting says `false`
+/// (`interact_reticle`), as the reticle is the games' own.
+pub const INTERACT_RETICLE: &str = "display.interact_reticle";
+
+/// Whether "Interaction reticle on non-enemies" is on in `settings`: on
+/// unless its setting says `false`.
+pub fn interact_reticle(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(INTERACT_RETICLE).map(String::as_str) != Some("false")
+}
+
+/// The setting of kjk's Reticle Settings option "Interaction Stepping".
+/// `false` turns off stepping from the target to the other objects in
+/// reach with Swap to previous and next interaction and the mouse wheel.
+/// The keys then only move through the target's own interactions, as they
+/// do on `main`. It is on unless the setting says `false`
+/// (`interaction_stepping`).
+pub const INTERACTION_STEPPING: &str = "display.interaction_stepping";
+
+/// Whether "Interaction Stepping" is on in `settings`: on unless its
+/// setting says `false`.
+pub fn interaction_stepping(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(INTERACTION_STEPPING).map(String::as_str) != Some("false")
+}
+
+/// The setting of kjk's Reticle option "Non-enemy reticle style": `vanilla`
+/// (the games' own reticle, also while unset) or `glow` (a thin glow in the
+/// interface colour round the outline of a target that is not hostile, in
+/// the reticle's place, `game::target_glow`).
+pub const INTERACT_RETICLE_STYLE: &str = "display.interact_reticle_style";
+
+/// Whether "Non-enemy reticle style" is Vanilla in `settings`: it is
+/// unless its setting says `glow`.
+pub fn vanilla_reticle(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(INTERACT_RETICLE_STYLE).map(String::as_str) != Some("glow")
+}
+
+/// Whether "Non-enemy reticle style" is Dot in `settings`: a white dot on the
+/// target in the reticle's place.
+pub fn interact_dot(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(INTERACT_RETICLE_STYLE).map(String::as_str) == Some("dot")
+}
+
 /// Whether kjk's own Interface option `key` is on in `settings`. Each one is
 /// off unless its setting says `true`, so that an unset setting behaves as
-/// KOTOR 2 does. kjk's settings file starts with all of them on
-/// (`settings::DEFAULTS` in the game), as they suit its real-time play.
+/// KOTOR 2 does. kjk's settings file starts with all of them on but
+/// `ENEMY_RETICLE` (`settings::DEFAULTS` in the
+/// game), as it suits its real-time play. `INTERACT_RETICLE`
+/// and `INTERACTION_STEPPING` are read the other way (`interact_reticle`,
+/// `interaction_stepping`).
 pub fn kjk_option(settings: &std::collections::BTreeMap<String, String>, key: &str) -> bool {
     settings.get(key).map(String::as_str) == Some("true")
 }

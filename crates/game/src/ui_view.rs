@@ -131,7 +131,8 @@ pub struct Ui {
 struct Floating {
     /// The window `step` laid the frame's layers out in.
     window: (f32, f32),
-    /// The floating target block as last placed, while there is one.
+    /// The floating target block and the reticle round the target, as last
+    /// placed, while either shows.
     block: Option<DrawList>,
     /// The floating words as last placed, while there are any.
     words: Option<DrawList>,
@@ -717,10 +718,11 @@ fn requests(
         Option<ResMut<crate::camera_tune::Orbit>>,
         Option<ResMut<crate::progress::Told>>,
     ),
-    (mut world_pad, mut power_wheel, mut photo): (
+    (mut world_pad, mut power_wheel, mut photo, mut stim): (
         ResMut<crate::pad::ScriptedPad>,
         ResMut<crate::wheel_view::Wheel>,
         Option<ResMut<crate::photo_mode::PhotoMode>>,
+        Option<ResMut<crate::stim_fx::StimFx>>,
     ),
     (mut overlay, mut console_log, mut lines, mut report): (
         Option<ResMut<crate::console_view::Overlay>>,
@@ -780,7 +782,7 @@ fn requests(
                 Err(_) => warn!(target: "console", "ui double: {row} is not a row's number"),
             },
             ["close"] => ui.stack.pop(),
-            ["key" | "wheel" | "look", ..] => {
+            ["key" | "wheel" | "look" | "stick", ..] => {
                 if !picking.script(&words) {
                     warn!(target: "console", "ui: {words:?} is no key, wheel or look request");
                 }
@@ -788,6 +790,11 @@ fn requests(
             ["powerwheel", ..] => {
                 if !power_wheel.script(&words) {
                     warn!(target: "console", "ui: {words:?} is no power wheel request");
+                }
+            }
+            ["stim", what @ ..] => {
+                if !stim.as_deref_mut().is_some_and(|stim| stim.script(what)) {
+                    warn!(target: "console", "ui stim: {what:?} is no medpac and stim effect request");
                 }
             }
             ["camera", what @ ..] => {
@@ -1423,8 +1430,9 @@ fn float_layers(mut ui: ResMut<Ui>) {
     if let Some(at) = ui.floating.block_at {
         // Called once a frame, which `hud::FloatHold` counts on.
         let pointer = ui.float_pointer;
-        let block = over_parts(ui)
-            .and_then(|(over, mut frame)| over.hud.target_block(&mut frame, window, pointer));
+        let (block, floating) = over_parts(ui)
+            .map(|(over, mut frame)| over.hud.target_overlay(&mut frame, window, pointer))
+            .unwrap_or((None, false));
         let hud_idx = ui
             .layer_roles
             .iter()
@@ -1438,7 +1446,7 @@ fn float_layers(mut ui: ResMut<Ui>) {
             hud.quads.splice(at..at + was, quads);
             ui.floating.changed = true;
         }
-        if block.is_some() {
+        if floating {
             ui.floating.point = ui.vm.target.as_ref().and_then(|target| target.point);
         }
         ui.floating.block = block;

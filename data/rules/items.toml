@@ -10,8 +10,9 @@ the items that slain creatures leave behind.
 [using]
 title = "Using Items in Combat"
 summary = """
-Use from the action bar or power wheel. The item is consumed when you start
-and takes effect when finished; moving or taking a hit does not interrupt
+Use from the action bar or power wheel. The item is consumed when you start;
+an injected item takes effect as the injector reaches the thigh
+({items.using.impact_ms:s} in), anything else when finished; moving or taking a hit does not interrupt
 it, but being stunned, choked, knocked down, or downed does.
 """
 detail = """
@@ -65,6 +66,17 @@ summary = "Takes {items.using.use_ms:s} to activate."
 source = "spells.2da (K1 and TSL): every item row's conjtime 170 + casttime 1330, its impact script run at the cast's end"
 see = "sim::combat::items::USE_MS"
 applies = ["kind:shield", "kind:stim", "kind:antidote"]
+
+[using.impact_ms]
+name = "Injection Impact"
+type = "u64"
+value = 640
+unit = "ms"
+range = [0, 10000]
+summary = "A medpac, stim or antidote takes effect {items.using.impact_ms:s} into its use, the moment the hand drives the injector into the thigh; the rest of the use is the arm coming back."
+source = "ours: the `inject` clip's hand stops on the thigh 0.64 s in, on K1's and TSL's male and female bodies alike (`pmbal`, `pfbal`, `pmbam`, `pfbam`); a use shorter than that lasts until it"
+see = "sim::combat::items::impact_ms"
+applies = ["kind:medpac", "kind:repairkit", "kind:stim", "kind:antidote"]
 
 [medpacs]
 title = "Medpacs"

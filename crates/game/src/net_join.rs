@@ -576,6 +576,7 @@ pub fn install(
         .then(|| std::fs::File::create(folder.join("rebuilt.txt")).ok())
         .flatten()
         .map(std::io::BufWriter::new);
+    app.insert_resource(crate::sim_host::LiveRules(joining.client().rules()));
     // Until the host's snapshots come, the stage's own start is shown.
     let first = Presented::new(start);
     let mut states = States::default();
@@ -1023,7 +1024,8 @@ pub(crate) fn advance(
 
     // The player's command for the ticks this frame predicts: held, as the
     // host's, while a movie the host plays for everyone is up.
-    let Read { actions, turn } = input.read(own.presented.current(), joined.joining.seat);
+    let Read { actions, turn } =
+        input.read(own.presented.current(), joined.joining.seat, joined.look);
     let autopilot_active = autopilot.as_ref().is_some_and(|p| p.command.is_some());
     let is_steer_protected = crate::sim_host::steer_protected(
         input.photo().is_some(),

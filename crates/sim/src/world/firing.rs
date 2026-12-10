@@ -160,7 +160,7 @@ pub(super) fn fire(
             fighter,
             &sheet,
             held_buttons,
-            clock.time_ms,
+            (clock.time_ms, u64::from(clock.msec)),
             authority,
             scripted,
             rulebook,

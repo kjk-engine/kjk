@@ -495,7 +495,7 @@ enum Command {
     },
     /// Play: a KOTOR character on a stage, moving as a JA player,
     /// with JA's third-person camera. Mouse to look, WASD to move, space to
-    /// jump, C or Ctrl to crouch (while running: roll), Shift to walk, E to
+    /// jump, C to crouch (while running: roll), Shift to walk, E to
     /// use (open a door), the left button to attack, the right one for the
     /// weapon's other mode (a blaster's feat special), ] and [ to pick the
     /// hand, L to cycle the saber style, 1 to 9 and 0 to use the ten slots of the
@@ -945,7 +945,10 @@ pub fn run() -> ExitCode {
         } {
             Ok(loaded) => {
                 if let Some(clip) = loaded.models.first().and_then(|model| model.clip.as_ref()) {
-                    eprintln!("clip {} is {:.2} s long", clip.name, clip.length);
+                    eprintln!(
+                        "clip {} is {:.2} s long, its events {:?}",
+                        clip.name, clip.length, clip.events
+                    );
                 }
                 play(
                     cmds.as_deref().unwrap_or(""),

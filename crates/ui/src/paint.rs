@@ -282,6 +282,38 @@ fn arrow_rects(row: &Control) -> [[f32; 4]; 2] {
     [[l, top, side, side], [l + w - side, top, side, side]]
 }
 
+/// A framed button's arrow as a share of its height, and how far in from
+/// its ends the arrows stand: inside the frame, clear of its edge.
+const BUTTON_ARROW: f32 = 0.6;
+const BUTTON_ARROW_IN: f32 = 0.25;
+
+/// Where a button's minus and plus arrows are drawn (`ControlState::arrows`):
+/// squares inside its frame at its left and right ends, centred on its
+/// height.
+fn button_arrow_rects(button: &Control) -> [[f32; 4]; 2] {
+    let [l, t, w, h] = rect_of(button);
+    let side = h * BUTTON_ARROW;
+    let (top, inset) = (t + (h - side) / 2.0, h * BUTTON_ARROW_IN);
+    [
+        [l + inset, top, side, side],
+        [l + w - inset - side, top, side, side],
+    ]
+}
+
+/// The part of a button with arrows under `x` (layout pixels): `ROW_MINUS`
+/// from its left end to past its minus arrow, `ROW_PLUS` likewise at its
+/// right, or 0 for the rest of the button.
+pub fn button_arrow_at(button: &Control, x: f32) -> usize {
+    let [minus, plus] = button_arrow_rects(button);
+    if x <= minus[0] + minus[2] {
+        ROW_MINUS
+    } else if x >= plus[0] {
+        ROW_PLUS
+    } else {
+        0
+    }
+}
+
 /// The part of a row with arrows under `x` (layout pixels): `ROW_MINUS`,
 /// `ROW_PLUS`, or 0 for the rest of the row.
 pub fn arrow_at(proto: &Control, x: f32) -> usize {
@@ -419,6 +451,10 @@ pub struct ControlState {
     pub fill: Option<String>,
     /// A progress bar's or slider's share, 0 to 1.
     pub value: Option<f32>,
+    /// KOTOR 2's minus and plus arrows at the control's ends, as a stepped
+    /// list row has them (`arrow_rects`); a click on one steps back or on
+    /// (`Screen::arrow`).
+    pub arrows: bool,
     pub list: Option<ListView>,
     /// A 3D view over the control's fill (the game renders it).
     pub scene: Option<crate::vm::SceneView>,
@@ -1317,6 +1353,22 @@ impl<'a> Painter<'a> {
         }
         let bus = self.bus;
         crate::components::paint_with_bus(control, state, bus, self, out);
+        if state.arrows {
+            // As a stepped row's: KOTOR 2's arrow colour, lit and greyed as
+            // the control.
+            let tint = if state.focused || state.hovered || state.look.greyed {
+                self.text_color(control, state, None)
+            } else {
+                rgba(self.interface_colour(), 1.0)
+            };
+            let arrows = [
+                self.textures.tokens().texture("arrow-minus").to_string(),
+                self.textures.tokens().texture("arrow-plus").to_string(),
+            ];
+            for (name, rect) in arrows.iter().zip(button_arrow_rects(control)) {
+                self.image(self.source, name, rect, tint, out);
+            }
+        }
         if control.kind != Kind::ListBox
             && let Some(text) = &control.text
         {

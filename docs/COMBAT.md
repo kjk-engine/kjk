@@ -1302,8 +1302,7 @@ rig's `Aim` with `Stowed`). Who says what is out (`combat::Sheath`):
   attack keeps it drawn. A change of weapons keeps it drawn. Drawing a
   weapon does not end Stealth Mode. The draw ends in four ways. The player
   presses the key again, which puts the weapon away. A conversation
-  begins, which hands the weapon back to the game's rule (**Fight**), and
-  that rule puts it away. The player restrict mode holds, which puts the
+  begins, which puts the weapon away (**Holstering**). The player restrict mode holds, which puts the
   weapon away (**Holstering**). The key draws nothing during a
   conversation or the player restrict mode. No player controls the body
   any more, which hands the weapon back to **Fight**. A companion whose
@@ -1331,8 +1330,14 @@ rig's `Aim` with `Stowed`). Who says what is out (`combat::Sheath`):
   no conversation has it any more. A scene's blows light it as a fight.
 
 In a conversation a party member with no fight of its own (no target, no fake
-combat, no script's blow to deal) puts its blade away as the talk begins and
-draws none (`Arms::at_rest`); its 8 s run on untouched. The exe has no such
+combat, no script's blow to deal) puts its weapon away as the talk begins and
+draws none (`Arms::at_rest`): a blade to its sheath, and a blaster or any
+weapon the 8 s rule still holds out to its holster (**Holstering**), so it
+stands in the conversation's pose rather than holding a weapon ready. Its
+8 s run on untouched. A readied grenade is put away too
+(`world::movement::ready_grenades`). Probes: `kjk sim probes --only scene`
+(`party_sheathes_in_talk`, `drawn_put_away_in_talk`,
+`fought_put_away_in_talk`). The exe has no such
 rule; the owner asked for it after the cutscene reel. A weapon a script puts
 in a party member's hand during such a conversation stays out until the
 conversation ends (`Sheath::Lit`), as Dantooine's training spar has the

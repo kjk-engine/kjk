@@ -86,6 +86,7 @@ const PROBES: &[Probe] = &[
     ("party_sheathes_in_talk", party_sheathes_in_talk),
     ("equipped_in_talk_stays_out", equipped_in_talk_stays_out),
     ("drawn_put_away_in_talk", drawn_put_away_in_talk),
+    ("fought_put_away_in_talk", fought_put_away_in_talk),
     ("conversed_owns", conversed_owns),
     ("script_talk_starts_in_place", script_talk_starts_in_place),
     ("tsl_converse_clears_caller", tsl_converse_clears_caller),
@@ -3431,6 +3432,48 @@ fn drawn_put_away_in_talk() -> Found {
     check(
         drawn == Some((crate::combat::Sheath::Drawn, false)) && away(talking) && away(after),
         format!("drawn {drawn:?}, in the conversation {talking:?}, after it {after:?}"),
+    )
+}
+
+/// The player's blaster is out because it fought a moment ago (the game's
+/// rule, `Sheath::Fight`, within `COMBAT_MS` of its last blow), and a party
+/// conversation begins: the weapon is put away for the conversation
+/// (`Sheath::Holstering`), so the player stands in the conversation's pose
+/// rather than holding the blaster ready. Looked at 0.5 s before the
+/// conversation and 1 s into it.
+fn fought_put_away_in_talk() -> Found {
+    let (mut ground, _) = jedi_companion()?;
+    let host = ground.body(0)?;
+    let now = ground.last.time_ms;
+    ground.fighter(host, |fighter| {
+        fighter.sheath = crate::combat::Sheath::Fight;
+        fighter.combat_until = now + COMBAT_HELD_MS;
+    });
+    let away = |ground: &mut Ground| {
+        let at = ground.last.time_ms;
+        ground.fighter(host, |fighter| fighter.weapon_away(at))
+    };
+    ground.idle(500);
+    let fighting = away(&mut ground);
+    ground.cutscene()?;
+    ground.idle(1000);
+    let talking = away(&mut ground);
+    // The conversation over, the weapon is under the game's rule again, not
+    // held in its holster: a fight that starts draws it.
+    ground.goodbye()?;
+    let sheath = ground.fighter(host, |fighter| fighter.sheath);
+    let resumed = ground.last.time_ms + COMBAT_HELD_MS;
+    ground.fighter(host, |fighter| fighter.combat_until = resumed);
+    ground.idle(500);
+    let fought_again = away(&mut ground);
+    check(
+        fighting == Some(false)
+            && talking == Some(true)
+            && sheath == Some(crate::combat::Sheath::Fight)
+            && fought_again == Some(false),
+        format!(
+            "away while it fought {fighting:?}, away in the conversation {talking:?}, \n             sheath after it {sheath:?}, away when a fight starts again {fought_again:?}"
+        ),
     )
 }
 

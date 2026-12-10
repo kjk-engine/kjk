@@ -430,7 +430,7 @@ fn talk_keys() -> Result<String, String> {
     let on = Taken::Talk.with_photo(true);
     let all = on == Taken::Photo
         && on.keeps_pad(Action::Jump)
-        && open_keys(on, KeyMap::defaults()) == Some(u64::MAX)
+        && open_keys(on, KeyMap::defaults()) == Some(crate::pad::Bits::MAX)
         && Taken::Screens.with_photo(true) == Taken::Screens;
     check(
         key && pad && all,
