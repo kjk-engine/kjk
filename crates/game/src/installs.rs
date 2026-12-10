@@ -630,9 +630,10 @@ fn materialize_profile_records(
     }
     let mut has_content = false;
     for solved in solved_mods {
-        has_content |= solved.root.join("records").is_dir()
-            || solved.root.join("text").is_dir()
-            || !record::mod_scripts(&solved.root, game)?.is_empty();
+        let source = record::ModSource::open(&solved.root)?;
+        has_content |= !source.list_subdir("records", "")?.is_empty()
+            || !source.list_subdir("text", "")?.is_empty()
+            || !record::mod_scripts_in(&source, game)?.is_empty();
     }
     if !has_content {
         return Ok((None, reusable_pre_base));

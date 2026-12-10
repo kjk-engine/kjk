@@ -68,6 +68,13 @@ impl Drop for Scratch {
 
 /// The smallest TSL install that opens (`phase3_handshake`'s fixture).
 fn install(scratch: &Scratch) -> PathBuf {
+    install_of(scratch, Game::Kotor2)
+}
+
+/// The smallest install of `game` that opens, in the scratch folder `game`.
+/// A KOTOR 2 install has a `streamvoice` folder, and a KOTOR 1 install has
+/// none.
+fn install_of(scratch: &Scratch, game: Game) -> PathBuf {
     let mut key = vec![0u8; 64];
     key[..8].copy_from_slice(b"KEY V1  ");
     key[16..20].copy_from_slice(&64u32.to_le_bytes());
@@ -86,17 +93,34 @@ fn install(scratch: &Scratch) -> PathBuf {
     }
     .write()
     .unwrap();
-    scratch.folder(
-        "game",
-        &[
-            ("chitin.key", &key),
-            ("dialog.tlk", &talk),
-            ("data/models.bif", b"BIFFV1  "),
-            ("modules/001ebo.rim", b"RIM V1.0"),
-            ("override/base.2da", b"2DA V2.0\n"),
+    let mut files: Vec<(&str, &[u8])> = vec![
+        ("chitin.key", &key),
+        ("dialog.tlk", &talk),
+        ("data/models.bif", b"BIFFV1  "),
+        ("override/base.2da", b"2DA V2.0\n"),
+    ];
+    files.extend(match game {
+        Game::Kotor2 => [
+            ("modules/001ebo.rim", &b"RIM V1.0"[..]),
             ("streamvoice/placeholder.wav", b"RIFF"),
         ],
-    )
+        _ => [
+            ("modules/end_m01aa.rim", &b"RIM V1.0"[..]),
+            ("streamwaves/placeholder.wav", b"RIFF"),
+        ],
+    });
+    scratch.folder("game", &files)
+}
+
+/// A discovery that finds only the install at `root`, as `game`.
+#[cfg(feature = "rig")]
+fn discovery_of(game: Game, root: &Path) -> vfs::Discovery {
+    let var = match game {
+        Game::Kotor2 => "KJK_KOTOR2",
+        _ => "KJK_KOTOR1",
+    };
+    let root = root.to_string_lossy().into_owned();
+    vfs::discover(|name| (name == var).then(|| root.clone()))
 }
 
 /// A mod that changes the simulation: a table in `override/`.
@@ -297,9 +321,11 @@ fn golden_mount_digests() {
 }
 
 /// The digests of an opened install (`Install::sim_profile_digest` and
-/// `Install::full_profile_digest`) for each golden profile that opens. On
-/// the base, an install with a packed mod among its layers does not open
-/// (M2a task 2), so the archive cases are not here yet.
+/// `Install::full_profile_digest`) for each golden profile. On the base, an
+/// install with a packed mod among its layers did not open (M2a task 2).
+/// The archive cases were recorded right after that fix, before any other
+/// change. The case `sim_archive/sim` changes in task 6, as in
+/// `GOLDEN_MOUNT`.
 #[cfg(feature = "rig")]
 const GOLDEN_INSTALL: &[(&str, &str)] = &[
     ("no_mods/sim", "none"),
@@ -317,6 +343,19 @@ const GOLDEN_INSTALL: &[(&str, &str)] = &[
         "client_folder/full",
         "f08333d5789d46fc25ae5749c2323f4e506dbb134a8410cd7d02de1aeaec9e54",
     ),
+    ("client_archive/sim", "none"),
+    (
+        "client_archive/full",
+        "ccacca8c492802ba614e6c6d5006e477758f27007e2f22ae3d79639df2454615",
+    ),
+    (
+        "sim_archive/sim",
+        "88848b95b43bb76d3c4f6123f4f6dc61e37dc83df74f6307d373a8938b6f63cf",
+    ),
+    (
+        "sim_archive/full",
+        "3722c59a9f7417cf6bdd1155ada739e12e4f87faf20c3f85cb4dbfb413e8eef1",
+    ),
 ];
 
 /// The golden profiles opened as an install of the smallest TSL game.
@@ -327,16 +366,10 @@ fn golden_install_digests() {
     use kjk_game::profile::LoadedProfile;
 
     let scratch = Scratch::new("golden-install");
-    let game_root = install(&scratch);
-    let discovery = vfs::discover(|var| {
-        (var == "KJK_KOTOR2").then(|| game_root.to_string_lossy().into_owned())
-    });
+    let discovery = discovery_of(Game::Kotor2, &install(&scratch));
     let store = store::Store::at(scratch.path().join("store"));
     let mut actual = Vec::new();
     for (name, mods) in golden_profiles(&scratch) {
-        if mods.iter().any(|(_, kind, _)| *kind == LayerKind::KjkMod) {
-            continue;
-        }
         let loaded =
             LoadedProfile::from_profile(profile(&layers(&mods)), Some(scratch.path())).unwrap();
         let install =
@@ -345,4 +378,35 @@ fn golden_install_digests() {
         actual.push((format!("{name}/full"), hex(install.full_profile_digest())));
     }
     assert_golden(GOLDEN_INSTALL, &actual);
+}
+
+/// A KOTOR 1 install opens through `installs::open_with_profile` with a
+/// packed mod (`.kjkmod`) among its layers. Before M2a, listing the mod's
+/// scripts read the archive's path as a folder, and the open failed.
+#[cfg(feature = "rig")]
+#[test]
+fn install_opens_with_a_packed_mod() {
+    use kjk_game::installs::open_with_profile;
+    use kjk_game::profile::LoadedProfile;
+
+    let scratch = Scratch::new("packed-open");
+    let discovery = discovery_of(Game::Kotor1, &install_of(&scratch, Game::Kotor1));
+    let manifest = String::from_utf8(SIM_MOD.to_vec())
+        .unwrap()
+        .replace("\"tsl\"", "\"k1\"");
+    scratch.archive(
+        "k1-pack",
+        &[
+            ("mod.toml", manifest.as_bytes()),
+            ("override/k1_table.2da", b"2DA V2.0\n"),
+        ],
+    );
+    let mut layers = profile(&[("k1-pack", LayerKind::KjkMod, Path::new("k1-pack.kjkmod"))]);
+    layers.game = Game::Kotor1;
+    let loaded = LoadedProfile::from_profile(layers, Some(scratch.path())).unwrap();
+    let install = open_with_profile(&discovery, Game::Kotor1, &loaded, None).unwrap();
+    assert!(
+        install.sim_profile_digest().is_some(),
+        "the packed mod's table changes the simulation"
+    );
 }

@@ -46,7 +46,10 @@ pub use pkg::ModSource;
 pub use powers::{
     PowerShape, mod_power_shapes, parse_power_toml, power_files, power_shapes_digest,
 };
-pub use scripts::{Compiler, ModScript, compile_mod_scripts, is_entry, mod_scripts, row_names};
+pub use scripts::{
+    Compiler, ModScript, ScriptFile, compile_mod_scripts, is_entry, mod_scripts, mod_scripts_in,
+    row_names,
+};
 pub use solver::{ModEntry, SolveError, SolvedMod, SolvedOrder, solve_order};
 pub use styles::{
     BASE_STYLES, PERMILLE_RANGE, SaberStyle, mod_saber_styles, parse_style_toml,
