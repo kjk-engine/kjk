@@ -981,8 +981,10 @@ enum Reshape {
 /// "Use Default Camera Settings" button above their sliders and their
 /// preset under them. The gameplay page's ways to the camera page and to
 /// the sabers' page are framed buttons, as Mouse Settings is, not check
-/// boxes.
-const RESHAPED: [(&str, Reshape); 30] = [
+/// boxes. Its Invert camera box is hidden (the Mouse Settings page has it),
+/// and its Controller Settings button stands outside the box, under Mouse
+/// Settings.
+const RESHAPED: [(&str, Reshape); 40] = [
     ("options", Reshape::Below("BTN_SOUND", INTERFACE_BUTTON)),
     (
         "options_camera",
@@ -1049,6 +1051,47 @@ const RESHAPED: [(&str, Reshape); 30] = [
         Reshape::Like("CB_REVERSE_INGAME", "BTN_MOUSE"),
     ),
     ("options_gameplay", Reshape::Like("CB_REVERSE", "BTN_MOUSE")),
+    // The rows under the hidden Invert camera move up into its place, and
+    // all of them into the Controller button's.
+    (
+        "options_gameplay",
+        Reshape::Raise(GAMEPLAY_UNDER_INVERT, "CB_INVERTCAM"),
+    ),
+    (
+        "options_gameplay",
+        Reshape::Raise(GAMEPLAY_ROWS, "BTN_DIFFICULTY"),
+    ),
+    // The box gives up a button's room, and Controller Settings stands
+    // between Mouse Settings and Key Mapping, framed as they are.
+    (
+        "options_gameplay",
+        Reshape::Shorter("LBL_BAR4", "BTN_MOUSE"),
+    ),
+    (
+        "options_gameplay",
+        Reshape::Like("BTN_DIFFICULTY", "BTN_MOUSE"),
+    ),
+    (
+        "options_gameplay",
+        Reshape::Tall(&["BTN_DIFFICULTY"], "BTN_MOUSE"),
+    ),
+    // Controller Settings takes Mouse Settings' place, as wide as it, and
+    // Mouse Settings moves up under the box: the three keep the layout's own
+    // pitch, and Key Mapping stays where it was.
+    (
+        "options_gameplay",
+        Reshape::Under("BTN_DIFFICULTY", "BTN_MOUSE"),
+    ),
+    (
+        "options_gameplay",
+        Reshape::Raise(&["BTN_DIFFICULTY"], "BTN_MOUSE"),
+    ),
+    ("options_gameplay", Reshape::Under("BTN_MOUSE", "LBL_BAR4")),
+    ("options_gameplay", Reshape::Unlinked),
+    // The layout's focus links still lead to the unused box's old place:
+    // the focus moves to the nearest control instead, so Down from Invert
+    // look reaches Close and Default.
+    ("options_mouse", Reshape::Unlinked),
     (
         "options_controller",
         Reshape::Lower(CONTROLLER_BOXES, "BTN_RESOLUTION"),
@@ -1082,6 +1125,22 @@ const RESHAPED: [(&str, Reshape); 30] = [
         Reshape::Stack(("BTN_RESOLUTION", "LBL_BAR4"), &["BTN_CURVE"]),
     ),
     ("options_controller", Reshape::Unlinked),
+];
+
+/// The gameplay page's rows under its hidden Invert camera box.
+const GAMEPLAY_UNDER_INVERT: &[&str] = &[
+    "CB_AUTOSAVE",
+    "CB_REVERSE_INGAME",
+    "CB_REVERSE",
+    "CB_DISABLEMOVE",
+];
+/// The gameplay page's rows left in its box, from the top.
+const GAMEPLAY_ROWS: &[&str] = &[
+    "CB_LEVELUP",
+    "CB_AUTOSAVE",
+    "CB_REVERSE_INGAME",
+    "CB_REVERSE",
+    "CB_DISABLEMOVE",
 ];
 
 /// The controller page's check boxes, moved down under the ADS Look Speed
@@ -1122,10 +1181,8 @@ const PAGES: [Spec; 17] = [
         name: "options_gameplay",
         layout: "optgameplay",
         roles: &[
-            (
-                "CB_INVERTCAM",
-                ToggleAs("camera.invert", strings::INVERT_CAMERA),
-            ),
+            // The mouse's Invert look is on the Mouse Settings page.
+            ("CB_INVERTCAM", Hidden),
             ("CB_LEVELUP", Greyed),
             ("CB_AUTOSAVE", Toggle("game.autosave")),
             // KOTOR 2's reverse box, unused: the sabers' page.
@@ -1139,7 +1196,7 @@ const PAGES: [Spec; 17] = [
             ),
             (
                 "BTN_DIFFICULTY",
-                OpenAs("options_controller", strings::CONTROLLER),
+                OpenAs("options_controller", strings::CONTROLLER_SETTINGS),
             ),
             ("BTN_DIFFLEFT", Hidden),
             ("BTN_DIFFRIGHT", Hidden),
@@ -1148,9 +1205,8 @@ const PAGES: [Spec; 17] = [
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
-        first: "CB_INVERTCAM",
+        first: "CB_AUTOSAVE",
         help: &[
-            ("CB_INVERTCAM", Ours(strings::INVERT_CAMERA_HELP)),
             ("CB_AUTOSAVE", Ours(strings::AUTOSAVE_HELP)),
             ("CB_DISABLEMOVE", Ours(strings::COLLISION_HELP)),
             ("CB_LEVELUP", Told(42266)),
@@ -1166,13 +1222,20 @@ const PAGES: [Spec; 17] = [
         layout: "optmouse",
         roles: &[
             ("SLI_MOUSESEN", Slider("mouse.sensitivity")),
-            // The attacks are bindings of their own (the key mapping).
-            ("CB_REVBUTTONS", Hidden),
+            // The layout's reverse buttons box, unused (the attacks are
+            // bindings of their own): the mouse's Invert look.
+            (
+                "CB_REVBUTTONS",
+                ToggleAs("camera.invert", strings::INVERT_LOOK),
+            ),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
         first: "SLI_MOUSESEN",
-        help: &[("SLI_MOUSESEN", Told(48721))],
+        help: &[
+            ("SLI_MOUSESEN", Told(48721)),
+            ("CB_REVBUTTONS", Ours(strings::INVERT_CAMERA_HELP)),
+        ],
     },
     // On the graphics page's layout, with ADS Look Speed added under
     // Look Speed and the check boxes moved down (`RESHAPED`).

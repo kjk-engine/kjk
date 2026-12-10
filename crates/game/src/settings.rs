@@ -1631,7 +1631,7 @@ const RESET_PAGES: [&str; 15] = [
 /// What a page's Default button puts back.
 fn page_keys(page: &str) -> &'static [&'static str] {
     match page {
-        "options_gameplay" => &["camera.invert", AUTOSAVE, COLLISION],
+        "options_gameplay" => &[AUTOSAVE, COLLISION],
         "options_sabers" => &[
             SABER_RULES,
             DUEL_BARS,
@@ -1644,7 +1644,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             DAMAGE_ENEMIES,
             ui::screens::options::JOIN_TALKS,
         ],
-        "options_mouse" => &["mouse.sensitivity"],
+        "options_mouse" => &["mouse.sensitivity", "camera.invert"],
         "options_controller" => &[
             "pad.sensitivity",
             ui::screens::options::ADS_SENSITIVITY,

@@ -26,6 +26,7 @@ pub const INVERT_CAMERA: &str = "Invert camera";
 /// The main menu options' way into the combat sandbox.
 pub const DEBUG: &str = "Debug";
 pub const CONTROLLER: &str = "Controller";
+pub const CONTROLLER_SETTINGS: &str = "Controller Settings";
 pub const CONTROLLER_OPTIONS: &str = "Controller Options";
 pub const PRESS_KEY: &str =
     "Press a key or mouse button. Press Escape to cancel, or Backspace to unbind it.";

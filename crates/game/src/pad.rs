@@ -1853,7 +1853,7 @@ fn pad_names(
 /// low thud, the weak one (the right grip's) a light, quick buzz. Each kind
 /// of shake mixes them its own way, so a blow, a hit taken and the Force
 /// are told apart by feel as well as by strength.
-#[derive(Message, Debug, Clone, Copy)]
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Rumble {
     /// The strong motor, 0 to 1.
     pub strong: f32,
@@ -1935,6 +1935,14 @@ fn melee_contact(event: &sim::combat::Event) -> bool {
         )
 }
 
+/// Whether `event` is a hit of the player's thrown lightsaber: one with a
+/// saber while the player's saber is out of the hand (`away`). The throw is
+/// felt as it leaves the hand and as it is caught (`forced`), not as it
+/// strikes.
+fn thrown_hit(event: &sim::combat::Event, away: bool) -> bool {
+    away && matches!(event.weapon, Some(sim::combat::Delivery::Saber(_)))
+}
+
 /// The player's own character's hits, as the damage numbers follow them
 /// (`floaty_view`): each fighter's events not yet seen, those that landed
 /// on the player or that the player dealt, and the player's melee blows that
@@ -1943,6 +1951,7 @@ fn felt(
     presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
     seat: Option<Res<crate::sim_host::OwnSeat>>,
     mut seen: Local<BTreeMap<sim::SimId, u16>>,
+    mut was_away: Local<Option<(sim::SimId, bool, bool)>>,
     mut clock: Local<Option<u64>>,
     mut shakes: MessageWriter<Rumble>,
 ) {
@@ -1952,10 +1961,26 @@ fn felt(
     let snapshot = presented.0.current();
     if moved(&mut clock, snapshot.time_ms).is_none() {
         seen.clear();
+        *was_away = None;
     }
     let Some(me) = crate::cast::me(snapshot, seat.map_or(sim::Seat(0), |seat| seat.0)) else {
         return;
     };
+    // The player's saber out of the hand: thrown, on its way back, or
+    // knocked away. And a power held (lightning, drain), whose shake is its
+    // steady hum (`forced`), not a tick for each of its hits. Last frame's
+    // count too, so a hit on the step the saber is caught, or the power let
+    // go, is still theirs.
+    let fighter = (snapshot.entities.iter())
+        .find(|entity| entity.id == me)
+        .and_then(|entity| entity.fighter.as_ref());
+    let away_now = fighter.is_some_and(|fighter| fighter.saber.thrown.is_some());
+    let held_now = fighter.is_some_and(|fighter| fighter.force.channel.is_some());
+    let (away, held) = match *was_away {
+        Some((id, away, held)) if id == me => (away_now || away, held_now || held),
+        _ => (away_now, held_now),
+    };
+    *was_away = Some((me, away_now, held_now));
     let landed = |event: &sim::combat::Event| {
         event.damage > 0
             && matches!(
@@ -1966,8 +1991,11 @@ fn felt(
             )
     };
     // One melee kick a frame at most: a swing that lands twice in a step
-    // (a crit, a blade in each hand) is one blow to the hands.
+    // (a crit, a blade in each hand) is one blow to the hands. One tick a
+    // frame of a shot or power landing too: a grenade or a power that
+    // strikes a crowd is one tick, not one for each it strikes.
     let mut struck = false;
+    let mut dealt = false;
     for entity in &snapshot.entities {
         let Some(fighter) = entity.fighter.as_ref() else {
             continue;
@@ -1986,7 +2014,7 @@ fn felt(
                     let share = event.damage as f32 / (f32::from(most.max(1)) * 100.0);
                     shakes.write(taken(share));
                 }
-            } else if event.by == Some(me) {
+            } else if event.by == Some(me) && !thrown_hit(event, away) {
                 if melee_contact(event) {
                     if !struck {
                         let critical = event.result == sim::combat::Outcome::Critical;
@@ -1997,8 +2025,9 @@ fn felt(
                         });
                         struck = true;
                     }
-                } else if landed(event) {
+                } else if landed(event) && !dealt && !(held && event.weapon.is_none()) {
                     shakes.write(DEALT);
+                    dealt = true;
                 }
             }
         }
@@ -2109,12 +2138,19 @@ const HELD: Rumble = Rumble {
 };
 const HELD_EVERY: f32 = 0.1;
 
-/// A lightsaber thrown, and caught again, each kick the pad once, both
-/// motors, about as hard as a melee blow.
+/// A lightsaber leaving the hand: a light flick, mostly the weak motor.
 const SABER_THROWN: Rumble = Rumble {
-    strong: 0.3,
-    weak: 0.3,
-    seconds: 0.08,
+    strong: 0.1,
+    weak: 0.25,
+    seconds: 0.06,
+};
+/// A lightsaber caught again: a firmer thump into the palm, mostly the
+/// heavy motor, about as hard as a melee blow. Its hits on the way out and
+/// back shake nothing (`thrown_hit`).
+const SABER_CAUGHT: Rumble = Rumble {
+    strong: 0.4,
+    weak: 0.2,
+    seconds: 0.09,
 };
 
 /// What `forced` keeps from frame to frame: whose saber it watched and
@@ -2183,8 +2219,9 @@ fn forced(
     if let Some((id, was_flying)) = kept.saber
         && id == me
     {
-        let caught = was_flying && thrown.is_none();
-        if (flying && !was_flying) || caught {
+        if was_flying && thrown.is_none() {
+            shakes.write(SABER_CAUGHT);
+        } else if flying && !was_flying {
             shakes.write(SABER_THROWN);
         }
     }
@@ -2198,6 +2235,33 @@ const PERFECT_BLOCK: Rumble = Rumble {
     weak: 0.6,
     seconds: 0.3,
 };
+
+/// The shake of a medpac, a stim or a repair kit the player injects, as its
+/// sound plays and the Medpac and Stim Effect starts: one short thump, as
+/// of a pen tapped on the thigh, mostly on the heavy motor. It is lighter
+/// and shorter than a melee blow.
+pub(crate) const INJECTED: Rumble = Rumble {
+    strong: 0.35,
+    weak: 0.1,
+    seconds: 0.07,
+};
+
+/// Each injection of the player's that lands (`StimFx::injections`, counted
+/// as the effect would start, whether the effect is on or not) shakes the
+/// pad (`INJECTED`). The first frame only notes the count.
+pub(crate) fn injected(
+    fx: Option<Res<crate::stim_fx::StimFx>>,
+    mut last: Local<Option<u32>>,
+    mut shakes: MessageWriter<Rumble>,
+) {
+    let Some(fx) = fx else {
+        return;
+    };
+    if last.is_some_and(|was| was != fx.injections) {
+        shakes.write(INJECTED);
+    }
+    *last = Some(fx.injections);
+}
 
 /// Each perfect block the player's own character makes shakes the pad
 /// (`PERFECT_BLOCK`): a new `Duel::perfect_at` is one. The first frame a
@@ -2405,7 +2469,7 @@ impl Plugin for PadPlugin {
                     .after(Settled)
                     .after(crate::swallow::hold_up),
             )
-            .add_systems(Update, ((felt, fired, forced, perfected, rumble).chain(), pad_names, connected, heard));
+            .add_systems(Update, ((felt, fired, forced, perfected, injected, rumble).chain(), pad_names, connected, heard));
         #[cfg(feature = "steam")]
         app.add_systems(Update, on_screen_keyboard.after(crate::ui_view::Stepped));
     }

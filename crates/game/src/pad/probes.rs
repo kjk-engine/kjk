@@ -9,6 +9,8 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("rumble clock", rumble_clock()),
         ("rumble melee contact", rumble_melee_contact()),
         ("rumble strengths", rumble_strengths()),
+        ("rumble saber throw", rumble_saber_throw()),
+        ("rumble crowd", rumble_crowd()),
         ("camera chords", camera_chords()),
         ("pad crouch toggle", pad_crouch_toggle()),
         ("crouch press while running", crouch_press_while_running()),
@@ -1396,7 +1398,7 @@ fn rumble_clock() -> Result<String, String> {
 
 /// A melee blow that meets its target shakes (a hit, a critical, an
 /// automatic hit, a blow the target's blade turns), with fists, a baton, a
-/// blade or a lightsaber. A blow that could not harm its target (a neutral,
+/// blade or a lightsaber, but never a thrown lightsaber's (`thrown_hit`). A blow that could not harm its target (a neutral,
 /// friendly fire off), a script's effect, a bolt and a grenade
 /// (no weapon) do not.
 fn rumble_melee_contact() -> Result<String, String> {
@@ -1442,8 +1444,313 @@ fn rumble_melee_contact() -> Result<String, String> {
             .filter(|(result, weapon)| melee_contact(&event(*result, *weapon)))
             .map(|pair| format!("{pair:?} shook")),
         )
+        // A thrown saber's hits and blocks are the throw's, never a blow;
+        // the same with the saber in hand, or a power while it flies, are not.
+        .chain(
+            [Outcome::Hit, Outcome::Critical, Outcome::Parried]
+                .into_iter()
+                .filter(|result| {
+                    !thrown_hit(
+                        &event(*result, Some(Delivery::Saber(SaberShape::Single))),
+                        true,
+                    )
+                })
+                .map(|result| format!("thrown {result:?} counted as a blow")),
+        )
+        .chain(
+            [
+                (Some(Delivery::Saber(SaberShape::Single)), false),
+                (None, true),
+                (Some(Delivery::Unarmed), true),
+            ]
+            .into_iter()
+            .filter(|(weapon, away)| thrown_hit(&event(Outcome::Hit, *weapon), *away))
+            .map(|pair| format!("{pair:?} taken for a thrown hit")),
+        )
         .collect();
     check(wrong.is_empty(), format!("wrong: {wrong:?}"))
+}
+
+/// Play's hit and Force shakes (`felt`, `forced`) over the arena's snapshot
+/// as the player throws a lightsaber at a creature beside it: the throw
+/// shakes once as it leaves the hand (`SABER_THROWN`), its hit on the
+/// creature on the way out, a block of it, and a hit on the step it is
+/// caught shake nothing, and the catch shakes once (`SABER_CAUGHT`). While
+/// it flies, the other shakes still come: a hit the player takes, a Force
+/// power of the player's landing on the creature, and a Force cast. A blow
+/// of the same saber in hand afterwards still shakes as a blow.
+fn rumble_saber_throw() -> Result<String, String> {
+    use sim::combat::saber::throw::{Flight, Thrown};
+    use sim::combat::sheet::{Delivery, SaberShape};
+    use sim::combat::{Event, Location, Outcome};
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let foe_id = sim::SimId(start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1);
+    let mut foe = me;
+    foe.id = foe_id;
+    foe.kind = sim::Kind::Object(sim::module::ObjectKind::Creature, 0);
+    let flying = |flight| {
+        let mut thrown = Thrown::knocked(Default::default(), Default::default(), 0);
+        thrown.flight = flight;
+        thrown
+    };
+    let saber = Some(Delivery::Saber(SaberShape::Single));
+    let event = |by, result, weapon| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(by),
+        result,
+        location: Location::None,
+        damage: 10,
+        weapon,
+        at: None,
+        visual: None,
+        wild: false,
+    };
+    // Each frame: where the player's saber is, what the creature records
+    // (by the player), what the player records (by the creature), and
+    // whether the player casts a Force power.
+    type Frame<'a> = (
+        &'a str,
+        Option<Flight>,
+        Option<(Outcome, Option<Delivery>)>,
+        Option<(Outcome, Option<Delivery>)>,
+        bool,
+    );
+    // The first two frames start the clock and note where the saber is.
+    let frames: [Frame; 13] = [
+        ("settling", None, None, None, false),
+        ("in hand", None, None, None, false),
+        ("thrown", Some(Flight::Leaving), None, None, false),
+        ("out", Some(Flight::Out), None, None, false),
+        (
+            "hits",
+            Some(Flight::Out),
+            Some((Outcome::Hit, saber)),
+            None,
+            false,
+        ),
+        (
+            "hit taken",
+            Some(Flight::Out),
+            None,
+            Some((Outcome::Hit, saber)),
+            false,
+        ),
+        (
+            "a power lands",
+            Some(Flight::Out),
+            Some((Outcome::Hit, None)),
+            None,
+            false,
+        ),
+        ("a cast", Some(Flight::Out), None, None, true),
+        (
+            "blocked",
+            Some(Flight::Back),
+            Some((Outcome::Parried, saber)),
+            None,
+            false,
+        ),
+        ("back", Some(Flight::Back), None, None, false),
+        (
+            "caught as it hits",
+            None,
+            Some((Outcome::Critical, saber)),
+            None,
+            false,
+        ),
+        ("in hand again", None, None, None, false),
+        (
+            "a blow in hand",
+            None,
+            Some((Outcome::Hit, saber)),
+            None,
+            false,
+        ),
+    ];
+    let mut app = App::new();
+    app.add_message::<Rumble>()
+        .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+        .add_systems(Update, (felt, forced).chain());
+    let mut player = me;
+    let mut creature = foe;
+    let mut log = Vec::new();
+    for (step, (name, flight, dealt, taken_by, cast)) in frames.into_iter().enumerate() {
+        if let Some(fighter) = player.fighter.as_mut() {
+            fighter.saber.thrown = flight.map(flying);
+            if let Some((result, weapon)) = taken_by {
+                fighter.record(event(foe_id, result, weapon));
+            }
+        }
+        if let (Some((result, weapon)), Some(fighter)) = (dealt, creature.fighter.as_mut()) {
+            fighter.record(event(me.id, result, weapon));
+        }
+        app.insert_resource(crate::power_fx::ForceCasts(if cast {
+            vec![me.id]
+        } else {
+            Vec::new()
+        }));
+        let mut snapshot = start.clone();
+        snapshot.time_ms = 1000 + step as u64 * 50;
+        if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+            *own = player;
+        }
+        snapshot.entities.push(creature);
+        app.insert_resource(crate::sim_host::PresentedSnapshot(
+            sim::Presented::new(snapshot),
+            Vec::new(),
+        ));
+        app.update();
+        let felt: Vec<String> = app
+            .world_mut()
+            .resource_mut::<Messages<Rumble>>()
+            .drain()
+            .map(|shake| {
+                if shake == SABER_THROWN {
+                    "throw".to_string()
+                } else if shake == SABER_CAUGHT {
+                    "catch".to_string()
+                } else if shake == MELEE_CONTACT {
+                    "blow".to_string()
+                } else if shake == DEALT {
+                    "dealt".to_string()
+                } else if shake == CAST {
+                    "cast".to_string()
+                } else if shake.strong > 0.4 {
+                    "taken".to_string()
+                } else {
+                    format!("{shake:?}")
+                }
+            })
+            .collect();
+        log.push((name, felt));
+    }
+    let want: [(&str, &[&str]); 13] = [
+        ("settling", &[]),
+        ("in hand", &[]),
+        ("thrown", &["throw"]),
+        ("out", &[]),
+        ("hits", &[]),
+        ("hit taken", &["taken"]),
+        ("a power lands", &["dealt"]),
+        ("a cast", &["cast"]),
+        ("blocked", &[]),
+        ("back", &[]),
+        ("caught as it hits", &["catch"]),
+        ("in hand again", &[]),
+        ("a blow in hand", &["blow"]),
+    ];
+    let matches = log
+        .iter()
+        .zip(want)
+        .all(|((name, felt), (want_name, want_felt))| *name == want_name && felt == want_felt);
+    check(matches, format!("{log:?}"))
+}
+
+/// Play's hit shakes (`felt`) as the player's power or grenade strikes a
+/// crowd: three creatures struck in one frame tick the pad once, not three
+/// times (the shakes add up in the motors); a held Force Lightning's hits
+/// on them tick nothing, its hum being the held shake (`forced`), also on
+/// the frame after it is let go; a hit taken in the same frame still
+/// shakes; and once the power is long let go, its hits tick again.
+fn rumble_crowd() -> Result<String, String> {
+    use sim::combat::force::{Channel, Power};
+    use sim::combat::{Event, Location, Outcome};
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let first = start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1;
+    let mut crowd: Vec<_> = (0..3)
+        .map(|n| {
+            let mut foe = me;
+            foe.id = sim::SimId(first + n);
+            foe.kind = sim::Kind::Object(sim::module::ObjectKind::Creature, n);
+            foe
+        })
+        .collect();
+    let hit = |by| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(by),
+        result: Outcome::Hit,
+        location: Location::None,
+        damage: 10,
+        weapon: None,
+        at: None,
+        visual: None,
+        wild: false,
+    };
+    let lightning = Channel {
+        power: Power::Lightning,
+        level: 3,
+        row: 0,
+        until: u64::MAX,
+        next_tick: 0,
+        from: 0,
+        target: None,
+    };
+    // Each frame: whether the player holds lightning, whether the crowd is
+    // struck, and whether the player is hit.
+    let frames = [
+        ("settling", false, false, false),
+        ("grenade on three", false, true, false),
+        ("lightning on three", true, true, false),
+        ("lightning on three, hit taken", true, true, true),
+        ("let go, last hits", false, true, false),
+        ("power on three later", false, true, false),
+    ];
+    let mut app = App::new();
+    app.add_message::<Rumble>()
+        .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+        .add_systems(Update, felt);
+    let mut player = me;
+    let mut log = Vec::new();
+    for (step, (name, holding, struck, taken_hit)) in frames.into_iter().enumerate() {
+        if let Some(fighter) = player.fighter.as_mut() {
+            fighter.force.channel = holding.then_some(lightning);
+            if taken_hit {
+                fighter.record(hit(crowd[0].id));
+            }
+        }
+        for foe in &mut crowd {
+            if let (true, Some(fighter)) = (struck, foe.fighter.as_mut()) {
+                fighter.record(hit(me.id));
+            }
+        }
+        let mut snapshot = start.clone();
+        snapshot.time_ms = 1000 + step as u64 * 50;
+        if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+            *own = player;
+        }
+        snapshot.entities.extend(crowd.iter().copied());
+        app.insert_resource(crate::sim_host::PresentedSnapshot(
+            sim::Presented::new(snapshot),
+            Vec::new(),
+        ));
+        app.update();
+        let felt: Vec<&str> = app
+            .world_mut()
+            .resource_mut::<Messages<Rumble>>()
+            .drain()
+            .map(|shake| if shake == DEALT { "dealt" } else { "taken" })
+            .collect();
+        log.push((name, felt));
+    }
+    let want: [&[&str]; 6] = [&[], &["dealt"], &[], &["taken"], &[], &["dealt"]];
+    check(
+        log.iter().zip(want).all(|((_, felt), want)| felt == want),
+        format!("{log:?}"),
+    )
 }
 
 /// The shakes' strengths stay in order: a scratch is lighter than a heavy
@@ -1463,7 +1770,9 @@ fn rumble_strengths() -> Result<String, String> {
         CAST,
         HELD,
         SABER_THROWN,
+        SABER_CAUGHT,
         PERFECT_BLOCK,
+        INJECTED,
     ];
     let in_range = all.iter().all(|shake| {
         (0.0..=1.0).contains(&shake.strong)
@@ -1480,7 +1789,12 @@ fn rumble_strengths() -> Result<String, String> {
             && in_range
             && strongest
             && lightest
-            && total(&MELEE_CRITICAL) > total(&MELEE_CONTACT),
+            && total(&MELEE_CRITICAL) > total(&MELEE_CONTACT)
+            && total(&INJECTED) < total(&MELEE_CONTACT)
+            && INJECTED.strong < MELEE_CONTACT.strong
+            && INJECTED.seconds < MELEE_CONTACT.seconds
+            && total(&SABER_THROWN) < total(&SABER_CAUGHT)
+            && SABER_THROWN.strong < SABER_CAUGHT.strong,
         format!(
             "scratch {scratch:?}, heavy {heavy:?}, in range {in_range}, block strongest {strongest}, tick lightest {lightest}"
         ),

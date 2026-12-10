@@ -332,6 +332,10 @@ pub(crate) struct StimFx {
     /// The last Force power the player cast on itself that was already shown
     /// (sim ms, `power_fx::HealsCast::buffs`), so one cast starts one run.
     buff_taken: Option<u64>,
+    /// How many medpacs, stims and repair kits the player has injected that
+    /// landed, whether the screen effect is on or not. The pad shakes on each
+    /// new one (`pad::injected`), as its sound plays and its effect starts.
+    pub(crate) injections: u32,
     /// Seconds since the last run began, for the sparkles' twinkle. It keeps
     /// running after the run is broken off, so they do not freeze as they
     /// fade.
@@ -486,6 +490,12 @@ impl StimFx {
                 self.rose_at
                     .is_some_and(|rose| rose >= *cast && rose - *cast <= HEAL_WINDOW_MS)
             });
+        if matches!(
+            landed,
+            Some(Use::Heal { .. } | Use::Squad { .. } | Use::Stim(_))
+        ) {
+            self.injections = self.injections.wrapping_add(1);
+        }
         match landed {
             Some(Use::Heal { .. } | Use::Squad { .. }) if on => {
                 self.trigger("medpac", Kind::Stim);
@@ -665,6 +675,7 @@ pub fn probes() -> sim::probe::Checks {
     ran.trigger("probe", Kind::Stim);
     ran.advance(DURATION_S + 0.01);
     let landings = landings();
+    let injected = injections();
     let healed = force_heals();
     let switched = switches();
     let buffed = force_buffs();
@@ -711,6 +722,14 @@ pub fn probes() -> sim::probe::Checks {
                 landings == ["medpac", "stim", "none", "none", "none", "interrupted"],
                 format!("{landings:?}"),
             ),
+        ),
+        (
+            "medpac and stim injections counted for the pad",
+            check(injected == [1, 1, 0, 0, 1, 1], format!("{injected:?}")),
+        ),
+        (
+            "only the player's own injections shake the pad",
+            own_injections_only(),
         ),
         (
             "force heal: one calm swell",
@@ -819,6 +838,118 @@ fn landings() -> Vec<&'static str> {
         outcome(grenade, false, true),
         outcome(64, false, false),
         interrupted,
+    ]
+}
+
+/// Play's effect and pad systems (`run`, `pad::injected`) over the arena's
+/// snapshot, with a second character beside the player: a creature
+/// injecting a medpac shakes nothing, while the player is idle and while
+/// the player's own medpac is still on its way; the player's own medpac
+/// shakes the pad once, as it lands (`pad::INJECTED`), and not again on the
+/// frames after.
+#[cfg(feature = "probes")]
+fn own_injections_only() -> Result<String, String> {
+    use sim::probe::check;
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .cloned()
+        .ok_or("no player in the arena")?;
+    let other_id = sim::SimId(start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1);
+    // A medpac (row 64) under way: begun at `from`, ending 1.5 s later.
+    let medpac = |fighter: &mut sim::combat::Fighter, from: u64| {
+        fighter.pack.using = Some((64, from + 1500));
+        fighter.pack.last = (64, from);
+    };
+    // The frame's snapshot: whose medpac is under way, at `ms`.
+    let frame = |ms: u64, other_from: Option<u64>, own_from: Option<u64>| {
+        let mut snapshot = start.clone();
+        snapshot.time_ms = ms;
+        let mut other = me;
+        other.id = other_id;
+        other.kind = sim::Kind::Object(sim::module::ObjectKind::Creature, 0);
+        if let (Some(from), Some(fighter)) = (other_from, other.fighter.as_mut()) {
+            medpac(fighter, from);
+        }
+        snapshot.entities.push(other);
+        if let Some(from) = own_from
+            && let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id)
+            && let Some(fighter) = own.fighter.as_mut()
+        {
+            medpac(fighter, from);
+        }
+        PresentedSnapshot(sim::Presented::new(snapshot), Vec::new())
+    };
+    let mut app = App::new();
+    app.add_plugins(bevy::time::TimePlugin)
+        .add_message::<crate::pad::Rumble>()
+        .init_resource::<StimFx>()
+        .init_resource::<console::DumpFacts>()
+        .init_resource::<console::DumpDue>()
+        .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+        .add_systems(Update, (run, crate::pad::injected).chain());
+    let shakes = |app: &mut App, presented: PresentedSnapshot| {
+        app.insert_resource(presented);
+        app.update();
+        let mut messages = app
+            .world_mut()
+            .resource_mut::<Messages<crate::pad::Rumble>>();
+        messages.drain().count()
+    };
+    let mut log = Vec::new();
+    // The creature's medpac, begun at 0 ms, lands at its impact (640 ms).
+    for ms in [0, 300, 700, 1000] {
+        log.push(("creature", ms, shakes(&mut app, frame(ms, Some(0), None))));
+    }
+    // The player's own, begun at 2000 ms, with the creature injecting again.
+    for ms in [2000, 2300, 2700, 3000, 3600] {
+        let own = (ms < 3500).then_some(2000);
+        log.push(("own", ms, shakes(&mut app, frame(ms, Some(2000), own))));
+    }
+    let felt: Vec<_> = log.iter().filter(|(_, _, n)| *n > 0).collect();
+    check(
+        felt.len() == 1 && felt[0].0 == "own" && felt[0].1 == 2700 && felt[0].2 == 1,
+        format!("shakes {log:?}"),
+    )
+}
+
+/// How many injections `StimFx::watch` counts for the pad's shake: a medpac
+/// and a stim that land (one each), a medpac broken off before its impact
+/// and a grenade (none), a medpac with the screen effect turned off (one:
+/// the shake follows the Vibration setting, not the effect's), and a medpac
+/// watched on after it landed (still one).
+#[cfg(feature = "probes")]
+fn injections() -> Vec<u32> {
+    let count = |row: u16, broken: bool, on: bool, extra: bool| {
+        let mut fx = StimFx::default();
+        let mut fighter = sim::combat::Fighter::fresh(100, 0);
+        fighter.pack.using = Some((row, 1500));
+        fighter.pack.last = (row, 0);
+        fx.watch(&fighter, 500, (on, true), (None, None));
+        if broken {
+            fighter.pack.using = None;
+            fx.watch(&fighter, 600, (on, true), (None, None));
+        }
+        fx.watch(&fighter, 700, (on, true), (None, None));
+        if extra {
+            fx.watch(&fighter, 800, (on, true), (None, None));
+            fighter.pack.using = None;
+            fx.watch(&fighter, 1600, (on, true), (None, None));
+        }
+        fx.injections
+    };
+    let grenade = (0..400u16)
+        .find(|row| sim::combat::items::use_of(*row).is_some_and(|kind| kind.thrown()))
+        .unwrap_or(0);
+    vec![
+        count(64, false, true, false),
+        count(69, false, true, false),
+        count(64, true, true, false),
+        count(grenade, false, true, false),
+        count(64, false, false, false),
+        count(64, false, true, true),
     ]
 }
 

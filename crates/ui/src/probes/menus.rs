@@ -2047,11 +2047,13 @@ pub(super) fn options() -> Vec<Check> {
                 .iter()
                 .any(|quad| quad.texture != crate::draw::TextureId::WHITE)
         });
-    let mut gameplay = opened("options_gameplay", &mut assets, &vm);
+    let gameplay = opened("options_gameplay", &mut assets, &vm);
     let greyed = gameplay
         .state_of("CB_LEVELUP", &vm)
         .is_some_and(|state| state.disabled);
-    let inverted = press(&mut gameplay, &mut assets, &vm, "CB_INVERTCAM");
+    // The mouse's Invert look is on the Mouse Settings page.
+    let mut mouse_page = opened("options_mouse", &mut assets, &vm);
+    let inverted = press(&mut mouse_page, &mut assets, &vm, "CB_REVBUTTONS");
     // The gameplay page opens the controller's page from its difficulty
     // button and the sabers' from its reverse box.
     let opens = ["BTN_DIFFICULTY", "CB_REVERSE"].map(|tag| {
