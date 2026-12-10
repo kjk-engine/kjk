@@ -36,6 +36,7 @@ bink = { path = "crates/bink" }
 script_ncs = { path = "crates/script_ncs" }
 script_host = { path = "crates/script_host" }
 store = { path = "crates/store" }
+fonts = { path = "crates/fonts" }
 patcher = { path = "crates/patcher" }
 record = { path = "crates/record" }
 ui = { path = "crates/ui" }
@@ -78,7 +79,7 @@ reflink-copy = "0.1.33"
 # The save editor's window (`crates/save_editor`, its `app` feature alone):
 # OpenGL through glow, X11 and Wayland for Linux and the Steam Deck's
 # desktop; tables that draw only the rows in view. No fonts of egui's own
-# (`default_fonts` off): the editor reads the system's (`model::fonts`).
+# (`default_fonts` off): the editor reads the system's (the `fonts` crate).
 eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11"] }
 egui = "0.37"
 egui_extras = { version = "0.37", default-features = false }

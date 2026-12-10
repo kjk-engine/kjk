@@ -3384,6 +3384,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fonts"
+version = "0.0.0"
+
+[[package]]
 name = "foreign-types"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6320,6 +6324,7 @@ dependencies = [
  "egui",
  "egui_extras",
  "fmt_odyssey",
+ "fonts",
  "image",
  "rfd",
  "saves",
