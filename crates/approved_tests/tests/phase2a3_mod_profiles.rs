@@ -515,6 +515,7 @@ fn save_world_with_rules_applies_the_rule_book() {
         stances: unbroken.stance_ids(),
         power_labels: unbroken.power_labels(),
         feat_labels: unbroken.feat_labels(),
+        mods: unbroken.saved_mods(),
     };
     let mut with_rules = save
         .world_with_rules(&level, 1, None, Arc::clone(&profiled))

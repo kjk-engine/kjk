@@ -118,6 +118,7 @@ pub fn kitchen_sink() -> (Level, Save) {
         stances: run.world.stance_ids(),
         power_labels: run.world.power_labels(),
         feat_labels: run.world.feat_labels(),
+        mods: run.world.saved_mods(),
     };
     fill(&mut save, &ground);
     (ground, save)
@@ -205,6 +206,29 @@ fn fill(save: &mut Save, ground: &Level) {
                 rows: vec![(first_id, vec![5, 6])],
             });
     }
+    snapshot.mod_kv.push(crate::kv::KvSection {
+        mod_id: "fixture-mod".into(),
+        rng_counter: 0,
+        entries: vec![("hud".into(), crate::KvValue::Int(7))],
+    });
+    snapshot.authority_kv.push(crate::kv::KvSection {
+        mod_id: "fixture-mod".into(),
+        rng_counter: 3,
+        entries: vec![("secret".into(), crate::KvValue::Str("kept".into()))],
+    });
+    snapshot.deferred_mod_events.push(crate::DeferredModEvent {
+        emitter_mod_index: 0,
+        emitter_priority: 0,
+        sequence: 1,
+        topic: "fixture.ping".into(),
+        payload: vec![1, 2],
+    });
+    save.mods.push(crate::SavedModRecord {
+        id: "fixture-mod".into(),
+        version: "1.0.0".into(),
+        schema_version: 1,
+        digest: [0x42; 32],
+    });
 
     let script = &mut save.script;
     script.numbers.insert("K_FIXTURE_NUMBER".into(), 7);
@@ -458,6 +482,9 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         next_cell: _,
         mod_components: _,
         authority_components: _,
+        mod_kv: _,
+        authority_kv: _,
+        deferred_mod_events: _,
     } = &save.snapshot;
     check!("snapshot", save.snapshot, start;
         tick, time_ms, place, entities, transition, stash, area_sound, fade,
@@ -465,7 +492,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
         targeted_blocks, waiting, damage_taken, cheats, shared, authority, next_id, next_cell,
-        mod_components, authority_components,
+        mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
     );
     let State {
         numbers: _,

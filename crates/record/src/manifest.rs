@@ -10,10 +10,14 @@ use serde::Serialize;
 use toml_edit::{DocumentMut, Item, TableLike};
 use vfs::Game;
 
-/// Supported Tier-1 engine API contract version.
-pub const SUPPORTED_ENGINE_API: &str = "0.1";
-/// Supported mod tier number for `mod.toml` v0.1.
+/// Frozen Phase 4 engine API contract version (`engine_api = "0.2"`).
+pub const SUPPORTED_ENGINE_API: &str = "0.2";
+/// All accepted `engine_api` versions (`"0.1"` retained for Phase 1–3 mods).
+pub const SUPPORTED_ENGINE_APIS: &[&str] = &["0.1", "0.2"];
+/// Default mod tier number when `[mod].tier` is omitted.
 pub const SUPPORTED_TIER: u8 = 1;
+/// Supported mod tier numbers (Tier-1 data, Tier-2 cold scripts, Tier-3 WASM).
+pub const SUPPORTED_TIERS: &[u8] = &[1, 2, 3];
 
 /// Declared mod capabilities in `[capabilities]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -41,6 +45,40 @@ pub struct ModCapabilities {
     /// (requires `view_wasm = true`; still blocked when `!allow_client_mods`
     /// or `FriendlyFire::Full`).
     pub view_look_steer: bool,
+    /// The mod stores world-scoped key/value state (`[kv]`, PR 4.3).
+    pub kv: bool,
+    /// The mod ships host-only Tier-2 cold event scripts (`[scripts]`, PR 4.6).
+    pub scripts: bool,
+}
+
+/// Optional `[scripts]` declaration for Tier-2 Rhai cold event scripts (PR 4.6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScriptsSection {
+    /// Entry `.rhai` file relative to the mod folder.
+    pub entry: String,
+    /// Hook ordering priority among script subscribers (lower runs first).
+    pub priority: i32,
+    /// Static event topic patterns (`"bounty.*"`, `"*"`, etc.).
+    pub topics: Vec<String>,
+    /// Static module tag filters for `on_module_enter`.
+    pub modules: Vec<String>,
+    /// Static trigger tag filters for `on_trigger`.
+    pub triggers: Vec<String>,
+    /// Static item tag filters for `on_item_use`.
+    pub items: Vec<String>,
+    /// Static entity tag filters for `on_entity_death`.
+    pub entities: Vec<String>,
+    /// Static quest ID filters for `on_quest_stage`.
+    pub quests: Vec<String>,
+}
+
+/// Optional `[kv]` quota and cross-mod visibility declaration in `mod.toml` (PR 4.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModKvSpec {
+    pub max_bytes: usize,
+    pub max_keys: usize,
+    pub all_peers_max_bytes: usize,
+    pub exported_prefixes: Vec<String>,
 }
 
 /// A mod's `[view_wasm]` section: its client-side presentation WASM module.
@@ -50,7 +88,7 @@ pub struct ViewWasmSection {
     pub module: String,
     /// Ordering priority among view mods (lower runs first).
     pub priority: i32,
-    /// Subscribed `"<mod_id>.<component_id>"` pairs read from `PresentedSnapshot`.
+    /// Subscribed `"<mod_id>:<component_id>"` pairs read from `PresentedSnapshot`.
     pub components: Vec<String>,
     /// Target sim mod IDs whose declared action inputs this view mod may invoke.
     pub targets: Vec<String>,
@@ -219,10 +257,38 @@ pub fn classify_mod_sim_impact_with_stock(
         || has_sim_inputs
         || (caps.inputs && manifest.inputs.is_empty())
         || caps.components
+        || caps.kv
+        || caps.scripts
         || manifest.wasm.is_some()
         || !manifest.components.is_empty()
+        || manifest.kv.is_some()
+        || manifest.scripts.is_some()
     {
         return ModSimImpact::SimAffecting;
+    }
+
+    if root.is_file() {
+        let Ok(archive) = vfs::kjkm::KjkmArchive::open(root) else {
+            return ModSimImpact::SimAffecting;
+        };
+        let has_sim_entry = archive.entries().iter().any(|entry| {
+            let p = entry.path.as_str();
+            (p.starts_with("rules/") && p.ends_with(".toml"))
+                || (p.starts_with("records/") && p.ends_with(".toml"))
+                || (p.starts_with("powers/") && p.ends_with(".toml"))
+                || (p.starts_with("styles/") && p.ends_with(".toml"))
+                || (p.starts_with("scripts/") && (p.ends_with(".nss") || p.ends_with(".rhai")))
+                || p.rsplit('/')
+                    .next()
+                    .and_then(|name| name.rsplit_once('.'))
+                    .and_then(|(_, ext)| fmt_odyssey::ResType::from_extension(ext))
+                    .is_some_and(fmt_odyssey::is_sim_restype)
+        });
+        return if has_sim_entry {
+            ModSimImpact::SimAffecting
+        } else {
+            ModSimImpact::ClientOnly
+        };
     }
 
     if has_matching_file(&root.join("rules"), "toml")
@@ -230,6 +296,7 @@ pub fn classify_mod_sim_impact_with_stock(
         || has_matching_file(&root.join("powers"), "toml")
         || has_matching_file(&root.join("styles"), "toml")
         || has_matching_file(&root.join("scripts"), "nss")
+        || has_matching_file(&root.join("scripts"), "rhai")
     {
         return ModSimImpact::SimAffecting;
     }
@@ -635,7 +702,7 @@ fn tsl_patch_option_affects_sim(
 }
 
 /// The hook functions a WASM mod may export, as `[wasm.hooks]` names them.
-pub const WASM_HOOKS: [&str; 8] = [
+pub const WASM_HOOKS: [&str; 11] = [
     mod_abi::wasm::EXPORT_DAMAGE,
     mod_abi::wasm::EXPORT_STATUS,
     mod_abi::wasm::EXPORT_POWER,
@@ -644,6 +711,9 @@ pub const WASM_HOOKS: [&str; 8] = [
     mod_abi::wasm::EXPORT_ACTION,
     mod_abi::wasm::EXPORT_COMPONENT_TICK,
     mod_abi::wasm::EXPORT_MOVE_TICK,
+    mod_abi::wasm::EXPORT_SAVE_UPGRADE,
+    mod_abi::wasm::EXPORT_SERVICE_CALL,
+    mod_abi::wasm::EXPORT_ON_EVENT,
 ];
 
 /// Declared byte layout of a mod component (`[components.<id>]`).
@@ -662,12 +732,23 @@ pub enum ModComponentSync {
     AuthorityOnly,
 }
 
+/// Optional authority-to-client throttled mirror rule (`[components.<id>].mirror`)
+/// executed deterministically in `Stage::ModMirror` (PR 4.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModComponentMirror {
+    /// Same-mod `authority_only` source component ID to copy from.
+    pub from: String,
+    /// Minimum period in milliseconds between per-entity staggered copies (`1..=60_000`).
+    pub every_ms: u32,
+}
+
 /// One component declared in `[components.<id>]` of `mod.toml` (Phase 2B.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ModComponentSpec {
     pub id: String,
     pub size: ModComponentSize,
     pub sync: ModComponentSync,
+    pub mirror: Option<ModComponentMirror>,
 }
 
 /// What a mod input declared in `[inputs.<id>]` does (Phase 2B.2).
@@ -797,18 +878,37 @@ impl WasmSection {
     }
 }
 
+/// One service interface declared in `[provides]` of `mod.toml` (PR 4.5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProvidedInterface {
+    /// Canonical `<ns>.<name>@<major>` interface identifier.
+    pub interface: String,
+    /// Whether another mod may explicitly override this provider via `[overrides]`.
+    pub overridable: bool,
+}
+
 /// Parsed Tier-1 `mod.toml` manifest (`engine_api = "0.1"`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModManifest {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// Unified mod state schema version (`[mod].schema_version`, PR 4.3).
+    /// Defaults to `0` when omitted.
+    pub schema_version: u32,
+    /// Opt-in flag allowing a co-op host to redistribute this mod's `.kjkmod`
+    /// archive to joining peers (`[mod].redistributable`, defaults to `false`, PR 4.4).
+    pub redistributable: bool,
     pub game: Game,
     pub tier: u8,
     pub engine_api: String,
     pub authors: Vec<String>,
     pub description: Option<String>,
     pub requires_mods: Vec<String>,
+    pub requires_interfaces: Vec<String>,
+    pub optional_requires_interfaces: Vec<String>,
+    pub provides: Vec<ProvidedInterface>,
+    pub overrides: Vec<String>,
     pub conflicts: Vec<String>,
     pub after: Vec<String>,
     pub before: Vec<String>,
@@ -824,6 +924,10 @@ pub struct ModManifest {
     pub inputs: Vec<ModInputSpec>,
     /// The mod's declared character components (`[components.<id>]`), in declaration order.
     pub components: Vec<ModComponentSpec>,
+    /// Optional world-scoped KV quota and exported prefixes (`[kv]`, PR 4.3).
+    pub kv: Option<ModKvSpec>,
+    /// Optional Tier-2 cold event script configuration (`[scripts]`, PR 4.6).
+    pub scripts: Option<ScriptsSection>,
 }
 
 impl ModManifest {
@@ -838,12 +942,16 @@ impl ModManifest {
                 key,
                 "mod"
                     | "requires"
+                    | "optional_requires"
+                    | "provides"
                     | "order"
                     | "capabilities"
                     | "wasm"
                     | "view_wasm"
                     | "inputs"
                     | "components"
+                    | "kv"
+                    | "scripts"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -859,12 +967,15 @@ impl ModManifest {
                 key,
                 "id" | "name"
                     | "version"
+                    | "schema_version"
+                    | "redistributable"
                     | "game"
                     | "tier"
                     | "engine_api"
                     | "authors"
                     | "description"
                     | "replaces"
+                    | "overrides"
             ) {
                 return Err(format!("unknown key `{key}` in `[mod]`"));
             }
@@ -874,6 +985,26 @@ impl ModManifest {
         let id = validate_mod_id(&id_raw)?;
         let name = required_str(mod_tbl, "name", "[mod]")?;
         let version = required_str(mod_tbl, "version", "[mod]")?;
+        let schema_version = match mod_tbl.get("schema_version") {
+            None => 0,
+            Some(item) => {
+                let raw = item.as_integer().ok_or_else(|| {
+                    "mod.toml `[mod].schema_version` must be a non-negative integer".to_string()
+                })?;
+                if raw < 0 || raw >= i64::from(u32::MAX) {
+                    return Err(format!(
+                        "mod.toml `[mod].schema_version` out of range: {raw}"
+                    ));
+                }
+                raw as u32
+            }
+        };
+        let redistributable = match mod_tbl.get("redistributable") {
+            None => false,
+            Some(item) => item
+                .as_bool()
+                .ok_or_else(|| "mod.toml `[mod].redistributable` must be a boolean".to_string())?,
+        };
         let game_raw = required_str(mod_tbl, "game", "[mod]")?;
         let game = Game::from_key(&game_raw)
             .ok_or_else(|| format!("mod.toml `[mod].game` has unknown value {game_raw:?}"))?;
@@ -886,9 +1017,9 @@ impl ModManifest {
                     .ok_or_else(|| "mod.toml `[mod].tier` must be an integer".to_string())?;
                 let parsed = u8::try_from(raw)
                     .map_err(|_| format!("mod.toml `[mod].tier` out of range: {raw}"))?;
-                if parsed != SUPPORTED_TIER {
+                if !SUPPORTED_TIERS.contains(&parsed) {
                     return Err(format!(
-                        "unsupported mod.toml `[mod].tier` {parsed} (expected {SUPPORTED_TIER})"
+                        "unsupported mod.toml `[mod].tier` {parsed} (expected 1, 2, or 3)"
                     ));
                 }
                 parsed
@@ -896,9 +1027,9 @@ impl ModManifest {
         };
 
         let engine_api = required_str(mod_tbl, "engine_api", "[mod]")?;
-        if engine_api != SUPPORTED_ENGINE_API {
+        if !SUPPORTED_ENGINE_APIS.contains(&engine_api.as_str()) {
             return Err(format!(
-                "unsupported `[mod].engine_api` {engine_api:?} (expected {SUPPORTED_ENGINE_API:?})"
+                "unsupported `[mod].engine_api` {engine_api:?} (expected \"0.1\" or {SUPPORTED_ENGINE_API:?})"
             ));
         }
 
@@ -920,22 +1051,59 @@ impl ModManifest {
             }
         }
 
-        let (requires_mods, conflicts) = match doc.get("requires") {
-            None => (Vec::new(), Vec::new()),
+        let overrides_raw = optional_str_array(mod_tbl, "overrides", "[mod]", true)?;
+        let mut overrides = Vec::with_capacity(overrides_raw.len());
+        for iface in overrides_raw {
+            overrides.push(crate::id::validate_interface_id(&iface)?);
+        }
+
+        let (requires_mods, requires_interfaces, conflicts) = match doc.get("requires") {
+            None => (Vec::new(), Vec::new(), Vec::new()),
             Some(item) => {
                 let tbl = item
                     .as_table_like()
                     .ok_or_else(|| "mod.toml `[requires]` must be a table".to_string())?;
                 for (key, _) in tbl.iter() {
-                    if !matches!(key, "mods" | "conflicts") {
+                    if !matches!(key, "mods" | "interfaces" | "conflicts") {
                         return Err(format!("unknown key `{key}` in `[requires]`"));
                     }
                 }
+                let raw_ifaces = optional_str_array(tbl, "interfaces", "[requires]", true)?;
+                let mut req_ifaces = Vec::with_capacity(raw_ifaces.len());
+                for iface in raw_ifaces {
+                    req_ifaces.push(crate::id::validate_interface_id(&iface)?);
+                }
                 (
                     validate_id_list(optional_str_array(tbl, "mods", "[requires]", true)?)?,
+                    req_ifaces,
                     validate_id_list(optional_str_array(tbl, "conflicts", "[requires]", true)?)?,
                 )
             }
+        };
+
+        let optional_requires_interfaces = match doc.get("optional_requires") {
+            None => Vec::new(),
+            Some(item) => {
+                let tbl = item
+                    .as_table_like()
+                    .ok_or_else(|| "mod.toml `[optional_requires]` must be a table".to_string())?;
+                for (key, _) in tbl.iter() {
+                    if !matches!(key, "interfaces") {
+                        return Err(format!("unknown key `{key}` in `[optional_requires]`"));
+                    }
+                }
+                let raw = optional_str_array(tbl, "interfaces", "[optional_requires]", true)?;
+                let mut out = Vec::with_capacity(raw.len());
+                for iface in raw {
+                    out.push(crate::id::validate_interface_id(&iface)?);
+                }
+                out
+            }
+        };
+
+        let provides = match doc.get("provides") {
+            None => Vec::new(),
+            Some(item) => provides_section(item)?,
         };
 
         let (after, before, optional_after) = match doc.get("order") {
@@ -981,6 +1149,8 @@ impl ModManifest {
                         "ui" => caps.ui = b,
                         "view_wasm" => caps.view_wasm = b,
                         "view_look_steer" => caps.view_look_steer = b,
+                        "kv" => caps.kv = b,
+                        "scripts" => caps.scripts = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }
@@ -1058,6 +1228,50 @@ impl ModManifest {
             ));
         }
 
+        // Validate `[components.<id>].mirror` rules (PR 4.2):
+        // - source must be a same-mod `authority_only` component with identical size
+        // - hard-refused when the mod registers predicted hooks (`kjk_move_tick` or `kjk_eval_move`)
+        let has_predicted_hook = wasm.as_ref().is_some_and(|w| {
+            w.hooks.iter().any(|(name, _)| {
+                name == mod_abi::wasm::EXPORT_MOVE_TICK || name == mod_abi::wasm::EXPORT_SABER_MOVE
+            })
+        });
+        for comp in &components {
+            let Some(mirror) = &comp.mirror else {
+                continue;
+            };
+            if has_predicted_hook {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror` is not allowed on mods with predicted hooks (`kjk_move_tick` or `kjk_eval_move`)",
+                    comp.id
+                ));
+            }
+            if mirror.from == comp.id {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror.from` cannot reference itself",
+                    comp.id
+                ));
+            }
+            let Some(src) = components.iter().find(|c| c.id == mirror.from) else {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror.from` names {:?}, which is not declared in `[components]`",
+                    comp.id, mirror.from
+                ));
+            };
+            if src.sync != ModComponentSync::AuthorityOnly {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror.from` ({:?}) must have `sync = \"authority_only\"`",
+                    comp.id, mirror.from
+                ));
+            }
+            if src.size != comp.size {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror` size ({:?}) must match source {:?} ({:?})",
+                    comp.id, comp.size, src.id, src.size
+                ));
+            }
+        }
+
         let view_wasm = match doc.get("view_wasm") {
             None => None,
             Some(item) => Some(view_wasm_section(item)?),
@@ -1084,16 +1298,52 @@ impl ModManifest {
             _ => {}
         }
 
+        let kv = match doc.get("kv") {
+            None => None,
+            Some(item) => Some(kv_section(item)?),
+        };
+        if kv.is_some() && !capabilities.kv {
+            return Err(
+                "mod.toml has a `[kv]` section but `capabilities.kv` is not true".to_string(),
+            );
+        }
+
+        let scripts = match doc.get("scripts") {
+            None => None,
+            Some(item) => Some(scripts_section(item)?),
+        };
+        match (capabilities.scripts, scripts.is_some()) {
+            (true, false) => {
+                return Err(
+                    "mod.toml has `capabilities.scripts = true` but no `[scripts]` section"
+                        .to_string(),
+                );
+            }
+            (false, true) => {
+                return Err(
+                    "mod.toml has a `[scripts]` section but `capabilities.scripts` is not true"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+
         Ok(ModManifest {
             id,
             name,
             version,
+            schema_version,
+            redistributable,
             game,
             tier,
             engine_api,
             authors,
             description,
             requires_mods,
+            requires_interfaces,
+            optional_requires_interfaces,
+            provides,
+            overrides,
             conflicts,
             after,
             before,
@@ -1104,6 +1354,8 @@ impl ModManifest {
             view_wasm,
             inputs,
             components,
+            kv,
+            scripts,
         })
     }
 
@@ -1148,6 +1400,186 @@ pub fn validate_mod_id(raw: &str) -> Result<String, String> {
         ));
     }
     Ok(id)
+}
+
+/// Parses `[provides]` (either `[[provides]]` array of tables or `[provides]` map).
+fn provides_section(item: &Item) -> Result<Vec<ProvidedInterface>, String> {
+    let mut out = Vec::new();
+    if let Some(arr) = item.as_array_of_tables() {
+        for tbl in arr.iter() {
+            for (k, _) in tbl.iter() {
+                if !matches!(k, "interface" | "overridable") {
+                    return Err(format!("unknown key `{k}` in `[[provides]]`"));
+                }
+            }
+            let raw = required_str(tbl, "interface", "[[provides]]")?;
+            let interface = crate::id::validate_interface_id(&raw)?;
+            let overridable = match tbl.get("overridable") {
+                None => false,
+                Some(v) => v.as_bool().ok_or_else(|| {
+                    "mod.toml `[[provides]].overridable` must be a boolean".to_string()
+                })?,
+            };
+            out.push(ProvidedInterface {
+                interface,
+                overridable,
+            });
+        }
+        return Ok(out);
+    }
+    if let Some(tbl) = item.as_table_like() {
+        for (raw_iface, val) in tbl.iter() {
+            let interface = crate::id::validate_interface_id(raw_iface)?;
+            let overridable = if let Some(b) = val.as_bool() {
+                if !b {
+                    continue;
+                }
+                false
+            } else if let Some(sub) = val.as_table_like() {
+                for (k, _) in sub.iter() {
+                    if k != "overridable" {
+                        return Err(format!("unknown key `{k}` in `[provides.{raw_iface}]`"));
+                    }
+                }
+                match sub.get("overridable") {
+                    None => false,
+                    Some(v) => v.as_bool().ok_or_else(|| {
+                        format!("mod.toml `[provides.{raw_iface}].overridable` must be a boolean")
+                    })?,
+                }
+            } else {
+                return Err(format!(
+                    "mod.toml `[provides.{raw_iface}]` must be `true` or `{{ overridable = ... }}`"
+                ));
+            };
+            out.push(ProvidedInterface {
+                interface,
+                overridable,
+            });
+        }
+        return Ok(out);
+    }
+    Err("mod.toml `[provides]` must be a table or array of tables".to_string())
+}
+
+/// Reads and checks a `[kv]` section (PR 4.3).
+fn kv_section(item: &Item) -> Result<ModKvSpec, String> {
+    const MAX_KV_BYTES_PER_MOD: usize = 32 * 1024;
+    const MAX_KV_KEYS_PER_MOD: usize = 256;
+    const MAX_ALL_PEERS_KV_BYTES_PER_MOD: usize = 1024;
+
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[kv]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(
+            key,
+            "max_bytes" | "max_keys" | "all_peers_max_bytes" | "exported_prefixes"
+        ) {
+            return Err(format!("unknown key `{key}` in `[kv]`"));
+        }
+    }
+    let parse_usize = |key: &str, default: usize, limit: usize| -> Result<usize, String> {
+        match tbl.get(key) {
+            None => Ok(default),
+            Some(v) => {
+                let raw = v.as_integer().ok_or_else(|| {
+                    format!("mod.toml `[kv].{key}` must be a non-negative integer")
+                })?;
+                if raw < 0 || (raw as usize) > limit {
+                    return Err(format!(
+                        "mod.toml `[kv].{key}` = {raw} out of range 0..={limit}"
+                    ));
+                }
+                Ok(raw as usize)
+            }
+        }
+    };
+    let max_bytes = parse_usize("max_bytes", MAX_KV_BYTES_PER_MOD, MAX_KV_BYTES_PER_MOD)?;
+    let max_keys = parse_usize("max_keys", MAX_KV_KEYS_PER_MOD, MAX_KV_KEYS_PER_MOD)?;
+    let all_peers_max_bytes = parse_usize(
+        "all_peers_max_bytes",
+        MAX_ALL_PEERS_KV_BYTES_PER_MOD.min(max_bytes),
+        MAX_ALL_PEERS_KV_BYTES_PER_MOD,
+    )?;
+    if all_peers_max_bytes > max_bytes {
+        return Err(format!(
+            "mod.toml `[kv].all_peers_max_bytes` ({all_peers_max_bytes}) cannot exceed `max_bytes` ({max_bytes})"
+        ));
+    }
+    let exported_prefixes = optional_str_array(tbl, "exported_prefixes", "[kv]", false)?;
+    for prefix in &exported_prefixes {
+        if prefix.is_empty() || prefix.len() > 128 {
+            return Err(format!(
+                "mod.toml `[kv].exported_prefixes` entry {prefix:?} must be 1..=128 bytes"
+            ));
+        }
+    }
+    Ok(ModKvSpec {
+        max_bytes,
+        max_keys,
+        all_peers_max_bytes,
+        exported_prefixes,
+    })
+}
+
+/// Reads and checks a Tier-2 `[scripts]` section (PR 4.6).
+fn scripts_section(item: &Item) -> Result<ScriptsSection, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[scripts]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(
+            key,
+            "entry"
+                | "priority"
+                | "topics"
+                | "modules"
+                | "triggers"
+                | "items"
+                | "entities"
+                | "quests"
+        ) {
+            return Err(format!("unknown key `{key}` in `[scripts]`"));
+        }
+    }
+    let entry = required_str(tbl, "entry", "[scripts]")?;
+    if !entry.ends_with(".rhai") {
+        return Err(format!(
+            "mod.toml `[scripts].entry` ({entry:?}) must be a `.rhai` file"
+        ));
+    }
+    if entry.starts_with('/') || entry.contains('\\') || entry.split('/').any(|s| s == "..") {
+        return Err(format!(
+            "mod.toml `[scripts].entry` ({entry:?}) must be a safe relative path inside the mod folder"
+        ));
+    }
+    let priority = match tbl.get("priority") {
+        None => 0,
+        Some(v) => {
+            let raw = v
+                .as_integer()
+                .ok_or_else(|| "mod.toml `[scripts].priority` must be an integer".to_string())?;
+            i32::try_from(raw)
+                .map_err(|_| format!("mod.toml `[scripts].priority` out of i32 range: {raw}"))?
+        }
+    };
+    let topics = optional_str_array(tbl, "topics", "[scripts]", false)?;
+    let modules = optional_str_array(tbl, "modules", "[scripts]", true)?;
+    let triggers = optional_str_array(tbl, "triggers", "[scripts]", true)?;
+    let items = optional_str_array(tbl, "items", "[scripts]", true)?;
+    let entities = optional_str_array(tbl, "entities", "[scripts]", true)?;
+    let quests = optional_str_array(tbl, "quests", "[scripts]", true)?;
+    Ok(ScriptsSection {
+        entry,
+        priority,
+        topics,
+        modules,
+        triggers,
+        items,
+        entities,
+        quests,
+    })
 }
 
 /// Reads and checks a `[wasm]` section.
@@ -1449,7 +1881,7 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
             .as_table_like()
             .ok_or_else(|| format!("mod.toml `{section}` must be a table"))?;
         for (key, _) in sub.iter() {
-            if !matches!(key, "size" | "max" | "sync") {
+            if !matches!(key, "size" | "max" | "sync" | "mirror") {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
         }
@@ -1505,7 +1937,47 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
                 ));
             }
         };
-        out.push(ModComponentSpec { id, size, sync });
+        let mirror = match sub.get("mirror") {
+            None => None,
+            Some(item) => {
+                if sync != ModComponentSync::AllPeers {
+                    return Err(format!(
+                        "mod.toml `{section}.mirror` is only allowed when `sync = \"all_peers\"`"
+                    ));
+                }
+                let mtbl = item
+                    .as_table_like()
+                    .ok_or_else(|| format!("mod.toml `{section}.mirror` must be a table"))?;
+                for (key, _) in mtbl.iter() {
+                    if !matches!(key, "from" | "every_ms") {
+                        return Err(format!("unknown key `{key}` in `{section}.mirror`"));
+                    }
+                }
+                let from_raw = required_str(mtbl, "from", &format!("{section}.mirror"))?;
+                let from = validate_mod_id(&from_raw)?;
+                let every_raw = mtbl
+                    .get("every_ms")
+                    .and_then(|v| v.as_integer())
+                    .ok_or_else(|| {
+                        format!("mod.toml `{section}.mirror.every_ms` must be a positive integer")
+                    })?;
+                let every_ms = u32::try_from(every_raw)
+                    .ok()
+                    .filter(|&ms| (1..=60_000).contains(&ms))
+                    .ok_or_else(|| {
+                        format!(
+                            "mod.toml `{section}.mirror.every_ms` must be between 1 and 60000 ms, got {every_raw}"
+                        )
+                    })?;
+                Some(ModComponentMirror { from, every_ms })
+            }
+        };
+        out.push(ModComponentSpec {
+            id,
+            size,
+            sync,
+            mirror,
+        });
     }
     Ok(out)
 }

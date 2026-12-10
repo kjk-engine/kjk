@@ -15,14 +15,8 @@
 
 #![no_std]
 
-use core::mem::size_of;
-
-use mod_abi::wasm::{
-    COMP_FLAG_REMOVE, ComponentRowHeader, ComponentStep, component_deltas_offset,
-};
 use mod_abi::{
-    COMP_WRITE_SET, DamageCtx, DamageMod, DeliveryKind, SourceKind, StatDelta, damage_comp,
-    push_damage_comp_write, read_u64_le, write_u64_le,
+    DeliveryKind, SourceKind, component_tick_call, damage_call, read_u64_le, write_u64_le,
 };
 
 mod_abi::export_io_buffer!();
@@ -87,8 +81,10 @@ pub unsafe extern "C" fn kjk_on_damage(
     output: *mut u8,
     output_len: u32,
 ) -> i32 {
-    // SAFETY: the host wrote a `DamageCtx` at `input`, aligned to 8.
-    let ctx: DamageCtx = unsafe { input.cast::<DamageCtx>().read() };
+    let Some(mut call) = (unsafe { damage_call(input, len, output, output_len) }) else {
+        return 1;
+    };
+    let ctx = *call.ctx();
     // SAFETY: the statics are only written by `init_post_load`.
     let (bonus, row) = unsafe { (BONUS_PERCENT, ROW) };
 
@@ -96,28 +92,23 @@ pub unsafe extern "C" fn kjk_on_damage(
         let mut buf = [0u8; 8];
         let end_ms = ctx.now_ms.saturating_add(BLEED_DURATION_MS);
         write_u64_le(&mut buf, 0, end_ms);
-        // SAFETY: `output` and `output_len` come from the host.
-        unsafe {
-            push_damage_comp_write(output, output_len, COMP_BLEED, COMP_WRITE_SET, &buf);
-        }
+        let mut trailer = call.finish_with_trailer();
+        trailer.set_comp(COMP_BLEED, &buf);
         return 0;
     }
 
     if ctx.delivery != DeliveryKind::Lightsaber {
-        return 0;
+        return call.finish();
     }
 
-    // SAFETY: `input` and `len` come from the host.
-    let bleeds = unsafe { damage_comp(input, len, &ctx, ctx.target, COMP_BLEED) }
+    let bleeds = call
+        .comp(ctx.target, COMP_BLEED)
         .and_then(|bytes| read_u64_le(bytes, 0))
         .is_some_and(|end_ms| ctx.now_ms < end_ms);
     if bleeds {
-        // SAFETY: the host wrote a `DamageMod` at `output`, aligned to 8,
-        // and nothing else refers to it.
-        let acc = unsafe { &mut *output.cast::<DamageMod>() };
-        acc.scale_percent(100 + bonus);
+        call.out_mut().scale_percent(100 + bonus);
     }
-    0
+    call.finish()
 }
 
 /// Ticks `[components.bleed]` rows once per step on the host: deals 4 damage
@@ -131,48 +122,34 @@ pub unsafe extern "C" fn kjk_on_damage(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kjk_component_tick(
     input: *const u8,
-    _len: u32,
+    len: u32,
     output: *mut u8,
     output_len: u32,
 ) -> i32 {
-    // SAFETY: the host wrote a `ComponentStep` at `input`, aligned to 8.
-    let step: ComponentStep = unsafe { input.cast::<ComponentStep>().read() };
+    let Some(mut call) = (unsafe { component_tick_call(input, len, output, output_len) }) else {
+        return 0;
+    };
+    let step = *call.step();
     if step.comp_index != COMP_BLEED || step.stride < 8 {
         return 0;
     }
-    let count = usize::from(step.count);
-    let stride = usize::from(step.stride);
-    let hdr_size = size_of::<ComponentRowHeader>();
-    let row_slot = hdr_size + stride;
-    let deltas_at = component_deltas_offset(count, stride);
-    let need = deltas_at + count * size_of::<StatDelta>();
-    if need > output_len as usize {
-        return 0;
-    }
     let prev_now = step.now_ms.saturating_sub(u64::from(step.dt_ms));
-    for i in 0..count {
-        let base = i * row_slot;
-        // SAFETY: bounds verified by `need <= output_len`.
-        let hdr = unsafe { &mut *output.add(base).cast::<ComponentRowHeader>() };
-        let data = unsafe { core::slice::from_raw_parts(output.add(base + hdr_size), 8) };
+    call.for_each_row(|_entity, data, _len, remove, delta| {
         let Some(end) = read_u64_le(data, 0) else {
-            continue;
+            return;
         };
         let start = end.saturating_sub(BLEED_DURATION_MS);
         if step.now_ms >= end {
-            hdr.flags |= COMP_FLAG_REMOVE;
-            continue;
+            *remove = true;
+            return;
         }
         if step.now_ms > start {
             let cur_sec = (step.now_ms - start) / BLEED_PERIOD_MS;
             let prev_sec = prev_now.saturating_sub(start) / BLEED_PERIOD_MS;
             if cur_sec > prev_sec {
-                let delta_off = deltas_at + i * size_of::<StatDelta>();
-                // SAFETY: `delta_off + size_of::<StatDelta>() <= need <= output_len`.
-                let delta = unsafe { &mut *output.add(delta_off).cast::<StatDelta>() };
                 delta.vitality = BLEED_TICK_VITALITY;
             }
         }
-    }
+    });
     0
 }

@@ -249,26 +249,53 @@ pub fn write_module(
     Ok(module)
 }
 
-/// `kjk mod build <dir>`: builds the module of the mod in `dir` from its
-/// `wasm/` folder, checks it, and writes it to the file `[wasm].module` or
-/// `[view_wasm].module` names, making the folders on the way. A module that
-/// fails the check is not written. Returns what it did.
+/// Default folder containing a hybrid mod's client-side `[view_wasm]` Rust crate.
+const VIEW_SOURCE: &str = "view_wasm";
+
+/// Resolves the Rust crate directory for a mod's `[view_wasm]` section: prefers
+/// `view_wasm/` whenever present, falling back to `wasm/` only when the mod has
+/// no `[wasm]` section.
+fn view_source_dir(dir: &Path, has_sim: bool) -> Option<PathBuf> {
+    let dedicated = dir.join(VIEW_SOURCE);
+    if dedicated.join("Cargo.toml").is_file() {
+        return Some(dedicated);
+    }
+    if !has_sim {
+        let shared = dir.join(SOURCE);
+        if shared.join("Cargo.toml").is_file() {
+            return Some(shared);
+        }
+    }
+    None
+}
+
+/// `kjk mod build <dir>`: builds the module(s) of the mod in `dir` from its
+/// `wasm/` and/or `view_wasm/` folders, checks them, and writes them to the
+/// files `[wasm].module` and/or `[view_wasm].module` name. A module that fails
+/// the check is not written. Returns what it did.
 pub fn build(dir: &Path) -> Result<String, String> {
     let manifest = ModManifest::from_file(&dir.join("mod.toml"))?;
-    let source = dir.join(SOURCE);
-    if !source.join("Cargo.toml").is_file() {
+    if manifest.wasm.is_none() && manifest.view_wasm.is_none() {
         return Err(format!(
-            "{}: there is no Rust crate in {}",
-            manifest.id,
-            source.display()
+            "{}: mod.toml has neither a `[wasm]` nor a `[view_wasm]` section",
+            manifest.id
         ));
     }
+    let mut reports = Vec::new();
     if let Some(section) = manifest.wasm.clone() {
+        let source = dir.join(SOURCE);
+        if !source.join("Cargo.toml").is_file() {
+            return Err(format!(
+                "{}: there is no Rust crate in {}",
+                manifest.id,
+                source.display()
+            ));
+        }
         let built = cargo_build(&source, &target_dir(&manifest.id, &source))?;
         let bytes = built_bytes(&built)?;
         let hooks = kjk_game::mod_hooks::checked_module(&manifest.id, &bytes, &section)?;
         let module = write_module(dir, &manifest.id, &section.module, &bytes)?;
-        return Ok(format!(
+        reports.push(format!(
             "built {} ({} bytes, BLAKE3 {}), which exports {}",
             module.display(),
             bytes.len(),
@@ -277,21 +304,30 @@ pub fn build(dir: &Path) -> Result<String, String> {
         ));
     }
     if let Some(section) = manifest.view_wasm.clone() {
+        let Some(source) = view_source_dir(dir, manifest.wasm.is_some()) else {
+            let expected = if manifest.wasm.is_some() {
+                dir.join(VIEW_SOURCE)
+            } else {
+                dir.join(SOURCE)
+            };
+            return Err(format!(
+                "{}: there is no view WASM Rust crate in {}",
+                manifest.id,
+                expected.display()
+            ));
+        };
         let built = cargo_build(&source, &target_dir(&manifest.id, &source))?;
         let bytes = built_bytes(&built)?;
         kjk_game::mod_hooks::checked_view_module(&manifest.id, &bytes)?;
         let module = write_module(dir, &manifest.id, &section.module, &bytes)?;
-        return Ok(format!(
+        reports.push(format!(
             "built view module {} ({} bytes, BLAKE3 {})",
             module.display(),
             bytes.len(),
             blake3::hash(&bytes).to_hex(),
         ));
     }
-    Err(format!(
-        "{}: mod.toml has neither a `[wasm]` nor a `[view_wasm]` section",
-        manifest.id
-    ))
+    Ok(reports.join("\n"))
 }
 
 /// The bytes of the module of the mod `manifest` in `dir`, for `kjk mod
@@ -414,14 +450,18 @@ pub fn view_mods_checked(
         let bytes = if module.is_file() {
             record::read_view_wasm_module(&manifest.id, dir, section)?
         } else {
-            let source = dir.join(SOURCE);
-            if !source.join("Cargo.toml").is_file() {
+            let Some(source) = view_source_dir(dir, manifest.wasm.is_some()) else {
+                let hint = if manifest.wasm.is_some() {
+                    VIEW_SOURCE
+                } else {
+                    SOURCE
+                };
                 return Err(format!(
-                    "{}: the view WASM module {} is not there, and the mod has no `{SOURCE}/` crate to build it from",
+                    "{}: the view WASM module {} is not there, and the mod has no `{hint}/` crate to build it from",
                     manifest.id,
                     module.display()
                 ));
-            }
+            };
             let built =
                 cargo_build(&source, &target_dir(&manifest.id, &source)).map_err(|why| {
                     format!(

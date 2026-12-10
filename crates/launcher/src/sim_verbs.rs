@@ -572,6 +572,7 @@ pub fn save(setup: &Setup, ticks: u64, then: u64, file: &Path) -> ExitCode {
         stances: run.world.stance_ids(),
         power_labels: run.world.power_labels(),
         feat_labels: run.world.feat_labels(),
+        mods: run.world.saved_mods(),
     };
     let bytes = save.encode();
     if let Err(error) = std::fs::write(file, &bytes) {

@@ -909,6 +909,9 @@ pub(crate) fn assemble(
         next_cell,
         mod_components: active_all,
         authority_components: active_auth,
+        mod_kv: before.mod_kv.clone(),
+        authority_kv: before.authority_kv.clone(),
+        deferred_mod_events: before.deferred_mod_events.clone(),
         seats_held: before.seats_held,
     };
     Ok((after, reconciled, fallback))

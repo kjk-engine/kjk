@@ -32,6 +32,9 @@ pub struct LoadedProfile {
     pub client_only_mods: Vec<String>,
     pub inputs: session::mod_hooks::ModInputs,
     pub components: Vec<sim::hooks::ComponentDescriptor>,
+    pub mirrors: Vec<sim::hooks::ComponentMirrorRule>,
+    pub kv_specs: Vec<sim::KvNamespaceSpec>,
+    pub mod_records: Vec<sim::SavedModRecord>,
     pub rules: Arc<RuleBook>,
     pub applied_rule_files: Vec<PathBuf>,
     pub applied_rule_count: usize,
@@ -64,12 +67,23 @@ impl LoadedProfile {
             &self.solved_mods,
             &sim_mod_indices,
         )?;
+        let mirrors =
+            session::mod_hooks::resolve_mirrors_with_indices(&self.solved_mods, &sim_mod_indices);
+        let kv_specs = session::mod_hooks::resolve_kv_specs(&self.solved_mods, &sim_mod_indices)?;
+        let mod_records = session::mod_hooks::saved_mod_records(
+            &self.solved_mods,
+            &sim_mod_indices,
+            &BTreeMap::new(),
+        );
         Ok(Self {
             sim_mod_indices,
             sim_mod_index_map,
             client_only_mods,
             inputs,
             components,
+            mirrors,
+            kv_specs,
+            mod_records,
             ..self.clone()
         })
     }
@@ -122,6 +136,25 @@ impl LoadedProfile {
                         plain_folders.push((idx, folder));
                     }
                 }
+                LayerKind::KjkMod => {
+                    let Some(rel) = &layer.path else {
+                        continue;
+                    };
+                    let archive_path = resolve_path(&base_dir, rel);
+                    let source = record::ModSource::open(&archive_path).map_err(|err| {
+                        format!(
+                            "virtual kjkmod layer {:?} ({}): {err}",
+                            layer.name,
+                            archive_path.display()
+                        )
+                    })?;
+                    let manifest = source.manifest()?;
+                    mod_entries.push(record::ModEntry {
+                        manifest,
+                        root: archive_path,
+                        profile_index: Some(idx),
+                    });
+                }
                 LayerKind::TslPatch => {
                     let Some(rel) = &layer.path else {
                         continue;
@@ -149,6 +182,11 @@ impl LoadedProfile {
             session::mod_hooks::resolve_inputs_with_indices(&solved_mods, &sim_mod_indices)?;
         let components =
             session::mod_hooks::resolve_components_with_indices(&solved_mods, &sim_mod_indices)?;
+        let mirrors =
+            session::mod_hooks::resolve_mirrors_with_indices(&solved_mods, &sim_mod_indices);
+        let kv_specs = session::mod_hooks::resolve_kv_specs(&solved_mods, &sim_mod_indices)?;
+        let mod_records =
+            session::mod_hooks::saved_mod_records(&solved_mods, &sim_mod_indices, &BTreeMap::new());
 
         // Interleave plain folders (without mod.toml) back into solved mod order
         // at their original profile_index so `rules/*.toml` precedence honors the
@@ -175,6 +213,22 @@ impl LoadedProfile {
         let mut applied_rule_count = 0usize;
 
         for (folder, owner) in ordered_rule_folders {
+            if folder.is_file() {
+                // Direct zero-extraction `KJKM` v1 archive (`LayerKind::KjkMod`, PR 4.4).
+                let source = record::ModSource::open(&folder)?;
+                let rule_entries = source.list_subdir("rules", "toml")?;
+                for rel in rule_entries {
+                    let text = source.read_to_string(&rel, 2 * 1024 * 1024)?;
+                    let changed = match owner {
+                        Some(id) => book.apply_mod_toml(&text, id),
+                        None => book.apply_toml(&text),
+                    }
+                    .map_err(|err| format!("{}::{rel}: {err}", folder.display()))?;
+                    applied_rule_files.push(folder.join(&rel));
+                    applied_rule_count += changed;
+                }
+                continue;
+            }
             let rules_dir = folder.join("rules");
             if !rules_dir.is_dir() {
                 continue;
@@ -228,6 +282,9 @@ impl LoadedProfile {
             client_only_mods,
             inputs,
             components,
+            mirrors,
+            kv_specs,
+            mod_records,
             rules: Arc::new(book),
             applied_rule_files,
             applied_rule_count,

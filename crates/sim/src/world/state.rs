@@ -220,6 +220,9 @@ impl SimWorld {
             next_cell: 0,
             mod_components: Vec::new(),
             authority_components: Vec::new(),
+            mod_kv: Vec::new(),
+            authority_kv: Vec::new(),
+            deferred_mod_events: Vec::new(),
             seats_held: config.seats,
         };
         let start = if level.module.is_some() {
@@ -257,6 +260,7 @@ impl SimWorld {
         let mut world = World::new();
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
+        world.init_resource::<DespawnedIds>();
         world.insert_resource(super::RuleBookRes(rules));
         let hooks = match level.mods() {
             Some(mods) => mods.hooks(),
@@ -266,9 +270,43 @@ impl SimWorld {
             crate::components::ModComponentTables::new(hooks.components.clone());
         mod_components
             .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
+        let needs_full_prune = !mod_components.is_empty();
+        let mut mod_kv =
+            crate::kv::ModKvStore::new(snapshot.shared.stream_seed(), hooks.kv_specs.clone());
+        mod_kv.replace_from_snapshot(&snapshot.mod_kv, &snapshot.authority_kv);
+        let deferred_mod_events =
+            crate::kv::DeferredModEvents(snapshot.deferred_mod_events.clone());
         world.insert_resource(hooks);
         world.insert_resource(mod_components);
+        world.insert_resource(mod_kv);
+        world.insert_resource(deferred_mod_events);
         populate_resources(&mut world, snapshot, &level, &instances);
+        let allow_hybrid = world
+            .resource::<super::RuleBookRes>()
+            .0
+            .weapons
+            .pistol
+            .allow_saber_blaster;
+        // Sanitize any weapon pairs that violate the active RuleBook on load
+        // paths (e.g. loading a save created with `saber-blaster-stance` after
+        // disabling the mod). Never runs on steady-state client rewinds.
+        if !allow_hybrid && let Some(library) = level.scripts() {
+            let book = Arc::clone(&world.resource::<super::RuleBookRes>().0);
+            let catalog = library.items();
+            let party_holders: Vec<u32> = snapshot
+                .entities
+                .iter()
+                .filter(|e| {
+                    matches!(e.kind, Kind::Avatar(_))
+                        || e.fighter.is_some_and(|f| f.mind.leader.is_some())
+                })
+                .map(|e| e.id.0)
+                .collect();
+            world
+                .resource_mut::<scripts::Scripts>()
+                .state
+                .sanitize_weapon_pairs(catalog, &book, &party_holders);
+        }
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
         let game = world.resource::<Static>().0.game();
@@ -284,14 +322,19 @@ impl SimWorld {
                 &driving,
                 tsl,
                 away,
+                false,
             );
         }
         let schedule = build_schedule();
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
+        let restore_rows = world.query_filtered::<RestoreRow, bevy_ecs::query::Allow<Away>>();
         Ok(SimWorld {
             world,
             schedule,
             rows,
+            restore_rows,
+            live_ids_scratch: Vec::new(),
+            needs_full_prune,
         })
     }
 
@@ -312,10 +355,14 @@ impl SimWorld {
     /// the world to a level built with other mods.
     pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
         let descriptors = hooks.components.clone();
+        let kv_specs = hooks.kv_specs.clone();
         self.world.insert_resource(hooks);
         self.world
             .resource_mut::<crate::components::ModComponentTables>()
             .set_descriptors(descriptors);
+        self.world
+            .resource_mut::<crate::kv::ModKvStore>()
+            .set_specs(kv_specs);
     }
 
     /// The world's mod component tables (Phase 2B.3).
@@ -326,9 +373,103 @@ impl SimWorld {
 
     /// Mutable access to the world's mod component tables, outside any step.
     pub fn mod_components_mut(&mut self) -> &mut crate::components::ModComponentTables {
+        self.needs_full_prune = true;
         self.world
             .resource_mut::<crate::components::ModComponentTables>()
             .into_inner()
+    }
+
+    /// The world's unified mod KV store and per-mod RNG state (PR 4.3).
+    pub fn mod_kv(&self) -> &crate::kv::ModKvStore {
+        self.world.resource::<crate::kv::ModKvStore>()
+    }
+
+    /// Mutable access to the world's unified mod KV store, outside any step.
+    pub fn mod_kv_mut(&mut self) -> &mut crate::kv::ModKvStore {
+        self.world
+            .resource_mut::<crate::kv::ModKvStore>()
+            .into_inner()
+    }
+
+    /// Authority-only deferred mod events waiting for subsequent ticks (PR 4.3 / 4.5).
+    pub fn deferred_mod_events(&self) -> &[sim_core::cold_cx::DeferredModEvent] {
+        &self.world.resource::<crate::kv::DeferredModEvents>().0
+    }
+
+    /// Mutable access to authority-only deferred mod events, outside any step.
+    pub fn deferred_mod_events_mut(&mut self) -> &mut Vec<sim_core::cold_cx::DeferredModEvent> {
+        &mut self
+            .world
+            .resource_mut::<crate::kv::DeferredModEvents>()
+            .into_inner()
+            .0
+    }
+
+    /// Sim-affecting mod manifest records to embed when saving this world (PR 4.3).
+    pub fn saved_mods(&self) -> Vec<sim_core::cold_cx::SavedModRecord> {
+        self.world
+            .resource::<crate::hooks::Hooks>()
+            .mod_records
+            .clone()
+    }
+
+    /// Executes `f` inside an atomic [`sim_core::cold_cx::ColdCx`] savepoint
+    /// over this world's live `ModKvStore`, `ModComponentTables`, and
+    /// `DeferredModEvents`. If `f` returns `Err` (or drops without returning
+    /// `Ok`), every mutation is rolled back cleanly.
+    pub fn run_cold_tx<T, E>(
+        &mut self,
+        mod_id: &str,
+        mod_index: u32,
+        priority: i32,
+        read_only: bool,
+        f: impl FnOnce(&mut sim_core::cold_cx::ColdCx<'_>) -> Result<T, E>,
+    ) -> Result<(T, Vec<sim_core::hooks::PendingModNotice>), E> {
+        let mut kv = self
+            .world
+            .remove_resource::<crate::kv::ModKvStore>()
+            .expect("ModKvStore resource missing");
+        let mut components = self
+            .world
+            .remove_resource::<crate::components::ModComponentTables>()
+            .expect("ModComponentTables resource missing");
+        let mut events_res = self
+            .world
+            .remove_resource::<crate::kv::DeferredModEvents>()
+            .expect("DeferredModEvents resource missing");
+        let mut notices = Vec::new();
+        let outcome = {
+            let mut backend = crate::kv::WorldColdBackend {
+                kv: &mut kv,
+                components: &mut components,
+                events: &mut events_res.0,
+                notices: &mut notices,
+            };
+            let mut cx = sim_core::cold_cx::ColdCx::new(
+                mod_id,
+                mod_index,
+                priority,
+                read_only,
+                &mut backend,
+            );
+            match f(&mut cx) {
+                Ok(val) => {
+                    cx.commit();
+                    Ok(val)
+                }
+                Err(err) => {
+                    cx.rollback();
+                    Err(err)
+                }
+            }
+        };
+        if !components.is_empty() {
+            self.needs_full_prune = true;
+        }
+        self.world.insert_resource(kv);
+        self.world.insert_resource(components);
+        self.world.insert_resource(events_res);
+        outcome.map(|val| (val, notices))
     }
 
     /// The world's mod hooks.
@@ -374,14 +515,36 @@ impl SimWorld {
                 .mods()
                 .map_or_else(Default::default, |mods| mods.hooks());
             let descriptors = hooks.components.clone();
+            let kv_specs = hooks.kv_specs.clone();
             self.world.insert_resource::<crate::hooks::Hooks>(hooks);
             self.world
                 .resource_mut::<crate::components::ModComponentTables>()
                 .set_descriptors(descriptors);
+            self.world
+                .resource_mut::<crate::kv::ModKvStore>()
+                .set_specs(kv_specs);
         }
         self.world
             .resource_mut::<crate::components::ModComponentTables>()
             .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
+        {
+            let mut kv = self.world.resource_mut::<crate::kv::ModKvStore>();
+            kv.set_world_seed(snapshot.shared.stream_seed());
+            if !kv.is_empty() || !snapshot.mod_kv.is_empty() || !snapshot.authority_kv.is_empty() {
+                kv.replace_from_snapshot(&snapshot.mod_kv, &snapshot.authority_kv);
+            }
+        }
+        {
+            let mut ev = self.world.resource_mut::<crate::kv::DeferredModEvents>();
+            if !ev.0.is_empty() || !snapshot.deferred_mod_events.is_empty() {
+                ev.0.clear();
+                ev.0.extend(snapshot.deferred_mod_events.iter().cloned());
+            }
+        }
+        self.needs_full_prune = !self
+            .world
+            .resource::<crate::components::ModComponentTables>()
+            .is_empty();
         if !preserve_faces {
             *self.world.resource_mut::<MadeFaces>() = MadeFaces::default();
         }
@@ -389,29 +552,22 @@ impl SimWorld {
 
         let mut target_ids: Vec<SimId> = snapshot.entities.iter().map(|e| e.id).collect();
         target_ids.sort_unstable();
-        let mut existing: Vec<(SimId, Entity, u8)> = {
-            let mut q = self.world.query_filtered::<(
-                Entity,
-                &Id,
-                Option<&Object>,
-                Option<&Bolt>,
-                Option<&Wanderer>,
-            ), bevy_ecs::query::Allow<Away>>();
-            q.iter(&self.world)
-                .map(|(ent, id, obj, bolt, wand)| {
-                    let tag = if obj.is_some() {
-                        2
-                    } else if bolt.is_some() {
-                        3
-                    } else if wand.is_some() {
-                        1
-                    } else {
-                        0
-                    };
-                    (id.0, ent, tag)
-                })
-                .collect()
-        };
+        let mut existing: Vec<(SimId, Entity, u8)> = self
+            .restore_rows
+            .iter(&self.world)
+            .map(|(ent, id, obj, bolt, wand)| {
+                let tag = if obj.is_some() {
+                    2
+                } else if bolt.is_some() {
+                    3
+                } else if wand.is_some() {
+                    1
+                } else {
+                    0
+                };
+                (id.0, ent, tag)
+            })
+            .collect();
         existing.sort_unstable_by_key(|(id, ..)| *id);
 
         let mut keep = Vec::with_capacity(existing.len());
@@ -430,8 +586,17 @@ impl SimWorld {
         let driving = driving_seats(snapshot);
         let game = self.world.resource::<Static>().0.game();
         let tsl = game == crate::combat::passive::Game::Tsl;
+        let allow_hybrid = self.rules().weapons.pistol.allow_saber_blaster;
         let away = switch::leaves_area_with_rules(game, self.rules());
+        let mut any_hybrid_sheet = false;
         for entity in &snapshot.entities {
+            if !allow_hybrid
+                && entity
+                    .sheet
+                    .is_some_and(|s| s.hybrid_offhand_blaster().is_some())
+            {
+                any_hybrid_sheet = true;
+            }
             let new_tag = match entity.kind {
                 Kind::Avatar(_) => 0,
                 Kind::Wanderer => 1,
@@ -458,35 +623,29 @@ impl SimWorld {
                 &driving,
                 tsl,
                 away,
+                !allow_hybrid,
             );
         }
-        // Sanitize any weapon pairs that violate the active RuleBook (for
-        // example, a save created with `saber-blaster-stance` enabled and
-        // loaded later with `allow_saber_blaster = false`).
-        let book = self.rules().clone();
-        if !book.weapons.pistol.allow_saber_blaster {
-            if let Some(library) = level.scripts() {
-                let catalog = library.items();
-                let party_holders: Vec<u32> = snapshot
-                    .entities
-                    .iter()
-                    .filter(|e| {
-                        matches!(e.kind, Kind::Avatar(_))
-                            || e.fighter.is_some_and(|f| f.mind.leader.is_some())
-                    })
-                    .map(|e| e.id.0)
-                    .collect();
-                self.world
-                    .resource_mut::<scripts::Scripts>()
-                    .state
-                    .sanitize_weapon_pairs(catalog, &book, &party_holders);
-            }
-            let mut sheets = self.world.query::<&mut PlayerSheet>();
-            for mut sheet in sheets.iter_mut(&mut self.world) {
-                if sheet.0.hybrid_offhand_blaster().is_some() {
-                    sheet.0.weapons[1] = None;
-                }
-            }
+        self.world.resource_mut::<DespawnedIds>().0.clear();
+        // Only sanitize script inventory pairs when restoring a snapshot that
+        // actually carries an illegal hybrid weapon pair under the active rules
+        // (zero cost on ordinary vanilla client rewinds).
+        if any_hybrid_sheet && let Some(library) = level.scripts() {
+            let book = self.rule_book();
+            let catalog = library.items();
+            let party_holders: Vec<u32> = snapshot
+                .entities
+                .iter()
+                .filter(|e| {
+                    matches!(e.kind, Kind::Avatar(_))
+                        || e.fighter.is_some_and(|f| f.mind.leader.is_some())
+                })
+                .map(|e| e.id.0)
+                .collect();
+            self.world
+                .resource_mut::<scripts::Scripts>()
+                .state
+                .sanitize_weapon_pairs(catalog, &book, &party_holders);
         }
         Ok(())
     }
@@ -567,6 +726,22 @@ impl SimWorld {
                 (Vec::new(), Vec::new())
             }
         };
+        let (mod_kv, authority_kv) = {
+            let kv = self.world.resource::<crate::kv::ModKvStore>();
+            if !kv.is_empty() {
+                kv.to_sections()
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        };
+        let deferred_mod_events = {
+            let ev = &self.world.resource::<crate::kv::DeferredModEvents>().0;
+            if ev.is_empty() {
+                Vec::new()
+            } else {
+                ev.clone()
+            }
+        };
         let mut snapshot = Snapshot {
             tick,
             time_ms,
@@ -611,6 +786,9 @@ impl SimWorld {
             next_cell,
             mod_components,
             authority_components,
+            mod_kv,
+            authority_kv,
+            deferred_mod_events,
             seats_held,
         };
         snapshot.screens.transit.refused = snapshot.transit_refusal(barred);
@@ -732,7 +910,11 @@ fn populate_resources(
     world.insert_resource(Driven::default());
     world.insert_resource(scene::Held::default());
     world.insert_resource(TorsoSent::default());
-    world.insert_resource(history::History::starting(snapshot, instances));
+    if let Some(mut history) = world.get_resource_mut::<history::History>() {
+        history.reset_starting(snapshot, instances);
+    } else {
+        world.insert_resource(history::History::starting(snapshot, instances));
+    }
     world.insert_resource(Hits::default());
     world.insert_resource(Heals::default());
     world.insert_resource(sabers::Blades::default());
@@ -812,6 +994,7 @@ fn populate_resources(
     world.insert_resource(Leaving(snapshot.departing.clone()));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_entity(
     em: &mut bevy_ecs::world::EntityWorldMut<'_>,
     entity: &EntityState,
@@ -820,6 +1003,7 @@ fn sync_entity(
     driving: &[Seat],
     tsl: bool,
     away: bool,
+    sanitize_hybrid: bool,
 ) {
     match entity.kind {
         Kind::Avatar(seat) => {
@@ -827,6 +1011,9 @@ fn sync_entity(
                 .player
                 .unwrap_or_else(|| MotionState::standing(scale(entity.position, 1.0 / UNIT), 0.0));
             let mut sheet = entity.sheet.unwrap_or_else(Sheet::dev_soldier);
+            if sanitize_hybrid && sheet.hybrid_offhand_blaster().is_some() {
+                sheet.weapons[1] = None;
+            }
             if tsl {
                 sheet.flags |= flags::TSL;
             }
@@ -899,6 +1086,9 @@ fn sync_entity(
                 em.remove::<(Player, Fighting, Avatar)>();
             }
             if let Some(mut sheet) = entity.sheet {
+                if sanitize_hybrid && sheet.hybrid_offhand_blaster().is_some() {
+                    sheet.weapons[1] = None;
+                }
                 if kind == ObjectKind::Creature
                     && entity.fighter.is_some_and(|f| f.mind.leader.is_some())
                     && tsl
@@ -1018,6 +1208,8 @@ pub(super) fn build_schedule() -> Schedule {
                     staged(locks::refused, Stage::StoryLocksRefused),
                     staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
                     staged(bars::settle, Stage::StoryBars),
+                    staged(mod_events, Stage::ModEvents),
+                    staged(mod_mirror, Stage::ModMirror),
                 )
                     .chain(),
             )
@@ -1027,4 +1219,62 @@ pub(super) fn build_schedule() -> Schedule {
             .chain(),
     );
     schedule
+}
+
+/// Authority-only lossless `ModEventBus` dispatch stage (`Stage::ModEvents`, PR 4.5).
+fn mod_events(
+    hooks: Res<crate::hooks::Hooks>,
+    seats: Res<SeatsHeld>,
+    mut pending: ResMut<crate::kv::DeferredModEvents>,
+    mut kv: ResMut<crate::kv::ModKvStore>,
+    mut tables: ResMut<crate::components::ModComponentTables>,
+    mut notices: ResMut<crate::notice::Notices>,
+) {
+    if pending.0.is_empty() {
+        return;
+    }
+    let mut sink = crate::hooks::ModNoticeSink::new();
+    let _ = crate::events::drain_tick_events(
+        &mut pending.0,
+        &hooks,
+        &mut kv,
+        &mut tables,
+        &mut sink,
+        seats.0,
+    );
+    for (seat, notice) in sink.drain() {
+        notices.0.push((seat, crate::notice::Notice::Mod(notice)));
+    }
+}
+
+/// Authority-only deterministic mirror stage (`Stage::ModMirror`, PR 4.2):
+/// copies `AuthorityOnly` component tables into their paired `AllPeers` mirror
+/// tables on a hash-staggered `(tick + phase) % k == 0` cadence so high-churn
+/// mod state stays inside single-MTU deltas while keeping `Parts::hash() == Snapshot::hash()`.
+fn mod_mirror(
+    clock: Res<Clock>,
+    hooks: Res<crate::hooks::Hooks>,
+    mut tables: ResMut<crate::components::ModComponentTables>,
+) {
+    if hooks.mirrors.is_empty() {
+        return;
+    }
+    let dt_ms = u64::from(clock.msec.max(1));
+    for rule in &hooks.mirrors {
+        let Some(from_idx) = tables.index_of(rule.mod_index, rule.from_local) else {
+            continue;
+        };
+        let Some(to_idx) = tables.index_of(rule.mod_index, rule.to_local) else {
+            continue;
+        };
+        let period_ticks = u64::from(rule.every_ms).div_ceil(dt_ms).max(1);
+        tables.mirror_staggered(
+            from_idx,
+            to_idx,
+            rule.mod_index,
+            rule.to_local,
+            clock.tick,
+            period_ticks,
+        );
+    }
 }

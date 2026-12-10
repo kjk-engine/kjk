@@ -30,6 +30,8 @@ pub enum LayerKind {
     ModFolder,
     /// Declarative TSLPatcher mod folder materialized virtually into `store::Store`.
     TslPatch,
+    /// Canonical `KJKM` v1 `.kjkmod` archive mounted directly with zero extraction (PR 4.4).
+    KjkMod,
 }
 
 impl LayerKind {
@@ -42,6 +44,7 @@ impl LayerKind {
             LayerKind::MovieDuels => "movie_duels",
             LayerKind::ModFolder => "mod_folder",
             LayerKind::TslPatch => "tsl_patch",
+            LayerKind::KjkMod => "kjkmod",
         }
     }
 
@@ -54,6 +57,7 @@ impl LayerKind {
             "movie_duels" | "movie-duels" | "movieduels" => Ok(LayerKind::MovieDuels),
             "mod_folder" | "mod-folder" | "modfolder" => Ok(LayerKind::ModFolder),
             "tsl_patch" | "tsl-patch" | "tslpatch" | "tslpatcher" => Ok(LayerKind::TslPatch),
+            "kjkmod" | "kjk_mod" | "kjk-mod" => Ok(LayerKind::KjkMod),
             other => Err(format!("unknown layer kind: {other:?}")),
         }
     }
@@ -316,7 +320,11 @@ fn parse_layer(index: usize, tbl: &Table) -> Result<ProfileLayer, String> {
         }
     };
 
-    if matches!(kind, LayerKind::ModFolder | LayerKind::TslPatch) && path.is_none() {
+    if matches!(
+        kind,
+        LayerKind::ModFolder | LayerKind::TslPatch | LayerKind::KjkMod
+    ) && path.is_none()
+    {
         return Err(format!(
             "profile layer {name:?} with kind `{}` requires a `path`",
             kind.as_str()
@@ -545,6 +553,8 @@ pub struct MountedLayer {
     pub path: PathBuf,
     pub namespace: Option<String>,
     pub materialized_path: Option<PathBuf>,
+    /// Directly mounted `KJKM` v1 archive for [`LayerKind::KjkMod`] (zero disk extraction).
+    pub archive: Option<Arc<crate::kjkm::KjkmArchive>>,
 }
 
 /// Scoped virtual mount state for a [`Profile`].
@@ -585,6 +595,7 @@ impl ProfileMount {
             if !layer.enabled {
                 continue;
             }
+            let mut archive = None;
             let resolved = match layer.kind {
                 LayerKind::Install | LayerKind::Override | LayerKind::Workshop => {
                     install_root.to_path_buf()
@@ -614,6 +625,27 @@ impl ProfileMount {
                     }
                     path
                 }
+                LayerKind::KjkMod => {
+                    let raw = layer.path.as_ref().ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("kjkmod layer {:?} missing path", layer.name),
+                        )
+                    })?;
+                    let path = resolve_layer_path(base_dir, raw);
+                    let opened = crate::kjkm::KjkmArchive::open(&path).map_err(|err| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "opening kjkmod layer {:?} ({}): {err}",
+                                layer.name,
+                                path.display()
+                            ),
+                        )
+                    })?;
+                    archive = Some(Arc::new(opened));
+                    path
+                }
                 LayerKind::MovieDuels => match &layer.path {
                     Some(raw) => resolve_layer_path(base_dir, raw),
                     None => install_root.to_path_buf(),
@@ -625,6 +657,7 @@ impl ProfileMount {
                 path: resolved,
                 namespace: layer.namespace.clone(),
                 materialized_path: None,
+                archive,
             });
         }
 
@@ -634,6 +667,15 @@ impl ProfileMount {
             active_layers,
             materialized_overlays: Vec::new(),
             purity,
+        })
+    }
+
+    /// Returns enabled direct-mounted `KJKM` v1 archive layers `(name, archive)` in ascending precedence.
+    pub fn kjkm_archives(&self) -> impl Iterator<Item = (&str, &Arc<crate::kjkm::KjkmArchive>)> {
+        self.active_layers.iter().filter_map(|layer| {
+            (layer.kind == LayerKind::KjkMod)
+                .then(|| layer.archive.as_ref().map(|a| (layer.name.as_str(), a)))
+                .flatten()
         })
     }
 
@@ -749,7 +791,9 @@ impl ProfileMount {
         let uses_override = self.profile.uses_override();
         let uses_workshop = self.profile.uses_workshop();
         let overlay_dirs: Vec<(&str, &Path)> = self.overlay_dirs().collect();
-        if uses_override && uses_workshop && overlay_dirs.is_empty() {
+        let kjkm_archives: Vec<(&str, &Arc<crate::kjkm::KjkmArchive>)> =
+            self.kjkm_archives().collect();
+        if uses_override && uses_workshop && overlay_dirs.is_empty() && kjkm_archives.is_empty() {
             return Ok(None);
         }
 
@@ -776,6 +820,11 @@ impl ProfileMount {
                 hasher.update(rel.as_bytes());
                 hasher.update(&blake3_file(disk_path)?);
             }
+        }
+        for (idx, (_, archive)) in kjkm_archives.iter().enumerate() {
+            hasher.update(b"kjkmod\0");
+            hasher.update(&(idx as u32).to_le_bytes());
+            hasher.update(&archive.mod_digest());
         }
         Ok(Some(*hasher.finalize().as_bytes()))
     }
@@ -815,6 +864,25 @@ impl ProfileMount {
         let uses_override = self.profile.uses_override();
         let uses_workshop = self.profile.uses_workshop();
         let overlay_dirs: Vec<(&str, &Path)> = self.overlay_dirs().collect();
+        let kjkm_sim_archives: Vec<[u8; 32]> = self
+            .kjkm_archives()
+            .filter_map(|(_, archive)| {
+                let has_sim = archive.entries().iter().any(|entry| {
+                    let p = entry.path.as_str();
+                    (p.starts_with("rules/") && p.ends_with(".toml"))
+                        || (p.starts_with("records/") && p.ends_with(".toml"))
+                        || (p.starts_with("powers/") && p.ends_with(".toml"))
+                        || (p.starts_with("styles/") && p.ends_with(".toml"))
+                        || (p.starts_with("scripts/") && p.ends_with(".nss"))
+                        || p.rsplit('/')
+                            .next()
+                            .and_then(|name| name.rsplit_once('.'))
+                            .and_then(|(_, ext)| fmt_odyssey::ResType::from_extension(ext))
+                            .is_some_and(fmt_odyssey::is_sim_restype)
+                });
+                has_sim.then(|| archive.mod_digest())
+            })
+            .collect();
 
         let mut collected = CollectedSimOverlays::default();
         for (_, dir) in &overlay_dirs {
@@ -842,6 +910,7 @@ impl ProfileMount {
             && collected.resolved_rim_modules.is_empty()
             && collected.stacked_modules.is_empty()
             && impact.diffs.is_empty()
+            && kjkm_sim_archives.is_empty()
         {
             return Ok((None, impact));
         }
@@ -876,6 +945,12 @@ impl ProfileMount {
             hasher.update(&(stem.len() as u64).to_le_bytes());
             hasher.update(stem.as_bytes());
             hasher.update(&[u8::from(effective)]);
+        }
+        if !kjkm_sim_archives.is_empty() {
+            hasher.update(b"kjkmod_sim\0");
+            for digest in &kjkm_sim_archives {
+                hasher.update(digest);
+            }
         }
         Ok((Some(*hasher.finalize().as_bytes()), impact))
     }

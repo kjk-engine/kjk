@@ -137,6 +137,7 @@ fn with_override(resolver: &Resolver, files: Vec<(String, ResType, Vec<u8>)>) ->
                 offset: 0,
                 size: bytes.len() as u64,
                 held: Some(bytes),
+                kjkm: None,
             };
             ((name, restype), location)
         })

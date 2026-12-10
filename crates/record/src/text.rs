@@ -287,7 +287,9 @@ fn each_text_key(patch: &mut RecordPatch, found: &mut Found) -> Result<(), Strin
     }
     let place = match patch.record {
         RecordId::TwoDa { .. } => Place::Cell,
-        RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. } => Place::Field,
+        RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. } | RecordId::Custom { .. } => {
+            Place::Field
+        }
     };
     for op in patch.fields.values_mut() {
         match op {

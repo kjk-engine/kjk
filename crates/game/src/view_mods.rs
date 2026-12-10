@@ -1394,10 +1394,11 @@ fn step_view_mods(
         Option<ResMut<crate::sound::Loops>>,
         Option<ResMut<crate::sound::Hush>>,
     ),
-    (mod_inputs, mut outgoing, mod_keys, mod_actions): (
+    (mod_inputs, mut outgoing, mod_keys, mod_pads, mod_actions): (
         Option<Res<crate::settings::ActiveModInputs>>,
         Option<ResMut<crate::loot::Outgoing>>,
         Option<Res<crate::settings::ModKeyMap>>,
+        Option<Res<crate::settings::ModPadMap>>,
         Option<Res<crate::pad::ModActions>>,
     ),
     (motion, gamepads): (
@@ -1481,17 +1482,31 @@ fn step_view_mods(
                 }
             }
         }
-        // Check optional `default_gamepad` bindings on `View` inputs when gameplay
-        // has focus (not in UI or dialogue).
+        // Check resolved `modpad.<mod>.<input>` (or `default_gamepad`) bindings
+        // on `View` inputs when gameplay has focus (not in UI or dialogue).
         if !ui_open && !talking {
-            for (entry, _) in &map.entries {
-                if let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
-                    && tag < 64
-                    && let Some(btn_name) = entry.default_gamepad.as_deref()
-                    && let Some(btn) = parse_gamepad_button(btn_name)
-                    && gamepads.iter().any(|gp| gp.pressed(btn))
-                {
-                    *held_by_mod.entry(entry.mod_id.clone()).or_insert(0) |= 1u64 << tag;
+            if let Some(pad_map) = mod_pads.as_deref() {
+                for (entry, chord) in &pad_map.entries {
+                    if let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
+                        && tag < 64
+                        && let Some(chord) = *chord
+                        && gamepads
+                            .iter()
+                            .any(|gp| crate::settings::ModPadMap::chord_held(chord, gp))
+                    {
+                        *held_by_mod.entry(entry.mod_id.clone()).or_insert(0) |= 1u64 << tag;
+                    }
+                }
+            } else {
+                for (entry, _) in &map.entries {
+                    if let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
+                        && tag < 64
+                        && let Some(btn_name) = entry.default_gamepad.as_deref()
+                        && let Some(btn) = parse_gamepad_button(btn_name)
+                        && gamepads.iter().any(|gp| gp.pressed(btn))
+                    {
+                        *held_by_mod.entry(entry.mod_id.clone()).or_insert(0) |= 1u64 << tag;
+                    }
                 }
             }
         }

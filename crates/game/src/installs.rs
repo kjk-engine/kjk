@@ -1041,14 +1041,16 @@ impl Install {
                     let table = base?.two_da(table)?;
                     u16::try_from(table.find("label", label)?).ok()
                 };
-                let mods = crate::mod_hooks::hooks_of_full(
+                let mods = crate::mod_hooks::hooks_of_full_with_mirrors(
                     &loaded.rules,
                     &self.wasm_mods,
                     &rows,
                     digest,
                     &loaded.inputs,
                     &loaded.components,
-                )?;
+                    &loaded.mirrors,
+                )?
+                .with_state_metadata(loaded.kv_specs.clone(), loaded.mod_records.clone());
                 Some(Arc::new(mods) as Arc<dyn sim::hooks::ModHooks>)
             }
             _ => None,

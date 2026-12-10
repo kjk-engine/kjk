@@ -1,0 +1,7 @@
+[formats]
+snapshot = "Phase 4: world-scoped mod KV (`all_peers` and `authority_only`), per-mod RNG draw counters, and deferred authority mod event queue."
+save = "Phase 4: saved sim-affecting mod manifest records (`Save::mods`) for mid-save lifecycle checks and upgrades."
+
+[migrations]
+snapshot = "old saves read empty mod KV namespaces, empty per-mod RNG counters, and empty deferred mod event queues"
+save = "old saves read empty `Save::mods`; active mods with pre-existing rows receive `from_schema = LEGACY (u32::MAX)`"

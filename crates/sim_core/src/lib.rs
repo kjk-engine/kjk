@@ -4,6 +4,8 @@
 //! types without depending on `sim`. The crate depends only on `mod_abi`.
 //! `docs/SIM.md` (section "The core crate") says what belongs here.
 
+pub mod cold_cx;
+pub mod events;
 mod hash;
 pub mod hooks;
 mod id;

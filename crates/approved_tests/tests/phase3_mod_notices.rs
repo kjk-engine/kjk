@@ -93,11 +93,13 @@ fn host_accepts_both_abi_v3_and_abi_v4_and_rejects_unknown_versions() {
     for ver in [
         ABI_VERSION_V3,
         sim::hooks::wasm::ABI_VERSION_V4,
+        sim::hooks::wasm::ABI_VERSION_V5,
         ABI_VERSION,
     ] {
         let bytes = build_minimal_action_wasm(ver);
         let validated = wasm_host::validate("compat-mod", &bytes).expect("valid wasm");
-        let guest = wasm_host::Guest::load(&host, &validated).expect("v3, v4, and v5 must load");
+        let guest =
+            wasm_host::Guest::load(&host, &validated).expect("v3, v4, v5, and v6 must load");
         assert_eq!(guest.abi_version(), ver);
     }
 
@@ -108,8 +110,8 @@ fn host_accepts_both_abi_v3_and_abi_v4_and_rejects_unknown_versions() {
         .expect("must reject v99");
     let msg = err.to_string();
     assert!(
-        msg.contains("expected 3, 4, or 5"),
-        "expected tri-version message, got: {msg}"
+        msg.contains("expected 3, 4, 5, or 6"),
+        "expected ABI v3..v6 message, got: {msg}"
     );
 }
 

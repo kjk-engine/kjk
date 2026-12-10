@@ -11,28 +11,34 @@ mod db;
 mod id;
 mod manifest;
 mod patch;
+pub mod pkg;
 mod powers;
 mod scripts;
 mod solver;
 mod styles;
 mod text;
+pub mod trust;
 
 pub use db::{
     ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, collect_rec_files,
     scan_static_conflicts,
 };
-pub use id::{RecordId, gff_file_type, is_gff_restype};
+pub use id::{
+    CustomRecordPack, RecordId, TagId, gff_file_type, is_gff_restype, tag_id, validate_interface_id,
+};
 pub use manifest::{
-    MOST_MOD_ID_BYTES, MOST_WASM_BYTES, MOST_WASM_NUMBERS, ModCapabilities, ModComponentSize,
-    ModComponentSpec, ModComponentSync, ModFileReadError, ModInputKind, ModInputSpec, ModManifest,
-    ModSimImpact, SUPPORTED_ENGINE_API, SUPPORTED_TIER, ViewWasmSection, WASM_HOOKS, WasmSection,
-    classify_mod_sim_impact, classify_mod_sim_impact_with_stock, mod_has_txi_or_tpc_files,
-    read_mod_file_bounded, read_view_wasm_module, read_wasm_module, sim_mod_index_map,
-    sim_mod_indices, sim_mod_indices_with_stock, validate_mod_id,
+    MOST_MOD_ID_BYTES, MOST_WASM_BYTES, MOST_WASM_NUMBERS, ModCapabilities, ModComponentMirror,
+    ModComponentSize, ModComponentSpec, ModComponentSync, ModFileReadError, ModInputKind,
+    ModInputSpec, ModKvSpec, ModManifest, ModSimImpact, ProvidedInterface, SUPPORTED_ENGINE_API,
+    SUPPORTED_ENGINE_APIS, SUPPORTED_TIER, SUPPORTED_TIERS, ScriptsSection, ViewWasmSection,
+    WASM_HOOKS, WasmSection, classify_mod_sim_impact, classify_mod_sim_impact_with_stock,
+    mod_has_txi_or_tpc_files, read_mod_file_bounded, read_view_wasm_module, read_wasm_module,
+    sim_mod_index_map, sim_mod_indices, sim_mod_indices_with_stock, validate_mod_id,
 };
 pub use patch::{
     FieldOp, FieldValue, RecordPatch, parse_record_file, parse_record_toml, validate_patch_offline,
 };
+pub use pkg::ModSource;
 pub use powers::{
     PowerShape, mod_power_shapes, parse_power_toml, power_files, power_shapes_digest,
 };

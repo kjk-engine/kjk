@@ -522,5 +522,6 @@ pub fn validate_patch_offline(patch: &RecordPatch) -> Result<(), String> {
             }
             Ok(())
         }
+        RecordId::Custom { .. } => Ok(()),
     }
 }

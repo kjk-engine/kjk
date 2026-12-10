@@ -170,6 +170,7 @@ pub(crate) fn layer(resolver: &Resolver, maps: &RowMaps) -> Option<Layer> {
             offset: 0,
             size: bytes.len() as u64,
             held: Some(bytes),
+            kjkm: None,
         };
         resources.insert((name.to_string(), ResType::TWO_DA), location);
     }
