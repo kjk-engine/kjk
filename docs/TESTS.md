@@ -174,8 +174,11 @@ a cut changes, and stays the same when a light, the sky or a light kind
 changes. It also checks that bad values are refused with a message. The bad
 values are a number that is not finite, a box side under 0.02 metres, a prop
 scale outside 0.05 to 20, two entries of one kind with one name, a file name
-that differs from the file's module, a jump that rises more than 1.27 metres,
-two entries of one light kind, and a newer schema version.
+that differs from the file's module, two entries of one light kind, and a
+newer schema version.
+`jumps_are_limited_only_upward` reads an area file with a jump link that
+rises 2 metres, rises 1 metre, falls half a metre and falls 6 metres. Only
+the jump that rises 2 metres is refused.
 `kinds_read_kjks_own_light_data` reads kjk's own `data/lights/k1.toml` and
 `tsl.toml` as a mod's `lighting/kinds.toml`.
 `two_mods_area_files_merge` merges two mods' area files. The later mod

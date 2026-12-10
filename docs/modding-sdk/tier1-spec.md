@@ -429,7 +429,7 @@ radius = 5.0
 ```
 
 - A solid KOTOR prop needs `box_low` and `box_high`, the corners of its collision box. A Jedi Academy prop may not have them.
-- A link of `kind = "drop"` may not rise. A link of `kind = "jump"` may rise or fall by at most 1.27 metres, the height of a plain jump without a crouch.
+- A link of `kind = "drop"` may not rise. A link of `kind = "jump"` may rise by at most 1.27 metres, the height of a plain jump without a crouch. A jump may fall any distance.
 - An effect comes from Jedi Academy, so its `source` is `"ja"`.
 - A mod's lights and lamps add to the level's own lights. A mod that sets `own_lights = true` turns off the level's own lights first.
 

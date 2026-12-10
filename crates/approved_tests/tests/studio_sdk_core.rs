@@ -1511,7 +1511,6 @@ const LEVEL_CASES: &[LevelCase] = &[
                 "two prop entries",
             ),
             ("module = \"danm13\"", "module = \"danm14\"", "file name"),
-            ("kind = \"drop\"", "kind = \"jump\"", "rise at most 1.27"),
             ("box:base.door_block", "box:studio.ledge-1", "sets itself"),
             (
                 "solid = false",
@@ -1615,6 +1614,31 @@ fn level_files_round_trip_hash_and_refuse() {
             let error = read(&edited(case.text, (from, to)))
                 .expect_err(&format!("{}: {from:?} made {to:?}", case.path));
             assert!(error.contains(expected), "{}: {error}", case.path);
+        }
+    }
+}
+
+/// Jump links of the area file, each the height its end lies above its
+/// start, in metres, and whether the check accepts it. A jump may rise at
+/// most 1.27 metres, and it may fall any distance.
+const JUMPS: &[(f32, bool)] = &[(2.0, false), (1.0, true), (-0.5, true), (-6.0, true)];
+
+/// The check of a jump link refuses only a jump that rises too high.
+#[test]
+fn jumps_are_limited_only_upward() {
+    for &(rise, passes) in JUMPS {
+        let jump = AREA_FILE.replace("kind = \"drop\"", "kind = \"jump\"");
+        let text = jump.replace(
+            "to = [12.0, 4.0, 0.0]",
+            &format!("to = [12.0, 4.0, {}]", 3.0 + rise),
+        );
+        assert_ne!(text, jump, "the link's end moves");
+        match read_level("areas/danm13.toml", &text) {
+            Ok(_) => assert!(passes, "a jump that rises {rise} metres is refused"),
+            Err(error) => {
+                assert!(!passes, "rise {rise}: {error}");
+                assert!(error.contains(&format!("rises {rise} metres")), "{error}");
+            }
         }
     }
 }

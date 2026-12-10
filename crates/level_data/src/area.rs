@@ -697,9 +697,8 @@ impl EntryFields for NavLink {
             LinkKind::Drop if rise > 0.0 => Err(format!(
                 "{owner}: a drop must end lower than it starts, and it rises {rise} metres"
             )),
-            LinkKind::Jump if rise.abs() > HIGHEST_JUMP => Err(format!(
-                "{owner}: a jump may rise at most {HIGHEST_JUMP} metres, and it rises {} metres",
-                rise.abs()
+            LinkKind::Jump if rise > HIGHEST_JUMP => Err(format!(
+                "{owner}: a jump may rise at most {HIGHEST_JUMP} metres, and it rises {rise} metres"
             )),
             _ => Ok(()),
         }
