@@ -1093,44 +1093,44 @@ pub fn renamed(mdl: &[u8], name: &str) -> Result<Vec<u8>, FormatError> {
         return Err(unsupported(format!("{name:?} does not fit a model's name")));
     }
     let mut copy = Words::of(mdl)?;
-    let field = |copy: &Words, at: usize, len: usize| -> Result<String, FormatError> {
-        let range = copy.range(at, len)?;
+    let field = |copy: &Words, base: usize, by: usize, len: usize| {
+        let range = copy.range(base, by, len)?;
         let bytes = &copy.0[range];
         let end = bytes.iter().position(|&byte| byte == 0).unwrap_or(len);
-        Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
+        Ok::<_, FormatError>(String::from_utf8_lossy(&bytes[..end]).into_owned())
     };
-    let put_field = |copy: &mut Words, at: usize, text: &str| -> Result<(), FormatError> {
-        let range = copy.range(at, 32)?;
+    let put_field = |copy: &mut Words, base: usize, by: usize, text: &str| {
+        let range = copy.range(base, by, 32)?;
         let bytes = &mut copy.0[range];
         bytes.fill(0);
         bytes[..text.len()].copy_from_slice(text.as_bytes());
-        Ok(())
+        Ok::<_, FormatError>(())
     };
-    let old = field(&copy, 8, 32)?;
-    put_field(&mut copy, 8, name)?;
+    let old = field(&copy, 0, 8, 32)?;
+    put_field(&mut copy, 0, 8, name)?;
     // An animation is rooted at the model, at its `a` node or at another
     // node. The first two are renamed with their nodes below.
     let (old_a, name_a) = (format!("{old}a"), format!("{name}a"));
     for animation in copy.animations()? {
-        let root = field(&copy, animation + 88, 32)?;
+        let root = field(&copy, animation, 88, 32)?;
         if root.eq_ignore_ascii_case(&old) {
-            put_field(&mut copy, animation + 88, name)?;
+            put_field(&mut copy, animation, 88, name)?;
         } else if !old.is_empty() && root.eq_ignore_ascii_case(&old_a) {
             if name_a.len() >= 32 {
                 return Err(unsupported(format!(
                     "{name_a:?} does not fit an animation's root"
                 )));
             }
-            put_field(&mut copy, animation + 88, &name_a)?;
+            put_field(&mut copy, animation, 88, &name_a)?;
         }
     }
-    let (list, count) = (copy.offset(80 + 104)?, copy.offset(80 + 108)?);
+    let (list, count) = (copy.offset(80, 104)?, copy.offset(80, 108)?);
     // A model with no name of its own names no node after it.
     let count = if old.is_empty() { 0 } else { count };
     for i in 0..at_most(count, MOST_NAMES, "names")? {
-        let at = copy.offset(list + i * 4)?;
+        let at = copy.offset(list, i * 4)?;
         let len = (copy.0.len() - DATA).saturating_sub(at).min(64);
-        let node = field(&copy, at, len)?;
+        let node = field(&copy, at, 0, len)?;
         let new = if node.eq_ignore_ascii_case(&old) {
             name.to_string()
         } else if node.eq_ignore_ascii_case(&old_a) {
@@ -1141,7 +1141,7 @@ pub fn renamed(mdl: &[u8], name: &str) -> Result<Vec<u8>, FormatError> {
         let end = copy.0.len() - DATA;
         copy.0.extend_from_slice(new.as_bytes());
         copy.0.push(0);
-        copy.put_u32(list + i * 4, end as u32)?;
+        copy.put_u32(list, i * 4, end as u32)?;
     }
     // The file header's size of the model's data.
     let size = (copy.0.len() - DATA) as u32;
@@ -1200,45 +1200,63 @@ impl Words {
         Ok(Self(mdl.to_vec()))
     }
 
-    /// Where the `len` bytes at offset `at` lie in the file.
-    fn range(&self, at: usize, len: usize) -> Result<std::ops::Range<usize>, FormatError> {
-        let start = DATA.checked_add(at);
-        let end = start.and_then(|start| start.checked_add(len));
-        match (start, end) {
-            (Some(start), Some(end)) if end <= self.0.len() => Ok(start..end),
-            _ => Err(truncated(end.unwrap_or(usize::MAX), self.0.len())),
+    /// The offset `by` bytes past the offset `base`. Refused when the sum
+    /// is too large for a `usize`. Every offset that these functions work
+    /// out from the file's words is added here, so that on a 32-bit machine
+    /// a damaged file's offset near 4 GB is refused and does not wrap round
+    /// to the start of the file. The words are read and written at a base
+    /// and a distance from it (`range`) for the same reason.
+    fn past(&self, base: usize, by: usize) -> Result<usize, FormatError> {
+        base.checked_add(by)
+            .ok_or(truncated(usize::MAX, self.0.len()))
+    }
+
+    /// Where the `len` bytes `by` bytes past offset `base` lie in the file.
+    fn range(
+        &self,
+        base: usize,
+        by: usize,
+        len: usize,
+    ) -> Result<std::ops::Range<usize>, FormatError> {
+        let start = self.past(DATA, self.past(base, by)?)?;
+        let end = self.past(start, len)?;
+        if end > self.0.len() {
+            return Err(truncated(end, self.0.len()));
         }
+        Ok(start..end)
     }
 
-    fn u16(&self, at: usize) -> Result<u16, FormatError> {
-        let start = self.range(at, 2)?.start;
-        Ok(u16::from_le_bytes([self.0[start], self.0[start + 1]]))
+    fn u16(&self, base: usize, by: usize) -> Result<u16, FormatError> {
+        let range = self.range(base, by, 2)?;
+        Ok(u16::from_le_bytes(
+            self.0[range].try_into().expect("2 bytes"),
+        ))
     }
 
-    fn u32(&self, at: usize) -> Result<u32, FormatError> {
-        let range = self.range(at, 4)?;
+    fn u32(&self, base: usize, by: usize) -> Result<u32, FormatError> {
+        let range = self.range(base, by, 4)?;
         Ok(u32::from_le_bytes(
             self.0[range].try_into().expect("4 bytes"),
         ))
     }
 
-    /// The word at `at`, an offset or a count.
-    fn offset(&self, at: usize) -> Result<usize, FormatError> {
-        self.u32(at).map(|word| word as usize)
+    /// The word `by` bytes past `base`, an offset or a count.
+    fn offset(&self, base: usize, by: usize) -> Result<usize, FormatError> {
+        self.u32(base, by).map(|word| word as usize)
     }
 
-    fn f32(&self, at: usize) -> Result<f32, FormatError> {
-        self.u32(at).map(f32::from_bits)
+    fn f32(&self, base: usize, by: usize) -> Result<f32, FormatError> {
+        self.u32(base, by).map(f32::from_bits)
     }
 
-    fn put_u32(&mut self, at: usize, word: u32) -> Result<(), FormatError> {
-        let range = self.range(at, 4)?;
+    fn put_u32(&mut self, base: usize, by: usize, word: u32) -> Result<(), FormatError> {
+        let range = self.range(base, by, 4)?;
         self.0[range].copy_from_slice(&word.to_le_bytes());
         Ok(())
     }
 
-    fn put_f32(&mut self, at: usize, value: f32) -> Result<(), FormatError> {
-        self.put_u32(at, value.to_bits())
+    fn put_f32(&mut self, base: usize, by: usize, value: f32) -> Result<(), FormatError> {
+        self.put_u32(base, by, value.to_bits())
     }
 
     /// Whether the node at `at` is of a type the games know (`NODE_TYPES`).
@@ -1246,7 +1264,7 @@ impl Words {
     /// as `Model::parse` does, so these functions leave those of any other
     /// node as they are.
     fn known(&self, at: usize) -> Result<bool, FormatError> {
-        self.u16(at).map(|flags| NODE_TYPES.contains(&flags))
+        self.u16(at, 0).map(|flags| NODE_TYPES.contains(&flags))
     }
 
     /// The offsets of the nodes under the node at `at`, which `what` names.
@@ -1256,25 +1274,25 @@ impl Words {
         if !self.known(at)? {
             return Ok(Vec::new());
         }
-        let (list, count) = (self.offset(at + 44)?, self.offset(at + 48)?);
+        let (list, count) = (self.offset(at, 44)?, self.offset(at, 48)?);
         (0..at_most(count, MOST_CHILDREN, what)?)
-            .map(|child| self.offset(list + child * 4))
+            .map(|child| self.offset(list, child * 4))
             .collect()
     }
 
     /// The offsets of the model's animations. Refused when the model claims
     /// more than `MOST_ANIMATIONS`.
     fn animations(&self) -> Result<Vec<usize>, FormatError> {
-        let (list, count) = (self.offset(80 + 8)?, self.offset(80 + 12)?);
+        let (list, count) = (self.offset(80, 8)?, self.offset(80, 12)?);
         (0..at_most(count, MOST_ANIMATIONS, "animations")?)
-            .map(|i| self.offset(list + i * 4))
+            .map(|i| self.offset(list, i * 4))
             .collect()
     }
 
     /// The offsets of the root nodes of the model's animations.
     fn animation_roots(&self) -> Result<Vec<usize>, FormatError> {
         (self.animations()?.into_iter())
-            .map(|animation| self.offset(animation + 40))
+            .map(|animation| self.offset(animation, 40))
             .collect()
     }
 
@@ -1287,7 +1305,7 @@ impl Words {
     /// each node once.
     fn animated(&self, children: &[usize]) -> Result<Vec<usize>, FormatError> {
         let wanted = (children.iter())
-            .map(|&child| self.u16(child + 4))
+            .map(|&child| self.u16(child, 4))
             .collect::<Result<std::collections::HashSet<u16>, _>>()?;
         let mut found = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -1296,7 +1314,7 @@ impl Words {
             if !seen.insert(at) {
                 continue;
             }
-            if wanted.contains(&self.u16(at + 4)?) {
+            if wanted.contains(&self.u16(at, 4)?) {
                 found.push(at);
             } else {
                 nodes.extend(self.children(at, UNDER_NODE)?);
@@ -1312,16 +1330,16 @@ impl Words {
         if !self.known(at)? {
             return Ok(Vec::new());
         }
-        let (list, count) = (self.offset(at + 56)?, self.offset(at + 60)?);
-        let data = self.offset(at + 68)?;
+        let (list, count) = (self.offset(at, 56)?, self.offset(at, 60)?);
+        let data = self.offset(at, 68)?;
         (0..at_most(count, MOST_CONTROLLERS, "controllers of a node")?)
             .map(|k| {
-                let key = list + k * 16;
-                let raw = self.0[self.range(key + 12, 1)?.start];
+                let key = self.past(list, k * 16)?;
+                let raw = self.0[self.range(key, 12, 1)?.start];
                 Ok(Key {
-                    kind: self.u32(key)?,
-                    rows: usize::from(self.u16(key + 6)?),
-                    values: data + usize::from(self.u16(key + 10)?) * 4,
+                    kind: self.u32(key, 0)?,
+                    rows: usize::from(self.u16(key, 6)?),
+                    values: self.past(data, usize::from(self.u16(key, 10)?) * 4)?,
                     columns: raw & !BEZIER,
                     bezier: raw & BEZIER != 0,
                 })
@@ -1347,13 +1365,13 @@ pub fn relit(
     let mut copy = Words::of(mdl)?;
     let mut names = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut nodes = vec![copy.offset(40)?];
+    let mut nodes = vec![copy.offset(0, 40)?];
     while let Some(at) = nodes.pop() {
         if !seen.insert(at) || !copy.known(at)? {
             continue;
         }
-        if copy.u16(at)? & FLAG_MESH != 0 {
-            let field = copy.range(at + LIGHTMAP, 32)?;
+        if copy.u16(at, 0)? & FLAG_MESH != 0 {
+            let field = copy.range(at, LIGHTMAP, 32)?;
             let bytes = &mut copy.0[field];
             let end = bytes.iter().position(|&byte| byte == 0).unwrap_or(32);
             let name = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
@@ -1399,15 +1417,15 @@ fn fmt_is_null(name: &str) -> bool {
 /// lies outside the file.
 pub fn shifted(mdl: &[u8], by: [f32; 3]) -> Result<Vec<u8>, FormatError> {
     let mut copy = Words::of(mdl)?;
-    let add = |copy: &mut Words, at: usize, value: f32| -> Result<(), FormatError> {
-        let now = copy.f32(at)?;
-        copy.put_f32(at, now + value)
+    let add = |copy: &mut Words, base: usize, by: usize, value: f32| {
+        let now = copy.f32(base, by)?;
+        copy.put_f32(base, by, now + value)
     };
     // One node: its header's place (x, y, z at 16), then its position
     // controller's rows.
     let move_node = |copy: &mut Words, at: usize| -> Result<(), FormatError> {
         for (axis, part) in by.iter().enumerate() {
-            add(copy, at + 16 + axis * 4, *part)?;
+            add(copy, at, 16 + axis * 4, *part)?;
         }
         for key in copy.keys(at)? {
             if (key.kind, key.columns) != (CONTROLLER_POSITION, 3) {
@@ -1422,13 +1440,13 @@ pub fn shifted(mdl: &[u8], by: [f32; 3]) -> Result<Vec<u8>, FormatError> {
             }
             for row in 0..key.rows {
                 for (axis, part) in by.iter().enumerate() {
-                    add(copy, key.values + row * 12 + axis * 4, *part)?;
+                    add(copy, key.values, row * 12 + axis * 4, *part)?;
                 }
             }
         }
         Ok(())
     };
-    let root = copy.offset(40)?;
+    let root = copy.offset(0, 40)?;
     for child in copy.children(root, UNDER_ROOT)? {
         move_node(&mut copy, child)?;
     }
@@ -1436,7 +1454,7 @@ pub fn shifted(mdl: &[u8], by: [f32; 3]) -> Result<Vec<u8>, FormatError> {
     let header = 80;
     for corner in 0..2 {
         for (axis, part) in by.iter().enumerate() {
-            add(&mut copy, header + 24 + corner * 12 + axis * 4, *part)?;
+            add(&mut copy, header, 24 + corner * 12 + axis * 4, *part)?;
         }
     }
     Ok(copy.0)
@@ -1478,33 +1496,34 @@ pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError
             c * q[3] - s * q[2],
         ]
     };
-    // The point (x, y) at `at` turned.
-    let turn_at = |copy: &mut Words, at: usize| -> Result<(), FormatError> {
-        let (x, y) = turn(copy.f32(at)?, copy.f32(at + 4)?);
-        copy.put_f32(at, x)?;
-        copy.put_f32(at + 4, y)
+    // The point (x, y) `by` bytes past `base` turned.
+    let turn_at = |copy: &mut Words, base: usize, by: usize| {
+        let at = copy.past(base, by)?;
+        let (x, y) = turn(copy.f32(at, 0)?, copy.f32(at, 4)?);
+        copy.put_f32(at, 0, x)?;
+        copy.put_f32(at, 4, y)
     };
 
     // One node: its header's place (x, y, z at 16) and orientation
     // (w, x, y, z at 28), then its controllers' rows.
     let turn_node = |copy: &mut Words, at: usize| -> Result<(), FormatError> {
-        turn_at(copy, at + 16)?;
+        turn_at(copy, at, 16)?;
         let wxyz = [
-            copy.f32(at + 28)?,
-            copy.f32(at + 32)?,
-            copy.f32(at + 36)?,
-            copy.f32(at + 40)?,
+            copy.f32(at, 28)?,
+            copy.f32(at, 32)?,
+            copy.f32(at, 36)?,
+            copy.f32(at, 40)?,
         ];
         let q = spin([wxyz[1], wxyz[2], wxyz[3], wxyz[0]]);
         for (offset, value) in [(28, q[3]), (32, q[0]), (36, q[1]), (40, q[2])] {
-            copy.put_f32(at + offset, value)?;
+            copy.put_f32(at, offset, value)?;
         }
         for key in copy.keys(at)? {
             match (key.kind, key.columns) {
                 (CONTROLLER_POSITION, 3) => {
                     let triples = key.rows * if key.bezier { 3 } else { 1 };
                     for row in 0..triples {
-                        turn_at(copy, key.values + row * 12)?;
+                        turn_at(copy, key.values, row * 12)?;
                     }
                 }
                 // A Bézier row is three quaternions, the value and its two
@@ -1514,23 +1533,22 @@ pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError
                 (CONTROLLER_ORIENTATION, 4) => {
                     let quaternions = key.rows * if key.bezier { 3 } else { 1 };
                     for row in 0..quaternions {
-                        let at = key.values + row * 16;
+                        let at = copy.past(key.values, row * 16)?;
                         let q = [
-                            copy.f32(at)?,
-                            copy.f32(at + 4)?,
-                            copy.f32(at + 8)?,
-                            copy.f32(at + 12)?,
+                            copy.f32(at, 0)?,
+                            copy.f32(at, 4)?,
+                            copy.f32(at, 8)?,
+                            copy.f32(at, 12)?,
                         ];
                         for (i, value) in spin(q).into_iter().enumerate() {
-                            copy.put_f32(at + i * 4, value)?;
+                            copy.put_f32(at, i * 4, value)?;
                         }
                     }
                 }
                 (CONTROLLER_ORIENTATION, 2) => {
                     for row in 0..key.rows {
-                        let at = key.values + row * 4;
-                        let q = unpack_quaternion(copy.u32(at)?);
-                        copy.put_u32(at, pack_quaternion(spin(q)))?;
+                        let q = unpack_quaternion(copy.u32(key.values, row * 4)?);
+                        copy.put_u32(key.values, row * 4, pack_quaternion(spin(q)))?;
                     }
                 }
                 _ => {}
@@ -1538,7 +1556,7 @@ pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError
         }
         Ok(())
     };
-    let root = copy.offset(40)?;
+    let root = copy.offset(0, 40)?;
     let children = copy.children(root, UNDER_ROOT)?;
     for &child in &children {
         turn_node(&mut copy, child)?;
@@ -1548,8 +1566,8 @@ pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError
     }
     // The bounding box round the turned box's corners.
     let box_at = 80 + 24;
-    let low = [copy.f32(box_at)?, copy.f32(box_at + 4)?];
-    let high = [copy.f32(box_at + 12)?, copy.f32(box_at + 16)?];
+    let low = [copy.f32(box_at, 0)?, copy.f32(box_at, 4)?];
+    let high = [copy.f32(box_at, 12)?, copy.f32(box_at, 16)?];
     let (mut min, mut max) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
     for x in [low[0], high[0]] {
         for y in [low[1], high[1]] {
@@ -1559,10 +1577,10 @@ pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError
         }
     }
     if min.iter().chain(&max).all(|v| v.is_finite()) {
-        copy.put_f32(box_at, min[0])?;
-        copy.put_f32(box_at + 4, min[1])?;
-        copy.put_f32(box_at + 12, max[0])?;
-        copy.put_f32(box_at + 16, max[1])?;
+        copy.put_f32(box_at, 0, min[0])?;
+        copy.put_f32(box_at, 4, min[1])?;
+        copy.put_f32(box_at, 12, max[0])?;
+        copy.put_f32(box_at, 16, max[1])?;
     }
     Ok(copy.0)
 }
