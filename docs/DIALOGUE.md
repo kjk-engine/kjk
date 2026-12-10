@@ -104,7 +104,27 @@ where they part, the choice is ours and named.
   ignore-start-range flag whatever `bIgnoreStartRange` says, so
   `AIActionDialogObject`'s walk (to the midpoint past
   `MAX_OBJECT_START_CONVERSATION_DISTANCE`, 10 m) is never taken for a
-  script's ask. `ActionStartConversation` (its owner the other party when a
+  script's ask. TSL's routine takes a fifteenth argument,
+  `bDontClearAllActions`, which is FALSE by default. Unless it is TRUE,
+  TSL's executable clears the caller's actions when the script calls the
+  routine, before it queues the conversation. The clear is the one
+  `ClearAllActions` makes (`CSWSObject::ClearAllActions`). A walk, a jump
+  or a wait that a script queued on the caller just before is therefore
+  dropped, and the conversation begins at once. HK-50's walk around the
+  Peragus fuel depot, which his end-of-conversation script starts after
+  T3-M4 uses the fuel console, is dropped this way when the player comes
+  back from the mining tunnels (the `102exit` trigger's `k_102exit`). Of
+  TSL's scripts, vanilla and TSLRCM, only `k_twinsun_death` (Nar
+  Shaddaa) passes TRUE: it clears Atton's stand-in itself, queues a 3 s
+  wait, then the conversation, and the flag keeps the wait. Commands
+  handed over with `AssignCommand` all run before the subject's actions
+  are next worked, so a jump assigned just before the conversation is
+  dropped too (Visas Marr's in `tr_visas_med`) [verify in the game]. The
+  routine also clears the party leader's actions at every call, whatever
+  the flag. That is not done here yet. K1's routine takes eleven
+  arguments and clears nothing here (whether K1's executable clears the
+  caller is not read) [verify].
+  `ActionStartConversation` (its owner the other party when a
   player asks, the asker when it asks a player, else the one conversed with;
   the player's side is the party table as it stands, so a companion its
   script has just handed the lead back from (`SetPartyLeader(NPC_PLAYER)`,
@@ -196,8 +216,12 @@ where they part, the choice is ours and named.
   clips).
 - **Conditions** run for the owner. TSL's two combine by `Logic` (0 and,
   1 or), each turned by its `Not`. A missing script, or one that returns
-  no int, does not hold (xoreos; reone holds it): K1's `end_trask01`
-  names `k_pend_carth11`, which no archive holds.
+  no int, counts as FALSE before its `Not` is applied, so a link with
+  `Not` set passes (TSL's executable: `CSWSDialog::CheckScript`, then the
+  link's `Not`). xoreos fails such a link whatever `Not` says, and reone
+  passes it. K1's links carry no `Not`, so there such a link fails
+  [verify in K1's exe]. K1's `end_trask01` names `k_pend_carth11`, which
+  no archive holds.
 - **One-liners.** A start whose single reply says nothing and leads
   nowhere — or whose starting entry has zero active replies (either
   statically or with all replies gated out) — is a bark over the speaker,
@@ -295,7 +319,8 @@ where they part, the choice is ours and named.
   EndConversation, every creature's and placeable's end script in the
   owner's area: a creature's `ScriptEndDialogu`, a placeable's
   `OnEndDialogue`, the owner's among them, in the area's order (its
-  instances, then those made since), party members too. The dead (no hit
+  instances, then those made since), party members too. TSL's exe does
+  the same (`CSWSDialog::RunEndConversationScript`). The dead (no hit
   points left) hear nothing, as they hear no heartbeat [verify: that the
   exe skips them]. A one-liner's end is heard by its owner only; one cut
   short (`EndConverAbort`) by none. A conversation with nothing to say
@@ -1164,10 +1189,12 @@ conversation).
     sitting or kneeling character is framed by its head this way, for
     example one in the Jedi saber stance. A standing character keeps the
     hook's height, and the aim is never raised above it. A body with no
-    `camerahook` is aimed at its soles raised by its model's height, the
-    top of its meshes and its head's at rest (`Cast::model_height`; KOTOR
-    raises the body's position by 0.1 m and a height of the model's own
-    [verify]), else by 1.7 m.
+    `camerahook` is aimed at its soles raised by the top of its own model's
+    meshes at rest and 0.1 m (`Cast::talk_height`), as KOTOR raises the
+    body's position by 0.1 m and a height of the model's own [verify]. A
+    head hung on the body does not count, so a body of type B without the
+    hook (a mod's new body, issue 719) is aimed just over its neck, near
+    its eyes, and not at the top of its hair or ears. Else by 1.7 m.
   - *Side* (`Sides::side`): chosen as a pair first appears, and remembered
     for four pairs a conversation, the first slot overwritten. The pair
     reversed takes the other side, which keeps the camera on the same

@@ -88,6 +88,7 @@ const PROBES: &[Probe] = &[
     ("drawn_put_away_in_talk", drawn_put_away_in_talk),
     ("conversed_owns", conversed_owns),
     ("script_talk_starts_in_place", script_talk_starts_in_place),
+    ("tsl_converse_clears_caller", tsl_converse_clears_caller),
     ("talk_end_clears_video", talk_end_clears_video),
     ("load_clears_video", load_clears_video),
     ("load_plays_music_as_placed", load_plays_music_as_placed),
@@ -332,7 +333,11 @@ const KILLING_DAMAGE: i32 = 999;
 const SHOT_ROW: u16 = 239;
 
 /// The probes' routines, numbered as `nwscript.nss` would not: only the
-/// ones the scripts call.
+/// ones the scripts call. Routine 17 is K1's `ActionStartConversation`,
+/// with eleven parameters. Routine 45 is TSL's, with fifteen, under the
+/// same name. Both run the same routine (`Bound::named`). Only
+/// `probe_wait_converse` and `probe_wait_converse_kept` call 45, so every
+/// other script asks as K1's do.
 const CATALOG: &str = r#"
 int ATTACK_RESULT_HIT_SUCCESSFUL = 1;
 int OBJECT_TYPE_CREATURE = 1;
@@ -426,6 +431,8 @@ void SetGlobalFadeOut(float fWait=0.0, float fLength=0.0, float fR=0.0, float fG
 void SetLightsaberPowered(object oCreature, int nPowered, int nDraw=FALSE, int nFlash=TRUE);
 // 44
 void SetFakeCombatState(object oCreature, int bActive);
+// 45
+void ActionStartConversation(object oObjectToConverse, string sDialogResRef="", int bPrivateConversation=FALSE, int nConversationType=0, int bIgnoreStartRange=FALSE, string sNameObjectToIgnore1="", string sNameObjectToIgnore2="", string sNameObjectToIgnore3="", string sNameObjectToIgnore4="", string sNameObjectToIgnore5="", string sNameObjectToIgnore6="", int bUseLeader=FALSE, int nBarkX=-1, int nBarkY=-1, int bDontClearAllActions=0);
 "#;
 
 /// K1's `visualeffects.2da` row of `VFX_DUR_HOLD`, the stasis field's look
@@ -466,6 +473,10 @@ const LIE_ROW: u16 = 1;
 const LIE_SCRIPTED: u16 = 10_000 + LIE_ROW;
 const LIE: u16 = crate::combat::idle::LOOPED_ROWS + LIE_ROW;
 const LIE_MS: u32 = 1000;
+
+/// How long `probe_wait_converse` and `probe_wait_converse_kept` make their
+/// caller wait before they ask for the conversation (ms).
+const CALLER_WAIT_MS: u64 = 10_000;
 
 /// `ops` and a return, as a program.
 fn program(ops: &[Op]) -> Ncs {
@@ -533,6 +544,11 @@ fn tagged(tag: &str) -> [Op; 3] {
 ///   `probe_converse_here` a cinematic one where it stands (its start range
 ///   ignored), `probe_converse_walker` and `probe_converse_talker` the same
 ///   with the walker and the talker;
+/// - `probe_wait_converse` waits `CALLER_WAIT_MS` (`ActionWait`), then starts
+///   a cinematic conversation with the first PC where it stands through
+///   TSL's fifteen-argument `ActionStartConversation`, its
+///   `bDontClearAllActions` FALSE. `probe_wait_converse_kept` does the
+///   same with `bDontClearAllActions` TRUE;
 /// - `probe_video` enables the video effect `VIDEO_ROW`, and
 ///   `probe_death_dummy` kills the dummy (`EffectDeath`, applied at once).
 fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::script::Library {
@@ -623,18 +639,33 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
         ]
     };
     let sleep = play(SLEEP, 1.0, 40.0);
-    // `ActionStartConversation(target, dialog, FALSE, kind, ignore_range)`.
-    let converse_to = |target: &[Op], kind: i32, ignore_range: i32| {
+    // The eleven arguments of K1's `ActionStartConversation(target, dialog,
+    // FALSE, kind, ignore_range)`.
+    let converse_args = |target: &[Op], kind: i32, ignore_range: i32| {
         let mut ops: Vec<Op> = (0..6)
             .map(|_| Op::Const(Const::String(Vec::new())))
             .collect();
         ops.extend([ignore_range, kind, 0].map(|value| Op::Const(Const::Int(value))));
         ops.push(Op::Const(Const::String(dialog.as_bytes().to_vec())));
         ops.extend_from_slice(target);
+        ops
+    };
+    let converse_to = |target: &[Op], kind: i32, ignore_range: i32| {
+        let mut ops = converse_args(target, kind, ignore_range);
         ops.push(call(17, 11));
         ops
     };
     let first_main_character = [call(3, 0)];
+    // `ActionWait` for `CALLER_WAIT_MS`, then TSL's
+    // `ActionStartConversation(GetFirstPC(), dialog, FALSE, 0, TRUE, "", "",
+    // "", "", "", "", FALSE, -1, -1, dont_clear)`.
+    let wait_then_converse = |dont_clear: i32| {
+        let mut ops = wait(CALLER_WAIT_MS as f32 / 1000.0).to_vec();
+        ops.extend([dont_clear, -1, -1, 0].map(|value| Op::Const(Const::Int(value))));
+        ops.extend(converse_args(&first_main_character, 0, 1));
+        ops.push(call(45, 15));
+        program(&ops)
+    };
     // `ActionStartConversation(GetFirstPC(), dialog)`, a door's locked line.
     let converse = converse_to(&first_main_character, 0, 0);
     let mut death = vec![Op::Const(Const::Float(0.0))];
@@ -775,6 +806,8 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
             ("probe_module_leave", program(&[])),
             ("probe_leave", leave),
             ("probe_converse", converse),
+            ("probe_wait_converse", wait_then_converse(0)),
+            ("probe_wait_converse_kept", wait_then_converse(1)),
             (
                 "probe_computer",
                 program(&converse_to(&first_main_character, 1, 0)),
@@ -3512,6 +3545,49 @@ fn script_talk_starts_in_place() -> Found {
         .iter()
         .all(|(_, (before, at))| (before - at).abs() < 0.1);
     check(far_enough && right, seen.join("; "))
+}
+
+/// TSL's `ActionStartConversation` clears its caller's actions when a
+/// script calls it, unless its fifteenth argument, `bDontClearAllActions`,
+/// is TRUE (TSL's executable). In a TSL module the talker queues a wait of
+/// `CALLER_WAIT_MS`, then asks the host through the routine. With the
+/// argument FALSE, the clear drops the wait and the conversation begins at
+/// once. With the argument TRUE, the wait stays and the conversation begins
+/// only after it, as the 3 s wait does in Nar Shaddaa's `k_twinsun_death`.
+/// How long after the script ran each conversation began.
+fn tsl_converse_clears_caller() -> Found {
+    let began = |script: &str| -> Result<u64, String> {
+        let stage = Stage {
+            tsl: true,
+            ..Stage::default()
+        };
+        let mut ground = Ground::staged(1, stage)?;
+        let host = ground.body(0)?;
+        ground.put(host, [-6.0, -3.0]);
+        ground.place(TALKER, [-7.0, -3.0])?;
+        for foe in [FOE, DUMMY] {
+            ground.befriend(foe)?;
+        }
+        ground.run_script(script, TALKER)?;
+        for step in 0..steps(CALLER_WAIT_MS + 2000) {
+            if !ground.last.talk.conversations.is_empty() {
+                return Ok(step as u64 * STEP_MS);
+            }
+            ground.step();
+        }
+        Err(format!("{script} began no conversation"))
+    };
+    let cleared = began("probe_wait_converse")?;
+    let kept = began("probe_wait_converse_kept")?;
+    // Within a second of the call, and no sooner than a second before the
+    // wait ends.
+    check(
+        cleared < 1000 && kept + 1000 > CALLER_WAIT_MS,
+        format!(
+            "began {cleared} ms after the call with bDontClearAllActions FALSE, \
+             {kept} ms after it with TRUE"
+        ),
+    )
 }
 
 /// A conversation ending turns the video effect off, whoever enabled it

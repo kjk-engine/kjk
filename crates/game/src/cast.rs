@@ -647,6 +647,21 @@ fn hung_camera(
     })
 }
 
+/// How far over the top of its own model KOTOR's dialog camera aims at a
+/// body that has no `camerahook` (metres) [verify].
+const TALK_RISE_M: f32 = 0.1;
+
+/// Where the dialog camera aims at body model `body` when it has no
+/// `camerahook`, over its root (metres): the top of the body model's own
+/// meshes at rest, raised by `TALK_RISE_M`, as KOTOR raises the body's
+/// position by 0.1 m and the model's own height [verify]. A head hung on
+/// the body is a model of its own and does not count, so a body of type B
+/// is aimed just over its neck, near its eyes, and not over its hair or
+/// ears. None without meshes.
+fn talk_height(body: usize, scene: &LoadedScene) -> Option<f32> {
+    mesh_top(scene.models.get(body)?, Mat4::IDENTITY).map(|top| top + TALK_RISE_M)
+}
+
 /// The top of body model `body`'s meshes and its head's (hung at the body's
 /// head hook), at rest, over its root (metres); none without meshes. What
 /// the body holds, hung at its hands, does not count.
@@ -2417,7 +2432,7 @@ struct Body {
     doll: Option<Arc<Doll>>,
     /// Its `camerahook` node, its model's else the head's hung on it:
     /// where the dialog camera finds its head (`play_view::head_point`);
-    /// without one, how high its model stands (`model_height`).
+    /// without one, `talk_height`.
     camera: Option<CameraHook>,
     /// The yaw this body faces in game degrees (from +X, matching the root's
     /// `yaw - FRAC_PI_2` KOTOR model rotation), updated each frame as posed.
@@ -2429,6 +2444,9 @@ struct Body {
     /// `bullethook`.
     bullets: [Option<Entity>; 2],
     height: Option<f32>,
+    /// Where the dialog camera aims at it when it has no `camerahook`, over
+    /// its soles (metres; `talk_height`).
+    talk_height: Option<f32>,
     /// Its head hit location's node, and how far its model's top stands over
     /// it at rest (metres), where it has both.
     head_node: Option<Entity>,
@@ -3471,6 +3489,13 @@ impl Cast {
         self.members.get(&id)?.as_ref()?.body.height
     }
 
+    /// Where the dialog camera aims at `id`'s body when it has no
+    /// `camerahook`, over its soles (metres; `talk_height`), if it is drawn
+    /// with meshes.
+    pub fn talk_height(&self, id: SimId) -> Option<f32> {
+        self.members.get(&id)?.as_ref()?.body.talk_height
+    }
+
     /// Character `id` cast again in the next `cast` when nothing drew it
     /// so far: a creature made in play whose body came after it did
     /// (`made` loads it off the frame).
@@ -3750,6 +3775,7 @@ impl Cast {
             facing: None,
             bullets: [None; 2],
             height: None,
+            talk_height: None,
             head_node: None,
             head_rise: None,
             flinch_nodes: ([None; LOCATIONS], None),
@@ -3795,13 +3821,14 @@ impl Cast {
             .map(Animator::clip)
             .chain(gaits);
         let standing = gait.and_then(|gait| gait.clips[0].as_ref());
-        let dead = (scene.creature_views.iter())
-            .find(|view| view.body == model)
-            .and_then(|view| view.clips.dead.as_ref());
+        let view = scene.creature_views.iter().find(|view| view.body == model);
+        let dead = view.and_then(|view| view.clips.dead.as_ref());
+        let head_unsafe = view.and_then(|view| view.head_unsafe.as_deref());
         crate::face::Face::new(
             (placed, nodes),
             clips,
             [standing, dead],
+            head_unsafe,
             crate::stance::phase(root),
         )
     }
@@ -3854,6 +3881,7 @@ impl Cast {
         });
         body.bullets = BULLET_NODES.map(node);
         body.height = model_height(body.model, scene);
+        body.talk_height = talk_height(body.model, scene);
         let head = spot(Location::Head)
             .nodes
             .iter()

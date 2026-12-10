@@ -12929,3 +12929,267 @@ fn frame_gen_ui_options_smoke() {
 
     assert!(ui::screens::open(ui::screens::graphics::GRAPHICS, &vm).is_some());
 }
+
+/// Borrowed-clip rigid-mesh compatibility (`asset_odyssey::anim::clip_fits_model`):
+/// table-driven check covering the five owner-approved character cases:
+/// 1. Skinned humanoid whose brow bones are 29.34° off keeps its talking clip (Atton).
+/// 2. Rigid eye meshes under a different parent are protected (Rakata, talking and listening).
+/// 3. Body whose eye nodes are 180° off and draw nothing, paired with a matching hung head,
+///    keeps its face keys (Mira).
+/// 4. Body whose skinned forearms are 116° off keeps its borrowed clips (one-handed Kreia).
+/// 5. Matching humanoid control still passes (Visas).
+#[test]
+fn borrowed_clip_rigid_mesh_compatibility() {
+    use asset_odyssey::anim::{
+        AnimationIr, NodeTrack, clip_avoids_nodes, clip_fits_model, clip_without_node_orientations,
+        unsafe_rigid_nodes,
+    };
+    use asset_odyssey::model::{IDENTITY, MeshIr, ModelIr, NodeIr};
+
+    fn rot_z(deg: f32) -> [f32; 4] {
+        let half = deg.to_radians() * 0.5;
+        [0.0, 0.0, half.sin(), half.cos()]
+    }
+
+    fn node(name: &str, parent: Option<usize>, rotation: [f32; 4], animated: bool) -> NodeIr {
+        NodeIr {
+            name: name.to_string(),
+            parent,
+            translation: [0.0, 0.0, 0.0],
+            rotation,
+            world: IDENTITY,
+            animated,
+        }
+    }
+
+    fn mesh(node_idx: usize, skinned: bool) -> MeshIr {
+        MeshIr {
+            node: node_idx,
+            positions: vec![[0.0, 0.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]],
+            uv1: vec![[0.0, 0.0]],
+            uv2: Vec::new(),
+            indices: vec![0, 0, 0],
+            texture: None,
+            lightmap: None,
+            transparency_hint: 0,
+            skinned,
+            shadow: false,
+            self_illum: [0.0; 3],
+            alpha: 1.0,
+            ambient: [1.0; 3],
+            diffuse: [1.0; 3],
+            uv_scroll: None,
+            skin: None,
+            dangly: None,
+            referenced: false,
+        }
+    }
+
+    fn model(name: &str, nodes: Vec<NodeIr>, meshes: Vec<MeshIr>) -> ModelIr {
+        ModelIr {
+            name: name.to_string(),
+            supermodel: Some("s_male02".to_string()),
+            nodes,
+            meshes,
+            lights: Vec::new(),
+            emitters: Vec::new(),
+            animations: Vec::new(),
+            animation_scale: 1.0,
+            affected_by_fog: true,
+            refusals: Vec::new(),
+            folded: Vec::new(),
+        }
+    }
+
+    fn clip(name: &str, turned_nodes: &[&str]) -> AnimationIr {
+        AnimationIr {
+            name: name.to_string(),
+            length: 1.0,
+            transition: 0.25,
+            root: None,
+            tracks: turned_nodes
+                .iter()
+                .map(|n| NodeTrack {
+                    node: (*n).to_string(),
+                    positions: Vec::new(),
+                    orientations: vec![(0.0, rot_z(5.0)), (1.0, rot_z(15.0))],
+                })
+                .collect(),
+            settings: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+
+    let parent = model(
+        "s_male02",
+        vec![
+            node("s_male02", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("head_g", Some(1), rot_z(0.0), true),
+            node("f_rbrw_g", Some(2), rot_z(0.0), true),
+            node("eyela", Some(2), rot_z(0.0), true),
+            node("eyellid", Some(2), rot_z(0.0), true),
+            node("lforearm_g", Some(1), rot_z(0.0), true),
+        ],
+        Vec::new(),
+    );
+
+    let tlknorm = clip(
+        "tlknorm",
+        &["head_g", "f_rbrw_g", "eyela", "eyellid", "lforearm_g"],
+    );
+    let listen = clip("listen", &["eyela", "eyellid", "lforearm_g"]);
+
+    // 1. Atton: skinned brow bones 29.34° off on both body (unrendered) and head (skinned).
+    let atton_body = model(
+        "p_attonbb",
+        vec![
+            node("p_attonbb", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("head_g", Some(1), rot_z(0.0), true),
+            node("f_rbrw_g", Some(2), rot_z(29.34), true),
+        ],
+        vec![mesh(1, true)],
+    );
+    let atton_head = model(
+        "p_attonh",
+        vec![
+            node("p_attonh", None, rot_z(0.0), false),
+            node("head_g", Some(0), rot_z(0.0), true),
+            node("f_rbrw_g", Some(1), rot_z(29.34), true),
+        ],
+        vec![mesh(1, true)],
+    );
+
+    // 2. Rakata: rigid eye meshes under eye stalks (different parent, 90.14° / 176.46°).
+    let rakata = model(
+        "n_rakata",
+        vec![
+            node("n_rakata", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("head_g", Some(1), rot_z(0.0), true),
+            node("leyestalk_g", Some(2), rot_z(90.0), true),
+            node("eyela", Some(3), rot_z(90.14), true),
+            node("eyellid", Some(3), rot_z(176.46), true),
+        ],
+        vec![mesh(4, false), mesh(5, false)],
+    );
+
+    // 3. Mira: 180° unrendered body eye placeholders + matching hung head within 10°.
+    let mira_body = model(
+        "p_mirabb",
+        vec![
+            node("p_mirabb", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("head_g", Some(1), rot_z(0.0), true),
+            node("eyela", Some(2), rot_z(180.0), true),
+            node("eyellid", Some(2), rot_z(178.45), true),
+        ],
+        vec![mesh(1, true)],
+    );
+    let mira_head = model(
+        "p_mirah",
+        vec![
+            node("p_mirah", None, rot_z(0.0), false),
+            node("head_g", Some(0), rot_z(0.0), true),
+            node("eyela", Some(1), rot_z(9.82), true),
+            node("eyellid", Some(1), rot_z(10.84), true),
+        ],
+        vec![mesh(1, true), mesh(2, false), mesh(3, false)],
+    );
+
+    // 4. One-handed Kreia: skinned forearm 116.37° off.
+    let kreia_1h = model(
+        "p_kreia1hbb",
+        vec![
+            node("p_kreia1hbb", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("lforearm_g", Some(1), rot_z(116.37), true),
+        ],
+        vec![mesh(1, true)],
+    );
+
+    // 5. Visas: matching humanoid control within 7.45°.
+    let visas_body = model(
+        "p_visasbb",
+        vec![
+            node("p_visasbb", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("head_g", Some(1), rot_z(7.45), true),
+        ],
+        vec![mesh(1, true)],
+    );
+
+    let cases: &[(&str, &ModelIr, &AnimationIr, bool)] = &[
+        (
+            "Atton body (29.34 deg unrendered brow)",
+            &atton_body,
+            &tlknorm,
+            true,
+        ),
+        (
+            "Atton head (29.34 deg skinned brow)",
+            &atton_head,
+            &tlknorm,
+            true,
+        ),
+        (
+            "Rakata talking (rigid eyes on stalk)",
+            &rakata,
+            &tlknorm,
+            false,
+        ),
+        (
+            "Rakata listening (rigid eyes on stalk)",
+            &rakata,
+            &listen,
+            false,
+        ),
+        (
+            "Mira body (180 deg unrendered eyes)",
+            &mira_body,
+            &tlknorm,
+            true,
+        ),
+        (
+            "Mira head (10.84 deg rigid eyes)",
+            &mira_head,
+            &tlknorm,
+            true,
+        ),
+        (
+            "One-handed Kreia (116.37 deg skinned forearm) talking",
+            &kreia_1h,
+            &tlknorm,
+            true,
+        ),
+        (
+            "One-handed Kreia (116.37 deg skinned forearm) listening",
+            &kreia_1h,
+            &listen,
+            true,
+        ),
+        ("Visas control (7.45 deg)", &visas_body, &tlknorm, true),
+    ];
+
+    for &(label, target, anim, expected) in cases {
+        let got = clip_fits_model(target, &parent, anim);
+        assert_eq!(got, expected, "case {label}");
+    }
+
+    // Non-talking borrowed clips on Rakata (e.g. `listen`, `die`) strip only
+    // the unsafe rigid eye orientations while keeping body tracks intact.
+    let rakata_unsafe = unsafe_rigid_nodes(&rakata, &parent);
+    assert!(rakata_unsafe.contains("eyela") && rakata_unsafe.contains("eyellid"));
+    let stripped_listen = clip_without_node_orientations(&listen, &rakata_unsafe);
+    assert!(clip_avoids_nodes(&stripped_listen, &rakata_unsafe));
+    assert!(
+        stripped_listen
+            .tracks
+            .iter()
+            .find(|t| t.node == "lforearm_g")
+            .is_some_and(|t| !t.orientations.is_empty()),
+        "body track orientation keys must stay intact after stripping unsafe rigid eye tracks"
+    );
+}
