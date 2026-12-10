@@ -893,6 +893,12 @@ pub fn coverage(discovery: &Discovery, game: &str, module: &str, options: &Cover
     }
 }
 
+/// The script source that `kjk script compile` compiles for the name the
+/// player gave (`ResType::named`).
+pub(crate) fn source_name(given: &str) -> String {
+    ResType::NSS.named(given)
+}
+
 /// `kjk script compile`: every script source of the install that has a
 /// body (`main` or `StartingConditional`) compiled by kjk's compiler
 /// (`script_ncs::compile`), and compared with the compiled script the
@@ -907,7 +913,7 @@ pub fn compile(discovery: &Discovery, game: &str, script: Option<&str>) -> ExitC
         let catalog = catalog(&resolver)?;
         let read_source = |name: &str| resolver.read(name, ResType::NSS);
         let names: Vec<String> = match script {
-            Some(name) => vec![ResType::NSS.named(name)],
+            Some(name) => vec![source_name(name)],
             None => {
                 let mut names = resolver.names(ResType::NSS);
                 names.sort();

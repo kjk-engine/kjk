@@ -1,8 +1,20 @@
 //! The file writers, Jedi Academy levels, console and sound tests that came
 //! over from PR #767 in milestone M1 of the kjk Studio port
 //! (`docs/pr767-port/briefs/M1.md`), and the tests of the review findings
-//! fixed on top of them. `docs/TESTS.md` lists each one. None needs a game
-//! install. The console test builds Bevy and runs only with `--features rig`.
+//! fixed on top of them. `docs/TESTS.md` lists each one.
+//!
+//! No test needs a game install. Two tests also read the installs when
+//! there are any. `room_models_moved_and_turned` and `room_models_renamed`
+//! check a room model they build in memory, and then up to four rooms with
+//! animations of each KOTOR install. `edit_needs_an_edit_reader` reads the
+//! mods' tables of the KOTOR installs, as `kjk play` does when it checks a
+//! script line that it refuses. `strref_or_written_cell` makes a small
+//! install of its own in the temporary folder.
+//!
+//! Five tests use the console, the game or the launcher, which build Bevy.
+//! They run only with `--features rig`: `console_edit_quoted_words`,
+//! `tool_window_is_not_a_player_run`, `missing_level_message`,
+//! `command_line_asks` and `edit_needs_an_edit_reader`.
 
 /// A model as kjk writes one for a room it builds (`fmt_odyssey::mdl::written`,
 /// proposed 2026-11-27, awaiting approval), on meshes the test makes. A
@@ -342,12 +354,15 @@ fn ja_level_bounds() {
 /// A `--cmds` script's `edit` command keeps a part in double quotes as one
 /// word, spaces and all, and a `;` inside quotes does not end the
 /// command. A reply "Who are you?" used to come out as three replies.
-/// The parser's crate builds Bevy, so the test needs `--features rig`.
+/// The script is parsed for a run that reads edit requests
+/// (`console::parse_with_edits`). The parser's crate builds Bevy, so the
+/// test needs `--features rig`.
 #[cfg(feature = "rig")]
 #[test]
 fn console_edit_quoted_words() {
+    let parse = console::parse_with_edits;
     let script = r#"wait 2f; edit conversation tst replies line 2 "Who are you?" "Leave; now." ""; screenshot"#;
-    let commands = console::parse(script).unwrap();
+    let commands = parse(script).unwrap();
     assert_eq!(commands.len(), 3, "{commands:?}");
     let words = [
         "conversation",
@@ -368,17 +383,16 @@ fn console_edit_quoted_words() {
         r#"edit conversation tst replies line 2 "Who are you?" "Leave; now." """#
     );
     // A command with no quotes reads as before.
-    let plain = console::parse("edit select creature 0").unwrap();
+    let plain = parse("edit select creature 0").unwrap();
     assert_eq!(
         plain[0],
         console::Command::Edit(["select", "creature", "0"].map(String::from).to_vec())
     );
     // A quote that is opened and never closed is an error that names its
     // command. The rest of the script used to become part of that command.
-    let open = console::parse(
-        "wait 2f; edit conversation tst replies line 2 \"Who are you?; screenshot\nquit",
-    )
-    .unwrap_err();
+    let open =
+        parse("wait 2f; edit conversation tst replies line 2 \"Who are you?; screenshot\nquit")
+            .unwrap_err();
     assert_eq!(open.index, 2, "{open}");
     assert_eq!(
         open.text,
@@ -1565,6 +1579,13 @@ fn ja_door_teams_and_rooms() {
 /// below 0 names no text. Any other cell is the words written in it, kept
 /// whole. A planet named "3 Moons" used to be read as the strref 3, because
 /// only the cell's leading digits were read.
+///
+/// The galaxy map's own call (`GuiAssets::cell_text_or_written`) is then
+/// tried on a KOTOR install that the test makes in a temporary folder. It
+/// has a talk table of three lines and a `planetary.2da` of five planets.
+/// The cells `1` and `2` give the talk table's lines 1 and 2. The cells
+/// `3 Moons` and `Dxun` give their own words, and the cell `-1` gives
+/// nothing.
 #[test]
 fn strref_or_written_cell() {
     use ui::assets::strref_or_words;
@@ -1579,6 +1600,349 @@ fn strref_or_written_cell() {
     for (cell, wanted) in cases {
         assert_eq!(strref_or_words(cell), wanted, "{cell:?}");
     }
+
+    // (the planet's name cell, the name the galaxy map shows)
+    let planets = [
+        ("1", Some("Dantooine")),
+        ("3 Moons", Some("3 Moons")),
+        ("-1", None),
+        ("Dxun", Some("Dxun")),
+        ("2", Some("Korriban")),
+    ];
+    let root = std::env::temp_dir().join(format!("kjk-planet-names-{}", std::process::id()));
+    let mut assets = made_install(
+        &root,
+        &["Bad Strref", "Dantooine", "Korriban"],
+        &[(
+            "planetary.2da",
+            planet_table(&planets.map(|(cell, _)| cell)),
+        )],
+    );
+    for (row, (cell, wanted)) in planets.iter().enumerate() {
+        let shown = assets.cell_text_or_written("planetary", row, "name");
+        assert_eq!(
+            shown.as_deref(),
+            wanted.map(str::as_bytes),
+            "the cell {cell:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A KOTOR install made in the folder `root`: an empty `chitin.key`, a
+/// talk table of `lines`, and `files` in its override folder. Opened for
+/// the screens (`ui::assets::GuiAssets`).
+fn made_install(
+    root: &std::path::Path,
+    lines: &[&str],
+    files: &[(&str, Vec<u8>)],
+) -> ui::assets::GuiAssets {
+    use fmt_odyssey::tlk::{TEXT_PRESENT, Tlk, TlkEntry};
+    use vfs::Game;
+    let _ = std::fs::remove_dir_all(root);
+    let over = root.join("override");
+    std::fs::create_dir_all(&over).unwrap();
+    let mut key = vec![0u8; 64];
+    key[..8].copy_from_slice(b"KEY V1  ");
+    key[16..20].copy_from_slice(&64u32.to_le_bytes());
+    key[20..24].copy_from_slice(&64u32.to_le_bytes());
+    std::fs::write(root.join("chitin.key"), key).unwrap();
+    let tlk = Tlk {
+        language: 0,
+        entries: (lines.iter())
+            .map(|line| TlkEntry {
+                flags: TEXT_PRESENT,
+                sound: String::new(),
+                volume_variance: 0,
+                pitch_variance: 0,
+                text: line.as_bytes().to_vec(),
+                sound_length: 0,
+            })
+            .collect(),
+        lent: Default::default(),
+    };
+    std::fs::write(root.join("dialog.tlk"), tlk.write().unwrap()).unwrap();
+    for (name, bytes) in files {
+        std::fs::write(over.join(name), bytes).unwrap();
+    }
+    let install = vfs::Install {
+        game: Game::Kotor1,
+        root: root.to_path_buf(),
+        data_root: root.to_path_buf(),
+        source: vfs::Source::GogDefault,
+        store: vfs::Store::Unknown,
+        markers: Vec::new(),
+        workshop: false,
+        ja_mod: None,
+    };
+    let index = std::sync::Arc::new(vfs::DirIndex::of_install(&install).unwrap());
+    let base =
+        vfs::resolver::Resolver::base(Game::Kotor1, &index, vfs::resolver::TextureQuality::High)
+            .unwrap();
+    ui::assets::GuiAssets::with(Game::Kotor1, index, base)
+}
+
+/// A `planetary.2da` whose planets' names are `names`, one row each.
+fn planet_table(names: &[&str]) -> Vec<u8> {
+    fmt_odyssey::twoda::TwoDa {
+        columns: vec![b"label".to_vec(), b"name".to_vec()],
+        row_labels: (0..names.len())
+            .map(|row| row.to_string().into_bytes())
+            .collect(),
+        cells: (names.iter().enumerate())
+            .map(|(row, name)| {
+                vec![
+                    format!("planet{row}").into_bytes(),
+                    name.as_bytes().to_vec(),
+                ]
+            })
+            .collect(),
+        column_separator: b'\t',
+        row_separator: b'\t',
+    }
+    .write()
+}
+
+/// The level that a save or a game names, when the game's folder has no
+/// such level (`vfs::resolver::ResolveError::missing_module`), Neon's
+/// finding 10 of the M1 review, proposed 2026-12-10, awaiting approval. No
+/// installs.
+///
+/// The words of a missing level's error give its name, on their own and
+/// inside the longer words of a load that failed. Every other error gives
+/// none: a damaged `chitin.key`, a profile's error, and words that name a
+/// module but not its missing files.
+#[test]
+fn missing_level_named() {
+    use vfs::resolver::ResolveError;
+    let gone = ResolveError::NoSuchModule("kjk_gone".to_string()).to_string();
+    let cases = [
+        (gone.clone(), Some("kjk_gone")),
+        (format!("loading the save: {gone}"), Some("kjk_gone")),
+        (ResolveError::Chitin("bad".to_string()).to_string(), None),
+        (ResolveError::Profile("bad".to_string()).to_string(), None),
+        ("no module kjk_gone was asked for".to_string(), None),
+    ];
+    for (text, wanted) in cases {
+        assert_eq!(ResolveError::missing_module(&text), wanted, "{text:?}");
+    }
+}
+
+/// The message a player sees when the level of a game they start is
+/// missing (`kjk_game::session_flow::mod_gone`), Claude's finding 8 of the
+/// M1 review, proposed 2026-12-10, awaiting approval. The game is built
+/// only with `--features rig`. No installs.
+///
+/// A save whose level is missing says it can't load the save and names the
+/// level. A hosted new game loads no save. Its message says it can't start
+/// the new game and names the level, where it used to say "Can't load
+/// save" too. Any other error is shown as it is.
+#[cfg(feature = "rig")]
+#[test]
+fn missing_level_message() {
+    use kjk_game::session_flow::mod_gone;
+    let gone = vfs::resolver::ResolveError::NoSuchModule("kjk_gone".to_string()).to_string();
+    let saved = mod_gone(gone.clone(), true);
+    assert!(saved.starts_with("Can't load save"), "{saved}");
+    assert!(saved.contains("\"kjk_gone\""), "{saved}");
+    let new_game = mod_gone(gone, false);
+    assert!(!new_game.starts_with("Can't load save"), "{new_game}");
+    assert!(
+        new_game.starts_with("Can't start the new game"),
+        "{new_game}"
+    );
+    assert!(new_game.contains("\"kjk_gone\""), "{new_game}");
+    for saved in [true, false] {
+        assert_eq!(
+            mod_gone("the port is taken".to_string(), saved),
+            "the port is taken"
+        );
+    }
+}
+
+/// The floors of a Jedi Academy level joined for walking
+/// (`collision::nav::NavMesh::build_stepped` and `NavMesh::bridge`), Neon's
+/// finding 10 of the M1 review, proposed 2026-12-10, awaiting approval. On
+/// floors the test makes, with no installs.
+///
+/// Two floors 2 metres square meet along one line, the second a step of
+/// 0.4 metres higher, with no slope between them, as a Jedi Academy
+/// level's stairs do. A mesh joined only up to KOTOR's 0.3 metres keeps
+/// them apart. A mesh built to join steps up to 0.45 metres joins them,
+/// and one built to join up to 0.35 metres does not.
+///
+/// Two floors at one height with a gap of 0.2 metres between them are two
+/// islands. Bridged over gaps of up to 0.3 metres, in a level with nothing
+/// in the way, they become one. A wall standing in the gap keeps them
+/// apart. A gap of 0.5 metres is too wide to bridge.
+#[test]
+fn ja_floors_stepped_and_bridged() {
+    use collision::nav::{DEFAULT_WALK_RADIUS_M, NavMesh};
+    use collision::{Contents, LevelBuilder, Tag};
+    let (radius, walk) = (0.2, DEFAULT_WALK_RADIUS_M);
+    // A floor 2 metres deep from x0 to x1, at the height z.
+    let floor = |x0: f32, x1: f32, z: f32| {
+        [
+            [[x0, 0.0, z], [x1, 0.0, z], [x1, 2.0, z]],
+            [[x0, 0.0, z], [x1, 2.0, z], [x0, 2.0, z]],
+        ]
+    };
+    let two = |second: [[[f32; 3]; 3]; 2]| -> Vec<[[f32; 3]; 3]> {
+        floor(0.0, 2.0, 0.0).into_iter().chain(second).collect()
+    };
+    let stairs = two(floor(2.0, 4.0, 0.4));
+    // (the highest step joined, the islands)
+    for (seam_rise, islands) in [(0.3, 2), (0.45, 1), (0.35, 2)] {
+        let mesh = NavMesh::build_stepped(&stairs, radius, walk, seam_rise);
+        assert_eq!(mesh.ja_islands, islands, "steps joined up to {seam_rise} m");
+    }
+
+    let open = LevelBuilder::new().build();
+    let mut walled = LevelBuilder::new();
+    walled.aabb(
+        [2.05, -1.0, -1.0],
+        [2.15, 3.0, 3.0],
+        Tag::level(Contents::SOLID, 0),
+    );
+    let walled = walled.build();
+    // (the second floor's near edge, the level, the joins made, the islands)
+    for (near, level, joins, islands) in
+        [(2.2, &open, 1, 1), (2.2, &walled, 0, 2), (2.5, &open, 0, 2)]
+    {
+        let mut mesh =
+            NavMesh::build_stepped(&two(floor(near, near + 2.0, 0.0)), radius, walk, 0.45);
+        assert_eq!(mesh.ja_islands, 2, "a gap from 2 to {near}");
+        assert_eq!(
+            mesh.bridge(level, 0.3, 0.45),
+            joins,
+            "a gap from 2 to {near}"
+        );
+        assert_eq!(mesh.ja_islands, islands, "a gap from 2 to {near}");
+    }
+}
+
+/// What a command line of `kjk` asks for by name or by point
+/// (`kjk::asked`, the launcher's library), the call sites of finding 86 of the PR #767 review,
+/// Claude's findings 5 and 10 of the M1 review and Neon's finding 10,
+/// proposed 2026-12-10, awaiting approval. The launcher is built only with
+/// `--features rig`. No installs.
+///
+/// Each line is parsed as `kjk` parses its own, and the name is worked out
+/// by the function its command uses. `try-script`, `script compile` and
+/// `script decompile` take a script's name lowercased, with one extension
+/// of the script's type taken off. `try-conversation` takes a
+/// conversation's name the same way. It used to lowercase the name only,
+/// so `Kje_Talk.DLG` was looked for as `kje_talk.dlg`, which no install
+/// has. `collision walk` takes points with numbers below 0 for `--from`
+/// and `--to`. A point of two numbers, and a `--from` with no `--to`, are
+/// refused.
+#[cfg(feature = "rig")]
+#[test]
+fn command_line_asks() {
+    use kjk::Asked;
+    let walk = |from: &'static str, to: &'static str| {
+        [
+            "collision",
+            "walk",
+            "k1",
+            "end_m01aa",
+            "--from",
+            from,
+            "--to",
+            to,
+        ]
+    };
+    let cases: [(&[&str], Asked); 8] = [
+        (
+            &["try-script", "k1", "end_m01aa", "K_Inc.NCS"],
+            Asked::Compiled("k_inc".into()),
+        ),
+        (
+            &["script", "compile", "k1", "KJK_Hoth.Nss"],
+            Asked::Source("kjk_hoth".into()),
+        ),
+        (
+            &["script", "decompile", "k1", "K_AI_Master.ncs"],
+            Asked::Compiled("k_ai_master".into()),
+        ),
+        (
+            &[
+                "try-conversation",
+                "k1",
+                "end_m01aa",
+                "Kje_Talk.DLG",
+                "--on",
+                "kje_owner",
+            ],
+            Asked::Conversation("kje_talk".into()),
+        ),
+        (
+            &[
+                "try-conversation",
+                "k1",
+                "end_m01aa",
+                "a.dlg.dlg",
+                "--on",
+                "kje_owner",
+            ],
+            Asked::Conversation("a.dlg".into()),
+        ),
+        (
+            &walk("-1.5,2,-0.25", "1,-2,0"),
+            Asked::Walk(Some(([-1.5, 2.0, -0.25], [1.0, -2.0, 0.0]))),
+        ),
+        (&["collision", "walk", "k1", "end_m01aa"], Asked::Walk(None)),
+        (&["extract", "k1", "appearance.2da"], Asked::Other),
+    ];
+    for (line, wanted) in cases {
+        assert_eq!(kjk::asked(line), Ok(wanted), "{line:?}");
+    }
+    let refused: [&[&str]; 2] = [
+        &walk("-1,2", "1,2,3"),
+        &["collision", "walk", "k1", "end_m01aa", "--from", "-1,2,3"],
+    ];
+    for line in refused {
+        assert!(kjk::asked(line).is_err(), "{line:?}");
+    }
+}
+
+/// The `edit` command of a `--cmds` script, which only a run that reads
+/// edit requests takes (`console::parse_with_edits`), Claude's finding 6
+/// of the M1 review, proposed 2026-12-10, awaiting approval. The launcher
+/// is built only with `--features rig`.
+///
+/// No run of `kjk` reads edit requests. kjk Studio starts to, in milestone
+/// M4 of its port. So the console's table of commands, which the in-game
+/// console and its help show, has no `edit`. A script that `kjk play`
+/// reads (`kjk::cmds_script`) refuses an `edit` line, where the line
+/// used to be taken and then do nothing. The same script without the line
+/// is taken. A script parsed for a run that reads edit requests takes it.
+/// The check of a refused line reads the mods' tables of the KOTOR
+/// installs, when there are any.
+#[cfg(feature = "rig")]
+#[test]
+fn edit_needs_an_edit_reader() {
+    let table = commands::table();
+    assert!(
+        (table.iter()).all(
+            |spec| spec.name != "edit" && spec.aliases.iter().all(|alias| alias.name != "edit")
+        ),
+        "the console's table lists edit"
+    );
+    let line = "edit select creature 0";
+    assert_eq!(
+        console::parse(line).unwrap(),
+        [console::Command::Line(line.to_string())]
+    );
+    let refused = kjk::cmds_script(&format!("wait 2f; {line}; quit")).unwrap_err();
+    assert!(refused.contains("edit"), "{refused}");
+    assert_eq!(kjk::cmds_script("wait 2f; quit").unwrap().len(), 2);
+    assert_eq!(
+        console::parse_with_edits(line).unwrap(),
+        [console::Command::Edit(
+            ["select", "creature", "0"].map(String::from).to_vec()
+        )]
+    );
 }
 
 /// The script a player names to `kjk try-script`, `kjk script compile` and

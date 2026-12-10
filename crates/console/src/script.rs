@@ -64,7 +64,8 @@ pub enum Command {
     /// table before the run starts.
     Line(String),
     /// A level editor command (`edit select TAG`, `edit move X Y Z`, `edit
-    /// save`; `docs/LEVEL-EDIT.md`), handed over at once.
+    /// save`; `docs/LEVEL-EDIT.md`), handed over at once. Only
+    /// `parse_with_edits` makes it, for a run that reads `EditRequests`.
     Edit(Vec<String>),
     /// Makes `<name>.mp4` of the screenshots `<name>-0000.png` on, with
     /// the run's sound (`audio.wav`, on the game's clock) from their first
@@ -317,7 +318,24 @@ fn edit_words(text: &str) -> Vec<String> {
 
 /// Parses a whole script. Names default to a counter per verb so that two
 /// screenshots in one script never overwrite each other.
+///
+/// An `edit` line is not one of the script's verbs here. It is handed to
+/// the console's table of commands (`Command::Line`), which has no `edit`,
+/// so the launcher's check of the script refuses it. A run of the game has
+/// nothing that reads edit requests, and an `edit` line used to be taken
+/// and then do nothing.
 pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
+    parse_script(script, false)
+}
+
+/// `parse`, for a run that reads the edit requests (`EditRequests`), such
+/// as kjk Studio's from milestone M4 of its port. An `edit` line is then a
+/// level editor command (`Command::Edit`).
+pub fn parse_with_edits(script: &str) -> Result<Vec<Command>, ParseError> {
+    parse_script(script, true)
+}
+
+fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
     let mut commands = Vec::new();
     let (mut screenshots, mut dumps, mut films) = (0, 0, 0);
     let pieces = commands_of(script)?;
@@ -417,10 +435,12 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
                     "vfx takes a row, a tag, then seconds and a beam's source",
                 ));
             }
-            ("edit", words) if !words.is_empty() => {
+            ("edit", words) if edits && !words.is_empty() => {
                 Command::Edit(edit_words(text["edit".len()..].trim_start()))
             }
-            ("edit", _) => return Err(error("edit takes a command, e.g. edit select TAG")),
+            ("edit", _) if edits => {
+                return Err(error("edit takes a command, e.g. edit select TAG"));
+            }
             ("camera", words) if words.len() == 5 || words.len() == 6 => {
                 let numbers: Vec<f32> = words.iter().filter_map(|word| word.parse().ok()).collect();
                 if numbers.len() != words.len() || numbers.iter().any(|n: &f32| !n.is_finite()) {

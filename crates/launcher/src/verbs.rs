@@ -2439,6 +2439,44 @@ pub(crate) enum SimVerb {
     },
 }
 
+/// The one walk that `kjk collision walk --from X,Y,Z --to X,Y,Z` asks
+/// for, or `None` when it names no points and drawn walks are wanted.
+fn walk_points(
+    from: Option<Vec<f32>>,
+    to: Option<Vec<f32>>,
+) -> Result<Option<crate::WalkPoints>, String> {
+    let point = |values: &[f32]| <[f32; 3]>::try_from(values).ok();
+    match from.zip(to) {
+        Some((from, to)) => point(&from)
+            .zip(point(&to))
+            .map(Some)
+            .ok_or("--from and --to each take three numbers: X,Y,Z".to_string()),
+        None => Ok(None),
+    }
+}
+
+/// What a parsed command line of the verbs asks for, as `asked` gives it.
+pub(crate) fn verb_asked(verb: Verb) -> Result<crate::Asked, String> {
+    Ok(match verb {
+        Verb::Script {
+            verb: ScriptVerb::Compile {
+                script: Some(script),
+                ..
+            },
+        } => crate::Asked::Source(crate::script_verbs::source_name(&script)),
+        Verb::Script {
+            verb: ScriptVerb::Decompile {
+                script: Some(script),
+                ..
+            },
+        } => crate::Asked::Compiled(crate::decompile_verbs::script_name(&script)),
+        Verb::Collision {
+            verb: CollisionVerb::Walk { from, to, .. },
+        } => crate::Asked::Walk(walk_points(from, to)?),
+        _ => crate::Asked::Other,
+    })
+}
+
 fn collision(verb: CollisionVerb) -> ExitCode {
     match verb {
         CollisionVerb::Build { module } => {
@@ -2452,20 +2490,13 @@ fn collision(verb: CollisionVerb) -> ExitCode {
             seed,
             from,
             to,
-        } => {
-            let point = |values: &[f32]| (values.len() == 3).then(|| [values[0], values[1], values[2]]);
-            let pair = match from.zip(to) {
-                Some((from, to)) => match (point(&from), point(&to)) {
-                    (Some(from), Some(to)) => Some((from, to)),
-                    _ => {
-                        eprintln!("--from and --to each take three numbers: X,Y,Z");
-                        return ExitCode::FAILURE;
-                    }
-                },
-                None => None,
-            };
-            nav_verbs::walk(&discover(), &game, &module, (routes, seed), pair)
-        }
+        } => match walk_points(from, to) {
+            Ok(pair) => nav_verbs::walk(&discover(), &game, &module, (routes, seed), pair),
+            Err(why) => {
+                eprintln!("{why}");
+                ExitCode::FAILURE
+            }
+        },
         CollisionVerb::Nav {
             module,
             routes,

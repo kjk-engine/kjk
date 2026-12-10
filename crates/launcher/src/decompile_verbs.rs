@@ -17,6 +17,12 @@ use script_ncs::decompile::decompile_checked;
 
 use crate::script_verbs::{catalog, ncs_type, open};
 
+/// The compiled script that `kjk script decompile` reads for the name the
+/// player gave (`ResType::named`).
+pub(crate) fn script_name(given: &str) -> String {
+    ncs_type().named(given)
+}
+
 pub fn decompile(
     discovery: &vfs::Discovery,
     game: &str,
@@ -52,7 +58,7 @@ fn one(
         None => base,
     };
     let catalog = catalog(&resolver)?;
-    let name = ncs_type().named(script);
+    let name = script_name(script);
     let found = resolver
         .find(&name, ncs_type())
         .ok_or(format!("{name}.ncs: not found"))?;

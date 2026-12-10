@@ -26,7 +26,9 @@ use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-pub use script::{CameraPose, Command, Frames, ParseError, Video, WaitFor, parse};
+pub use script::{
+    CameraPose, Command, Frames, ParseError, Video, WaitFor, parse, parse_with_edits,
+};
 pub use video::AUDIO;
 pub use vitals::{RecentFrames, Spread, frames_spanning, recent_frames};
 

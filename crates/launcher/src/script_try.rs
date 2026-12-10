@@ -32,6 +32,12 @@ use fmt_odyssey::ResType;
 use fmt_odyssey::ncs::Ncs;
 use vfs::{Discovery, Game};
 
+/// The compiled script that `kjk try-script` runs for the name the player
+/// gave (`ResType::named`).
+pub(crate) fn script_name(given: &str) -> String {
+    ResType::NCS.named(given)
+}
+
 /// `kjk try-script`. `all` prints the whole trace, the module's other
 /// scripts' too.
 pub fn run(
@@ -78,7 +84,7 @@ fn tried(
     let anims = std::sync::Arc::new(sim::motion::AnimTable::stand_in());
     let installer = crate::lifecycle::Installer::new(discovery, game, anims)?;
     // Read through the module's layers.
-    let script = ResType::NCS.named(script);
+    let script = script_name(script);
     let bytes = installer
         .resolver(module)?
         .read(&script, ResType::NCS)

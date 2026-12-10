@@ -922,14 +922,79 @@ enum StoreVerb {
 /// That overflows Windows' 1 MB main thread before anything prints; macOS and
 /// Linux give the main thread 8 MB. Release frames are a fraction of that.
 fn parse_cli() -> Cli {
+    on_cli_thread(Cli::parse)
+}
+
+/// `parse`, run on a thread with the stack that clap's command tree needs
+/// (`parse_cli`).
+fn on_cli_thread<T: Send + 'static>(parse: impl FnOnce() -> T + Send + 'static) -> T {
     const STACK: usize = 8 << 20;
     std::thread::Builder::new()
         .name("cli".into())
         .stack_size(STACK)
-        .spawn(Cli::parse)
+        .spawn(parse)
         .expect("the command line's thread starts")
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// Where one walk of `kjk collision walk` starts and ends: the feet, in
+/// metres.
+#[cfg(feature = "probes")]
+pub type WalkPoints = ([f32; 3], [f32; 3]);
+
+/// What a command line asks for by name or by point (`asked`).
+#[cfg(feature = "probes")]
+#[derive(Debug, PartialEq)]
+pub enum Asked {
+    /// The compiled script that `try-script` runs or that `script
+    /// decompile` reads.
+    Compiled(String),
+    /// The script source that `script compile` compiles.
+    Source(String),
+    /// The conversation that `try-conversation` plays.
+    Conversation(String),
+    /// The one walk of `collision walk`, from one point to another, or
+    /// `None` for drawn walks.
+    Walk(Option<WalkPoints>),
+    /// Any other command.
+    Other,
+}
+
+/// A command line, without the program's name, parsed as `kjk` parses its
+/// own (`parse_cli`). Gives what its command asks for, worked out by the
+/// same functions the command itself uses. A line that clap refuses is an
+/// error with clap's words, and so is a walk's point that is not three
+/// numbers. For the approved tests, as `cli_mod::parse_mod_args` is.
+#[cfg(feature = "probes")]
+pub fn asked(args: &[&str]) -> Result<Asked, String> {
+    let line: Vec<String> = std::iter::once("kjk")
+        .chain(args.iter().copied())
+        .map(String::from)
+        .collect();
+    let cli =
+        on_cli_thread(move || Cli::try_parse_from(line)).map_err(|error| error.to_string())?;
+    match cli.command {
+        Some(Command::TryScript { script, .. }) => {
+            Ok(Asked::Compiled(script_try::script_name(&script)))
+        }
+        Some(Command::TryConversation { dialog, .. }) => {
+            Ok(Asked::Conversation(talk_run::dialog_name(&dialog)))
+        }
+        Some(Command::Verb(verb)) => verbs::verb_asked(verb),
+        _ => Ok(Asked::Other),
+    }
+}
+
+/// A `--cmds` script read as `kjk play` reads it before the run starts: its
+/// commands parsed (`console::parse`), and every line for the console's
+/// table checked against the table (`commands_verb::check_script`). A run
+/// of `kjk` has nothing that reads edit requests, so an `edit` line is
+/// refused here.
+pub fn cmds_script(script: &str) -> Result<Vec<console::Command>, String> {
+    let commands = console::parse(script).map_err(|error| error.to_string())?;
+    commands_verb::check_script(&commands)?;
+    Ok(commands)
 }
 
 /// What winit and gilrs read from the environment, set for Linux before
@@ -1375,17 +1440,13 @@ fn launch(
 }
 
 fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -> ExitCode {
-    let commands = match console::parse(script) {
+    let commands = match cmds_script(script) {
         Ok(commands) => commands,
         Err(error) => {
             eprintln!("--cmds: {error}");
             return ExitCode::from(2);
         }
     };
-    if let Err(error) = commands_verb::check_script(&commands) {
-        eprintln!("--cmds: {error}");
-        return ExitCode::from(2);
-    }
     let options = runtime::RunOptions {
         commands,
         script: script.to_string(),
