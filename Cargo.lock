@@ -3535,6 +3535,7 @@ dependencies = [
  "loose",
  "loose_wear",
  "lz4_flex",
+ "map_build",
  "mod_abi",
  "movie",
  "net",
@@ -4629,6 +4630,22 @@ name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
+
+[[package]]
+name = "map_build"
+version = "0.0.0"
+dependencies = [
+ "asset_ja",
+ "asset_odyssey",
+ "blake3",
+ "collision",
+ "fmt_ja",
+ "fmt_odyssey",
+ "image",
+ "level_data",
+ "store",
+ "vfs",
+]
 
 [[package]]
 name = "matchers"
