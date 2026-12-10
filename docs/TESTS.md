@@ -182,6 +182,10 @@ light kind whose reach is not finite or whose colour is negative.
 `jumps_are_limited_only_upward` reads an area file with a jump link that
 rises 2 metres, rises 1 metre, falls half a metre and falls 6 metres. Only
 the jump that rises 2 metres is refused.
+`kind_reason_is_kept_and_not_hashed` reads a light kinds file whose first
+kind has a `reason`. It checks that the reason is read, and that a changed
+reason leaves the digest of the kinds the same while a changed strength
+changes it.
 `kinds_read_kjks_own_light_data` reads kjk's own `data/lights/k1.toml` and
 `tsl.toml` as a mod's `lighting/kinds.toml`.
 `two_mods_area_files_merge` merges two mods' area files. The later mod

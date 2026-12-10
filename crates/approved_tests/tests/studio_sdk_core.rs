@@ -1447,6 +1447,7 @@ reach = 3.0
 strength = 0.5
 cone = 0.2
 tint = true
+reason = "the panel glows white"
 
 [[kind]]
 texture = "plc_bed1"
@@ -1649,6 +1650,26 @@ fn level_files_round_trip_hash_and_refuse() {
             assert!(error.contains(expected), "{}: {error}", case.path);
         }
     }
+}
+
+/// A light kind keeps its `reason`, as the PR's `KindEdit` did. The
+/// reason does not change the digest of the kinds, which only how the
+/// kinds shine changes.
+#[test]
+fn kind_reason_is_kept_and_not_hashed() {
+    let digest = |text: &str| {
+        let file = level_data::KindsFile::parse(text).unwrap();
+        (
+            file.kinds[0].reason.clone(),
+            level_data::kinds::kinds_digest(&file.kinds),
+        )
+    };
+    let (reason, first) = digest(KINDS_FILE);
+    assert_eq!(reason, "the panel glows white");
+    let (reason, other) = digest(&KINDS_FILE.replace("glows white", "glows blue"));
+    assert_eq!((reason.as_str(), other), ("the panel glows blue", first));
+    let (_, brighter) = digest(&KINDS_FILE.replace("strength = 0.5", "strength = 0.7"));
+    assert_ne!(brighter, first);
 }
 
 /// Jump links of the area file, each the height its end lies above its

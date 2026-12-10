@@ -65,6 +65,10 @@ pub struct LightKind {
     pub on: Fixture,
     /// How it shines, or `None` for a kind that is no lamp.
     pub shine: Option<Shine>,
+    /// Why the kind was changed, as the PR's `KindEdit` wrote it, or empty.
+    /// `cargo xtask publish-lights` keeps it. It does not change how the
+    /// kind shines, so [`kinds_digest`] leaves it out.
+    pub reason: String,
 }
 
 /// What identifies a kind: its texture and its fixture.
@@ -82,7 +86,7 @@ impl LightKind {
 
     const FIELDS: &'static [&'static str] = &[
         "texture", "on", "lamp", "form", "colour", "reach", "strength", "cone", "line", "gather",
-        "off", "lamps", "longest", "tint", "always", "grow", "dark", "lift", "door",
+        "off", "lamps", "longest", "tint", "always", "grow", "dark", "lift", "door", "reason",
     ];
 
     fn read(fields: &Fields<'_>, owner: &str) -> Result<LightKind, String> {
@@ -120,16 +124,29 @@ impl LightKind {
                 })
             }
         };
-        Ok(LightKind { texture, on, shine })
+        let reason = fields.opt_text("reason")?.unwrap_or_else(String::new);
+        Ok(LightKind {
+            texture,
+            on,
+            shine,
+            reason,
+        })
     }
 
     fn write(&self) -> Out {
         let out = Out::default()
             .text("texture", &self.texture)
             .text("on", self.on.word());
-        let Some(shine) = &self.shine else {
-            return out.flag("lamp", false);
+        let out = match &self.shine {
+            None => out.flag("lamp", false),
+            Some(shine) => Self::write_shine(out, shine),
         };
+        out.some(!self.reason.is_empty(), |out| {
+            out.text("reason", &self.reason)
+        })
+    }
+
+    fn write_shine(out: Out, shine: &Shine) -> Out {
         let mut out = out
             .text("form", &shine.form)
             .numbers("colour", &shine.colour)
@@ -241,7 +258,11 @@ pub fn kinds_digest(kinds: &[LightKind]) -> [u8; 32] {
     let mut digest = crate::fields::Digest::new("kjk-level-data-kinds-v1");
     digest.count(kinds.len());
     for kind in kinds {
-        digest.text(&kind.write().0.to_string());
+        let shown = LightKind {
+            reason: String::new(),
+            ..kind.clone()
+        };
+        digest.text(&shown.write().0.to_string());
     }
     digest.finish()
 }
