@@ -1652,6 +1652,31 @@ fn level_files_round_trip_hash_and_refuse() {
     }
 }
 
+/// Paths in `bakes/`, each with whether it is a file a bake folder may
+/// hold.
+const BAKE_PATHS: &[(&str, bool)] = &[
+    ("bakes/danm13/m13aa_01a.klm", true),
+    ("bakes/danm13/m13aa_01a.dir.png", true),
+    ("bakes/danm13/fill.txt", true),
+    ("bakes/danm13/probes-hybrid.bin", true),
+    ("bakes/danm13/evil_fill.txt", false),
+    ("bakes/danm13/not_props.txt", false),
+    ("bakes/danm13/.klm", false),
+    ("bakes/danm13/.dir.png", false),
+    ("bakes//fill.txt", false),
+    ("bakes/danm13/deeper/fill.txt", false),
+];
+
+/// A bake folder holds the five files with a fixed name, and files whose
+/// name ends in `.klm` or `.dir.png` after a name of their own.
+#[test]
+fn bake_files_are_named_exactly() {
+    for (path, known) in BAKE_PATHS {
+        let read = level_data::LevelPath::of(path).expect("a path in bakes/");
+        assert_eq!(read.is_ok(), *known, "{path}: {read:?}");
+    }
+}
+
 /// A light kind keeps its `reason`, as the PR's `KindEdit` did. The
 /// reason does not change the digest of the kinds, which only how the
 /// kinds shine changes.

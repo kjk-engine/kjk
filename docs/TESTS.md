@@ -182,6 +182,11 @@ light kind whose reach is not finite or whose colour is negative.
 `jumps_are_limited_only_upward` reads an area file with a jump link that
 rises 2 metres, rises 1 metre, falls half a metre and falls 6 metres. Only
 the jump that rises 2 metres is refused.
+`bake_files_are_named_exactly` checks a table of paths in `bakes/`. The
+five files with a fixed name and named `.klm` and `.dir.png` files are bake
+files. A name that only ends in a fixed name, such as `evil_fill.txt`, a
+`.klm` or `.dir.png` file with no name before its ending, a bake folder
+without a module name, and a file in a deeper folder are not.
 `kind_reason_is_kept_and_not_hashed` reads a light kinds file whose first
 kind has a `reason`. It checks that the reason is read, and that a changed
 reason leaves the digest of the kinds the same while a changed strength

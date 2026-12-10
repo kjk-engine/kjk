@@ -384,7 +384,7 @@ A mod that asks for `engine_api = "0.4"` may change levels and add new maps with
 | `areas/<module>.toml` | Changes to the level `<module>`: props, panels, collision boxes, links, effects, lights, lamps and a sun | `areas` |
 | `maps/<module>.toml` | A new map named `<module>`, built from rooms of existing levels | `maps` |
 | `lighting/kinds.toml` | Light kinds, which say how a texture of a room or a placeable gives off light | `lighting` |
-| `bakes/<module>/...` | The baked lighting of the level `<module>`, in files that end in `.klm`, `.dir.png`, `fill.txt`, `floor.txt`, `unlit.txt`, `props.txt` or `probes-hybrid.bin` | `lighting` |
+| `bakes/<module>/...` | The baked lighting of the level `<module>`, in the files `fill.txt`, `floor.txt`, `unlit.txt`, `props.txt` and `probes-hybrid.bin`, and in files whose names end in `.klm` or `.dir.png` after a name, such as `m13aa_01a.klm` | `lighting` |
 | `ja/cuts/<level>.toml` | Rooms cut from the Jedi Academy level `maps/<level>.bsp` | `ja_assets` |
 
 An area file or a map also needs `ja_assets` when it uses a Jedi Academy asset. That is a Jedi Academy prop or effect in an area file, and a Jedi Academy room or sky (`ja_sky`) in a map. A light, a lamp or a sun needs only `areas`.

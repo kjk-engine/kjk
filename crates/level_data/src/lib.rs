@@ -38,16 +38,25 @@ pub const SCHEMA_VERSION: i64 = 1;
 /// The top folders of a mod that hold level files.
 pub const FOLDERS: [&str; 5] = ["areas", "maps", "lighting", "bakes", "ja"];
 
-/// The files a bake folder may hold, by the end of their names.
-pub const BAKE_FILES: [&str; 7] = [
-    ".klm",
-    ".dir.png",
+/// The files with a fixed name that a bake folder may hold.
+pub const BAKE_NAMES: [&str; 5] = [
     "fill.txt",
     "floor.txt",
     "unlit.txt",
     "props.txt",
     "probes-hybrid.bin",
 ];
+
+/// The endings of the other files a bake folder may hold. Each such file
+/// has a name before its ending, such as `m13aa_01a.klm`.
+pub const BAKE_ENDINGS: [&str; 2] = [".klm", ".dir.png"];
+
+/// Whether `file`, a name inside a bake folder, is one a bake folder may
+/// hold.
+fn is_bake_file(file: &str) -> bool {
+    let named = |end: &&str| file.strip_suffix(end).is_some_and(|stem| !stem.is_empty());
+    BAKE_NAMES.contains(&file) || BAKE_ENDINGS.iter().any(named)
+}
 
 /// A capability a mod declares under `[capabilities]` for its level files
 /// (decision D2).
@@ -118,7 +127,7 @@ impl LevelPath {
             "maps" => toml_stem(rest).map(LevelPath::Map),
             "lighting" => (rest == "kinds.toml").then_some(LevelPath::Kinds),
             "bakes" => rest.split_once('/').and_then(|(module, file)| {
-                let known = !file.contains('/') && BAKE_FILES.iter().any(|end| file.ends_with(end));
+                let known = !module.is_empty() && !file.contains('/') && is_bake_file(file);
                 known.then(|| LevelPath::Bake {
                     module: module.to_string(),
                     file: file.to_string(),
@@ -135,8 +144,9 @@ impl LevelPath {
                 "areas" | "maps" => wrong("<module>.toml files"),
                 "lighting" => wrong("kinds.toml"),
                 "bakes" => wrong(&format!(
-                    "a folder for each module, with files ending in {}",
-                    BAKE_FILES.join(", ")
+                    "a folder for each module, with the files {} and files ending in {}",
+                    BAKE_NAMES.join(", "),
+                    BAKE_ENDINGS.join(", ")
                 )),
                 _ => wrong("cuts/<level>.toml files"),
             },
