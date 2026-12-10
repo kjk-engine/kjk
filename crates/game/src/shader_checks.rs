@@ -96,6 +96,7 @@ pub const SHADERS: &[(&str, &str)] = &[
     ("sharpen.wesl", include_str!("sharpen.wesl")),
     ("video_effect.wesl", include_str!("video_effect.wesl")),
     ("volumetrics.wesl", include_str!("volumetrics.wesl")),
+    ("rain_fall.wesl", include_str!("rain_fall.wesl")),
 ];
 
 /// The lists in buffers that a shader reads at an index it got from a
@@ -127,6 +128,7 @@ const CLAMPED: &[(&str, &[&str])] = &[
     ("shell.wesl", &["sway["]),
     ("glow_shell.wesl", &["sway["]),
     ("volumetrics.wesl", &["vol.lights["]),
+    ("rain_fall.wesl", &["lights.lights[", "rain.cones[", "rain.zone_min[", "rain.zone_max["]),
     ("ssr.wesl", &["ddgi.probes[", "lights.lights["]),
     ("rt_gi.wesl", &["ddgi.probes[", "lights.lights[", "fitted["]),
     (
