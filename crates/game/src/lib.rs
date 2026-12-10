@@ -65,6 +65,7 @@ pub mod drawn_floor;
 pub mod duel_view;
 pub mod effects_quality;
 mod emitter_view;
+pub mod env_map;
 mod executors;
 pub mod exposure;
 mod extract_gates;

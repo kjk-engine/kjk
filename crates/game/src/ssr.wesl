@@ -15,7 +15,8 @@ struct SsrParams {
     bounds: vec4<u32>,
     // x: frame_count, y: debug_mode (1 = isolated SSR contribution), zw: unused.
     frame_debug: vec4<u32>,
-    // x: elapsed_secs for ocean SSR wave ripples, yzw: unused.
+    // x: elapsed_secs for ocean SSR wave ripples, y: SSR strength, z: the
+    // area surroundings' share of a missed reflection (0 without them), w: unused.
     wave_time: vec4<f32>,
 }
 
@@ -249,6 +250,9 @@ fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 @group(0) @binding(5) var<uniform> ssr: SsrParams;
 @group(0) @binding(6) var water_spectrum_tex: texture_2d<f32>;
 @group(0) @binding(7) var water_spectrum_sampler: sampler;
+// The area's surroundings (`env_map.rs`): six square 90-degree views stacked
+// top to bottom, Bevy's +X, -X, +Z, -Z, +Y and -Y.
+@group(1) @binding(0) var env_tex: texture_2d<f32>;
 @if(RAY_QUERIES) {
 const DDGI_NEAR_DIM_X: u32 = 16u;
 const DDGI_NEAR_DIM_Y: u32 = 8u;
@@ -555,6 +559,53 @@ fn world_from_screen(frame_uv: vec2<f32>, depth_val: f32) -> vec3<f32> {
     return world_h.xyz / (max(abs(world_h.w), 1e-6) * w_sign);
 }
 
+// A view's forward, right and up, as `scene::camera_transform` turns the
+// camera (`looking_to` with +Y up).
+fn env_face_basis(face: u32) -> mat3x3<f32> {
+    switch face {
+        case 0u: { return mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0)); }
+        case 1u: { return mat3x3<f32>(vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, 1.0, 0.0)); }
+        case 2u: { return mat3x3<f32>(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0)); }
+        case 3u: { return mat3x3<f32>(vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0)); }
+        case 4u: { return mat3x3<f32>(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(-1.0, 0.0, 0.0)); }
+        default: { return mat3x3<f32>(vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0)); }
+    }
+}
+
+fn env_sample(dir: vec3<f32>) -> vec3<f32> {
+    let a = abs(dir);
+    var face = select(1u, 0u, dir.x >= 0.0);
+    if a.y >= a.x && a.y >= a.z {
+        face = select(5u, 4u, dir.y >= 0.0);
+    } else if a.z >= a.x {
+        face = select(3u, 2u, dir.z >= 0.0);
+    }
+    let basis = env_face_basis(face);
+    let depth = max(dot(dir, basis[0]), 1e-4);
+    let half_px = 0.5 / f32(textureDimensions(env_tex).x);
+    let uv = clamp(
+        vec2<f32>(0.5 + 0.5 * dot(dir, basis[1]) / depth, 0.5 - 0.5 * dot(dir, basis[2]) / depth),
+        vec2<f32>(half_px),
+        vec2<f32>(1.0 - half_px),
+    );
+    return textureSampleLevel(env_tex, linear_sampler, vec2<f32>(uv.x, (f32(face) + uv.y) / 6.0), 0.0).rgb;
+}
+
+// A reflection that found nothing on screen takes the area's surroundings,
+// weighted as a screen hit would be (`ssr.wave_time.z` is their share).
+fn env_reflection(src: vec4<f32>, refl_dir: vec3<f32>, max_weight: f32, max_w: f32, atten_base: f32, half_mode: bool) -> vec4<f32> {
+    let weight = clamp(max_weight * ssr.wave_time.z, 0.0, max_w);
+    let refl = sanitize_hdr(env_sample(refl_dir) * weight);
+    if half_mode {
+        let debug_isolated = ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u;
+        return vec4<f32>(refl, select(clamp(weight * atten_base, 0.0, 1.0), 1.0, debug_isolated));
+    }
+    if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
+        return vec4<f32>(refl, 1.0);
+    }
+    return vec4<f32>(sanitize_hdr(src.rgb * (1.0 - weight * atten_base) + refl), 1.0);
+}
+
 fn ssr_miss(src: vec4<f32>, half_mode: bool) -> vec4<f32> {
     if half_mode {
         return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u));
@@ -736,6 +787,16 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
             );
         }
 }
+        if ssr.wave_time.z > 0.0 {
+            return env_reflection(
+                src,
+                refl_dir,
+                max_weight * weight_fade,
+                select(0.78, 0.82, is_water_ssr) * max(str_scale, 1.0),
+                select(0.42, 0.65, is_water_ssr),
+                half_mode,
+            );
+        }
         if half_mode {
             return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u));
         }

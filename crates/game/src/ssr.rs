@@ -23,6 +23,7 @@ use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::extract_resource::ExtractResourcePlugin;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
     acceleration_structure, sampler, storage_buffer_read_only, storage_buffer_read_only_sized,
@@ -96,7 +97,12 @@ pub struct SsrPlugin;
 impl Plugin for SsrPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "ssr.wesl", crate::shader_checks::wesl);
-        app.add_plugins(ExtractComponentPlugin::<SsrEnabled>::default())
+        app.init_resource::<crate::env_map::AreaEnvMap>()
+            .add_plugins((
+                ExtractComponentPlugin::<SsrEnabled>::default(),
+                ExtractResourcePlugin::<crate::env_map::AreaEnvMap>::default(),
+            ))
+            .add_systems(Update, crate::env_map::load_on_scene)
             .add_systems(
                 Last,
                 mark.in_set(DeclarePrepassNeeds)
@@ -162,6 +168,10 @@ struct Pipeline {
     layout: BindGroupLayoutDescriptor,
     rt_layout: Option<BindGroupLayoutDescriptor>,
     composite_layout: BindGroupLayoutDescriptor,
+    /// Group 1 of the trace: the area's surroundings (`env_map`).
+    env_layout: BindGroupLayoutDescriptor,
+    /// A black picture for an area without one.
+    env_blank: (Texture, TextureView),
     sampler: Sampler,
     fullscreen: FullscreenShader,
     ids: HashMap<TextureFormat, CachedRenderPipelineId>,
@@ -260,6 +270,28 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
             ),
         ),
     );
+    let env_layout = BindGroupLayoutDescriptor::new(
+        "ssr_env",
+        &BindGroupLayoutEntries::single(
+            ShaderStages::FRAGMENT,
+            texture_2d(TextureSampleType::Float { filterable: true }),
+        ),
+    );
+    let env_blank_tex = device.create_texture(&TextureDescriptor {
+        label: Some("ssr_env_blank"),
+        size: Extent3d {
+            width: 1,
+            height: 6,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let env_blank_view = env_blank_tex.create_view(&TextureViewDescriptor::default());
     let sampler = device.create_sampler(&SamplerDescriptor {
         label: Some("ssr_linear"),
         mag_filter: FilterMode::Linear,
@@ -270,6 +302,8 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         layout,
         rt_layout,
         composite_layout,
+        env_layout,
+        env_blank: (env_blank_tex, env_blank_view),
         sampler,
         fullscreen: fullscreen.clone(),
         ids: HashMap::new(),
@@ -319,7 +353,7 @@ fn prepare(
                 }
                 cache.queue_render_pipeline(RenderPipelineDescriptor {
                     label: Some(label.into()),
-                    layout: vec![layout],
+                    layout: vec![layout, pipeline.env_layout.clone()],
                     vertex: pipeline.fullscreen.to_vertex_state(),
                     fragment: Some(FragmentState {
                         constants: Vec::new(),
@@ -387,7 +421,7 @@ fn prepare(
                 }
                 cache.queue_render_pipeline(RenderPipelineDescriptor {
                     label: Some(label.into()),
-                    layout: vec![layout],
+                    layout: vec![layout, pipeline.env_layout.clone()],
                     vertex: pipeline.fullscreen.to_vertex_state(),
                     fragment: Some(FragmentState {
                         shader: SHADER,
@@ -442,6 +476,7 @@ fn pass(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    env: Option<Res<crate::env_map::AreaEnvMap>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewSsrCache>>,
     mut ctx: RenderContext,
 ) {
@@ -503,6 +538,19 @@ fn pass(
         ),
         None => UVec4::new(0, 0, tex_size.width, tex_size.height),
     };
+    let env_view = env
+        .as_deref()
+        .and_then(|env| env.image.as_ref())
+        .and_then(|image| gpu_images.get(image));
+    let env_strength = match (env_view, env.as_deref()) {
+        (Some(_), Some(env)) => env.strength,
+        _ => 0.0,
+    };
+    let env_bindings = device.create_bind_group(
+        "ssr_env",
+        &cache.get_bind_group_layout(&pipeline.env_layout),
+        &BindGroupEntries::single(env_view.map_or(&pipeline.env_blank.1, |gpu| &gpu.texture_view)),
+    );
     let params = SsrParams {
         bounds,
         frame_debug: UVec4::new(
@@ -511,7 +559,7 @@ fn pass(
             u32::from(rt_refl_on),
             rt_debug_mode(),
         ),
-        wave_time: Vec4::new(time.elapsed_secs(), visual.ssr_strength, 0.0, 0.0),
+        wave_time: Vec4::new(time.elapsed_secs(), visual.ssr_strength, env_strength, 0.0),
     };
     let mut param_bytes = [0u8; 48];
     for (idx, word) in bounds
@@ -690,6 +738,7 @@ fn pass(
                 });
             pass.set_pipeline(ht_render);
             pass.set_bind_group(0, trace_bindings, &[view_offset.offset]);
+            pass.set_bind_group(1, &env_bindings, &[]);
             pass.draw(0..3, 0..1);
         }
         {
@@ -730,6 +779,7 @@ fn pass(
             });
         pass.set_pipeline(render);
         pass.set_bind_group(0, trace_bindings, &[view_offset.offset]);
+        pass.set_bind_group(1, &env_bindings, &[]);
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());
