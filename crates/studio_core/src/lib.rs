@@ -9,15 +9,19 @@
 pub mod agent_link;
 pub mod area;
 pub mod blocks;
+pub mod bus;
 pub mod checks;
 pub mod clip;
 pub mod dialog;
 pub mod editor;
+pub mod export;
 pub mod fields;
 pub mod git;
+pub mod import;
 pub mod item_props;
 pub mod items;
 pub mod journal;
+pub mod launch;
 pub mod levels;
 pub mod links;
 pub mod nav;
@@ -33,6 +37,7 @@ pub use area::{
     AreaFile, BoxRole, CollisionBox, Effect, Entry, EntryKind, EntryRef, Fixture, KindsFile, Lamp,
     Light, LightKind, LinkKind, NavLink, Panel, Prop, Shine, Source, Sun,
 };
+pub use bus::{Command, CommandBus, CommandOutcome, CommandSource};
 pub use editor::{Edit, Editor, Target};
 pub use git::{Entry as GitEntry, Kind};
 pub use project::{Level, OtherArea, Problem, Project, TestPlayMode};
