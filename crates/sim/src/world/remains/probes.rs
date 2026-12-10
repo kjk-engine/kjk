@@ -730,6 +730,7 @@ fn corpse_lies_on() -> Result<String, String> {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let back = crate::Save::decode(&save.encode()).map_err(|error| error.to_string())?;
     let mut loaded = back.world(&level, 1, None)?;
@@ -933,6 +934,7 @@ fn scenario() -> Result<Ran, String> {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let saved = crate::Save::decode(&save.encode())
         .map_err(|error| error.to_string())

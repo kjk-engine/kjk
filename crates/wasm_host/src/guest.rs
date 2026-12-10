@@ -1,8 +1,10 @@
 //! One loaded WASM module, reset to the same image before every call.
 
 use mod_abi::wasm::{
-    ABI_VERSION, ABI_VERSION_V3, ABI_VERSION_V4, EXPORT_ABI_VERSION, EXPORT_INIT, EXPORT_IO,
-    EXPORT_MEMORY, EXPORT_MOVE_TICK, IO_BYTES, output_offset, put_init_numbers,
+    ABI_VERSION, ABI_VERSION_V3, ABI_VERSION_V4, ABI_VERSION_V5, EXPORT_ABI_VERSION, EXPORT_INIT,
+    EXPORT_IO, EXPORT_MEMORY, EXPORT_MOVE_TICK, EXPORT_ON_EVENT, EXPORT_SAVE_UPGRADE,
+    EXPORT_SERVICE_CALL, EXPORT_SERVICE_IO, IO_BYTES, SERVICE_IO_BYTES, output_offset,
+    put_init_numbers,
 };
 use wasmtime::{
     Extern, Global, InstancePre, Memory, Mutability, ResourceLimiter, Store, Trap, TypedFunc, Val,
@@ -88,7 +90,9 @@ struct Live {
     /// The hook functions, at the index of their names in `HOOK_EXPORTS`.
     hooks: [Option<HookFunc>; HOOK_EXPORTS.len()],
     io: usize,
-    /// The `kjk_abi_version()` reported by this guest (3 or 4).
+    /// Optional ABI v6 service RPC I/O buffer (`SERVICE_IO_BYTES`, 8,320 B).
+    service_io: Option<usize>,
+    /// The `kjk_abi_version()` reported by this guest (3, 4, 5, or 6).
     abi_version: u32,
 }
 
@@ -202,9 +206,86 @@ impl Guest {
         self.fuel_used
     }
 
-    /// The `kjk_abi_version()` reported by this guest (`ABI_VERSION_V3` or `ABI_VERSION`).
+    /// The `kjk_abi_version()` reported by this guest (`3`, `4`, `5`, or `6`).
     pub fn abi_version(&self) -> u32 {
         self.live.abi_version
+    }
+
+    /// Size of the guest's post-init linear memory image in bytes (enforced
+    /// against `MAX_PROVIDER_IMAGE_BYTES` = 128 KiB for RPC providers).
+    pub fn image_memory_len(&self) -> usize {
+        self.image.memory.len()
+    }
+
+    /// Executes `kjk_service_call` with an explicit fuel budget inside the
+    /// dedicated `service_io_buffer()` (8,320 B), returning `(raw_resp_bytes,
+    /// fuel_consumed)`.
+    pub fn call_service_with_fuel(
+        &mut self,
+        ctx_bytes: &[u8; 64],
+        req_payload: &[u8],
+        fuel_budget: u64,
+    ) -> Result<([u8; 64], Vec<u8>, u64), ModFault> {
+        let Some(sio) = self.live.service_io else {
+            return Err(self.missing(EXPORT_SERVICE_IO));
+        };
+        let Some(func) = self.live.hooks[crate::validate::hook::SERVICE_CALL].clone() else {
+            return Err(self.missing(EXPORT_SERVICE_CALL));
+        };
+        if req_payload.len() > mod_abi::wasm::MAX_SERVICE_PAYLOAD_BYTES {
+            return Err(ModFault::bad_output(
+                &self.mod_id,
+                "service request exceeds MAX_SERVICE_PAYLOAD_BYTES",
+            ));
+        }
+        self.reset()?;
+        self.dirty = true;
+        let in_len = 64 + req_payload.len();
+        let out_off = 64 + mod_abi::wasm::MAX_SERVICE_PAYLOAD_BYTES;
+        let out_cap = 64 + mod_abi::wasm::MAX_SERVICE_PAYLOAD_BYTES;
+        {
+            let mem = self.live.memory.data_mut(&mut self.live.store);
+            mem[sio..sio + SERVICE_IO_BYTES].fill(0);
+            mem[sio..sio + 64].copy_from_slice(ctx_bytes);
+            mem[sio + 64..sio + 64 + req_payload.len()].copy_from_slice(req_payload);
+        }
+        self.live
+            .store
+            .set_fuel(fuel_budget)
+            .map_err(|error| ModFault::invalid(&self.mod_id, error))?;
+        let rc = func
+            .call(
+                &mut self.live.store,
+                (
+                    sio as i32,
+                    in_len as i32,
+                    (sio + out_off) as i32,
+                    out_cap as i32,
+                ),
+            )
+            .map_err(|error| trap(&self.mod_id, error))?;
+        let remaining = self.live.store.get_fuel().unwrap_or(0);
+        let consumed = fuel_budget.saturating_sub(remaining);
+        self.fuel_used = self.fuel_used.saturating_add(consumed);
+        if rc != 0 {
+            return Err(ModFault::bad_output(
+                &self.mod_id,
+                format!("`{EXPORT_SERVICE_CALL}` returned {rc}"),
+            ));
+        }
+        let mem = self.live.memory.data(&self.live.store);
+        let mut resp_hdr = [0u8; 64];
+        resp_hdr.copy_from_slice(&mem[sio + out_off..sio + out_off + 64]);
+        let resp_len =
+            u32::from_le_bytes([resp_hdr[4], resp_hdr[5], resp_hdr[6], resp_hdr[7]]) as usize;
+        if resp_len > mod_abi::wasm::MAX_SERVICE_PAYLOAD_BYTES {
+            return Err(ModFault::bad_output(
+                &self.mod_id,
+                format!("service response length {resp_len} exceeds 4096"),
+            ));
+        }
+        let payload = mem[sio + out_off + 64..sio + out_off + 64 + resp_len].to_vec();
+        Ok((resp_hdr, payload, consumed))
     }
 
     /// Calls the hook function `export`. The host restores the image,
@@ -351,14 +432,26 @@ fn start(
         .get_typed_func::<(), i32>(&mut store, EXPORT_ABI_VERSION)
         .and_then(|func| func.call(&mut store, ()))
         .map_err(|error| trap(mod_id, error))? as u32;
-    if !matches!(abi_version, ABI_VERSION_V3 | ABI_VERSION_V4 | ABI_VERSION) {
+    if !matches!(
+        abi_version,
+        ABI_VERSION_V3 | ABI_VERSION_V4 | ABI_VERSION_V5 | ABI_VERSION
+    ) {
         return Err(invalid(format!(
-            "`{EXPORT_ABI_VERSION}` returned {abi_version}, expected {ABI_VERSION_V3}, {ABI_VERSION_V4}, or {ABI_VERSION} (rebuild this mod with the current kjk)"
+            "`{EXPORT_ABI_VERSION}` returned {abi_version}, expected {ABI_VERSION_V3}, {ABI_VERSION_V4}, {ABI_VERSION_V5}, or {ABI_VERSION} (rebuild this mod with the current kjk)"
         )));
     }
-    if abi_version < ABI_VERSION && hook_names.contains(&EXPORT_MOVE_TICK) {
+    if abi_version < ABI_VERSION_V5 && hook_names.contains(&EXPORT_MOVE_TICK) {
         return Err(invalid(format!(
-            "`{EXPORT_MOVE_TICK}` requires ABI version {ABI_VERSION}, but `{EXPORT_ABI_VERSION}` returned {abi_version}"
+            "`{EXPORT_MOVE_TICK}` requires ABI version {ABI_VERSION_V5}+, but `{EXPORT_ABI_VERSION}` returned {abi_version}"
+        )));
+    }
+    if abi_version < ABI_VERSION
+        && (hook_names.contains(&EXPORT_SAVE_UPGRADE)
+            || hook_names.contains(&EXPORT_SERVICE_CALL)
+            || hook_names.contains(&EXPORT_ON_EVENT))
+    {
+        return Err(invalid(format!(
+            "ABI v6 hooks require ABI version {ABI_VERSION}, but `{EXPORT_ABI_VERSION}` returned {abi_version}"
         )));
     }
     let io = instance
@@ -379,6 +472,21 @@ fn start(
         .map_err(|error| invalid(error.to_string()))?;
     init.call(&mut store, ())
         .map_err(|error| trap(mod_id, error))?;
+    let service_io = if let Ok(sio_fn) =
+        instance.get_typed_func::<(), i32>(&mut store, EXPORT_SERVICE_IO)
+    {
+        let addr = sio_fn
+            .call(&mut store, ())
+            .map_err(|error| trap(mod_id, error))? as u32 as usize;
+        if !addr.is_multiple_of(8) || addr + SERVICE_IO_BYTES > memory.data_size(&store) {
+            return Err(invalid(format!(
+                "`{EXPORT_SERVICE_IO}` returned {addr}, which is not 8-byte aligned with {SERVICE_IO_BYTES} bytes of memory after it"
+            )));
+        }
+        Some(addr)
+    } else {
+        None
+    };
     store.data_mut().started = true;
     let mut hooks = [const { None }; HOOK_EXPORTS.len()];
     for name in hook_names {
@@ -415,6 +523,7 @@ fn start(
             globals,
             hooks,
             io,
+            service_io,
             abi_version,
         },
         image,

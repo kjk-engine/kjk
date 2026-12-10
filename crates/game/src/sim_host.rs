@@ -2522,6 +2522,7 @@ pub(crate) fn current_save(world: &mut World) -> Option<Vec<u8>> {
         stances: authority.world.stance_ids(),
         power_labels: authority.world.power_labels(),
         feat_labels: authority.world.feat_labels(),
+        mods: authority.world.saved_mods(),
     };
     Some(save.encode())
 }
@@ -2581,6 +2582,12 @@ fn store(
             story: saves::STORY_SCHEMA,
         }),
         cheats: snapshot.cheats.used,
+        mods: authority
+            .world
+            .saved_mods()
+            .iter()
+            .map(saves::SavedModMeta::from_record)
+            .collect(),
         ..saves::Meta::default()
     };
     let tick = snapshot.tick;
@@ -2592,6 +2599,7 @@ fn store(
         stances: authority.world.stance_ids(),
         power_labels: authority.world.power_labels(),
         feat_labels: authority.world.feat_labels(),
+        mods: authority.world.saved_mods(),
     };
     let world = save.encode();
     let copy_world = save.encode_without_authority();
@@ -4428,6 +4436,7 @@ fn write_session(
         stances: authority.world.stance_ids(),
         power_labels: authority.world.power_labels(),
         feat_labels: authority.world.feat_labels(),
+        mods: authority.world.saved_mods(),
     };
     for (name, bytes) in [("inputs.kjkr", recording), ("end.kjkv", save.encode())] {
         let path = folder.0.join(name);

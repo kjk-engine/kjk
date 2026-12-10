@@ -153,6 +153,21 @@ pub struct ComponentDescriptor {
     pub local_index: u16,
 }
 
+/// Deterministic authority-to-`all_peers` component mirror rule run in
+/// `Stage::ModMirror` (PR 4.2). Kept outside [`ComponentDescriptor`] identity
+/// so adding or tuning mirror cadence never invalidates saved component schemas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComponentMirrorRule {
+    /// Owning mod's `sim_mod_index`.
+    pub mod_index: u32,
+    /// Source `AuthorityOnly` component `local_index` within `mod_index`.
+    pub from_local: u16,
+    /// Target `AllPeers` component `local_index` within `mod_index`.
+    pub to_local: u16,
+    /// Minimum period in milliseconds between per-entity staggered copies.
+    pub every_ms: u32,
+}
+
 /// Read-only view of one component row owned by a hook's mod.
 #[derive(Debug, Clone, Copy)]
 pub struct CompRowRef<'a> {

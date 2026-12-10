@@ -34,6 +34,7 @@ audio = { path = "crates/audio" }
 movie = { path = "crates/movie" }
 bink = { path = "crates/bink" }
 script_ncs = { path = "crates/script_ncs" }
+script_host = { path = "crates/script_host" }
 store = { path = "crates/store" }
 patcher = { path = "crates/patcher" }
 record = { path = "crates/record" }
@@ -63,6 +64,9 @@ symphonia = { version = "0.6.1", default-features = false, features = ["wav", "p
 miniz_oxide = "0.9.1"
 lz4_flex = "0.14.0"
 blake3 = "1"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast", "zeroize", "std"] }
+rhai = { version = "=1.27.0", default-features = false, features = ["std", "sync", "only_i64", "f32_float", "no_time", "no_module", "no_closure", "no_custom_syntax"] }
+getrandom = "0.3"
 libc = "0.2"
 # The setup's folder picker: the platform's own dialog (Windows, macOS; the
 # XDG portal on Linux and the Steam Deck).

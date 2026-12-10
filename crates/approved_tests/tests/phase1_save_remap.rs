@@ -137,6 +137,7 @@ fn save_remaps_powers_and_feats_across_mod_reordering() {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let encoded = save.encode();
     let decoded = Save::decode(&encoded).expect("decode save with labels");
@@ -243,6 +244,7 @@ fn save_removes_uninstalled_mod_powers_and_feats_with_warnings() {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let decoded = Save::decode(&save.encode()).expect("decode save");
 
@@ -318,6 +320,7 @@ fn save_remaps_stashed_module_creatures_and_preserves_legacy_empty_labels() {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let level_b = arena_with_labels(
         vec![(0, "base_push".to_string()), (299, "mod_nova".to_string())],
@@ -340,6 +343,7 @@ fn save_remaps_stashed_module_creatures_and_preserves_legacy_empty_labels() {
         stances: world.stance_ids(),
         power_labels: Vec::new(),
         feat_labels: Vec::new(),
+        mods: Vec::new(),
     };
     let mut legacy_loaded = legacy_save
         .world(&level_b, 1, None)
@@ -388,6 +392,7 @@ fn duplicate_labels_stay_distinct_and_pair_in_order() {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
 
     // Case 1: Both copies shift down when an earlier mod inserts rows.
@@ -506,6 +511,7 @@ fn blank_four_star_rows_remain_untouched() {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
 
     let level_b = arena_with_labels(
@@ -776,6 +782,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let decoded = Save::decode(&save.encode()).expect("decode active/queued save");
 
@@ -869,6 +876,7 @@ fn save_remaps_and_retires_active_pending_and_queued_spells() {
         stances: loaded.stance_ids(),
         power_labels: loaded.power_labels(),
         feat_labels: loaded.feat_labels(),
+        mods: loaded.saved_mods(),
     };
     let mut retired = save2.world(&level_c, 1, None).expect("load retired");
     assert_eq!(
@@ -950,6 +958,7 @@ fn dropped_item_requirements_and_picks_record_gone_warnings() {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let level_b = arena_with_labels(
         vec![(0, "force_power_push".to_string())],
@@ -1004,6 +1013,7 @@ fn save_fit_preserves_labels_when_level_has_none() {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
 
     // Fitting against a stripped Level without a script library must preserve saved labels.

@@ -250,9 +250,22 @@ fn corrupt_component_section_names_mod_component_cell_and_tick() {
         "error message should name component: {msg}"
     );
 
-    // Verify verify_sections_blob catches corruption directly too.
+    // Verify verify_parts_components catches split-Parts corruption and
+    // verify_sections_blob catches full-blob corruption directly too.
     assert_eq!(
-        verify_sections_blob(&corrupt_base.mod_components),
+        sim::components::verify_parts_components(
+            &corrupt_base.mod_components,
+            &corrupt_base.entities,
+        ),
+        vec![CorruptSection {
+            mod_id: "sith-bleed".into(),
+            component_id: "bleed".into(),
+        }]
+    );
+    let mut full_blob = sim::components::encode_sections_arc(&base_snap.mod_components).to_vec();
+    *full_blob.last_mut().expect("non-empty full blob") ^= 0x01;
+    assert_eq!(
+        verify_sections_blob(&full_blob),
         vec![CorruptSection {
             mod_id: "sith-bleed".into(),
             component_id: "bleed".into(),
@@ -329,6 +342,7 @@ fn save_with_missing_or_resized_component_warns_and_continues() {
         stances: Vec::new(),
         power_labels: Vec::new(),
         feat_labels: Vec::new(),
+        mods: Vec::new(),
     };
     let encoded = save.encode();
     let decoded = Save::decode(&encoded).expect("decode save");
@@ -530,6 +544,7 @@ fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let host_disk = Save::decode(&save.encode()).expect("decode host save");
     assert_eq!(host_disk.snapshot.authority_components.len(), 1);

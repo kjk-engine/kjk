@@ -66,8 +66,12 @@ pub struct UiTokens {
     pub textures: BTreeMap<String, String>,
     pub borders: BTreeMap<String, NineSlice>,
     pub sounds: BTreeMap<String, String>,
-    /// Scale/opacity (`0.0..=1.0`) of the stock dialogue screen's top and bottom
-    /// letterbox bars (`dialog.letterbox` token; default `1.0`).
+    /// Generic numeric UI tokens (for example `dialog.letterbox`, `number.*`,
+    /// or custom mod numeric tokens parsed once at profile mount).
+    pub numbers: BTreeMap<String, f32>,
+    /// Cached fast-path scale/opacity (`0.0..=1.0`) of the stock dialogue
+    /// screen's top and bottom letterbox bars (`numbers["dialog.letterbox"]`;
+    /// default `1.0`).
     pub dialog_letterbox: f32,
 }
 
@@ -160,6 +164,25 @@ impl UiTokens {
                 _ => {}
             }
         }
+        let mut numbers = BTreeMap::new();
+        if let Some(root_obj) = json.as_object() {
+            for (group, child) in root_obj {
+                if group.starts_with('$')
+                    || matches!(
+                        group.as_str(),
+                        "color" | "font" | "texture" | "border" | "sound"
+                    )
+                {
+                    continue;
+                }
+                walk_json(child, group, &mut |name, value| {
+                    if let Some(num) = read_numeric_token(name, value, "tokens.json")? {
+                        numbers.insert(name.to_string(), num);
+                    }
+                    Ok(())
+                })?;
+            }
+        }
         let mut out = UiTokens {
             k1: Palette {
                 base: [0.0; 3],
@@ -215,7 +238,8 @@ impl UiTokens {
             textures,
             borders,
             sounds,
-            dialog_letterbox: read_dialog_letterbox(&json, "tokens.json")?,
+            numbers,
+            dialog_letterbox: 1.0,
         };
         out.rebuild_derived()?;
         Ok(out)
@@ -311,22 +335,23 @@ impl UiTokens {
             }
             record_write(format!("{group}.{key}"));
         }
-        if let Some(dialog_val) = obj.get("dialog") {
-            let lb = &dialog_val["letterbox"]["$value"];
-            if !lb.is_null() {
-                let Some(val) = lb.as_f64() else {
-                    return Err(format!(
-                        "{mod_id}/ui/tokens.json: dialog.letterbox: `$value` must be a number in 0..=1"
-                    ));
-                };
-                if !val.is_finite() || !(0.0..=1.0).contains(&val) {
-                    return Err(format!(
-                        "{mod_id}/ui/tokens.json: dialog.letterbox: `$value` must be in 0..=1"
-                    ));
-                }
-                self.dialog_letterbox = val as f32;
-                record_write("dialog.letterbox".to_string());
+        let source = format!("{mod_id}/ui/tokens.json");
+        for (group, child) in obj {
+            if group.starts_with('$')
+                || matches!(
+                    group.as_str(),
+                    "color" | "font" | "texture" | "border" | "sound"
+                )
+            {
+                continue;
             }
+            walk_json(child, group, &mut |name, value| {
+                if let Some(num) = read_numeric_token(name, value, &source)? {
+                    self.numbers.insert(name.to_string(), num);
+                    record_write(name.to_string());
+                }
+                Ok(())
+            })?;
         }
         self.rebuild_derived()
     }
@@ -431,6 +456,16 @@ impl UiTokens {
             .unwrap_or("")
     }
 
+    /// Looks up a numeric token by dotted key (for example `"dialog.letterbox"`
+    /// or `"hud.wheel_radius"`), returning `default` when absent.
+    pub fn number(&self, key: &str, default: f32) -> f32 {
+        self.numbers
+            .get(key)
+            .copied()
+            .or_else(|| Self::embedded().numbers.get(key).copied())
+            .unwrap_or(default)
+    }
+
     /// Builds a [`crate::layout_files::Tokens`] view directly from these
     /// runtime tokens so mod layouts can reference custom mod color and font
     /// tokens defined in `ui/tokens.json`.
@@ -497,6 +532,12 @@ impl UiTokens {
                 tag_plate: col("color.catalogue.outline.tag-plate")?,
             },
         };
+        self.dialog_letterbox = self
+            .numbers
+            .get("dialog.letterbox")
+            .copied()
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
         Ok(())
     }
 }
@@ -582,22 +623,41 @@ pub mod border {
     }
 }
 
-fn read_dialog_letterbox(json: &serde_json::Value, source: &str) -> Result<f32, String> {
-    let val = &json["dialog"]["letterbox"]["$value"];
-    if val.is_null() {
-        return Ok(1.0);
+fn read_numeric_token(
+    name: &str,
+    value: &serde_json::Value,
+    source: &str,
+) -> Result<Option<f32>, String> {
+    let raw = &value["$value"];
+    let explicit_number = value["$type"].as_str() == Some("number");
+    if raw.is_null() {
+        return Ok(None);
     }
-    let Some(num) = val.as_f64() else {
-        return Err(format!(
-            "{source}: dialog.letterbox: `$value` must be a number in 0..=1"
-        ));
-    };
-    if !num.is_finite() || !(0.0..=1.0).contains(&num) {
-        return Err(format!(
-            "{source}: dialog.letterbox: `$value` must be in 0..=1"
-        ));
+    if name == "dialog.letterbox" {
+        let Some(num) = raw.as_f64() else {
+            return Err(format!(
+                "{source}: dialog.letterbox: `$value` must be a number in 0..=1"
+            ));
+        };
+        if !num.is_finite() || !(0.0..=1.0).contains(&num) {
+            return Err(format!(
+                "{source}: dialog.letterbox: `$value` must be in 0..=1"
+            ));
+        }
+        return Ok(Some(num as f32));
     }
-    Ok(num as f32)
+    if let Some(num) = raw.as_f64() {
+        if !num.is_finite() {
+            return Err(format!(
+                "{source}: {name}: `$value` must be a finite number"
+            ));
+        }
+        return Ok(Some(num as f32));
+    }
+    if explicit_number {
+        return Err(format!("{source}: {name}: `$value` must be a number"));
+    }
+    Ok(None)
 }
 
 /// Runtime accessors for standard UI sound tokens.

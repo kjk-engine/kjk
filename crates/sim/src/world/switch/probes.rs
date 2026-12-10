@@ -1322,6 +1322,7 @@ fn saved(ran: &Ran) -> Result<String, String> {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let loaded = crate::Save::decode(&save.encode()).map_err(|error| error.to_string())?;
     let mut again = loaded.world(&ran.level, 1, None)?;

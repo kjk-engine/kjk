@@ -7,6 +7,7 @@ mod dir_index;
 mod discover;
 pub mod fingerprint;
 pub mod ja;
+pub mod kjkm;
 pub mod lent;
 #[cfg(feature = "probes")]
 pub mod probes;
