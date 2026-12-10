@@ -907,7 +907,7 @@ pub fn compile(discovery: &Discovery, game: &str, script: Option<&str>) -> ExitC
         let catalog = catalog(&resolver)?;
         let read_source = |name: &str| resolver.read(name, ResType::NSS);
         let names: Vec<String> = match script {
-            Some(name) => vec![name.trim_end_matches(".nss").to_ascii_lowercase()],
+            Some(name) => vec![ResType::NSS.named(name)],
             None => {
                 let mut names = resolver.names(ResType::NSS);
                 names.sort();

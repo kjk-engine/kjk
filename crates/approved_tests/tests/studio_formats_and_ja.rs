@@ -1235,3 +1235,28 @@ fn strref_or_written_cell() {
         assert_eq!(strref_or_words(cell), wanted, "{cell:?}");
     }
 }
+
+/// The script a player names to `kjk try-script`, `kjk script compile` and
+/// `kjk script decompile` (`fmt_odyssey::ResType::named`, the M1 part of
+/// finding 86 of the PR #767 review, proposed 2026-12-10, awaiting
+/// approval). No installs.
+///
+/// A name is lowercased, and one extension of the script's type is taken
+/// off its end, whatever its case. `K_Inc.NCS` names the compiled script
+/// `k_inc`. It used to name `k_inc.ncs`, because the extension was taken off
+/// before the name was lowercased. Another type's extension stays.
+#[test]
+fn script_names_as_given() {
+    use fmt_odyssey::ResType;
+    let cases = [
+        (ResType::NCS, "K_Inc.NCS", "k_inc"),
+        (ResType::NCS, "k_inc.ncs", "k_inc"),
+        (ResType::NCS, "k_inc", "k_inc"),
+        (ResType::NCS, "a.ncs.ncs", "a.ncs"),
+        (ResType::NSS, "KJK_Hoth.Nss", "kjk_hoth"),
+        (ResType::NSS, "kjk_hoth.ncs", "kjk_hoth.ncs"),
+    ];
+    for (restype, given, wanted) in cases {
+        assert_eq!(restype.named(given), wanted, "{given:?}");
+    }
+}

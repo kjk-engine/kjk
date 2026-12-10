@@ -75,7 +75,7 @@ fn tried(
     let anims = std::sync::Arc::new(sim::motion::AnimTable::stand_in());
     let installer = crate::lifecycle::Installer::new(discovery, game, anims)?;
     // Read through the module's layers.
-    let script = script.trim_end_matches(".ncs").to_ascii_lowercase();
+    let script = ResType::NCS.named(script);
     let bytes = installer
         .resolver(module)?
         .read(&script, ResType::NCS)

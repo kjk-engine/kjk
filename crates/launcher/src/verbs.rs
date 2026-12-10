@@ -1461,10 +1461,10 @@ pub(crate) enum CollisionVerb {
         seed: u64,
         /// One walk from here (the feet, metres: X,Y,Z) in place of drawn
         /// ones
-        #[arg(long, value_delimiter = ',', requires = "to")]
+        #[arg(long, value_delimiter = ',', allow_hyphen_values = true, requires = "to")]
         from: Option<Vec<f32>>,
         /// Where that walk goes (the feet, metres: X,Y,Z)
-        #[arg(long, value_delimiter = ',', requires = "from")]
+        #[arg(long, value_delimiter = ',', allow_hyphen_values = true, requires = "from")]
         to: Option<Vec<f32>>,
     },
     /// The navigation mesh: bake it from the walkable faces, route

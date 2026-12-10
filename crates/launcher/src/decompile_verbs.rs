@@ -52,7 +52,7 @@ fn one(
         None => base,
     };
     let catalog = catalog(&resolver)?;
-    let name = script.trim_end_matches(".ncs").to_ascii_lowercase();
+    let name = ncs_type().named(script);
     let found = resolver
         .find(&name, ncs_type())
         .ok_or(format!("{name}.ncs: not found"))?;
