@@ -341,7 +341,9 @@ fn restore_map<T: Clone>(
     current.retain(|k, _| target.contains_key(k));
     for (k, arc) in target {
         let same = !dirty_keys.contains(k)
-            && cached.get(k).is_some_and(|existing| Arc::ptr_eq(existing, arc));
+            && cached
+                .get(k)
+                .is_some_and(|existing| Arc::ptr_eq(existing, arc));
         if !same {
             current.insert(k.clone(), (**arc).clone());
         }
@@ -1345,9 +1347,7 @@ impl Editor {
             Edit::MarkQuestOwned(_) | Edit::UnmarkQuestOwned(_) => {
                 self.dirty.own_quest_tags = true;
             }
-            Edit::LinkOther { area, .. }
-            | Edit::AddOther { area, .. }
-            | Edit::DropOther(area) => {
+            Edit::LinkOther { area, .. } | Edit::AddOther { area, .. } | Edit::DropOther(area) => {
                 self.dirty.others_keys.insert(area.to_ascii_lowercase());
             }
             Edit::SetTemplate { name, .. }

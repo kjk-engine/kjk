@@ -273,10 +273,7 @@ pub fn import_override_export(
     let mut warnings = Vec::new();
 
     let install_root = override_folder.parent().unwrap_or(override_folder);
-    let allowed_roots = [
-        override_folder.to_path_buf(),
-        install_root.join("modules"),
-    ];
+    let allowed_roots = [override_folder.to_path_buf(), install_root.join("modules")];
 
     // Locate kjk-mod-<name>.toml if present.
     let manifest_file = find_legacy_mod_manifest(override_folder, mod_name_filter)?;
@@ -311,8 +308,7 @@ pub fn import_override_export(
     let mut candidates: Vec<PathBuf> = Vec::new();
     if !listed_files.is_empty() {
         for rel in &listed_files {
-            let path =
-                resolve_manifest_path(rel, override_folder, install_root, &allowed_roots)?;
+            let path = resolve_manifest_path(rel, override_folder, install_root, &allowed_roots)?;
             if path.is_file() {
                 candidates.push(path);
             }
@@ -451,15 +447,14 @@ pub fn import_override_export(
         ));
     }
 
-    let (home_module, home_area, home_area_file) = if let Some((module, (area, area_file))) =
-        area_files.pop_first()
-    {
-        (module, area, Some(area_file))
-    } else if let Some(area) = gits.keys().next().cloned() {
-        (area.clone(), area, None)
-    } else {
-        ("imported".to_string(), "imported".to_string(), None)
-    };
+    let (home_module, home_area, home_area_file) =
+        if let Some((module, (area, area_file))) = area_files.pop_first() {
+            (module, area, Some(area_file))
+        } else if let Some(area) = gits.keys().next().cloned() {
+            (area.clone(), area, None)
+        } else {
+            ("imported".to_string(), "imported".to_string(), None)
+        };
     let home_git = gits.remove(&home_area).unwrap_or_else(crate::git::empty);
     let mut project = Project::new(
         &mod_id,

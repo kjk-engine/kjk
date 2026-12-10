@@ -1299,13 +1299,8 @@ fn studio_project_scripts() {
 
     // Optional scratch .ncs folder writes bytecode there without polluting override/
     let scratch_ncs = dir.join("scratch-ncs");
-    let with_ncs = scripts::compile_all(
-        &ov_dir,
-        &debug_dir,
-        Some(&scratch_ncs),
-        &|_| None,
-        &catalog,
-    );
+    let with_ncs =
+        scripts::compile_all(&ov_dir, &debug_dir, Some(&scratch_ncs), &|_| None, &catalog);
     let good_ncs = with_ncs
         .iter()
         .find(|r| r.name == "good_script")
@@ -2948,10 +2943,7 @@ hash = "jkl"
     std::fs::write(&outside_note, "do not touch").expect("write outside");
     for (case_label, bad_path) in [
         ("parent_traversal", "../../outside-note.txt".to_string()),
-        (
-            "absolute_path",
-            outside_note.to_string_lossy().into_owned(),
-        ),
+        ("absolute_path", outside_note.to_string_lossy().into_owned()),
     ] {
         let bad_install = root.join(format!("bad-install-{case_label}"));
         let bad_ov = bad_install.join("override");
@@ -3065,8 +3057,14 @@ fn studio_command_bus_parity_and_batch_undo() {
     for i in 0..100 {
         let tag = format!("q_big_{i}");
         journal::add_quest(&mut big_jrl, &tag, &format!("Quest {i}")).expect("add quest");
-        journal::set_entry(&mut big_jrl, &tag, 10, &format!("Body for quest {i}."), false)
-            .expect("set quest entry");
+        journal::set_entry(
+            &mut big_jrl,
+            &tag,
+            10,
+            &format!("Body for quest {i}."),
+            false,
+        )
+        .expect("set quest entry");
     }
     ed_win
         .apply(Edit::SetTemplate {

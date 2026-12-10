@@ -155,13 +155,10 @@ pub(crate) fn resolved(path: &std::path::Path) -> Result<PathBuf, String> {
     let mut new = Vec::new();
     loop {
         match exists.symlink_metadata() {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    // A dangling symlink fails canonicalize(); reject it
-                    // immediately so a write cannot follow it outside roots.
-                    let found = exists.canonicalize().map_err(|_| odd())?;
-                    return Ok(new.iter().rev().fold(found, |out, name| out.join(name)));
-                }
+            Ok(_) => {
+                // A dangling symlink succeeds in symlink_metadata() and fails
+                // canonicalize(), rejecting it immediately so a write cannot
+                // follow it outside roots.
                 let found = exists.canonicalize().map_err(|_| odd())?;
                 return Ok(new.iter().rev().fold(found, |out, name| out.join(name)));
             }
