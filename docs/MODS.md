@@ -535,6 +535,53 @@ audio, pure-LIP `lips/*.mod` archives, UI layouts, UI token overrides, and
 - Local disk caches (area collision bakes, templates, and TSLPatcher outputs)
   remain keyed by the full content digest of every active layer, including
   `ModFolder`, materialized `TslPatch`, and `override/` layers.
+- Merged `areas/*.toml` collision boxes and solid props and panels (including
+  the collision meshes of solid Jedi Academy props as read from the player's
+  Jedi Academy install) are hashed into the co-op simulation digest
+  (`areas_sim`). Lights, lamps, sun, ambient effects, light kinds and baked
+  lightmaps stay client-only.
+
+## Level data, lighting and quests (`engine_api = "0.4"`)
+
+A mod with `engine_api = "0.4"` can edit levels, lighting and quests through
+files in its mod folder or packed `.kjkmod` archive:
+
+- **`areas/<module>.toml`** (requires `capabilities.areas = true`): adds
+  collision boxes, props, panels, ambient effects, lights, lamps and a sun to
+  `<module>`, keyed by module name. Solid props, panels and boxes join the
+  area's collision and navigation. Entries merge in load order by kind and
+  name; `remove = ["<kind>:<name>"]` removes an earlier mod's entry.
+- **`lighting/kinds.toml`** (requires `capabilities.lighting = true`):
+  overrides how glowing textures on rooms and placeables emit light, merged by
+  texture and fixture.
+- **`bakes/<module>/`** (requires `capabilities.lighting = true`): ships baked
+  lightmaps (`.klm`, `.dir.png`, `fill.txt`, `floor.txt`, `unlit.txt`,
+  `props.txt`, `probes-hybrid.bin`). Packed bakes are read directly from
+  `.kjkmod` archives without unpacking to disk.
+- **Lighting rules:** A mod's `[[light]]` and `[[lamp]]` entries add to the
+  level's built-in lights from `data/lights/fittings.toml`. Setting
+  `own_lights = true` turns off the built-in lights for that level first. Under
+  Enhanced lighting, a level renders live when no mod ships a bake for it and a
+  mod adds lights or lamps or sets `own_lights = true`. Under Classic lighting,
+  mod lights and lamps stay off. A level chooses its bake in this order:
+  `--bake <folder>`, then the latest mod in load order that has
+  `bakes/<module>/`, then the official lighting download.
+- **Jedi Academy assets:** Any mod that declares `capabilities.ja_assets = true`
+  requires Jedi Academy in every walking mode. The game refuses to open a
+  profile with such a mod when Jedi Academy is not installed, naming the mod.
+  `kjk mod check --strict` skips Jedi Academy asset checks without failing when
+  Jedi Academy is absent, and lists the skipped check in its summary.
+- **Quests (`global.jrl`):** `RecordDB` keys the `Categories` list of
+  `global.jrl` by `Tag` without case. A later mod adding a quest with the same
+  tag replaces the earlier quest in place and records a conflict when it
+  replaces another mod's quest. Inline quest text is encoded in Windows-1252.
+- **Global flags and tools:** `--profile <file>` and `--bake <folder>` are
+  global flags on `kjk` and reach the main menu, `--load`, `play`, `host`,
+  `join`, `module`, `detail-bake`, `collision audit`, `try-script`,
+  `try-conversation`, `sim replay` and `sim view`. Use
+  `kjk mod new <dir> --template studio --game <k1|tsl>` to scaffold a Studio
+  mod, and `cargo xtask publish-lights <mod folder>` to copy a mod's lighting
+  work into `data/lights/`.
 
 ## Client-only UI and view mods
 
@@ -551,4 +598,4 @@ bar, light pulse, directional particle burst, and spatial audio cue.
 
 ## Saves
 
-A kjk save records the campaign's power and feat table labels alongside each character's known powers, feats, active Force form, action bar slots, item-use picks, worn gear bonuses, companions, and carried items. When you add, reorder, or remove a mod that changes powers or feats and load an earlier save, kjk matches each saved power and feat back to its new row by table label instead of letting your character's powers shift. Any power or feat whose mod was removed is cleared cleanly and logged in `kjk.log`. Saves written before this update have no label table attached and continue to load using their saved row numbers.
+A kjk save records the campaign's power and feat table labels alongside each character's known powers, feats, active Force form, action bar slots, item-use picks, worn gear bonuses, companions, and carried items. When you add, reorder, or remove a mod that changes powers or feats and load an earlier save, kjk matches each saved power and feat back to its new row by table label instead of letting your character's powers shift. Any power or feat whose mod was removed is cleared cleanly and logged in `kjk.log`. Saves written before this update have no label table attached and continue to load using their saved row numbers. When a save's level cannot be found on load, kjk names the missing mod from the save's mod list.
