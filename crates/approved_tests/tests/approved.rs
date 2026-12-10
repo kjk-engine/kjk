@@ -1194,6 +1194,21 @@ fn lighting_pack_sets() {
     probed("lighting pack sets", &kjk::probes::lighting_pack(), 3);
 }
 
+/// The detail bake's checks (`kjk::probes::detail_bake`). Two of them check
+/// which textures with an alpha channel still block the bake's rays. The
+/// third checks how far the bake lowers the scale of an area's largest
+/// lightmaps so that its places fit one buffer of the graphics card. A
+/// place takes 64 bytes, each triangle's middle is a place too, and the
+/// limit is the card's own. Needs `--features rig`; no installs and no
+/// graphics card (proposed 2026-12-10, awaiting approval).
+#[test]
+fn detail_bake_checks() {
+    #[cfg(not(feature = "rig"))]
+    println!("detail_bake_checks skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("detail bake", &kjk::probes::detail_bake(), 3);
+}
+
 /// TSL's rain and snow held round the camera (`kjk::probes::weather`): the
 /// six copies stand on a hexagon of 4.5 m round the camera's ground point,
 /// one ahead, one behind and four at the sides 5 m higher, turning with the

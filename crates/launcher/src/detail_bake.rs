@@ -58,35 +58,38 @@ fn scale_for(metres: f32, side: usize) -> usize {
     }
     scale
 }
-/// The most bytes the graphics card's bake binds of one buffer: wgpu's
-/// largest storage binding on the RTX 4070 Ti SUPER that bakes the
-/// download, under 2 GiB.
-const BINDING_MOST: usize = 2_147_483_644;
-/// The bytes of one new texel in the bake's buffer of light (`field_a` and
-/// `field_b` in `gpu.rs`), and of one place in its buffers of places and of
-/// results.
+/// The bytes of one new texel in the bake's buffers of light (`field_a` and
+/// `field_b` in `gpu.rs`).
 const FIELD_BYTES: usize = 16;
-const PLACE_BYTES: usize = 48;
+/// The bytes of one place in the bake's buffer of results, the largest
+/// buffer it binds per place: four values of four floats. Each new texel
+/// that a triangle claims is a place. Each triangle's middle, each probe's
+/// six sides and each vertex of a lit placeable is a place too.
+const PLACE_BYTES: usize = 64;
 
 /// Lowers the scale of an area's largest lightmaps when its new texels do
-/// not fit one buffer of the graphics card (`BINDING_MOST`). The scale of
+/// not fit one buffer of the graphics card. `most` is the most bytes the
+/// card binds of one buffer (`Gpu::binding_most`). `middles` is the number
+/// of triangles, each of which adds a place at its middle. The scale of
 /// every lightmap with the most new texels to a side is halved, again and
-/// again, until each new texel could be a place and the places would still
-/// fit one buffer. Lightmaps of one size keep one scale, so the walls of a
-/// room are not sharper on one lightmap than on the next. An area whose
-/// texels fit keeps every scale, so no other area's bake changes.
+/// again, until each new texel could be a place and the places, with the
+/// triangles' middles, would still fit one buffer. Lightmaps of one size
+/// keep one scale, so the walls of a room are not sharper on one lightmap
+/// than on the next. An area whose places fit keeps every scale, so no
+/// other area's bake changes.
 /// The K1 Community Patch gives room m44ad_01a 16 lightmaps, 15 of them
 /// 1024 texels to a side. At `SCALE` they took 4.1 GB of new texels, and
 /// the bake failed (23 November 2026). Halved once, they would still be 62
 /// million texels, so they take one new texel to each stored texel.
-fn fit_field(area: &str, maps: &mut [Stored]) {
+fn fit_field(area: &str, maps: &mut [Stored], middles: usize, most: usize) {
     let texels = |maps: &[Stored]| -> usize { (maps.iter()).map(|map| map.width * map.height * map.scale * map.scale).sum() };
+    let fits = |maps: &[Stored]| (texels(maps) + middles).saturating_mul(PLACE_BYTES) <= most;
     let before = texels(maps);
-    if before * FIELD_BYTES <= BINDING_MOST {
+    if fits(maps) {
         return;
     }
     let side = |map: &Stored| map.width.max(map.height) * map.scale;
-    while texels(maps) * PLACE_BYTES > BINDING_MOST {
+    while !fits(maps) {
         let Some(longest) = maps.iter().filter(|map| map.scale > 1).map(side).max() else {
             break;
         };
@@ -693,6 +696,7 @@ fn texels(
     area: &AreaIr,
     every_room: bool,
     occluders: &[&Still],
+    binding_most: usize,
 ) -> Result<Texels, String> {
     let placement = room_lights::place(reader, area);
     let Placement {
@@ -945,7 +949,7 @@ fn texels(
         let metres = if texels > 0.0 { (world / texels).sqrt() } else { 0.0 };
         stored.scale = scale_for(metres, stored.width.max(stored.height));
     }
-    fit_field(&area.resref, &mut maps);
+    fit_field(&area.resref, &mut maps, surfaces.len(), binding_most);
     for (map, stored) in maps.iter().enumerate() {
         claims[map] = vec![None; stored.width * stored.height * stored.scale * stored.scale];
     }
@@ -1684,6 +1688,34 @@ pub fn probes() -> sim::probe::Checks {
     let c7 = effective_coverage(&decal, 0.95);
     let c8 = effective_coverage(&additive, 0.95);
 
+    // The scales `fit_field` leaves to square lightmaps given as (side,
+    // scale), with `middles` triangles, on a card that binds at most `most`
+    // bytes of one buffer.
+    const MIB: usize = 1 << 20;
+    let fit = |sides: &[(usize, usize)], middles: usize, most: usize| -> Vec<usize> {
+        let mut maps: Vec<Stored> = (sides.iter())
+            .map(|&(side, scale)| Stored {
+                name: format!("map{side}"),
+                width: side,
+                height: side,
+                texels: Vec::new(),
+                clamp: false,
+                scale,
+            })
+            .collect();
+        fit_field("probe", &mut maps, middles, most);
+        maps.iter().map(|map| map.scale).collect()
+    };
+    // Each case's name, the scales it got, and the scales it must get.
+    // 65,536 new texels take 1 MiB of light at 16 bytes each, but 4 MiB of
+    // results at 64 bytes each.
+    let fitted = [
+        ("an area that fits keeps its scale", fit(&[(64, 4)], 0, 4 * MIB), vec![4]),
+        ("a place takes 64 bytes, not 16", fit(&[(64, 4)], 0, 2 * MIB), vec![2]),
+        ("the triangles' middles are places too", fit(&[(64, 4)], 32_768, 4 * MIB), vec![2]),
+        ("only the longest lightmaps lose texels", fit(&[(64, 4), (32, 4)], 0, 3 * MIB), vec![2, 4]),
+    ];
+
     vec![
         (
             "envmap_and_bumpmap_alpha_masks_stay_solid_occluders",
@@ -1706,5 +1738,16 @@ pub fn probes() -> sim::probe::Checks {
                 ),
             ),
         ),
+        (
+            "fit_field_counts_every_place_against_the_cards_limit",
+            check(
+                fitted.iter().all(|(_, got, want)| got == want),
+                (fitted.iter())
+                    .map(|(name, got, want)| format!("{name}: {got:?} (expected {want:?})"))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ),
+        ),
     ]
 }
+

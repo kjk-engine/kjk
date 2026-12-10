@@ -29,7 +29,8 @@ use vfs::resolver::Resolver;
 use wgpu::util::DeviceExt as _;
 
 use super::{
-    FAR_LIGHT, Field, Fitted, GAIN, GAMMA, LIFT, LIGHT_CELL, LightGrid, Point, SHORT, Still, Stored, Texels,
+    FAR_LIGHT, FIELD_BYTES, Field, Fitted, GAIN, GAMMA, LIFT, LIGHT_CELL, LightGrid, PLACE_BYTES, Point, SHORT,
+    Still, Stored, Texels,
     WALL_RAYS, bounds, direct, directions, field_of, points, still_placeables, stored_level, texels,
     write_sets,
 };
@@ -344,6 +345,15 @@ impl Gpu {
         }
     }
 
+    /// The most bytes this card binds of one storage buffer. A buffer can
+    /// be no larger than `max_buffer_size` either, so the smaller limit
+    /// counts. The limits differ from card to card.
+    fn binding_most(&self) -> usize {
+        let limits = self.device.limits();
+        let most = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+        usize::try_from(most).unwrap_or(usize::MAX)
+    }
+
     fn buffer(&self, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
         // A binding may not be empty, so an empty list gets one blank value.
         let blank = [0u8; 16];
@@ -616,6 +626,11 @@ pub(super) fn bake_lights(
         .filter(|(_, own)| own.is_empty())
         .map(|(still, _)| still)
         .collect();
+    // The card is opened before the texels are counted, because how many
+    // fit depends on the most bytes it binds of one buffer.
+    let gpu = Gpu::open()?;
+    lap("opening the graphics card".into(), &mut times);
+    let binding_most = gpu.binding_most();
     let Texels {
         maps,
         surfaces,
@@ -630,6 +645,7 @@ pub(super) fn bake_lights(
         area,
         options.sun.is_some() || options.every_room || !options.stored_backdrop,
         &occluders,
+        binding_most,
     )?;
     let reach = if options.probe.is_some() {
         bounds(&surfaces)
@@ -656,9 +672,6 @@ pub(super) fn bake_lights(
     lap("where the shadows take the light".into(), &mut times);
     let lamps = lamps(lights, &surfaces, &facts);
     lap("the lamps' glass".into(), &mut times);
-
-    let gpu = Gpu::open()?;
-    lap("opening the graphics card".into(), &mut times);
 
     // The places of the direct pass: the texels, then the triangles' middles.
     let mut places: Vec<Place> = (points.iter())
@@ -805,6 +818,17 @@ pub(super) fn bake_lights(
         field_size += w * h;
     }
     let wall_dirs: Vec<[f32; 4]> = directions(WALL_RAYS).iter().map(|d| four(*d, 0.0)).collect();
+    // `fit_field` counted the texels and the triangles' middles. The grass's
+    // lightmaps, the probes and the vertices come after it, so the largest
+    // buffers are checked again here. A bake that does not fit ends with
+    // this message, not with an error from wgpu.
+    let largest = (places.len() * PLACE_BYTES).max(field_size * FIELD_BYTES);
+    if largest > binding_most {
+        return Err(format!(
+            "{}: the bake needs a buffer of {largest} bytes, and {} binds at most {binding_most} bytes of one buffer",
+            area.resref, gpu.name
+        ));
+    }
 
     // The acceleration structure: two bottom levels, each in its own
     // instance. The first holds the triangles that cast shadows, the second
@@ -902,7 +926,7 @@ pub(super) fn bake_lights(
     let blank_field = vec![[0.0f32; 4]; field_size];
     let results = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("detail_bake_results"),
-        size: (4 * places.len() * 16) as u64,
+        size: (places.len() * PLACE_BYTES) as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
