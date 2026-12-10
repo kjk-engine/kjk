@@ -28,7 +28,7 @@ fn build(class: u8) -> usize {
 
 /// The class that a seat without a made character is drawn as. It is a
 /// soldier, as the dev sheet it fights with.
-const DEFAULT_CLASS: u8 = 0;
+pub const DEFAULT_CLASS: u8 = 0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Portrait {
