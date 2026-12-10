@@ -513,6 +513,51 @@ fn mod_rules_reach_the_sim_digest() {
     }
 }
 
+/// A profile with a TSL patch layer that fails, followed by a packed mod,
+/// opens with the packed mod's file in its base resolver. Before, the check
+/// whether the patch's resolver fits the whole profile counted only mod
+/// folders, so the install kept that resolver without the packed mod.
+#[cfg(feature = "rig")]
+#[test]
+fn failed_patch_keeps_a_later_packed_mod() {
+    use kjk_game::installs::open_with_profile_in_store;
+    use kjk_game::profile::LoadedProfile;
+
+    let scratch = Scratch::new("patch-then-packed");
+    let discovery = discovery_of(Game::Kotor2, &install(&scratch));
+    // The patch asks for an option its `namespaces.ini` does not have.
+    scratch.folder(
+        "bad-patch",
+        &[
+            (
+                "tslpatchdata/namespaces.ini",
+                b"[Namespaces]\nN0=opt1\n\n[opt1]\nName=Option 1\nIniName=changes.ini\n",
+            ),
+            ("tslpatchdata/changes.ini", b"[Settings]\n"),
+        ],
+    );
+    scratch.archive("sith-bleed", &sim_mod_files());
+    let mut layers = profile(&[
+        ("bad-patch", LayerKind::TslPatch, Path::new("bad-patch")),
+        (
+            "sith-bleed",
+            LayerKind::KjkMod,
+            Path::new("sith-bleed.kjkmod"),
+        ),
+    ]);
+    layers.layers[3].namespace = Some("DoesNotExist".into());
+    let loaded = LoadedProfile::from_profile(layers, Some(scratch.path())).unwrap();
+    let store = store::Store::at(scratch.path().join("store"));
+    let install =
+        open_with_profile_in_store(&discovery, Game::Kotor2, &loaded, None, &store).unwrap();
+    assert_eq!(install.patch_errors().len(), 1, "the patch fails");
+    let table = install.base().unwrap().read("bleed_table", ResType::TWO_DA);
+    assert!(
+        table.is_some_and(|table| table.starts_with(b"2DA V2.0")),
+        "the packed mod's table is mounted"
+    );
+}
+
 /// An ERF of `kind` holding `entries` (a name, a type and bytes each).
 fn erf(kind: ErfKind, entries: &[(&str, ResType, &[u8])]) -> Vec<u8> {
     let entries: Vec<_> = entries

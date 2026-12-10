@@ -570,10 +570,14 @@ fn materialize_profile_patches(
 
     for (active_idx, profile_idx, layer_name, mod_path, namespace) in patch_layers {
         let prefix_mount = mount.prefix_mount(active_idx);
-        let prefix_overlay_count = prefix_mount.overlay_dirs().count();
+        // A resolver fits the prefix when it mounts as many mod layers, mod
+        // folders and packed mods alike. A failed patch leaves the mount
+        // unchanged, so its resolver stays good for the next prefix only
+        // while no mod layer comes in between.
+        let prefix_layer_count = prefix_mount.mod_layers().count();
         let need_rebuild = last_resolver
             .as_ref()
-            .is_none_or(|resolver| resolver.overlay_dirs.len() != prefix_overlay_count);
+            .is_none_or(|resolver| resolver.mod_layers.len() != prefix_layer_count);
         if need_rebuild {
             let pre_patch =
                 Resolver::base_with_profile(game, index, TextureQuality::High, &prefix_mount)
@@ -640,7 +644,7 @@ fn materialize_profile_patches(
         .retain(|layer| layer.kind != LayerKind::TslPatch || layer.materialized_path.is_some());
 
     if let Some(resolver) = last_resolver
-        && resolver.overlay_dirs.len() == mount.overlay_dirs().count()
+        && resolver.mod_layers.len() == mount.mod_layers().count()
     {
         out.reusable_pre_base = Some(resolver);
     }
