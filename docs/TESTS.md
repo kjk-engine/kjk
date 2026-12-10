@@ -175,7 +175,10 @@ changes. It also checks that bad values are refused with a message. The bad
 values are a number that is not finite, a box side under 0.02 metres, a prop
 scale outside 0.05 to 20, two entries of one kind with one name, a file name
 that differs from the file's module, two entries of one light kind, and a
-newer schema version.
+newer schema version. A light with a radius that is not finite, a negative
+cone, a negative half or a negative colour is refused. So is a sun with a
+negative colour, a negative multiplier or a radius under 100 metres, and a
+light kind whose reach is not finite or whose colour is negative.
 `jumps_are_limited_only_upward` reads an area file with a jump link that
 rises 2 metres, rises 1 metre, falls half a metre and falls 6 metres. Only
 the jump that rises 2 metres is refused.

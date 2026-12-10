@@ -66,6 +66,10 @@ pub const PITCH_START: f32 = 90.0;
 /// plain jump without a crouch (decision D6).
 pub const HIGHEST_JUMP: f32 = 1.27;
 
+/// The least radius of an area's sun, in metres, as in the PR's
+/// `SunLight::LEAST_RADIUS`.
+pub const LEAST_SUN_RADIUS: f32 = 100.0;
+
 /// The kinds of entries of an area file that have a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -816,6 +820,7 @@ impl EntryFields for Light {
         for (key, numbers) in [
             ("at", &self.at[..]),
             ("colour", &self.colour),
+            ("radius", &[self.radius]),
             ("aim", &self.aim),
             ("cone", &[self.cone]),
             ("way", &self.way),
@@ -823,10 +828,11 @@ impl EntryFields for Light {
         ] {
             finite(owner, key, numbers)?;
         }
-        match self.radius > 0.0 && self.colour.iter().all(|part| *part >= 0.0) {
+        let at_least_0 = self.colour.iter().chain([&self.cone, &self.half]);
+        match self.radius > 0.0 && at_least_0.into_iter().all(|number| *number >= 0.0) {
             true => Ok(()),
             false => Err(format!(
-                "{owner}: its radius must be above 0 and its colour at least 0"
+                "{owner}: its radius must be above 0, and its colour, cone and half at least 0"
             )),
         }
     }
@@ -903,9 +909,15 @@ impl Sun {
         finite(owner, "at", &self.at)?;
         finite(owner, "colour", &self.colour)?;
         finite(owner, "multiplier", &[self.multiplier])?;
-        match self.radius > 0.0 && self.radius.is_finite() {
+        finite(owner, "radius", &[self.radius])?;
+        if (self.colour.iter().chain([&self.multiplier])).any(|number| *number < 0.0) {
+            return Err("the sun: its colour and multiplier must be at least 0".to_string());
+        }
+        match self.radius >= LEAST_SUN_RADIUS {
             true => Ok(()),
-            false => Err("the sun: its radius must be above 0".to_string()),
+            false => Err(format!(
+                "the sun: its radius must be at least {LEAST_SUN_RADIUS} metres"
+            )),
         }
     }
 }

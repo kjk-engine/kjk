@@ -174,13 +174,16 @@ impl LightKind {
             ));
         }
         finite(&owner, "colour", &shine.colour)?;
+        finite(&owner, "reach", &[shine.reach])?;
+        finite(&owner, "strength", &[shine.strength])?;
+        finite(&owner, "cone", &[shine.cone])?;
         let optional = [shine.off, shine.longest, shine.lift].map(|number| number.unwrap_or(0.0));
         finite(&owner, "numbers", &optional)?;
-        let positive = shine.reach > 0.0 && shine.strength >= 0.0 && shine.cone >= 0.0;
-        match positive && shine.cone.is_finite() && shine.strength.is_finite() {
+        let at_least_0 = shine.colour.iter().chain([&shine.strength, &shine.cone]);
+        match shine.reach > 0.0 && at_least_0.into_iter().all(|number| *number >= 0.0) {
             true => Ok(()),
             false => Err(format!(
-                "{owner}: its reach must be above 0, and its strength and cone at least 0"
+                "{owner}: its reach must be above 0, and its colour, strength and cone at least 0"
             )),
         }
     }

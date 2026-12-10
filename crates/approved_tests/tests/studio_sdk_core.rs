@@ -1512,6 +1512,33 @@ const LEVEL_CASES: &[LevelCase] = &[
             ),
             ("module = \"danm13\"", "module = \"danm14\"", "file name"),
             ("box:base.door_block", "box:studio.ledge-1", "sets itself"),
+            ("radius = 5.0", "radius = inf", "radius must be a finite"),
+            (
+                "radius = 5.0",
+                "radius = 5.0\ncone = -1.0",
+                "cone and half at least 0",
+            ),
+            (
+                "radius = 5.0",
+                "radius = 5.0\nhalf = -2.0",
+                "cone and half at least 0",
+            ),
+            (
+                "colour = [1.0, 0.9, 0.8]",
+                "colour = [-1.0, 0.9, 0.8]",
+                "cone and half at least 0",
+            ),
+            (
+                "colour = [1.0, 1.0, 0.9]",
+                "colour = [-1.0, 1.0, 0.9]",
+                "colour and multiplier must be at least 0",
+            ),
+            (
+                "multiplier = 1.0",
+                "multiplier = -1.0",
+                "colour and multiplier must be at least 0",
+            ),
+            ("radius = 1000.0", "radius = 1.0", "at least 100 metres"),
             (
                 "solid = false",
                 "solid = false\nshiny = true",
@@ -1552,6 +1579,12 @@ const LEVEL_CASES: &[LevelCase] = &[
             ),
             ("form = \"faint\"", "form = \"glow\"", "is not one of"),
             ("reach = 3.0", "reach = 0.0", "reach must be above 0"),
+            ("reach = 3.0", "reach = inf", "reach must be a finite"),
+            (
+                "colour = [1.0, 1.0, 1.0]",
+                "colour = [-1.0, 1.0, 1.0]",
+                "colour, strength and cone at least 0",
+            ),
         ],
     },
     LevelCase {
