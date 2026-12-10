@@ -84,29 +84,28 @@ pub fn room_key(
 }
 
 /// Encodes a room's resources into a binary bundle for the store.
-pub fn encode_bundle(resources: &[ProvidedResource]) -> Vec<u8> {
+/// Returns `None` if any resource name exceeds `u16::MAX` bytes, any
+/// payload exceeds `u32::MAX` bytes, or the entry count exceeds `u32::MAX`.
+pub fn encode_bundle(resources: &[ProvidedResource]) -> Option<Vec<u8>> {
+    let count = u32::try_from(resources.len()).ok()?;
     let total_data: usize = resources
         .iter()
         .map(|item| 2 + item.resref.len() + 4 + 4 + item.bytes.len())
         .sum();
     let mut out = Vec::with_capacity(MAGIC.len() + 4 + total_data);
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&(resources.len() as u32).to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
     for item in resources {
         let name = item.resref.as_bytes();
-        let Ok(name_len) = u16::try_from(name.len()) else {
-            continue;
-        };
-        let Ok(data_len) = u32::try_from(item.bytes.len()) else {
-            continue;
-        };
+        let name_len = u16::try_from(name.len()).ok()?;
+        let data_len = u32::try_from(item.bytes.len()).ok()?;
         out.extend_from_slice(&name_len.to_le_bytes());
         out.extend_from_slice(name);
         out.extend_from_slice(&item.restype.0.to_le_bytes());
         out.extend_from_slice(&data_len.to_le_bytes());
         out.extend_from_slice(&item.bytes);
     }
-    out
+    Some(out)
 }
 
 /// Decodes a binary bundle from the store. Returns `None` on any format or
@@ -151,6 +150,7 @@ pub fn get_bundle(store: &Store, kind: &str, key: &Key) -> Option<Vec<ProvidedRe
 /// Writes a room bundle into `store`, ignoring store I/O errors so a read-only
 /// cache never blocks playing a map.
 pub fn put_bundle(store: &Store, kind: &str, key: &Key, resources: &[ProvidedResource]) {
-    let encoded = encode_bundle(resources);
-    let _ = store.put(kind, key, &encoded);
+    if let Some(encoded) = encode_bundle(resources) {
+        let _ = store.put(kind, key, &encoded);
+    }
 }

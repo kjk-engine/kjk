@@ -31,30 +31,12 @@ pub struct ProvidedResource {
 pub struct PartSpec {
     /// Resource keys known before this part is built, in lowercase resref
     /// form (for example `<room>.mdl`, `<room>.mdx`, `<room>.wok`).
+    ///
+    /// Dynamic resources that belong to this part (such as hashed room
+    /// textures, lightmaps or `.txi` files discovered after reading `<room>.mdl`)
+    /// are served once the part has been materialized by one of its
+    /// `known_keys`, and never materialize unbuilt parts.
     pub known_keys: Vec<ResKey>,
-    /// Resource types this part may also emit under names discovered only
-    /// when it is built (for example duplicate lightmaps or Jedi Academy room
-    /// textures). Empty when [`Self::known_keys`] is exhaustive.
-    pub dynamic_types: Vec<ResType>,
-    /// Lowercase resref prefixes that every dynamic resource of this part
-    /// begins with. When non-empty, lookups for other resrefs skip building
-    /// this part.
-    pub dynamic_prefixes: Vec<String>,
-}
-
-impl PartSpec {
-    /// Whether this part can dynamically produce `key` (outside
-    /// [`Self::known_keys`]).
-    pub(crate) fn may_provide_dynamic(&self, key: &ResKey) -> bool {
-        if !self.dynamic_types.contains(&key.1) {
-            return false;
-        }
-        self.dynamic_prefixes.is_empty()
-            || self
-                .dynamic_prefixes
-                .iter()
-                .any(|prefix| key.0.starts_with(prefix))
-    }
 }
 
 /// Static description of one module served by a [`ResourceProvider`],
@@ -218,33 +200,15 @@ impl MountedProvider {
                 }
             }
         }
-        // Check parts that are already materialized first (the common case
-        // when a room's model has just been read and its textures/lightmaps
-        // are requested next).
+        // Serve dynamic resources (such as hashed room textures, lightmaps and
+        // `.txi` files) only from parts that are already materialized. Callers
+        // discover those names from the room's `.mdl` (in `known_keys`), so
+        // dynamic misses never build unrelated rooms (finding 25).
         for cell in self.parts.iter().rev() {
             if let Some(layer) = cell.get()
                 && let Some(location) = layer.resources.get(key)
             {
                 return Some((&**layer, location));
-            }
-        }
-        // Only materialize remaining parts whose dynamic spec matches `key`.
-        for (index, (spec, cell)) in self
-            .manifest
-            .parts
-            .iter()
-            .zip(&self.parts)
-            .enumerate()
-            .rev()
-        {
-            if cell.get().is_some() {
-                continue;
-            }
-            if spec.may_provide_dynamic(key) {
-                let layer = self.part_layer(index);
-                if let Some(location) = layer.resources.get(key) {
-                    return Some((layer, location));
-                }
             }
         }
         None
@@ -301,13 +265,11 @@ impl MountedProvider {
         out
     }
 
-    /// Every layer already materialized in this mounted module (lowest to
-    /// highest), plus the metadata layer when materialized.
-    pub(crate) fn materialized_layers(&self) -> Vec<&Layer> {
-        let mut layers = Vec::new();
-        if let Some(meta) = self.meta.get() {
-            layers.push(&**meta);
-        }
+    /// The metadata layer (materialized if not yet built) plus every part layer
+    /// already materialized in this mounted module (lowest to highest). Never
+    /// builds unbuilt rooms.
+    pub(crate) fn meta_and_built_layers(&self) -> Vec<&Layer> {
+        let mut layers = vec![self.meta_layer()];
         for cell in &self.parts {
             if let Some(part) = cell.get() {
                 layers.push(&**part);

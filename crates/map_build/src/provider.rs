@@ -22,11 +22,6 @@ use crate::ja::{self, BuiltSky};
 use crate::ja_files::{Files, level_path, stack_from_install, stack_from_root};
 use crate::kotor;
 
-/// Resource prefixes that Jedi Academy room textures and lightmaps can use.
-const JA_DYNAMIC_PREFIXES: &[&str] = &[
-    "lm", "jl", "jb", "jt", "jsnw", "jsand", "jgravel", "jmud", "jwater", "j_met",
-];
-
 /// Where a [`MapProvider`] reads Jedi Academy archives from, opened lazily
 /// only when a Jedi Academy room, sky or light grid is requested.
 #[derive(Clone, Debug)]
@@ -162,30 +157,55 @@ impl StockKotorSource {
             let Ok(base) = self.base() else {
                 return BTreeMap::new();
             };
-            base.module_owners(&self.stock_index, ResType::MDL)
+            let mut map = base.module_owners(&self.stock_index, ResType::MDL);
+            for (name, module) in base.module_owners(&self.stock_index, ResType::WOK) {
+                map.entry(name).or_insert(module);
+            }
+            map
         });
         owners.get(&model.to_ascii_lowercase()).cloned()
     }
 
-    /// Finds the stock resolver holding `model`'s `.mdl` (base archives first,
-    /// then `preferred_module`, then the stock module that owns `model`).
+    /// Finds the stock resolver holding `model`'s `.mdl` and `.wok`.
+    ///
+    /// When `preferred_module` is given, mounts it first so stock module
+    /// archives (`.rim`/`.mod`) beat `chitin.key` (`Rank::Key`) as KOTOR's
+    /// real ranks require. Falls back to the stock module owning `model` when
+    /// `preferred_module` does not supply the room's model or walkmesh.
     fn resolver_for_room(
         &self,
         preferred_module: Option<&str>,
         model: &str,
     ) -> Result<Resolver, String> {
-        let base = self.base()?;
-        if base.find(model, ResType::MDL).is_some() {
-            return Ok(base.clone());
-        }
-        if let Some(module) = preferred_module
-            && let Some(resolver) = self.module_resolver(module)?
-            && resolver.find(model, ResType::MDL).is_some()
+        let preferred = match preferred_module {
+            Some(module) => self.module_resolver(module)?,
+            None => None,
+        };
+        if let Some(resolver) = &preferred
+            && let Some(found_mdl) = resolver.find(model, ResType::MDL)
         {
-            return Ok(resolver);
+            let from_module = matches!(
+                found_mdl.layer.rank,
+                vfs::resolver::Rank::Rim | vfs::resolver::Rank::Erf2
+            );
+            if from_module || resolver.find(model, ResType::WOK).is_some() {
+                return Ok(resolver.clone());
+            }
+        }
+        let base = self.base()?;
+        if preferred.is_none()
+            && base.find(model, ResType::MDL).is_some()
+            && base.find(model, ResType::WOK).is_some()
+        {
+            return Ok(base.clone());
         }
         if let Some(owner) = self.owner_of_model(model)
             && let Some(resolver) = self.module_resolver(&owner)?
+        {
+            return Ok(resolver);
+        }
+        if let Some(resolver) = preferred
+            && resolver.find(model, ResType::MDL).is_some()
         {
             return Ok(resolver);
         }
@@ -198,25 +218,24 @@ impl StockKotorSource {
         Ok(resolver.find(model, ResType::MDL).is_some())
     }
 
-    /// Reads one resource `(resref, restype)` for a stock KOTOR room, trying
-    /// base stock archives first and `preferred_module` (if given) next.
+    /// Reads one resource `(resref, restype)` for a stock KOTOR room.
+    ///
+    /// When `preferred_module` is given, mounts that stock module on top of
+    /// the stock base resolver so stock module archives beat `chitin.key`
+    /// while `patch.erf` still wins over module archives.
     pub fn read_resource(
         &self,
         preferred_module: Option<&str>,
         resref: &str,
         restype: ResType,
     ) -> Result<Option<Vec<u8>>, String> {
-        let base = self.base()?;
-        if let Some(bytes) = base.read(resref, restype) {
-            return Ok(Some(bytes));
-        }
         if let Some(module) = preferred_module
             && let Some(resolver) = self.module_resolver(module)?
-            && let Some(bytes) = resolver.read(resref, restype)
         {
-            return Ok(Some(bytes));
+            return Ok(resolver.read(resref, restype));
         }
-        Ok(None)
+        let base = self.base()?;
+        Ok(base.read(resref, restype))
     }
 
     /// Computes a cheap, deterministic identity for a stock KOTOR room's
@@ -744,33 +763,14 @@ impl ResourceProvider for MapProvider {
             .rooms
             .iter()
             .enumerate()
-            .map(|(index, room)| {
+            .map(|(index, _room)| {
                 let name = kotor::room_name(&module, index);
-                let own_light = kotor::own_light(map, index);
                 let known_keys = vec![
                     (name.clone(), ResType::MDL),
                     (name.clone(), ResType::MDX),
                     (name, ResType::WOK),
                 ];
-                let (dynamic_types, dynamic_prefixes) = match room.source {
-                    RoomSource::Ja { .. } => (
-                        vec![ResType::TGA, ResType::TXI],
-                        JA_DYNAMIC_PREFIXES
-                            .iter()
-                            .map(|prefix| (*prefix).to_string())
-                            .collect(),
-                    ),
-                    RoomSource::Kotor { .. } if own_light => (
-                        vec![ResType::TPC, ResType::TGA, ResType::TXI],
-                        vec!["lm".to_string()],
-                    ),
-                    RoomSource::Kotor { .. } => (Vec::new(), Vec::new()),
-                };
-                PartSpec {
-                    known_keys,
-                    dynamic_types,
-                    dynamic_prefixes,
-                }
+                PartSpec { known_keys }
             })
             .collect();
         Some(ModuleManifest {

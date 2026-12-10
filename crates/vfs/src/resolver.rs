@@ -2068,7 +2068,10 @@ impl Resolver {
         names
     }
 
-    /// Every name in every layer, resolved.
+    /// Every name in every layer, resolved. For mounted resource providers,
+    /// module metadata (`module.ifo`, `<module>.lyt`, `<module>.vis`) is
+    /// materialized so listing a recipe map's module always sees it; lazily
+    /// built room parts appear once accessed.
     pub fn all(&self) -> BTreeMap<&ResKey, Resolved<'_>> {
         let mut all = BTreeMap::new();
         let mut hidden = BTreeSet::new();
@@ -2082,7 +2085,7 @@ impl Resolver {
                 self.mounted_providers
                     .iter()
                     .rev()
-                    .flat_map(|mounted| mounted.materialized_layers().into_iter().rev()),
+                    .flat_map(|mounted| mounted.meta_and_built_layers().into_iter().rev()),
             )
             .chain(
                 self.layers

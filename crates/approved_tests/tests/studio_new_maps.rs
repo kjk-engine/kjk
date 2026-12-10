@@ -628,8 +628,9 @@ fn provider_builds_rooms_lazily() {
     let recipe = map_recipe(
         "lazy_map",
         vec![
-            kotor_room("m13aa_01a", [0.0, 0.0, 0.0], 0.0),
-            ja_room("maps/test_wall.bsp", "hall", [15.0, 0.0, 0.0], 0.0),
+            ja_room("maps/test_wall.bsp", "hall", [0.0, 0.0, 0.0], 0.0),
+            ja_room("maps/test_wall.bsp", "hall", [15.0, 0.0, 0.0], 90.0),
+            kotor_room("m13aa_01a", [30.0, 0.0, 0.0], 0.0),
         ],
     );
     let index = DirIndex::build(&kotor_root).unwrap();
@@ -646,8 +647,8 @@ fn provider_builds_rooms_lazily() {
         .unwrap()
         .with_provider(Arc::clone(&provider) as Arc<dyn vfs::ResourceProvider>);
 
-    // Construction, module listing, `module_owners`, mounting, and reading
-    // IFO/LYT/VIS must build ZERO rooms.
+    // Construction, module listing, `module_owners`, mounting, and calling
+    // `all()` materialize metadata only and must build ZERO rooms.
     assert_eq!(provider.stats().rooms_loaded(), 0);
     assert!(base.all_modules().contains(&"lazy_map".to_string()));
     assert!(base.has_module(&index, "lazy_map"));
@@ -658,26 +659,70 @@ fn provider_builds_rooms_lazily() {
     assert_eq!(provider.stats().rooms_loaded(), 0);
     assert_eq!(provider.stats().meta_built, 0);
 
+    // `Resolver::all()` materializes provider metadata so `kjk resources list
+    // --module lazy_map` sees IFO/LYT/VIS without building any rooms.
+    {
+        let all = mod_res.all();
+        assert!(all.contains_key(&("module".to_string(), ResType::IFO)));
+        assert!(all.contains_key(&("lazy_map".to_string(), ResType::LYT)));
+        assert!(all.contains_key(&("lazy_map".to_string(), ResType::VIS)));
+    }
+    assert_eq!(provider.stats().meta_built, 1);
+    assert_eq!(provider.stats().rooms_loaded(), 0);
+
     assert!(mod_res.read("module", ResType::IFO).is_some());
     assert!(mod_res.read("lazy_map", ResType::LYT).is_some());
     assert!(mod_res.read("lazy_map", ResType::VIS).is_some());
     assert_eq!(provider.stats().meta_built, 1);
     assert_eq!(provider.stats().rooms_loaded(), 0);
 
-    // Asking for room 0 builds ONLY room 0 (the KOTOR room); the JA room
-    // (room 1) stays unbuilt.
-    assert!(mod_res.read("lazy_map_01", ResType::MDL).is_some());
+    // Asking for room 0 (JA) builds ONLY room 0; room 1 (second JA room) and
+    // room 2 (KOTOR) stay unbuilt.
+    let mdl0 = mod_res
+        .read("lazy_map_01", ResType::MDL)
+        .expect("room 0 MDL");
+    let mdx0 = mod_res
+        .read("lazy_map_01", ResType::MDX)
+        .expect("room 0 MDX");
     assert_eq!(provider.stats().rooms_loaded(), 1);
     assert_eq!(provider.stats().cache_misses, 1);
 
-    // Reading another file of room 0 does not rebuild room 0 or touch room 1.
+    // Reading room 0's walkmesh, diffuse texture and lightmap (including the
+    // TXI probes inside `read_texture`, plus missing dynamic-prefix probes)
+    // must keep `rooms_loaded()` at 1 so the second JA room stays unbuilt.
     assert!(mod_res.read("lazy_map_01", ResType::WOK).is_some());
+    let parsed0 = Model::parse(&mdl0, &mdx0).expect("room 0 parses");
+    let mesh0 = parsed0
+        .nodes()
+        .into_iter()
+        .filter_map(|node| node.mesh.as_ref())
+        .next()
+        .expect("room 0 has a mesh");
+    assert!(
+        mod_res
+            .read_texture(&mesh0.textures[0])
+            .expect("room 0 diffuse resolves")
+            .is_ok()
+    );
+    assert!(
+        mod_res
+            .read_texture(&mesh0.textures[1])
+            .expect("room 0 lightmap resolves")
+            .is_ok()
+    );
+    assert!(mod_res.read_texture("lm_unloaded_probe").is_none());
+    assert!(mod_res.read_texture("jt_unloaded_probe").is_none());
     assert_eq!(provider.stats().rooms_loaded(), 1);
 
-    // Asking for room 1 now builds the JA room.
+    // Asking for room 1 now builds the second JA room, leaving room 2 unbuilt.
     assert!(mod_res.read("lazy_map_02", ResType::MDL).is_some());
     assert_eq!(provider.stats().rooms_loaded(), 2);
     assert_eq!(provider.stats().cache_misses, 2);
+
+    // Asking for room 2 now builds the KOTOR room.
+    assert!(mod_res.read("lazy_map_03", ResType::MDL).is_some());
+    assert_eq!(provider.stats().rooms_loaded(), 3);
+    assert_eq!(provider.stats().cache_misses, 3);
 }
 
 #[test]
@@ -1199,6 +1244,93 @@ fn combined_kotor_and_ja_map_and_maps_sim_digest() {
     assert!(mod_res.read_texture(&ja_mesh.textures[0]).is_some());
     assert!(mod_res.read_texture(&ja_mesh.textures[1]).is_some());
     assert!(map_build::whole_lightmap(&ja_mesh.textures[1]));
+}
+
+#[test]
+fn map_provider_sky_of_caches_and_isolates_games() {
+    let scratch = Scratch::new("sky-of");
+    let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
+    let tsl_root = synthetic_kotor_install(&scratch, "tsl", Game::Kotor2);
+    let k1_index = DirIndex::build(&k1_root).unwrap();
+    let tsl_index = DirIndex::build(&tsl_root).unwrap();
+
+    // Six synthetic sky box faces for `textures/skies/testsky`.
+    let side_files: Vec<(String, Vec<u8>)> = asset_ja::sky::SIDES
+        .iter()
+        .enumerate()
+        .map(|(idx, side)| {
+            let color = [30 + idx as u8 * 25, 80, 160, 255];
+            (
+                format!("base/textures/skies/testsky_{side}.tga"),
+                solid_tga(4, 4, color),
+            )
+        })
+        .collect();
+    let refs: Vec<(&str, &[u8])> = side_files
+        .iter()
+        .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+        .collect();
+    let ja_root = scratch.folder("ja-sky", &refs);
+
+    let mut sky_map = map_recipe(
+        "sky_map",
+        vec![kotor_room("m13aa_01a", [0.0, 0.0, 0.0], 0.0)],
+    );
+    sky_map.ja_sky = Some("textures/skies/testsky".to_string());
+    let plain_map = map_recipe(
+        "plain_map",
+        vec![kotor_room("m13aa_01a", [0.0, 0.0, 0.0], 0.0)],
+    );
+    let maps = BTreeMap::from([
+        ("sky_map".to_string(), sky_map),
+        ("plain_map".to_string(), plain_map),
+    ]);
+
+    let k1_provider = MapProvider::new(
+        Game::Kotor1,
+        &k1_index,
+        TextureQuality::High,
+        maps.clone(),
+        BTreeMap::new(),
+        Some(JaInstall::Root(ja_root.clone())),
+        None,
+    );
+    let tsl_provider = MapProvider::new(
+        Game::Kotor2,
+        &tsl_index,
+        TextureQuality::High,
+        maps,
+        BTreeMap::new(),
+        Some(JaInstall::Root(ja_root)),
+        None,
+    );
+
+    // Map with `ja_sky = None` returns `Ok(None)`.
+    assert!(k1_provider.sky_of("plain_map").unwrap().is_none());
+    assert!(k1_provider.sky_of("unknown_map").unwrap().is_none());
+
+    // Map with `ja_sky` returns a 6-texture clamped sky box, cached per instance.
+    let k1_first = k1_provider
+        .sky_of("sky_map")
+        .expect("k1 sky builds")
+        .expect("k1 sky present");
+    assert_eq!(k1_first.textures.len(), 6);
+    for (name, texture) in &k1_first.textures {
+        assert!(texture.facts.clamp, "sky texture {name} must clamp");
+    }
+    let k1_second = k1_provider
+        .sky_of("sky_map")
+        .expect("k1 cached sky")
+        .expect("k1 sky present");
+    assert!(Arc::ptr_eq(&k1_first, &k1_second));
+
+    // Separate TSL provider holds its own isolated sky cache (no globals).
+    let tsl_sky = tsl_provider
+        .sky_of("sky_map")
+        .expect("tsl sky builds")
+        .expect("tsl sky present");
+    assert_eq!(tsl_sky.textures.len(), 6);
+    assert!(!Arc::ptr_eq(&k1_first, &tsl_sky));
 }
 
 #[cfg(feature = "rig")]
