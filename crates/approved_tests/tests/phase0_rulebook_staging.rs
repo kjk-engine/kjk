@@ -328,19 +328,41 @@ fn vfs_profile_staging_and_dirty_install_detection() {
 }
 
 fn proving_with_hostile_target() -> Level {
+    let mut sheet = Sheet::dev_soldier();
+    sheet.max_hp = 200;
+    sheet.defence = 0;
+    proving_with_hostile(10.0, [0.0; 3], [0.0, 3.0, 0.0], sheet)
+}
+
+/// The two triangles of a flat square floor that reaches `half` metres from
+/// the origin on each axis.
+fn floor_triangles(half: f32) -> [[[f32; 3]; 3]; 2] {
+    let a = [-half, -half, 0.0];
+    let b = [half, -half, 0.0];
+    let c = [half, half, 0.0];
+    let d = [-half, half, 0.0];
+    [[a, b, c], [a, c, d]]
+}
+
+/// A flat floor `half` metres from the origin on each axis, with the
+/// player's entry at `entry` and one hostile creature at `target_at` that
+/// fights with `sheet`.
+fn proving_with_hostile(
+    half: f32,
+    entry: [f32; 3],
+    target_at: [f32; 3],
+    mut sheet: Sheet,
+) -> Level {
     let proving = sim::determinism::proving_ground();
     let mut module = (**proving.module().expect("proving ground module")).clone();
-    module.entry.position = [0.0, 0.0, 0.0];
+    module.entry.position = entry;
     module.entry.yaw = 90.0;
 
     let mut builder = LevelBuilder::new();
     let floor = Tag::level(Contents::SOLID, 1);
-    let a = [-10.0f32, -10.0, 0.0];
-    let b = [10.0f32, -10.0, 0.0];
-    let c = [10.0f32, 10.0, 0.0];
-    let d = [-10.0f32, 10.0, 0.0];
-    builder.triangle([a, b, c], floor);
-    builder.triangle([a, c, d], floor);
+    for triangle in floor_triangles(half) {
+        builder.triangle(triangle, floor);
+    }
 
     let mut target = match &module.placements[0] {
         Placement::Own(gate) => gate.clone(),
@@ -349,13 +371,10 @@ fn proving_with_hostile_target() -> Level {
     target.kind = ObjectKind::Creature;
     target.tag = "phase0_target".into();
     target.opens = Opens::Never;
-    target.position = [0.0, 3.0, 0.0];
+    target.position = target_at;
     target.faction = factions::HOSTILE_1;
-    let mut target_sheet = Sheet::dev_soldier();
-    target_sheet.faction = factions::HOSTILE_1;
-    target_sheet.max_hp = 200;
-    target_sheet.defence = 0;
-    target.sheet = Some(target_sheet);
+    sheet.faction = factions::HOSTILE_1;
+    target.sheet = Some(sheet);
     module.placements = vec![Placement::Own(target)];
     module.repute.rows = vec![vec![100, 0], vec![0, 100]];
 
@@ -631,6 +650,101 @@ fn live_simworld_phase0b_rulebook_overrides() {
 
     assert_eq!(grant_credits(base_rules), 1000);
     assert_eq!(grant_credits(cap_rules), 250);
+}
+
+/// A hostile creature with bare hands, far from the player, walks to the
+/// player on a path (`minds::engage`). The walk must read the world's own
+/// rule book. With a short blocked time and a long step aside, the creature
+/// steps sideways on its way instead of walking in a straight line.
+#[test]
+fn live_simworld_rulebook_steers_a_melee_walk() {
+    const HALF: f32 = 12.0;
+    let rate = TickRate::default();
+    let mut brawler = Sheet::dev_soldier();
+    brawler.weapons = [None, None];
+    brawler.items = [None; 5];
+    let level = proving_with_hostile(HALF, [0.0, -10.0, 0.0], [0.0, 10.0, 0.0], brawler);
+    let mut module = (**level.module().expect("module")).clone();
+    module.repute = sim::module::Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
+    let mut nav = collision::nav::NavMesh::build(
+        &floor_triangles(HALF),
+        sim::walk::CLEARANCE * collision::UNIT,
+    );
+    if let Some(collision) = level.collision().level() {
+        nav.mark(collision);
+    }
+    let level = level
+        .with_module(module)
+        .with_scripts(sim::probe::library_of(
+            std::iter::empty(),
+            Default::default(),
+        ))
+        .with_nav(nav);
+    let cfg = WorldConfig {
+        seed: 29,
+        seats: 1,
+        wanderers: 0,
+        spawn: [0.0; 3],
+        yaw: 90.0,
+        sheet: Sheet::dev_soldier(),
+        guests: sim::Guests::Avatars,
+    };
+    let mut sidestep_book = RuleBook::defaults();
+    sidestep_book
+        .apply_toml("[walking.route]\nstall_ms = 100\nheadway = 16.0\nsidestep_ms = 5000\n")
+        .expect("valid walking.route patch");
+
+    // The creature starts 20 m from the player, straight ahead along the y
+    // axis. The run returns the world's hash at the end and the farthest the
+    // creature got from that straight line.
+    let run_walk = |rules: Arc<RuleBook>| {
+        let mut world = SimWorld::new_with_rules(cfg, level.clone(), rules).expect("walk world");
+        let start = world.snapshot();
+        let player = start.body(Seat(0)).expect("the player's body").id.0;
+        let creature = (start.entities.iter())
+            .find(|e| matches!(e.kind, Kind::Object(ObjectKind::Creature, 0)))
+            .expect("hostile creature exists")
+            .id
+            .0;
+        let mut widest = 0.0f32;
+        for tick in 1..=300 {
+            // The creature's script tells it to attack the player.
+            let mut state = world.script_state().clone();
+            state.intents.insert(
+                creature,
+                sim::script::actions::Intent {
+                    target: script_ncs::vm::ObjectId(player),
+                    passive: false,
+                    talent: None,
+                },
+            );
+            world.set_script_state(state);
+            let snap = step(
+                &mut world,
+                tick,
+                &TickInput::default(),
+                rate.msec(tick),
+                StepReason::Authority,
+            );
+            let at = (snap.entities.iter())
+                .find(|e| e.id.0 == creature)
+                .expect("hostile creature exists")
+                .position;
+            widest = widest.max(at[0].abs());
+        }
+        (world.snapshot().hash(), widest)
+    };
+
+    let (base_hash, base_widest) = run_walk(Arc::new(RuleBook::defaults()));
+    let sidestep_rules = Arc::new(sidestep_book);
+    let (side_hash_1, side_widest) = run_walk(Arc::clone(&sidestep_rules));
+    let (side_hash_2, _) = run_walk(sidestep_rules);
+    assert_eq!(side_hash_1, side_hash_2, "the walk stays deterministic");
+    assert_ne!(base_hash, side_hash_1, "the walking rules change the walk");
+    assert!(
+        side_widest > base_widest + 1.0,
+        "the creature steps aside under the changed rules: default={base_widest}, changed={side_widest}"
+    );
 }
 
 fn bench_config(label: &str, seats: u8, wanderers: u32) -> (f64, f64) {

@@ -2942,7 +2942,7 @@ fn engage(
             stand_at.unwrap_or(target.ps.origin),
             replan_for(stand_at, book),
         )
-        .command_profile(level, ps, now, doors, profile)
+        .command_profile_with_rules(level, ps, now, doors, profile, book)
     } else {
         mind.walker = None;
         let at = mind::look_at(&target.ps, close);
