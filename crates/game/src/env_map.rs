@@ -9,7 +9,8 @@
 //! `screenshot` commands with the interface hidden. Each view is the one
 //! `scene::camera_transform` makes for its yaw and pitch, so the shader
 //! finds a direction's texel with the same forward, right and up vectors.
-//! The values are the frame's stored ones, as the screen holds them.
+//! The values are the screen's sRGB ones; the texture decodes them to
+//! linear light, as the scene's colours are.
 //!
 //! An area with no picture keeps the old behaviour: a missed reflection adds
 //! nothing. `env_strength` in the area's look file scales the picture's
@@ -37,6 +38,9 @@ pub const FACES: [(f32, f32); 6] = [
     (0.0, 89.9),
     (0.0, -89.9),
 ];
+
+/// The broad copy's blur, in percent of a view's side.
+const BROAD_BLUR: f32 = 10.0;
 
 /// The loaded picture of the current area, and how much of it a missed
 /// reflection takes.
@@ -87,16 +91,16 @@ pub(crate) fn load_on_scene(
     }
     let look = crate::remaster::load_look(&module);
     let blur = look.as_ref().and_then(|look| look.env_blur).unwrap_or(1.5);
-    let picture = blurred(&picture, width, blur * width as f32 / 100.0);
+    let picture = blurred(&picture, width, blur * width as f32 / 100.0, BROAD_BLUR * width as f32 / 100.0);
     let image = Image::new(
         Extent3d {
-            width,
+            width: width * 2,
             height,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
         picture.into_raw(),
-        TextureFormat::Rgba8Unorm,
+        TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::RENDER_WORLD,
     );
     let strength = look
@@ -123,18 +127,24 @@ pub(crate) fn load_on_scene(
     };
 }
 
-/// Each view blurred on its own, so no view bleeds into the next. Puddles and
-/// wet paint reflect the surroundings softly, and a sharp nearby shape (a
-/// floodlight bank, the hull) cut by a puddle's edge reads as a blotch.
-fn blurred(picture: &image::RgbaImage, side: u32, sigma: f32) -> image::RgbaImage {
-    if sigma <= 0.0 {
-        return picture.clone();
-    }
-    let mut out = image::RgbaImage::new(side, side * 6);
+/// Each view blurred on its own, so no view bleeds into the next, twice:
+/// lightly on the left for glossy surfaces and broadly on the right for
+/// semi-gloss ones, which reflect a wide, dim cone of the surroundings.
+/// Puddles and wet paint reflect the surroundings softly, and a sharp nearby
+/// shape (a floodlight bank, the hull) cut by a puddle's edge reads as a
+/// blotch.
+fn blurred(picture: &image::RgbaImage, side: u32, sharp: f32, broad: f32) -> image::RgbaImage {
+    let mut out = image::RgbaImage::new(side * 2, side * 6);
     for face in 0..6 {
         let view = image::imageops::crop_imm(picture, 0, face * side, side, side).to_image();
-        let soft = image::imageops::blur(&view, sigma);
-        image::imageops::replace(&mut out, &soft, 0, i64::from(face * side));
+        for (column, sigma) in [(0, sharp), (1, broad)] {
+            let soft = if sigma > 0.0 {
+                image::imageops::blur(&view, sigma)
+            } else {
+                view.clone()
+            };
+            image::imageops::replace(&mut out, &soft, i64::from(column * side), i64::from(face * side));
+        }
     }
     out
 }

@@ -577,7 +577,9 @@ fn env_face_basis(face: u32) -> mat3x3<f32> {
     }
 }
 
-fn env_sample(dir: vec3<f32>) -> vec3<f32> {
+// The surroundings seen along `dir`: the lightly blurred copy for glossy
+// surfaces, the broadly blurred one past `roughness` 0.1.
+fn env_sample(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
     let a = abs(dir);
     var face = select(1u, 0u, dir.x >= 0.0);
     if a.y >= a.x && a.y >= a.z {
@@ -587,20 +589,36 @@ fn env_sample(dir: vec3<f32>) -> vec3<f32> {
     }
     let basis = env_face_basis(face);
     let depth = max(dot(dir, basis[0]), 1e-4);
-    let half_px = 0.5 / f32(textureDimensions(env_tex).x);
+    let half_px = 0.5 / f32(textureDimensions(env_tex).y / 6u);
     let uv = clamp(
         vec2<f32>(0.5 + 0.5 * dot(dir, basis[1]) / depth, 0.5 - 0.5 * dot(dir, basis[2]) / depth),
         vec2<f32>(half_px),
         vec2<f32>(1.0 - half_px),
     );
-    return textureSampleLevel(env_tex, linear_sampler, vec2<f32>(uv.x, (f32(face) + uv.y) / 6.0), 0.0).rgb;
+    let v = (f32(face) + uv.y) / 6.0;
+    let sharp = textureSampleLevel(env_tex, linear_sampler, vec2<f32>(uv.x * 0.5, v), 0.0).rgb;
+    let broad = textureSampleLevel(env_tex, linear_sampler, vec2<f32>(0.5 + uv.x * 0.5, v), 0.0).rgb;
+    return mix(sharp, broad, smoothstep(0.04, 0.22, roughness));
+}
+
+// How much of the surroundings a surface reflects, from its Fresnel
+// reflectance `f0`, roughness and view angle (Karis's fit of the split-sum
+// lookup, "Physically Based Shading on Mobile"). A rough surface seen at a
+// grazing angle reflects far less than Schlick's term says.
+fn env_brdf(f0: f32, roughness: f32, ndotv: f32) -> f32 {
+    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let r = roughness * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * ndotv)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
 }
 
 // A reflection that found nothing on screen takes the area's surroundings,
 // weighted as a screen hit would be (`ssr.wave_time.z` is their share).
 // The ray from `origin` is read where it leaves the sphere around the shot's
 // point, so nearby lights land where they stand.
-fn env_reflection(src: vec4<f32>, origin: vec3<f32>, refl_dir: vec3<f32>, max_weight: f32, max_w: f32, atten_base: f32, half_mode: bool) -> vec4<f32> {
+fn env_reflection(src: vec4<f32>, origin: vec3<f32>, refl_dir: vec3<f32>, max_weight: f32, max_w: f32, atten_base: f32, roughness: f32, half_mode: bool) -> vec4<f32> {
     // Below the horizon the surroundings are the ground, which is on screen
     // or seen from the wrong place in the picture: a down-facing coat would
     // mirror the floodlit floor in stripes.
@@ -615,7 +633,7 @@ fn env_reflection(src: vec4<f32>, origin: vec3<f32>, refl_dir: vec3<f32>, max_we
         let exit = oc + refl_dir * max(t, 0.0);
         dir = select(refl_dir, normalize(exit), dot(exit, exit) > 1e-6);
     }
-    let refl = sanitize_hdr(env_sample(dir) * weight);
+    let refl = sanitize_hdr(env_sample(dir, roughness) * weight);
     if half_mode {
         let debug_isolated = ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u;
         return vec4<f32>(refl, select(clamp(weight * atten_base, 0.0, 1.0), 1.0, debug_isolated));
@@ -822,13 +840,19 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         }
 }
         if ssr.wave_time.z > 0.0 && !blocked {
+            let env_weight = select(
+                env_brdf(f0, roughness, ndotv) * refl_str * cam_fade * str_scale,
+                max_weight,
+                is_water_ssr,
+            );
             return env_reflection(
                 src,
                 origin,
                 refl_dir,
-                max_weight * weight_fade,
+                env_weight * weight_fade,
                 select(0.78, 0.82, is_water_ssr) * max(str_scale, 1.0),
                 select(0.42, 0.65, is_water_ssr),
+                roughness,
                 half_mode,
             );
         }
