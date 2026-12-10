@@ -411,6 +411,47 @@ struct WaterSdfParams {
 // A remaster's height map (`<diffuse>_h`): 128 is the surface, darker lies
 // under it, down to `params.parallax.x` metres at 0, and lighter above it.
 @group(constants::MATERIAL_BIND_GROUP) @binding(33) var height_texture: texture_2d<f32>;
+// The area's rain occlusion map (`rain.rs`): the highest solid surface above
+// each cell, in metres, and where the cells lie.
+struct RainMapParams {
+    bounds: vec4<f32>,
+    info: vec4<f32>,
+    extra: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(34) var rain_map_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(35) var<storage, read> rain_map_params: RainMapParams;
+// `rain_exposure`'s answer, here so every variant (and the debug view) has it.
+fn rain_map_exposure(world_pos: vec3<f32>) -> f32 {
+    if rain_map_params.info.z < 0.5 {
+        return 1.0;
+    }
+    let size = vec2<i32>(rain_map_params.info.xy);
+    let cell = (world_pos.xz - rain_map_params.bounds.xy) * rain_map_params.bounds.z;
+    let y = world_pos.y + rain_map_params.extra.x;
+    let r = rain_map_params.extra.y * rain_map_params.bounds.z;
+    // Nine bilinear comparisons over a square as wide as the soft edge, as
+    // `RainMap::exposure` makes them.
+    var open = 0.0;
+    for (var dz = -1; dz <= 1; dz++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let g = cell + vec2<f32>(f32(dx), f32(dz)) * r - 0.5;
+            let i = vec2<i32>(floor(g));
+            let f = g - floor(g);
+            var o: vec4<f32>;
+            for (var k = 0; k < 4; k++) {
+                let c = i + vec2<i32>(k & 1, k >> 1);
+                var h = -1.0e6;
+                if all(c >= vec2<i32>(0)) && all(c < size) {
+                    h = textureLoad(rain_map_texture, c, 0).r;
+                }
+                o[k] = select(0.0, 1.0, h <= y);
+            }
+            open += mix(mix(o.x, o.y, f.x), mix(o.z, o.w, f.x), f.y);
+        }
+    }
+    let e = open / 9.0;
+    return e * e * (3.0 - 2.0 * e);
+}
 // The fitted lights' grid (`fitted_lights::grid`, `GRID_WORDS` / 4 long),
 // or one `vec4` of zeros where no area has had fitted lights yet
 // (`fitted_lights::NO_GRID`). A grid whose first word is 0 holds no light,
@@ -4397,7 +4438,7 @@ fn remaster_rain_ripples(world_xz: vec2<f32>, t: f32) -> vec2<f32> {
 // The share of the sky's rain that reaches `world_pos` (`rain.rs`): 0 under a
 // roof or a parked ship, 1 under open sky. Everything wet asks it.
 fn rain_exposure(world_pos: vec3<f32>) -> f32 {
-    return 1.0;
+    return rain_map_exposure(world_pos);
 }
 
 // Returns vec2(puddle_mask, damp_rim) with organic curving rainwater pools that naturally
@@ -6342,6 +6383,12 @@ fn fragment(in: VertexOutput) -> FragmentOut {
 } @else {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    return shade(in);
+    var value = shade(in);
+    // `KJK_RAIN_EXPOSURE_DEBUG`: red under cover, blue under open sky.
+    if rain_map_params.info.w > 0.5 {
+        let e = rain_map_exposure(in.world_position.xyz);
+        value = vec4<f32>(mix(value.rgb * 0.35, mix(vec3<f32>(0.22, 0.01, 0.0), vec3<f32>(0.0, 0.04, 0.22), e), 0.8), value.a);
+    }
+    return value;
 }
 }
