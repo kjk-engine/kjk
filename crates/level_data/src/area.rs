@@ -66,6 +66,9 @@ pub const PITCH_START: f32 = 90.0;
 /// plain jump without a crouch (decision D6).
 pub const HIGHEST_JUMP: f32 = 1.27;
 
+/// The default size and tile repeat of a newly created panel.
+pub const NEW_PANEL: ([f32; 3], f32) = ([2.0, 0.2, 3.0], 2.0);
+
 /// The least radius of an area's sun, in metres, as in the PR's
 /// `SunLight::LEAST_RADIUS`.
 pub const LEAST_SUN_RADIUS: f32 = 100.0;
@@ -290,6 +293,129 @@ impl BoxRole {
             BoxRole::Block => "block",
             BoxRole::Floor => "floor",
         }
+    }
+
+    /// Whether bodies and shots collide with this box.
+    pub fn is_solid(self) -> bool {
+        matches!(self, BoxRole::Solid | BoxRole::Walkable)
+    }
+
+    /// Whether this box's top joins the navigation mesh as walkable floor.
+    pub fn has_floor(self) -> bool {
+        matches!(self, BoxRole::Walkable | BoxRole::Floor)
+    }
+
+    /// Whether this box cuts away navigation faces underneath it.
+    pub fn cuts_nav(self) -> bool {
+        matches!(self, BoxRole::Block)
+    }
+}
+
+impl Prop {
+    /// A key without spaces that identifies this prop's model across sources.
+    pub fn key(&self) -> String {
+        match self.source {
+            Source::Ja => self.model.clone(),
+            Source::Kotor => format!("kotor:{}", self.model),
+        }
+    }
+
+    /// The solid box around a solid KOTOR prop in world space, or `None` for
+    /// a non-solid prop, a Jedi Academy prop, or one whose bounds are missing
+    /// or thinner than `SMALLEST_SIDE` on every axis. `sin_cos_deg` gives the
+    /// sine and cosine of an angle in degrees (use `collision::trig::sin_cos_deg`
+    /// in simulation code for cross-platform determinism).
+    pub fn solid_box_with(
+        &self,
+        sin_cos_deg: impl Fn(f32) -> (f32, f32),
+    ) -> Option<CollisionBox> {
+        if !self.solid || self.source != Source::Kotor {
+            return None;
+        }
+        let (low, high) = self.bounds?;
+        let sides = [0, 1, 2].map(|axis| (high[axis] - low[axis]) * self.scale);
+        if !sides.iter().any(|side| *side >= SMALLEST_SIDE) {
+            return None;
+        }
+        let size = sides.map(|side| side.max(SMALLEST_SIDE));
+        let local = [0, 1, 2].map(|axis| (low[axis] + high[axis]) * 0.5 * self.scale);
+        let (sin, cos) = sin_cos_deg(self.yaw);
+        let centre = [
+            self.position[0] + local[0] * cos - local[1] * sin,
+            self.position[1] + local[0] * sin + local[1] * cos,
+            self.position[2] + local[2],
+        ];
+        Some(CollisionBox {
+            name: self.name.clone(),
+            centre,
+            size,
+            yaw: self.yaw,
+            role: BoxRole::Solid,
+        })
+    }
+}
+
+impl Panel {
+    /// A key without spaces that identifies this panel's texture.
+    pub fn key(&self) -> String {
+        format!("panel:{}", self.texture)
+    }
+
+    /// `key` with the panel's size, tile repeat and offset. Two panels with
+    /// one shape key at one scale have the same mesh.
+    pub fn shape_key(&self) -> String {
+        format!(
+            "{}:{:?}x{:?}x{:?}:{:?}:{:?},{:?}",
+            self.key(),
+            self.size[0],
+            self.size[1],
+            self.size[2],
+            self.tile,
+            self.offset[0],
+            self.offset[1]
+        )
+    }
+
+    /// The solid box of a solid panel in world space, or `None` if not solid.
+    pub fn solid_box(&self) -> Option<CollisionBox> {
+        if !self.solid {
+            return None;
+        }
+        let sides = self.size.map(|side| side * self.scale);
+        if !sides.iter().any(|side| *side >= SMALLEST_SIDE) {
+            return None;
+        }
+        let size = sides.map(|side| side.max(SMALLEST_SIDE));
+        let centre = [
+            self.position[0],
+            self.position[1],
+            self.position[2] + size[2] * 0.5,
+        ];
+        Some(CollisionBox {
+            name: self.name.clone(),
+            centre,
+            size,
+            yaw: self.yaw,
+            role: BoxRole::Solid,
+        })
+    }
+}
+
+impl Effect {
+    /// The way this effect points, of length 1 (game space).
+    pub fn forward(&self) -> [f32; 3] {
+        let (yaw_sin, yaw_cos) = self.yaw.to_radians().sin_cos();
+        let (pitch_sin, pitch_cos) = self.pitch.to_radians().sin_cos();
+        [pitch_cos * yaw_cos, pitch_cos * yaw_sin, pitch_sin]
+    }
+
+    /// The name the game plays this effect by: its path without `effects/`
+    /// and `.efx` (such as `env/fire`).
+    pub fn played_name(&self) -> String {
+        let path = effect_path(&self.effect);
+        path.trim_start_matches("effects/")
+            .trim_end_matches(".efx")
+            .to_string()
     }
 }
 
@@ -1129,15 +1255,87 @@ impl AreaFile {
     /// `areas`, and `ja_assets` too when a prop or an effect comes from
     /// Jedi Academy.
     pub fn capabilities(&self) -> Vec<Capability> {
-        let ja = self.props.iter().any(|prop| prop.source == Source::Ja)
-            || self
-                .effects
-                .iter()
-                .any(|effect| effect.source == Source::Ja);
         let mut needs = vec![Capability::Areas];
-        if ja {
+        if self.has_ja_assets() {
             needs.push(Capability::JaAssets);
         }
         needs
+    }
+
+    /// Whether this area file uses any Jedi Academy prop or effect.
+    pub fn has_ja_assets(&self) -> bool {
+        self.props.iter().any(|prop| prop.source == Source::Ja)
+            || self
+                .effects
+                .iter()
+                .any(|effect| effect.source == Source::Ja)
+    }
+
+    /// Whether this area file adds lights or lamps, or turns off built-in
+    /// lights via `own_lights = true` (decision D23).
+    pub fn has_mod_lights(&self) -> bool {
+        !self.lights.is_empty() || !self.lamps.is_empty() || self.own_lights == Some(true)
+    }
+
+    /// Solid Jedi Academy props in this area file, whose collision meshes come
+    /// from the player's Jedi Academy install.
+    pub fn solid_ja_props(&self) -> impl Iterator<Item = &Prop> {
+        self.props
+            .iter()
+            .filter(|prop| prop.solid && prop.source == Source::Ja)
+    }
+
+    /// A digest of only the lighting fields of this area (`own_lights`,
+    /// `lights`, `lamps` and `sun`), or `None` when none of them is set.
+    /// Used by the fitted-light cache key (`fitted-lights-v3`) so a change to
+    /// boxes, props, effects, quests or scripts does not rebuild the grid.
+    pub fn lighting_digest(&self) -> Option<[u8; 32]> {
+        if self.own_lights.is_none()
+            && self.lights.is_empty()
+            && self.lamps.is_empty()
+            && self.sun.is_none()
+        {
+            return None;
+        }
+        let mut digest = Digest::new("kjk-level-data-area-lighting-v1");
+        digest.text(&self.module);
+        digest.flag(self.own_lights.is_some());
+        if let Some(own) = self.own_lights {
+            digest.flag(own);
+        }
+        digest.text("lights").count(self.lights.len());
+        for light in &self.lights {
+            digest
+                .text(&light.name)
+                .numbers(&light.at)
+                .numbers(&light.colour)
+                .number(light.radius)
+                .numbers(&light.aim)
+                .number(light.cone)
+                .numbers(&light.way)
+                .number(light.half)
+                .text(&light.texture);
+        }
+        digest.text("lamps").count(self.lamps.len());
+        for lamp in &self.lamps {
+            digest
+                .text(&lamp.name)
+                .text(&lamp.model)
+                .text(&lamp.mesh)
+                .text(lamp.on.word())
+                .numbers(&lamp.at)
+                .number(lamp.yaw)
+                .number(lamp.pitch)
+                .number(lamp.roll);
+        }
+        digest.flag(self.sun.is_some());
+        if let Some(sun) = &self.sun {
+            digest
+                .numbers(&sun.at)
+                .numbers(&sun.colour)
+                .number(sun.multiplier)
+                .number(sun.radius);
+        }
+        Some(digest.finish())
     }
 }
