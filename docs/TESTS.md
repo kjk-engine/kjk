@@ -149,7 +149,9 @@ folder 70 levels deep each end the walk of a mod folder with an error.
 `folder_and_archive_count_the_same_sim_files` checks that a mod folder and
 its packed archive count the same files as simulation files. A file of a
 simulation type outside `override/`, `modules/`, `lips/` and the mod's top
-folder does not count, and a `scripts/*.rhai` file does.
+folder does not count, and a `scripts/*.rhai` file does. The `override/` and
+`modules/` cases each produce a simulation overlay digest, while the other
+three leave it empty.
 `damaged_modules_from_archives_are_refused` damages a module in 4,000 seeded
 ways and checks that every damaged copy is refused or read with every
 resource inside its bytes. `damaged_modules_in_a_packed_mod_mount` mounts 128
@@ -178,7 +180,9 @@ that differs from the file's module, two entries of one light kind, and a
 newer schema version. A light with a radius that is not finite, a negative
 cone, a negative half or a negative colour is refused. So is a sun with a
 negative colour, a negative multiplier or a radius under 100 metres, and a
-light kind whose reach is not finite or whose colour is negative.
+light kind whose reach is not finite or whose colour is negative. A cut file
+whose `level` is `maps/.bsp` and a map's Jedi Academy room whose `ja_level`
+is not a `maps/*.bsp` path are also refused.
 `jumps_are_limited_only_upward` reads an area file with a jump link that
 rises 2 metres, rises 1 metre, falls half a metre and falls 6 metres. Only
 the jump that rises 2 metres is refused.
@@ -198,16 +202,22 @@ replaces a box by name, removes another box and the sun, keeps the earlier
 mod's prop and light, and inherits `own_lights`. The merge lists every entry
 it replaced or removed. The test also merges two light kinds files and two
 maps.
-`level_files_need_api_and_capabilities` runs `kjk mod check` on seven mods
-and checks the same mods packed, with `--features rig`. A mod with an area
-file and `capabilities.areas` passes. When the area file has only a light,
-the mod is client-only. When it also has a box, the mod changes the
-simulation. `kjk mod check` refuses a mod whose area
-file has no `capabilities.areas` in its `mod.toml`, and a mod whose area file
-has a Jedi Academy prop but no `capabilities.ja_assets`. It refuses a mod at
-`engine_api = "0.3"` that has an area file, and a mod at `engine_api = "0.3"`
-that declares `capabilities.areas`. It also refuses a file in `areas/` whose
-name does not end in `.toml`.
+`level_files_need_api_and_capabilities` runs `kjk mod check` on nineteen
+mods and checks the same mods packed, with `--features rig`. A mod with an
+area file and `capabilities.areas` passes. When the area file has only a
+light, the mod is client-only. When it also has a box, the mod changes the
+simulation. Mods with `lighting/kinds.toml` or `bakes/` need
+`capabilities.lighting` and are client-only. A map with only KOTOR rooms
+needs `capabilities.maps` and changes the simulation. A map with `ja_sky` or
+a Jedi Academy room needs both `capabilities.maps` and
+`capabilities.ja_assets`, and a Jedi Academy cut in `ja/cuts/` needs
+`capabilities.ja_assets` and changes the simulation. `kjk mod check` refuses
+each of those folders when its required capability is missing from
+`mod.toml`, and refuses an area file with a Jedi Academy prop when
+`capabilities.ja_assets` is missing. It also refuses a mod at
+`engine_api = "0.3"` that has an area file, a mod at `engine_api = "0.3"`
+that declares `capabilities.areas`, and a file in `areas/` whose name does
+not end in `.toml`.
 `engine_api_versions_compare_as_numbers` checks that `engine_api` 0.10 is
 newer than 0.4, and that text such as `0.4.1` or `0.x` is not a version.
 `mod_path_filter_names_what_is_not_part_of_a_mod` checks a table of paths

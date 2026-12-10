@@ -146,6 +146,11 @@ impl MapRoom {
                     "{owner}: its ja_level and ja_room must not be empty"
                 ));
             }
+            RoomSource::Ja { level, .. } if !crate::cut::is_level_path(level) => {
+                return Err(format!(
+                    "{owner}: its ja_level {level:?} is not a level's path, such as maps/t1_sour.bsp"
+                ));
+            }
             RoomSource::Ja { .. } => {}
         }
         finite(owner, "from", &self.from)?;

@@ -1089,29 +1089,38 @@ fn folder_and_archive_count_the_same_sim_files() {
     let manifest =
         record::ModManifest::from_toml(std::str::from_utf8(STUDIO_MOD).unwrap()).unwrap();
     let module = erf(ErfKind::Mod, &[("conv_a", ResType::DLG, b"conv")]);
-    let cases: [(&str, &str, &[u8], record::ModSimImpact); 5] = [
+    let cases: [(&str, &str, &[u8], record::ModSimImpact, bool); 5] = [
         (
             "outside",
             "extra/bleed_table.2da",
             b"2DA V2.0\n",
             ClientOnly,
+            false,
         ),
         (
             "texture",
             "override/custom_icon.tga",
             b"icon-bytes",
             ClientOnly,
+            false,
         ),
         (
             "override",
             "override/bleed_table.2da",
             b"2DA V2.0\n",
             SimAffecting,
+            true,
         ),
-        ("module", "modules/001ebo.mod", &module, SimAffecting),
-        ("rhai", "scripts/ai.rhai", b"fn tick() {}", SimAffecting),
+        ("module", "modules/001ebo.mod", &module, SimAffecting, true),
+        (
+            "rhai",
+            "scripts/ai.rhai",
+            b"fn tick() {}",
+            SimAffecting,
+            false,
+        ),
     ];
-    for (name, path, bytes, expected) in cases {
+    for (name, path, bytes, expected, in_overlay_digest) in cases {
         let files = [("mod.toml", STUDIO_MOD), (path, bytes)];
         let folder = scratch.folder(&format!("{name}-folder"), &files);
         let packed = scratch.archive(&format!("{name}-packed"), &files);
@@ -1136,6 +1145,11 @@ fn folder_and_archive_count_the_same_sim_files() {
                 .0));
         }
         assert_eq!(digests[0], digests[1], "{name}: the folder and the archive");
+        assert_eq!(
+            digests[0] != "none",
+            in_overlay_digest,
+            "{name}: simulation overlay digest"
+        );
     }
 }
 
@@ -1565,6 +1579,11 @@ const LEVEL_CASES: &[LevelCase] = &[
             ),
             ("entry_facing = 90.0", "entry_facing = inf", "finite"),
             ("ja_room = \"hangar\"", "", "either a model"),
+            (
+                "ja_level = \"maps/t1_sour.bsp\"",
+                "ja_level = \"not-a-bsp\"",
+                "is not a level's path",
+            ),
         ],
     },
     LevelCase {
@@ -1598,6 +1617,7 @@ const LEVEL_CASES: &[LevelCase] = &[
             (", [156.0, -95.0, 2.4]]", "]", "fewer than three points"),
             ("digest = \"2d71", "digest = \"zz71", "64 hexadecimal"),
             ("maps/t1_sour.bsp", "maps/t2_sour.bsp", "file name"),
+            ("maps/t1_sour.bsp", "maps/.bsp", "is not a level's path"),
         ],
     },
 ];
@@ -1859,12 +1879,62 @@ size = [2.0, 0.5, 2.0]
 yaw = 0.0
 "#;
 
+/// A new map with only a KOTOR room and no Jedi Academy sky.
+#[cfg(feature = "rig")]
+const KOTOR_MAP: &[u8] = br#"
+schema_version = 1
+module = "studio_map"
+title = "The Hidden Hangar"
+base = "danm13"
+entry = [0.0, 0.0, 0.0]
+entry_facing = 90.0
+
+[[room]]
+model = "m13aa_01a"
+from = [100.0, 50.0, 0.0]
+position = [0.0, 0.0, 0.0]
+"#;
+
+/// A new map with only a KOTOR room and a Jedi Academy sky.
+#[cfg(feature = "rig")]
+const JA_SKY_MAP: &[u8] = br#"
+schema_version = 1
+module = "studio_map"
+title = "The Hidden Hangar"
+base = "danm13"
+entry = [0.0, 0.0, 0.0]
+entry_facing = 90.0
+ja_sky = "textures/skies/hoth"
+
+[[room]]
+model = "m13aa_01a"
+from = [100.0, 50.0, 0.0]
+position = [0.0, 0.0, 0.0]
+"#;
+
+/// A new map with a Jedi Academy room and no sky.
+#[cfg(feature = "rig")]
+const JA_ROOM_MAP: &[u8] = br#"
+schema_version = 1
+module = "studio_map"
+title = "The Hidden Hangar"
+base = "danm13"
+entry = [0.0, 0.0, 0.0]
+entry_facing = 90.0
+
+[[room]]
+ja_level = "maps/t1_sour.bsp"
+ja_room = "hangar"
+from = [0.0, 0.0, 0.0]
+position = [20.0, 0.0, 0.0]
+"#;
+
 /// How `kjk mod check` ends for a mod: it passes and reports the mod as
-/// `sim_affecting` or `client_only`, or it refuses the mod with an error
-/// that contains the text.
+/// `sim_affecting` or `client_only` with the expected `level_capabilities`,
+/// or it refuses the mod with an error that contains the text.
 #[cfg(feature = "rig")]
 enum Outcome {
-    Passes(&'static str),
+    Passes(&'static str, &'static [&'static str]),
     Refused(&'static str),
 }
 
@@ -1885,13 +1955,13 @@ const CAPABILITY_CASES: &[CapabilityCase] = &[
         api: "0.4",
         capabilities: "areas = true",
         files: &[("areas/001ebo.toml", LIGHT_AREA)],
-        outcome: Outcome::Passes("client_only"),
+        outcome: Outcome::Passes("client_only", &["areas"]),
     },
     CapabilityCase {
         api: "0.4",
         capabilities: "areas = true",
         files: &[("areas/001ebo.toml", BOX_AREA)],
-        outcome: Outcome::Passes("sim_affecting"),
+        outcome: Outcome::Passes("sim_affecting", &["areas"]),
     },
     CapabilityCase {
         api: "0.4",
@@ -1923,14 +1993,87 @@ const CAPABILITY_CASES: &[CapabilityCase] = &[
         files: &[("areas/notes.txt", b"notes")],
         outcome: Outcome::Refused("the areas/ folder holds only <module>.toml files"),
     },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "lighting = true",
+        files: &[("lighting/kinds.toml", KINDS_FILE.as_bytes())],
+        outcome: Outcome::Passes("client_only", &["lighting"]),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "",
+        files: &[("lighting/kinds.toml", KINDS_FILE.as_bytes())],
+        outcome: Outcome::Refused("need the capabilities lighting"),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "lighting = true",
+        files: &[("bakes/001ebo/fill.txt", b"1\n")],
+        outcome: Outcome::Passes("client_only", &["lighting"]),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "",
+        files: &[("bakes/001ebo/fill.txt", b"1\n")],
+        outcome: Outcome::Refused("need the capabilities lighting"),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "maps = true",
+        files: &[("maps/studio_map.toml", KOTOR_MAP)],
+        outcome: Outcome::Passes("sim_affecting", &["maps"]),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "",
+        files: &[("maps/studio_map.toml", KOTOR_MAP)],
+        outcome: Outcome::Refused("need the capabilities maps"),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "maps = true\nja_assets = true",
+        files: &[("maps/studio_map.toml", JA_SKY_MAP)],
+        outcome: Outcome::Passes("sim_affecting", &["maps", "ja_assets"]),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "maps = true",
+        files: &[("maps/studio_map.toml", JA_SKY_MAP)],
+        outcome: Outcome::Refused("need the capabilities ja_assets"),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "maps = true\nja_assets = true",
+        files: &[("maps/studio_map.toml", JA_ROOM_MAP)],
+        outcome: Outcome::Passes("sim_affecting", &["maps", "ja_assets"]),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "maps = true",
+        files: &[("maps/studio_map.toml", JA_ROOM_MAP)],
+        outcome: Outcome::Refused("need the capabilities ja_assets"),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "ja_assets = true",
+        files: &[("ja/cuts/t1_sour.toml", CUT_FILE.as_bytes())],
+        outcome: Outcome::Passes("sim_affecting", &["ja_assets"]),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "",
+        files: &[("ja/cuts/t1_sour.toml", CUT_FILE.as_bytes())],
+        outcome: Outcome::Refused("need the capabilities ja_assets"),
+    },
 ];
 
 /// `kjk mod check` and the game refuse a mod whose level files need an
 /// engine API or a capability the mod does not ask for, and a mod below
 /// engine API 0.4 that declares a level capability. An area file with only
-/// a light leaves the mod client-only, and one with a box makes it change
-/// the simulation. The check of a folder and of the same mod packed come
-/// out the same.
+/// a light, a `lighting/kinds.toml` file, or a bake leaves the mod
+/// client-only. An area file with a box, a map, or a Jedi Academy cut makes
+/// it change the simulation. The check of a folder and of the same mod
+/// packed come out the same.
 #[cfg(feature = "rig")]
 #[test]
 fn level_files_need_api_and_capabilities() {
@@ -1952,11 +2095,15 @@ fn level_files_need_api_and_capabilities() {
             Ok(record::classify_mod_sim_impact(&manifest, &archive, None))
         });
         match case.outcome {
-            Outcome::Passes(impact) => {
+            Outcome::Passes(impact, capabilities) => {
                 assert_eq!(report["status"], "ok", "case {n}: {report}");
                 assert_eq!(report["sim_impact"], impact, "case {n}: {report}");
                 assert_eq!(report["level_files"], case.files.len(), "case {n}");
-                assert_eq!(report["level_capabilities"], serde_json::json!(["areas"]));
+                assert_eq!(
+                    report["level_capabilities"],
+                    serde_json::json!(capabilities),
+                    "case {n}: {report}"
+                );
                 let packed = packed.expect("the packed mod passes too");
                 assert_eq!(serde_json::json!(packed), impact, "case {n}");
             }

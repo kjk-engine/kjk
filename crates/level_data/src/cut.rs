@@ -57,6 +57,16 @@ pub struct CutFile {
     pub cuts: Vec<Cut>,
 }
 
+/// Whether `level` is the path of a Jedi Academy level: `maps/`, a name,
+/// and `.bsp`, such as `maps/t1_sour.bsp` or `maps/mp/ffa3.bsp`. Every
+/// folder of the name has a name too.
+pub fn is_level_path(level: &str) -> bool {
+    let name = level
+        .strip_prefix("maps/")
+        .and_then(|rest| rest.strip_suffix(".bsp"));
+    name.is_some_and(|name| name.split('/').all(|part| !part.is_empty()))
+}
+
 /// The name of the file that keeps `level`'s cut, without `.toml`. It is
 /// the level's path without `maps/` and `.bsp`, with `/`, `\` and `:` made
 /// `-`, so no level names a file outside `ja/cuts/`.
@@ -131,7 +141,7 @@ impl CutFile {
     /// Refuses a bad value, two rooms with one name, a cut of a room that
     /// is not listed, and a shape of fewer than three points.
     pub fn check(&self) -> Result<(), String> {
-        if !self.level.starts_with("maps/") || !self.level.ends_with(".bsp") {
+        if !is_level_path(&self.level) {
             return Err(format!(
                 "the cut's level {:?} is not a level's path, such as maps/t1_sour.bsp",
                 self.level
