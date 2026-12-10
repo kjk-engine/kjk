@@ -88,8 +88,9 @@ changed. It holds these fields:
 - `trying` names the script being tried while a try runs, and is null
   otherwise. A try takes a few seconds, most of them to load the level.
 - `recovery_found` is true while the editor offers work that an editor
-  that did not close left. `recover` takes it and `recover discard`
-  removes it. Leave that choice to the person.
+  that did not close left. The person chooses in the editor's window
+  whether to take that work or to discard it. The link refuses `recover`
+  and `recover discard`.
 - `lights_own` is true when the level's lights and lamps placed by hand
   are the project's, and false while they are the ones kjk's light
   data holds. `kinds_own` names each kind of fitting the project
@@ -129,6 +130,27 @@ made after `ok`: a conversation's `say` answers `ok: line 3`, the number
 of the line it added. The person sees each answer among the editor's
 messages too. A `ui` command is answered the same way: `ok` when the
 window took it, and the reason when its words are none of the window's.
+
+The link runs only the lines written while it is on. When the person turns
+the link on, the editor renames an `inbox.txt` that is already there to
+`inbox-old.txt`, and the lines in it do not run. Answer number 0 in
+`answers` then says so. An editor that starts again to open another level
+is the exception. It runs the lines written while it started again, so an
+agent can send the next commands as soon as `module` in `live.json` names
+the new level.
+
+The link refuses a few commands, because each of them decides something
+for the person.
+
+- `ui confirm save`, `ui confirm discard` and `ui confirm cancel` answer
+  the editor's Save changes prompt. The person answers that prompt in the
+  editor's window. `ui quit`, `ui file open`, `ui file level` and
+  `ui file new` still work, and the editor asks the person first when the
+  project has unsaved changes.
+- `recover` and `recover discard` take or discard a recovery copy.
+- `keys set`, `keys clear` and `keys reset` change the keyboard shortcuts,
+  which are saved for the person. `keys` alone, which lists them, still
+  works.
 
 A line is one of these.
 
@@ -345,13 +367,20 @@ begins with `if_has_item` shows only what happens without the item.
 - `export` saves, then writes the project as a mod of the game to a
   folder. It replaces the export made there before. Send it when the
   person asks for the mod.
-- A command sent through the link reads and writes files only in two
-  places: kjk's own folder, which holds this link's folder, the projects
-  and the exports, and the project's folder. `copy to FILE`,
-  `paste from FILE`, `script text NAME FILE`, `export FOLDER` and
-  `light view baked FOLDER` answer with a refusal for a path anywhere
-  else. A way out through `..` or a link is refused too. Use this link's
-  folder for files of your own.
+- A command sent through the link reads and writes files only in the
+  folders it needs. A path anywhere else is refused. A way out through
+  `..` or a symbolic link is refused too.
+  - `copy to FILE` writes only in this link's folder.
+  - `paste from FILE` and `script text NAME FILE` read from this link's
+    folder or the project's folder.
+  - `export FOLDER` writes only into a folder inside `exports` in kjk's
+    own folder. It is refused for the `exports` folder itself, which
+    holds the other exports. `export` without a folder writes to
+    `exports/PROJECT`, as before.
+  - `light view baked FOLDER` shows a bake from the project's folder, the
+    folder the editor bakes in, or this link's folder.
+
+  Use this link's folder for files of your own.
 - `play`, `walk`, `audit` and `bake` save first, then start another
   program. `script try` and `script debug` save first too. A bake, an
   audit or a try still running when the editor closes is stopped with

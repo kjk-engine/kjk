@@ -16,6 +16,7 @@
 //! area's collision (`active::added`).
 
 pub mod active;
+pub mod agent_link;
 pub mod area;
 pub mod blocks;
 pub mod checks;
@@ -139,7 +140,7 @@ pub fn one_file(name: &str) -> bool {
 /// exists is resolved by the system. What comes after that part is new, and
 /// must be plain names: a `..` there is refused, since nothing says where
 /// it would lead once the folders before it exist.
-fn resolved(path: &std::path::Path) -> Result<PathBuf, String> {
+pub(crate) fn resolved(path: &std::path::Path) -> Result<PathBuf, String> {
     let odd = || format!("Invalid path: {}", path.display());
     let whole = std::path::absolute(path).map_err(|_| odd())?;
     let mut exists = whole.as_path();
@@ -159,9 +160,9 @@ fn resolved(path: &std::path::Path) -> Result<PathBuf, String> {
 /// lead out of the roots.
 ///
 /// The editor's agent link takes paths in its commands (`copy to`, `export`
-/// and others). It keeps them to kjk's own folder and the project's with
-/// this, so a line an agent was talked into sending cannot write over a
-/// file of the person's elsewhere.
+/// and others). It keeps each command's paths to the folders that command
+/// needs with this (`agent_link::check`), so a line an agent was talked
+/// into sending cannot write over a file of the person's elsewhere.
 pub fn inside(path: &std::path::Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
     let found = resolved(path)?;
     let within = (roots.iter())

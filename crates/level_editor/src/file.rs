@@ -450,14 +450,23 @@ pub(crate) fn leave(
         } else {
             let me = std::env::current_exe().map_err(|error| error.to_string());
             // The agent link stays as it is here: on in the editor that
-            // takes over when it is on in this one.
+            // takes over when it is on in this one. That editor runs the
+            // lines an agent sent meanwhile. Without a link, both variables
+            // are taken out, so the new editor does not inherit them from
+            // the editor that started this one.
             let link = crate::agent::carried(ui_state.link_on());
             if let Err(why) = me.and_then(|me| {
                 let mut start = std::process::Command::new(me);
                 start.args(args);
                 match &link {
-                    Some(name) => start.env(crate::agent::VAR, name),
-                    None => start.env_remove(crate::agent::VAR),
+                    Some(name) => {
+                        start.env(crate::agent::VAR, name);
+                        start.env(crate::agent::KEEP_INBOX, "1")
+                    }
+                    None => {
+                        start.env_remove(crate::agent::VAR);
+                        start.env_remove(crate::agent::KEEP_INBOX)
+                    }
                 };
                 start.spawn().map_err(|error| error.to_string())
             }) {

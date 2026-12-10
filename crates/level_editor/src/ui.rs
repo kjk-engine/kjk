@@ -331,7 +331,10 @@ impl Default for UiState {
                 // `1` turns it on. Any other name turns it on with a
                 // folder of that name (`agent::Link::folder`).
                 .is_ok_and(|on| !on.is_empty() && on != "0")
-                .then(crate::agent::Link::open)
+                .then(|| {
+                    let keep = std::env::var_os(crate::agent::KEEP_INBOX).is_some();
+                    crate::agent::Link::open(keep)
+                })
                 .and_then(Result::ok),
             copy_asked: false,
             breakpoints: BTreeMap::new(),
@@ -1240,7 +1243,7 @@ pub(crate) fn ui_command(
         }
         ["link", "off"] => ui.link = None,
         ["link", "on"] => {
-            let link = crate::agent::Link::open()
+            let link = crate::agent::Link::open(false)
                 .map_err(|why| format!("the agent link did not open: {why}"))?;
             ui.link = Some(link);
         }
@@ -1827,7 +1830,7 @@ fn agent_link_box(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiS
         .changed()
     {
         ui_state.link = if on {
-            match crate::agent::Link::open() {
+            match crate::agent::Link::open(false) {
                 Ok(link) => {
                     state.say(format!("agent link on: {}", link.folder.display()));
                     Some(link)

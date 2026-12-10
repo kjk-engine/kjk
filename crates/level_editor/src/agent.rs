@@ -32,6 +32,12 @@ use crate::state::{self, EditorState};
 /// turns it on with a folder of its own (any other name, `Link::folder`).
 pub const VAR: &str = "KJK_EDITOR_LINK";
 
+/// The variable that an editor sets for the editor it starts to open
+/// another level, when its link is on. The new editor then runs the lines
+/// that wait in the inbox (`Link::open`), because an agent may have sent
+/// them for the new level while the editor started again.
+pub const KEEP_INBOX: &str = "KJK_EDITOR_LINK_KEEP_INBOX";
+
 /// What an editor this one starts is given as `VAR`, so its link is as
 /// this one's is: on with the same folder (`on`), or off (`None`). A link
 /// ticked in the toolbar would otherwise end when the editor starts again
@@ -227,17 +233,30 @@ impl Link {
     }
 
     /// Turns the link on: its folder made, with the README for agents.
-    pub fn open() -> Result<Link, String> {
+    ///
+    /// The lines written to `inbox.txt` while the link was off do not run
+    /// (`level_edit::agent_link::set_aside`), unless `keep_inbox` is true.
+    /// Answer number 0 says that they were set aside. Only an editor that
+    /// another editor started to open a level keeps them (`KEEP_INBOX`).
+    pub fn open(keep_inbox: bool) -> Result<Link, String> {
         let folder = Link::folder().ok_or("kjk's folder is not known (set KJK_HOME)")?;
         std::fs::create_dir_all(&folder)
             .map_err(|error| format!("{}: {error}", folder.display()))?;
         std::fs::write(folder.join("README.md"), readme())
             .map_err(|error| format!("{}: {error}", folder.display()))?;
+        let mut answers = VecDeque::new();
+        if level_edit::agent_link::set_aside(&folder, keep_inbox)? {
+            answers.push_back((
+                0,
+                "inbox.txt".to_string(),
+                level_edit::agent_link::SET_ASIDE.to_string(),
+            ));
+        }
         Ok(Link {
             folder,
             written: String::new(),
             last: Instant::now() - EVERY,
-            answers: VecDeque::new(),
+            answers,
             answered: 0,
             batch: None,
             stopped: None,
@@ -323,6 +342,14 @@ impl Link {
                 // `add` that failed would tag what was selected before).
                 _ if self.batch.is_some() && self.stopped.is_some() => {
                     "skipped: an earlier command of this batch was refused".to_string()
+                }
+                // The commands that decide for the person
+                // (`level_edit::agent_link::refusal`).
+                words if let Some(why) = level_edit::agent_link::refusal(words) => {
+                    if self.batch.is_some() {
+                        self.stopped = Some(line.to_string());
+                    }
+                    why.to_string()
                 }
                 ["catalog"] => match self.write_catalog(state) {
                     Ok(count) => format!("ok: {count} names listed in catalog.json"),

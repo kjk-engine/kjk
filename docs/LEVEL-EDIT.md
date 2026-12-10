@@ -1749,6 +1749,14 @@ folder can send the editor commands. The editor saves only on
 `save`, and every change an agent makes can be undone as any other.
 `level_editor::agent` does the work.
 
+The link leaves some choices to you. An agent cannot answer the Save
+changes prompt, take or discard a recovery copy, or change the keyboard
+shortcuts. A command from the link reads and writes files only in the
+folders that command needs, which `docs/LEVEL-EDIT-AGENT.md` lists. Lines
+written to `inbox.txt` while the link is off do not run when you turn it
+on. The editor moves them to `inbox-old.txt`. `level_edit::agent_link`
+holds these rules.
+
 ## The editor's window
 
 - **The menu bar**, along the top, has the File, Edit, View, Lighting,

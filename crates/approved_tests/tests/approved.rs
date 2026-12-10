@@ -11681,6 +11681,141 @@ fn level_edit_file_names() {
     eprintln!("a project's file names no file outside its folder");
 }
 
+/// What the level editor's agent link may do (`level_edit::agent_link`,
+/// proposed 2026-12-10, awaiting approval), in folders the test makes. The
+/// link refuses the commands that decide for the person, keeps each
+/// command's paths to the folders of its use, and sets aside the lines
+/// written while it was off. No installs.
+#[test]
+fn agent_link_limits() {
+    use level_edit::agent_link::{self, Folders, Use};
+    use std::path::PathBuf;
+
+    // Each line, and whether the link refuses it.
+    let lines = [
+        ("ui confirm save", true),
+        ("ui confirm discard", true),
+        ("ui confirm cancel", true),
+        ("recover", true),
+        ("recover discard", true),
+        ("keys set undo ctrl+z", true),
+        ("keys clear undo", true),
+        ("keys reset", true),
+        ("keys reset undo", true),
+        ("ui quit", false),
+        ("ui file open", false),
+        ("ui file level danm14aa", false),
+        ("ui file new yard", false),
+        ("ui keys", false),
+        ("recover write", false),
+        ("keys", false),
+        ("bake drop", false),
+        ("play lighting", false),
+        ("select MetalBox", false),
+    ];
+    for (line, refused) in lines {
+        let words: Vec<&str> = line.split(' ').collect();
+        assert_eq!(agent_link::refusal(&words).is_some(), refused, "{line}");
+    }
+
+    let root = std::env::temp_dir().join(format!("kjk-agent-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let home = root.join("kjk");
+    let link = home.join("editor-link");
+    let project = home.join("projects").join("yard");
+    let exports = home.join("exports");
+    let bakes = root.join("checkout").join("target").join("light-kinds");
+    for folder in [&link, &project, &exports.join("yard"), &bakes] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let folders = Folders {
+        link: Some(link.clone()),
+        project: Some(project.clone()),
+        exports: Some(exports.clone()),
+        bakes: Some(bakes.clone()),
+    };
+    // Each use, the paths it may use, and the paths it may not.
+    let uses: [(Use, Vec<PathBuf>, Vec<PathBuf>); 4] = [
+        (
+            Use::Write,
+            vec![link.join("clip.txt"), link.join("new").join("clip.txt")],
+            vec![
+                project.join("clip.txt"),
+                home.join("settings.json"),
+                exports.join("yard").join("clip.txt"),
+                link.join("..").join("settings.json"),
+            ],
+        ),
+        (
+            Use::Read,
+            vec![link.join("clip.txt"), project.join("lines.txt")],
+            vec![
+                home.join("settings.json"),
+                home.join("projects").join("other").join("a.nss"),
+                home.join("saves").join("000001").join("savegame.sav"),
+            ],
+        ),
+        (
+            Use::Export,
+            vec![exports.join("yard"), exports.join("new").join("deep")],
+            vec![
+                exports.clone(),
+                exports.join("yard").join(".."),
+                home.clone(),
+                link.join("mod"),
+                project.clone(),
+            ],
+        ),
+        (
+            Use::Bake,
+            vec![
+                project.join("bake"),
+                bakes.join("game").join("b"),
+                link.join("b"),
+            ],
+            vec![home.join("light-kinds"), home.join("saves")],
+        ),
+    ];
+    for (of, allowed, refused) in uses {
+        for path in allowed {
+            let checked = agent_link::check(&path, of, &folders);
+            assert!(checked.is_ok(), "{of:?} {}: {checked:?}", path.display());
+        }
+        for path in refused {
+            let checked = agent_link::check(&path, of, &folders);
+            let why = checked.expect_err(&format!("{of:?} {}", path.display()));
+            assert!(
+                why.contains("outside the folders the agent link may use"),
+                "{why}"
+            );
+        }
+    }
+    // A folder that is not known allows no path.
+    let unknown = Folders::default();
+    assert!(agent_link::check(&link.join("clip.txt"), Use::Write, &unknown).is_err());
+
+    // Lines written while the link was off are set aside, in place of the
+    // older ones, and a leftover `inbox.taken` is removed.
+    let file = |name: &str| link.join(name);
+    std::fs::write(file("inbox.txt"), "ui quit\n").unwrap();
+    std::fs::write(file("inbox.taken"), "select MetalBox\n").unwrap();
+    std::fs::write(file("inbox-old.txt"), "older\n").unwrap();
+    assert_eq!(agent_link::set_aside(&link, false), Ok(true));
+    assert!(!file("inbox.txt").exists() && !file("inbox.taken").exists());
+    assert_eq!(
+        std::fs::read_to_string(file("inbox-old.txt")).unwrap(),
+        "ui quit\n"
+    );
+    assert_eq!(agent_link::set_aside(&link, false), Ok(false));
+    // An editor that started again to open a level keeps its inbox.
+    std::fs::write(file("inbox.txt"), "select MetalBox\n").unwrap();
+    std::fs::write(file("inbox.taken"), "ui quit\n").unwrap();
+    assert_eq!(agent_link::set_aside(&link, true), Ok(false));
+    assert!(file("inbox.txt").exists() && !file("inbox.taken").exists());
+    let _ = std::fs::remove_dir_all(&root);
+    eprintln!("the agent link refuses what the person decides, and paths outside its folders");
+}
+
 /// A new map in the level editor (`level_edit::map`, proposed 2026-11-20,
 /// awaiting approval), on rooms and an area the test makes. A walkmesh
 /// writes back to the same reading, and moved, its vertices, planes and

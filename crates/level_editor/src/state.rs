@@ -21,7 +21,7 @@ use console::DumpFacts;
 use fmt_odyssey::ResType;
 use level_edit::editor::{ADDABLE, EDITABLE};
 use level_edit::{
-    BoxRole, Change, CollisionBox, Edit, Editor, Entry, Kind, Prop, PropKind, Target,
+    BoxRole, Change, CollisionBox, Edit, Editor, Entry, Kind, Prop, PropKind, Target, agent_link,
 };
 use vfs::Game;
 use vfs::resolver::{Layer, Location, Rank, Resolver};
@@ -3267,7 +3267,7 @@ fn command_words(
                     .ok_or("kjk's folder is not known: name a folder to export to")?
                     .join("exports")
                     .join(&project.name),
-                words => link_path(state, &words.join(" "))?,
+                words => link_path(state, &words.join(" "), agent_link::Use::Export)?,
             };
             let needs = crate::elsewhere::needs(state);
             let exported = level_edit::mods::export(project, &to, &needs)?;
@@ -3367,13 +3367,13 @@ fn command_words(
             state.copied = Some(copy_text(state)?);
         }
         ["copy", "to", path @ ..] => {
-            let path = link_path(state, &path.join(" "))?;
+            let path = link_path(state, &path.join(" "), agent_link::Use::Write)?;
             std::fs::write(&path, copy_text(state)?)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             state.say(format!("Copied to {}.", path.display()));
         }
         ["paste", "from", path @ ..] => {
-            let path = link_path(state, &path.join(" "))?;
+            let path = link_path(state, &path.join(" "), agent_link::Use::Read)?;
             let text = std::fs::read_to_string(&path)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             paste(state, &text, cameras)?;
@@ -3807,7 +3807,7 @@ fn command_words(
             // several words. Only a path of one word was taken, and a
             // longer one was passed over without a word.
             if !rest.is_empty() {
-                state.bake = Some(link_path(state, &rest.join(" "))?);
+                state.bake = Some(link_path(state, &rest.join(" "), agent_link::Use::Bake)?);
             } else if state.light_view == Mode::Baked && state.bake.is_none() {
                 state.bake = state.setup.bakes.first().cloned();
                 if state.bake.is_none() {
@@ -4057,7 +4057,7 @@ fn command_words(
         // it as `?`.
         ["script", "text", name, path @ ..] if !path.is_empty() => {
             let name = name.to_ascii_lowercase();
-            let path = link_path(state, &path.join(" "))?;
+            let path = link_path(state, &path.join(" "), agent_link::Use::Read)?;
             let bytes =
                 std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
             let text = match String::from_utf8(bytes) {
@@ -7144,26 +7144,25 @@ fn publish_rules(state: &mut EditorState) -> Result<(), String> {
 /// The file or folder `path` that a command names, as the command may use
 /// it. A command from the window or the command line is the person's own,
 /// and uses any path. A command that came through the agent link
-/// (`EditorState::from_link`) uses a path only in kjk's own folder, which
-/// holds the link's folder, the projects and the exports, or in the
-/// project's folder (`level_edit::inside`). An agent reads text other
-/// people wrote (a mod's files, a project's conversations), and a line it
-/// was talked into sending must not write over a file of the person's.
-fn link_path(state: &EditorState, path: &str) -> Result<PathBuf, String> {
+/// (`EditorState::from_link`) uses a path only in the folders of its use
+/// `of` (`level_edit::agent_link::check`). An agent reads text other people
+/// wrote (a mod's files, a project's conversations), and a line it was
+/// talked into sending must not write over a file of the person's.
+fn link_path(state: &EditorState, path: &str, of: agent_link::Use) -> Result<PathBuf, String> {
     if !state.from_link {
         return Ok(PathBuf::from(path));
     }
-    let mut roots = vec![state.editor.project.folder.clone()];
-    roots.extend(store::kjk_folder(|var| std::env::var(var).ok()));
+    let folders = agent_link::Folders {
+        link: crate::agent::Link::folder(),
+        project: Some(state.editor.project.folder.clone()),
+        exports: store::kjk_folder(|var| std::env::var(var).ok())
+            .map(|folder| folder.join("exports")),
+        bakes: crate::light_kinds_of(&state.setup.program),
+    };
     // The path is used as it was given once it is known to lie inside:
     // the resolved one is the system's own long spelling of it.
-    match level_edit::inside(std::path::Path::new(path), &roots) {
-        Ok(_) => Ok(PathBuf::from(path)),
-        Err(_) => Err(format!(
-            "Path {path} is outside kjk's folder and the project folder. The agent link can only \
-             read and write files there."
-        )),
-    }
+    agent_link::check(std::path::Path::new(path), of, &folders)?;
+    Ok(PathBuf::from(path))
 }
 
 /// `edit` commands from `--cmds`, in order.
