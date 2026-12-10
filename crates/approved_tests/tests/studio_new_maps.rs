@@ -172,6 +172,22 @@ fn minimal_tlk() -> Vec<u8> {
     .expect("minimal tlk writes")
 }
 
+/// Writes a minimal valid empty `global.jrl`.
+fn minimal_jrl() -> Vec<u8> {
+    use fmt_odyssey::gff::{GffField, GffStruct, GffValue};
+    Gff {
+        file_type: *b"JRL ",
+        root: GffStruct {
+            id: u32::MAX,
+            fields: vec![GffField {
+                label: b"Categories".to_vec(),
+                value: GffValue::List(Vec::new()),
+            }],
+        },
+    }
+    .write()
+}
+
 /// Builds a synthetic KOTOR install on disk whose stock `patch.erf` holds two
 /// rooms (`m13aa_01a` at z = 1.0 and `m13aa_02a` at z = 2.0) and their
 /// lightmaps (`m13aa_01a_lm0`, `m13aa_02a_lm0`), plus a stock module
@@ -196,6 +212,7 @@ fn synthetic_kotor_install(scratch: &Scratch, name: &str, game: Game) -> PathBuf
             ("m13aa_02a".to_string(), ResType::MDX, mdx2),
             ("m13aa_02a".to_string(), ResType::WOK, wok2),
             ("m13aa_02a_lm0".to_string(), ResType::TGA, lm2),
+            ("global".to_string(), ResType::JRL, minimal_jrl()),
         ],
     )
     .expect("patch.erf writes");
@@ -1504,4 +1521,967 @@ fn combined_kotor_and_ja_map_on_real_installs() {
     assert!(mod_res_2.read("real_combo_02", ResType::MDL).is_some());
     assert_eq!(p2.stats().cache_hits, 2);
     assert_eq!(p2.stats().cache_misses, 0);
+}
+
+#[cfg(feature = "rig")]
+mod rig_wiring {
+    use super::*;
+    use std::process::ExitCode;
+
+    use approved_tests::studio_fixture::{DemoModSpec, write_demo_mod_folder};
+    use kjk::cli_mod::{OutputFormat, exec_check_with_discovery};
+    use kjk::cli_mod_pkg::{PackCompression, exec_pack_with_discovery, exec_verify};
+    use kjk_game::installs::open_with_profile_in_store_with_ja;
+    use kjk_game::profile::LoadedProfile;
+    use vfs::Discovery;
+
+    fn fake_install(game: Game, root: PathBuf) -> vfs::Install {
+        vfs::Install {
+            game,
+            root: root.clone(),
+            data_root: root,
+            source: vfs::Source::Env(game.env_var()),
+            store: vfs::Store::Unknown,
+            markers: Vec::new(),
+            workshop: false,
+            ja_mod: None,
+        }
+    }
+
+    fn discovery_with(installs: Vec<vfs::Install>) -> Discovery {
+        Discovery {
+            installs,
+            refusals: Vec::new(),
+        }
+    }
+
+    fn profile_for(game: Game, name: &str, layers: &[(&str, LayerKind, PathBuf)]) -> Profile {
+        let mut all = vec![ProfileLayer {
+            name: "base".into(),
+            kind: LayerKind::Install,
+            enabled: true,
+            path: None,
+            namespace: None,
+        }];
+        for (layer_name, kind, path) in layers {
+            all.push(ProfileLayer {
+                name: (*layer_name).to_string(),
+                kind: *kind,
+                enabled: true,
+                path: Some(path.clone()),
+                namespace: None,
+            });
+        }
+        Profile {
+            schema_version: 1,
+            name: name.to_string(),
+            game,
+            rules_override: None,
+            layers: all,
+        }
+    }
+
+    fn synthetic_ja_root_with_sky(scratch: &Scratch, name: &str, bsp: &[u8]) -> PathBuf {
+        let shader = "textures/test/wall\n{\n  {\n    map textures/test/wall.tga\n  }\n}\n";
+        let wall = solid_tga(4, 4, [150, 130, 110, 255]);
+        let mut owned: Vec<(String, Vec<u8>)> = vec![
+            ("base/maps/test_wall.bsp".to_string(), bsp.to_vec()),
+            (
+                "base/shaders/test.shader".to_string(),
+                shader.as_bytes().to_vec(),
+            ),
+            ("base/textures/test/wall.tga".to_string(), wall),
+        ];
+        for (idx, side) in asset_ja::sky::SIDES.iter().enumerate() {
+            owned.push((
+                format!("base/textures/skies/testsky_{side}.tga"),
+                solid_tga(4, 4, [40 + idx as u8 * 20, 90, 170, 255]),
+            ));
+        }
+        let refs: Vec<(&str, &[u8])> = owned
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+            .collect();
+        scratch.folder(name, &refs)
+    }
+
+    /// A new map with KOTOR and Jedi Academy rooms loaded from a mod folder and
+    /// from the same mod packed into a `.kjkmod` archive produces identical
+    /// files, `sim_profile_digest`, sky boxes, bakes and quests, and records
+    /// map/cut clashes across two mods in `LevelData::changes`.
+    #[test]
+    fn new_map_folder_and_packed_archive_match_in_install() {
+        let scratch = Scratch::new("folder-vs-packed");
+        let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
+        let bsp = synthetic_ja_bsp("textures/test/wall", 0.0);
+        let ja_root = synthetic_ja_root_with_sky(&scratch, "ja", &bsp);
+        let ja_inst = fake_install(Game::JediAcademy, ja_root);
+        let discovery = discovery_with(vec![fake_install(Game::Kotor1, k1_root), ja_inst.clone()]);
+
+        let mod_dir = scratch.path().join("studio-demo");
+        write_demo_mod_folder(
+            &mod_dir,
+            &DemoModSpec {
+                mod_id: "studio-demo",
+                game: Game::Kotor1,
+                module: "studio_demo",
+                base_module: "danm13",
+                kotor_room_model: "m13aa_01a",
+                kotor_room_from: [0.0, 0.0, 0.0],
+                ja_level: "maps/test_wall.bsp",
+                ja_bsp_bytes: &bsp,
+                ja_room_name: "hall",
+                ja_cut_center: [0.0, 0.0, 0.0],
+                ja_sky: Some("textures/skies/testsky"),
+                quest_tag: "DEMO_QUEST",
+                quest_title: "Demo Quest",
+                are_bytes: None,
+                git_bytes: None,
+            },
+        );
+
+        let archive_path = scratch.path().join("studio-demo.kjkmod");
+        let (pack_code, pack_out) = exec_pack_with_discovery(
+            &mod_dir,
+            Some(&archive_path),
+            PackCompression::Store,
+            None,
+            OutputFormat::Json,
+            &discovery,
+        );
+        assert_eq!(pack_code, ExitCode::SUCCESS, "pack failed: {pack_out}");
+
+        let (verify_code, verify_out) =
+            exec_verify(&archive_path, None, None, false, OutputFormat::Json);
+        assert_eq!(
+            verify_code,
+            ExitCode::SUCCESS,
+            "verify failed: {verify_out}"
+        );
+
+        let folder_loaded = LoadedProfile::from_profile(
+            profile_for(
+                Game::Kotor1,
+                "folder",
+                &[("studio-demo", LayerKind::ModFolder, mod_dir.clone())],
+            ),
+            None,
+        )
+        .expect("folder profile loads");
+        let packed_loaded = LoadedProfile::from_profile(
+            profile_for(
+                Game::Kotor1,
+                "packed",
+                &[("studio-demo", LayerKind::KjkMod, archive_path.clone())],
+            ),
+            None,
+        )
+        .expect("packed profile loads");
+
+        let folder_install = open_with_profile_in_store_with_ja(
+            &discovery,
+            Game::Kotor1,
+            &folder_loaded,
+            None,
+            &scratch.store("store-folder"),
+            Some(&ja_inst),
+        )
+        .expect("folder install opens");
+        let packed_install = open_with_profile_in_store_with_ja(
+            &discovery,
+            Game::Kotor1,
+            &packed_loaded,
+            None,
+            &scratch.store("store-packed"),
+            Some(&ja_inst),
+        )
+        .expect("packed install opens");
+
+        // Identical simulation digests across folder and packed archive.
+        assert!(folder_install.sim_profile_digest().is_some());
+        assert_eq!(
+            folder_install.sim_profile_digest(),
+            packed_install.sim_profile_digest()
+        );
+
+        // Both list the recipe map in `all_modules()` and produce byte-identical
+        // IFO, LYT, VIS and room MDL/MDX/WOK resources.
+        let folder_base = folder_install.base().expect("folder base");
+        let packed_base = packed_install.base().expect("packed base");
+        assert!(
+            folder_base
+                .all_modules()
+                .contains(&"studio_demo".to_string())
+        );
+        assert!(
+            packed_base
+                .all_modules()
+                .contains(&"studio_demo".to_string())
+        );
+
+        let folder_mod = folder_install
+            .resolver(Some("studio_demo"))
+            .expect("folder resolver");
+        let packed_mod = packed_install
+            .resolver(Some("studio_demo"))
+            .expect("packed resolver");
+
+        for (resref, restype) in [
+            ("module", ResType::IFO),
+            ("studio_demo", ResType::LYT),
+            ("studio_demo", ResType::VIS),
+            ("studio_demo_01", ResType::MDL),
+            ("studio_demo_01", ResType::MDX),
+            ("studio_demo_01", ResType::WOK),
+            ("studio_demo_02", ResType::MDL),
+            ("studio_demo_02", ResType::MDX),
+            ("studio_demo_02", ResType::WOK),
+            ("global", ResType::JRL),
+        ] {
+            let a = folder_mod
+                .read(resref, restype)
+                .unwrap_or_else(|| panic!("folder missing {resref}.{restype:?}"));
+            let b = packed_mod
+                .read(resref, restype)
+                .unwrap_or_else(|| panic!("packed missing {resref}.{restype:?}"));
+            assert_eq!(
+                a, b,
+                "resource {resref}.{restype:?} differs between folder and archive"
+            );
+        }
+
+        // Sky box, kept bake and quest all load identically.
+        let folder_sky = folder_install
+            .map_provider()
+            .expect("folder provider")
+            .sky_of("studio_demo")
+            .expect("folder sky")
+            .expect("folder sky present");
+        let packed_sky = packed_install
+            .map_provider()
+            .expect("packed provider")
+            .sky_of("studio_demo")
+            .expect("packed sky")
+            .expect("packed sky present");
+        assert_eq!(folder_sky.textures.len(), 6);
+        assert_eq!(packed_sky.textures.len(), 6);
+        assert!(
+            folder_install
+                .level_data()
+                .bake("studio_demo")
+                .is_some_and(|bake| bake.has_lightmaps())
+        );
+        assert!(
+            packed_install
+                .level_data()
+                .bake("studio_demo")
+                .is_some_and(|bake| bake.has_lightmaps())
+        );
+
+        // Two mods providing the same map and cut: later replaces earlier and
+        // both clashes are recorded in `LevelData::changes`.
+        let mod_b_dir = scratch.path().join("studio-demo-b");
+        write_demo_mod_folder(
+            &mod_b_dir,
+            &DemoModSpec {
+                mod_id: "studio-demo-b",
+                game: Game::Kotor1,
+                module: "studio_demo",
+                base_module: "danm13",
+                kotor_room_model: "m13aa_02a",
+                kotor_room_from: [0.0, 0.0, 0.0],
+                ja_level: "maps/test_wall.bsp",
+                ja_bsp_bytes: &bsp,
+                ja_room_name: "hall",
+                ja_cut_center: [0.0, 0.0, 0.0],
+                ja_sky: None,
+                quest_tag: "DEMO_QUEST_B",
+                quest_title: "Demo Quest B",
+                are_bytes: None,
+                git_bytes: None,
+            },
+        );
+        let clash_loaded = LoadedProfile::from_profile(
+            profile_for(
+                Game::Kotor1,
+                "clash",
+                &[
+                    ("studio-demo", LayerKind::ModFolder, mod_dir),
+                    ("studio-demo-b", LayerKind::ModFolder, mod_b_dir),
+                ],
+            ),
+            None,
+        )
+        .expect("clash profile loads");
+        let clash_install = open_with_profile_in_store_with_ja(
+            &discovery,
+            Game::Kotor1,
+            &clash_loaded,
+            None,
+            &scratch.store("store-clash"),
+            Some(&ja_inst),
+        )
+        .expect("clash install opens");
+        let changes = &clash_install.level_data().changes;
+        assert!(
+            changes.iter().any(|c| c.file == "maps/studio_demo.toml"
+                && c.from == "studio-demo"
+                && c.by == "studio-demo-b"),
+            "expected maps/studio_demo.toml replacement in changes: {changes:?}"
+        );
+        assert!(
+            changes.iter().any(|c| c.file == "ja/cuts/test_wall.toml"
+                && c.from == "studio-demo"
+                && c.by == "studio-demo-b"),
+            "expected ja/cuts/test_wall.toml replacement in changes: {changes:?}"
+        );
+        assert_eq!(
+            clash_install
+                .level_data()
+                .map("studio_demo")
+                .expect("merged map")
+                .rooms[0]
+                .source,
+            RoomSource::Kotor {
+                model: "m13aa_02a".to_string()
+            }
+        );
+    }
+
+    /// Mismatched JA `.bsp` digest and missing JA install are refused at
+    /// install open time (naming the level / mod), and `kjk mod check` checks
+    /// digests, missing cuts, missing KOTOR rooms, and lists skipped checks
+    /// cleanly for `--strict` when installs are absent (D25).
+    #[test]
+    fn install_and_mod_check_refuse_bad_ja_digest_and_missing_ja() {
+        let scratch = Scratch::new("ja-digest-refusal");
+        let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
+        let bsp_cut = synthetic_ja_bsp("textures/test/wall", 0.0);
+        let bsp_other = synthetic_ja_bsp("textures/test/wall", 48.0);
+        let ja_good_root = synthetic_ja_root_with_sky(&scratch, "ja-good", &bsp_cut);
+        let ja_bad_root = synthetic_ja_root_with_sky(&scratch, "ja-bad", &bsp_other);
+
+        let k1_inst = fake_install(Game::Kotor1, k1_root);
+        let ja_good = fake_install(Game::JediAcademy, ja_good_root);
+        let ja_bad = fake_install(Game::JediAcademy, ja_bad_root);
+
+        let mod_dir = scratch.path().join("bad-digest-mod");
+        write_demo_mod_folder(
+            &mod_dir,
+            &DemoModSpec {
+                mod_id: "bad-digest-mod",
+                game: Game::Kotor1,
+                module: "studio_demo",
+                base_module: "danm13",
+                kotor_room_model: "m13aa_01a",
+                kotor_room_from: [0.0, 0.0, 0.0],
+                ja_level: "maps/test_wall.bsp",
+                ja_bsp_bytes: &bsp_cut,
+                ja_room_name: "hall",
+                ja_cut_center: [0.0, 0.0, 0.0],
+                ja_sky: Some("textures/skies/testsky"),
+                quest_tag: "Q1",
+                quest_title: "Quest 1",
+                are_bytes: None,
+                git_bytes: None,
+            },
+        );
+        let loaded = LoadedProfile::from_profile(
+            profile_for(
+                Game::Kotor1,
+                "p",
+                &[("bad-digest-mod", LayerKind::ModFolder, mod_dir.clone())],
+            ),
+            None,
+        )
+        .expect("profile loads");
+        let discovery_bad_ja = discovery_with(vec![k1_inst.clone(), ja_bad.clone()]);
+        let discovery_no_ja = discovery_with(vec![k1_inst.clone()]);
+        let discovery_empty = Discovery::default();
+        let discovery_good = discovery_with(vec![k1_inst, ja_good]);
+
+        // 1. Opening install with mismatched JA BSP is refused naming the level.
+        let err = match open_with_profile_in_store_with_ja(
+            &discovery_bad_ja,
+            Game::Kotor1,
+            &loaded,
+            None,
+            &scratch.store("s1"),
+            Some(&ja_bad),
+        ) {
+            Ok(_) => panic!("mismatched JA BSP digest must be refused"),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains("maps/test_wall.bsp"),
+            "expected error naming level, got: {err}"
+        );
+
+        // 2. Opening install without JA is refused naming the mod.
+        let err = match open_with_profile_in_store_with_ja(
+            &discovery_no_ja,
+            Game::Kotor1,
+            &loaded,
+            None,
+            &scratch.store("s2"),
+            None,
+        ) {
+            Ok(_) => panic!("missing JA install must be refused"),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains("bad-digest-mod"),
+            "expected error naming mod, got: {err}"
+        );
+
+        // 3. `kjk mod check` with matching installs passes `--strict`.
+        let (code, out) =
+            exec_check_with_discovery(&mod_dir, OutputFormat::Json, true, &discovery_good);
+        assert_eq!(code, ExitCode::SUCCESS, "good check failed: {out}");
+
+        // 4. `kjk mod check` with mismatched JA BSP refuses naming the level.
+        let (code, out) =
+            exec_check_with_discovery(&mod_dir, OutputFormat::Json, true, &discovery_bad_ja);
+        assert_ne!(code, ExitCode::SUCCESS, "bad JA digest must fail check");
+        assert!(
+            out.contains("maps/test_wall.bsp"),
+            "expected check error naming level, got: {out}"
+        );
+
+        // 5. `kjk mod check --strict` without JA or K1 installs passes and lists
+        //    skipped checks (D25, CI compatibility).
+        let (code, out) =
+            exec_check_with_discovery(&mod_dir, OutputFormat::Json, true, &discovery_empty);
+        assert_eq!(
+            code,
+            ExitCode::SUCCESS,
+            "check --strict without installs must pass: {out}"
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid json");
+        assert!(parsed["ja_assets_checked"].is_null());
+        assert!(parsed["kotor_map_rooms_checked"].is_null());
+        let skipped = parsed["skipped_checks"].as_array().expect("skipped array");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.as_str().is_some_and(|t| t.contains("Jedi Academy"))),
+            "expected skipped JA check in {skipped:?}"
+        );
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.as_str().is_some_and(|t| t.contains("KOTOR map room"))),
+            "expected skipped KOTOR room check in {skipped:?}"
+        );
+
+        // 6. Missing cut file in `ja/cuts/` is refused offline by `kjk mod check`.
+        let missing_cut_dir = scratch.path().join("missing-cut-mod");
+        write_demo_mod_folder(
+            &missing_cut_dir,
+            &DemoModSpec {
+                mod_id: "missing-cut-mod",
+                game: Game::Kotor1,
+                module: "studio_demo",
+                base_module: "danm13",
+                kotor_room_model: "m13aa_01a",
+                kotor_room_from: [0.0, 0.0, 0.0],
+                ja_level: "maps/test_wall.bsp",
+                ja_bsp_bytes: &bsp_cut,
+                ja_room_name: "hall",
+                ja_cut_center: [0.0, 0.0, 0.0],
+                ja_sky: None,
+                quest_tag: "Q2",
+                quest_title: "Quest 2",
+                are_bytes: None,
+                git_bytes: None,
+            },
+        );
+        fs::remove_file(missing_cut_dir.join("ja/cuts/test_wall.toml")).unwrap();
+        let (code, out) =
+            exec_check_with_discovery(&missing_cut_dir, OutputFormat::Json, true, &discovery_empty);
+        assert_ne!(code, ExitCode::SUCCESS, "missing cut must fail check");
+        assert!(
+            out.contains("maps/test_wall.bsp"),
+            "expected missing cut error naming level, got: {out}"
+        );
+
+        // 7. Nonexistent KOTOR room model is refused when K1 is installed.
+        let bad_room_dir = scratch.path().join("bad-kotor-room");
+        write_demo_mod_folder(
+            &bad_room_dir,
+            &DemoModSpec {
+                mod_id: "bad-kotor-room",
+                game: Game::Kotor1,
+                module: "studio_demo",
+                base_module: "danm13",
+                kotor_room_model: "no_such_room",
+                kotor_room_from: [0.0, 0.0, 0.0],
+                ja_level: "maps/test_wall.bsp",
+                ja_bsp_bytes: &bsp_cut,
+                ja_room_name: "hall",
+                ja_cut_center: [0.0, 0.0, 0.0],
+                ja_sky: None,
+                quest_tag: "Q3",
+                quest_title: "Quest 3",
+                are_bytes: None,
+                git_bytes: None,
+            },
+        );
+        let (code, out) =
+            exec_check_with_discovery(&bad_room_dir, OutputFormat::Json, true, &discovery_good);
+        assert_ne!(
+            code,
+            ExitCode::SUCCESS,
+            "missing KOTOR room must fail check"
+        );
+        assert!(
+            out.contains("no_such_room"),
+            "expected error naming room model, got: {out}"
+        );
+    }
+
+    /// Moving a room changes `maps_sim` (`sim_profile_digest`), while changing
+    /// `ja_sky` leaves `sim_profile_digest` unchanged and updates
+    /// `full_profile_digest`.
+    #[test]
+    fn maps_sim_tracks_room_moves_and_ignores_sky() {
+        let scratch = Scratch::new("maps-sim-sky");
+        let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
+        let bsp = synthetic_ja_bsp("textures/test/wall", 0.0);
+        let ja_root = synthetic_ja_root_with_sky(&scratch, "ja", &bsp);
+        let ja_inst = fake_install(Game::JediAcademy, ja_root);
+        let discovery = discovery_with(vec![fake_install(Game::Kotor1, k1_root), ja_inst.clone()]);
+
+        let open_variant = |tag: &str, room0_x: f32, ja_sky: Option<&str>| {
+            let mod_dir = scratch.path().join(tag);
+            write_demo_mod_folder(
+                &mod_dir,
+                &DemoModSpec {
+                    mod_id: "sim-sky-mod",
+                    game: Game::Kotor1,
+                    module: "sky_test",
+                    base_module: "danm13",
+                    kotor_room_model: "m13aa_01a",
+                    kotor_room_from: [0.0, 0.0, 0.0],
+                    ja_level: "maps/test_wall.bsp",
+                    ja_bsp_bytes: &bsp,
+                    ja_room_name: "hall",
+                    ja_cut_center: [0.0, 0.0, 0.0],
+                    ja_sky,
+                    quest_tag: "SKY_Q",
+                    quest_title: "Sky Quest",
+                    are_bytes: None,
+                    git_bytes: None,
+                },
+            );
+            if room0_x != 0.0 {
+                let map_path = mod_dir.join("maps/sky_test.toml");
+                let mut map = MapFile::parse(&fs::read_to_string(&map_path).unwrap()).unwrap();
+                map.rooms[0].position[0] = room0_x;
+                fs::write(&map_path, map.write()).unwrap();
+            }
+            let loaded = LoadedProfile::from_profile(
+                profile_for(
+                    Game::Kotor1,
+                    "p",
+                    &[("sim-sky-mod", LayerKind::ModFolder, mod_dir)],
+                ),
+                None,
+            )
+            .expect("profile loads");
+            open_with_profile_in_store_with_ja(
+                &discovery,
+                Game::Kotor1,
+                &loaded,
+                None,
+                &scratch.store(&format!("store-{tag}")),
+                Some(&ja_inst),
+            )
+            .expect("install opens")
+        };
+
+        let base = open_variant("base", 0.0, None);
+        let with_sky = open_variant("with-sky", 0.0, Some("textures/skies/testsky"));
+        let moved = open_variant("moved", 3.5, None);
+
+        assert_eq!(
+            base.sim_profile_digest(),
+            with_sky.sim_profile_digest(),
+            "changing ja_sky must leave sim_profile_digest unchanged"
+        );
+        assert_ne!(
+            base.full_profile_digest(),
+            with_sky.full_profile_digest(),
+            "changing ja_sky must change full_profile_digest"
+        );
+        assert_ne!(
+            base.sim_profile_digest(),
+            moved.sim_profile_digest(),
+            "moving a room must change sim_profile_digest"
+        );
+        assert_ne!(
+            base.full_profile_digest(),
+            moved.full_profile_digest(),
+            "moving a room must change full_profile_digest"
+        );
+    }
+
+    /// Table test for `kjk mod pack` copied-room hash check and D26
+    /// missing-install refusal on `redistributable = true` mods with
+    /// `modules/*.mod`.
+    #[test]
+    fn pack_refuses_copied_stock_room_and_missing_install_d26() {
+        let scratch = Scratch::new("pack-copied-room");
+        let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
+        let k1_discovery = discovery_with(vec![fake_install(Game::Kotor1, k1_root)]);
+        let empty_discovery = Discovery::default();
+
+        // Stock bytes that live in `synthetic_kotor_install`'s `patch.erf`.
+        let stock_wok = synthetic_walkmesh(1.0);
+        let stock_lm = solid_tga(4, 4, [20, 40, 60, 255]);
+        let custom_wok = synthetic_walkmesh(7.25);
+
+        let copied_wok_mod = write_erf(
+            ErfKind::Mod,
+            &[("renamed_01".to_string(), ResType::WOK, stock_wok)],
+        )
+        .unwrap();
+        let copied_lm_mod = write_erf(
+            ErfKind::Mod,
+            &[("lm_copy".to_string(), ResType::TGA, stock_lm)],
+        )
+        .unwrap();
+        let original_mod = write_erf(
+            ErfKind::Mod,
+            &[("orig_01".to_string(), ResType::WOK, custom_wok)],
+        )
+        .unwrap();
+
+        let recipe_toml = map_recipe(
+            "recipe_only",
+            vec![kotor_room("m13aa_01a", [0.0, 0.0, 0.0], 0.0)],
+        )
+        .write();
+
+        struct PackCase<'a> {
+            label: &'a str,
+            redistributable: bool,
+            mod_bytes: Option<&'a [u8]>,
+            recipe: Option<&'a str>,
+            with_install: bool,
+            expect_ok: bool,
+            expect_text: &'a str,
+        }
+        let cases = [
+            PackCase {
+                label: "copied-wok-redist",
+                redistributable: true,
+                mod_bytes: Some(&copied_wok_mod),
+                recipe: None,
+                with_install: true,
+                expect_ok: false,
+                expect_text: "renamed_01",
+            },
+            PackCase {
+                label: "copied-lm-redist",
+                redistributable: true,
+                mod_bytes: Some(&copied_lm_mod),
+                recipe: None,
+                with_install: true,
+                expect_ok: false,
+                expect_text: "lm_copy",
+            },
+            PackCase {
+                label: "no-install-d26",
+                redistributable: true,
+                mod_bytes: Some(&original_mod),
+                recipe: None,
+                with_install: false,
+                expect_ok: false,
+                expect_text: "no k1 install",
+            },
+            PackCase {
+                label: "original-mod-redist",
+                redistributable: true,
+                mod_bytes: Some(&original_mod),
+                recipe: None,
+                with_install: true,
+                expect_ok: true,
+                expect_text: "",
+            },
+            PackCase {
+                label: "copied-non-redist",
+                redistributable: false,
+                mod_bytes: Some(&copied_wok_mod),
+                recipe: None,
+                with_install: false,
+                expect_ok: true,
+                expect_text: "",
+            },
+            PackCase {
+                label: "recipe-no-install-redist",
+                redistributable: true,
+                mod_bytes: None,
+                recipe: Some(&recipe_toml),
+                with_install: false,
+                expect_ok: true,
+                expect_text: "",
+            },
+        ];
+
+        for case in &cases {
+            let PackCase {
+                label,
+                redistributable,
+                mod_bytes,
+                recipe,
+                with_install,
+                expect_ok,
+                expect_text,
+            } = *case;
+            let caps = if recipe.is_some() {
+                "assets = true\nmaps = true"
+            } else {
+                "assets = true"
+            };
+            let manifest = format!(
+                "[mod]\nid = \"{label}\"\nname = \"{label}\"\nversion = \"1.0.0\"\ngame = \"k1\"\nengine_api = \"0.4\"\nredistributable = {redistributable}\n\n[capabilities]\n{caps}\n"
+            );
+            let mut files: Vec<(&str, &[u8])> = vec![("mod.toml", manifest.as_bytes())];
+            if let Some(bytes) = mod_bytes {
+                files.push(("modules/test_mod.mod", bytes));
+            }
+            if let Some(text) = recipe {
+                files.push(("maps/recipe_only.toml", text.as_bytes()));
+            }
+            let dir = scratch.folder(label, &files);
+            let out_archive = scratch.path().join(format!("{label}.kjkmod"));
+            let disc = if with_install {
+                &k1_discovery
+            } else {
+                &empty_discovery
+            };
+            let (code, output) = exec_pack_with_discovery(
+                &dir,
+                Some(&out_archive),
+                PackCompression::Store,
+                None,
+                OutputFormat::Json,
+                disc,
+            );
+            assert_eq!(
+                code == ExitCode::SUCCESS,
+                expect_ok,
+                "{label}: unexpected pack result: {output}"
+            );
+            if !expect_text.is_empty() {
+                assert!(
+                    output.contains(expect_text),
+                    "{label}: expected {expect_text:?} in output: {output}"
+                );
+            }
+        }
+    }
+
+    /// Replaces PR #767's `level_edit_mod_export`: a hand-made Studio mod
+    /// folder with `areas/`, `maps/`, `ja/cuts/`, `bakes/` and quests checks
+    /// cleanly, plays headless through `Stage` + `viewer::load_module_with` +
+    /// `SimWorld`, packs to `.kjkmod`, verifies without editor-only files, and
+    /// plays identically from the packed archive.
+    #[test]
+    fn studio_mod_folder_packs_and_plays() {
+        let discovery = kjk_game::discover();
+        let Some((game, kotor_install)) = [Game::Kotor1, Game::Kotor2]
+            .into_iter()
+            .find_map(|game| Some((game, discovery.get(game)?)))
+        else {
+            eprintln!("studio_mod_folder_packs_and_plays: skipped (no KOTOR install)");
+            return;
+        };
+        let Some(ja_install) = discovery.get(Game::JediAcademy) else {
+            eprintln!("studio_mod_folder_packs_and_plays: skipped (no Jedi Academy install)");
+            return;
+        };
+
+        let kotor_index = DirIndex::of_install(kotor_install).expect("kotor index");
+        let stock_index = kotor_index.without_workshop();
+        let stock_base = Resolver::stock(game, &stock_index, TextureQuality::High).expect("stock");
+        let (base_module, room_model, room_from, base_are) =
+            Resolver::modules_of_install(&stock_index)
+                .into_iter()
+                .find_map(|module| {
+                    let res = stock_base.with_module(&stock_index, &module).ok()?;
+                    let ifo = Gff::parse(&res.read("module", ResType::IFO)?).ok()?;
+                    let area = ifo.root.resref("Mod_Entry_Area")?;
+                    let lyt = Layout::parse(&res.read(&area, ResType::LYT)?).ok()?;
+                    let are = res.read(&area, ResType::ARE)?;
+                    let placed = lyt
+                        .rooms
+                        .into_iter()
+                        .find(|placed| res.find(&placed.model, ResType::MDL).is_some())?;
+                    Some((module, placed.model, placed.position, are))
+                })
+                .expect("stock KOTOR install has at least one room");
+
+        let ja_stack = ja_files::stack_from_install(ja_install).expect("ja stack");
+        let files = ja_files::Files::new(&ja_stack);
+        let ja_level = ["maps/t1_sour.bsp", "maps/yavin1b.bsp"]
+            .into_iter()
+            .find(|path| files.contains(path))
+            .map(str::to_string)
+            .or_else(|| {
+                files
+                    .names()
+                    .find(|name| name.starts_with("maps/") && name.ends_with(".bsp"))
+                    .map(str::to_string)
+            })
+            .expect("JA install has at least one BSP");
+        let bsp_bytes = files.read(&ja_level).expect("read JA BSP");
+        let bsp = fmt_ja::bsp::parse(&bsp_bytes).expect("parse JA BSP");
+        let center = bsp
+            .models
+            .first()
+            .map(|world| {
+                std::array::from_fn(|axis| {
+                    0.5 * (world.min[axis] + world.max[axis]) * collision::UNIT
+                })
+            })
+            .unwrap_or([0.0; 3]);
+        let ja_sky = map_build::ja::sky_boxes(&files).into_iter().next();
+
+        let scratch = Scratch::new("packs-and-plays");
+        let mod_dir = scratch.path().join("studio-demo");
+        write_demo_mod_folder(
+            &mod_dir,
+            &DemoModSpec {
+                mod_id: "studio-demo",
+                game,
+                module: "studio_demo",
+                base_module: &base_module,
+                kotor_room_model: &room_model,
+                kotor_room_from: room_from,
+                ja_level: &ja_level,
+                ja_bsp_bytes: &bsp_bytes,
+                ja_room_name: "slice",
+                ja_cut_center: center,
+                ja_sky: ja_sky.as_deref(),
+                quest_tag: "STUDIO_DEMO_Q",
+                quest_title: "Studio Demo Quest",
+                are_bytes: Some(&base_are),
+                git_bytes: None,
+            },
+        );
+
+        // 1. Check and pack the hand-made Studio mod folder.
+        let (check_code, check_out) =
+            exec_check_with_discovery(&mod_dir, OutputFormat::Json, true, &discovery);
+        assert_eq!(
+            check_code,
+            ExitCode::SUCCESS,
+            "mod check failed: {check_out}"
+        );
+
+        let archive_path = scratch.path().join("studio-demo.kjkmod");
+        let (pack_code, pack_out) = exec_pack_with_discovery(
+            &mod_dir,
+            Some(&archive_path),
+            PackCompression::Store,
+            None,
+            OutputFormat::Json,
+            &discovery,
+        );
+        assert_eq!(pack_code, ExitCode::SUCCESS, "mod pack failed: {pack_out}");
+
+        let (verify_code, verify_out) =
+            exec_verify(&archive_path, None, None, false, OutputFormat::Json);
+        assert_eq!(
+            verify_code,
+            ExitCode::SUCCESS,
+            "mod verify failed: {verify_out}"
+        );
+        let archive = KjkmArchive::open(&archive_path).expect("open archive");
+        assert!(
+            !archive
+                .entries()
+                .iter()
+                .any(|entry| entry.path.contains(".kjk-studio")),
+            "packed archive must strip .kjk-studio/"
+        );
+
+        // 2. Play the new map headless from the folder profile and from the
+        //    packed archive profile, comparing digests, scene and 30 sim ticks.
+        let play_profile = |name: &str, kind: LayerKind, path: PathBuf| {
+            let loaded = LoadedProfile::from_profile(
+                profile_for(game, name, &[("studio-demo", kind, path)]),
+                None,
+            )
+            .expect("profile loads");
+            let install = open_with_profile_in_store_with_ja(
+                &discovery,
+                game,
+                &loaded,
+                None,
+                &scratch.store(&format!("store-{name}")),
+                Some(ja_install),
+            )
+            .expect("install opens");
+            let scene = kjk_game::viewer::load_module_with(
+                &discovery,
+                game.key(),
+                "studio_demo",
+                Some(&loaded),
+                None,
+            )
+            .expect("scene loads headless");
+            let stage = kjk_game::stage::Stage::named_with_profile_and_bake(
+                &discovery,
+                "studio_demo",
+                None,
+                Arc::new(sim::motion::AnimTable::stand_in()),
+                false,
+                1,
+                1,
+                Some(&loaded),
+                None,
+            )
+            .expect("stage loads headless");
+            let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), stage.level)
+                .expect("SimWorld creates");
+            let input = sim::TickInput::default();
+            for tick in 1..=30u64 {
+                let _ = sim::step(&mut world, tick, &input, 8, sim::StepReason::Authority);
+            }
+            let snap = world.snapshot();
+            (
+                install.sim_profile_digest(),
+                scene.rooms.len(),
+                scene
+                    .models
+                    .iter()
+                    .any(|placed| placed.ir.name.ends_with(asset_ja::sky::SUFFIX)),
+                snap.hash(),
+                snap.authority_hash(),
+            )
+        };
+
+        let folder_run = play_profile("folder", LayerKind::ModFolder, mod_dir);
+        let packed_run = play_profile("packed", LayerKind::KjkMod, archive_path);
+
+        assert_eq!(folder_run.0, packed_run.0, "sim_profile_digest mismatch");
+        assert_eq!(folder_run.1, 2, "expected 2 rooms (1 KOTOR + 1 JA)");
+        assert_eq!(folder_run.1, packed_run.1, "room count mismatch");
+        assert_eq!(folder_run.2, ja_sky.is_some(), "sky box presence mismatch");
+        assert_eq!(
+            folder_run.2, packed_run.2,
+            "sky box mismatch between folder and archive"
+        );
+        assert_eq!(
+            folder_run.3, packed_run.3,
+            "snapshot hash mismatch after 30 ticks"
+        );
+        assert_eq!(
+            folder_run.4, packed_run.4,
+            "authority hash mismatch after 30 ticks"
+        );
+    }
 }
