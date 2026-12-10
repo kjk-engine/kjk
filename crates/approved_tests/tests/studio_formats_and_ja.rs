@@ -165,6 +165,32 @@ fn ja_room_cut_sharp_corner() {
     eprintln!("a wedge's sharp corner and a square room cut triangles as they hold points");
 }
 
+/// An entity of a Jedi Academy level with the key and value pairs `pairs`.
+fn ja_entity(pairs: &[(&str, &str)]) -> fmt_ja::bsp::Entity {
+    fmt_ja::bsp::Entity(
+        (pairs.iter())
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect(),
+    )
+}
+
+/// A model of a Jedi Academy level with the box from `min` to `max`, and
+/// its spans of the level's surfaces and brushes, each as its first and its
+/// count.
+fn ja_model(
+    min: [f32; 3],
+    max: [f32; 3],
+    surfaces: (u32, u32),
+    brushes: (u32, u32),
+) -> fmt_ja::bsp::Model {
+    fmt_ja::bsp::Model {
+        min,
+        max,
+        surfaces,
+        brushes,
+    }
+}
+
 /// The doors of a Jedi Academy level (`asset_ja::movers`, proposed
 /// 2026-11-26, awaiting approval), on a level the test makes. A door whose
 /// model is built round an origin stands at the origin, where the level
@@ -175,21 +201,8 @@ fn ja_room_cut_sharp_corner() {
 /// open from the start when either part is. No installs.
 #[test]
 fn ja_door_origin_and_team() {
-    use fmt_ja::bsp::{Bsp, Entity, Model};
-    let model = |min: [f32; 3], max: [f32; 3]| Model {
-        min,
-        max,
-        surfaces: (0, 0),
-        brushes: (0, 0),
-    };
-    let entity = |pairs: &[(&str, &str)]| {
-        Entity(
-            pairs
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect(),
-        )
-    };
+    use fmt_ja::bsp::Bsp;
+    let model = |min: [f32; 3], max: [f32; 3]| ja_model(min, max, (0, 0), (0, 0));
     let bsp = Bsp {
         models: vec![
             model([-4096.0; 3], [4096.0; 3]),
@@ -202,19 +215,19 @@ fn ja_door_origin_and_team() {
             model([300.0, 64.0, 0.0], [316.0, 128.0, 96.0]),
         ],
         entities: vec![
-            entity(&[("classname", "worldspawn")]),
-            entity(&[
+            ja_entity(&[("classname", "worldspawn")]),
+            ja_entity(&[
                 ("classname", "func_door"),
                 ("model", "*1"),
                 ("origin", "500 200 16"),
             ]),
-            entity(&[("classname", "func_door"), ("model", "*2")]),
-            entity(&[
+            ja_entity(&[("classname", "func_door"), ("model", "*2")]),
+            ja_entity(&[
                 ("classname", "func_door"),
                 ("model", "*3"),
                 ("team", "gate"),
             ]),
-            entity(&[
+            ja_entity(&[
                 ("classname", "func_door"),
                 ("model", "*4"),
                 ("team", "gate"),
@@ -1235,32 +1248,20 @@ fn ja_light_grid_unbounded_world() {
 #[test]
 fn ja_static_models_placed() {
     use asset_ja::level::{Paint, level};
-    use fmt_ja::bsp::{Bsp, Entity, Model};
+    use fmt_ja::bsp::Bsp;
     use fmt_ja::md3::{Md3, Surface};
-    let entity = |pairs: &[(&str, &str)]| {
-        Entity(
-            (pairs.iter())
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect(),
-        )
-    };
     let placed = |more: &[(&str, &str)]| {
         let mut pairs = vec![
             ("classname", "misc_model_static"),
             ("model", "models/t.md3"),
         ];
         pairs.extend_from_slice(more);
-        entity(&pairs)
+        ja_entity(&pairs)
     };
     let bsp = Bsp {
-        models: vec![Model {
-            min: [-512.0; 3],
-            max: [512.0; 3],
-            surfaces: (0, 0),
-            brushes: (0, 0),
-        }],
+        models: vec![ja_model([-512.0; 3], [512.0; 3], (0, 0), (0, 0))],
         entities: vec![
-            entity(&[("classname", "worldspawn")]),
+            ja_entity(&[("classname", "worldspawn")]),
             placed(&[("origin", "0 0 0")]),
             placed(&[("origin", "100 0 0"), ("modelscale_vec", "1 1 -1")]),
             placed(&[("origin", "200 0 0"), ("modelscale_vec", "4 1 1")]),
@@ -1346,15 +1347,7 @@ fn ja_level_collision_parts() {
     use asset_ja::level_collision::collision;
     use collision::{CollisionWorld, Contents, Extents, UNIT};
     use fmt_ja::bsp::{
-        Brush, BrushSide, Bsp, Entity, Model, Plane, STOPS_ALL, STYLES, Shader, Surface,
-        SurfaceKind, Vertex,
-    };
-    let entity = |pairs: &[(&str, &str)]| {
-        Entity(
-            (pairs.iter())
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect(),
-        )
+        Brush, BrushSide, Bsp, Plane, STOPS_ALL, STYLES, Shader, Surface, SurfaceKind, Vertex,
     };
     let plane = |normal: [f32; 3], dist: f32| Plane { normal, dist };
     // The box from -64 to 64 across and from -64 to 0 in height, and 251
@@ -1409,27 +1402,17 @@ fn ja_level_collision_parts() {
             patch: (3, 3),
         }],
         models: vec![
-            Model {
-                min: [-4096.0; 3],
-                max: [4096.0; 3],
-                surfaces: (0, 0),
-                brushes: (0, 2),
-            },
-            Model {
-                min: [0.0, 0.0, 200.0],
-                max: [64.0, 64.0, 200.0],
-                surfaces: (0, 1),
-                brushes: (0, 0),
-            },
+            ja_model([-4096.0; 3], [4096.0; 3], (0, 0), (0, 2)),
+            ja_model([0.0, 0.0, 200.0], [64.0, 64.0, 200.0], (0, 1), (0, 0)),
         ],
         entities: vec![
-            entity(&[("classname", "worldspawn")]),
-            entity(&[
+            ja_entity(&[("classname", "worldspawn")]),
+            ja_entity(&[
                 ("classname", "func_group"),
                 ("model", "*0"),
                 ("origin", "4096 0 0"),
             ]),
-            entity(&[("classname", "func_door"), ("model", "*1"), ("angle", "90")]),
+            ja_entity(&[("classname", "func_door"), ("model", "*1"), ("angle", "90")]),
         ],
         ..Bsp::default()
     };
@@ -1462,20 +1445,10 @@ fn ja_door_teams_and_rooms() {
     use asset_ja::level::{Paint, Palette, level};
     use asset_ja::level_rooms::{Cut, REST, RoomCuts, Shape};
     use asset_ja::movers::{Kind, doors, movers};
-    use fmt_ja::bsp::{Bsp, Entity, Model};
-    let model = |min: [f32; 3], max: [f32; 3]| Model {
-        min,
-        max,
-        surfaces: (0, 0),
-        brushes: (0, 0),
-    };
+    use fmt_ja::bsp::Bsp;
+    let model = |min: [f32; 3], max: [f32; 3]| ja_model(min, max, (0, 0), (0, 0));
     let mover = |class: &str, model: &str, team: &str| {
-        Entity(
-            [("classname", class), ("model", model), ("team", team)]
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect(),
-        )
+        ja_entity(&[("classname", class), ("model", model), ("team", team)])
     };
     let bsp = Bsp {
         models: vec![
@@ -1485,7 +1458,7 @@ fn ja_door_teams_and_rooms() {
             model([100.0, 64.0, 0.0], [116.0, 128.0, 96.0]),
         ],
         entities: vec![
-            Entity(vec![("classname".into(), "worldspawn".into())]),
+            ja_entity(&[("classname", "worldspawn")]),
             mover("func_plat", "*1", "gate"),
             mover("func_door", "*2", "gate"),
             mover("func_door", "*3", "GATE"),
