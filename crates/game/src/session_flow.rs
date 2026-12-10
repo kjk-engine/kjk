@@ -401,7 +401,7 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                     };
                     let saved = save.is_some();
                     play::load(&discovery, &options)
-                        .map_err(|why| if saved { mod_gone(why) } else { why })
+                        .map_err(|why| if saved { mod_gone(why, true) } else { why })
                 })
             }
             SessionIntent::Restore { save: id } => {
@@ -425,6 +425,7 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                 if let Some(id) = &save {
                     status(format!("Loading {id}"));
                 }
+                let saved = save.is_some();
                 let opened = crate::lobby_host::choose(&discovery, save, character, campaign)
                     .and_then(|chosen| {
                         if let Some(made) = &chosen.character {
@@ -437,7 +438,7 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                         let _ = sender.send(Progress::Lobby(Box::new(host)));
                         return;
                     }
-                    Err(why) => Err(mod_gone(why)),
+                    Err(why) => Err(mod_gone(why, saved)),
                 }
             }
             SessionIntent::Join { address, name } => {
@@ -829,16 +830,22 @@ fn finish(world: &mut World) {
     }
 }
 
-/// Why a save did not load, said for the player when its level is not in
+/// Why a game did not start, said for the player when its level is not in
 /// the game's folder (`vfs::resolver::ResolveError::missing_module`). Most
 /// often a mod added the level and is not installed now. A game's own
 /// level can be missing too, from a damaged install, so the message names
-/// both. Any other reason is left as it is.
-fn mod_gone(why: String) -> String {
+/// both. `saved` is whether the game loads a save. A hosted new game loads
+/// none, and its message speaks of starting the game. Any other reason is
+/// left as it is.
+pub fn mod_gone(why: String, saved: bool) -> String {
     match vfs::resolver::ResolveError::missing_module(&why) {
-        Some(level) => format!(
+        Some(level) if saved => format!(
             "Can't load save: level \"{level}\" is missing. If it came from a mod, reinstall that \
              mod; otherwise, verify your game files."
+        ),
+        Some(level) => format!(
+            "Can't start the new game. The level \"{level}\" is missing. If a mod added it, \
+             reinstall that mod. Otherwise, verify your game files."
         ),
         None => why,
     }
