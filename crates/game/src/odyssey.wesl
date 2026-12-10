@@ -4394,6 +4394,12 @@ fn remaster_rain_ripples(world_xz: vec2<f32>, t: f32) -> vec2<f32> {
     return (r1 + r2 * 0.72) * 0.048;
 }
 
+// The share of the sky's rain that reaches `world_pos` (`rain.rs`): 0 under a
+// roof or a parked ship, 1 under open sky. Everything wet asks it.
+fn rain_exposure(world_pos: vec3<f32>) -> f32 {
+    return 1.0;
+}
+
 // Returns vec2(puddle_mask, damp_rim) with organic curving rainwater pools that naturally
 // break around raised ribs, grate bars, and plate ridges instead of floating over them.
 fn remaster_puddle(world_xz: vec2<f32>, relief: f32, water_amount: f32) -> vec2<f32> {
@@ -4852,10 +4858,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             // puddle edges naturally instead of looking plastered across material boundaries.
             let surf_luma = dot(base.rgb, LUMA);
             let relief = clamp(pbr.cavity * 0.60 + smoothstep(0.28, 0.72, surf_luma) * 0.40, 0.0, 1.0);
-            let pd = remaster_puddle(in.world_position.xz, relief, params.remaster.x) * deck_band;
+            let pd = remaster_puddle(in.world_position.xz, relief, params.remaster.x) * deck_band * rain_exposure(in.world_position.xyz);
             // Rain fills the joints, slots and pits (low cavity) first, even between the pools.
             let groove = (1.0 - smoothstep(0.38, 0.55, pbr.cavity)) * deck_band;
-            puddle_mask = max(pd.x, groove * mix(0.7, 1.0, pd.y));
+            puddle_mask = max(pd.x, groove * mix(0.7, 1.0, pd.y)) * rain_exposure(in.world_position.xyz);
             let damp = pd.y;
             // Water darkens what lies under it a little; its look comes from what it reflects.
             let wet_darken = mix(1.0, 0.66, puddle_mask) * mix(1.0, 0.88, damp * (1.0 - puddle_mask));

@@ -173,6 +173,7 @@ pub mod progress;
 mod quad_list;
 mod ragdolls;
 pub mod recoil;
+pub mod rain;
 pub mod report;
 pub mod report_perf;
 pub mod reticle_view;
