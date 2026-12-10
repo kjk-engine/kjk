@@ -216,8 +216,12 @@ where they part, the choice is ours and named.
   clips).
 - **Conditions** run for the owner. TSL's two combine by `Logic` (0 and,
   1 or), each turned by its `Not`. A missing script, or one that returns
-  no int, does not hold (xoreos; reone holds it): K1's `end_trask01`
-  names `k_pend_carth11`, which no archive holds.
+  no int, counts as FALSE before its `Not` is applied, so a link with
+  `Not` set passes (TSL's executable: `CSWSDialog::CheckScript`, then the
+  link's `Not`). xoreos fails such a link whatever `Not` says, and reone
+  passes it. K1's links carry no `Not`, so there such a link fails
+  [verify in K1's exe]. K1's `end_trask01` names `k_pend_carth11`, which
+  no archive holds.
 - **One-liners.** A start whose single reply says nothing and leads
   nowhere — or whose starting entry has zero active replies (either
   statically or with all replies gated out) — is a bark over the speaker,

@@ -1515,13 +1515,14 @@ impl Step<'_> {
 
     /// Whether a link may be taken: its condition, and TSL's second one
     /// joined by `Logic`, each turned by its `Not`. A script that is
-    /// missing or returns no int does not hold, `Not` or not (xoreos; reone
-    /// holds it).
+    /// missing or returns no int counts as FALSE, and its `Not` turns that
+    /// to TRUE, as TSL's executable does (xoreos fails it whatever `Not`
+    /// says; reone passes it).
     fn holds(&mut self, link: &Link, id: u32, owner: ObjectId, pc: ObjectId) -> bool {
         let mut test = |call: &Call, not: bool| -> Option<bool> {
             (!call.script.is_empty()).then(|| {
-                self.call(call, id, owner, pc)
-                    .is_some_and(|returned| (returned != 0) != not)
+                let returned = self.call(call, id, owner, pc).unwrap_or(0);
+                (returned != 0) != not
             })
         };
         let first = test(&link.active, link.not);
