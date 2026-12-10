@@ -1,0 +1,19 @@
+# Area edits for module `example`. Rename this file and `module` to the
+# lowercase module name you are editing (such as `danm13` or `ebo_m12aa`).
+schema_version = 1
+module = "example"
+
+# Example light:
+# [[light]]
+# name = "{{ID}}.light-1"
+# at = [0.0, 0.0, 2.5]
+# colour = [1.0, 0.9, 0.75]
+# radius = 8.0
+#
+# Example collision box:
+# [[box]]
+# name = "{{ID}}.box-1"
+# centre = [0.0, 0.0, 1.0]
+# size = [2.0, 2.0, 2.0]
+# yaw = 0.0
+# role = "wall"

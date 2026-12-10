@@ -29,6 +29,8 @@ pub enum ModTemplate {
     Tier1Records,
     #[value(name = "tier1-hybrid")]
     Tier1Hybrid,
+    #[value(name = "studio")]
+    Studio,
 }
 
 impl ModTemplate {
@@ -37,6 +39,7 @@ impl ModTemplate {
             ModTemplate::Tier1Rules => "tier1-rules",
             ModTemplate::Tier1Records => "tier1-records",
             ModTemplate::Tier1Hybrid => "tier1-hybrid",
+            ModTemplate::Studio => "studio",
         }
     }
 
@@ -96,6 +99,21 @@ impl ModTemplate {
                     include_str!("../templates/mod/tier1-hybrid/README.md"),
                 ),
             ],
+            ModTemplate::Studio => &[
+                ("mod.toml", include_str!("../templates/mod/studio/mod.toml")),
+                (
+                    "areas/example.toml",
+                    include_str!("../templates/mod/studio/areas/example.toml"),
+                ),
+                (
+                    "lighting/kinds.toml",
+                    include_str!("../templates/mod/studio/lighting/kinds.toml"),
+                ),
+                (
+                    "README.md",
+                    include_str!("../templates/mod/studio/README.md"),
+                ),
+            ],
         }
     }
 }
@@ -112,7 +130,7 @@ pub enum ModCommand {
     New {
         /// Target folder for the new mod (must not already contain files).
         dir: PathBuf,
-        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`).
+        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`, `studio`).
         #[arg(long, value_enum)]
         template: ModTemplate,
         /// Target game key (`k1`, `tsl`, or `ja`).
@@ -425,7 +443,7 @@ pub fn exec_new(
     if game == Game::JediAcademy
         && matches!(
             template,
-            ModTemplate::Tier1Records | ModTemplate::Tier1Hybrid
+            ModTemplate::Tier1Records | ModTemplate::Tier1Hybrid | ModTemplate::Studio
         )
     {
         return (
@@ -573,7 +591,7 @@ pub fn exec_check_with_discovery(
         };
         check_single_mod(path, mod_dir, format, strict, discovery)
     } else {
-        check_profile(path, format, strict)
+        check_profile(path, format, strict, discovery)
     }
 }
 
@@ -746,6 +764,20 @@ fn check_single_mod(
         ));
     }
 
+    let ja_check = match ja_assets_checked(&[(&manifest, mod_dir)], discovery) {
+        Ok(check) => check,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    let mut skipped_checks = Vec::new();
+    if scripts.compiled.is_none() {
+        skipped_checks.push(scripts.said(manifest.game));
+    }
+    if ja_check.checked.is_none()
+        && let Some(line) = ja_check.said()
+    {
+        skipped_checks.push(line);
+    }
+
     let ok = !strict || warnings.is_empty();
     let code = if ok {
         ExitCode::SUCCESS
@@ -759,6 +791,9 @@ fn check_single_mod(
         record::ModSimImpact::SimAffecting => "sim-affecting",
         record::ModSimImpact::ClientOnly => "client-only",
     };
+    let ja_clause = ja_check
+        .said()
+        .map_or_else(String::new, |line| format!(", {line}"));
 
     let out = match format {
         OutputFormat::Json => json!({
@@ -784,12 +819,14 @@ fn check_single_mod(
             "text_lines": text_count,
             "level_files": level.files,
             "level_capabilities": level.needs.iter().map(|need| need.key()).collect::<Vec<_>>(),
+            "ja_assets_checked": ja_check.checked,
+            "skipped_checks": skipped_checks,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s), {}, {} warning(s)",
+            "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s){}, {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             manifest.id,
             manifest.version,
@@ -806,6 +843,7 @@ fn check_single_mod(
             wasm_hooks.len(),
             text_count,
             level.files,
+            ja_clause,
             scripts.said(manifest.game),
             warnings.len(),
         ),
@@ -973,7 +1011,12 @@ fn styles_checked(mods: &[(&ModManifest, &Path)]) -> Result<(usize, Vec<String>)
     Ok((styles.len(), warnings))
 }
 
-fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, String) {
+fn check_profile(
+    path: &Path,
+    format: OutputFormat,
+    strict: bool,
+    discovery: &vfs::Discovery,
+) -> (ExitCode, String) {
     let loaded = match LoadedProfile::from_file(path) {
         Ok(loaded) => loaded,
         Err(err) => return check_error(path, "profile", format, &err),
@@ -1116,6 +1159,23 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         }
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let (level_files, level_changes) = match profile_level_files_checked(&mods) {
+        Ok(res) => res,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let ja_check = match ja_assets_checked(&mods, discovery) {
+        Ok(check) => check,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let mut skipped_checks = Vec::new();
+    if scripts.compiled.is_none() {
+        skipped_checks.push(scripts.said(loaded.profile.game));
+    }
+    if ja_check.checked.is_none()
+        && let Some(line) = ja_check.said()
+    {
+        skipped_checks.push(line);
+    }
 
     let ok = !strict || (conflicts.is_empty() && warnings.is_empty());
     let code = if ok {
@@ -1129,6 +1189,9 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         .iter()
         .map(|m| m.manifest.id.as_str())
         .collect();
+    let ja_clause = ja_check
+        .said()
+        .map_or_else(String::new, |line| format!(", {line}"));
     let out = match format {
         OutputFormat::Json => json!({
             "status": if ok { "ok" } else { "error" },
@@ -1148,13 +1211,17 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             "view_wasm_modules": view_wasm_modules,
             "ui_layouts": ui_layouts,
             "text_lines": text_count,
+            "level_files": level_files,
+            "level_changes": level_changes,
+            "ja_assets_checked": ja_check.checked,
+            "skipped_checks": skipped_checks,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
             "edition": format!("{:016x}", loaded.rules.edition()),
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {}, {} warning(s)",
+            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s), {} level replacement(s){}, {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             loaded.profile.name,
             loaded.profile.game.key(),
@@ -1167,14 +1234,23 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             style_count,
             wasm_hooks.len(),
             text_count,
+            level_files,
+            level_changes.len(),
+            ja_clause,
             scripts.said(loaded.profile.game),
             warnings.len(),
         ),
     };
-    let out = match (format, warnings.is_empty()) {
-        (OutputFormat::Text, false) => format!("{out}\n{}", warning_lines(&warnings)),
-        _ => out,
-    };
+    let mut out = out;
+    if matches!(format, OutputFormat::Text) {
+        if !level_changes.is_empty() {
+            let lines: Vec<String> = level_changes.iter().map(ToString::to_string).collect();
+            out = format!("{out}\n{}", lines.join("\n"));
+        }
+        if !warnings.is_empty() {
+            out = format!("{out}\n{}", warning_lines(&warnings));
+        }
+    }
     (code, out)
 }
 
@@ -1427,6 +1503,184 @@ impl ScriptCheck {
             ),
         }
     }
+}
+
+/// What `kjk mod check` found of Jedi Academy assets referenced by mods'
+/// level files (`areas/*.toml` Jedi Academy props and effects, or the
+/// `ja_assets` capability; decision D25).
+struct JaCheck {
+    /// How many Jedi Academy assets were verified against an install, or
+    /// `None` when checks were skipped because Jedi Academy is missing.
+    checked: Option<usize>,
+    /// Why checks were skipped when `checked` is `None`.
+    not_checked: &'static str,
+}
+
+impl JaCheck {
+    fn skipped(why: &'static str) -> Self {
+        Self {
+            checked: None,
+            not_checked: why,
+        }
+    }
+
+    fn said(&self) -> Option<String> {
+        match self.checked {
+            Some(0) => None,
+            Some(count) => Some(format!("{count} Jedi Academy asset(s) checked")),
+            None => Some(format!(
+                "Jedi Academy asset checks skipped, because {}",
+                self.not_checked
+            )),
+        }
+    }
+}
+
+/// Validates every mod's level files (`areas/`, `lighting/`, `bakes/`,
+/// `maps/`, `ja/`) offline and merges `areas/`, `lighting/kinds.toml` and
+/// `bakes/` across `mods` in load order so every entry that a later mod
+/// replaces or removes in an earlier mod is reported.
+fn profile_level_files_checked(
+    mods: &[(&ModManifest, &Path)],
+) -> Result<(usize, Vec<level_data::Change>), String> {
+    let mut total_files = 0usize;
+    let mut area_layers: BTreeMap<String, Vec<(String, level_data::AreaFile)>> = BTreeMap::new();
+    let mut kind_layers: Vec<(String, level_data::KindsFile)> = Vec::new();
+    let mut bake_layers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for &(manifest, root) in mods {
+        let source = record::ModSource::open(root)?;
+        let summary = record::check_level_files(manifest, &source)?;
+        total_files += summary.files;
+        if summary.files == 0 {
+            continue;
+        }
+        for (rel, text) in source.texts("areas", ".toml", false)? {
+            if let Some(Ok(level_data::LevelPath::Area(module))) = level_data::LevelPath::of(&rel) {
+                let area = level_data::AreaFile::parse(&text)
+                    .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+                area_layers
+                    .entry(module)
+                    .or_default()
+                    .push((manifest.id.clone(), area));
+            }
+        }
+        for (rel, text) in source.texts("lighting", ".toml", false)? {
+            if rel.eq_ignore_ascii_case("lighting/kinds.toml") {
+                let kinds = level_data::KindsFile::parse(&text)
+                    .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+                kind_layers.push((manifest.id.clone(), kinds));
+            }
+        }
+        let mut bake_modules = BTreeSet::new();
+        for rel in source.list_subdir("bakes", "")? {
+            if let Some(Ok(level_data::LevelPath::Bake { module, .. })) =
+                level_data::LevelPath::of(&rel)
+            {
+                bake_modules.insert(module);
+            }
+        }
+        for module in bake_modules {
+            bake_layers
+                .entry(module)
+                .or_default()
+                .push(manifest.id.clone());
+        }
+    }
+
+    let mut changes = Vec::new();
+    for layers in area_layers.values() {
+        if let Some(merged) =
+            level_data::merge_areas(layers.iter().map(|(id, area)| (id.as_str(), area)))
+        {
+            changes.extend(merged.changes);
+        }
+    }
+    let merged_kinds =
+        level_data::merge_kinds(kind_layers.iter().map(|(id, kinds)| (id.as_str(), kinds)));
+    changes.extend(merged_kinds.changes);
+    for (module, owners) in bake_layers {
+        let file = format!("bakes/{module}/");
+        let mut prev: Option<String> = None;
+        for by in owners {
+            if let Some(from) = prev.replace(by.clone()) {
+                changes.push(level_data::Change {
+                    file: file.clone(),
+                    entry: String::new(),
+                    from,
+                    by,
+                    removed: false,
+                });
+            }
+        }
+    }
+    Ok((total_files, changes))
+}
+
+/// Checks Jedi Academy prop models and ambient effects referenced in `mods`
+/// against an installed Jedi Academy copy (decision D25). When no Jedi Academy
+/// install is found, returns [`JaCheck::skipped`] without adding a warning so
+/// `kjk mod check --strict` still passes.
+fn ja_assets_checked(
+    mods: &[(&ModManifest, &Path)],
+    discovery: &vfs::Discovery,
+) -> Result<JaCheck, String> {
+    let mut needs_ja = false;
+    let mut refs: Vec<(String, String, String)> = Vec::new();
+    for &(manifest, root) in mods {
+        if manifest.capabilities.ja_assets {
+            needs_ja = true;
+        }
+        let source = record::ModSource::open(root)?;
+        for (rel, text) in source.texts("areas", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Area(_))) = level_data::LevelPath::of(&rel) else {
+                continue;
+            };
+            let area = level_data::AreaFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            for prop in &area.props {
+                if prop.source == level_data::area::Source::Ja {
+                    needs_ja = true;
+                    refs.push((
+                        manifest.id.clone(),
+                        rel.clone(),
+                        prop.model.to_ascii_lowercase(),
+                    ));
+                }
+            }
+            for effect in &area.effects {
+                needs_ja = true;
+                refs.push((
+                    manifest.id.clone(),
+                    rel.clone(),
+                    format!("effects/{}.efx", effect.played_name()),
+                ));
+            }
+        }
+    }
+    if !needs_ja {
+        return Ok(JaCheck {
+            checked: Some(0),
+            not_checked: "",
+        });
+    }
+    let Some(found) = discovery.get(Game::JediAcademy) else {
+        return Ok(JaCheck::skipped("no Jedi Academy install was found"));
+    };
+    let index = DirIndex::of_install(found).map_err(|err| err.to_string())?;
+    let stack = vfs::ja::JaStack::open(&index);
+    let all = stack.all();
+    for (mod_id, rel, asset) in &refs {
+        if !all.contains_key(asset.as_str()) {
+            return Err(format!(
+                "mod {mod_id}: {rel}: Jedi Academy asset `{asset}` was not found in the Jedi Academy install"
+            ));
+        }
+    }
+    Ok(JaCheck {
+        checked: Some(refs.len()),
+        not_checked: "",
+    })
 }
 
 /// Compiles the scripts of the solved mods `mods` against the clean install

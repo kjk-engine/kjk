@@ -117,6 +117,14 @@ pub fn exec_pack(
             );
         }
     };
+    if let Err(err) = record::check_level_files(&manifest, &ModSource::Dir(dir.to_path_buf())) {
+        return diag_error(
+            format,
+            "KJK-M001",
+            err,
+            "Fix level file or capability errors (`kjk mod check <dir>`) before packing.",
+        );
+    }
     if matches!(format, OutputFormat::Text) {
         eprintln!("{}", pack_limits_text());
     }
@@ -402,6 +410,14 @@ pub fn exec_verify(
                 foreign[0]
             ),
             "Re-pack the mod with `kjk mod pack`, which leaves out system files, .git/, .claude/, .kjk-studio/, a top-level target/ folder and *.ndb files.",
+        );
+    }
+    if let Err(err) = record::check_level_files(&manifest, &source) {
+        return diag_error(
+            format,
+            "KJK-M001",
+            err,
+            "Archive contains invalid level files or missing capabilities.",
         );
     }
     let ring = match trust_ring_path {

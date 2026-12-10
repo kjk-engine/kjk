@@ -4344,6 +4344,7 @@ dependencies = [
  "game",
  "golden",
  "image",
+ "level_data",
  "loose_wear",
  "lz4_flex",
  "mod_abi",
