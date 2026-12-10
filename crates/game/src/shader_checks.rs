@@ -87,6 +87,7 @@ pub const SHADERS: &[(&str, &str)] = &[
     ("shell.wesl", include_str!("shell.wesl")),
     ("skin_once.wesl", include_str!("skin_once.wesl")),
     ("speed_blur.wesl", include_str!("speed_blur.wesl")),
+    ("rain_splashes.wesl", include_str!("rain_splashes.wesl")),
     ("ssr.wesl", include_str!("ssr.wesl")),
     ("sway.wesl", include_str!("sway.wesl")),
     ("ui.wesl", include_str!("ui.wesl")),
@@ -129,6 +130,7 @@ const CLAMPED: &[(&str, &[&str])] = &[
     ("glow_shell.wesl", &["sway["]),
     ("volumetrics.wesl", &["vol.lights["]),
     ("rain_fall.wesl", &["lights.lights[", "rain.cones[", "rain.zone_min[", "rain.zone_max["]),
+    ("rain_splashes.wesl", &["splashes["]),
     ("ssr.wesl", &["ddgi.probes[", "lights.lights["]),
     ("rt_gi.wesl", &["ddgi.probes[", "lights.lights[", "fitted["]),
     (
