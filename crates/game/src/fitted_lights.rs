@@ -2528,7 +2528,37 @@ fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
     Some(Prebuilt { grid, placed })
 }
 
-fn scene_grid_key(loaded: &LoadedScene, game_key: &str) -> store::Key {
+/// What a scene's fitted lights are read from besides the scene itself
+/// (`lights`). The key of the grid kept on disk (`grid_key`) covers each
+/// of them.
+#[derive(Clone, Debug, Default)]
+pub struct LightInputs {
+    /// The texts of the light data's `k1.toml`, `tsl.toml` and
+    /// `fittings.toml`, from the folder `KJK_LIGHT_DATA` names or built into
+    /// the program (`data_text`).
+    pub data: [std::borrow::Cow<'static, str>; 3],
+}
+
+impl LightInputs {
+    /// The inputs of every scene in this run.
+    pub fn of_run() -> LightInputs {
+        LightInputs {
+            data: [
+                data_text("k1.toml", TABLES[0]),
+                data_text("tsl.toml", TABLES[1]),
+                fittings_text(),
+            ],
+        }
+    }
+}
+
+/// The key of `loaded`'s grid of fitted lights in the store, for the game
+/// `game_key`. It covers the scene's rooms, doors and placeables, with
+/// their models and textures, the modes that choose whether the lights
+/// shine, and `inputs`. A scene whose lights would differ has another key,
+/// so a light data file changed does not leave the old lights in the
+/// cache.
+pub fn grid_key(loaded: &LoadedScene, game_key: &str, inputs: &LightInputs) -> store::Key {
     let mut hasher = blake3::Hasher::new();
     let hash_str = |h: &mut blake3::Hasher, s: &str| {
         h.update(&(s.len() as u64).to_le_bytes());
@@ -2547,11 +2577,12 @@ fn scene_grid_key(loaded: &LoadedScene, game_key: &str) -> store::Key {
         u8::from(loaded.lit),
         u8::from(loaded.baked),
         u8::from(wanted_in(loaded.baked)),
+        u8::from(wanted_in_rt(loaded.baked)),
     ]);
     hash_str(&mut hasher, variable().unwrap_or(""));
-    hash_str(&mut hasher, TABLES[0]);
-    hash_str(&mut hasher, TABLES[1]);
-    hash_str(&mut hasher, FITTINGS);
+    for text in &inputs.data {
+        hash_str(&mut hasher, text);
+    }
 
     hasher.update(&(loaded.rooms.len() as u64).to_le_bytes());
     for room in &loaded.rooms {
@@ -2590,6 +2621,11 @@ fn scene_grid_key(loaded: &LoadedScene, game_key: &str) -> store::Key {
         hash_str(&mut hasher, &placed.ir.name.to_ascii_lowercase());
         hash_f32s(&mut hasher, &placed.offset);
         hasher.update(&placed.facing.to_le_bytes());
+        // The model's attachment, which `placement` applies.
+        hasher.update(&[u8::from(placed.attach.is_some())]);
+        for row in placed.attach.iter().flatten() {
+            hash_f32s(&mut hasher, row);
+        }
         hasher.update(&(placed.ir.lights.len() as u64).to_le_bytes());
         for light in &placed.ir.lights {
             hasher.update(&light.color[0].to_le_bytes());
@@ -2697,10 +2733,12 @@ fn scene_grid_key(loaded: &LoadedScene, game_key: &str) -> store::Key {
 /// colocated volumetric lights off the main thread.
 pub fn build_for_scene(loaded: &LoadedScene, game_key: &str) -> Prebuilt {
     let kind = format!("bake/{game_key}/{GRID_CACHE_FORMAT}");
-    let key = scene_grid_key(loaded, game_key);
-    let store = store::Store::open();
-    if let Some(store) = &store
-        && let Some(compressed) = store.get(&kind, &key)
+    let cached = store::Store::open().map(|store| {
+        let inputs = LightInputs::of_run();
+        (store, grid_key(loaded, game_key, &inputs))
+    });
+    if let Some((store, key)) = &cached
+        && let Some(compressed) = store.get(&kind, key)
         && let Ok(bytes) = lz4_flex::decompress_size_prepended(&compressed)
         && let Some(prebuilt) = decode_prebuilt(&bytes)
     {
@@ -2717,10 +2755,10 @@ pub fn build_for_scene(loaded: &LoadedScene, game_key: &str) -> Prebuilt {
     let fight = crate::fight_rooms::FightRooms::new(&loaded.rooms, &bounds);
     let prebuilt = prebuild_from_lights(loaded, &fight, &fitted);
 
-    if let Some(store) = &store {
+    if let Some((store, key)) = &cached {
         let raw = encode_prebuilt(&prebuilt);
         let compressed = lz4_flex::compress_prepend_size(&raw);
-        let _ = store.put(&kind, &key, &compressed);
+        let _ = store.put(&kind, key, &compressed);
     }
     prebuilt
 }
