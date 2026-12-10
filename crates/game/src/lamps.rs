@@ -83,7 +83,7 @@ impl BuiltInLamps {
             ) else {
                 continue;
             };
-            let mesh = str_field(table, "mesh").unwrap_or_default();
+            let mesh = str_field(table, "mesh").unwrap_or_else(String::new);
             let on = match str_field(table, "on").as_deref() {
                 None => {
                     if mesh.is_empty() {
@@ -108,7 +108,7 @@ impl BuiltInLamps {
                     yaw: num(table.get("yaw")).unwrap_or(0.0),
                     pitch: num(table.get("pitch")).unwrap_or(0.0),
                     roll: num(table.get("roll")).unwrap_or(0.0),
-                    reason: str_field(table, "reason").unwrap_or_default(),
+                    reason: str_field(table, "reason").unwrap_or_else(String::new),
                 });
         }
         BuiltInLamps(by_area)

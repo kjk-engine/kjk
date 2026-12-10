@@ -1392,7 +1392,9 @@ fn cached_mod_file_digest(path: &Path, meta: &fs::Metadata) -> Option<[u8; 32]> 
         .map_or(0, |since| since.as_nanos());
     let now = std::time::SystemTime::now();
     if let Some(mtime) = modified
-        && now.duration_since(mtime).is_ok_and(|age| age >= RACY_WINDOW)
+        && now
+            .duration_since(mtime)
+            .is_ok_and(|age| age >= RACY_WINDOW)
         && let Ok(cache) = MOD_FILE_HASH_CACHE.lock()
         && let Some(entry) = cache.get(path)
         && entry.size == size

@@ -1096,7 +1096,10 @@ fn load_bake_source(source: crate::level_data::BakeSource) -> Option<Arc<BakeFol
     let mut lightmaps = BTreeMap::new();
     let mut dir_lightmaps = BTreeMap::new();
     for name in files {
-        if let Some(stem) = name.strip_suffix(".dir.png").filter(|stem| !stem.is_empty()) {
+        if let Some(stem) = name
+            .strip_suffix(".dir.png")
+            .filter(|stem| !stem.is_empty())
+        {
             dir_lightmaps.insert(stem.to_string(), name);
             continue;
         }
@@ -1151,7 +1154,8 @@ fn candidate_bakes_for(
 ) -> Vec<Arc<BakeFolder>> {
     let mut out = Vec::new();
     if let Some(path) = bake_override {
-        if let Some(folder) = load_bake_source(crate::level_data::BakeSource::Dir(path.to_path_buf()))
+        if let Some(folder) =
+            load_bake_source(crate::level_data::BakeSource::Dir(path.to_path_buf()))
         {
             out.push(folder);
         }
@@ -1208,8 +1212,7 @@ fn candidate_bakes_for(
         }
     }
     for var_path in VARIABLE_PATHS.iter() {
-        if let Some(folder) =
-            load_bake_source(crate::level_data::BakeSource::Dir(var_path.clone()))
+        if let Some(folder) = load_bake_source(crate::level_data::BakeSource::Dir(var_path.clone()))
         {
             out.push(folder);
         }
@@ -1292,7 +1295,11 @@ fn resolve_used_bakes(
     candidates: Vec<Arc<BakeFolder>>,
 ) -> Vec<Used> {
     use crate::bake_fingerprint::Verdict;
-    let stamped: Vec<(usize, Arc<BakeFolder>, &crate::bake_fingerprint::Fingerprint)> = candidates
+    let stamped: Vec<(
+        usize,
+        Arc<BakeFolder>,
+        &crate::bake_fingerprint::Fingerprint,
+    )> = candidates
         .iter()
         .enumerate()
         .filter_map(|(index, folder)| match &folder.stamp {
@@ -2372,13 +2379,15 @@ pub fn detail_baked_from_source(
 /// The picture keeps the stored one's facts and has one level, because a
 /// smaller level would mix the light of faces that lie side by side on the
 /// lightmap.
+type DirLightmapRef<'a> = (&'a crate::level_data::BakeSource, &'a str);
+
 #[cfg(feature = "probes")]
 fn detail_baked<'a>(
     used: &'a [Used],
     room_lightmaps: &BTreeSet<String>,
     name: &str,
     texture: &TextureIr,
-) -> Option<(TextureIr, Option<(&'a crate::level_data::BakeSource, &'a str)>)> {
+) -> Option<(TextureIr, Option<DirLightmapRef<'a>>)> {
     let (baked, dir, _) = detail_baked_with_fill(used, room_lightmaps, name, texture)?;
     Some((baked, dir))
 }
@@ -2388,11 +2397,7 @@ fn detail_baked_with_fill<'a>(
     room_lightmaps: &BTreeSet<String>,
     name: &str,
     texture: &TextureIr,
-) -> Option<(
-    TextureIr,
-    Option<(&'a crate::level_data::BakeSource, &'a str)>,
-    bool,
-)> {
+) -> Option<(TextureIr, Option<DirLightmapRef<'a>>, bool)> {
     let key = name.to_ascii_lowercase();
     let (folder, source) = lightmap_source(used, room_lightmaps, &key)?;
     if texture.cube || texture.frames > 1 {
@@ -2428,7 +2433,10 @@ fn detail_baked_with_fill<'a>(
                 ))
             }
             None => {
-                warn!("baked lightmap {}/{file} does not read", folder.source.label());
+                warn!(
+                    "baked lightmap {}/{file} does not read",
+                    folder.source.label()
+                );
                 None
             }
         };
@@ -2438,7 +2446,12 @@ fn detail_baked_with_fill<'a>(
         Picture::Png(file) => folder
             .source
             .read(file)
-            .ok_or_else(|| format!("baked lightmap {}/{file} does not read", folder.source.label()))
+            .ok_or_else(|| {
+                format!(
+                    "baked lightmap {}/{file} does not read",
+                    folder.source.label()
+                )
+            })
             .and_then(|bytes| {
                 image::load_from_memory(&bytes)
                     .map(image::DynamicImage::into_rgba8)

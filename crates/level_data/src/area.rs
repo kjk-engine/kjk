@@ -325,10 +325,7 @@ impl Prop {
     /// or thinner than `SMALLEST_SIDE` on every axis. `sin_cos_deg` gives the
     /// sine and cosine of an angle in degrees (use `collision::trig::sin_cos_deg`
     /// in simulation code for cross-platform determinism).
-    pub fn solid_box_with(
-        &self,
-        sin_cos_deg: impl Fn(f32) -> (f32, f32),
-    ) -> Option<CollisionBox> {
+    pub fn solid_box_with(&self, sin_cos_deg: impl Fn(f32) -> (f32, f32)) -> Option<CollisionBox> {
         if !self.solid || self.source != Source::Kotor {
             return None;
         }

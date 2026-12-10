@@ -2340,10 +2340,8 @@ fn level_mod_folder_and_archive_share_sim_digest() {
     let discovery = discovery_of(Game::Kotor2, &install(&scratch));
     let manifest = level_manifest("0.4", "areas = true");
     let brighter = String::from_utf8_lossy(BOX_AREA).replace("radius = 5.0", "radius = 9.0");
-    let moved_box = String::from_utf8_lossy(BOX_AREA).replace(
-        "centre = [4.0, 0.0, 1.0]",
-        "centre = [7.0, 0.0, 1.0]",
-    );
+    let moved_box = String::from_utf8_lossy(BOX_AREA)
+        .replace("centre = [4.0, 0.0, 1.0]", "centre = [7.0, 0.0, 1.0]");
     assert_ne!(moved_box.as_bytes(), BOX_AREA);
     let files = |area: &'static [u8]| -> Vec<(&str, &[u8])> {
         vec![

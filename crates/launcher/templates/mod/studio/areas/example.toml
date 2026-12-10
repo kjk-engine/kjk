@@ -16,4 +16,4 @@ module = "example"
 # centre = [0.0, 0.0, 1.0]
 # size = [2.0, 2.0, 2.0]
 # yaw = 0.0
-# role = "wall"
+# role = "solid"

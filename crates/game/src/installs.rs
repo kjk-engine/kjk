@@ -190,7 +190,11 @@ pub fn open_with_profile_in_store_with_ja(
         &loaded.sources.archives(),
     )
     .map_err(|e| e.to_string())?;
-    opened(found, Some((loaded.profile.digest(), mount, loaded, store)), ja)
+    opened(
+        found,
+        Some((loaded.profile.digest(), mount, loaded, store)),
+        ja,
+    )
 }
 
 /// The campaigns this machine may begin a new game of: the KOTOR games

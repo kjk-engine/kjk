@@ -416,25 +416,26 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
         let conditions = crate::netem_conditions(None);
         // A save's world, read here; the character it was made with goes
         // to the flow (`character::Made`).
-        let read = |id: Option<String>| -> Result<Option<(sim::Save, Vec<saves::SavedModMeta>)>, String> {
-            let Some(id) = id else {
-                return Ok(None);
+        let read =
+            |id: Option<String>| -> Result<Option<(sim::Save, Vec<saves::SavedModMeta>)>, String> {
+                let Some(id) = id else {
+                    return Ok(None);
+                };
+                let (save, meta) = crate::save_view::read(&id)?;
+                let origin =
+                    crate::save_view::folder().and_then(|root| saves::copies::origin(&root, &id));
+                status(match origin {
+                    Some(copy) => format!(
+                        "Loading {}, a copy from {} (build {})",
+                        meta.name, copy.from, copy.build
+                    ),
+                    None => format!("Loading {}", meta.name),
+                });
+                if let Some(made) = meta.character {
+                    let _ = sender.send(Progress::Made(made));
+                }
+                Ok(Some((save, meta.mods)))
             };
-            let (save, meta) = crate::save_view::read(&id)?;
-            let origin =
-                crate::save_view::folder().and_then(|root| saves::copies::origin(&root, &id));
-            status(match origin {
-                Some(copy) => format!(
-                    "Loading {}, a copy from {} (build {})",
-                    meta.name, copy.from, copy.build
-                ),
-                None => format!("Loading {}", meta.name),
-            });
-            if let Some(made) = meta.character {
-                let _ = sender.send(Progress::Made(made));
-            }
-            Ok(Some((save, meta.mods)))
-        };
         // A save that does not decode, or whose world cannot be made
         // exactly (`sim::Save::world`), offered its story when it has one.
         let offer = |id: &str, why: &str| {
@@ -455,34 +456,36 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
             } => {
                 let id = save.clone().unwrap_or_else(String::new);
                 let inexact = |why: &str| offer(&id, why);
-                read(save).inspect_err(|why| inexact(why)).and_then(|loaded_save| {
-                    let (save, save_mods) = match loaded_save {
-                        Some((save, mods)) => (Some(save), mods),
-                        None => (None, Vec::new()),
-                    };
-                    let stage = new_game(campaign);
-                    let globals = if save.is_none() {
-                        status(format!("Loading {stage}"));
-                        crate::menu_figure::new_game_globals(campaign)
-                    } else {
-                        Vec::new()
-                    };
-                    let options = play::Options {
-                        save: save.as_ref(),
-                        inexact: Some(&inexact),
-                        made: character.as_ref().map(crate::persona::Made::Desc),
-                        globals: &globals,
-                        ..solo_options(stage)?
-                    };
-                    let saved = save.is_some();
-                    play::load(&discovery, &options).map_err(|why| {
-                        if saved {
-                            mod_gone_for(why, true, &save_mods, options.profile.as_deref())
+                read(save)
+                    .inspect_err(|why| inexact(why))
+                    .and_then(|loaded_save| {
+                        let (save, save_mods) = match loaded_save {
+                            Some((save, mods)) => (Some(save), mods),
+                            None => (None, Vec::new()),
+                        };
+                        let stage = new_game(campaign);
+                        let globals = if save.is_none() {
+                            status(format!("Loading {stage}"));
+                            crate::menu_figure::new_game_globals(campaign)
                         } else {
-                            why
-                        }
+                            Vec::new()
+                        };
+                        let options = play::Options {
+                            save: save.as_ref(),
+                            inexact: Some(&inexact),
+                            made: character.as_ref().map(crate::persona::Made::Desc),
+                            globals: &globals,
+                            ..solo_options(stage)?
+                        };
+                        let saved = save.is_some();
+                        play::load(&discovery, &options).map_err(|why| {
+                            if saved {
+                                mod_gone_for(why, true, &save_mods, options.profile.as_deref())
+                            } else {
+                                why
+                            }
+                        })
                     })
-                })
             }
             SessionIntent::Restore { save: id } => {
                 restore(&id, &status, &sender).and_then(|story| {
@@ -509,7 +512,7 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                     .as_deref()
                     .and_then(|id| crate::save_view::read(id).ok())
                     .map(|(_, meta)| meta.mods)
-                    .unwrap_or_default();
+                    .unwrap_or_else(Vec::new);
                 let saved = save.is_some();
                 let profile = active_profile();
                 let opened = crate::lobby_host::choose(&discovery, save, character, campaign)
@@ -955,7 +958,9 @@ pub fn mod_gone_for(
             let mut missing: Vec<&str> = Vec::new();
             for m in save_mods {
                 let key = m.id.to_ascii_lowercase();
-                if !active_ids.contains(&key) && !missing.iter().any(|seen| seen.eq_ignore_ascii_case(&m.id)) {
+                if !active_ids.contains(&key)
+                    && !missing.iter().any(|seen| seen.eq_ignore_ascii_case(&m.id))
+                {
                     missing.push(&m.id);
                 }
             }

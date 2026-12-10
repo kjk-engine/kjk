@@ -120,7 +120,7 @@ pub fn apply_clip(clip: Option<ClipFile>, additions: Option<&AreaAdditions>) -> 
     if hulls.is_empty() && additions.ja_prop_triangles.is_empty() {
         return clip;
     }
-    let mut clip = clip.unwrap_or_default();
+    let mut clip = clip.unwrap_or_else(ClipFile::default);
     clip.added.hulls.extend(hulls);
     clip.added
         .triangles

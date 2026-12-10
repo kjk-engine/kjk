@@ -35,7 +35,9 @@ pub struct Summary {
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let (mod_dir, light_data_dir) = match args {
-        [dir] if !dir.starts_with('-') => (PathBuf::from(dir), crate::repo_root().join("data/lights")),
+        [dir] if !dir.starts_with('-') => {
+            (PathBuf::from(dir), crate::repo_root().join("data/lights"))
+        }
         [dir, flag, out] if !dir.starts_with('-') && flag == "--out-dir" => {
             (PathBuf::from(dir), PathBuf::from(out))
         }

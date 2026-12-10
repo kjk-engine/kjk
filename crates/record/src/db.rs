@@ -230,7 +230,11 @@ impl ProvenanceTracker {
         mod_id: &str,
         file: &str,
     ) {
-        let key = (record.clone(), field_lower.to_string(), item_key.to_string());
+        let key = (
+            record.clone(),
+            field_lower.to_string(),
+            item_key.to_string(),
+        );
         if let Some(prev) = self.keyed_list_items.get(&key)
             && prev.mod_id != mod_id
         {
@@ -1895,7 +1899,10 @@ fn mutate_struct_list(
                 FieldValue::Table(criteria) => struct_matches_criteria(st, criteria, key_field),
                 scalar => struct_matches_scalar(st, scalar),
             };
-            if matched && let Some(kf) = key_field && let Some(key) = st.resref(kf) {
+            if matched
+                && let Some(kf) = key_field
+                && let Some(key) = st.resref(kf)
+            {
                 changes.removed_keys.push(key);
             }
             !matched
