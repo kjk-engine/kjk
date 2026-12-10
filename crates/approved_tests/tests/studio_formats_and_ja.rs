@@ -884,3 +884,22 @@ fn turned_walkmesh_boxes() {
     ]);
     assert!(looped.aabb.iter().all(|entry| near(entry.bounds, face_box)));
 }
+
+/// The light grid of a Jedi Academy level whose world has bounds that are
+/// not finite numbers (`fmt_ja::bsp::grid_layout`, finding 40 of the PR #767
+/// review, proposed 2026-12-10, awaiting approval). No installs.
+///
+/// A world from 0 to a bound that is no number, or from minus infinity, has
+/// no cells along that axis. It used to have one. A world from 0 to 10^20
+/// in cells 1 wide has more cells along each axis than 64 bits hold. The
+/// count is the most that 64 bits hold, and working it out no longer
+/// overflows.
+#[test]
+fn ja_light_grid_unbounded_world() {
+    use fmt_ja::bsp::grid_layout;
+    let cells = |min: [f32; 3], max: [f32; 3]| grid_layout([64.0, 64.0, 128.0], min, max).1;
+    assert_eq!(cells([0.0; 3], [f32::NAN, 640.0, 1280.0]), [0, 11, 11]);
+    assert_eq!(cells([f32::NEG_INFINITY, 0.0, 0.0], [640.0; 3]), [0, 11, 6]);
+    let (_, huge) = grid_layout([1.0; 3], [0.0; 3], [1e20; 3]);
+    assert_eq!(huge, [i64::MAX as usize; 3]);
+}

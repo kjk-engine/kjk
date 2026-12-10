@@ -537,7 +537,8 @@ pub fn parse(bytes: &[u8]) -> Result<Bsp, BspError> {
             let (clusters, row_bytes) = (field(0)?, field(4)?);
             let rows = clusters
                 .checked_mul(row_bytes)
-                .and_then(|len| data.get(8..8 + len))
+                .and_then(|len| len.checked_add(8))
+                .and_then(|end| data.get(8..end))
                 .ok_or(BspError::Truncated("visibility rows"))?;
             Visibility {
                 clusters,
@@ -590,11 +591,20 @@ pub fn parse(bytes: &[u8]) -> Result<Bsp, BspError> {
 /// out: with cells 33.3 wide, 71 comes out as 70.99999. It is rounded to
 /// the nearest whole number. Cut off, the count was one short, it no longer
 /// matched the level's cells, and the level lost its whole grid.
+///
+/// An axis whose count is not a finite number, as in a world whose bounds
+/// are not, has no cells. It used to have one. A count too large for 64
+/// bits is the largest 64 bits hold, and the level's cells then never
+/// match it. One more than that used to overflow.
 pub fn grid_layout(size: [f32; 3], min: [f32; 3], max: [f32; 3]) -> ([f32; 3], [usize; 3]) {
     let origin: [f32; 3] = std::array::from_fn(|axis| size[axis] * (min[axis] / size[axis]).ceil());
     let bounds: [usize; 3] = std::array::from_fn(|axis| {
         let last = size[axis] * (max[axis] / size[axis]).floor();
-        (((last - origin[axis]) / size[axis]).round() as i64 + 1).max(0) as usize
+        let steps = ((last - origin[axis]) / size[axis]).round();
+        if !steps.is_finite() {
+            return 0;
+        }
+        (steps as i64).saturating_add(1).max(0) as usize
     });
     (origin, bounds)
 }
