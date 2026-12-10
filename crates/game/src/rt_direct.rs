@@ -49,10 +49,12 @@ pub const RT_DI_H: u32 = 540;
 pub const RT_DI_PIXELS: u32 = RT_DI_W * RT_DI_H;
 
 const HEADER_BYTES: u64 = 64;
-const TEXEL_BYTES: u64 = 32;
+const TEXEL_BYTES: u64 = 48;
 const RESERVOIR_BYTES: u64 = 32;
+const HISTORY_BYTES: u64 = 32;
 pub(crate) const OUTPUT_BYTES: u64 = HEADER_BYTES + (RT_DI_PIXELS as u64) * TEXEL_BYTES;
 const RESERVOIRS_BYTES: u64 = (RT_DI_PIXELS as u64) * RESERVOIR_BYTES;
+const IRRAD_HIST_BYTES: u64 = (RT_DI_PIXELS as u64) * HISTORY_BYTES;
 const PARAMS_BYTES: usize = 128;
 
 fn debug_mode() -> u32 {
@@ -77,6 +79,7 @@ pub struct RtDirectResources {
     output: Buffer,
     res_temp: Buffer,
     res_history: [Buffer; 2],
+    irrad_history: [Buffer; 2],
     params_buf: Buffer,
     parity: usize,
     last_gen: u32,
@@ -100,7 +103,7 @@ impl RtDirectResources {
 struct RtDirectState {
     active: bool,
     force_baked: bool,
-    debug: bool,
+    debug: u32,
     generation: u32,
     sun1_dir_on: Vec4,
     sun1_col: Vec4,
@@ -215,7 +218,7 @@ fn update_state(
 
     state.active = true;
     state.force_baked = baked;
-    state.debug = debug_mode() != 0;
+    state.debug = debug_mode();
     state.generation = last_gen.0;
     state.sun1_dir_on = sun1_dir_on;
     state.sun1_col = sun1_col;
@@ -250,6 +253,20 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
             mapped_at_creation: false,
         }),
     ];
+    let irrad_history = [
+        device.create_buffer(&BufferDescriptor {
+            label: Some("rt_direct_irrad_a"),
+            size: IRRAD_HIST_BYTES,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
+        device.create_buffer(&BufferDescriptor {
+            label: Some("rt_direct_irrad_b"),
+            size: IRRAD_HIST_BYTES,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }),
+    ];
     let layout = BindGroupLayoutDescriptor::new(
         "rt_direct",
         &BindGroupLayoutEntries::sequential(
@@ -266,6 +283,8 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
                 storage_buffer::<[Vec4; 2]>(false),
                 storage_buffer::<[Vec4; 2]>(false),
                 storage_buffer_sized(false, NonZero::new(OUTPUT_BYTES)),
+                storage_buffer_read_only::<[Vec4; 2]>(false),
+                storage_buffer::<[Vec4; 2]>(false),
             ),
         ),
     );
@@ -300,6 +319,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
         output,
         res_temp,
         res_history,
+        irrad_history,
         params_buf,
         parity: 0,
         last_gen: 0,
@@ -329,7 +349,7 @@ fn pack_params(
 ) -> [u8; PARAMS_BYTES] {
     let mut out = [0u8; PARAMS_BYTES];
     let mut at = 0usize;
-    let flags = 1u32 | (u32::from(state.force_baked) << 1) | (u32::from(state.debug) << 2);
+    let flags = 1u32 | (u32::from(state.force_baked) << 1) | ((state.debug & 7u32) << 2);
     write_words(
         &mut out,
         &mut at,
@@ -520,6 +540,8 @@ fn pass(
                     res.res_temp.as_entire_binding(),
                     res.res_history[next_idx].as_entire_binding(),
                     res.output.as_entire_binding(),
+                    res.irrad_history[prev_idx].as_entire_binding(),
+                    res.irrad_history[next_idx].as_entire_binding(),
                 )),
             ),
         ));
@@ -611,7 +633,9 @@ pub fn probes() -> sim::probe::Checks {
         && (spatial_big_w - 1.0).abs() < 1e-5
         && spatial_big_w <= 4.0;
 
-    let size_ok = OUTPUT_BYTES == 64 + 518400 * 32 && RESERVOIRS_BYTES == 518400 * 32;
+    let size_ok = OUTPUT_BYTES == 64 + 518400 * 48
+        && RESERVOIRS_BYTES == 518400 * 32
+        && IRRAD_HIST_BYTES == 518400 * 32;
 
     vec![
         (

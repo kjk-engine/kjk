@@ -1593,6 +1593,170 @@ struct PendingStaticPart {
     uv2: Vec<[f32; 2]>,
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
+    ray_tris: Option<Vec<crate::ray_structures::RayTriLocal>>,
+}
+
+/// Decoded small mip (`<= 64 px`) of a diffuse texture for fast per-triangle
+/// UV sampling when building `RayTriSurface` metadata at scene spawn.
+struct SmallTex {
+    width: usize,
+    height: usize,
+    rgba: Vec<u8>,
+}
+
+impl SmallTex {
+    fn from_ir(texture: &TextureIr) -> Option<Self> {
+        let size = |level: usize| {
+            (
+                (texture.width as usize >> level).max(1),
+                (texture.height as usize >> level).max(1),
+            )
+        };
+        let level = (0..texture.mips.len())
+            .find(|&level| size(level).0.max(size(level).1) <= 64)
+            .or(texture.mips.len().checked_sub(1))?;
+        let (width, height) = size(level);
+        let data = &texture.mips[level];
+        let rgba = match texture.encoding {
+            Encoding::Rgba8 => (data.len() >= width * height * 4).then(|| data.clone())?,
+            Encoding::Rgba16Float => asset_odyssey::lightmap::decode_rgba16f(data, width, height)?,
+            Encoding::Bc1 | Encoding::Bc1Holes => {
+                fmt_odyssey::dxt::decode(data, width, height, false)?
+            }
+            Encoding::Bc3 => fmt_odyssey::dxt::decode(data, width, height, true)?,
+        };
+        if rgba.len() < width * height * 4 {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    fn sample_srgb(&self, uv: [f32; 2]) -> [f32; 3] {
+        let u = uv[0].rem_euclid(1.0);
+        let v = uv[1].rem_euclid(1.0);
+        let x = ((u * self.width as f32).floor() as usize).min(self.width - 1);
+        let y = ((v * self.height as f32).floor() as usize).min(self.height - 1);
+        let o = (y * self.width + x) * 4;
+        [
+            f32::from(self.rgba[o]) / 255.0,
+            f32::from(self.rgba[o + 1]) / 255.0,
+            f32::from(self.rgba[o + 2]) / 255.0,
+        ]
+    }
+}
+
+/// Builds per-triangle local-space surface metadata (`RayTriLocal`) for a room mesh part.
+#[allow(clippy::too_many_arguments)]
+fn build_ray_tris(
+    positions: &[[f32; 3]],
+    uv1: &[[f32; 2]],
+    indices: &[u32],
+    xform: Mat4,
+    tex: Option<&SmallTex>,
+    self_illum: [f32; 3],
+    diffuse: [f32; 3],
+    lamp_texels: bool,
+) -> Vec<crate::ray_structures::RayTriLocal> {
+    let glow_lin = [
+        self_illum[0].max(0.0).powf(2.2),
+        self_illum[1].max(0.0).powf(2.2),
+        self_illum[2].max(0.0).powf(2.2),
+    ];
+    let has_glow = glow_lin[0].max(glow_lin[1]).max(glow_lin[2]) > 0.005;
+    let mut out = Vec::with_capacity(indices.len() / 3);
+    for &[a, b, c] in indices.as_chunks::<3>().0 {
+        let (Some(pa), Some(pb), Some(pc)) = (
+            positions.get(a as usize),
+            positions.get(b as usize),
+            positions.get(c as usize),
+        ) else {
+            out.push(crate::ray_structures::RayTriLocal {
+                albedo_flags: crate::ray_structures::pack_albedo_flags([0.42; 3], false),
+                emissive_rgb9e5: 0,
+                local_normal: [0.0, 0.0, 1.0],
+            });
+            continue;
+        };
+        let wa = xform.transform_point3(Vec3::from_array(*pa));
+        let wb = xform.transform_point3(Vec3::from_array(*pb));
+        let wc = xform.transform_point3(Vec3::from_array(*pc));
+        let n = (wb - wa).cross(wc - wa).normalize_or_zero();
+        let (lin_rgb, max_srgb) = if let Some(tex) = tex {
+            let ua = uv1.get(a as usize).copied().unwrap_or([0.5, 0.5]);
+            let ub = uv1.get(b as usize).copied().unwrap_or([0.5, 0.5]);
+            let uc = uv1.get(c as usize).copied().unwrap_or([0.5, 0.5]);
+            let taps = [
+                [(ua[0] + ub[0] + uc[0]) / 3.0, (ua[1] + ub[1] + uc[1]) / 3.0],
+                [
+                    0.6 * ua[0] + 0.2 * ub[0] + 0.2 * uc[0],
+                    0.6 * ua[1] + 0.2 * ub[1] + 0.2 * uc[1],
+                ],
+                [
+                    0.2 * ua[0] + 0.6 * ub[0] + 0.2 * uc[0],
+                    0.2 * ua[1] + 0.6 * ub[1] + 0.2 * uc[1],
+                ],
+                [
+                    0.2 * ua[0] + 0.2 * ub[0] + 0.6 * uc[0],
+                    0.2 * ua[1] + 0.2 * ub[1] + 0.6 * uc[1],
+                ],
+            ];
+            let mut sum_lin = [0.0f32; 3];
+            let mut max_s = 0.0f32;
+            for uv in taps {
+                let s = tex.sample_srgb(uv);
+                max_s = max_s.max(s[0].max(s[1]).max(s[2]));
+                sum_lin[0] += s[0].powf(2.2);
+                sum_lin[1] += s[1].powf(2.2);
+                sum_lin[2] += s[2].powf(2.2);
+            }
+            (
+                [sum_lin[0] * 0.25, sum_lin[1] * 0.25, sum_lin[2] * 0.25],
+                max_s,
+            )
+        } else {
+            let d = [
+                diffuse[0].clamp(0.0, 1.0).powf(2.2),
+                diffuse[1].clamp(0.0, 1.0).powf(2.2),
+                diffuse[2].clamp(0.0, 1.0).powf(2.2),
+            ];
+            (d, diffuse[0].max(diffuse[1]).max(diffuse[2]))
+        };
+        let albedo = [
+            lin_rgb[0].clamp(0.03, 0.85),
+            lin_rgb[1].clamp(0.03, 0.85),
+            lin_rgb[2].clamp(0.03, 0.85),
+        ];
+        let emissive = if has_glow {
+            let lamp_mask = if lamp_texels {
+                let t = ((max_srgb - 0.65) / 0.25).clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            } else {
+                1.0
+            };
+            [
+                lin_rgb[0] * glow_lin[0] * lamp_mask,
+                lin_rgb[1] * glow_lin[1] * lamp_mask,
+                lin_rgb[2] * glow_lin[2] * lamp_mask,
+            ]
+        } else {
+            [0.0; 3]
+        };
+        let is_emissive = emissive[0].max(emissive[1]).max(emissive[2]) > 0.01;
+        out.push(crate::ray_structures::RayTriLocal {
+            albedo_flags: crate::ray_structures::pack_albedo_flags(albedo, is_emissive),
+            emissive_rgb9e5: if is_emissive {
+                crate::ray_structures::pack_rgb9e5(emissive)
+            } else {
+                0
+            },
+            local_normal: n.to_array(),
+        });
+    }
+    out
 }
 
 /// The lowercase names of the nodes `clip` keys, by a track or a controller setting.
@@ -1808,6 +1972,8 @@ pub(crate) struct Spawner<'t> {
     in_scene_textures: bool,
     /// The cut-out textures' images with rescaled mips (`Cutouts`).
     cutouts: Cutouts<'t>,
+    /// Decoded `<= 64 px` diffuse mips cached per spawn for building `RayTriSurface`.
+    small_tex: BTreeMap<&'t str, Option<SmallTex>>,
     /// The stored lightmaps that baked ones replace in `irs`
     /// (`LoadedScene::stored_lightmaps`). Empty but for an area's scene.
     stored: &'t BTreeMap<String, TextureIr>,
@@ -2159,6 +2325,7 @@ impl<'t> Spawner<'t> {
             shared,
             in_scene_textures: false,
             cutouts: Cutouts::default(),
+            small_tex: BTreeMap::new(),
             stored: &NO_STORED,
             frames,
             area,
@@ -2452,6 +2619,21 @@ impl<'t> Spawner<'t> {
                     commands
                         .entity(child)
                         .insert(crate::ray_structures::RayRoom(room));
+                    let total_tris: usize = bucket
+                        .iter()
+                        .filter_map(|p| p.ray_tris.as_ref().map(Vec::len))
+                        .sum();
+                    if total_tris > 0 {
+                        let mut merged_tris = Vec::with_capacity(total_tris);
+                        for p in &bucket {
+                            if let Some(tris) = &p.ray_tris {
+                                merged_tris.extend_from_slice(tris);
+                            }
+                        }
+                        commands
+                            .entity(child)
+                            .insert(crate::ray_structures::RayTriSurface(Arc::new(merged_tris)));
+                    }
                 }
             } else if let Some(owner) = self.owner {
                 commands.entity(child).insert(owner_tag(owner));
@@ -3028,6 +3210,27 @@ impl<'t> Spawner<'t> {
                 usage_bits: usage.bits(),
                 cell_xy,
             };
+            let ray_tris = if ray_room {
+                let small = texture.and_then(|name| {
+                    self.small_tex
+                        .entry(name)
+                        .or_insert_with(|| self.irs.get(name).and_then(SmallTex::from_ir))
+                        .as_ref()
+                });
+                let xform = merge.rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+                Some(build_ray_tris(
+                    &part.positions,
+                    &part.uv1,
+                    &part.indices,
+                    xform,
+                    small,
+                    lighting.self_illum,
+                    part.diffuse,
+                    switched > 0.0,
+                ))
+            } else {
+                None
+            };
             merge
                 .buckets
                 .entry(key)
@@ -3052,6 +3255,7 @@ impl<'t> Spawner<'t> {
                     },
                     colors,
                     indices: part.indices.clone(),
+                    ray_tris,
                 });
             if self.area.shadowed && !is_room && surface.is_opaque() {
                 self.solid = true;
@@ -3199,6 +3403,27 @@ impl<'t> Spawner<'t> {
                     commands
                         .entity(child)
                         .insert(crate::ray_structures::RayRoom(room));
+                    let small = texture.and_then(|name| {
+                        self.small_tex
+                            .entry(name)
+                            .or_insert_with(|| self.irs.get(name).and_then(SmallTex::from_ir))
+                            .as_ref()
+                    });
+                    let tris = build_ray_tris(
+                        &part.positions,
+                        &part.uv1,
+                        &part.indices,
+                        Mat4::IDENTITY,
+                        small,
+                        lighting.self_illum,
+                        part.diffuse,
+                        switched > 0.0,
+                    );
+                    if !tris.is_empty() {
+                        commands
+                            .entity(child)
+                            .insert(crate::ray_structures::RayTriSurface(Arc::new(tris)));
+                    }
                 }
             } else if let Some(owner) = self.owner {
                 commands.entity(child).insert(owner_tag(owner));

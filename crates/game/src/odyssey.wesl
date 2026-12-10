@@ -451,6 +451,7 @@ struct RtDirectHeader {
 struct RtDirectTexel {
     irrad_depth: vec4<f32>,
     dom_sun: vec4<f32>,
+    normal_sun2: vec4<f32>,
 }
 
 struct RtDirectGrid {
@@ -638,10 +639,11 @@ struct RtDirectSample {
     irrad: vec3<f32>,
     dom_packed: vec3<f32>,
     sun1_vis: f32,
+    sun2_vis: f32,
     weight: f32,
 }
 
-fn rt_direct_sample(pixel_xy: vec2<f32>, view_dist: f32) -> RtDirectSample {
+fn rt_direct_sample(pixel_xy: vec2<f32>, view_dist: f32, geom_n: vec3<f32>, has_n: bool) -> RtDirectSample {
     let dims = max(min(rt_direct.header.dims_flags.xy, vec2<u32>(RT_DI_W, RT_DI_H)), vec2<u32>(1u));
     let vp_origin = rt_direct.header.vp_bounds.xy;
     let vp_size = max(rt_direct.header.vp_bounds.zw, vec2<f32>(1.0));
@@ -651,7 +653,8 @@ fn rt_direct_sample(pixel_xy: vec2<f32>, view_dist: f32) -> RtDirectSample {
 
     var acc_irr = vec3<f32>(0.0);
     var acc_dom = vec3<f32>(0.0);
-    var acc_sun = 0.0;
+    var acc_sun1 = 0.0;
+    var acc_sun2 = 0.0;
     var acc_w = 0.0;
     let d_scale = max(view_dist * 0.07, 0.10);
 
@@ -666,18 +669,25 @@ fn rt_direct_sample(pixel_xy: vec2<f32>, view_dist: f32) -> RtDirectSample {
             let off = vec2<f32>(base + vec2<i32>(dx, dy)) - coord;
             let spatial = exp(-dot(off, off) * 1.15);
             let dw = exp(-abs(texel.irrad_depth.w - view_dist) / d_scale);
-            let w = spatial * dw;
+            let tap_n = texel.normal_sun2.xyz;
+            let nw = select(
+                1.0,
+                pow(max(dot(tap_n, geom_n), 0.0), 4.0) + 0.02,
+                has_n && dot(tap_n, tap_n) > 0.25,
+            );
+            let w = spatial * dw * nw;
             acc_irr = acc_irr + texel.irrad_depth.rgb * w;
             acc_dom = acc_dom + texel.dom_sun.xyz * w;
-            acc_sun = acc_sun + texel.dom_sun.w * w;
+            acc_sun1 = acc_sun1 + texel.dom_sun.w * w;
+            acc_sun2 = acc_sun2 + texel.normal_sun2.w * w;
             acc_w = acc_w + w;
         }
     }
     if acc_w <= 1e-4 {
-        return RtDirectSample(vec3<f32>(0.0), vec3<f32>(0.0), 1.0, 0.0);
+        return RtDirectSample(vec3<f32>(0.0), vec3<f32>(0.0), 1.0, 1.0, 0.0);
     }
     let inv = 1.0 / acc_w;
-    return RtDirectSample(acc_irr * inv, acc_dom * inv, acc_sun * inv, acc_w);
+    return RtDirectSample(acc_irr * inv, acc_dom * inv, acc_sun1 * inv, acc_sun2 * inv, acc_w);
 }
 
 // Bits of an instance's number (`ray_structures.rs`). The low 10 bits are
@@ -2419,15 +2429,25 @@ fn fight_light(light: GpuLight, position: vec3<f32>, normal: vec3<f32>, has_norm
     return light.color_multiplier.rgb * (light.color_multiplier.w * fight_falloff(distance, radius) * facing * cone);
 }
 
-// Where the grid's cells start (words, `fitted_lights::CELLS_AT`), and the
-// strongest colour a list holds (`fitted_lights::COLOUR_MOST`).
-const FITTED_CELLS: u32 = 520u;
+// Where each room's set `b` direct-light receiving scale starts (`fitted_lights::SCALES_AT`),
+// where the grid's cells start (`fitted_lights::CELLS_AT`), and the strongest colour a list holds.
+const FITTED_SCALES: u32 = 520u;
+const FITTED_CELLS: u32 = 648u;
 const FITTED_COLOUR_MOST: f32 = 4.0;
 
 @if(FITTED_LIGHTS) {
 // A word of the fitted lights' grid.
 fn fitted_word(at: u32) -> u32 {
     return fitted[at / 4u][at % 4u];
+}
+
+// The receiving room's calibrated set `b` direct-light scale (`0.5..=6.0`, default 1.0).
+fn fitted_room_scale(room: u32) -> f32 {
+    if room >= VIS_ROOMS || arrayLength(&fitted) <= (FITTED_SCALES + VIS_ROOMS) / 4u {
+        return 1.0;
+    }
+    let s = bitcast<f32>(fitted_word(FITTED_SCALES + room));
+    return select(1.0, s, s > 1e-4 && s < 64.0);
 }
 }
 
@@ -4939,6 +4959,17 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         } else if hybrid_probe {
             let probe_n = select(vec3<f32>(0.0), normal, has_normal);
             indirect_raw = probe_indirect_linear(owner, probe_n);
+@if(RAY_QUERIES) {
+            if linear_output
+                && (lights.enhanced & RT_DIRECT_BIT) != 0u
+                && (lights.enhanced & RT_GI_BIT) != 0u
+                && (ddgi.header.near_origin_flags.w & 1) != 0
+            {
+                let char_ddgi = ddgi_sample(in.world_position.xyz, select(vec3<f32>(0.0, 1.0, 0.0), normal, has_normal), view_dir, false);
+                let gi_strength = ddgi.header.bounce_params.z;
+                indirect_raw = mix(indirect_raw * gi_strength, char_ddgi.rgb, char_ddgi.w);
+            }
+}
             if probe_list.sun_way.w > 0.5 {
                 let hemi = select(0.75, 0.55 + 0.45 * clamp(normal.y * 0.5 + 0.5, 0.0, 1.0), has_normal);
                 let sky_floor = max(decode_22(params.world_ambient.rgb), decode_22(params.fog_color.rgb) * 0.35);
@@ -4974,6 +5005,18 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                     }
                 }
             }
+@if(RAY_QUERIES) {
+            if linear_output
+                && (lights.enhanced & RT_DIRECT_BIT) != 0u
+                && (lights.enhanced & RT_GI_BIT) != 0u
+                && (ddgi.header.near_origin_flags.w & 1) != 0
+            {
+                let char_ddgi = ddgi_sample(in.world_position.xyz, select(vec3<f32>(0.0, 1.0, 0.0), normal, has_normal), view_dir, false);
+                let gi_strength = ddgi.header.bounce_params.z;
+                let amb_lin = mix(decode_22(area_ambient) * gi_strength, char_ddgi.rgb, char_ddgi.w);
+                area_ambient = encode_22(min(amb_lin, vec3<f32>(1.0)));
+            }
+}
             if enhanced && dark_room_light() > 0.001 {
                 let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
                 let lifted = apply_dark_room_lift(decode_22(area_ambient), normal, has_normal, ao_lin);
@@ -5145,10 +5188,19 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 @if(FITTED_LIGHTS) {
         // The area's light fittings light it as they light the rooms (only under fitted-light trials).
         if trial && !probed_bake {
+            var char_gain = 1.0;
+            if (lights.enhanced & RT_DIRECT_BIT) != 0u {
+                let char_room = select(
+                    mesh_room(in.instance_index),
+                    min(u32(probe_hybrid_meta(owner).w + 0.5), VIS_ROOMS),
+                    (params.flags & PROBED) != 0u,
+                );
+                char_gain = fitted_room_scale(char_room);
+            }
             let fitted_res = fitted_lights(position, fight_normal, fight_normal, surface_normal, has_normal, VIS_ROOMS, no_casters(), 1.0, 1.0, COMBAT_WRAP, false, pbr_on && has_normal, true, view_dir, pbr.roughness, pbr.f0);
-            fight = fight + fitted_res.lit * params.diffuse.rgb;
+            fight = fight + fitted_res.lit * (params.diffuse.rgb * char_gain);
             if pbr_on {
-                pbr_spec = pbr_spec + fitted_res.spec;
+                pbr_spec = pbr_spec + fitted_res.spec * char_gain;
             }
         }
 }
@@ -5692,52 +5744,66 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             && (params.flags & PROBED) == 0u;
         if rt_direct_on {
             rt_handled = true;
-            let rt_di = rt_direct_sample(in.position.xy, view_distance(in.position.z));
-            if (rt_direct.header.dims_flags.z & 4u) != 0u {
-                return vec4<f32>(sanitize_hdr(rt_di.irrad), 1.0);
-            }
-            var rt_irrad = rt_di.irrad;
-            var rt_dom = rt_di.dom_packed;
+            let room = mesh_room(in.instance_index);
+            var room_gain = 1.0;
+@if(FITTED_LIGHTS) {
+            room_gain = fitted_room_scale(room);
+}
+            let rt_di = rt_direct_sample(in.position.xy, view_distance(in.position.z), geom_normal, raw_has_normal);
+            var rt_fitted = rt_di.irrad * room_gain;
+            var rt_dom = rt_di.dom_packed * room_gain;
             var rt_sun1_vis = rt_di.sun1_vis;
+            var rt_sun2_vis = rt_di.sun2_vis;
+            var c1_vis = 1.0;
             var c2_vis = 1.0;
             if rt_di.weight < 0.05 {
-                rt_irrad = vec3<f32>(0.0);
+                rt_fitted = vec3<f32>(0.0);
                 rt_dom = vec3<f32>(0.0);
 @if(FITTED_LIGHTS) {
-                let fb_room = mesh_room(in.instance_index);
-                let fb_res = fitted_lights(in.world_position.xyz, geom_normal, geom_normal, geom_normal, raw_has_normal, fb_room, near, 1.0, 1.0, 0.0, true, false, true, view_dir, pbr.roughness, pbr.f0);
-                rt_irrad = rt_irrad + fb_res.lit;
+                let fb_res = fitted_lights(in.world_position.xyz, geom_normal, geom_normal, geom_normal, raw_has_normal, room, near, 1.0, 1.0, 0.0, true, false, true, view_dir, pbr.roughness, pbr.f0);
+                rt_fitted = fb_res.lit * room_gain;
 }
-                if probe_list.sun_way.w > 0.5 {
-                    let s1_n = max(dot(geom_normal, probe_list.sun_way.xyz), 0.0);
-                    rt_irrad = rt_irrad + probe_list.sun_colour.rgb * s1_n;
-                    rt_dom = rt_dom + probe_list.sun_way.xyz * (dot(probe_list.sun_colour.rgb, LUMA) * s1_n);
-                }
-                if probe_list.sun2_way.w > 0.5 {
-                    let s2_n = max(dot(geom_normal, probe_list.sun2_way.xyz), 0.0);
-                    rt_irrad = rt_irrad + probe_list.sun2_colour.rgb * s2_n;
-                }
                 rt_sun1_vis = 1.0;
+                rt_sun2_vis = 1.0;
             }
+            var rt_sun_irrad = vec3<f32>(0.0);
+            if probe_list.sun_way.w > 0.5 && raw_has_normal {
+                let s1_face = max(0.0, dot(geom_normal, probe_list.sun_way.xyz));
+                if s1_face > 0.0 && rt_sun1_vis > 0.01 {
 @if(FITTED_LIGHTS) {
-            if near.count != 0u && raw_has_normal {
-                if probe_list.sun_way.w > 0.5 && rt_sun1_vis > 0.01 {
-                    let s1_face = max(0.0, dot(geom_normal, probe_list.sun_way.xyz));
-                    if s1_face > 0.0 {
-                        let c1_vis = fitted_visibility(in.world_position.xyz, geom_normal, probe_list.sun_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
-                        rt_irrad = max(rt_irrad - probe_list.sun_colour.rgb * (s1_face * rt_sun1_vis * (1.0 - c1_vis)), vec3<f32>(0.0));
-                        rt_sun1_vis = rt_sun1_vis * c1_vis;
+                    if near.count != 0u {
+                        c1_vis = fitted_visibility(in.world_position.xyz, geom_normal, probe_list.sun_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
                     }
-                }
-                if probe_list.sun2_way.w > 0.5 {
-                    let s2_face = max(0.0, dot(geom_normal, probe_list.sun2_way.xyz));
-                    if s2_face > 0.0 {
-                        c2_vis = fitted_visibility(in.world_position.xyz, geom_normal, probe_list.sun2_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
-                        rt_irrad = max(rt_irrad - probe_list.sun2_colour.rgb * (s2_face * (1.0 - c2_vis)), vec3<f32>(0.0));
-                    }
+}
+                    rt_sun1_vis = rt_sun1_vis * c1_vis;
+                    let s1_col = probe_list.sun_colour.rgb * (s1_face * rt_sun1_vis);
+                    rt_sun_irrad = rt_sun_irrad + s1_col;
+                    rt_dom = rt_dom + probe_list.sun_way.xyz * dot(s1_col, LUMA);
+                } else {
+                    rt_sun1_vis = 0.0;
                 }
             }
+            if probe_list.sun2_way.w > 0.5 && raw_has_normal {
+                let s2_face = max(0.0, dot(geom_normal, probe_list.sun2_way.xyz));
+                if s2_face > 0.0 && rt_sun2_vis > 0.01 {
+@if(FITTED_LIGHTS) {
+                    if near.count != 0u {
+                        c2_vis = fitted_visibility(in.world_position.xyz, geom_normal, probe_list.sun2_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
+                    }
 }
+                    rt_sun2_vis = rt_sun2_vis * c2_vis;
+                    let s2_col = probe_list.sun2_colour.rgb * (s2_face * rt_sun2_vis);
+                    rt_sun_irrad = rt_sun_irrad + s2_col;
+                    rt_dom = rt_dom + probe_list.sun2_way.xyz * dot(s2_col, LUMA);
+                } else {
+                    rt_sun2_vis = 0.0;
+                }
+            }
+            let rt_irrad = rt_fitted + rt_sun_irrad;
+            let rt_dbg = (rt_direct.header.dims_flags.z >> 2u) & 7u;
+            if rt_dbg == 1u {
+                return vec4<f32>(sanitize_hdr(rt_irrad), 1.0);
+            }
             var rt_dir_mod = 1.0;
             let rt_dom_len = length(rt_dom);
             if pbr_on && raw_has_normal && rt_dom_len > 0.01 {
@@ -5746,14 +5812,33 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 let s_ndotl = max(dot(shade_normal, d_dir), 0.0);
                 rt_dir_mod = clamp(s_ndotl / g_ndotl, 0.35, 1.85);
             }
+            let rt_gi_on = (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 1) != 0;
             var ddgi_res = vec4<f32>(0.0);
-            if (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 1) != 0 {
+            if rt_gi_on {
                 ddgi_res = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, false);
             }
             let gi_cov = ddgi_res.w;
+            let ao_full = decode_22(room_kept);
             let base_indirect = decode_22(lighting) * 0.48;
-            let ddgi_lit = max(ddgi_res.rgb * decode_22(room_kept), base_indirect * 0.55);
-            let gi_lin = mix(base_indirect, ddgi_lit, gi_cov);
+            var gi_lin: vec3<f32>;
+            if rt_gi_on {
+                let gi_strength = ddgi.header.bounce_params.z;
+                let fallback_indirect = base_indirect * gi_strength;
+                let ddgi_lit = ddgi_res.rgb * ao_full;
+                gi_lin = mix(fallback_indirect, ddgi_lit, gi_cov);
+            } else {
+                gi_lin = base_indirect;
+            }
+            let base_lin = decode_22(base.rgb) * diffuse_scale;
+            if rt_dbg == 2u {
+                return vec4<f32>(sanitize_hdr(base_lin * (rt_irrad * rt_dir_mod * contact_vis)), 1.0);
+            }
+            if rt_dbg == 3u {
+                return vec4<f32>(sanitize_hdr(base_lin * gi_lin), 1.0);
+            }
+            if rt_dbg == 4u {
+                return vec4<f32>(sanitize_hdr(base_lin * decode_22(self_lit)), 1.0);
+            }
 
             var rt_spec = vec3<f32>(0.0);
             if pbr_on && raw_has_normal {
@@ -5765,8 +5850,8 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 if probe_list.sun_way.w > 0.5 && rt_sun1_vis > 0.01 {
                     rt_spec = rt_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (rt_sun1_vis * contact_vis);
                 }
-                if probe_list.sun2_way.w > 0.5 && c2_vis > 0.01 {
-                    rt_spec = rt_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (c2_vis * contact_vis);
+                if probe_list.sun2_way.w > 0.5 && rt_sun2_vis > 0.01 {
+                    rt_spec = rt_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (rt_sun2_vis * contact_vis);
                 }
             }
             var rt_ibl = vec3<f32>(0.0);
@@ -5784,7 +5869,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 rt_lit = apply_dark_room_lift(rt_lit, geom_normal, raw_has_normal, ao_lin);
             }
             let rt_total_light = decode_22(self_lit) + rt_lit + decode_22(fight_added);
-            colour = decode_22(base.rgb) * rt_total_light * diffuse_scale + rt_spec * pbr_specular_scale() + rt_ibl;
+            colour = base_lin * rt_total_light + rt_spec * pbr_specular_scale() + rt_ibl;
         } else if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 33) == 33 {
             let dyn_gi = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, true);
             if max3(dyn_gi.rgb) > 1e-4 && dyn_gi.w > 1e-4 {
