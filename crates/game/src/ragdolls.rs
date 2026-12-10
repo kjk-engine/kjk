@@ -1220,8 +1220,9 @@ impl Ragdolls {
                     && part
                         .joint
                         .is_some_and(|joint| joint.on_child.translation.length() < JOINT_AT_NODE);
-                let placed =
-                    !straight || side == Side::Pos || self.world.cut_off(fall.id, orig_part);
+                let placed = !straight
+                    || side == Side::Pos
+                    || !self.world.has_parent_joint(fall.id, orig_part, side);
                 let target = (placed, to_model.then(place));
                 match side {
                     Side::Neg => neg_parts[part.node] = Some(target),

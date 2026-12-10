@@ -262,6 +262,255 @@ fn bevy_mesh_collar(collar: &CollarMesh) -> Mesh {
     mesh
 }
 
+/// Re-filters skinning weights on a whole-`side` mesh (which didn't straddle
+/// the cut plane) so no vertex retains a weight to an opposite-side bone or a
+/// different disconnected physics island on `side` (evaluated per spatial
+/// connected component so two separate limbs in one mesh follow their own
+/// island while touching cloth/trousers never stretch).
+/// Returns `true` if any vertex position/normal/skinning weight was rewritten.
+fn filter_whole_side_skin(
+    data: &mut MeshData,
+    side: Side,
+    slot_sides: &[Option<Side>],
+    slot_side_islands: &[u8],
+    slot_positions: &[Vec3],
+    skin_mats: &[Mat4],
+    fallback: u16,
+) -> bool {
+    let n_verts = data.positions.len();
+    if n_verts == 0 || !data.is_skinned() {
+        return false;
+    }
+    let other_side = match side {
+        Side::Neg => Side::Pos,
+        Side::Pos => Side::Neg,
+    };
+    let eval_world = |data: &MeshData, vi: usize| -> (Vec3, Vec3) {
+        let p0 = Vec3::from_array(data.positions[vi]);
+        let n0 = data
+            .normals
+            .get(vi)
+            .copied()
+            .map_or(Vec3::Z, Vec3::from_array);
+        let mut m = Mat4::ZERO;
+        let mut wsum = 0.0f32;
+        for k in 0..4 {
+            let w = data.weights[vi][k];
+            if w > 0.0
+                && let Some(&jm) = skin_mats.get(usize::from(data.joints[vi][k]))
+            {
+                m += jm * w;
+                wsum += w;
+            }
+        }
+        if wsum > 1.0e-5 {
+            m *= 1.0 / wsum;
+        } else {
+            m = Mat4::IDENTITY;
+        }
+        (
+            m.transform_point3(p0),
+            (Mat3::from_mat4(m) * n0).normalize_or_zero(),
+        )
+    };
+
+    // Determine whether `side` has >= 2 distinct physics islands.
+    let mut first_isl = 0u8;
+    let mut multi_isl = false;
+    for &isl in slot_side_islands {
+        if isl > 0 {
+            if first_isl == 0 {
+                first_isl = isl;
+            } else if isl != first_isl {
+                multi_isl = true;
+                break;
+            }
+        }
+    }
+
+    // Per-vertex target island (0 when single-island).
+    let mut vert_target_isl = vec![0u8; n_verts];
+    if multi_isl && data.indices.len() >= 3 {
+        let mut posed = Vec::with_capacity(n_verts);
+        for vi in 0..n_verts {
+            posed.push(eval_world(data, vi).0);
+        }
+        let mut spatial_id: HashMap<(i32, i32, i32), usize> = HashMap::new();
+        let mut parent: Vec<usize> = Vec::new();
+        let find = |parent: &mut Vec<usize>, mut x: usize| -> usize {
+            while parent[x] != x {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            x
+        };
+        let mut v_node = vec![0usize; n_verts];
+        for vi in 0..n_verts {
+            let p = posed[vi];
+            let key = (
+                (p.x * 500.0).round() as i32,
+                (p.y * 500.0).round() as i32,
+                (p.z * 500.0).round() as i32,
+            );
+            v_node[vi] = *spatial_id.entry(key).or_insert_with(|| {
+                let id = parent.len();
+                parent.push(id);
+                id
+            });
+        }
+        for tri in data.indices.as_chunks::<3>().0 {
+            let r0 = find(&mut parent, v_node[tri[0] as usize]);
+            let r1 = find(&mut parent, v_node[tri[1] as usize]);
+            let r2 = find(&mut parent, v_node[tri[2] as usize]);
+            if r1 != r0 {
+                parent[r1] = r0;
+            }
+            if r2 != r0 {
+                parent[r2] = r0;
+            }
+        }
+        let mut comp_scores: HashMap<usize, HashMap<u8, f32>> = HashMap::new();
+        let mut comp_cent: HashMap<usize, (Vec3, usize)> = HashMap::new();
+        for vi in 0..n_verts {
+            let r = find(&mut parent, v_node[vi]);
+            let scores = comp_scores.entry(r).or_default();
+            let c = comp_cent.entry(r).or_insert((Vec3::ZERO, 0));
+            c.0 += posed[vi];
+            c.1 += 1;
+            for k in 0..4 {
+                let w = data.weights[vi][k];
+                if w > 0.0
+                    && let Some(&isl) = slot_side_islands.get(usize::from(data.joints[vi][k]))
+                    && isl > 0
+                {
+                    *scores.entry(isl).or_insert(0.0) += w;
+                }
+            }
+        }
+        let mut comp_isl: HashMap<usize, u8> = HashMap::new();
+        for (&r, scores) in &comp_scores {
+            let chosen = scores
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
+                .map(|(&isl, _)| isl)
+                .unwrap_or_else(|| {
+                    let (sum_p, cnt) = comp_cent[&r];
+                    let c = sum_p / cnt.max(1) as f32;
+                    let mut best = first_isl;
+                    let mut best_d2 = f32::MAX;
+                    for (j, &pos) in slot_positions.iter().enumerate() {
+                        if let Some(&isl) = slot_side_islands.get(j)
+                            && isl > 0
+                        {
+                            let d2 = pos.distance_squared(c);
+                            if d2 < best_d2 {
+                                best_d2 = d2;
+                                best = isl;
+                            }
+                        }
+                    }
+                    best
+                });
+            comp_isl.insert(r, chosen);
+        }
+        for vi in 0..n_verts {
+            let r = find(&mut parent, v_node[vi]);
+            vert_target_isl[vi] = comp_isl.get(&r).copied().unwrap_or(first_isl);
+        }
+    }
+
+    let mut rewrote = false;
+    for (vi, &target_isl) in vert_target_isl.iter().enumerate() {
+        let mut kept = 0.0f32;
+        let mut changed = false;
+        let mut new_w = data.weights[vi];
+        let mut new_j = data.joints[vi];
+        for k in 0..4 {
+            if new_w[k] > 0.0 {
+                let s = usize::from(new_j[k]);
+                let ok = if target_isl > 0 {
+                    slot_side_islands.get(s).copied().unwrap_or(0) == target_isl
+                } else {
+                    slot_sides.get(s).copied().flatten() != Some(other_side)
+                };
+                if ok {
+                    kept += new_w[k];
+                } else {
+                    new_w[k] = 0.0;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            continue;
+        }
+        let (wp, wn) = eval_world(data, vi);
+        if kept > 1.0e-4 {
+            let inv = 1.0 / kept;
+            let mut comp_j = [0u16; 4];
+            let mut comp_w = [0.0f32; 4];
+            let mut dst = 0usize;
+            for k in 0..4 {
+                if new_w[k] > 0.0 {
+                    comp_j[dst] = new_j[k];
+                    comp_w[dst] = new_w[k] * inv;
+                    dst += 1;
+                }
+            }
+            new_j = comp_j;
+            new_w = comp_w;
+        } else {
+            // Pick nearest valid slot on `side` (and `target_isl` if multi-island).
+            let mut pick = fallback;
+            let mut best_d2 = f32::MAX;
+            for (j, &pos) in slot_positions.iter().enumerate() {
+                let ok = if target_isl > 0 {
+                    slot_side_islands.get(j).copied().unwrap_or(0) == target_isl
+                } else {
+                    slot_sides.get(j).copied().flatten() != Some(other_side)
+                };
+                if ok {
+                    let d2 = pos.distance_squared(wp);
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        pick = j as u16;
+                    }
+                }
+            }
+            new_j = [pick, 0, 0, 0];
+            new_w = [1.0, 0.0, 0.0, 0.0];
+        }
+        let mut m_new = Mat4::ZERO;
+        let mut w_new = 0.0f32;
+        for k in 0..4 {
+            let w = new_w[k];
+            if w > 0.0
+                && let Some(&jm) = skin_mats.get(usize::from(new_j[k]))
+            {
+                m_new += jm * w;
+                w_new += w;
+            }
+        }
+        if w_new > 1.0e-5 {
+            m_new *= 1.0 / w_new;
+        } else {
+            m_new = Mat4::IDENTITY;
+        }
+        if m_new.determinant().abs() > 1.0e-8 {
+            data.positions[vi] = m_new.inverse().transform_point3(wp).to_array();
+            if vi < data.normals.len() {
+                data.normals[vi] = (Mat3::from_mat4(m_new).transpose() * wn)
+                    .normalize_or_zero()
+                    .to_array();
+            }
+        }
+        data.joints[vi] = new_j;
+        data.weights[vi] = new_w;
+        rewrote = true;
+    }
+    rewrote
+}
+
 /// Zero-allocation fast side classifier directly over a Bevy `Mesh`'s CPU
 /// vertex slices (no cloning, no normals, no UVs, early exit on first straddle):
 /// - `None`: mesh not readable in `MAIN_WORLD` or empty
@@ -1229,132 +1478,235 @@ pub fn apply(
                         }
                     };
 
+                    // Part existing `body_marks` decals attached to this skinned mesh (whether
+                    // the body mesh itself straddled or fell wholly on one side!), filtering
+                    // cross-plane & cross-island bone weights so burn decals never stretch!
+                    let mut part_marks =
+                        |cmds: &mut Commands,
+                         meshes: &mut Assets<Mesh>,
+                         pos_skin_opt: Option<&Skin>| {
+                            enum MarkSlice {
+                                Whole {
+                                    side: Side,
+                                    rewritten: Option<Handle<Mesh>>,
+                                },
+                                Straddled {
+                                    neg: Option<Handle<Mesh>>,
+                                    pos: Option<Handle<Mesh>>,
+                                },
+                            }
+                            let mut mark_cache: HashMap<AssetId<Mesh>, MarkSlice> = HashMap::new();
+                            let mut lazy_pos_skin: Option<Skin> = pos_skin_opt.cloned();
+                            for &child in children.get(entity).into_iter().flatten() {
+                                let Ok((mark_mesh, stage, &mark, glowing)) = marks.get(child)
+                                else {
+                                    continue;
+                                };
+                                let mid = mark_mesh.0.id();
+                                if let Some(cached) = mark_cache.get(&mid) {
+                                    stats.marks_parted += 1;
+                                    match cached {
+                                        MarkSlice::Whole {
+                                            side: Side::Pos,
+                                            rewritten,
+                                        } => {
+                                            let psk = lazy_pos_skin
+                                                .get_or_insert_with(|| make_pos_skin(cmds))
+                                                .clone();
+                                            let mut ec = cmds.entity(child);
+                                            if let Some(mh) = rewritten {
+                                                ec.insert(Mesh3d(mh.clone()));
+                                            }
+                                            ec.insert((
+                                                psk,
+                                                bevy::camera::visibility::NoFrustumCulling,
+                                            ));
+                                        }
+                                        MarkSlice::Whole {
+                                            side: Side::Neg,
+                                            rewritten,
+                                        } => {
+                                            if let Some(mh) = rewritten {
+                                                cmds.entity(child).insert((
+                                                    Mesh3d(mh.clone()),
+                                                    bevy::camera::visibility::NoFrustumCulling,
+                                                ));
+                                            }
+                                        }
+                                        MarkSlice::Straddled { neg, pos } => {
+                                            if glowing {
+                                                cmds.entity(child).despawn();
+                                            } else {
+                                                if let Some(nh) = neg {
+                                                    cmds.entity(child).insert(Mesh3d(nh.clone()));
+                                                } else {
+                                                    cmds.entity(child).despawn();
+                                                }
+                                                if let Some(ph) = pos {
+                                                    let psk = lazy_pos_skin
+                                                        .get_or_insert_with(|| make_pos_skin(cmds))
+                                                        .clone();
+                                                    let gone = cmds
+                                                    .spawn((
+                                                        Mesh3d(ph.clone()),
+                                                        stage.clone(),
+                                                        mark,
+                                                        psk,
+                                                        Transform::IDENTITY,
+                                                        bevy::camera::visibility::NoFrustumCulling,
+                                                        Piece,
+                                                    ))
+                                                    .id();
+                                                    cmds.entity(body_root).add_child(gone);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    continue;
+                                }
+                                let Some(raw_mesh) = meshes.get(&mark_mesh.0) else {
+                                    continue;
+                                };
+                                let Some(fast_side) = classify_bevy_mesh_side(
+                                    raw_mesh,
+                                    &skin_mats,
+                                    true,
+                                    sever.plane,
+                                ) else {
+                                    continue;
+                                };
+                                stats.marks_parted += 1;
+                                if let Some(whole) = fast_side {
+                                    let rewritten = if is_body_skin
+                                        && let Some(mut mdata) = extract_mesh_data(raw_mesh)
+                                    {
+                                        let (isl_tbl, fb) = match whole {
+                                            Side::Neg => (&slot_neg_islands[..], neg_fallback),
+                                            Side::Pos => (&slot_pos_islands[..], pos_fallback),
+                                        };
+                                        filter_whole_side_skin(
+                                            &mut mdata,
+                                            whole,
+                                            &slot_sides,
+                                            isl_tbl,
+                                            &slot_positions,
+                                            &skin_mats,
+                                            fb,
+                                        )
+                                        .then(|| meshes.add(bevy_mesh_odyssey(&mdata)))
+                                    } else {
+                                        None
+                                    };
+                                    match whole {
+                                        Side::Pos => {
+                                            let psk = lazy_pos_skin
+                                                .get_or_insert_with(|| make_pos_skin(cmds))
+                                                .clone();
+                                            let mut ec = cmds.entity(child);
+                                            if let Some(ref mh) = rewritten {
+                                                ec.insert(Mesh3d(mh.clone()));
+                                            }
+                                            ec.insert((
+                                                psk,
+                                                bevy::camera::visibility::NoFrustumCulling,
+                                            ));
+                                        }
+                                        Side::Neg => {
+                                            if let Some(ref mh) = rewritten {
+                                                cmds.entity(child).insert((
+                                                    Mesh3d(mh.clone()),
+                                                    bevy::camera::visibility::NoFrustumCulling,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    mark_cache.insert(
+                                        mid,
+                                        MarkSlice::Whole {
+                                            side: whole,
+                                            rewritten,
+                                        },
+                                    );
+                                    continue;
+                                }
+                                // Straddling mark: despawn glowing stage immediately with zero mesh slicing!
+                                if glowing {
+                                    cmds.entity(child).despawn();
+                                    continue;
+                                }
+                                let Some(mark_data) = extract_mesh_data(raw_mesh) else {
+                                    continue;
+                                };
+                                let m_out = slice_mesh(
+                                    &mark_data,
+                                    &SliceArgs {
+                                        plane: sever.plane,
+                                        skin_matrices: &skin_mats,
+                                        slot_side: &|slot| {
+                                            slot_sides.get(usize::from(slot)).copied().flatten()
+                                        },
+                                        slot_positions: &slot_positions,
+                                        slot_neg_island: &slot_neg_islands,
+                                        slot_pos_island: &slot_pos_islands,
+                                        fallback_slot: (neg_fallback, pos_fallback),
+                                        open_sheet: true,
+                                        open_verts: None,
+                                        cut_seed,
+                                        collar_width: 0.0,
+                                    },
+                                );
+                                let neg_h = (!m_out.neg.indices.is_empty())
+                                    .then(|| meshes.add(bevy_mesh_odyssey(&m_out.neg)));
+                                let pos_h = (!m_out.pos.indices.is_empty())
+                                    .then(|| meshes.add(bevy_mesh_odyssey(&m_out.pos)));
+                                if let Some(ref nh) = neg_h {
+                                    cmds.entity(child).insert(Mesh3d(nh.clone()));
+                                } else {
+                                    cmds.entity(child).despawn();
+                                }
+                                if let Some(ref ph) = pos_h {
+                                    let psk = lazy_pos_skin
+                                        .get_or_insert_with(|| make_pos_skin(cmds))
+                                        .clone();
+                                    let gone = cmds
+                                        .spawn((
+                                            Mesh3d(ph.clone()),
+                                            stage.clone(),
+                                            mark,
+                                            psk,
+                                            Transform::IDENTITY,
+                                            bevy::camera::visibility::NoFrustumCulling,
+                                            Piece,
+                                        ))
+                                        .id();
+                                    cmds.entity(body_root).add_child(gone);
+                                }
+                                mark_cache.insert(
+                                    mid,
+                                    MarkSlice::Straddled {
+                                        neg: neg_h,
+                                        pos: pos_h,
+                                    },
+                                );
+                            }
+                        };
+
                     if !out.straddled {
                         if out.whole_side == Some(Side::Pos) {
                             if is_body_skin {
-                                // Re-filter any lingering `-`-side weights on a whole-`Pos`
-                                // mesh (e.g. a hood/collar grazing the cut plane) so no vertex
-                                // jumps or stretches when bound to `pos_skin`.
-                                let mut rewrote_mesh = cloth_info.is_some() || dangly.is_some();
-                                let mut dom_isl = 0u8;
-                                let mut isl_scores: HashMap<u8, f32> = HashMap::new();
-                                for vi in 0..data.positions.len() {
-                                    for k in 0..4 {
-                                        let w = data.weights[vi][k];
-                                        if w > 0.0
-                                            && let Some(&isl) = slot_pos_islands
-                                                .get(usize::from(data.joints[vi][k]))
-                                            && isl > 0
-                                        {
-                                            *isl_scores.entry(isl).or_insert(0.0) += w;
-                                        }
-                                    }
-                                }
-                                if let Some((&best, _)) = isl_scores
-                                    .iter()
-                                    .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
-                                {
-                                    dom_isl = best;
-                                }
-                                let dom_fb = if dom_isl > 0 {
-                                    slot_pos_islands
-                                        .iter()
-                                        .position(|&s| s == dom_isl)
-                                        .map_or(pos_fallback, |i| i as u16)
-                                } else {
-                                    pos_fallback
-                                };
-                                for vi in 0..data.positions.len() {
-                                    let mut kept = 0.0f32;
-                                    let mut changed = false;
-                                    let mut new_w = data.weights[vi];
-                                    let mut new_j = data.joints[vi];
-                                    for k in 0..4 {
-                                        if new_w[k] > 0.0 {
-                                            let s = usize::from(new_j[k]);
-                                            let ok = if dom_isl > 0 {
-                                                slot_pos_islands.get(s).copied().unwrap_or(0)
-                                                    == dom_isl
-                                            } else {
-                                                slot_sides.get(s).copied().flatten()
-                                                    != Some(Side::Neg)
-                                            };
-                                            if ok {
-                                                kept += new_w[k];
-                                            } else {
-                                                new_w[k] = 0.0;
-                                                changed = true;
-                                            }
-                                        }
-                                    }
-                                    if changed {
-                                        // Evaluate cut-frame world pos/normal before remapping.
-                                        let p0 = Vec3::from_array(data.positions[vi]);
-                                        let n0 = data
-                                            .normals
-                                            .get(vi)
-                                            .copied()
-                                            .map_or(Vec3::Z, Vec3::from_array);
-                                        let mut m_old = Mat4::ZERO;
-                                        let mut w_old = 0.0f32;
-                                        for k in 0..4 {
-                                            let w = data.weights[vi][k];
-                                            if w > 0.0
-                                                && let Some(&jm) =
-                                                    skin_mats.get(usize::from(data.joints[vi][k]))
-                                            {
-                                                m_old += jm * w;
-                                                w_old += w;
-                                            }
-                                        }
-                                        if w_old > 1.0e-5 {
-                                            m_old *= 1.0 / w_old;
-                                        } else {
-                                            m_old = Mat4::IDENTITY;
-                                        }
-                                        let wp = m_old.transform_point3(p0);
-                                        let wn = (Mat3::from_mat4(m_old) * n0).normalize_or_zero();
-                                        if kept > 1.0e-4 {
-                                            let inv = 1.0 / kept;
-                                            for w in &mut new_w {
-                                                *w *= inv;
-                                            }
-                                        } else {
-                                            new_j = [dom_fb, 0, 0, 0];
-                                            new_w = [1.0, 0.0, 0.0, 0.0];
-                                        }
-                                        let mut m_new = Mat4::ZERO;
-                                        let mut w_new = 0.0f32;
-                                        for k in 0..4 {
-                                            let w = new_w[k];
-                                            if w > 0.0
-                                                && let Some(&jm) =
-                                                    skin_mats.get(usize::from(new_j[k]))
-                                            {
-                                                m_new += jm * w;
-                                                w_new += w;
-                                            }
-                                        }
-                                        if w_new > 1.0e-5 {
-                                            m_new *= 1.0 / w_new;
-                                        } else {
-                                            m_new = Mat4::IDENTITY;
-                                        }
-                                        if m_new.determinant().abs() > 1.0e-8 {
-                                            data.positions[vi] =
-                                                m_new.inverse().transform_point3(wp).to_array();
-                                            if vi < data.normals.len() {
-                                                data.normals[vi] =
-                                                    (Mat3::from_mat4(m_new).transpose() * wn)
-                                                        .normalize_or_zero()
-                                                        .to_array();
-                                            }
-                                        }
-                                        data.joints[vi] = new_j;
-                                        data.weights[vi] = new_w;
-                                        rewrote_mesh = true;
-                                    }
-                                }
+                                // Re-filter any lingering `-`-side or cross-island weights on a
+                                // whole-`Pos` mesh so no vertex jumps or stretches when bound to `pos_skin`.
+                                let rewrote_mesh = cloth_info.is_some()
+                                    || dangly.is_some()
+                                    || filter_whole_side_skin(
+                                        &mut data,
+                                        Side::Pos,
+                                        &slot_sides,
+                                        &slot_pos_islands,
+                                        &slot_positions,
+                                        &skin_mats,
+                                        pos_fallback,
+                                    );
                                 let pos_skin = make_pos_skin(&mut commands);
                                 let sliced_mat_opt =
                                     is_opaque_body.then(|| get_sliced_mat(&mut materials));
@@ -1376,13 +1728,17 @@ pub fn apply(
                                     ent_cmd.insert(MeshMaterial3d(sm));
                                 }
                                 ent_cmd
-                                    .insert((pos_skin, bevy::camera::visibility::NoFrustumCulling))
+                                    .insert((
+                                        pos_skin.clone(),
+                                        bevy::camera::visibility::NoFrustumCulling,
+                                    ))
                                     .remove::<(
                                         crate::fixed_bounds::FixedBox,
                                         bevy::camera::visibility::DynamicSkinnedMeshBounds,
                                         crate::shadow_tiles::Baked,
                                         crate::dangly::Dangly,
                                     )>();
+                                part_marks(&mut commands, &mut meshes, Some(&pos_skin));
                             } else if let Some(hi) = hook_node_idx
                                 && let Some(new_hook) = pos_nodes[hi]
                             {
@@ -1423,35 +1779,54 @@ pub fn apply(
                                     }
                                 }
                             }
-                        } else if cloth_info.is_some() || dangly.is_some() || is_opaque_body {
-                            // Whole-`-`-side mesh: freeze cloth/dangly if any and switch opaque
-                            // meshes to two-sided charred lining so exposed joint seams never
-                            // show see-through holes when adjacent limbs are severed!
-                            let sliced_mat_opt =
-                                is_opaque_body.then(|| get_sliced_mat(&mut materials));
-                            let mut ent_cmd = commands.entity(entity);
-                            if !parted {
-                                ent_cmd.insert(Parted {
-                                    whole: saved_whole,
-                                    whole_skin: None,
-                                    whole_material: sliced_mat_opt
-                                        .is_some()
-                                        .then(|| material.0.clone()),
-                                    culled: !unculled,
-                                });
+                        } else {
+                            // Whole-`-`-side mesh: re-filter any lingering `+`-side or cross-island
+                            // bone weights so seam vertices never stretch toward frozen `+` bones or
+                            // another `-` island, freeze cloth/dangly, and use two-sided charred lining.
+                            let rewrote_mesh = cloth_info.is_some()
+                                || dangly.is_some()
+                                || (is_body_skin
+                                    && filter_whole_side_skin(
+                                        &mut data,
+                                        Side::Neg,
+                                        &slot_sides,
+                                        &slot_neg_islands,
+                                        &slot_positions,
+                                        &skin_mats,
+                                        neg_fallback,
+                                    ));
+                            if rewrote_mesh || is_opaque_body {
+                                let sliced_mat_opt =
+                                    is_opaque_body.then(|| get_sliced_mat(&mut materials));
+                                let mut ent_cmd = commands.entity(entity);
+                                if !parted {
+                                    ent_cmd.insert(Parted {
+                                        whole: saved_whole,
+                                        whole_skin: None,
+                                        whole_material: sliced_mat_opt
+                                            .is_some()
+                                            .then(|| material.0.clone()),
+                                        culled: !unculled,
+                                    });
+                                }
+                                if rewrote_mesh {
+                                    ent_cmd
+                                        .insert((
+                                            Mesh3d(meshes.add(bevy_mesh_odyssey(&data))),
+                                            bevy::camera::visibility::NoFrustumCulling,
+                                        ))
+                                        .remove::<(
+                                            crate::fixed_bounds::FixedBox,
+                                            bevy::camera::visibility::DynamicSkinnedMeshBounds,
+                                            crate::shadow_tiles::Baked,
+                                            crate::dangly::Dangly,
+                                        )>();
+                                }
+                                if let Some(sm) = sliced_mat_opt {
+                                    ent_cmd.insert(MeshMaterial3d(sm));
+                                }
                             }
-                            if cloth_info.is_some() || dangly.is_some() {
-                                ent_cmd
-                                    .insert((
-                                        Mesh3d(meshes.add(bevy_mesh_odyssey(&data))),
-                                        bevy::camera::visibility::NoFrustumCulling,
-                                    ))
-                                    .remove::<(crate::shadow_tiles::Baked, crate::dangly::Dangly)>(
-                                    );
-                            }
-                            if let Some(sm) = sliced_mat_opt {
-                                ent_cmd.insert(MeshMaterial3d(sm));
-                            }
+                            part_marks(&mut commands, &mut meshes, None);
                         }
                         continue;
                     }
@@ -1574,137 +1949,8 @@ pub fn apply(
                         }
                     }
 
-                    // Part existing `body_marks` children on this mesh by the exact same plane!
-                    // Each saber mark spawns a BURN + GLOW pair sharing one `AssetId<Mesh>`:
-                    // classify zero-allocation first, despawn straddling GLOW twins immediately
-                    // without slicing, and cache sliced handles by `AssetId<Mesh>`.
-                    enum MarkSlice {
-                        Whole(Side),
-                        Straddled {
-                            neg: Option<Handle<Mesh>>,
-                            pos: Option<Handle<Mesh>>,
-                        },
-                    }
-                    let mut mark_cache: HashMap<AssetId<Mesh>, MarkSlice> = HashMap::new();
-                    for &child in children.get(entity).into_iter().flatten() {
-                        let Ok((mark_mesh, stage, &mark, glowing)) = marks.get(child) else {
-                            continue;
-                        };
-                        let mid = mark_mesh.0.id();
-                        if let Some(cached) = mark_cache.get(&mid) {
-                            stats.marks_parted += 1;
-                            match cached {
-                                MarkSlice::Whole(Side::Pos) => {
-                                    commands.entity(child).insert((
-                                        pos_skin.clone(),
-                                        bevy::camera::visibility::NoFrustumCulling,
-                                    ));
-                                }
-                                MarkSlice::Whole(Side::Neg) => {}
-                                MarkSlice::Straddled { neg, pos } => {
-                                    if glowing {
-                                        commands.entity(child).despawn();
-                                    } else {
-                                        if let Some(nh) = neg {
-                                            commands.entity(child).insert(Mesh3d(nh.clone()));
-                                        } else {
-                                            commands.entity(child).despawn();
-                                        }
-                                        if let Some(ph) = pos {
-                                            let gone = commands
-                                                .spawn((
-                                                    Mesh3d(ph.clone()),
-                                                    stage.clone(),
-                                                    mark,
-                                                    pos_skin.clone(),
-                                                    Transform::IDENTITY,
-                                                    bevy::camera::visibility::NoFrustumCulling,
-                                                    Piece,
-                                                ))
-                                                .id();
-                                            commands.entity(body_root).add_child(gone);
-                                        }
-                                    }
-                                }
-                            }
-                            continue;
-                        }
-                        let Some(raw_mesh) = meshes.get(&mark_mesh.0) else {
-                            continue;
-                        };
-                        let Some(fast_side) =
-                            classify_bevy_mesh_side(raw_mesh, &skin_mats, true, sever.plane)
-                        else {
-                            continue;
-                        };
-                        stats.marks_parted += 1;
-                        if let Some(whole) = fast_side {
-                            mark_cache.insert(mid, MarkSlice::Whole(whole));
-                            if whole == Side::Pos {
-                                commands.entity(child).insert((
-                                    pos_skin.clone(),
-                                    bevy::camera::visibility::NoFrustumCulling,
-                                ));
-                            }
-                            continue;
-                        }
-                        // Straddling mark: despawn glowing stage immediately with zero mesh slicing!
-                        if glowing {
-                            commands.entity(child).despawn();
-                            continue;
-                        }
-                        let Some(mark_data) = extract_mesh_data(raw_mesh) else {
-                            continue;
-                        };
-                        let m_out = slice_mesh(
-                            &mark_data,
-                            &SliceArgs {
-                                plane: sever.plane,
-                                skin_matrices: &skin_mats,
-                                slot_side: &|slot| {
-                                    slot_sides.get(usize::from(slot)).copied().flatten()
-                                },
-                                slot_positions: &slot_positions,
-                                slot_neg_island: &[],
-                                slot_pos_island: &[],
-                                fallback_slot: (neg_fallback, pos_fallback),
-                                open_sheet: true,
-                                open_verts: None,
-                                cut_seed,
-                                collar_width: 0.0,
-                            },
-                        );
-                        let neg_h = (!m_out.neg.indices.is_empty())
-                            .then(|| meshes.add(bevy_mesh_odyssey(&m_out.neg)));
-                        let pos_h = (!m_out.pos.indices.is_empty())
-                            .then(|| meshes.add(bevy_mesh_odyssey(&m_out.pos)));
-                        if let Some(ref nh) = neg_h {
-                            commands.entity(child).insert(Mesh3d(nh.clone()));
-                        } else {
-                            commands.entity(child).despawn();
-                        }
-                        if let Some(ref ph) = pos_h {
-                            let gone = commands
-                                .spawn((
-                                    Mesh3d(ph.clone()),
-                                    stage.clone(),
-                                    mark,
-                                    pos_skin.clone(),
-                                    Transform::IDENTITY,
-                                    bevy::camera::visibility::NoFrustumCulling,
-                                    Piece,
-                                ))
-                                .id();
-                            commands.entity(body_root).add_child(gone);
-                        }
-                        mark_cache.insert(
-                            mid,
-                            MarkSlice::Straddled {
-                                neg: neg_h,
-                                pos: pos_h,
-                            },
-                        );
-                    }
+                    // Part existing `body_marks` children on this straddling mesh!
+                    part_marks(&mut commands, &mut meshes, Some(&pos_skin));
                 }
                 _ => {
                     // Rigid (non-skinned) mesh — droids, turrets, helmets, rigid armor plates!

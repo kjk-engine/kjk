@@ -2483,6 +2483,21 @@ fn build_collar(
                     }
                 }
             }
+            if best_isl == 0 {
+                let p_ref = poly[0].pos;
+                let mut best_d2 = f32::MAX;
+                for (j, &pos) in args.slot_positions.iter().enumerate() {
+                    if let Some(&isl) = side_islands.get(j)
+                        && isl > 0
+                    {
+                        let d2 = pos.distance_squared(p_ref);
+                        if d2 < best_d2 {
+                            best_d2 = d2;
+                            best_isl = isl;
+                        }
+                    }
+                }
+            }
             best_isl
         } else {
             0

@@ -1456,6 +1456,33 @@ impl World {
             .is_some_and(|ragdoll| ragdoll.cut(part))
     }
 
+    /// Whether part `part` on `side` currently shares a live physics joint with
+    /// its template parent part on the same side.
+    pub fn has_parent_joint(&self, id: Id, part: usize, side: Side) -> bool {
+        let Some(ragdoll) = self.ragdolls.get(id.0 as usize).and_then(Option::as_ref) else {
+            return false;
+        };
+        let Some(parent_part) = ragdoll.template.parts.get(part).and_then(|p| p.parent) else {
+            return false;
+        };
+        let body_of = |p: usize| -> Option<usize> {
+            ragdoll
+                .part_bodies
+                .get(p)
+                .and_then(|&(neg, pos)| match side {
+                    Side::Neg => neg,
+                    Side::Pos => pos,
+                })
+        };
+        let (Some(pb), Some(cb)) = (body_of(parent_part), body_of(part)) else {
+            return false;
+        };
+        ragdoll.active_joints.iter().any(|j| {
+            (j.parent_body == pb && j.child_body == cb)
+                || (j.parent_body == cb && j.child_body == pb)
+        })
+    }
+
     /// The parts whose joints to their parents were cut (bit per part).
     /// Each one is the first part of a piece that lies apart from the
     /// body: the part itself and all that still hangs on it.
