@@ -66,6 +66,10 @@ const MIN_PIXELS: f32 = 1.2;
 const FORWARD_G: f32 = 0.6;
 const EVERY_WAY: f32 = 0.35;
 const LONGEST: f32 = 0.18;
+// How much a middle-layer drop's light is spread at about 5 metres (a 4 mm
+// drop drawn 6 mm wide and 0.5 m long), so that the look file's alpha of 1
+// is a drop seen there at full strength.
+const SPREAD: f32 = 0.005;
 
 struct Vertex {
     @location(0) position: vec3<f32>,
@@ -254,7 +258,7 @@ fn vertex(vertex: Vertex) -> Out {
     // `LONGEST` of its distance, so a drop by the lens does not cross the
     // screen. The drop's light is spread along it.
     let streak = max(min(speed * rain.look.x * fade.x, LONGEST * distance), max(2.0 * pixel, width));
-    strength *= (drop / width) * (drop / streak);
+    strength *= (drop / width) * (drop / streak) / SPREAD;
     // The head leads, in the way the drop falls.
     let world = at + axis * (corner.y * streak) + side * (corner.x * width);
     out.clip = position_world_to_clip(world);
