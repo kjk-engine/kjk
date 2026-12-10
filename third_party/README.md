@@ -159,7 +159,12 @@ The copies are `gilrs` 0.11.2 and `gilrs-core` 0.6.8 from crates.io
    - Honours `SDL_GAMECONTROLLER_IGNORE_DEVICES` and
      `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT` (matching SDL's precedence rules)
      so Steam Input's hidden raw physical controller does not stay open
-     alongside `Steam Virtual Gamepad`.
+     alongside `Steam Virtual Gamepad`. As in SDL, the lists compare VID/PID
+     pairs exactly, and they never hide Steam Virtual Gamepad (`28de:11ff`, or
+     `045e:028e` with version 0 on macOS) when Steam sets
+     `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD`. Without that exception,
+     a Steam Deck in Game Mode has no controller at all. The three variables
+     are logged at `info` level when any of them is set.
    - Overrides the Windows WGI (`feature = "wgi"`) mapping for Google Stadia
      Controller (`18d1:9400`) to use its HID-ordered axes and buttons (matching
      Linux/macOS/Chromium HID descriptors) instead of the DirectInput-ordered
