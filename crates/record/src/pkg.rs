@@ -176,7 +176,23 @@ fn collect_rel_files(
     let entries = fs::read_dir(dir).map_err(|err| format!("reading {}: {err}", dir.display()))?;
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        let rel = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        let is_dir = path.is_dir();
+        if vfs::not_part_of_mod(&if is_dir {
+            format!("{rel}/")
+        } else {
+            rel.clone()
+        }) {
+            continue;
+        }
+        if is_dir {
             walk.collect(root, &path, ext, out)?;
         } else if path.is_file() {
             let matches_ext = ext.is_empty()
@@ -184,13 +200,8 @@ fn collect_rel_files(
                     .extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case(ext));
-            if matches_ext && let Ok(rel) = path.strip_prefix(root) {
-                let rel_str = rel
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join("/");
-                out.push(rel_str);
+            if matches_ext {
+                out.push(rel);
             }
         }
     }

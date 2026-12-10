@@ -38,10 +38,10 @@ pub enum SimEntry {
 /// type outside `override/`, `modules/`, `lips/` and the mod's top folder
 /// does not count, because the game never reads it.
 pub fn sim_entry(game: Game, rel: &str) -> Option<SimEntry> {
-    let name = rel.rsplit('/').next().unwrap_or(rel);
-    if crate::system_file(name) {
+    if crate::not_part_of_mod(rel) {
         return None;
     }
+    let name = rel.rsplit('/').next().unwrap_or(rel);
     let restype = name
         .rsplit_once('.')
         .and_then(|(_, ext)| ResType::from_extension(ext));

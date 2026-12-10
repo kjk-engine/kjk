@@ -386,6 +386,24 @@ pub fn exec_verify(
             );
         }
     }
+    let foreign: Vec<&str> = archive
+        .entries()
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .filter(|path| vfs::not_part_of_mod(path))
+        .collect();
+    if !foreign.is_empty() {
+        return diag_error(
+            format,
+            "KJK-P001",
+            format!(
+                "the archive has {} file(s) that are not part of a mod, such as {}",
+                foreign.len(),
+                foreign[0]
+            ),
+            "Re-pack the mod with `kjk mod pack`, which leaves out system files, .git/, .claude/, .kjk-studio/, a top-level target/ folder and *.ndb files.",
+        );
+    }
     let ring = match trust_ring_path {
         Some(p) => match TrustRing::from_file(p) {
             Ok(r) => r,

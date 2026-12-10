@@ -165,6 +165,21 @@ that declares `capabilities.areas`. It also refuses a file in `areas/` whose
 name does not end in `.toml`.
 `engine_api_versions_compare_as_numbers` checks that `engine_api` 0.10 is
 newer than 0.4, and that text such as `0.4.1` or `0.x` is not a version.
+`mod_path_filter_names_what_is_not_part_of_a_mod` checks a table of paths
+inside a mod folder. System files, `.git/`, `.claude/`, `.kjk-studio/`, a
+`target/` folder at the top of the mod and `*.ndb` files are not part of the
+mod. A `target/` folder deeper in the mod and a `.gitignore` file are.
+`files_outside_the_mod_leave_digests_alone` changes a mod's
+`.kjk-studio/project.toml`, adds a commit to its `.git/` folder, and rebuilds
+its `target/` folder, with `--features rig`. The profile's full digest, its
+simulation digest, the opened install's `full_profile_digest` and
+`sim_profile_digest`, and the stamp of the mod folders all stay the same. A
+change to a table in the mod's `override/` folder changes all five.
+`pack_and_verify_leave_out_what_is_not_part_of_a_mod` packs a mod folder with
+`kjk mod pack`, with `--features rig`. The archive leaves out the files that
+are not part of the mod and the `target/` folder of a Rust crate inside the
+mod, and keeps a `ui/target/` folder of images. `kjk mod verify` refuses an
+archive that has a `.kjk-studio/project.toml` entry.
 The battle music probe "a blow stamped ahead of the clock: none" and the event
 clock probes (issue 864, https://github.com/kjk-engine/kjk/issues/864) were
 proposed 2026-11-29 and await approval. They are not approved tests, and they

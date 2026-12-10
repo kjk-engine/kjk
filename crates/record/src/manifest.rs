@@ -364,7 +364,7 @@ pub fn classify_mod_sim_impact_with_stock(
     let built;
     let index = match cached_index {
         Some(index) => Some(index),
-        None if root.is_dir() => match vfs::DirIndex::build(root) {
+        None if root.is_dir() => match vfs::DirIndex::of_mod_folder(root) {
             Ok(index) => {
                 built = index;
                 Some(&built)

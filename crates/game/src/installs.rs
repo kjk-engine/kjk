@@ -268,7 +268,7 @@ fn opened(
             // classification and sim overlay hashing reuse the same walk.
             for (_, dir) in mount.overlay_dirs() {
                 if !materialization.built_indices.contains_key(dir) {
-                    let built = DirIndex::build(dir).map_err(|error| error.to_string())?;
+                    let built = DirIndex::of_mod_folder(dir).map_err(|error| error.to_string())?;
                     materialization
                         .built_indices
                         .insert(dir.to_path_buf(), Arc::new(built));
@@ -277,7 +277,8 @@ fn opened(
             for solved in &loaded.solved_mods {
                 if !materialization.built_indices.contains_key(&solved.root) && solved.root.is_dir()
                 {
-                    let built = DirIndex::build(&solved.root).map_err(|error| error.to_string())?;
+                    let built =
+                        DirIndex::of_mod_folder(&solved.root).map_err(|error| error.to_string())?;
                     materialization
                         .built_indices
                         .insert(solved.root.clone(), Arc::new(built));
@@ -455,17 +456,24 @@ fn content_stamp(mount: &ProfileMount, loaded: &crate::profile::LoadedProfile) -
     for (id, key, number) in loaded.rules.mods.iter() {
         hasher.update(format!("{id}.{key}={}\n", number.to_bits()).as_bytes());
     }
-    let folders = mount
-        .active_layers
-        .iter()
-        .map(|layer| layer.path.as_path())
-        .chain(
-            loaded
-                .solved_mods
-                .iter()
-                .map(|solved| solved.root.as_path()),
-        );
-    hasher.update(&vfs::profile::folders_stamp(folders));
+    // The install's own layers sit at the install's folder, which is
+    // stamped whole. The mod folders leave out what is not part of a mod.
+    let (install, mods): (Vec<_>, Vec<_>) = mount.active_layers.iter().partition(|layer| {
+        matches!(
+            layer.kind,
+            LayerKind::Install | LayerKind::Override | LayerKind::Workshop | LayerKind::MovieDuels
+        )
+    });
+    hasher.update(&vfs::profile::folders_stamp(
+        install.iter().map(|layer| layer.path.as_path()),
+    ));
+    let mod_folders = mods.iter().map(|layer| layer.path.as_path()).chain(
+        loaded
+            .solved_mods
+            .iter()
+            .map(|solved| solved.root.as_path()),
+    );
+    hasher.update(&vfs::profile::mod_folders_stamp(mod_folders));
     *hasher.finalize().as_bytes()
 }
 
@@ -1143,7 +1151,7 @@ impl Install {
                     u8::from(mount.profile.uses_workshop()),
                 ]);
                 for (layer_name, dir) in mount.overlay_dirs() {
-                    let index = DirIndex::build(dir).ok()?;
+                    let index = DirIndex::of_mod_folder(dir).ok()?;
                     hasher.update(&(layer_name.len() as u64).to_le_bytes());
                     hasher.update(layer_name.as_bytes());
                     for (rel, path, size, modified) in index.iter_with_meta() {

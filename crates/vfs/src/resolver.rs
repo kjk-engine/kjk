@@ -836,7 +836,7 @@ impl Resolver {
             mod_layers.push(match layer {
                 MountedMod::Folder(path) => ModLayer::Folder {
                     name: name.to_string(),
-                    files: Arc::new(DirIndex::build(path).map_err(|err| {
+                    files: Arc::new(DirIndex::of_mod_folder(path).map_err(|err| {
                         ResolveError::Profile(format!(
                             "failed indexing virtual mod folder {name:?} ({}): {err}",
                             path.display()

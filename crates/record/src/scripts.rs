@@ -89,7 +89,7 @@ pub fn mod_scripts(mod_root: &Path, game: Game) -> Result<Vec<ModScript>, String
 /// subfolder in name order first. `nwscript.nss` is not a script.
 pub fn mod_scripts_in(source: &ModSource, game: Game) -> Result<Vec<ModScript>, String> {
     let files: Vec<(String, ScriptFile)> = match source {
-        ModSource::Dir(root) => DirIndex::build(root)
+        ModSource::Dir(root) => DirIndex::of_mod_folder(root)
             .map_err(|err| format!("reading the mod folder {}: {err}", root.display()))?
             .iter()
             .map(|(rel, path)| (rel.to_string(), ScriptFile::Disk(path.to_path_buf())))

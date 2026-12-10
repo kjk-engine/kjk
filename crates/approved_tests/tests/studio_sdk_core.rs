@@ -1570,3 +1570,164 @@ fn engine_api_versions_compare_as_numbers() {
         assert_eq!(record::EngineApi::parse(bad), None, "{bad}");
     }
 }
+
+/// Paths inside a mod folder, each with whether it is not part of the mod.
+const MOD_PATHS: &[(&str, bool)] = &[
+    ("override/bleed_table.2da", false),
+    ("mod.toml", false),
+    (".gitignore", false),
+    ("ui/target/reticle.tga", false),
+    ("wasm/target/release/mod.wasm", false),
+    ("target/release/mod.wasm", true),
+    ("Target/", true),
+    (".git/HEAD", true),
+    ("wasm/.git", true),
+    (".claude/settings.json", true),
+    (".kjk-studio/project.toml", true),
+    ("areas/.DS_Store", true),
+    ("override/Thumbs.db", true),
+    ("nav/danm13.ndb", true),
+];
+
+/// `vfs::not_part_of_mod` leaves out system files, `.git/`, `.claude/`,
+/// `.kjk-studio/`, a top-level `target/` and `*.ndb` files, and keeps
+/// every other path.
+#[test]
+fn mod_path_filter_names_what_is_not_part_of_a_mod() {
+    for (path, out) in MOD_PATHS {
+        assert_eq!(vfs::not_part_of_mod(path), *out, "{path}");
+    }
+}
+
+/// The files of a mod folder that are not part of the mod: a kjk Studio
+/// project, a git repository, a build folder and a navigation file.
+const OUTSIDE_FILES: &[(&str, &[u8])] = &[
+    (".kjk-studio/project.toml", b"name = \"first\""),
+    (".git/HEAD", b"ref: refs/heads/main"),
+    (".git/refs/heads/main", b"1111"),
+    ("target/release/mod.wasm", b"build one"),
+    ("areas/.DS_Store", b"finder"),
+    ("studio.ndb", b"nav one"),
+];
+
+/// A change to a mod's `.kjk-studio/project.toml`, a new commit in its
+/// `.git/` folder, and a new build leave the profile's digests and the
+/// stamp of its mod folders the same. A change to a file of the mod
+/// changes them.
+#[cfg(feature = "rig")]
+#[test]
+fn files_outside_the_mod_leave_digests_alone() {
+    use kjk_game::installs::open_with_profile_in_store;
+    use kjk_game::profile::LoadedProfile;
+
+    let scratch = Scratch::new("outside-files");
+    let game_root = install(&scratch);
+    let discovery = discovery_of(Game::Kotor2, &game_root);
+    let mut files = sim_mod_files();
+    files.extend(OUTSIDE_FILES.iter().copied());
+    let folder = scratch.folder("sith-bleed", &files);
+    let mods = [("sith-bleed", LayerKind::ModFolder, Path::new("sith-bleed"))];
+    let mut opens = 0;
+    let mut digests = || {
+        let mount =
+            ProfileMount::stage(profile(&mods), Some(scratch.path()), &game_root, None).unwrap();
+        let loaded = LoadedProfile::from_profile(profile(&mods), Some(scratch.path())).unwrap();
+        // A new store each time, so no open reuses an earlier one.
+        opens += 1;
+        let store = store::Store::at(scratch.path().join(format!("store-{opens}")));
+        let install =
+            open_with_profile_in_store(&discovery, Game::Kotor2, &loaded, None, &store).unwrap();
+        [
+            hex(mount.content_digest().unwrap()),
+            hex(mount.sim_content_digest_with(&BTreeMap::new()).unwrap().0),
+            hex(install.full_profile_digest()),
+            hex(install.sim_profile_digest()),
+            hex(Some(vfs::profile::mod_folders_stamp([folder.as_path()]))),
+        ]
+    };
+    let before = digests();
+    let changed: &[(&str, &[u8])] = &[
+        (".kjk-studio/project.toml", b"name = \"second\""),
+        (".git/refs/heads/main", b"2222"),
+        (".git/objects/22/22", b"a commit"),
+        ("target/release/mod.wasm", b"build two"),
+        ("studio.ndb", b"nav two"),
+    ];
+    for (path, bytes) in changed {
+        let path = folder.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    assert_eq!(digests(), before);
+    fs::write(
+        folder.join("override/bleed_table.2da"),
+        b"2DA V2.0\nchanged",
+    )
+    .unwrap();
+    let after = digests();
+    for (n, (old, new)) in before.iter().zip(&after).enumerate() {
+        assert_ne!(old, new, "digest {n} follows the mod's own files");
+    }
+}
+
+/// `kjk mod pack` leaves out the files that are not part of the mod, and
+/// the build folder of a Rust crate kept inside the mod. `kjk mod verify`
+/// refuses an archive with a `.kjk-studio/` entry.
+#[cfg(feature = "rig")]
+#[test]
+fn pack_and_verify_leave_out_what_is_not_part_of_a_mod() {
+    use kjk::cli_mod::OutputFormat;
+    use kjk::cli_mod_pkg::{PackCompression, exec_pack, exec_verify};
+    let scratch = Scratch::new("pack-outside");
+    let mut files = sim_mod_files();
+    files.extend(OUTSIDE_FILES.iter().copied());
+    files.extend([
+        ("ui/target/reticle.tga", &b"reticle"[..]),
+        ("wasm/Cargo.toml", b"[package]"),
+        ("wasm/target/release/mod.wasm", b"build"),
+    ]);
+    let folder = scratch.folder("packed", &files);
+    let out = scratch.path().join("packed.kjkmod");
+    let (_, report) = exec_pack(
+        &folder,
+        Some(&out),
+        PackCompression::Store,
+        None,
+        OutputFormat::Json,
+    );
+    assert!(report.contains("\"status\":\"ok\""), "{report}");
+    let archive = KjkmArchive::open(&out).unwrap();
+    let entries: Vec<&str> = archive.entries().iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(
+        entries,
+        [
+            "mod.toml",
+            "override/bleed_table.2da",
+            "ui/target/reticle.tga",
+            "wasm/cargo.toml"
+        ]
+    );
+
+    let verify = |name: &str, entries: &[(&str, &[u8])]| {
+        let files: Vec<(String, Vec<u8>)> = entries
+            .iter()
+            .map(|(path, bytes)| (path.to_string(), bytes.to_vec()))
+            .collect();
+        let path = scratch.path().join(name);
+        fs::write(
+            &path,
+            KjkmArchive::pack_entries(&files, Compression::Store).unwrap(),
+        )
+        .unwrap();
+        exec_verify(&path, None, None, false, OutputFormat::Json).1
+    };
+    let clean = verify("clean.kjkmod", &sim_mod_files());
+    assert!(!clean.contains("not part of a mod"), "{clean}");
+    let mut studio = sim_mod_files();
+    studio.push((".kjk-studio/project.toml", b"name = \"x\""));
+    let refused = verify("studio.kjkmod", &studio);
+    assert!(
+        refused.contains("not part of a mod, such as .kjk-studio/project.toml"),
+        "{refused}"
+    );
+}

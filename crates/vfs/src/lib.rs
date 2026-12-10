@@ -30,6 +30,34 @@ pub fn system_file(name: &str) -> bool {
     matches!(name, ".ds_store" | "thumbs.db" | "desktop.ini")
 }
 
+/// The folders that are never part of a mod, wherever they sit in it: a
+/// git repository's, Claude's and kjk Studio's own.
+const NOT_MOD_FOLDERS: [&str; 3] = [".git", ".claude", ".kjk-studio"];
+
+/// Whether `rel`, a path inside a mod folder with `/` between its parts,
+/// is not part of the mod. A folder's path ends with `/`. The files and
+/// folders that are not part of a mod are a file browser's system files,
+/// the folders `.git/`, `.claude/` and `.kjk-studio/`, a `target/` folder at
+/// the top of the mod (where a WASM mod's build writes), and kjk Studio's
+/// `*.ndb` navigation files. Walks of a mod folder skip them, and
+/// `kjk mod verify` refuses an archive that has them. A walk of a game
+/// install never uses this rule.
+pub fn not_part_of_mod(rel: &str) -> bool {
+    let rel = rel.replace('\\', "/").to_ascii_lowercase();
+    if rel.starts_with("target/") {
+        return true;
+    }
+    // A git submodule has a `.git` file in place of the folder.
+    if rel.split('/').any(|part| NOT_MOD_FOLDERS.contains(&part)) {
+        return true;
+    }
+    let name = match rel.strip_suffix('/') {
+        Some(_) => "",
+        None => rel.rsplit('/').next().unwrap_or(&rel),
+    };
+    system_file(name) || name.ends_with(".ndb")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Game {
     Kotor1,

@@ -835,13 +835,13 @@ impl ProfileMount {
             let index = if let Some(cached) = built.get(*dir) {
                 cached.as_ref()
             } else {
-                owned_index = DirIndex::build(dir)?;
+                owned_index = DirIndex::of_mod_folder(dir)?;
                 &owned_index
             };
+            // A cached index may come from a plain walk, so the files that
+            // are not part of the mod are left out here too.
             for (rel, disk_path) in index.iter() {
-                if let Some(name) = rel.rsplit('/').next()
-                    && crate::system_file(name)
-                {
+                if crate::not_part_of_mod(rel) {
                     continue;
                 }
                 hasher.update(&(rel.len() as u64).to_le_bytes());
@@ -900,7 +900,7 @@ impl ProfileMount {
                     let index = if let Some(cached) = built.get(dir) {
                         cached.as_ref()
                     } else {
-                        owned_index = DirIndex::build(dir)?;
+                        owned_index = DirIndex::of_mod_folder(dir)?;
                         &owned_index
                     };
                     collect_sim_overlay_files(
@@ -1110,7 +1110,7 @@ pub fn dir_sim_file_impact_with_stock(
     let index = match cached_index {
         Some(idx) => idx,
         None => {
-            owned_index = DirIndex::build(dir)?;
+            owned_index = DirIndex::of_mod_folder(dir)?;
             &owned_index
         }
     };
@@ -1137,12 +1137,9 @@ pub fn dir_has_txi_or_tpc(game: Game, dir: &Path) -> io::Result<bool> {
     if !dir.is_dir() {
         return Ok(false);
     }
-    let index = DirIndex::build(dir)?;
+    let index = DirIndex::of_mod_folder(dir)?;
     for (rel, _) in index.iter() {
         let name = rel.rsplit('/').next().unwrap_or(rel);
-        if crate::system_file(name) {
-            continue;
-        }
         let in_scope = if let Some(rest) = rel.strip_prefix("override/") {
             crate::resolver::read_from_override(game, rest)
         } else {
@@ -1327,20 +1324,36 @@ impl LayerSimSlot {
 /// in place changes it, and reading it opens no file. A folder reached
 /// through a link is not entered.
 pub fn folders_stamp<'a>(folders: impl IntoIterator<Item = &'a Path>) -> [u8; 32] {
+    stamp_folders(folders, |_| false)
+}
+
+/// The [`folders_stamp`] of mod folders. It leaves out the files that are
+/// not part of a mod ([`crate::not_part_of_mod`]), so a commit to a mod's
+/// git repository or a change to its kjk Studio project leaves it the same.
+pub fn mod_folders_stamp<'a>(folders: impl IntoIterator<Item = &'a Path>) -> [u8; 32] {
+    stamp_folders(folders, crate::not_part_of_mod)
+}
+
+fn stamp_folders<'a>(
+    folders: impl IntoIterator<Item = &'a Path>,
+    skip: fn(&str) -> bool,
+) -> [u8; 32] {
     let folders: std::collections::BTreeSet<&Path> = folders.into_iter().collect();
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"kjk-folders-stamp-v1\n");
     for folder in folders {
         hasher.update(folder.as_os_str().as_encoded_bytes());
         hasher.update(b"\n");
-        stamp_folder(&mut hasher, folder);
+        stamp_folder(&mut hasher, folder, folder, skip);
     }
     *hasher.finalize().as_bytes()
 }
 
-/// Adds the path, size and modification time of each file under `dir` to
-/// `hasher`, in name order (`folders_stamp`).
-fn stamp_folder(hasher: &mut blake3::Hasher, dir: &Path) {
+/// Adds the path, size and modification time of each file under `dir`, a
+/// folder inside `root`, to `hasher`, in name order (`folders_stamp`). It
+/// leaves out each file and folder whose path inside `root` `skip` refuses.
+/// A folder's path ends with `/`.
+fn stamp_folder(hasher: &mut blake3::Hasher, root: &Path, dir: &Path, skip: fn(&str) -> bool) {
     let Ok(entries) = fs::read_dir(dir) else {
         hasher.update(b"unreadable\n");
         return;
@@ -1351,8 +1364,16 @@ fn stamp_folder(hasher: &mut blake3::Hasher, dir: &Path) {
         let Ok(link) = fs::symlink_metadata(&path) else {
             continue;
         };
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
+        let rel = match link.is_dir() {
+            true => format!("{rel}/"),
+            false => rel.into_owned(),
+        };
+        if skip(&rel) {
+            continue;
+        }
         if link.is_dir() {
-            stamp_folder(hasher, &path);
+            stamp_folder(hasher, root, &path, skip);
             continue;
         }
         let Ok(meta) = fs::metadata(&path) else {

@@ -826,12 +826,17 @@ fn collect_dir_files_in(
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let lower_name = name.to_ascii_lowercase();
-        if crate::system_file(&lower_name)
-            || lower_name == ".git"
-            || lower_name == "target"
-            || lower_name == ".claude"
-        {
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
+        let is_dir = path.is_dir();
+        let rel = match is_dir {
+            true => format!("{rel}/"),
+            false => rel.into_owned(),
+        };
+        // A Rust crate kept in a folder of the mod, such as `wasm/`, builds
+        // into a `target/` folder beside its `Cargo.toml`. That is build
+        // output and never part of the mod.
+        let build_output = is_dir && name == "target" && dir.join("Cargo.toml").is_file();
+        if crate::not_part_of_mod(&rel) || build_output {
             continue;
         }
         let resolved = path.canonicalize()?;
