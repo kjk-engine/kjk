@@ -31,7 +31,7 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::binding_types::{
-    storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_depth_2d,
+    storage_buffer_read_only, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_depth_2d,
     uniform_buffer, uniform_buffer_sized,
 };
 use bevy::render::render_resource::{
@@ -44,6 +44,9 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::storage::GpuShaderBuffer;
+use bevy::render::texture::GpuImage;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 
@@ -146,7 +149,8 @@ fn read_look(module: &str) -> Option<SplashLook> {
         .unwrap_or_default();
     let look = SplashLook {
         on: true,
-        rate: get_f32(own, "rate").unwrap_or(22.0).clamp(0.0, 200.0),
+        rate: get_f32(own, "rate").unwrap_or(22.0).clamp(0.0, 200.0)
+            * crate::remaster::load_look(module).map_or(1.0, |look| look.rain_intensity),
         radius: get_f32(own, "radius").unwrap_or(14.0).clamp(4.0, 40.0),
         life: get_f32(own, "life").unwrap_or(0.24).clamp(0.05, 1.0),
         height: [
@@ -265,6 +269,8 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>) {
                 texture_2d(TextureSampleType::Float { filterable: false }),
                 texture_2d(TextureSampleType::Float { filterable: false }),
                 storage_buffer_sized(false, NonZeroU64::new(SLOT_BYTES)),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                storage_buffer_read_only::<crate::rain::RainMapParams>(false),
             ),
         ),
     );
@@ -344,7 +350,7 @@ fn prepare(
     }
 }
 
-type BindKey = [TextureViewId; 3];
+type BindKey = [TextureViewId; 4];
 
 struct ViewCache {
     params: Buffer,
@@ -390,6 +396,8 @@ fn pass(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     pass_times: Option<Res<crate::pass_times::PassTimes>>,
+    images: Res<RenderAssets<GpuImage>>,
+    shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewCache>>,
     mut ctx: RenderContext,
 ) {
@@ -402,6 +410,12 @@ fn pass(
         view_uniforms.uniforms.binding(),
         &prepass.depth,
         &prepass.normal,
+    ) else {
+        return;
+    };
+    let (Some(rain_map), Some(rain_map_params)) = (
+        images.get(&crate::rain::RAIN_MAP),
+        shader_buffers.get(&crate::rain::RAIN_MAP_PARAMS),
     ) else {
         return;
     };
@@ -468,6 +482,7 @@ fn pass(
         scene.id(),
         depth.texture.default_view.id(),
         normal.texture.default_view.id(),
+        rain_map.texture_view.id(),
     ];
     let place_group = cached(&mut entry.place, key, || {
         device.create_bind_group(
@@ -480,6 +495,8 @@ fn pass(
                 &normal.texture.default_view,
                 scene,
                 entry.slots.as_entire_binding(),
+                &rain_map.texture_view,
+                rain_map_params.buffer.as_entire_binding(),
             )),
         )
     })

@@ -19,13 +19,17 @@
 use std::sync::Arc;
 
 use asset_odyssey::texture::Blending;
-use bevy::asset::{RenderAssetUsages, uuid_handle};
+use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::{Extent3d, ShaderType, TextureDimension, TextureFormat};
 use bevy::render::storage::ShaderBuffer;
 
 use crate::viewer::LoadedScene;
+
+const SHADER: Handle<Shader> = uuid_handle!("5e3a1c79-2d4f-4b8a-96e3-7f0a1b2c3d4e");
+const RIPPLES_SHADER: Handle<Shader> = uuid_handle!("6f4b2d8a-3e5a-4c9b-a7f4-8a1b2c3d4e5f");
 
 pub const RAIN_MAP: Handle<Image> = uuid_handle!("3c1e9a57-0b2d-4f68-a4c1-5d7e8f90a1b2");
 pub const RAIN_MAP_PARAMS: Handle<ShaderBuffer> =
@@ -153,6 +157,12 @@ impl RainExposure {
         self.0.as_ref().map_or(1.0, |map| map.exposure(world))
     }
 }
+
+/// How hard it rains in the loaded area (`remaster::LookFile::rain_intensity`),
+/// 0 where it does not rain.
+#[derive(Resource, ExtractResource, Clone, Copy, Default)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct RainIntensity(pub f32);
 
 /// A placeholder `RAIN_MAP`: one open cell.
 pub fn empty_image() -> Image {
@@ -322,6 +332,7 @@ pub fn build(scene: &LoadedScene) -> Option<Arc<RainMap>> {
 fn update_rain_map(
     scene: Res<crate::scene::SceneContent>,
     mut exposure: ResMut<RainExposure>,
+    mut intensity: ResMut<RainIntensity>,
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
@@ -335,13 +346,21 @@ fn update_rain_map(
         crate::shader_data::set(&mut buffer, &params);
     }
     exposure.0 = map;
+    let module = crate::warmup::module_of(&scene.0.name);
+    intensity.0 = crate::remaster::load_look(&module)
+        .filter(|look| look.rain.is_some())
+        .map_or(0.0, |look| look.rain_intensity);
 }
 
 pub struct RainPlugin;
 
 impl Plugin for RainPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RainExposure>().add_systems(
+        load_internal_asset!(app, SHADER, "rain_map.wesl", crate::shader_checks::wesl);
+        load_internal_asset!(app, RIPPLES_SHADER, "rain_ripples.wesl", crate::shader_checks::wesl);
+        app.init_resource::<RainExposure>()
+            .init_resource::<RainIntensity>()
+            .add_plugins(ExtractResourcePlugin::<RainIntensity>::default()).add_systems(
             Update,
             update_rain_map.run_if(resource_exists_and_changed::<crate::scene::SceneContent>),
         );

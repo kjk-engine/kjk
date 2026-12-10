@@ -1606,6 +1606,11 @@ pub struct OdysseyParams {
     /// z how bright the lights' highlights on the water film are, w how
     /// strongly water runs down in streaks. All 0 when dry.
     pub wet: Vec4,
+    /// The rain falling on it (`remaster::LookFile::rain_intensity`): x how
+    /// hard it rains, from 0 to 1, which sets how many drops ring the
+    /// puddles; y 1 where the look has rain. All 0 elsewhere, where puddles
+    /// keep every ring.
+    pub rain: Vec4,
 }
 
 /// An Odyssey mesh's material. Its bind group is made by hand
@@ -2183,6 +2188,12 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Sets the rain falling on the surface (`OdysseyParams::rain`).
+    pub fn rain(mut self, rain: Vec4) -> OdysseyMaterial {
+        self.params.rain = rain;
+        self
+    }
+
     /// Sets `KJK_REMASTER` wet floor and height fog parameters (zero when unset).
     pub fn remaster_params(
         mut self,
@@ -2311,6 +2322,7 @@ impl OdysseyMaterial {
                 parallax: Vec4::ZERO,
                 paint: Vec4::ZERO,
                 wet: Vec4::ZERO,
+                rain: Vec4::ZERO,
             },
             base,
             lightmap,
@@ -2430,6 +2442,7 @@ impl OdysseyMaterial {
         self.params.parallax = Vec4::ZERO;
         self.params.paint = Vec4::ZERO;
         self.params.wet = Vec4::ZERO;
+        self.params.rain = Vec4::ZERO;
         self.surface = Surface::Opaque;
         self.culled = true;
         self
@@ -2472,6 +2485,7 @@ impl OdysseyMaterial {
         self.params.parallax = Vec4::ZERO;
         self.params.paint = Vec4::ZERO;
         self.params.wet = Vec4::ZERO;
+        self.params.rain = Vec4::ZERO;
         self.motion_only = true;
         self
     }

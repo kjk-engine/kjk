@@ -173,6 +173,14 @@ pub struct LookFile {
     /// in streaks on walls and hulls. x is 1 when the look has rain and 0
     /// otherwise, unless `wetness` sets it.
     pub wet: Vec4,
+    /// How hard it rains (`[rain]`'s `rain_intensity`), from 0 (stopped) to
+    /// 1 (a downpour): the one
+    /// setting that scales the falling drops, the splashes, the puddle
+    /// rings, how wet surfaces look and how full the puddles are. 1 when
+    /// unset. `load_look` applies it to the rain's counts, `wet` and
+    /// `water_amount`; the splashes and the reflections read it through
+    /// `rain::RainIntensity`.
+    pub rain_intensity: f32,
     pub steam: Vec<SteamPlume>,
     pub traffic: Vec<TrafficLane>,
     pub cones: Vec<LightCone>,
@@ -295,6 +303,12 @@ pub fn load_look(module: &str) -> Option<LookFile> {
                 .unwrap_or(1.0)
                 .clamp(0.0, 2.0),
         ),
+        rain_intensity: table
+            .get("rain")
+            .and_then(|v| v.as_table())
+            .and_then(|rain| tuned(rain, "rain_intensity", "KJK_RAIN_INTENSITY"))
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0),
         steam: Vec::new(),
         traffic: Vec::new(),
         cones: Vec::new(),
@@ -406,6 +420,16 @@ pub fn load_look(module: &str) -> Option<LookFile> {
                 zones,
             });
         }
+    }
+    if let Some(rain) = look.rain.as_mut() {
+        let i = look.rain_intensity;
+        let scaled = |n: usize| (n as f32 * i).round() as usize;
+        rain.count = scaled(rain.count);
+        rain.near_count = scaled(rain.near_count);
+        rain.far_count = scaled(rain.far_count);
+        // Surfaces are soaked well before a downpour; puddles fill with it.
+        look.wet.x *= (0.25 + 1.5 * i).min(1.0);
+        look.water_amount *= 0.4 + 0.6 * i;
     }
     info!(
         "KJK_REMASTER: loaded {} (water={:.2}, emissive={:.2}, parallax={:.3} shadow={:.2} fade={:.0}..{:.0}, paint={:?}, wet={:?}, height_fog={:.2}, steam={}, traffic={}, cones={}, rain={})",

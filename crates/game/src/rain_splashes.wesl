@@ -16,6 +16,7 @@
 // droplets thrown off its rim.
 
 import bevy_render::view::View;
+import kjk::rain_map;
 
 struct SplashParams {
     // xyz: the camera (Bevy world space), w: the time in seconds.
@@ -53,12 +54,8 @@ struct Splash {
 @if(SPLASH_PLACE) @group(0) @binding(5) var<storage, read_write> splashes: array<Splash>;
 @if(!SPLASH_PLACE) @group(0) @binding(4) var<storage, read> splashes: array<Splash>;
 
-// The share of the sky's rain that reaches `world_pos` (`rain.rs`): 0 under a
-// roof or a parked ship, 1 under open sky. It must answer as `rain_exposure`
-// in `odyssey.wesl` does; when the rain occlusion map lands, both read it.
-fn rain_exposure(world_pos: vec3<f32>) -> f32 {
-    return 1.0;
-}
+@if(SPLASH_PLACE) @group(0) @binding(6) var rain_map_texture: texture_2d<f32>;
+@if(SPLASH_PLACE) @group(0) @binding(7) var<storage, read> rain_map_params: rain_map::RainMapParams;
 
 fn hash11(n: u32) -> f32 {
     var x = n * 747796405u + 2891336453u;
@@ -196,7 +193,7 @@ fn place(@builtin(global_invocation_id) id: vec3<u32>) {
 
     let n = normalize(textureLoad(normal_tex, texel, 0).xyz * 2.0 - vec3<f32>(1.0));
     // Rain falls straight down: a steep surface takes fewer drops, a wall none.
-    let keep = rain_exposure(at) * smoothstep(0.3, 0.7, n.y);
+    let keep = rain_map::exposure(rain_map_texture, rain_map_params, at) * smoothstep(0.3, 0.7, n.y);
     if hash11(seed + 2u) >= keep {
         return;
     }

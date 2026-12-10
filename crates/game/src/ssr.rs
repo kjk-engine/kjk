@@ -477,7 +477,10 @@ fn pass(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    env: Option<Res<crate::env_map::AreaEnvMap>>,
+    (env, rain): (
+        Option<Res<crate::env_map::AreaEnvMap>>,
+        Option<Res<crate::rain::RainIntensity>>,
+    ),
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewSsrCache>>,
     mut ctx: RenderContext,
 ) {
@@ -560,7 +563,12 @@ fn pass(
             u32::from(rt_refl_on),
             rt_debug_mode(),
         ),
-        wave_time: Vec4::new(time.elapsed_secs(), visual.ssr_strength, env_strength, 0.0),
+        wave_time: Vec4::new(
+            time.elapsed_secs(),
+            visual.ssr_strength,
+            env_strength,
+            rain.map_or(0.0, |rain| rain.0),
+        ),
         env_sphere,
     };
     let mut param_bytes = [0u8; 64];

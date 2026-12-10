@@ -7,6 +7,7 @@
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_render::view::View;
+import kjk::rain_ripples;
 
 @if(RAY_QUERIES) enable wgpu_ray_query;
 
@@ -16,7 +17,8 @@ struct SsrParams {
     // x: frame_count, y: debug_mode (1 = isolated SSR contribution), zw: unused.
     frame_debug: vec4<u32>,
     // x: elapsed_secs for ocean SSR wave ripples, y: SSR strength, z: the
-    // area surroundings' share of a missed reflection (0 without them), w: unused.
+    // area surroundings' share of a missed reflection (0 without them), w: how
+    // hard it rains (`rain::RainIntensity`), which rings the puddles.
     wave_time: vec4<f32>,
     // xyz: where the surroundings were shot, w: the radius of the sphere a
     // missed reflection is projected onto (0 for infinitely far).
@@ -703,6 +705,14 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         let dw = sample_ssr_water_slope(world_pos.xz, ssr.wave_time.x, cam_dist);
         let rip_n = vec3<f32>(surf_n.x - dw.x, surf_n.y, surf_n.z - dw.y);
         surf_n = select(surf_n, normalize(rip_n), dot(rip_n, rip_n) > 1e-8);
+    }
+    // A rain puddle (tagged smooth and reflective, `odyssey.wesl`) bends its
+    // reflection with the same rings it is shaded with.
+    let puddle = select(0.0, smoothstep(2.0, 6.0, f32(s_bin)), !is_water_ssr && r_bin >= 1u && r_bin <= 2u && surf_n.y > 0.85);
+    if puddle > 0.0 && ssr.wave_time.w > 0.0 {
+        let fade = (1.0 - smoothstep(9.0, 22.0, cam_dist)) * puddle;
+        let rip = rain_ripples::rings(world_pos.xz, ssr.wave_time.x, ssr.wave_time.w) * fade;
+        surf_n = normalize(surf_n + vec3<f32>(rip.x, 0.0, rip.y));
     }
     var refl_dir = reflect(-view_dir, surf_n);
     if is_water_ssr {

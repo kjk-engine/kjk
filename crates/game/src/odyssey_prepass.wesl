@@ -31,6 +31,7 @@ struct OdysseyParams {
     parallax: vec4<f32>,
     paint: vec4<f32>,
     wet: vec4<f32>,
+    rain: vec4<f32>,
 }
 
 struct Animated {

@@ -1,0 +1,44 @@
+// The rings raindrops leave on puddles, as a slope to add to the water's
+// normal. The surfaces (`odyssey.wesl`) shade with it and the screen-space
+// reflections (`ssr.wesl`) bend with it, so a reflection breaks up where a
+// ring passes.
+
+// One layer of rings: one drop per cell per cycle, a cell lit only when its
+// own number is under `drops`.
+fn ring_layer(p: vec2<f32>, t: f32, seed: f32, drops: f32) -> vec2<f32> {
+    let cell = floor(p);
+    let f = fract(p);
+    let h1 = fract(sin(dot(cell + vec2<f32>(seed, seed * 1.7), vec2<f32>(127.1, 311.7))) * 43758.5453);
+    let h2 = fract(sin(dot(cell + vec2<f32>(seed * 2.3, seed), vec2<f32>(269.5, 183.3))) * 43758.5453);
+    let h3 = fract(sin(dot(cell + vec2<f32>(seed * 0.7, seed * 3.1), vec2<f32>(419.2, 371.9))) * 43758.5453);
+    let cycle = t * (0.48 + 0.24 * h3) + h1 * 1.37 + h2 * 2.91;
+    // A new number every cycle, so the lit cells change from drop to drop.
+    let h4 = fract(sin(dot(cell + vec2<f32>(floor(cycle), seed), vec2<f32>(83.7, 157.3))) * 43758.5453);
+    if h4 >= drops {
+        return vec2<f32>(0.0);
+    }
+    // The centre stays well inside the cell, so a ring never clips at its edge.
+    let center = vec2<f32>(0.24 + 0.52 * h1, 0.24 + 0.52 * h2);
+    let age = fract(cycle);
+    let delta = f - center;
+    let dist = length(delta);
+    let ring_r = age * 0.34;
+    let band = (dist - ring_r) * 42.0;
+    let wave = sin(band) * exp(-abs(dist - ring_r) * 26.0);
+    let env = smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.35, 1.0, age)) * smoothstep(0.42, 0.28, dist);
+    let dir = delta / max(dist, 0.002);
+    return dir * (wave * env);
+}
+
+// `drops` is how hard it rains, from 0 to 1. At 1 the four layers ring
+// about 21 times a square metre a second, the splashes' rate in a downpour.
+fn rings(world_xz: vec2<f32>, t: f32, drops: f32) -> vec2<f32> {
+    if drops <= 0.0 {
+        return vec2<f32>(0.0);
+    }
+    let r1 = ring_layer(world_xz * 1.55, t, 1.0, drops);
+    let r2 = ring_layer(world_xz * 2.35 + vec2<f32>(17.3, 9.1), t * 1.13, 5.7, drops);
+    let r3 = ring_layer(world_xz * 3.1 + vec2<f32>(3.9, 27.4), t * 0.94, 9.3, drops);
+    let r4 = ring_layer(world_xz * 3.9 + vec2<f32>(31.6, 12.2), t * 1.07, 13.1, drops);
+    return (r1 + r2 * 0.72 + (r3 + r4) * 0.55) * 0.048;
+}

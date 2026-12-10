@@ -11,6 +11,8 @@ import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::mesh_functions::{get_world_from_local, get_tag};
 import kjk::lighting::{flash, fog, decode, encode, decode_22, encode_22};
+import kjk::rain_map;
+import kjk::rain_ripples;
 @if(AO_DEBUG_NORMALS) import bevy_pbr::render::mesh_view_bindings::normal_prepass_texture;
 @if(OCCLUDED) import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 @if(OCCLUDED) import bevy_pbr::ssao::utils::ssao_multibounce;
@@ -65,6 +67,9 @@ struct OdysseyParams {
     // lights' highlights on the water film are, w how strongly water runs
     // down in streaks. All 0 when dry.
     wet: vec4<f32>,
+    // The rain falling on it (`material::OdysseyParams::rain`): x how hard
+    // it rains, from 0 to 1, y 1 where the look has rain.
+    rain: vec4<f32>,
 }
 
 // What changes every frame, over a material's own values
@@ -416,46 +421,11 @@ struct WaterSdfParams {
 // A remaster's height map (`<diffuse>_h`): 128 is the surface, darker lies
 // under it, down to `params.parallax.x` metres at 0, and lighter above it.
 @group(constants::MATERIAL_BIND_GROUP) @binding(33) var height_texture: texture_2d<f32>;
-// The area's rain occlusion map (`rain.rs`): the highest solid surface above
-// each cell, in metres, and where the cells lie.
-struct RainMapParams {
-    bounds: vec4<f32>,
-    info: vec4<f32>,
-    extra: vec4<f32>,
-}
+// The area's rain occlusion map (`kjk::rain_map`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(34) var rain_map_texture: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(35) var<storage, read> rain_map_params: RainMapParams;
-// `rain_exposure`'s answer, here so every variant (and the debug view) has it.
+@group(constants::MATERIAL_BIND_GROUP) @binding(35) var<storage, read> rain_map_params: rain_map::RainMapParams;
 fn rain_map_exposure(world_pos: vec3<f32>) -> f32 {
-    if rain_map_params.info.z < 0.5 {
-        return 1.0;
-    }
-    let size = vec2<i32>(rain_map_params.info.xy);
-    let cell = (world_pos.xz - rain_map_params.bounds.xy) * rain_map_params.bounds.z;
-    let y = world_pos.y + rain_map_params.extra.x;
-    let r = rain_map_params.extra.y * rain_map_params.bounds.z;
-    // Nine bilinear comparisons over a square as wide as the soft edge, as
-    // `RainMap::exposure` makes them.
-    var open = 0.0;
-    for (var dz = -1; dz <= 1; dz++) {
-        for (var dx = -1; dx <= 1; dx++) {
-            let g = cell + vec2<f32>(f32(dx), f32(dz)) * r - 0.5;
-            let i = vec2<i32>(floor(g));
-            let f = g - floor(g);
-            var o: vec4<f32>;
-            for (var k = 0; k < 4; k++) {
-                let c = i + vec2<i32>(k & 1, k >> 1);
-                var h = -1.0e6;
-                if all(c >= vec2<i32>(0)) && all(c < size) {
-                    h = textureLoad(rain_map_texture, c, 0).r;
-                }
-                o[k] = select(0.0, 1.0, h <= y);
-            }
-            open += mix(mix(o.x, o.y, f.x), mix(o.z, o.w, f.x), f.y);
-        }
-    }
-    let e = open / 9.0;
-    return e * e * (3.0 - 2.0 * e);
+    return rain_map::exposure(rain_map_texture, rain_map_params, world_pos);
 }
 // The fitted lights' grid (`fitted_lights::grid`, `GRID_WORDS` / 4 long),
 // or one `vec4` of zeros where no area has had fitted lights yet
@@ -4417,32 +4387,6 @@ fn remaster_fbm(p_in: vec2<f32>) -> f32 {
     return sum;
 }
 
-// Fast 2-layer cellular expanding raindrop rings for wet plaza puddles (strictly gated on KJK_REMASTER).
-fn remaster_rain_ring_layer(p: vec2<f32>, t: f32, seed: f32) -> vec2<f32> {
-    let cell = floor(p);
-    let f = fract(p);
-    let h1 = fract(sin(dot(cell + vec2<f32>(seed, seed * 1.7), vec2<f32>(127.1, 311.7))) * 43758.5453);
-    let h2 = fract(sin(dot(cell + vec2<f32>(seed * 2.3, seed), vec2<f32>(269.5, 183.3))) * 43758.5453);
-    let h3 = fract(sin(dot(cell + vec2<f32>(seed * 0.7, seed * 3.1), vec2<f32>(419.2, 371.9))) * 43758.5453);
-    // Keep ring center well inside the cell so rings never clip abruptly at cell edges.
-    let center = vec2<f32>(0.24 + 0.52 * h1, 0.24 + 0.52 * h2);
-    let age = fract(t * (0.48 + 0.24 * h3) + h1 * 1.37 + h2 * 2.91);
-    let delta = f - center;
-    let dist = length(delta);
-    let ring_r = age * 0.34;
-    let band = (dist - ring_r) * 42.0;
-    let wave = sin(band) * exp(-abs(dist - ring_r) * 26.0);
-    let env = smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.35, 1.0, age)) * smoothstep(0.42, 0.28, dist);
-    let dir = delta / max(dist, 0.002);
-    return dir * (wave * env);
-}
-
-fn remaster_rain_ripples(world_xz: vec2<f32>, t: f32) -> vec2<f32> {
-    let r1 = remaster_rain_ring_layer(world_xz * 1.55, t, 1.0);
-    let r2 = remaster_rain_ring_layer(world_xz * 2.35 + vec2<f32>(17.3, 9.1), t * 1.13, 5.7);
-    return (r1 + r2 * 0.72) * 0.048;
-}
-
 // The share of the sky's rain that reaches `world_pos` (`rain.rs`): 0 under a
 // roof or a parked ship, 1 under open sky. Everything wet asks it.
 fn rain_exposure(world_pos: vec3<f32>) -> f32 {
@@ -4610,8 +4554,9 @@ fn remaster_wet(
     // Drops landing on the ground's film make small rings.
     let ring_near = (1.0 - smoothstep(WET_DROPS_FAR * 0.5, WET_DROPS_FAR, cam_d)) * top * wet;
     if ring_near > 0.01 {
-        let r1 = remaster_rain_ring_layer(world_pos.xz * 5.5, globals.time * 1.7, 2.3);
-        let r2 = remaster_rain_ring_layer(world_pos.xz * 7.9 + vec2<f32>(3.1, 7.7), globals.time * 1.9, 8.1);
+        let drops = select(1.0, params.rain.x, params.rain.y > 0.5);
+        let r1 = rain_ripples::ring_layer(world_pos.xz * 5.5, globals.time * 1.7, 2.3, drops);
+        let r2 = rain_ripples::ring_layer(world_pos.xz * 7.9 + vec2<f32>(3.1, 7.7), globals.time * 1.9, 8.1, drops);
         let rip = (r1 + r2 * 0.8) * ring_near;
         n = normalize(n + vec3<f32>(rip.x, 0.0, rip.y) * 0.09);
         // The ring's crest catches less of the room's light than the flat
@@ -5070,7 +5015,8 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             let cam_d = length(view.world_position - in.world_position.xyz);
             let ripple_fade = (1.0 - smoothstep(9.0, 22.0, cam_d)) * puddle_mask * smoothstep(0.15, 0.55, puddle_mask);
             if ripple_fade > 0.005 {
-                let rip = remaster_rain_ripples(in.world_position.xz, globals.time) * ripple_fade;
+                let drops = select(1.0, params.rain.x, params.rain.y > 0.5);
+                let rip = rain_ripples::rings(in.world_position.xz, globals.time, drops) * ripple_fade;
                 pool_n = normalize(pool_n + vec3<f32>(rip.x, 0.0, rip.y));
             }
             shade_normal = pool_n;

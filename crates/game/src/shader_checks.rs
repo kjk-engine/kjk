@@ -97,6 +97,8 @@ pub const SHADERS: &[(&str, &str)] = &[
     ("sharpen.wesl", include_str!("sharpen.wesl")),
     ("video_effect.wesl", include_str!("video_effect.wesl")),
     ("volumetrics.wesl", include_str!("volumetrics.wesl")),
+    ("rain_map.wesl", include_str!("rain_map.wesl")),
+    ("rain_ripples.wesl", include_str!("rain_ripples.wesl")),
     ("rain_fall.wesl", include_str!("rain_fall.wesl")),
 ];
 
