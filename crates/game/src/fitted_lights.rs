@@ -2596,7 +2596,7 @@ pub(crate) fn prebuild_from_lights(
     }
 }
 
-const GRID_CACHE_FORMAT: &str = "fitted-lights-v2";
+const GRID_CACHE_FORMAT: &str = "fitted-lights-v3";
 
 fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
     let used = prebuilt
@@ -2676,7 +2676,48 @@ fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
     Some(Prebuilt { grid, placed })
 }
 
-fn scene_grid_key(loaded: &LoadedScene, game_key: &str) -> store::Key {
+/// What a scene's fitted lights are read from besides the scene itself
+/// (`lights`). The key of the grid kept on disk (`grid_key`) covers each
+/// of them.
+#[derive(Clone, Debug, Default)]
+pub struct LightInputs {
+    /// The texts of the light data's `k1.toml`, `tsl.toml` and
+    /// `fittings.toml`, from the folder `KJK_LIGHT_DATA` names or built into
+    /// the program (`data_text`).
+    pub data: [std::borrow::Cow<'static, str>; 3],
+    /// The kinds of fitting that the active project or the mods changed
+    /// (`level_edit::active::own_kinds`), KOTOR's then The Sith Lords'.
+    /// Both count, because a scene reads the kinds of both games (`kinds`).
+    pub own_kinds: [Option<String>; 2],
+    /// The digest of the content in force for the scene's level
+    /// (`level_edit::active::digest`): the project's, the mods' or the
+    /// shipped file's. It covers the lights and lamps that they place by
+    /// hand (`level_edit::active::map_lights` and `map_lamps`).
+    pub level: Option<[u8; 32]>,
+}
+
+impl LightInputs {
+    /// The inputs of the scene of `game`'s level `module` in this run.
+    pub fn of(game: Option<vfs::Game>, module: &str) -> LightInputs {
+        LightInputs {
+            data: [
+                data_text("k1.toml", TABLES[0]),
+                data_text("tsl.toml", TABLES[1]),
+                fittings_text(),
+            ],
+            own_kinds: ["k1", "tsl"].map(level_edit::active::own_kinds),
+            level: game.and_then(|game| level_edit::active::digest(game.key(), module)),
+        }
+    }
+}
+
+/// The key of `loaded`'s grid of fitted lights in the store, for the game
+/// `game_key`. It covers the scene's rooms, doors, placeables and lamps,
+/// with their models and textures, the modes that choose whether the
+/// lights shine, and `inputs`. A scene whose lights would differ has
+/// another key, so a mod removed or a light data file changed does not
+/// leave the old lights in the cache.
+pub fn grid_key(loaded: &LoadedScene, game_key: &str, inputs: &LightInputs) -> store::Key {
     let mut hasher = blake3::Hasher::new();
     let hash_str = |h: &mut blake3::Hasher, s: &str| {
         h.update(&(s.len() as u64).to_le_bytes());
@@ -2695,11 +2736,20 @@ fn scene_grid_key(loaded: &LoadedScene, game_key: &str) -> store::Key {
         u8::from(loaded.lit),
         u8::from(loaded.baked),
         u8::from(wanted_in(loaded.baked)),
+        u8::from(wanted_in_rt(loaded.baked)),
     ]);
     hash_str(&mut hasher, variable().unwrap_or(""));
-    hash_str(&mut hasher, TABLES[0]);
-    hash_str(&mut hasher, TABLES[1]);
-    hash_str(&mut hasher, FITTINGS);
+    for text in &inputs.data {
+        hash_str(&mut hasher, text);
+    }
+    for own in &inputs.own_kinds {
+        hasher.update(&[u8::from(own.is_some())]);
+        hash_str(&mut hasher, own.as_deref().unwrap_or(""));
+    }
+    hasher.update(&[u8::from(inputs.level.is_some())]);
+    if let Some(level) = &inputs.level {
+        hasher.update(level);
+    }
 
     hasher.update(&(loaded.rooms.len() as u64).to_le_bytes());
     for room in &loaded.rooms {
@@ -2725,10 +2775,16 @@ fn scene_grid_key(loaded: &LoadedScene, game_key: &str) -> store::Key {
         hasher.update(&obj.to_le_bytes());
         hasher.update(&(model as u64).to_le_bytes());
     }
+    hasher.update(&(loaded.lamps.len() as u64).to_le_bytes());
+    for &(model, on) in &loaded.lamps {
+        hasher.update(&(model.unwrap_or(usize::MAX) as u64).to_le_bytes());
+        hasher.update(&[u8::from(on)]);
+    }
 
     let mut relevant: BTreeSet<usize> = loaded.rooms.iter().filter_map(|r| r.model).collect();
     relevant.extend(loaded.doors.iter().map(|d| d.model));
     relevant.extend(loaded.instance_models.values().copied());
+    relevant.extend(loaded.lamps.iter().filter_map(|(model, _)| *model));
     let mut tex_names: BTreeSet<&str> = BTreeSet::new();
     for idx in relevant {
         let Some(placed) = loaded.models.get(idx) else {
@@ -2738,6 +2794,11 @@ fn scene_grid_key(loaded: &LoadedScene, game_key: &str) -> store::Key {
         hash_str(&mut hasher, &placed.ir.name.to_ascii_lowercase());
         hash_f32s(&mut hasher, &placed.offset);
         hasher.update(&placed.facing.to_le_bytes());
+        // A lamp's pitch and roll (`lamps::place`), which `placement` applies.
+        hasher.update(&[u8::from(placed.attach.is_some())]);
+        for row in placed.attach.iter().flatten() {
+            hash_f32s(&mut hasher, row);
+        }
         hasher.update(&(placed.ir.lights.len() as u64).to_le_bytes());
         for light in &placed.ir.lights {
             hasher.update(&light.color[0].to_le_bytes());
@@ -2827,12 +2888,24 @@ fn scene_grid_key(loaded: &LoadedScene, game_key: &str) -> store::Key {
 
 /// Computes (or loads from `store`) the fitted lights GPU grid buffer and
 /// colocated volumetric lights off the main thread.
+///
+/// The level editor does not use the store (`keep_in_shaders`). Its lights
+/// and kinds change with every edit and are not on disk until it saves, so
+/// a grid kept for them would not be read again. The key is not computed
+/// for it either, since that hashes every room's mesh at each reload. The
+/// game that the editor starts to play a level is another program, and it
+/// uses the store.
 pub fn build_for_scene(loaded: &LoadedScene, game_key: &str) -> Prebuilt {
     let kind = format!("bake/{game_key}/{GRID_CACHE_FORMAT}");
-    let key = scene_grid_key(loaded, game_key);
-    let store = store::Store::open();
-    if let Some(store) = &store
-        && let Some(compressed) = store.get(&kind, &key)
+    let cached = (!KEPT_IN_SHADERS.load(Ordering::Relaxed))
+        .then(store::Store::open)
+        .flatten()
+        .map(|store| {
+            let inputs = LightInputs::of(loaded.game, module_of(&loaded.name));
+            (store, grid_key(loaded, game_key, &inputs))
+        });
+    if let Some((store, key)) = &cached
+        && let Some(compressed) = store.get(&kind, key)
         && let Ok(bytes) = lz4_flex::decompress_size_prepended(&compressed)
         && let Some(prebuilt) = decode_prebuilt(&bytes)
     {
@@ -2849,10 +2922,10 @@ pub fn build_for_scene(loaded: &LoadedScene, game_key: &str) -> Prebuilt {
     let fight = crate::fight_rooms::FightRooms::new(&loaded.rooms, &bounds);
     let prebuilt = prebuild_from_lights(loaded, &fight, &fitted);
 
-    if let Some(store) = &store {
+    if let Some((store, key)) = &cached {
         let raw = encode_prebuilt(&prebuilt);
         let compressed = lz4_flex::compress_prepend_size(&raw);
-        let _ = store.put(&kind, &key, &compressed);
+        let _ = store.put(&kind, key, &compressed);
     }
     prebuilt
 }

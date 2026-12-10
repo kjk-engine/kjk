@@ -10845,6 +10845,122 @@ fn level_edit_light_rules() {
     println!("a kind and a room's level written, every other line kept");
 }
 
+/// The key of a scene's grid of fitted lights in the store
+/// (`kjk_game::fitted_lights::grid_key`, proposed 2026-12-10, awaiting
+/// approval), on an empty scene and a lamp model the test makes. Equal
+/// inputs give equal keys. Each of these gives another key: another
+/// project's or mod's kinds of fitting, another digest of the level's
+/// content, another `fittings.toml`, a lamp added, that lamp turned off,
+/// and that lamp tilted. No installs.
+#[cfg(feature = "rig")]
+#[test]
+fn fitted_grid_key_follows_light_inputs() {
+    use kjk_game::fitted_lights::{LightInputs, grid_key};
+    use kjk_game::viewer::{LoadedScene, Placed};
+
+    let inputs = LightInputs {
+        data: [
+            "kinds of k1".into(),
+            "kinds of tsl".into(),
+            "fittings".into(),
+        ],
+        own_kinds: [Some("[[kind]]".to_string()), None],
+        level: Some([1; 32]),
+    };
+    let empty = LoadedScene::default();
+    let key = |loaded: &LoadedScene, inputs: &LightInputs| grid_key(loaded, "k1", inputs);
+    let first = key(&empty, &inputs);
+    assert_eq!(first, key(&empty, &inputs.clone()));
+
+    let changed: [(&str, LightInputs); 4] = [
+        (
+            "KOTOR's own kinds",
+            LightInputs {
+                own_kinds: [Some("[[kind]]\nform = \"faint\"".to_string()), None],
+                ..inputs.clone()
+            },
+        ),
+        (
+            "The Sith Lords' own kinds",
+            LightInputs {
+                own_kinds: [Some("[[kind]]".to_string()), Some(String::new())],
+                ..inputs.clone()
+            },
+        ),
+        (
+            "the level's digest",
+            LightInputs {
+                level: Some([2; 32]),
+                ..inputs.clone()
+            },
+        ),
+        (
+            "fittings.toml",
+            LightInputs {
+                data: [
+                    "kinds of k1".into(),
+                    "kinds of tsl".into(),
+                    "fittings, changed".into(),
+                ],
+                ..inputs.clone()
+            },
+        ),
+    ];
+    for (what, other) in changed {
+        assert_ne!(first, key(&empty, &other), "{what}");
+    }
+
+    // A lamp placed by hand, on its own model.
+    let lamp = asset_odyssey::model::ModelIr {
+        name: "plc_lamp".into(),
+        supermodel: None,
+        nodes: Vec::new(),
+        meshes: Vec::new(),
+        lights: Vec::new(),
+        emitters: Vec::new(),
+        animations: Vec::new(),
+        animation_scale: 1.0,
+        affected_by_fog: true,
+        refusals: Vec::new(),
+        folded: Vec::new(),
+    };
+    let lit = |on: bool, attach: Option<asset_odyssey::model::Matrix>| {
+        let mut loaded = LoadedScene::default();
+        loaded.models.push(Placed {
+            ir: lamp.clone(),
+            offset: [1.0, 2.0, 0.0],
+            facing: 0.0,
+            is_static: false,
+            attach,
+            hook: None,
+            hook_local: None,
+            clip: None,
+            envmap: None,
+            room_glow: false,
+        });
+        loaded.lamps.push((Some(0), on));
+        key(&loaded, &inputs)
+    };
+    let tilted = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let keys = [
+        first,
+        lit(true, None),
+        lit(false, None),
+        lit(true, Some(tilted)),
+    ];
+    for (n, one) in keys.iter().enumerate() {
+        for other in &keys[n + 1..] {
+            assert_ne!(one, other);
+        }
+    }
+    assert_eq!(keys[1], lit(true, None));
+}
+
 /// Lights placed by hand in the level editor (`level_edit::lights`,
 /// proposed 2026-11-20, awaiting approval), on a `fittings.toml` the test
 /// makes: comments, a `[[fitting]]` and the `[[placed]]` lights of two
