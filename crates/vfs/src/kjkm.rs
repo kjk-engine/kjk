@@ -172,7 +172,7 @@ pub fn validate_kjkm_path(path: &str) -> Result<(), KjkmError> {
         if seg.ends_with('.') || seg.ends_with(' ') {
             return Err(bad("trailing dot or space on path segment forbidden"));
         }
-        let stem = seg.split('.').next().unwrap_or(seg);
+        let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
         if is_windows_reserved_device(stem) {
             return Err(bad("Windows reserved device name forbidden"));
         }
@@ -187,6 +187,9 @@ fn is_windows_reserved_device(stem: &str) -> bool {
             | "prn"
             | "aux"
             | "nul"
+            | "conin$"
+            | "conout$"
+            | "com0"
             | "com1"
             | "com2"
             | "com3"
@@ -196,6 +199,7 @@ fn is_windows_reserved_device(stem: &str) -> bool {
             | "com7"
             | "com8"
             | "com9"
+            | "lpt0"
             | "lpt1"
             | "lpt2"
             | "lpt3"
@@ -493,9 +497,9 @@ impl KjkmArchive {
             signature,
         };
 
-        // Every valid KJKM archive MUST contain `mod.toml`, and header `mod_digest`
-        // MUST match `compute_mod_digest(manifest_bytes, entries)`.
-        let manifest_bytes = archive.read_entry("mod.toml")?;
+        // Every valid KJKM archive MUST contain `mod.toml` (bounded to 1 MiB),
+        // and header `mod_digest` MUST match `compute_mod_digest(manifest_bytes, entries)`.
+        let manifest_bytes = archive.read_entry_bounded("mod.toml", 1024 * 1024)?;
         let digest_rows: Vec<(&str, u32, [u8; 32])> = archive
             .entries
             .iter()

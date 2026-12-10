@@ -98,7 +98,24 @@ impl LoadedProfile {
 
     /// Resolves mod load order and rule overlays for an already-parsed [`Profile`],
     /// using `base_dir` (defaulting to `.`) for relative layer and override paths.
+    /// Verifies every `LayerKind::KjkMod` archive against the bundled `data/trust_ring.toml`
+    /// and local TOFU pins (`KJK_HOME/trusted_keys.toml`).
     pub fn from_profile(profile: Profile, base_dir: Option<&Path>) -> Result<Self, String> {
+        let trust_ring = record::trust::TrustRing::bundled();
+        let tofu = default_tofu_store()?;
+        Self::from_profile_with_trust(profile, base_dir, &trust_ring, &tofu)
+    }
+
+    /// Resolves mod load order and rule overlays for an already-parsed [`Profile`],
+    /// verifying every `LayerKind::KjkMod` archive against `trust_ring` and `tofu`
+    /// and hard-aborting on `InvalidSignature`, `RevokedKey`, `KeyMismatch`, or
+    /// `PinnedButUnsigned`.
+    pub fn from_profile_with_trust(
+        profile: Profile,
+        base_dir: Option<&Path>,
+        trust_ring: &record::trust::TrustRing,
+        tofu: &record::trust::TofuStore,
+    ) -> Result<Self, String> {
         let base_dir = base_dir
             .filter(|dir| !dir.as_os_str().is_empty())
             .map(Path::to_path_buf)
@@ -149,6 +166,17 @@ impl LoadedProfile {
                         )
                     })?;
                     let manifest = source.manifest()?;
+                    if let record::ModSource::Archive(ref archive) = source {
+                        let verdict =
+                            record::trust::verify_kjkm(archive, &manifest.id, trust_ring, tofu);
+                        if verdict.is_hard_error() {
+                            return Err(format!(
+                                "virtual kjkmod layer {:?} ({}) failed Ed25519 trust verification: {verdict}",
+                                layer.name,
+                                archive_path.display()
+                            ));
+                        }
+                    }
                     mod_entries.push(record::ModEntry {
                         manifest,
                         root: archive_path,
@@ -306,6 +334,15 @@ fn split_mod_labels(
         .map(|solved| solved.manifest.id.clone())
         .collect();
     (sim_mod_index_map, client_only_mods)
+}
+
+fn default_tofu_store() -> Result<record::trust::TofuStore, String> {
+    if let Ok(home) = std::env::var("KJK_HOME")
+        && !home.trim().is_empty()
+    {
+        return record::trust::TofuStore::from_file(&PathBuf::from(home).join("trusted_keys.toml"));
+    }
+    Ok(record::trust::TofuStore::default())
 }
 
 fn resolve_path(base: &Path, path: &Path) -> PathBuf {

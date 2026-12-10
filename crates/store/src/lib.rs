@@ -31,8 +31,11 @@ use std::time::{Duration, SystemTime};
 
 /// The folder of the installed lighting downloads (`kjk lighting install`).
 pub const LIGHTING: &str = "lighting";
-/// The folder of co-op synced `.kjkmod` archives (`KJK_HOME/synced-mods/`).
+/// The folder of co-op synced `.kjkmod` archives (`KJK_STORE/synced-mods/`).
 pub const SYNCED_MODS: &str = "synced-mods";
+
+/// Default LRU disk cap for `synced-mods/` (`1 GiB`) enforced after sync commits.
+pub const DEFAULT_SYNCED_MODS_CAP: u64 = 1024 * 1024 * 1024;
 
 /// The folders under the root that hold what the player installed rather
 /// than what kjk made. `gc` and `superseded` leave everything in them alone,
@@ -256,7 +259,12 @@ impl Store {
         let now = SystemTime::now();
         for (path, meta) in files(&self.root)? {
             let used = meta.modified().unwrap_or(now);
-            if self.kept(&path)
+            let is_orphaned_sync_tmp = path.starts_with(self.root.join(SYNCED_MODS))
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.contains(".kjkmod.tmp."));
+            if (!is_orphaned_sync_tmp && self.kept(&path))
                 || collected
                     .folders
                     .iter()
@@ -270,6 +278,27 @@ impl Store {
             }
         }
         Ok(collected)
+    }
+
+    /// Removes orphaned `*.kjkmod.tmp.*` files and applies LRU eviction to
+    /// `SYNCED_MODS` so total synced archive storage stays at or below `bytes`.
+    pub fn cap_synced_mods(&self, bytes: u64) -> io::Result<Usage> {
+        let dir = self.root.join(SYNCED_MODS);
+        let mut removed = Usage::default();
+        for (path, meta) in files(&dir)? {
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(".kjkmod.tmp."))
+                && fs::remove_file(&path).is_ok()
+            {
+                removed.add(&meta);
+            }
+        }
+        let evicted = self.cap(SYNCED_MODS, bytes)?;
+        removed.files += evicted.files;
+        removed.bytes += evicted.bytes;
+        Ok(removed)
     }
 
     /// Removes `kind`'s least recently used files (by modified time) until
