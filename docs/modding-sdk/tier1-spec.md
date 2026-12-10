@@ -161,7 +161,7 @@ deleted = true
 
 ### Journal Quests (`global.jrl`)
 
-For `global.jrl`, `RecordDB` keys entries in the `Categories` list by their `Tag` field, compared without case. Adding a quest whose `Tag` matches an earlier quest replaces that quest in place (later layer wins) instead of duplicating it. When a mod replaces a quest added by another mod, `RecordDB` records a conflict shown by `kjk mod check` and mod notices. Inline quest text strings are written in the game's Windows-1252 code page.
+For `global.jrl`, kjk keys entries in the `Categories` list by their `Tag` field, compared without case. Adding a quest whose `Tag` matches an earlier quest replaces that quest in place (later layer wins) instead of duplicating it. When a mod replaces a quest added by another mod, kjk records a conflict shown by `kjk mod check` and mod notices. Inline quest text strings are written in the game's Windows-1252 code page.
 | `deleted = true` | Tombstone row (`****`, preserves other indices) or GFF | Both (disallowed alongside `[fields]`) |
 | `field = "@<mod id>.<key>"` | Number of a mod's own talk-table line (see section 6) | 2DA & GFF (a GFF `LocString` field becomes that line) |
 
@@ -383,11 +383,11 @@ Opening the profile against an actual game install additionally checks install-d
 
 ## 12. Level Files (`engine_api = "0.4"`, KOTOR 1 & TSL)
 
-A mod that asks for `engine_api = "0.4"` may change levels and add new maps with five kinds of files. kjk Studio writes these files, and an author may also write them by hand. When the game opens a profile, it builds one per-install `LevelData` from every active layer's `areas/`, `lighting/` and `bakes/` files through `ModSource` (folders and packed `.kjkmod` archives are read the same way, and packed bakes are never unpacked to disk), looked up by lowercase module name. Any active mod declaring `ja_assets` requires a Jedi Academy install in every walking mode; the game refuses to load the profile with a message naming the mod if Jedi Academy is missing. (`maps/` and `ja/` load at play time in the next milestone.)
+A mod that asks for `engine_api = "0.4"` may change levels and add new maps with five kinds of files. kjk Studio writes these files, and an author may also write them by hand. When the game opens a profile, it loads every active layer's `areas/`, `lighting/` and `bakes/` files into per-install level data (folders and packed `.kjkmod` archives are read the same way, and packed bakes are never unpacked to disk), looked up by lowercase module name. Any active mod declaring `ja_assets` requires a Jedi Academy install in every walking mode; the game refuses to load the profile with a message naming the mod if Jedi Academy is missing. (`maps/` and `ja/` load at play time in the next milestone.)
 
 When a level loads:
 - Collision boxes and solid props and panels from `areas/<module>.toml` are added to area collision and navigation. Solid Jedi Academy props take their collision mesh from the player's Jedi Academy install.
-- Props, panels, lamps, lights, sun and ambient effects are placed from `LevelData`.
+- Props, panels, lamps, lights, sun and ambient effects are placed from the profile's merged level data.
 - Mod `[[light]]` and `[[lamp]]` entries add to built-in lights from `data/lights/fittings.toml`; `own_lights = true` turns off the built-in lights for that module first. Under Enhanced lighting, a level renders live when no mod ships a bake for it and a mod adds lights or lamps or sets `own_lights = true`. Under Classic lighting, mod lights and lamps stay off.
 - Baked lighting is selected in order: `--bake <folder>`, then the latest mod in load order with `bakes/<module>/`, then the official lighting download.
 - `cargo xtask publish-lights <mod folder>` copies a mod's `lighting/kinds.toml`, `areas/*.toml` lights/lamps, and `.kjk-studio/` room brightness targets into kjk's tracked `data/lights/` files.

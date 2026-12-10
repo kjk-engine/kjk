@@ -571,10 +571,10 @@ files in its mod folder or packed `.kjkmod` archive:
   profile with such a mod when Jedi Academy is not installed, naming the mod.
   `kjk mod check --strict` skips Jedi Academy asset checks without failing when
   Jedi Academy is absent, and lists the skipped check in its summary.
-- **Quests (`global.jrl`):** `RecordDB` keys the `Categories` list of
-  `global.jrl` by `Tag` without case. A later mod adding a quest with the same
-  tag replaces the earlier quest in place and records a conflict when it
-  replaces another mod's quest. Inline quest text is encoded in Windows-1252.
+- **Quests (`global.jrl`):** kjk keys the `Categories` list of `global.jrl` by
+  `Tag` without case. A later mod adding a quest with the same tag replaces the
+  earlier quest in place and records a conflict when it replaces another mod's
+  quest. Inline quest text is encoded in Windows-1252.
 - **Global flags and tools:** `--profile <file>` and `--bake <folder>` are
   global flags on `kjk` and reach the main menu, `--load`, `play`, `host`,
   `join`, `module`, `detail-bake`, `collision audit`, `try-script`,
