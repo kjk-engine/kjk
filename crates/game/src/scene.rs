@@ -418,6 +418,7 @@ impl Plugin for ScenePlugin {
         // still hold the world as drawn, and resolving them over the frame
         // undid every pass between whenever it drew anything.
         app.add_plugins(bevy_post_process::msaa_writeback::MsaaWritebackPlugin);
+        app.add_plugins(crate::sky_box::SkyBoxPlugin);
         app.add_plugins(ExtractComponentPlugin::<EncodedView>::default());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(
@@ -2585,6 +2586,10 @@ impl<'t> Spawner<'t> {
                 Name::new(placed.ir.name.clone()),
             ))
             .id();
+        // A sky box follows the camera (`sky_box`).
+        if crate::sky_box::is_sky(&placed.ir.name) {
+            commands.entity(model_root).insert(crate::sky_box::SkyBox);
+        }
         commands.entity(parent).add_child(model_root);
         let room_merge = is_room && self.room.is_some() && material::merge_rooms_enabled();
         let prop_merge = !is_room

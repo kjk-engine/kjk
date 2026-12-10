@@ -258,6 +258,7 @@ mod sim_view;
 pub mod sim_worker;
 pub mod skeleton;
 mod skin_once;
+mod sky_box;
 pub mod solo;
 pub mod stim_fx;
 #[cfg(feature = "probes")]
