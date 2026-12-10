@@ -3,7 +3,7 @@
 //! digests that co-op joins and local caches depend on, and the level files
 //! that kjk Studio adds to a mod (`level_data`).
 //!
-//! The golden digests were recorded on the base of the port (`7441eb0b5`).
+//! The golden digests were recorded on the base of the port (`8867bbd46`).
 //! Every later change must keep them, except where a case says which task
 //! changes it and why.
 
