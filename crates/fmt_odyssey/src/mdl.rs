@@ -1076,14 +1076,18 @@ pub fn unpack_quaternion(word: u32) -> [f32; 4] {
 /// which is the root node. The third is the name of each node named as the
 /// model was with an `a` after it, the node a room's objects lie under
 /// (`ModelIr::in_room_object`). The fourth is the root's name of each
-/// animation (`root_name`) that named the model. The new node names are
-/// added at the end of the file, and the name table points at them. Only
-/// the header's name used to change, so the copy's meshes were no longer
-/// found under its `a` node, and its animations named a root it no longer
-/// had.
+/// animation (`root_name`) that named the model or its `a` node. The new
+/// node names are added at the end of the file, and the name table points
+/// at them. Only the header's name used to change, so the copy's meshes
+/// were no longer found under its `a` node, and its animations named a root
+/// it no longer had. An animation rooted at the `a` node kept that node's
+/// old name after the nodes were renamed. kjk then found no node of that
+/// name and played the animation on the whole model.
 ///
 /// Refused when `name` does not fit the header, the file is too short to
-/// have one, or a name or an animation lies outside the file.
+/// have one, or a name or an animation lies outside the file. Also refused
+/// when an animation is rooted at the `a` node and the new name with its
+/// `a` does not fit an animation's root (31 characters).
 pub fn renamed(mdl: &[u8], name: &str) -> Result<Vec<u8>, FormatError> {
     if name.len() >= 32 || !name.is_ascii() {
         return Err(unsupported(format!("{name:?} does not fit a model's name")));
@@ -1104,9 +1108,20 @@ pub fn renamed(mdl: &[u8], name: &str) -> Result<Vec<u8>, FormatError> {
     };
     let old = field(&copy, 8, 32)?;
     put_field(&mut copy, 8, name)?;
+    // An animation is rooted at the model, at its `a` node or at another
+    // node. The first two are renamed with their nodes below.
+    let (old_a, name_a) = (format!("{old}a"), format!("{name}a"));
     for animation in copy.animations()? {
-        if field(&copy, animation + 88, 32)?.eq_ignore_ascii_case(&old) {
+        let root = field(&copy, animation + 88, 32)?;
+        if root.eq_ignore_ascii_case(&old) {
             put_field(&mut copy, animation + 88, name)?;
+        } else if !old.is_empty() && root.eq_ignore_ascii_case(&old_a) {
+            if name_a.len() >= 32 {
+                return Err(unsupported(format!(
+                    "{name_a:?} does not fit an animation's root"
+                )));
+            }
+            put_field(&mut copy, animation + 88, &name_a)?;
         }
     }
     let (list, count) = (copy.offset(80 + 104)?, copy.offset(80 + 108)?);
@@ -1118,8 +1133,8 @@ pub fn renamed(mdl: &[u8], name: &str) -> Result<Vec<u8>, FormatError> {
         let node = field(&copy, at, len)?;
         let new = if node.eq_ignore_ascii_case(&old) {
             name.to_string()
-        } else if node.eq_ignore_ascii_case(&format!("{old}a")) {
-            format!("{name}a")
+        } else if node.eq_ignore_ascii_case(&old_a) {
+            name_a.clone()
         } else {
             continue;
         };
