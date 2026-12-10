@@ -1688,15 +1688,17 @@ pub fn written(name: &str, meshes: &[WrittenMesh]) -> Result<(Vec<u8>, Vec<u8>),
         .sqrt()
         / 2.0;
 
-    // A node's header: its flags, its number and name, the root and its
-    // parent, its place at the origin, facing ahead.
+    // A node's header: its flags, its number and name, the model's header
+    // and its parent, its place at the origin, facing ahead. The model's
+    // header is at offset 0. The offset of the end of the geometry header,
+    // 80, used to be written there.
     let node_header = |data: &mut Vec<u8>, flags: u16, number: u16, parent: u32| -> usize {
         let at = data.len();
         data.resize(at + NODE_HEADER, 0);
         put_u16(data, at, flags);
         put_u16(data, at + 2, number);
         put_u16(data, at + 4, number);
-        put_u32(data, at + 8, GEOMETRY as u32);
+        put_u32(data, at + 8, 0);
         put_u32(data, at + 12, parent);
         // Orientation (w, x, y, z): none.
         put_f32(data, at + 28, 1.0);
@@ -1738,8 +1740,9 @@ pub fn written(name: &str, meshes: &[WrittenMesh]) -> Result<(Vec<u8>, Vec<u8>),
         put_u16(&mut data, header + 306, 2);
         // Lightmapped when it names a lightmap, not rotating its texture,
         // not a background, casting a shadow, not beaming, drawn. A mesh
-        // with no lightmap used to be marked as lightmapped all the same.
-        let lightmapped = u8::from(!mesh.lightmap.is_empty());
+        // with no lightmap used to be marked as lightmapped all the same,
+        // and so was a mesh whose lightmap is the games' word for none.
+        let lightmapped = u8::from(!mesh.lightmap.is_empty() && !fmt_is_null(&mesh.lightmap));
         data[header + 308..header + 314].copy_from_slice(&[lightmapped, 0, 0, 1, 0, 1]);
         put_u32(&mut data, header + 324, mdx.len() as u32);
         for at in 0..mesh.positions.len() {

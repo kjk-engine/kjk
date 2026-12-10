@@ -792,3 +792,33 @@ fn room_models_renamed() {
         }
     }
 }
+
+/// Two details of a model that kjk writes for a room it builds
+/// (`fmt_odyssey::mdl::written`, finding 87 of the PR #767 review,
+/// proposed 2026-12-10, awaiting approval), on models of one mesh that the
+/// test makes. No installs.
+///
+/// A mesh whose lightmap is named `NULL`, the games' word for none, is not
+/// lightmapped. It used to be marked as lightmapped, as a mesh with a
+/// lightmap is. Each node's header points at the model's header, at offset
+/// 0. It used to point at offset 80, the end of the geometry header.
+#[test]
+fn room_model_written_details() {
+    use fmt_odyssey::mdl::Model;
+    let lightmapped = |lightmap: &str| {
+        let mdl = one_mesh_model(lightmap);
+        let model = Model::parse(&mdl, &[0; 120]).unwrap();
+        model.root.children[0].mesh.as_ref().unwrap().lightmapped
+    };
+    assert_eq!(
+        ["lm_room", "", "NULL", "null"].map(lightmapped),
+        [true, false, false, false]
+    );
+    let mdl = one_mesh_model("lm_room");
+    let root = model_word(&mdl, 40);
+    let mesh = model_word(&mdl, model_word(&mdl, root + 44));
+    assert_eq!(
+        [model_word(&mdl, root + 8), model_word(&mdl, mesh + 8)],
+        [0, 0]
+    );
+}
