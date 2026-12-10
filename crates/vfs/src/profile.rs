@@ -1354,36 +1354,102 @@ impl LayerSimSlot {
 /// in place changes it, and reading it opens no file. A folder reached
 /// through a link is not entered.
 pub fn folders_stamp<'a>(folders: impl IntoIterator<Item = &'a Path>) -> [u8; 32] {
-    stamp_folders(folders, |_| false)
+    stamp_folders(folders, |_| false, false)
 }
 
-/// The [`folders_stamp`] of mod folders. It leaves out the files that are
+/// The content-hash stamp of mod folders (`installs::OPENED` cache). Each
+/// file's BLAKE3 content hash is cached in memory by `(path, size, mtime)`
+/// once its modification time is past the filesystem's racy window, so
+/// unchanged files are not re-read while a file saved twice in quick
+/// succession still produces a new stamp. It leaves out the files that are
 /// not part of a mod ([`crate::not_part_of_mod`]), so a commit to a mod's
 /// git repository or a change to its kjk Studio project leaves it the same.
 pub fn mod_folders_stamp<'a>(folders: impl IntoIterator<Item = &'a Path>) -> [u8; 32] {
-    stamp_folders(folders, crate::not_part_of_mod)
+    stamp_folders(folders, crate::not_part_of_mod, true)
+}
+
+struct CachedModFileHash {
+    size: u64,
+    modified_ns: u128,
+    cached_at: std::time::SystemTime,
+    digest: [u8; 32],
+}
+
+static MOD_FILE_HASH_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, CachedModFileHash>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Minimum age before a `(size, mtime)` cache hit is trusted without
+/// re-reading the file's bytes, guarding against two quick writes that land
+/// on the same filesystem timestamp tick with equal length.
+const RACY_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn cached_mod_file_digest(path: &Path, meta: &fs::Metadata) -> Option<[u8; 32]> {
+    let size = meta.len();
+    let modified = meta.modified().ok();
+    let modified_ns = modified
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    let now = std::time::SystemTime::now();
+    if let Some(mtime) = modified
+        && now.duration_since(mtime).is_ok_and(|age| age >= RACY_WINDOW)
+        && let Ok(cache) = MOD_FILE_HASH_CACHE.lock()
+        && let Some(entry) = cache.get(path)
+        && entry.size == size
+        && entry.modified_ns == modified_ns
+        && entry
+            .cached_at
+            .duration_since(mtime)
+            .is_ok_and(|age| age >= RACY_WINDOW)
+    {
+        return Some(entry.digest);
+    }
+    let digest = blake3_file(path).ok()?;
+    if let Ok(mut cache) = MOD_FILE_HASH_CACHE.lock() {
+        cache.insert(
+            path.to_path_buf(),
+            CachedModFileHash {
+                size,
+                modified_ns,
+                cached_at: std::time::SystemTime::now(),
+                digest,
+            },
+        );
+    }
+    Some(digest)
 }
 
 fn stamp_folders<'a>(
     folders: impl IntoIterator<Item = &'a Path>,
     skip: fn(&str) -> bool,
+    hash_contents: bool,
 ) -> [u8; 32] {
     let folders: std::collections::BTreeSet<&Path> = folders.into_iter().collect();
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"kjk-folders-stamp-v1\n");
+    hasher.update(if hash_contents {
+        b"kjk-mod-folders-stamp-v2\n"
+    } else {
+        b"kjk-folders-stamp-v1\n"
+    });
     for folder in folders {
         hasher.update(folder.as_os_str().as_encoded_bytes());
         hasher.update(b"\n");
-        stamp_folder(&mut hasher, folder, folder, skip);
+        stamp_folder(&mut hasher, folder, folder, skip, hash_contents);
     }
     *hasher.finalize().as_bytes()
 }
 
-/// Adds the path, size and modification time of each file under `dir`, a
-/// folder inside `root`, to `hasher`, in name order (`folders_stamp`). It
-/// leaves out each file and folder whose path inside `root` `skip` refuses.
-/// A folder's path ends with `/`.
-fn stamp_folder(hasher: &mut blake3::Hasher, root: &Path, dir: &Path, skip: fn(&str) -> bool) {
+/// Adds each file under `dir`, a folder inside `root`, to `hasher`, in name
+/// order (`folders_stamp` / `mod_folders_stamp`). Leaves out each file and
+/// folder whose path inside `root` `skip` refuses. A folder's path ends with
+/// `/`.
+fn stamp_folder(
+    hasher: &mut blake3::Hasher,
+    root: &Path,
+    dir: &Path,
+    skip: fn(&str) -> bool,
+    hash_contents: bool,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         hasher.update(b"unreadable\n");
         return;
@@ -1403,20 +1469,28 @@ fn stamp_folder(hasher: &mut blake3::Hasher, root: &Path, dir: &Path, skip: fn(&
             continue;
         }
         if link.is_dir() {
-            stamp_folder(hasher, root, &path, skip);
+            stamp_folder(hasher, root, &path, skip, hash_contents);
             continue;
         }
         let Ok(meta) = fs::metadata(&path) else {
             continue;
         };
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |since| since.as_nanos());
         hasher.update(path.as_os_str().as_encoded_bytes());
-        hasher.update(&meta.len().to_le_bytes());
-        hasher.update(&modified.to_le_bytes());
+        if hash_contents {
+            if let Some(digest) = cached_mod_file_digest(&path, &meta) {
+                hasher.update(&digest);
+            } else {
+                hasher.update(b"unreadable-file\n");
+            }
+        } else {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |since| since.as_nanos());
+            hasher.update(&meta.len().to_le_bytes());
+            hasher.update(&modified.to_le_bytes());
+        }
     }
 }
 
