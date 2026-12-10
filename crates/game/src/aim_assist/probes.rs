@@ -3,6 +3,10 @@
 use super::*;
 use sim::probe::check;
 
+/// How far the right stick is pushed in checks where the player aims with it
+/// but holds it still.
+const AIMING_PUSH: f32 = 0.2;
+
 pub(super) fn checks() -> sim::probe::Checks {
     vec![
         ("tuning defaults", tuning_defaults()),
@@ -16,9 +20,12 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("hip eases in", hip_eases_in()),
         ("snap decays", snap_decays()),
         ("snap range", snap_range()),
+        ("snap strength", snap_strength()),
+        ("graded by closeness", graded()),
         ("snap with a lagging camera", snap_lagging_camera()),
         ("turn across the yaw seam", yaw_seam()),
         ("snap same at any frame rate", snap_frame_rate()),
+        ("menu matches the settings", menu_matches()),
         ("presets round trip", presets_round_trip()),
         ("applies to", applies_to()),
         ("force level", force_level()),
@@ -49,15 +56,19 @@ fn locked(to: Vec2, sticky: f32) -> AimLock {
 }
 
 /// With no settings, aim assist is on, helps up to 10 metres from the hip
-/// and 50 metres down the sights, and draws nothing.
+/// and 50 metres down the sights, and draws nothing. The sights' outer cone
+/// is narrower than the hip's, and their friction and rotational assist stronger.
 fn tuning_defaults() -> Result<String, String> {
     let tune = AimAssistTune::default();
     check(
         tune.on
-            && tune.max_range_hip == 10.0
-            && tune.max_range_ads == 50.0
+            && tune.hip.range == 10.0
+            && tune.ads.range == 50.0
             && !tune.debug
-            && tune.inner_cone <= tune.outer_cone,
+            && tune.inner_cone <= tune.ads.outer_cone
+            && tune.ads.outer_cone < tune.hip.outer_cone
+            && tune.ads.friction < tune.hip.friction
+            && tune.ads.rotation > tune.hip.rotation,
         format!("{tune:?}"),
     )
 }
@@ -68,7 +79,7 @@ fn tuning_limits() -> Result<String, String> {
     let values = [
         (ON, "false"),
         (FRICTION, "5"),
-        (MAGNETISM, "-1"),
+        (ROTATIONAL, "-1"),
         (HIP_RANGE, "far"),
         (INNER_CONE, "12"),
         (OUTER_CONE, "4"),
@@ -81,10 +92,10 @@ fn tuning_limits() -> Result<String, String> {
     });
     check(
         !tune.on
-            && tune.friction == 1.0
-            && tune.magnetism == 0.0
-            && tune.max_range_hip == AimAssistTune::default().max_range_hip
-            && tune.outer_cone >= tune.inner_cone,
+            && tune.ads.friction == 1.0
+            && tune.ads.rotation == 0.0
+            && tune.hip.range == AimAssistTune::default().hip.range
+            && tune.ads.outer_cone >= tune.inner_cone,
         format!("{tune:?}"),
     )
 }
@@ -98,77 +109,77 @@ fn hands_off() -> Result<String, String> {
     if let Some(lock) = aim.lock.as_mut() {
         lock.drift = Vec2::new(0.5, 0.0);
     }
-    let turn = assist(Vec2::ZERO, 0.0, false, &aim, &tune, 1.0 / 60.0);
+    let turn = assist(Vec2::ZERO, 0.0, 0.0, &aim, &tune, 1.0 / 60.0);
     check(turn == Vec2::ZERO, format!("turned {turn:?}"))
 }
 
 /// With the reticle on the enemy, the stick's turn is the friction's share
-/// of itself. At the edge of the friction zone it is whole.
+/// of itself. At the edge of the outer cone it is whole.
 fn friction_on_target() -> Result<String, String> {
     let tune = AimAssistTune {
-        magnetism: 0.0,
+        hip: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().hip
+        },
+        ads: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().ads
+        },
         ..AimAssistTune::default()
     };
     let stick = Vec2::new(1.0, 0.0);
-    let on = assist(
-        stick,
-        0.3,
-        false,
-        &locked(Vec2::ZERO, 4.0),
-        &tune,
-        1.0 / 60.0,
-    );
+    let on = assist(stick, 0.3, 0.0, &locked(Vec2::ZERO, 4.0), &tune, 1.0 / 60.0);
     let edge = assist(
         stick,
         0.3,
-        false,
-        &locked(Vec2::new(-4.0, 0.0), 4.0),
+        0.0,
+        &locked(Vec2::new(-tune.ads.outer_cone, 0.0), 4.0),
         &tune,
         1.0 / 60.0,
     );
     check(
-        (on.x - tune.friction).abs() < 1e-5 && (edge.x - 1.0).abs() < 1e-5,
+        (on.x - tune.ads.friction).abs() < 1e-5 && (edge.x - 1.0).abs() < 1e-5,
         format!("on the enemy {on:?}, at the edge {edge:?}"),
     )
 }
 
 /// A hard push away from the enemy turns the view exactly as the stick
-/// says, with no friction, magnetism or snap.
+/// says, with no friction, rotational assist or snap.
 fn push_away() -> Result<String, String> {
     let tune = AimAssistTune::default();
     let mut aim = locked(Vec2::new(2.0, 0.0), 4.0);
     aim.snap_left = tune.snap_seconds;
     let stick = Vec2::new(-3.0, 0.0);
-    let turn = assist(stick, 0.9, false, &aim, &tune, 1.0 / 60.0);
+    let turn = assist(stick, 0.9, 0.0, &aim, &tune, 1.0 / 60.0);
     check(turn == stick, format!("turned {turn:?}"))
 }
 
-/// How far from the reticle an enemy 8 degrees away still is after one
-/// second of magnetism at `fps` frames a second, with the player moving.
+/// How far from the reticle an enemy 5 degrees away still is after one
+/// second of rotational assist at `fps` frames a second, with the player moving.
 fn left_after_a_second(fps: u32) -> f32 {
     let tune = AimAssistTune::default();
     let dt = 1.0 / fps as f32;
-    let mut to = Vec2::new(8.0, 0.0);
+    let mut to = Vec2::new(5.0, 0.0);
     for _ in 0..fps {
-        let turn = assist(Vec2::ZERO, 0.0, true, &locked(to, 1.0), &tune, dt);
+        let turn = assist(Vec2::ZERO, AIMING_PUSH, 1.0, &locked(to, 1.0), &tune, dt);
         to -= turn;
     }
     to.length()
 }
 
-/// Magnetism closes the same share of the gap in a second at 30, 60 and
+/// Rotational assist closes the same share of the gap in a second at 30, 60 and
 /// 144 frames a second.
 fn frame_rate() -> Result<String, String> {
     let left: Vec<f32> = [30, 60, 144].into_iter().map(left_after_a_second).collect();
     let most = left.iter().copied().fold(f32::MIN, f32::max);
     let least = left.iter().copied().fold(f32::MAX, f32::min);
     check(
-        most - least < 0.01 && most < 8.0,
+        most - least < 0.01 && most < 5.0,
         format!("degrees left after a second: {left:?}"),
     )
 }
 
-/// An enemy moving across the view is followed by the magnetism's share of
+/// An enemy moving across the view is followed by the rotational assist's share of
 /// its motion.
 fn tracking() -> Result<String, String> {
     let tune = AimAssistTune::default();
@@ -176,9 +187,9 @@ fn tracking() -> Result<String, String> {
     if let Some(lock) = aim.lock.as_mut() {
         lock.drift = Vec2::new(1.0, 0.0);
     }
-    let turn = assist(Vec2::ZERO, 0.0, true, &aim, &tune, 1.0 / 60.0);
+    let turn = assist(Vec2::ZERO, AIMING_PUSH, 1.0, &aim, &tune, 1.0 / 60.0);
     check(
-        (turn.x - tune.magnetism).abs() < 1e-5,
+        (turn.x - tune.ads.rotation).abs() < 1e-5,
         format!("turned {turn:?}"),
     )
 }
@@ -186,14 +197,22 @@ fn tracking() -> Result<String, String> {
 /// The snap draws the view only while it has time left.
 fn snap_decays() -> Result<String, String> {
     let tune = AimAssistTune {
-        magnetism: 0.0,
+        hip: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().hip
+        },
+        ads: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().ads
+        },
+        snap_strength: 0.95,
         ..AimAssistTune::default()
     };
     let mut aim = locked(Vec2::new(2.0, 0.0), 1.0);
     aim.snap_left = tune.snap_seconds;
-    let during = assist(Vec2::ZERO, 0.0, true, &aim, &tune, 1.0 / 60.0);
+    let during = assist(Vec2::ZERO, 0.0, 1.0, &aim, &tune, 1.0 / 60.0);
     aim.snap_left = 0.0;
-    let after = assist(Vec2::ZERO, 0.0, true, &aim, &tune, 1.0 / 60.0);
+    let after = assist(Vec2::ZERO, 0.0, 1.0, &aim, &tune, 1.0 / 60.0);
     check(
         during.x > 0.0 && after == Vec2::ZERO,
         format!("during {during:?}, after {after:?}"),
@@ -208,7 +227,15 @@ fn snap_decays() -> Result<String, String> {
 /// the furthest the look went past the enemy across (degrees).
 fn snapped(look: Vec2, want: Vec2, fps: u32, seconds: f32, stale: bool) -> (Vec2, f32) {
     let tune = AimAssistTune {
-        magnetism: 0.0,
+        hip: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().hip
+        },
+        ads: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().ads
+        },
+        snap_strength: 0.95,
         ..AimAssistTune::default()
     };
     let dt = 1.0 / fps as f32;
@@ -227,7 +254,7 @@ fn snapped(look: Vec2, want: Vec2, fps: u32, seconds: f32, stale: bool) -> (Vec2
         } else {
             aim.seen_from(look.x, look.y)
         };
-        let turn = assist(Vec2::ZERO, 0.0, true, &now, &tune, dt);
+        let turn = assist(Vec2::ZERO, 0.0, 1.0, &now, &tune, dt);
         // As `sim_host::Look::turn` turns a look.
         look.y -= turn.x;
         look.x += turn.y;
@@ -282,13 +309,21 @@ fn snap_frame_rate() -> Result<String, String> {
     check(most - least < 0.1, format!("yaw at the end: {ends:?}"))
 }
 
-/// From the hip, friction and magnetism are `HIP_STRENGTH` of their strength
-/// down the sights: the stick on the enemy turns at 0.7 of its speed, not
-/// 0.5, and a still stick's pull toward the enemy is smaller.
+/// From the hip, friction and rotational assist are the hip's own (`HIP_FRICTION`,
+/// `HIP_ROTATIONAL`), lighter by default than the sights': the stick on the
+/// enemy turns at the hip's friction, not the sights', and a pull toward
+/// an enemy off the reticle is smaller.
 fn weaker_from_hip() -> Result<String, String> {
     let stick = Vec2::new(1.0, 0.0);
     let no_pull = AimAssistTune {
-        magnetism: 0.0,
+        hip: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().hip
+        },
+        ads: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().ads
+        },
         ..AimAssistTune::default()
     };
     let raised = locked(Vec2::ZERO, 4.0);
@@ -296,24 +331,23 @@ fn weaker_from_hip() -> Result<String, String> {
         raised: false,
         ..raised
     };
-    let friction_ads = assist(stick, 0.3, false, &raised, &no_pull, 1.0 / 60.0);
-    let friction_hip = assist(stick, 0.3, false, &hip, &no_pull, 1.0 / 60.0);
+    let friction_ads = assist(stick, 0.3, 0.0, &raised, &no_pull, 1.0 / 60.0);
+    let friction_hip = assist(stick, 0.3, 0.0, &hip, &no_pull, 1.0 / 60.0);
     let off = locked(Vec2::new(-5.0, 0.0), 0.0);
     let off_hip = AimLock {
         raised: false,
         ..off
     };
     let tune = AimAssistTune::default();
-    let pull_ads = assist(Vec2::ZERO, 0.0, true, &off, &tune, 1.0 / 60.0);
-    let pull_hip = assist(Vec2::ZERO, 0.0, true, &off_hip, &tune, 1.0 / 60.0);
-    let wanted = 1.0 - (1.0 - tune.friction) * HIP_STRENGTH;
+    let pull_ads = assist(Vec2::ZERO, AIMING_PUSH, 1.0, &off, &tune, 1.0 / 60.0);
+    let pull_hip = assist(Vec2::ZERO, AIMING_PUSH, 1.0, &off_hip, &tune, 1.0 / 60.0);
     check(
-        (friction_ads.x - tune.friction).abs() < 1e-4
-            && (friction_hip.x - wanted).abs() < 1e-4
+        (friction_ads.x - tune.ads.friction).abs() < 1e-4
+            && (friction_hip.x - tune.hip.friction).abs() < 1e-4
             && pull_hip.x < 0.0
             && pull_hip.x.abs() < pull_ads.x.abs(),
         format!(
-            "friction: sights {friction_ads}, hip {friction_hip} (wanted {wanted}); pull: sights {pull_ads}, hip {pull_hip}"
+            "friction: sights {friction_ads}, hip {friction_hip}; pull: sights {pull_ads}, hip {pull_hip}"
         ),
     )
 }
@@ -329,7 +363,7 @@ fn hip_eases_in() -> Result<String, String> {
         engaged,
         ..locked(Vec2::new(0.5, 0.0), 4.0)
     };
-    let turn = |aim: &AimLock| assist(stick, 0.3, true, aim, &tune, 1.0 / 60.0);
+    let turn = |aim: &AimLock| assist(stick, 0.3, 1.0, aim, &tune, 1.0 / 60.0);
     let (none, half, whole) = (turn(&hip(0.0)), turn(&hip(0.5)), turn(&hip(1.0)));
     let sights = turn(&AimLock {
         engaged: 0.0,
@@ -343,8 +377,10 @@ fn hip_eases_in() -> Result<String, String> {
 
 /// Each preset's values read back as that preset; one value moved reads as
 /// Custom; Custom and an unknown name set nothing; an unset tuning reads as
-/// Default; Just Sensitivity keeps the friction and has no magnetism or
-/// snap; High helps more than Default and Low less.
+/// Default; Just Sensitivity keeps the friction, in narrower outer cones,
+/// and has no rotational assist or snap; COD is Default with a 95% snap; High snaps
+/// gently; High helps more than Default and Low less, from the hip and down
+/// the sights.
 fn presets_round_trip() -> Result<String, String> {
     let read = |values: &[(&'static str, &'static str)]| {
         let values = values.to_vec();
@@ -355,14 +391,14 @@ fn presets_round_trip() -> Result<String, String> {
                 .map(|(_, value)| *value)
         })
     };
-    let names = ["default", "high", "low", "sensitivity"];
+    let names = ["default", "cod", "high", "low", "sensitivity"];
     let round: Vec<_> = names
         .iter()
         .map(|name| read(&preset_values(name).map_or_else(Vec::new, |values| values.to_vec())))
         .collect();
     let mut moved = preset_values("default").map_or_else(Vec::new, |values| values.to_vec());
     if let Some(friction) = moved.iter_mut().find(|(key, _)| *key == FRICTION) {
-        friction.1 = "0.6";
+        friction.1 = "0.7";
     }
     let tune = |name: &str| {
         let values = preset_values(name).map_or_else(Vec::new, |values| values.to_vec());
@@ -373,6 +409,7 @@ fn presets_round_trip() -> Result<String, String> {
                 .map(|(_, value)| *value)
         })
     };
+    let cod = tune("cod");
     let (default, high, low, just) = (
         tune("default"),
         tune("high"),
@@ -385,19 +422,38 @@ fn presets_round_trip() -> Result<String, String> {
             && preset_values("custom").is_none()
             && preset_values("nonsense").is_none()
             && preset_named(|_| None) == "default"
-            && just.friction == default.friction
-            && just.magnetism == 0.0
+            && just.ads.friction == default.ads.friction
+            && just.hip.friction == default.hip.friction
+            && just.ads.rotation == 0.0
+            && just.hip.rotation == 0.0
             && just.snap_seconds == 0.0
-            && high.friction < default.friction
-            && high.magnetism > default.magnetism
-            && high.outer_cone > default.outer_cone
-            && low.friction > default.friction
-            && low.magnetism < default.magnetism
-            && low.max_range_hip < default.max_range_hip
+            && just.snap_strength == 0.0
+            && just.ads.outer_cone < default.ads.outer_cone
+            && just.hip.outer_cone < default.hip.outer_cone
+            && default.snap_strength == 0.0
+            && cod.snap_strength == 0.95
+            && cod.hip.friction == 1.0
+            && cod.hip.rotation == 0.0
+            && cod.ads.friction == default.ads.friction
+            && cod.ads.rotation == default.ads.rotation
+            && high.snap_strength > 0.0
+            && low.snap_strength == 0.0
+            && high.ads.friction < default.ads.friction
+            && high.hip.friction < default.hip.friction
+            && high.ads.rotation > default.ads.rotation
+            && high.hip.rotation > default.hip.rotation
+            && high.ads.outer_cone > default.ads.outer_cone
+            && high.hip.outer_cone > default.hip.outer_cone
+            && low.ads.friction > default.ads.friction
+            && low.hip.friction > default.hip.friction
+            && low.ads.rotation < default.ads.rotation
+            && low.hip.rotation < default.hip.rotation
+            && low.hip.range < default.hip.range
+            && low.ads.outer_cone < default.ads.outer_cone
             && in_preset(FRICTION)
             && !in_preset(HEAD_BIAS),
         format!(
-            "round trip {round:?}, moved {}, high {high:?}, low {low:?}, just {just:?}",
+            "round trip {round:?}, moved {}, cod {cod:?}, high {high:?}, low {low:?}, just {just:?}",
             read(&moved)
         ),
     )
@@ -460,12 +516,20 @@ fn force_level() -> Result<String, String> {
 }
 
 /// The sights' snap draws the view only onto an enemy within the snap range
-/// (`SNAP_RANGE`, 30 metres unset), while friction and magnetism still reach
+/// (`SNAP_RANGE`, 30 metres unset), while friction and rotational assist still reach
 /// the ADS range (50 metres). The presets set it: High 40, Low 20, Default
 /// and Just Sensitivity 30.
 fn snap_range() -> Result<String, String> {
     let tune = AimAssistTune {
-        magnetism: 0.0,
+        hip: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().hip
+        },
+        ads: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().ads
+        },
+        snap_strength: 0.95,
         ..AimAssistTune::default()
     };
     let at = |distance: f32| {
@@ -474,7 +538,7 @@ fn snap_range() -> Result<String, String> {
             lock.distance = distance;
         }
         aim.snap_left = tune.snap_seconds;
-        assist(Vec2::ZERO, 0.0, true, &aim, &tune, 1.0 / 60.0)
+        assist(Vec2::ZERO, 0.0, 1.0, &aim, &tune, 1.0 / 60.0)
     };
     let (near, edge, far) = (at(20.0), at(30.0), at(40.0));
     let ranges: Vec<_> = ["default", "high", "low", "sensitivity"]
@@ -490,11 +554,218 @@ fn snap_range() -> Result<String, String> {
         .collect();
     check(
         tune.snap_range == 30.0
-            && tune.max_range_ads == 50.0
+            && tune.ads.range == 50.0
             && near.x > 0.0
             && edge.x > 0.0
             && far == Vec2::ZERO
             && ranges == [Some("30"), Some("40"), Some("20"), Some("30")],
         format!("20 m {near:?}, 30 m {edge:?}, 40 m {far:?}, presets {ranges:?}"),
+    )
+}
+
+/// How far the sights' snap turns the view onto an enemy 2 degrees to the
+/// right, standing still, over the whole snap at 60 frames a second, as a
+/// share of the way, at the snap strength `strength`. Also how far the
+/// first frame alone turns it.
+fn snap_closes(strength: f32) -> (f32, f32) {
+    let tune = AimAssistTune {
+        hip: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().hip
+        },
+        ads: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().ads
+        },
+        snap_strength: strength,
+        ..AimAssistTune::default()
+    };
+    let dt = 1.0 / 60.0;
+    let want = Vec2::new(0.0, -2.0);
+    let mut aim = locked(Vec2::ZERO, 1.0);
+    if let Some(lock) = aim.lock.as_mut() {
+        lock.want = want;
+    }
+    aim.snap_left = tune.snap_seconds;
+    let mut look = Vec2::ZERO;
+    let mut first = None;
+    while aim.snap_left > 0.0 {
+        let turn = assist(
+            Vec2::ZERO,
+            0.0,
+            1.0,
+            &aim.seen_from(look.x, look.y),
+            &tune,
+            dt,
+        );
+        look.y -= turn.x;
+        look.x += turn.y;
+        first.get_or_insert(look.y / want.y);
+        aim.snap_left = (aim.snap_left - dt).max(0.0);
+    }
+    (look.y / want.y, first.unwrap_or(0.0))
+}
+
+/// The snap strength (`SNAP_STRENGTH`, off unset) is how much of the way to
+/// an enemy standing still the sights' snap turns the view: none when off,
+/// about half at 50%, about 95% at 95%, and all of it in the first frame at
+/// 100%. It is one of the values a preset sets.
+fn snap_strength() -> Result<String, String> {
+    let tune = AimAssistTune::default();
+    let (off, _) = snap_closes(0.0);
+    let (half, _) = snap_closes(0.5);
+    let (default, _) = snap_closes(0.95);
+    let (full, first) = snap_closes(1.0);
+    check(
+        tune.snap_strength == 0.0
+            && off == 0.0
+            && (half - 0.5).abs() < 0.03
+            && (default - 0.95).abs() < 0.02
+            && (full - 1.0).abs() < 1e-4
+            && (first - 1.0).abs() < 1e-4
+            && in_preset(SNAP_STRENGTH),
+        format!(
+            "off {off:.3}, 50% {half:.3}, default {default:.3}, 100% {full:.3} (first frame {first:.3})"
+        ),
+    )
+}
+
+/// Friction and rotational assist's following grow smoothly as the reticle nears an
+/// enemy, from nothing at the edge of the outer cone to whole on the enemy,
+/// with no step of more than a tenth between one degree and the next.
+fn graded() -> Result<String, String> {
+    let stick = Vec2::new(1.0, 0.0);
+    let no_pull = AimAssistTune {
+        hip: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().hip
+        },
+        ads: Tier {
+            rotation: 0.0,
+            ..AimAssistTune::default().ads
+        },
+        ..AimAssistTune::default()
+    };
+    let tune = AimAssistTune::default();
+    let cone = tune.ads.outer_cone.round() as u32;
+    let mut friction = Vec::new();
+    let mut following = Vec::new();
+    for degrees in 0..=cone {
+        let off = degrees as f32;
+        friction.push(
+            assist(
+                stick,
+                0.3,
+                0.0,
+                &locked(Vec2::new(0.0, off), 4.0),
+                &no_pull,
+                1.0 / 60.0,
+            )
+            .x,
+        );
+        // The enemy off the reticle up or down and moving across, so the
+        // pull toward it adds nothing across.
+        let mut aim = locked(Vec2::new(0.0, off), 4.0);
+        if let Some(lock) = aim.lock.as_mut() {
+            lock.drift = Vec2::new(1.0, 0.0);
+        }
+        following.push(assist(Vec2::ZERO, AIMING_PUSH, 0.0, &aim, &tune, 1.0 / 60.0).x);
+    }
+    let smooth = |values: &[f32]| {
+        values
+            .windows(2)
+            .all(|pair| (pair[1] - pair[0]).abs() <= 0.1)
+    };
+    let rising = friction.windows(2).all(|pair| pair[1] >= pair[0] - 1e-6);
+    let falling = following.windows(2).all(|pair| pair[1] <= pair[0] + 1e-6);
+    let ends = (friction[0] - tune.ads.friction).abs() < 1e-5
+        && (friction[cone as usize] - 1.0).abs() < 1e-5
+        && (following[0] - tune.ads.rotation).abs() < 1e-5
+        && following[cone as usize].abs() < 1e-5;
+    check(
+        rising && falling && smooth(&friction) && smooth(&following) && ends,
+        format!("stick's share by degree off: {friction:?}; following: {following:?}"),
+    )
+}
+
+/// The Aim Assist Tuning, Hip Fire and Aim Down Sights pages against the
+/// game's settings (`ui::screens::options::page_rows`): each page's Default
+/// puts back exactly its own rows (`HIP_KEYS`, `ADS_KEYS`), and the Tuning
+/// page's puts back its own and both tiers' (`TUNING_KEYS`). Each row shows
+/// the game's default while unset, that default is one of the row's values,
+/// and every value a preset sets is one the row offers, so a preset never
+/// leaves a row showing a value it cannot step to.
+fn menu_matches() -> Result<String, String> {
+    use std::collections::BTreeSet;
+    let rows = |page: &str| ui::screens::options::page_rows(page);
+    let keys = |page: &str| {
+        rows(page)
+            .into_iter()
+            .map(|(key, ..)| key)
+            .collect::<BTreeSet<_>>()
+    };
+    let set = |list: &[&'static str]| list.iter().copied().collect::<BTreeSet<_>>();
+    let (tuning, hip, ads) = (
+        keys("options_aim_assist"),
+        keys("options_aim_hip"),
+        keys("options_aim_ads"),
+    );
+    let mut wrong = Vec::new();
+    if hip != set(&HIP_KEYS) {
+        wrong.push(format!(
+            "Hip Fire rows {hip:?}, its Default {:?}",
+            set(&HIP_KEYS)
+        ));
+    }
+    if ads != set(&ADS_KEYS) {
+        wrong.push(format!(
+            "Aim Down Sights rows {ads:?}, its Default {:?}",
+            set(&ADS_KEYS)
+        ));
+    }
+    let all: BTreeSet<_> = tuning.iter().chain(&hip).chain(&ads).copied().collect();
+    if all != set(&TUNING_KEYS) {
+        wrong.push(format!(
+            "the three pages' rows {all:?}, Tuning's Default {:?}",
+            set(&TUNING_KEYS)
+        ));
+    }
+    let default = |key: &str| DEFAULTS.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    let pages = ["options_aim_assist", "options_aim_hip", "options_aim_ads"];
+    let every: Vec<_> = pages.iter().flat_map(|page| rows(page)).collect();
+    for (key, values, unset) in &every {
+        match default(key) {
+            None => wrong.push(format!("{key} has no default")),
+            Some(value) => {
+                if !values.is_empty() && !values.contains(&value) {
+                    wrong.push(format!("{key}'s default {value} is not among {values:?}"));
+                }
+                if unset.is_some_and(|unset| unset != value) {
+                    wrong.push(format!(
+                        "{key} shows {unset:?} unset, the game's default is {value}"
+                    ));
+                }
+            }
+        }
+    }
+    for name in ["default", "cod", "high", "low", "sensitivity"] {
+        let Some(values) = preset_values(name) else {
+            wrong.push(format!("no preset {name}"));
+            continue;
+        };
+        for (key, value) in values {
+            match every.iter().find(|(row, ..)| *row == key) {
+                None => wrong.push(format!("{name} sets {key}, which no row shows")),
+                Some((_, offered, _)) if !offered.is_empty() && !offered.contains(&value) => wrong
+                    .push(format!(
+                        "{name} sets {key} to {value}, not among {offered:?}"
+                    )),
+                _ => {}
+            }
+        }
+    }
+    check(
+        wrong.is_empty(),
+        format!("{} rows on three pages; wrong: {wrong:?}", every.len()),
     )
 }

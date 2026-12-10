@@ -113,9 +113,8 @@ enum LineKind {
     /// has KOTOR 2's minus and plus arrows at its ends, and a click on one
     /// steps back or on.
     Step(&'static str, Values, Arrows),
-    /// A row that opens another page. Only the probes' sample page has
-    /// one now (`SAMPLE`).
-    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
+    /// A row that opens another page (the Aim Assist Tuning page's Hip Fire
+    /// and Aim Down Sights rows).
     Open(&'static str),
 }
 
@@ -1100,7 +1099,7 @@ pub const INTERFACE_BUTTON: &str = "BTN_INTERFACE";
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
-const PAGES: [Spec; 15] = [
+const PAGES: [Spec; 17] = [
     Spec {
         name: "options",
         layout: "optionsmain",
@@ -1220,6 +1219,32 @@ const PAGES: [Spec; 15] = [
         roles: &[
             ("LBL_TITLE", Text(strings::AIM_ASSIST_TUNING)),
             ("LB_OPTIONS", List(&AIM_ASSIST_TUNING)),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "LB_OPTIONS",
+        help: &[],
+    },
+    // Ours, lists on the feedback page's layout as well, opened from the
+    // Aim Assist Tuning page: each tier's tuning (`AIM_HIP`, `AIM_ADS`).
+    Spec {
+        name: "options_aim_hip",
+        layout: "optfeedback",
+        roles: &[
+            ("LBL_TITLE", Text(strings::AIM_HIP_PAGE)),
+            ("LB_OPTIONS", List(&AIM_HIP)),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "LB_OPTIONS",
+        help: &[],
+    },
+    Spec {
+        name: "options_aim_ads",
+        layout: "optfeedback",
+        roles: &[
+            ("LBL_TITLE", Text(strings::AIM_ADS_PAGE)),
+            ("LB_OPTIONS", List(&AIM_ADS)),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
@@ -1572,13 +1597,23 @@ pub const AIM_PRESET: &str = "aim_assist.preset";
 pub const AIM_HIP_RANGE: &str = "aim_assist.hip_range";
 pub const AIM_ADS_RANGE: &str = "aim_assist.ads_range";
 pub const AIM_INNER_CONE: &str = "aim_assist.inner_cone";
+/// The hip's outer cone, friction and rotational assist, then the sights'. The
+/// inner cone is the sights' alone (their snap's). Rotational assist keeps
+/// its settings' first names (magnetism), so saved values still read.
 pub const AIM_OUTER_CONE: &str = "aim_assist.outer_cone";
+pub const AIM_HIP_FRICTION: &str = "aim_assist.hip_friction";
+pub const AIM_HIP_ROTATIONAL: &str = "aim_assist.hip_magnetism";
+pub const AIM_ADS_OUTER_CONE: &str = "aim_assist.ads_outer_cone";
 pub const AIM_FRICTION: &str = "aim_assist.friction";
-pub const AIM_MAGNETISM: &str = "aim_assist.magnetism";
+pub const AIM_ROTATIONAL: &str = "aim_assist.magnetism";
 pub const AIM_SNAP: &str = "aim_assist.snap";
 /// The farthest an enemy can be for the aim down sights snap
 /// (`game::aim_assist::SNAP_RANGE`, metres). 30 is the default.
 pub const AIM_SNAP_RANGE: &str = "aim_assist.snap_range";
+/// How hard the aim down sights snap draws the view onto an enemy
+/// (`game::aim_assist::SNAP_STRENGTH`, 0 to 1). 0 (off) is the default, and 1
+/// puts the view on the enemy at once.
+pub const AIM_SNAP_STRENGTH: &str = "aim_assist.snap_strength";
 pub const AIM_HEAD_BIAS: &str = "aim_assist.head_bias";
 pub const AIM_DEBUG: &str = "aim_assist.debug";
 /// What aim assist helps (`game::aim_assist::APPLIES`): any mix of a blaster,
@@ -1638,9 +1673,12 @@ const AIM_INNER_CONES: &[(&str, &str)] = &[
     ("6", "6 degrees"),
 ];
 
-/// The outer cones offered (degrees). 12 is the default.
+/// The outer cones offered (degrees). 12 is the hip's default and 8 the
+/// sights'.
 const AIM_OUTER_CONES: &[(&str, &str)] = &[
     ("5", "5 degrees"),
+    ("6", "6 degrees"),
+    ("7", "7 degrees"),
     ("8", "8 degrees"),
     ("10", "10 degrees"),
     ("12", "12 degrees"),
@@ -1649,7 +1687,8 @@ const AIM_OUTER_CONES: &[(&str, &str)] = &[
 ];
 
 /// The friction offered: the stick's speed over an enemy, as a share of
-/// its usual speed. 50% is the default, and 100% is no friction.
+/// its usual speed. 60% is the sights' default and 75% the hip's, and 100%
+/// is no friction.
 const AIM_FRICTIONS: &[(&str, &str)] = &[
     ("0.4", "40%"),
     ("0.5", "50%"),
@@ -1661,10 +1700,11 @@ const AIM_FRICTIONS: &[(&str, &str)] = &[
     ("1", strings::OFF),
 ];
 
-/// The magnetism offered. 50% is the default.
-const AIM_MAGNETISMS: &[(&str, &str)] = &[
+/// The rotational assist offered. 35% is the sights' default and 20% the hip's.
+const AIM_ROTATIONALS: &[(&str, &str)] = &[
     ("0", strings::OFF),
     ("0.15", "15%"),
+    ("0.2", "20%"),
     ("0.25", "25%"),
     ("0.35", "35%"),
     ("0.5", "50%"),
@@ -1681,6 +1721,25 @@ const AIM_SNAP_RANGES: &[(&str, &str)] = &[
     ("30", "30 meters"),
     ("40", "40 meters"),
     ("50", "50 meters"),
+];
+
+/// The strengths of the aim down sights snap offered, as the share of the
+/// way to the enemy it closes. Off is the default, and 100% puts the view on
+/// the enemy at once.
+const AIM_SNAP_STRENGTHS: &[(&str, &str)] = &[
+    ("0", strings::OFF),
+    ("0.1", "10%"),
+    ("0.2", "20%"),
+    ("0.3", "30%"),
+    ("0.4", "40%"),
+    ("0.5", "50%"),
+    ("0.6", "60%"),
+    ("0.7", "70%"),
+    ("0.8", "80%"),
+    ("0.9", "90%"),
+    ("0.95", "95%"),
+    ("0.99", "99%"),
+    ("1", strings::AIM_SNAP_INSTANT),
 ];
 
 /// The lengths of the aim down sights snap offered (seconds). 0.25 is the
@@ -1704,19 +1763,22 @@ const AIM_HEAD_BIASES: &[(&str, &str)] = &[
 
 /// The Aim Assist Tuning page's rows, which the controller page's Aim
 /// Assist Tuning button opens: the preset, what it applies to, the Force's
-/// tier, the ranges, the cones, friction, magnetism,
-/// the snap and its range, the aim point and the debug drawing.
+/// tier, the ranges, the cones, friction, rotational assist,
+/// the snap's strength, its length and its range, the aim point and the debug drawing.
 /// Aim assist's presets. Default is the default; Custom is what the tuning
 /// reads as when it matches none, and choosing it changes nothing.
 const AIM_PRESETS: &[(&str, &str)] = &[
     ("default", strings::AIM_PRESET_DEFAULT),
+    ("cod", strings::AIM_PRESET_COD),
     ("high", strings::AIM_PRESET_HIGH),
     ("low", strings::AIM_PRESET_LOW),
     ("sensitivity", strings::AIM_PRESET_SENSITIVITY),
     ("custom", strings::AIM_PRESET_CUSTOM),
 ];
 
-const AIM_ASSIST_TUNING: [Line; 13] = [
+/// The Aim Assist Tuning page's rows. Its Hip Fire and Aim Down Sights rows
+/// open each tier's own page (`AIM_HIP`, `AIM_ADS`).
+const AIM_ASSIST_TUNING: [Line; 7] = [
     stepped_with_arrows(
         strings::AIM_PRESET,
         strings::AIM_PRESET_HELP,
@@ -1736,11 +1798,56 @@ const AIM_ASSIST_TUNING: [Line; 13] = [
         Values::Choice(AIM_FORCE_LEVELS, "hip"),
     ),
     stepped_with_arrows(
+        strings::AIM_POINT,
+        strings::AIM_POINT_HELP,
+        AIM_HEAD_BIAS,
+        Values::Choice(AIM_HEAD_BIASES, "0"),
+    ),
+    Line {
+        name: Ours(strings::AIM_HIP_PAGE),
+        help: Ours(strings::AIM_HIP_PAGE_HELP),
+        kind: LineKind::Open("options_aim_hip"),
+    },
+    Line {
+        name: Ours(strings::AIM_ADS_PAGE),
+        help: Ours(strings::AIM_ADS_PAGE_HELP),
+        kind: LineKind::Open("options_aim_ads"),
+    },
+    ticked_by(AIM_DEBUG, strings::AIM_DEBUG, strings::AIM_DEBUG_HELP),
+];
+
+/// The Hip Fire page's rows: the hip's range, outer cone, friction and
+/// rotational assist.
+const AIM_HIP: [Line; 4] = [
+    stepped_with_arrows(
         strings::AIM_HIP_RANGE,
         strings::AIM_HIP_RANGE_HELP,
         AIM_HIP_RANGE,
         Values::Choice(AIM_HIP_RANGES, "10"),
     ),
+    stepped_with_arrows(
+        strings::AIM_OUTER_CONE,
+        strings::AIM_OUTER_CONE_HELP,
+        AIM_OUTER_CONE,
+        Values::Choice(AIM_OUTER_CONES, "12"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_FRICTION,
+        strings::AIM_HIP_FRICTION_HELP,
+        AIM_HIP_FRICTION,
+        Values::Choice(AIM_FRICTIONS, "0.75"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_ROTATIONAL,
+        strings::AIM_HIP_ROTATIONAL_HELP,
+        AIM_HIP_ROTATIONAL,
+        Values::Choice(AIM_ROTATIONALS, "0.2"),
+    ),
+];
+
+/// The Aim Down Sights page's rows: the sights' range, cones, friction and
+/// rotational assist, then their snap.
+const AIM_ADS: [Line; 8] = [
     stepped_with_arrows(
         strings::AIM_ADS_RANGE,
         strings::AIM_ADS_RANGE_HELP,
@@ -1755,21 +1862,27 @@ const AIM_ASSIST_TUNING: [Line; 13] = [
     ),
     stepped_with_arrows(
         strings::AIM_OUTER_CONE,
-        strings::AIM_OUTER_CONE_HELP,
-        AIM_OUTER_CONE,
-        Values::Choice(AIM_OUTER_CONES, "12"),
+        strings::AIM_ADS_OUTER_CONE_HELP,
+        AIM_ADS_OUTER_CONE,
+        Values::Choice(AIM_OUTER_CONES, "8"),
     ),
     stepped_with_arrows(
         strings::AIM_FRICTION,
         strings::AIM_FRICTION_HELP,
         AIM_FRICTION,
-        Values::Choice(AIM_FRICTIONS, "0.5"),
+        Values::Choice(AIM_FRICTIONS, "0.6"),
     ),
     stepped_with_arrows(
-        strings::AIM_MAGNETISM,
-        strings::AIM_MAGNETISM_HELP,
-        AIM_MAGNETISM,
-        Values::Choice(AIM_MAGNETISMS, "0.5"),
+        strings::AIM_ROTATIONAL,
+        strings::AIM_ROTATIONAL_HELP,
+        AIM_ROTATIONAL,
+        Values::Choice(AIM_ROTATIONALS, "0.35"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_SNAP_STRENGTH,
+        strings::AIM_SNAP_STRENGTH_HELP,
+        AIM_SNAP_STRENGTH,
+        Values::Choice(AIM_SNAP_STRENGTHS, "0"),
     ),
     stepped_with_arrows(
         strings::AIM_SNAP,
@@ -1783,13 +1896,6 @@ const AIM_ASSIST_TUNING: [Line; 13] = [
         AIM_SNAP_RANGE,
         Values::Choice(AIM_SNAP_RANGES, "30"),
     ),
-    stepped_with_arrows(
-        strings::AIM_POINT,
-        strings::AIM_POINT_HELP,
-        AIM_HEAD_BIAS,
-        Values::Choice(AIM_HEAD_BIASES, "0"),
-    ),
-    ticked_by(AIM_DEBUG, strings::AIM_DEBUG, strings::AIM_DEBUG_HELP),
 ];
 
 /// The Health Screen Effects page's rows, which the camera page's Health
@@ -2108,6 +2214,41 @@ pub(crate) fn sample_list(vm: &ViewModel) -> Box<dyn Screen> {
 }
 
 /// The page named `name`, its settings as `vm` has them now.
+/// Each setting a page's list rows step through, for checks against the
+/// game's own settings: its key, the values the row offers, and the value
+/// it shows while the setting is unset (none for a check box). A page
+/// with no list gives none.
+#[cfg(feature = "probes")]
+pub fn page_rows(name: &str) -> Vec<(&'static str, Vec<&'static str>, Option<&'static str>)> {
+    let Some(spec) = PAGES.iter().find(|spec| spec.name == name) else {
+        return Vec::new();
+    };
+    spec.roles
+        .iter()
+        .filter_map(|(_, role)| match role {
+            Role::List(lines) => Some(*lines),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|line| match line.kind {
+            LineKind::Check { key, .. } => Some((key, vec!["true", "false"], None)),
+            LineKind::Step(key, values, _) => Some(match values {
+                Values::Named(choices) => {
+                    (key, choices.iter().map(|(value, _)| *value).collect(), None)
+                }
+                Values::Choice(choices, unset) => (
+                    key,
+                    choices.iter().map(|(value, _)| *value).collect(),
+                    Some(unset),
+                ),
+                Values::Percents(values, unset) => (key, values.to_vec(), Some(unset)),
+                _ => (key, Vec::new(), None),
+            }),
+            LineKind::Open(_) => None,
+        })
+        .collect()
+}
+
 pub fn page(name: &str, vm: &ViewModel) -> Option<Box<dyn Screen>> {
     let spec = PAGES.iter().find(|page| page.name == name)?;
     Some(opened(spec, vm))

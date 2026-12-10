@@ -205,6 +205,12 @@ pub(crate) struct HealsCast {
     pub buffs: BTreeMap<SimId, u64>,
 }
 
+/// The characters that cast a Force power in the snapshots presented this
+/// frame, as `changes` heard each cast: the pad shakes as the player's own
+/// character casts (`pad::forced`). It holds only the latest frame's.
+#[derive(Resource, Default)]
+pub struct ForceCasts(pub Vec<SimId>);
+
 #[derive(Resource, Default)]
 struct Powers {
     seen: BTreeMap<SimId, Seen>,
@@ -213,6 +219,8 @@ struct Powers {
     /// The powers cast on themselves heard this frame, for
     /// `HealsCast::buffs`.
     buffs: BTreeMap<SimId, u64>,
+    /// The characters that cast a Force power this frame, for `ForceCasts`.
+    casts: Vec<SimId>,
     /// Grenades in flight as last seen, and when.
     lobs: BTreeMap<SimId, Missile>,
     lobs_ms: u64,
@@ -227,6 +235,7 @@ impl Plugin for PowerFxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Powers>()
             .init_resource::<HealsCast>()
+            .init_resource::<ForceCasts>()
             .add_systems(
                 PostUpdate,
                 sound
@@ -244,6 +253,7 @@ fn sound(
     mut powers: ResMut<Powers>,
     live: Option<Res<crate::sim_host::LiveRules>>,
     (mut cues, mut loops, mut heals): (ResMut<Cues>, ResMut<Loops>, ResMut<HealsCast>),
+    mut casts: ResMut<ForceCasts>,
     tables: Option<Res<WeaponSounds>>,
 ) {
     let powers = &mut *powers;
@@ -284,6 +294,7 @@ fn sound(
         heals.last = Some(cast);
     }
     heals.buffs.append(&mut powers.buffs);
+    casts.0 = std::mem::take(&mut powers.casts);
     let current = presented.0.current();
     for entity in &current.entities {
         if let Some(missile) = entity.missile.filter(|m| m.lob.is_some()) {
@@ -482,6 +493,7 @@ fn changes(
         .is_some_and(|(power, _)| power == Power::Heal);
     if f.fp < before.fp && pressed && healing && !cast {
         cues.push(on(entity, ja("heal.wav"), Channel::Item, ms));
+        cast = true;
     }
     // A Heal cast, for the screen's Force Heal effect (`HealsCast`): paid
     // with a heal selected, as its hand goes out or its button is pressed.
@@ -510,6 +522,7 @@ fn changes(
     };
     if toggled || (f.fp < before.fp && blessing && (hand_new || pressed)) {
         powers.buffs.insert(entity.id, now);
+        cast = true;
     }
     // Hits on it: lightning, drain, protect.
     let fresh = f.next_event.wrapping_sub(before.next_event);
@@ -576,6 +589,9 @@ fn changes(
         && let ItemSound::Shield([.., off]) = item_sound(row)
     {
         cues.push(on(entity, kotor(off), Channel::Item, ms));
+    }
+    if cast {
+        powers.casts.push(entity.id);
     }
     powers.seen.insert(entity.id, seen);
 }

@@ -1582,7 +1582,11 @@ fn target(
         Option<Res<crate::lock_on::LockOn>>,
         Option<Res<crate::first_person::Eyes>>,
     ),
-    (mut made, mut spread): (Local<sim::walk::MadeWalls>, Local<Option<f32>>),
+    (mut made, mut spread, mut shakes): (
+        Local<sim::walk::MadeWalls>,
+        Local<Option<f32>>,
+        MessageWriter<crate::pad::Rumble>,
+    ),
 ) {
     // Locked on, the target is the enemy locked onto (`lock_on`), and the
     // step keys and the mouse wheel step from enemy to enemy there, not
@@ -2067,6 +2071,9 @@ fn target(
         sim::target::Spot::in_snapshot(level, snapshot, (index, kind), choice, to, &ps)
     };
     if let (true, false, Some(&choice)) = (pressed, busy, choices.get(targeted.selected)) {
+        // A soft tick in the pad as the press takes (`pad::USED`). Only a
+        // controller in play shakes, so a click of the mouse does not.
+        shakes.write(crate::pad::USED);
         let spot = spot(choice);
         if Walk::near(&ps, spot) {
             act(&mut targeted, choice);

@@ -251,6 +251,8 @@ pub const SCREENS: &[Registered] = &[
     page("options_mouse"),
     page("options_controller"),
     page("options_aim_assist"),
+    page("options_aim_hip"),
+    page("options_aim_ads"),
     page("options_interface"),
     page("options_sabers"),
     page("options_sound"),

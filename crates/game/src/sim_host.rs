@@ -1473,11 +1473,10 @@ impl PlayerInput<'_, '_> {
         {
             return pad;
         }
-        let moving = actions.stick != Vec2::ZERO;
         crate::aim_assist::assist(
             pad,
             actions.aim.length(),
-            moving,
+            actions.stick.length(),
             &aim.seen_from(look.pitch, look.yaw),
             tune,
             time.delta_secs(),

@@ -6,6 +6,9 @@ use sim::probe::check;
 pub(super) fn checks() -> sim::probe::Checks {
     vec![
         ("stick rest", stick_rest()),
+        ("rumble clock", rumble_clock()),
+        ("rumble melee contact", rumble_melee_contact()),
+        ("rumble strengths", rumble_strengths()),
         ("camera chords", camera_chords()),
         ("pad crouch toggle", pad_crouch_toggle()),
         ("crouch press while running", crouch_press_while_running()),
@@ -1359,6 +1362,127 @@ fn emulated_controller_camera_triggers_start() -> Result<String, String> {
             "turn_x={turn_x:?}, turn_y={turn_y:?}, rt_attack={}, rt_turn={:?}, other_axis_turn={other_axis_turn:?}, start_in_play={start_in_play}, start_on_screen={start_on_screen}",
             rt_actions.held(Action::Attack),
             rt_actions.turn
+        ),
+    )
+}
+
+/// The shake systems' clock (`moved`): the first frame, a clock gone back
+/// (a save loaded from earlier) and a leap ahead (one loaded from later, a
+/// new level) are fresh starts, so nothing a save holds shakes the pad. A
+/// world held still moves 0, so a held power's shake waits; a frame's
+/// steps and a slow frame's move on.
+fn rumble_clock() -> Result<String, String> {
+    let mut last = None;
+    let first = moved(&mut last, 5000);
+    let held = moved(&mut last, 5000);
+    let frame = moved(&mut last, 5016);
+    let slow = moved(&mut last, 5416);
+    let back = moved(&mut last, 1200);
+    let after_back = moved(&mut last, 1208);
+    let ahead = moved(&mut last, 90_000);
+    check(
+        first.is_none()
+            && held == Some(0)
+            && frame == Some(16)
+            && slow == Some(400)
+            && back.is_none()
+            && after_back == Some(8)
+            && ahead.is_none(),
+        format!(
+            "first {first:?}, held {held:?}, frame {frame:?}, slow {slow:?}, back {back:?} then {after_back:?}, ahead {ahead:?}"
+        ),
+    )
+}
+
+/// A melee blow that meets its target shakes (a hit, a critical, an
+/// automatic hit, a blow the target's blade turns), with fists, a baton, a
+/// blade or a lightsaber. A blow that could not harm its target (a neutral,
+/// friendly fire off), a script's effect, a bolt and a grenade
+/// (no weapon) do not.
+fn rumble_melee_contact() -> Result<String, String> {
+    use sim::combat::sheet::{Blaster, Delivery, SaberShape};
+    use sim::combat::{Event, Location, Outcome};
+    let event = |result, weapon| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(sim::SimId(1)),
+        result,
+        location: Location::None,
+        damage: 10,
+        weapon,
+        at: None,
+        visual: None,
+        wild: false,
+    };
+    let weapons = [
+        Delivery::Unarmed,
+        Delivery::Baton,
+        Delivery::Melee,
+        Delivery::Saber(SaberShape::Single),
+    ];
+    let met = [
+        Outcome::Hit,
+        Outcome::Critical,
+        Outcome::Automatic,
+        Outcome::Parried,
+    ];
+    let wrong: Vec<String> = weapons
+        .iter()
+        .flat_map(|weapon| met.iter().map(move |result| (*weapon, *result)))
+        .filter(|(weapon, result)| !melee_contact(&event(*result, Some(*weapon))))
+        .map(|pair| format!("{pair:?} felt nothing"))
+        .chain(
+            [
+                (Outcome::Refused, Some(Delivery::Melee)),
+                (Outcome::Visual, Some(Delivery::Melee)),
+                (Outcome::Hit, Some(Delivery::Blaster(Blaster::Pistol))),
+                (Outcome::Hit, None),
+            ]
+            .into_iter()
+            .filter(|(result, weapon)| melee_contact(&event(*result, *weapon)))
+            .map(|pair| format!("{pair:?} shook")),
+        )
+        .collect();
+    check(wrong.is_empty(), format!("wrong: {wrong:?}"))
+}
+
+/// The shakes' strengths stay in order: a scratch is lighter than a heavy
+/// hit, which stays within the motors' range; a perfect block is the
+/// strongest of all; the interact tick is the lightest; a melee critical
+/// is firmer than a plain blow.
+fn rumble_strengths() -> Result<String, String> {
+    let total = |shake: &Rumble| shake.strong + shake.weak;
+    let (scratch, heavy) = (taken(0.01), taken(1.0));
+    let all = [
+        taken(0.01),
+        taken(1.0),
+        DEALT,
+        MELEE_CONTACT,
+        MELEE_CRITICAL,
+        USED,
+        CAST,
+        HELD,
+        SABER_THROWN,
+        PERFECT_BLOCK,
+    ];
+    let in_range = all.iter().all(|shake| {
+        (0.0..=1.0).contains(&shake.strong)
+            && (0.0..=1.0).contains(&shake.weak)
+            && shake.seconds > 0.0
+            && shake.seconds <= 0.5
+    });
+    let strongest = all
+        .iter()
+        .all(|shake| total(shake) <= total(&PERFECT_BLOCK));
+    let lightest = all.iter().all(|shake| total(shake) >= total(&USED));
+    check(
+        total(&scratch) < total(&heavy)
+            && in_range
+            && strongest
+            && lightest
+            && total(&MELEE_CRITICAL) > total(&MELEE_CONTACT),
+        format!(
+            "scratch {scratch:?}, heavy {heavy:?}, in range {in_range}, block strongest {strongest}, tick lightest {lightest}"
         ),
     )
 }

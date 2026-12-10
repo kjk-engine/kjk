@@ -11,14 +11,17 @@
 //! for a fight is helped at the hip's tier. The page's "Aim assist applies
 //! to" chooses any mix of the three (`APPLIES`): all three by
 //! default. It has three parts, each tuned on the controller options' Aim
-//! Assist Tuning page (`AimAssistTune`).
+//! Assist Tuning page (`AimAssistTune`). Each tier has its own range, outer
+//! cone, friction and rotational assist, on the page's Hip Fire and Aim Down Sights
+//! pages (`Tier`).
 //!
-//! * Friction. While the reticle is over or near an enemy, the right stick
-//!   turns the view slower, so the reticle stays on the enemy and does not
-//!   overshoot it.
-//! * Magnetism. While the player pushes either stick, the view follows an
+//! * Friction. While the reticle is near an enemy, the right stick turns the
+//!   view slower, so the reticle stays on the enemy and does not overshoot
+//!   it. The nearer the reticle is to the enemy, the slower it turns.
+//! * Rotational assist. While the player pushes either stick, the view follows an
 //!   enemy that moves across it (or that the player strafes past), and is
-//!   drawn gently toward it.
+//!   drawn gently toward it. The following, like friction, is
+//!   stronger the nearer the reticle is to the enemy.
 //! * The sights' snap. As the player raises the gun to aim down its sights,
 //!   the view is drawn toward an enemy close to the reticle for a moment.
 //!
@@ -46,24 +49,32 @@ pub(crate) const HIP_RANGE: &str = ui::screens::options::AIM_HIP_RANGE;
 /// its sights (metres).
 pub(crate) const ADS_RANGE: &str = ui::screens::options::AIM_ADS_RANGE;
 /// The inner cone round the reticle (degrees), in which the sights' snap
-/// works.
+/// works. Only the sights have one: the snap is theirs alone.
 pub(crate) const INNER_CONE: &str = ui::screens::options::AIM_INNER_CONE;
 /// The outer cone round the reticle (degrees), in which an enemy is found
-/// and magnetism works.
+/// and friction and rotational assist work: the hip's, then the sights'.
 pub(crate) const OUTER_CONE: &str = ui::screens::options::AIM_OUTER_CONE;
+pub(crate) const ADS_OUTER_CONE: &str = ui::screens::options::AIM_ADS_OUTER_CONE;
 /// How fast the right stick turns the view while the reticle is over an
-/// enemy, as a share of its usual speed.
+/// enemy, as a share of its usual speed: the hip's, then the sights'.
+pub(crate) const HIP_FRICTION: &str = ui::screens::options::AIM_HIP_FRICTION;
 pub(crate) const FRICTION: &str = ui::screens::options::AIM_FRICTION;
-/// How strongly the view follows and is drawn to an enemy (0 to 1).
-pub(crate) const MAGNETISM: &str = ui::screens::options::AIM_MAGNETISM;
+/// How strongly the view follows and is drawn to an enemy (0 to 1): the
+/// hip's, then the sights'.
+pub(crate) const HIP_ROTATIONAL: &str = ui::screens::options::AIM_HIP_ROTATIONAL;
+pub(crate) const ROTATIONAL: &str = ui::screens::options::AIM_ROTATIONAL;
 /// How long the sights' snap lasts (seconds, 0 for none).
 pub(crate) const SNAP: &str = ui::screens::options::AIM_SNAP;
 /// The farthest an enemy can be for the sights' snap to draw the view onto it
-/// (metres). Friction and magnetism reach as far as `ADS_RANGE`.
+/// (metres). Friction and rotational assist reach as far as `ADS_RANGE`.
 pub(crate) const SNAP_RANGE: &str = ui::screens::options::AIM_SNAP_RANGE;
+/// How hard the sights' snap draws the view onto an enemy, as the share of
+/// the way to it the snap closes over its whole length (0 to 1, 0 for none,
+/// 1 to put the view on the enemy at once).
+pub(crate) const SNAP_STRENGTH: &str = ui::screens::options::AIM_SNAP_STRENGTH;
 /// Where on an enemy the assist aims, from the chest (0) to the head (1).
 pub(crate) const HEAD_BIAS: &str = ui::screens::options::AIM_HEAD_BIAS;
-/// Whether the cones, the friction zone and the enemy found are drawn.
+/// Whether the cones, the enemy found and its body are drawn.
 pub(crate) const DEBUG: &str = ui::screens::options::AIM_DEBUG;
 /// What aim assist helps: `all` (a blaster, a held Force power and a melee
 /// weapon, the default), two of them (`both` for a blaster and a Force
@@ -79,22 +90,21 @@ pub(crate) const FORCE_LEVEL: &str = ui::screens::options::AIM_FORCE_LEVEL;
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct AimAssistTune {
     pub on: bool,
-    /// Metres (`HIP_RANGE`).
-    pub max_range_hip: f32,
-    /// Metres (`ADS_RANGE`).
-    pub max_range_ads: f32,
-    /// Degrees (`INNER_CONE`).
+    /// The hip's tier (`HIP_RANGE`, `OUTER_CONE`, `HIP_FRICTION`,
+    /// `HIP_ROTATIONAL`).
+    pub hip: Tier,
+    /// The sights' tier (`ADS_RANGE`, `ADS_OUTER_CONE`, `FRICTION`,
+    /// `ROTATIONAL`).
+    pub ads: Tier,
+    /// Degrees (`INNER_CONE`): the sights' snap's cone.
     pub inner_cone: f32,
-    /// Degrees (`OUTER_CONE`).
-    pub outer_cone: f32,
-    /// A share of the stick's turn, 1 for no friction (`FRICTION`).
-    pub friction: f32,
-    /// 0 to 1, 0 for no magnetism (`MAGNETISM`).
-    pub magnetism: f32,
     /// Seconds, 0 for no snap (`SNAP`).
     pub snap_seconds: f32,
     /// Metres (`SNAP_RANGE`).
     pub snap_range: f32,
+    /// 0 to 1, 0 for no snap and 1 for one that puts the view on the
+    /// enemy at once (`SNAP_STRENGTH`).
+    pub snap_strength: f32,
     /// 0 (the chest) to 1 (the head) (`HEAD_BIAS`).
     pub head_bias: f32,
     pub debug: bool,
@@ -110,14 +120,40 @@ pub struct AimAssistTune {
     pub force_ads: bool,
 }
 
+/// What one tier of aim assist does: the hip's, or the sights'.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tier {
+    /// The farthest an enemy is helped with (metres).
+    pub range: f32,
+    /// The cone round the reticle in which an enemy is found and friction
+    /// and rotational assist work (degrees).
+    pub outer_cone: f32,
+    /// A share of the stick's turn, 1 for no friction.
+    pub friction: f32,
+    /// 0 to 1, 0 for no rotational assist.
+    pub rotation: f32,
+}
+
+impl AimAssistTune {
+    /// The tier in use: the sights' while `raised`, otherwise the hip's.
+    pub(crate) fn tier(&self, raised: bool) -> Tier {
+        if raised { self.ads } else { self.hip }
+    }
+}
+
 /// Each setting of aim assist and its default, after Battlefield and Call of
-/// Duty (neither publishes its numbers): a strong slowdown on an enemy
-/// (friction), a strong pull along with one that moves (magnetism, their
-/// sticky or rotational aim) and a firm snap down the sights. Aim assist is
+/// Duty (neither publishes its numbers): a slowdown on an enemy (friction)
+/// and a pull along with one that moves (rotational assist, their sticky or
+/// rotational aim), lighter from the hip than down the sights. The sights'
+/// outer cone is narrower than the hip's by about as much as the sights
+/// zoom in (`camera_tune::AIM_FOV`: 80 degrees across become 60), so it
+/// covers about as much of the screen, as Halo shrinks its cones with the
+/// zoom. The sights' snap is off until its strength is raised
+/// (`SNAP_STRENGTH`). Aim assist is
 /// on. It helps with an enemy up to 10 metres away from the hip and up to
-/// 50 metres away down the sights, and the sights' snap draws the view onto
-/// one up to 30 metres away.
-pub(crate) const DEFAULTS: [(&str, &str); 14] = [
+/// 50 metres away down the sights, and the sights' snap, once on, draws the
+/// view onto one up to 30 metres away.
+pub(crate) const DEFAULTS: [(&str, &str); 18] = [
     (ON, "true"),
     (APPLIES, "all"),
     (FORCE_LEVEL, "hip"),
@@ -126,10 +162,14 @@ pub(crate) const DEFAULTS: [(&str, &str); 14] = [
     (ADS_RANGE, "50"),
     (INNER_CONE, "4"),
     (OUTER_CONE, "12"),
-    (FRICTION, "0.5"),
-    (MAGNETISM, "0.5"),
+    (ADS_OUTER_CONE, "8"),
+    (HIP_FRICTION, "0.75"),
+    (FRICTION, "0.6"),
+    (HIP_ROTATIONAL, "0.2"),
+    (ROTATIONAL, "0.35"),
     (SNAP, "0.25"),
     (SNAP_RANGE, "30"),
+    (SNAP_STRENGTH, "0"),
     (HEAD_BIAS, "0"),
     (DEBUG, "false"),
 ];
@@ -138,32 +178,72 @@ pub(crate) const DEFAULTS: [(&str, &str); 14] = [
 /// `custom` when none does. Setting it sets the preset's values.
 pub(crate) const PRESET: &str = ui::screens::options::AIM_PRESET;
 
-/// The settings a preset sets.
-const PRESET_KEYS: [&str; 8] = [
-    HIP_RANGE, ADS_RANGE, INNER_CONE, OUTER_CONE, FRICTION, MAGNETISM, SNAP, SNAP_RANGE,
+/// The settings a preset sets: the hip's tier, the sights' tier, then the
+/// sights' snap.
+const PRESET_KEYS: [&str; 12] = [
+    HIP_RANGE,
+    OUTER_CONE,
+    HIP_FRICTION,
+    HIP_ROTATIONAL,
+    ADS_RANGE,
+    INNER_CONE,
+    ADS_OUTER_CONE,
+    FRICTION,
+    ROTATIONAL,
+    SNAP_STRENGTH,
+    SNAP,
+    SNAP_RANGE,
 ];
 
 /// Aim assist's presets, each its values of `PRESET_KEYS` in order.
-/// Default is `DEFAULTS`. High helps further away, in wider cones, with
-/// more friction, magnetism and a farther snap. Low helps nearer, in narrower
-/// cones, with less of each and a shorter, nearer snap. Just Sensitivity only slows
-/// the stick over an enemy (the friction), with no magnetism and no snap.
-const PRESETS: [(&str, [&str; 8]); 4] = [
+/// Default is `DEFAULTS`, with no snap. COD is after Call of Duty: no help
+/// at all from the hip (no friction or rotational assist), Default's
+/// friction and rotational assist down the sights, and a firm snap as the
+/// gun is raised to its sights (95% of the way onto the enemy). High helps
+/// further away, in wider cones, with more friction and rotational assist
+/// and a gentle snap (half the way onto the enemy). Low helps
+/// nearer, in narrower cones, with less of each and no snap. Just
+/// Sensitivity only slows the stick near an enemy (the friction), with no
+/// rotational assist and no snap. Its outer cones, where the slowing fades out, are
+/// narrower than Default's, so the stick slows only close to an enemy. In
+/// each the sights' outer cone is the hip's narrowed by the sights' zoom
+/// (`DEFAULTS`).
+const PRESETS: [(&str, [&str; 12]); 5] = [
     (
         "default",
-        ["10", "50", "4", "12", "0.5", "0.5", "0.25", "30"],
+        [
+            "10", "12", "0.75", "0.2", "50", "4", "8", "0.6", "0.35", "0", "0.25", "30",
+        ],
     ),
-    ("high", ["15", "50", "6", "15", "0.4", "0.75", "0.25", "40"]),
-    ("low", ["8", "30", "3", "10", "0.65", "0.25", "0.15", "20"]),
+    (
+        "cod",
+        [
+            "10", "12", "1", "0", "50", "4", "8", "0.6", "0.35", "0.95", "0.25", "30",
+        ],
+    ),
+    (
+        "high",
+        [
+            "15", "15", "0.65", "0.5", "50", "6", "10", "0.4", "0.75", "0.5", "0.25", "40",
+        ],
+    ),
+    (
+        "low",
+        [
+            "8", "10", "0.85", "0.15", "30", "3", "7", "0.65", "0.25", "0", "0.15", "20",
+        ],
+    ),
     (
         "sensitivity",
-        ["10", "50", "4", "12", "0.5", "0", "0", "30"],
+        [
+            "10", "8", "0.75", "0", "50", "4", "6", "0.6", "0", "0", "0", "30",
+        ],
     ),
 ];
 
 /// The settings preset `name` sets (none for `custom` or a name no preset
 /// has).
-pub(crate) fn preset_values(name: &str) -> Option<[(&'static str, &'static str); 8]> {
+pub(crate) fn preset_values(name: &str) -> Option<[(&'static str, &'static str); 12]> {
     let (_, values) = PRESETS.iter().find(|(preset, _)| *preset == name)?;
     Some(std::array::from_fn(|i| (PRESET_KEYS[i], values[i])))
 }
@@ -198,21 +278,41 @@ pub(crate) fn preset_named<'a>(value: impl Fn(&str) -> Option<&'a str>) -> &'sta
         .map_or("custom", |(name, _)| name)
 }
 
-/// The settings the Aim Assist Tuning page's Default button puts back.
-pub(crate) const TUNING_KEYS: [&str; 13] = [
+/// The settings the Aim Assist Tuning page's Default button puts back: its
+/// own, and those of its Hip Fire and Aim Down Sights pages.
+pub(crate) const TUNING_KEYS: [&str; 17] = [
     APPLIES,
     FORCE_LEVEL,
     PRESET,
     HIP_RANGE,
+    OUTER_CONE,
+    HIP_FRICTION,
+    HIP_ROTATIONAL,
     ADS_RANGE,
     INNER_CONE,
-    OUTER_CONE,
+    ADS_OUTER_CONE,
     FRICTION,
-    MAGNETISM,
+    ROTATIONAL,
     SNAP,
     SNAP_RANGE,
+    SNAP_STRENGTH,
     HEAD_BIAS,
     DEBUG,
+];
+
+/// The settings the Hip Fire page's Default button puts back.
+pub(crate) const HIP_KEYS: [&str; 4] = [HIP_RANGE, OUTER_CONE, HIP_FRICTION, HIP_ROTATIONAL];
+
+/// The settings the Aim Down Sights page's Default button puts back.
+pub(crate) const ADS_KEYS: [&str; 8] = [
+    ADS_RANGE,
+    INNER_CONE,
+    ADS_OUTER_CONE,
+    FRICTION,
+    ROTATIONAL,
+    SNAP_STRENGTH,
+    SNAP,
+    SNAP_RANGE,
 ];
 
 impl Default for AimAssistTune {
@@ -251,14 +351,22 @@ impl AimAssistTune {
         let applies = applies_to(text(APPLIES).trim());
         AimAssistTune {
             on: text(ON) != "false",
-            max_range_hip: number(HIP_RANGE, 1.0, 100.0),
-            max_range_ads: number(ADS_RANGE, 1.0, 200.0),
+            hip: Tier {
+                range: number(HIP_RANGE, 1.0, 100.0),
+                outer_cone: number(OUTER_CONE, 0.5, 45.0),
+                friction: number(HIP_FRICTION, 0.1, 1.0),
+                rotation: number(HIP_ROTATIONAL, 0.0, 1.0),
+            },
+            ads: Tier {
+                range: number(ADS_RANGE, 1.0, 200.0),
+                outer_cone: number(ADS_OUTER_CONE, 0.5, 45.0).max(inner_cone),
+                friction: number(FRICTION, 0.1, 1.0),
+                rotation: number(ROTATIONAL, 0.0, 1.0),
+            },
             inner_cone,
-            outer_cone: number(OUTER_CONE, 0.5, 45.0).max(inner_cone),
-            friction: number(FRICTION, 0.1, 1.0),
-            magnetism: number(MAGNETISM, 0.0, 1.0),
             snap_seconds: number(SNAP, 0.0, 1.0),
             snap_range: number(SNAP_RANGE, 1.0, 200.0),
+            snap_strength: number(SNAP_STRENGTH, 0.0, 1.0),
             head_bias: number(HEAD_BIAS, 0.0, 1.0),
             debug: text(DEBUG) == "true",
             blaster: applies.0,
@@ -315,9 +423,9 @@ pub(crate) struct Lock {
     /// before, because it moved or the player did (degrees, as `to`). It is
     /// zero on the first frame an enemy is found.
     pub drift: Vec2,
-    /// How far out from the reticle the friction zone reaches (degrees):
-    /// the enemy's body as it looks from here, and at least the inner
-    /// cone.
+    /// How far the enemy's body reaches round the point aimed at, as it
+    /// looks from here (degrees), and at least the inner cone. The debug
+    /// drawing draws it.
     pub sticky: f32,
     /// The point aimed at and where the line of sight starts (the game's
     /// space, metres), for the debug drawing.
@@ -344,8 +452,8 @@ pub(crate) struct AimLock {
     pub range: f32,
     /// Where the scene's camera stood and looked (the game's space).
     pub camera: Option<(Vec3, Vec3)>,
-    /// The gun is raised to aim down its sights. From the hip, friction and
-    /// magnetism are weaker (`HIP_STRENGTH`).
+    /// The gun is raised to aim down its sights: the sights' tier is in use
+    /// (`AimAssistTune::tier`), not the hip's.
     pub raised: bool,
 }
 
@@ -362,18 +470,13 @@ impl AimLock {
     }
 }
 
-/// How strong friction and magnetism are with the gun fired from the hip, as
-/// a share of their strength down the sights: the hip has a wider look
-/// and a closer enemy, and full help there pulls the view too hard.
-pub(crate) const HIP_STRENGTH: f32 = 0.6;
-
 /// How long the hip's help takes to come in fully on an enemy once found
 /// (seconds). It starts at nothing and eases in, so the moment the enemy
 /// is found is not felt.
 const ENGAGE_SECONDS: f32 = 0.4;
 
 /// How far the right stick must be pushed (0 to 1) for a push away from the
-/// enemy to switch magnetism and friction off.
+/// enemy to switch rotational assist and friction off.
 const OVERRIDE_PUSH: f32 = 0.5;
 
 /// A push counts as away from the enemy when the cosine of the angle
@@ -381,13 +484,9 @@ const OVERRIDE_PUSH: f32 = 0.5;
 /// apart or more).
 const OVERRIDE_DOT: f32 = -0.17;
 
-/// How fast magnetism at full strength closes the gap to the point aimed at
+/// How fast rotational assist at full strength closes the gap to the point aimed at
 /// (a share of the gap each second, as the rate of an exponential decay).
 const PULL_RATE: f32 = 4.0;
-
-/// How much of the gap the sights' snap closes over its whole time, as the
-/// rate of an exponential decay times the snap's length.
-const SNAP_RATE: f32 = 6.0;
 
 /// The most a target may seem to move across the view in one frame and
 /// still be followed (degrees). A larger jump is a new target or a camera
@@ -412,13 +511,13 @@ const HEAD_RADIUS: f32 = 0.15;
 /// The stick's turn this frame with aim assist applied.
 ///
 /// `stick` is the right stick's turn (degrees, to the right and down).
-/// `push` is how far the right stick is pushed (0 to 1). `moving` is
-/// whether the player moves the character. `dt` is the frame's time
-/// (seconds).
+/// `push` is how far the right stick is pushed (0 to 1), and `walk` how
+/// far the left stick is (0 to 1), both past the dead zone. `dt` is the
+/// frame's time (seconds).
 pub(crate) fn assist(
     stick: Vec2,
     push: f32,
-    moving: bool,
+    walk: f32,
     aim: &AimLock,
     tune: &AimAssistTune,
     dt: f32,
@@ -436,54 +535,98 @@ pub(crate) fn assist(
         return stick;
     }
     let mut turn = stick;
-    // From the hip, friction and magnetism are weaker (`HIP_STRENGTH`), and
-    // come in gradually on an enemy just found (`AimLock::engaged`).
+    // The tier in use: the sights' or the hip's. From the hip, friction and
+    // rotational assist come in gradually on an enemy just found (`AimLock::engaged`).
+    let tier = tune.tier(aim.raised);
     let strength = if aim.raised {
         1.0
     } else {
-        HIP_STRENGTH * aim.engaged.clamp(0.0, 1.0)
+        aim.engaged.clamp(0.0, 1.0)
     };
-    let friction = 1.0 - (1.0 - tune.friction) * strength;
-    let magnetism = tune.magnetism * strength;
-    // Friction: strongest with the reticle on the point, none at the edge
-    // of the zone. From the hip it fades out on a smooth curve, flat at
-    // both ends, so the stick slows without a felt edge.
-    if angle <= lock.sticky && lock.sticky > 0.0 {
-        let out = (angle / lock.sticky).clamp(0.0, 1.0);
-        let out = if aim.raised {
-            out * out
-        } else {
-            out * out * (3.0 - 2.0 * out)
-        };
-        turn *= friction + (1.0 - friction) * out;
-    }
-    // Magnetism and the snap only move the view while a stick is pushed.
-    if push <= 0.0 && !moving {
+    // Friction and rotational assist's following are graded by how close the reticle
+    // is to the point: whole on it, less the further off it is, and none at
+    // the edge of the outer cone, with no step on the way.
+    let near = closeness(angle, tier.outer_cone);
+    let friction = 1.0 - (1.0 - tier.friction) * strength * near;
+    let rotation = tier.rotation * strength;
+    turn *= friction;
+    // Rotational assist and the snap only move the view while a stick is pushed,
+    // and grow with how far it is pushed (`effort`): a stick resting just
+    // past the dead zone barely moves them.
+    let effort = effort(push.max(walk));
+    if effort <= 0.0 {
         return turn;
     }
-    if magnetism > 0.0 && angle <= tune.outer_cone {
-        turn += lock.drift * magnetism;
+    let rotation = rotation * effort;
+    if rotation > 0.0 && angle <= tier.outer_cone {
+        turn += lock.drift * rotation * near;
         if angle > 0.0 {
-            let left = pulled(angle, tune.outer_cone, PULL_RATE * magnetism, dt);
+            let left = pulled(angle, tier.outer_cone, PULL_RATE * rotation, dt);
             turn += lock.to * (1.0 - left / angle);
         }
     }
     // The snap draws the view only onto an enemy within its own range
-    // (`SNAP_RANGE`), nearer than friction and magnetism reach.
+    // (`SNAP_RANGE`), nearer than friction and rotational assist reach.
     if aim.snap_left > 0.0
         && tune.snap_seconds > 0.0
+        && tune.snap_strength > 0.0
+        && aim.raised
         && angle <= tune.inner_cone
         && lock.distance <= tune.snap_range
     {
-        let envelope = (aim.snap_left / tune.snap_seconds).clamp(0.0, 1.0);
-        let rate = SNAP_RATE / tune.snap_seconds * envelope;
-        turn += lock.to * (1.0 - (-rate * dt).exp());
+        turn += lock.to * snap_share(tune, aim.snap_left, dt) * effort;
     }
     turn
 }
 
-/// The angle left to the point aimed at after `dt` seconds of magnetism,
-/// from `angle` degrees. Magnetism closes the gap at `rate` times itself
+/// How far a stick must be pushed, past the dead zone (0 to 1), for
+/// rotational assist and the snap to work at full strength. Less pushed, they are
+/// weaker, down to nothing with the stick at rest.
+const FULL_EFFORT: f32 = 0.2;
+
+/// How strongly rotational assist and the snap work with a stick pushed `push` of
+/// the way past the dead zone: 0 at rest, rising on a smooth curve to 1 at
+/// `FULL_EFFORT`. A stick that rests a little past the dead zone, as a worn
+/// one can, would otherwise draw the view to an enemy with nobody aiming.
+fn effort(push: f32) -> f32 {
+    let share = (push / FULL_EFFORT).clamp(0.0, 1.0);
+    share * share * (3.0 - 2.0 * share)
+}
+
+/// How close the reticle is to the point aimed at, `angle` degrees off it,
+/// as a weight for friction and rotational assist's following: 1 on the point,
+/// falling on a smooth curve, flat at both ends, to 0 at the edge of the
+/// outer cone (`cone` degrees) and beyond it.
+fn closeness(angle: f32, cone: f32) -> f32 {
+    if cone <= 0.0 {
+        return 0.0;
+    }
+    let out = (angle / cone).clamp(0.0, 1.0);
+    1.0 - out * out * (3.0 - 2.0 * out)
+}
+
+/// The share of the way left to the enemy the sights' snap closes in a frame
+/// of `dt` seconds, with `left` seconds of the snap still to go.
+///
+/// The snap closes the gap as an exponential decay whose rate fades in a
+/// straight line to nothing over the snap's length (`snap_seconds`). Over
+/// the whole snap, that decay's exponent adds up to the rate at the start
+/// times half the length. The rate at the start is chosen so that an enemy
+/// standing still is drawn `snap_strength` of the way, so the exponent is
+/// `-ln(1 - snap_strength)`. A strength of 1 closes the whole gap in the
+/// first frame.
+fn snap_share(tune: &AimAssistTune, left: f32, dt: f32) -> f32 {
+    if tune.snap_strength >= 1.0 {
+        return 1.0;
+    }
+    let exponent = -(1.0 - tune.snap_strength).ln();
+    let envelope = (left / tune.snap_seconds).clamp(0.0, 1.0);
+    let rate = 2.0 * exponent / tune.snap_seconds * envelope;
+    1.0 - (-rate * dt).exp()
+}
+
+/// The angle left to the point aimed at after `dt` seconds of rotational assist,
+/// from `angle` degrees. Rotational assist closes the gap at `rate` times itself
 /// each second, fading to nothing at the edge of the cone (`cone`
 /// degrees): the angle `a` falls as `-rate * a * (1 - a / cone)`. This is
 /// that fall's exact solution, so a second of it in many short frames ends
@@ -681,11 +824,8 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
     // The ADS tier: a held Force power when "Force Aim Assist Level" is ADS
     // (by default it takes the hip's), or a blaster raised to its sights. A melee weapon always takes the hip's.
     let raised = (channelling && tune.force_ads) || (blaster && fighter.shooting.aim_share() > 0.0);
-    let range = if raised {
-        tune.max_range_ads
-    } else {
-        tune.max_range_hip
-    };
+    let tier = tune.tier(raised);
+    let range = tier.range;
     let (place, _) = scene.cameras.single().ok()?;
     let to_game = crate::scene::game_to_bevy().inverse();
     let camera = (to_game * place.translation(), to_game * *place.forward());
@@ -718,7 +858,7 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
         else {
             continue;
         };
-        if to_chest.length() > tune.outer_cone {
+        if to_chest.length() > tier.outer_cone {
             continue;
         }
         // The point aimed at: toward the head by the bias, or the head
@@ -763,7 +903,7 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
                 .unwrap_or(to_chest)
         };
         let score =
-            ANGLE_WEIGHT * to.length() / tune.outer_cone + DISTANCE_WEIGHT * distance / range;
+            ANGLE_WEIGHT * to.length() / tier.outer_cone + DISTANCE_WEIGHT * distance / range;
         let body = (candidate.height * 0.5).max(candidate.radius);
         let sticky = body
             .atan2(distance.max(0.1))
@@ -809,8 +949,9 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
 }
 
 /// Draws what aim assist works with while its debug drawing is on: the
-/// inner cone (yellow) and the outer cone (blue) out to the range in use,
-/// the line of sight to the point aimed at (green), and the friction zone
+/// tier in use's outer cone (blue) out to its range, and down the sights the
+/// snap's inner cone (yellow) as well,
+/// the line of sight to the point aimed at (green), and the enemy's body
 /// round that point (red).
 pub(crate) fn draw(aim: Res<AimLock>, tune: Option<Res<AimAssistTune>>, mut gizmos: Gizmos) {
     let Some(tune) = tune.filter(|tune| tune.debug && tune.on) else {
@@ -827,11 +968,11 @@ pub(crate) fn draw(aim: Res<AimLock>, tune: Option<Res<AimAssistTune>>, mut gizm
     }
     let facing = Quat::from_rotation_arc(Vec3::Z, to_bevy * forward);
     let (side, up) = forward.any_orthonormal_pair();
-    let cones = [
-        (tune.inner_cone, Color::srgb(1.0, 0.85, 0.2)),
-        (tune.outer_cone, Color::srgb(0.3, 0.7, 1.0)),
-    ];
-    for (cone, color) in cones {
+    let inner = aim
+        .raised
+        .then_some((tune.inner_cone, Color::srgb(1.0, 0.85, 0.2)));
+    let outer = (tune.tier(aim.raised).outer_cone, Color::srgb(0.3, 0.7, 1.0));
+    for (cone, color) in inner.into_iter().chain([outer]) {
         let centre = camera + forward * aim.range;
         let radius = aim.range * cone.to_radians().tan();
         gizmos.circle(Isometry3d::new(at(centre), facing), radius, color);

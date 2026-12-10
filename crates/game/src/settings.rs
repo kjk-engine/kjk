@@ -1610,12 +1610,14 @@ fn reset_pages(page: &str) -> Vec<&str> {
 /// Every page `page_keys` names, for the probe that resets each
 /// (`page_resets_probe`). A page added to `page_keys` belongs here too.
 #[cfg(feature = "probes")]
-const RESET_PAGES: [&str; 13] = [
+const RESET_PAGES: [&str; 15] = [
     "options_gameplay",
     "options_sabers",
     "options_mouse",
     "options_controller",
     "options_aim_assist",
+    "options_aim_hip",
+    "options_aim_ads",
     "options_sound",
     "options_graphics_display",
     "options_graphics_quality",
@@ -1654,6 +1656,8 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             crate::aim_assist::ON,
         ],
         "options_aim_assist" => &crate::aim_assist::TUNING_KEYS,
+        "options_aim_hip" => &crate::aim_assist::HIP_KEYS,
+        "options_aim_ads" => &crate::aim_assist::ADS_KEYS,
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
         // The graphics menu's tabs (`ui::screens::graphics`). The window's
         // mode and size are kept, as the Display tab only applies them.
@@ -1888,6 +1892,7 @@ impl Settings {
                     changed |= camera_tune::retire_same(&mut read);
                     settings.values.extend(read);
                     changed |= settings.refresh_preset();
+                    settings.name_aim_preset();
                 }
                 // The file is kept aside for the player, and the defaults
                 // are saved in its place below (they have no host id).
@@ -1947,6 +1952,21 @@ impl Settings {
         let text = serde_json::to_string_pretty(&self.values).expect("strings serialize");
         if let Err(error) = store::write_atomically(path, text.as_bytes()) {
             warn!("{}: {error}", path.display());
+        }
+    }
+
+    /// An aim assist preset the file names that no longer exists (Halo,
+    /// taken out) is named again by what its values match, Custom when
+    /// none. Only the values read change: the file is kept as saved until
+    /// the player next changes a setting.
+    fn name_aim_preset(&mut self) {
+        let known = self.value(crate::aim_assist::PRESET).is_none_or(|name| {
+            name == "custom" || crate::aim_assist::preset_values(name).is_some()
+        });
+        if !known {
+            let preset = crate::aim_assist::preset_named(|name| self.value(name));
+            self.values
+                .insert(crate::aim_assist::PRESET.into(), preset.into());
         }
     }
 
@@ -2238,6 +2258,14 @@ impl Settings {
                 }
                 if !self.preset_holds(&keys) {
                     self.values.insert("display.preset".into(), "custom".into());
+                }
+                // Aim assist's preset names what its values now match: a
+                // tier's page put back on its own can leave the other tier
+                // a preset's, which is Custom.
+                if keys.iter().any(|key| crate::aim_assist::in_preset(key)) {
+                    let preset = crate::aim_assist::preset_named(|name| self.value(name));
+                    self.values
+                        .insert(crate::aim_assist::PRESET.into(), preset.into());
                 }
             }
             (name, key)
@@ -3491,6 +3519,10 @@ pub fn file_probes() -> sim::probe::Checks {
     checks.push(("graphics presets and reset", graphics_preset_probe()));
     checks.push(("every page resets", page_resets_probe()));
     checks.push((
+        "aim assist preset after a page reset",
+        aim_preset_reset_probe(),
+    ));
+    checks.push((
         "graphics change undone",
         crate::graphics_guard::undo_probe(),
     ));
@@ -3568,6 +3600,52 @@ fn stale_effects_probe() -> Result<String, String> {
         }
     }
     Ok(format!("{} files", cases.len()))
+}
+
+#[cfg(feature = "probes")]
+/// Aim assist's Preset row after a page's Default: COD with the Hip Fire
+/// or Aim Down Sights page put back is Custom (the other tier is still
+/// COD's), with the Tuning page put back it is Default, and a hip value
+/// moved and put back names Default again. A file naming a preset taken out
+/// (Halo) reads as the preset its values match, Custom when none.
+fn aim_preset_reset_probe() -> Result<String, String> {
+    use crate::aim_assist::PRESET;
+    let after = |preset: &str, page: &str| {
+        let mut s = Settings::defaults();
+        s.apply(PRESET, preset);
+        s.apply("reset", page);
+        s.value(PRESET).unwrap_or("unset").to_string()
+    };
+    let hip = after("cod", "options_aim_hip");
+    let ads = after("cod", "options_aim_ads");
+    let tuning = after("cod", "options_aim_assist");
+    let back = {
+        let mut s = Settings::defaults();
+        s.apply(crate::aim_assist::HIP_FRICTION, "0.5");
+        let moved = s.value(PRESET).unwrap_or("unset").to_string();
+        s.apply("reset", "options_aim_hip");
+        (moved, s.value(PRESET).unwrap_or("unset").to_string())
+    };
+    let old = {
+        let mut s = Settings::defaults();
+        s.values.insert(PRESET.into(), "halo".into());
+        s.name_aim_preset();
+        let fine = s.value(PRESET).map(str::to_string);
+        s.values.insert(PRESET.into(), "halo".into());
+        s.values
+            .insert(crate::aim_assist::HIP_FRICTION.into(), "0.5".into());
+        s.name_aim_preset();
+        (fine, s.value(PRESET).map(str::to_string))
+    };
+    let right = hip == "custom"
+        && ads == "custom"
+        && tuning == "default"
+        && back == ("custom".to_string(), "default".to_string())
+        && old == (Some("default".into()), Some("custom".into()));
+    let said = format!(
+        "COD then Hip Fire's Default: {hip}, Aim Down Sights': {ads}, Tuning's: {tuning};          a hip value moved and put back: {back:?}; Halo read with Default's values, then with one moved: {old:?}"
+    );
+    if right { Ok(said) } else { Err(said) }
 }
 
 #[cfg(feature = "probes")]
