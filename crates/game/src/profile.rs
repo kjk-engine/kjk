@@ -250,48 +250,25 @@ impl LoadedProfile {
         let mut applied_rule_files = Vec::new();
         let mut applied_rule_count = 0usize;
 
+        // A mod folder and a packed mod both read the `.toml` files at the top
+        // of `rules/`, in path order. Files in folders below `rules/` are not
+        // rule files (`docs/modding-sdk/tier1-spec.md`, section 3).
         for (folder, owner) in ordered_rule_folders {
-            if folder.is_file() {
-                // Direct zero-extraction `KJKM` v1 archive (`LayerKind::KjkMod`, PR 4.4).
-                let source = record::ModSource::open(&folder)?;
-                let rule_entries = source.list_subdir("rules", "toml")?;
-                for rel in rule_entries {
-                    let text = source.read_to_string(&rel, 2 * 1024 * 1024)?;
-                    let changed = match owner {
-                        Some(id) => book.apply_mod_toml(&text, id),
-                        None => book.apply_toml(&text),
-                    }
-                    .map_err(|err| format!("{}::{rel}: {err}", folder.display()))?;
-                    applied_rule_files.push(folder.join(&rel));
-                    applied_rule_count += changed;
-                }
+            if !folder.is_file() && !folder.join("rules").is_dir() {
                 continue;
             }
-            let rules_dir = folder.join("rules");
-            if !rules_dir.is_dir() {
-                continue;
-            }
-            let mut entries: Vec<PathBuf> = fs::read_dir(&rules_dir)
-                .map_err(|err| format!("reading mod rules dir {}: {err}", rules_dir.display()))?
-                .filter_map(|entry| entry.ok().map(|e| e.path()))
-                .filter(|path| {
-                    path.is_file()
-                        && path
-                            .extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
-                })
-                .collect();
-            entries.sort();
-            for file in entries {
-                let text = fs::read_to_string(&file)
-                    .map_err(|err| format!("reading mod rule overlay {}: {err}", file.display()))?;
+            let source = record::ModSource::open(&folder)?;
+            for (rel, text) in source.texts("rules", ".toml", false)? {
+                let shown = match &source {
+                    record::ModSource::Dir(_) => folder.join(&rel).display().to_string(),
+                    record::ModSource::Archive(_) => format!("{}::{rel}", folder.display()),
+                };
                 let changed = match owner {
                     Some(id) => book.apply_mod_toml(&text, id),
                     None => book.apply_toml(&text),
                 }
-                .map_err(|err| format!("{}: {err}", file.display()))?;
-                applied_rule_files.push(file);
+                .map_err(|err| format!("{shown}: {err}"))?;
+                applied_rule_files.push(folder.join(&rel));
                 applied_rule_count += changed;
             }
         }

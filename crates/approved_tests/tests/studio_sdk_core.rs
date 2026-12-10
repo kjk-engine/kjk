@@ -412,6 +412,51 @@ fn install_opens_with_a_packed_mod() {
     );
 }
 
+/// The simulation mod's files and `extra`.
+#[cfg(feature = "rig")]
+fn sim_mod_with<'a>(extra: &[(&'a str, &'a [u8])]) -> Vec<(&'a str, &'a [u8])> {
+    let mut files = sim_mod_files();
+    files.extend_from_slice(extra);
+    files
+}
+
+/// A mod folder and the same mod packed both read the rule files at the
+/// top of `rules/`. Neither reads a rule file in a folder below `rules/`.
+#[cfg(feature = "rig")]
+#[test]
+fn rule_files_come_from_the_top_of_rules() {
+    use kjk_game::profile::LoadedProfile;
+
+    let scratch = Scratch::new("nested-rules");
+    let files = sim_mod_with(&[
+        ("rules/top.toml", b"[mods.sith-bleed]\ntop = 1\n"),
+        (
+            "rules/extra/nested.toml",
+            b"[mods.sith-bleed]\nnested = 2\n",
+        ),
+    ]);
+    scratch.folder("ruled", &files);
+    scratch.archive("ruled", &files);
+    for (path, kind) in [
+        ("ruled", LayerKind::ModFolder),
+        ("ruled.kjkmod", LayerKind::KjkMod),
+    ] {
+        let mods = [("ruled", kind, Path::new(path))];
+        let loaded = LoadedProfile::from_profile(profile(&mods), Some(scratch.path())).unwrap();
+        assert_eq!(
+            loaded.rules.mod_number("sith-bleed", "top"),
+            Some(1.0),
+            "{path}"
+        );
+        assert_eq!(
+            loaded.rules.mod_number("sith-bleed", "nested"),
+            None,
+            "{path}"
+        );
+        assert_eq!(loaded.applied_rule_files.len(), 1, "{path}");
+    }
+}
+
 /// An ERF of `kind` holding `entries` (a name, a type and bytes each).
 fn erf(kind: ErfKind, entries: &[(&str, ResType, &[u8])]) -> Vec<u8> {
     let entries: Vec<_> = entries
