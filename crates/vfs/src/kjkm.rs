@@ -900,6 +900,13 @@ fn collect_entries(
                 .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
                 .collect::<Vec<_>>()
                 .join("/");
+            // A link may lead to a file that is not part of the mod, such
+            // as `.kjk-studio/project.toml`. The file is packed under its
+            // resolved path, so the filter is asked again for that path, and
+            // `kjk mod verify` never meets such a file in a packed mod.
+            if crate::not_part_of_mod(&rel_str) {
+                continue;
+            }
             validate_kjkm_path(&rel_str)?;
             let data = fs::read(&resolved)?;
             out.push((rel_str, data));

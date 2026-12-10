@@ -210,6 +210,10 @@ change to a table in the mod's `override/` folder changes all five.
 are not part of the mod and the `target/` folder of a Rust crate inside the
 mod, and keeps a `ui/target/` folder of images. `kjk mod verify` refuses an
 archive that has a `.kjk-studio/project.toml` entry.
+`pack_leaves_out_links_to_what_is_not_part_of_a_mod` packs a mod folder
+whose `override/link.2da` is a link to its `.kjk-studio/project.toml`, with
+`--features rig`. The archive holds only `mod.toml` and the mod's table, and
+`kjk mod verify` accepts it.
 `level_mod_folder_and_archive_share_sim_digest` opens a TSL install with a
 mod that has an area file and a table in `override/`, with
 `--features rig`. The mod as a folder and the mod packed give the same

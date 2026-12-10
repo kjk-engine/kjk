@@ -1982,6 +1982,37 @@ fn files_outside_the_mod_leave_digests_alone() {
     }
 }
 
+/// `kjk mod pack` leaves out a file that a link inside the mod leads to
+/// when the file is not part of the mod. The link
+/// `override/link.2da` leads to `.kjk-studio/project.toml`, which the pack
+/// would store under its resolved path. The packed mod passes
+/// `kjk mod verify`.
+#[cfg(all(unix, feature = "rig"))]
+#[test]
+fn pack_leaves_out_links_to_what_is_not_part_of_a_mod() {
+    use kjk::cli_mod::OutputFormat;
+    use kjk::cli_mod_pkg::{PackCompression, exec_pack, exec_verify};
+
+    let scratch = Scratch::new("pack-linked-outside");
+    let mut files = sim_mod_files();
+    files.push((".kjk-studio/project.toml", b"name = \"x\""));
+    let folder = scratch.folder("linked", &files);
+    std::os::unix::fs::symlink(
+        folder.join(".kjk-studio/project.toml"),
+        folder.join("override/link.2da"),
+    )
+    .unwrap();
+    let out = scratch.path().join("linked.kjkmod");
+    let format = OutputFormat::Json;
+    let (_, report) = exec_pack(&folder, Some(&out), PackCompression::Store, None, format);
+    assert!(report.contains("\"status\":\"ok\""), "{report}");
+    let archive = KjkmArchive::open(&out).unwrap();
+    let entries: Vec<&str> = archive.entries().iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(entries, ["mod.toml", "override/bleed_table.2da"]);
+    let verified = exec_verify(&out, None, None, false, format).1;
+    assert!(!verified.contains("not part of a mod"), "{verified}");
+}
+
 /// `kjk mod pack` leaves out the files that are not part of the mod, and
 /// the build folder of a Rust crate kept inside the mod. `kjk mod verify`
 /// refuses an archive with a `.kjk-studio/` entry.
