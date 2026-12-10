@@ -111,6 +111,11 @@ a `.kjkmod` layer, with `--features rig`.
 rule file at the top of `rules/` and one in a folder below it. It loads the
 mod once as a folder and once packed. Both read the top file and leave out
 the nested one, with `--features rig`.
+`mod_rules_reach_the_sim_digest` opens installs whose mod differs only in
+one rule value, once as a mod folder and once packed. It checks that the two
+installs have different simulation digests. One pair changes a rule of the
+engine, and the other a number that the mod defines for itself. It runs with
+`--features rig`.
 `archive_files_read_as_from_a_folder` reads a module, a lips file,
 `dialog.tlk` and a music file of a mod, once from its folder and once from
 its packed archive, and checks that both give the same bytes.

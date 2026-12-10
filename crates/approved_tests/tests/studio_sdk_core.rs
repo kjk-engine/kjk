@@ -457,6 +457,62 @@ fn rule_files_come_from_the_top_of_rules() {
     }
 }
 
+/// Pairs of rule files that differ in one value. The first pair changes a
+/// rule of the engine, and the second a number that the mod defines for
+/// itself.
+#[cfg(feature = "rig")]
+const RULE_PAIRS: &[[&[u8]; 2]] = &[
+    [
+        b"[movement.ground]\nbase_speed = 300.0\n",
+        b"[movement.ground]\nbase_speed = 310.0\n",
+    ],
+    [
+        b"[mods.sith-bleed]\nsome_number = 1.0\n",
+        b"[mods.sith-bleed]\nsome_number = 9.0\n",
+    ],
+];
+
+/// Two profiles whose mod differs only in one rule value have different
+/// `sim_profile_digest` values, so co-op peers with different rules cannot
+/// join each other. This holds for a mod folder and for a packed mod. Before
+/// this check, the rule values of mods reached only `full_profile_digest`.
+#[cfg(feature = "rig")]
+#[test]
+fn mod_rules_reach_the_sim_digest() {
+    use kjk_game::installs::open_with_profile_in_store;
+    use kjk_game::profile::LoadedProfile;
+
+    let scratch = Scratch::new("mod-rules");
+    let discovery = discovery_of(Game::Kotor2, &install(&scratch));
+    let mut opens = 0;
+    let mut sim_digest = |rules: &[u8], kind: LayerKind| {
+        opens += 1;
+        let name = format!("rules-{opens}");
+        let files = sim_mod_with(&[("rules/balance.toml", rules)]);
+        let path = match kind {
+            LayerKind::KjkMod => scratch.archive(&name, &files),
+            _ => scratch.folder(&name, &files),
+        };
+        let mods = [("rules-mod", kind, path.as_path())];
+        let loaded = LoadedProfile::from_profile(profile(&mods), Some(scratch.path())).unwrap();
+        assert_eq!(loaded.mod_rule_count, 1);
+        let store = store::Store::at(scratch.path().join(format!("store-{opens}")));
+        let install =
+            open_with_profile_in_store(&discovery, Game::Kotor2, &loaded, None, &store).unwrap();
+        hex(install.sim_profile_digest())
+    };
+    for kind in [LayerKind::ModFolder, LayerKind::KjkMod] {
+        for [one, other] in RULE_PAIRS {
+            assert_ne!(
+                sim_digest(one, kind),
+                sim_digest(other, kind),
+                "{kind:?}, {}",
+                String::from_utf8_lossy(one)
+            );
+        }
+    }
+}
+
 /// An ERF of `kind` holding `entries` (a name, a type and bytes each).
 fn erf(kind: ErfKind, entries: &[(&str, ResType, &[u8])]) -> Vec<u8> {
     let entries: Vec<_> = entries

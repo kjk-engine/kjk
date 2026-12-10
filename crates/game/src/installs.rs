@@ -325,6 +325,11 @@ fn opened(
             let has_wasm = !wasm_mods.is_empty();
             let has_sim_mods = !sim_mod_order.is_empty();
             let settings_digest = crate::mod_hooks::settings_digest(&refined.mod_settings);
+            // The rule values that the profile's mods set decide how the
+            // simulation runs, so co-op peers must agree on them. A profile
+            // whose mods set no rule leaves the section out and keeps the
+            // digest it had before this section existed.
+            let has_mod_rules = loaded.mod_rule_count > 0;
 
             let sim_profile_digest = if sim_overlay_digest.is_some()
                 || rec_sim_digest.is_some()
@@ -335,6 +340,7 @@ fn opened(
                 || has_wasm
                 || has_sim_mods
                 || settings_digest.is_some()
+                || has_mod_rules
             {
                 let mut hasher = blake3::Hasher::new();
                 hasher.update(b"kjk-profile-sim-v2\n");
@@ -377,6 +383,10 @@ fn opened(
                 if let Some(settings) = settings_digest {
                     hasher.update(b"settings\n");
                     hasher.update(&settings);
+                }
+                if has_mod_rules {
+                    hasher.update(b"mod_rules\n");
+                    hasher.update(&mod_rules_digest(&loaded.rules));
                 }
                 Some(*hasher.finalize().as_bytes())
             } else {
@@ -442,6 +452,23 @@ fn opened(
     });
     *opening = Some(install.clone());
     Ok(install)
+}
+
+/// The digest of a rule book for `sim_profile_digest`: the book's edition,
+/// which covers every rule value, and each number that a mod defines for
+/// itself (`mods.<id>.<key>`), by its mod's ID and its key.
+fn mod_rules_digest(rules: &rules::RuleBook) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-mod-rules-v1\n");
+    hasher.update(&rules.edition().to_le_bytes());
+    for (id, key, number) in rules.mods.iter() {
+        for text in [id, key] {
+            hasher.update(&(text.len() as u64).to_le_bytes());
+            hasher.update(text.as_bytes());
+        }
+        hasher.update(&number.to_bits().to_le_bytes());
+    }
+    *hasher.finalize().as_bytes()
 }
 
 /// What an install opened with a profile depends on besides the profile's

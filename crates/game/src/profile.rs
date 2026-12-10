@@ -39,6 +39,10 @@ pub struct LoadedProfile {
     pub rules: Arc<RuleBook>,
     pub applied_rule_files: Vec<PathBuf>,
     pub applied_rule_count: usize,
+    /// How many rule values the rule files of the profile's mod folders and
+    /// packed mods set. The profile's own `rules_override` is not counted.
+    /// When it is above 0, the rule book is part of `sim_profile_digest`.
+    pub mod_rule_count: usize,
 }
 
 impl LoadedProfile {
@@ -273,6 +277,8 @@ impl LoadedProfile {
             }
         }
 
+        let mod_rule_count = applied_rule_count;
+
         if let Some(rel) = &profile.rules_override {
             let override_path = resolve_path(&base_dir, rel);
             let text = fs::read_to_string(&override_path).map_err(|err| {
@@ -304,6 +310,7 @@ impl LoadedProfile {
             rules: Arc::new(book),
             applied_rule_files,
             applied_rule_count,
+            mod_rule_count,
         })
     }
 }
