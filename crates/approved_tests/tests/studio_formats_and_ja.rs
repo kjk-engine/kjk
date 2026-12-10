@@ -743,3 +743,52 @@ fn room_models_moved_and_turned() {
     }
     println!("{checked} rooms with animations moved and turned");
 }
+
+/// Room models of the KOTOR installs copied under another name
+/// (`fmt_odyssey::mdl::renamed`, finding 38 of the PR #767 review,
+/// proposed 2026-12-10, awaiting approval), on up to four rooms with
+/// animations of each install. Skipped for a game that is not installed.
+///
+/// The copy named `kjk_copy` has that name, and so does its root node.
+/// Every mesh that lay under the room's `a` node, the node a room's objects
+/// lie under, still lies under the copy's. Only the model's name used to
+/// change, so none of the copy's meshes counted as a room's objects. Each
+/// animation whose root was the model is still rooted at the model, and
+/// every other animation keeps its root.
+#[test]
+fn room_models_renamed() {
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::mdl::{Model, renamed};
+    let objects = |model: &ModelIr| -> Vec<bool> {
+        (model.meshes.iter())
+            .map(|mesh| model.in_room_object(mesh))
+            .collect()
+    };
+    let roots = |model: &ModelIr| -> Vec<Option<String>> {
+        (model.animations.iter())
+            .map(|animation| animation.root.clone())
+            .collect()
+    };
+    for game in [vfs::Game::Kotor1, vfs::Game::Kotor2] {
+        let Some(rooms) = animated_rooms(game, 4) else {
+            println!("{}: no install, skipped", game.key());
+            continue;
+        };
+        for (name, mdl, mdx) in rooms {
+            let before = ModelIr::from_model(&Model::parse(&mdl, &mdx).unwrap());
+            let copy = Model::parse(&renamed(&mdl, "kjk_copy").unwrap(), &mdx).unwrap();
+            assert_eq!(
+                (copy.name.as_str(), copy.root.name.as_str()),
+                ("kjk_copy", "kjk_copy")
+            );
+            let after = ModelIr::from_model(&copy);
+            assert_eq!(objects(&after), objects(&before), "{name}");
+            assert_eq!(roots(&after), roots(&before), "{name}");
+            let count = objects(&before).iter().filter(|&&object| object).count();
+            println!(
+                "{}: {name} renamed, {count} meshes of its objects",
+                game.key()
+            );
+        }
+    }
+}

@@ -1067,23 +1067,71 @@ pub fn unpack_quaternion(word: u32) -> [f32; 4] {
     [x, y, z, w]
 }
 
-/// A copy of the model file `mdl` under another name: the name in its
-/// header (32 bytes) is `name`, and nothing else changes. The level editor
-/// copies a room's model this way when it places the room somewhere new,
-/// since the room's walkmesh goes by the model's name. Refused when `name`
-/// does not fit the header or the file is too short to have one.
+/// A copy of the model file `mdl` under another name `name`. The level
+/// editor copies a room's model this way when it places the room somewhere
+/// new, since the room's walkmesh goes by the model's name.
+///
+/// Four names change. The first is the model's name in its header (32
+/// bytes). The second is the name of each node named as the model was,
+/// which is the root node. The third is the name of each node named as the
+/// model was with an `a` after it, the node a room's objects lie under
+/// (`ModelIr::in_room_object`). The fourth is the root's name of each
+/// animation (`root_name`) that named the model. The new node names are
+/// added at the end of the file, and the name table points at them. Only
+/// the header's name used to change, so the copy's meshes were no longer
+/// found under its `a` node, and its animations named a root it no longer
+/// had.
+///
+/// Refused when `name` does not fit the header, the file is too short to
+/// have one, or a name or an animation lies outside the file.
 pub fn renamed(mdl: &[u8], name: &str) -> Result<Vec<u8>, FormatError> {
-    if mdl.len() < DATA + 196 {
-        return Err(truncated(DATA + 196, mdl.len()));
-    }
     if name.len() >= 32 || !name.is_ascii() {
         return Err(unsupported(format!("{name:?} does not fit a model's name")));
     }
-    let mut copy = mdl.to_vec();
-    let field = &mut copy[DATA + 8..DATA + 40];
-    field.fill(0);
-    field[..name.len()].copy_from_slice(name.as_bytes());
-    Ok(copy)
+    let mut copy = Words::of(mdl)?;
+    let field = |copy: &Words, at: usize, len: usize| -> Result<String, FormatError> {
+        let range = copy.range(at, len)?;
+        let bytes = &copy.0[range];
+        let end = bytes.iter().position(|&byte| byte == 0).unwrap_or(len);
+        Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
+    };
+    let put_field = |copy: &mut Words, at: usize, text: &str| -> Result<(), FormatError> {
+        let range = copy.range(at, 32)?;
+        let bytes = &mut copy.0[range];
+        bytes.fill(0);
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        Ok(())
+    };
+    let old = field(&copy, 8, 32)?;
+    put_field(&mut copy, 8, name)?;
+    for animation in copy.animations()? {
+        if field(&copy, animation + 88, 32)?.eq_ignore_ascii_case(&old) {
+            put_field(&mut copy, animation + 88, name)?;
+        }
+    }
+    let (list, count) = (copy.offset(80 + 104)?, copy.offset(80 + 108)?);
+    // A model with no name of its own names no node after it.
+    let count = if old.is_empty() { 0 } else { count };
+    for i in 0..at_most(count, MOST_NAMES, "names")? {
+        let at = copy.offset(list + i * 4)?;
+        let len = (copy.0.len() - DATA).saturating_sub(at).min(64);
+        let node = field(&copy, at, len)?;
+        let new = if node.eq_ignore_ascii_case(&old) {
+            name.to_string()
+        } else if node.eq_ignore_ascii_case(&format!("{old}a")) {
+            format!("{name}a")
+        } else {
+            continue;
+        };
+        let end = copy.0.len() - DATA;
+        copy.0.extend_from_slice(new.as_bytes());
+        copy.0.push(0);
+        copy.put_u32(list + i * 4, end as u32)?;
+    }
+    // The file header's size of the model's data.
+    let size = (copy.0.len() - DATA) as u32;
+    copy.0[4..8].copy_from_slice(&size.to_le_bytes());
+    Ok(copy.0)
 }
 
 /// The most controllers of a node, nodes under a root and animations
@@ -1094,6 +1142,9 @@ pub fn renamed(mdl: &[u8], name: &str) -> Result<Vec<u8>, FormatError> {
 const MOST_CONTROLLERS: usize = 256;
 const MOST_CHILDREN: usize = 4096;
 const MOST_ANIMATIONS: usize = 1024;
+/// The most names in a model's name table that `renamed` reads. A node's
+/// number has 16 bits.
+const MOST_NAMES: usize = 65_536;
 
 /// `count`, refused when it is more than `most` of `what`.
 fn at_most(count: usize, most: usize, what: &str) -> Result<usize, FormatError> {
@@ -1196,15 +1247,19 @@ impl Words {
             .collect()
     }
 
-    /// The offsets of the root nodes of the model's animations. Refused
-    /// when the model claims more than `MOST_ANIMATIONS`.
-    fn animation_roots(&self) -> Result<Vec<usize>, FormatError> {
+    /// The offsets of the model's animations. Refused when the model claims
+    /// more than `MOST_ANIMATIONS`.
+    fn animations(&self) -> Result<Vec<usize>, FormatError> {
         let (list, count) = (self.offset(80 + 8)?, self.offset(80 + 12)?);
         (0..at_most(count, MOST_ANIMATIONS, "animations")?)
-            .map(|i| {
-                let animation = self.offset(list + i * 4)?;
-                self.offset(animation + 40)
-            })
+            .map(|i| self.offset(list + i * 4))
+            .collect()
+    }
+
+    /// The offsets of the root nodes of the model's animations.
+    fn animation_roots(&self) -> Result<Vec<usize>, FormatError> {
+        (self.animations()?.into_iter())
+            .map(|animation| self.offset(animation + 40))
             .collect()
     }
 
