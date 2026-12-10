@@ -94,7 +94,12 @@ pub fn build_test_profile(
                     game.key()
                 ));
             }
-            layers.extend(base.layers.iter().cloned());
+            layers.extend(
+                base.layers
+                    .iter()
+                    .filter(|layer| !layer_matches_mod_id(layer, &project.id))
+                    .cloned(),
+            );
             rules_override = base.rules_override.clone();
         }
         TestPlayMode::WithInstallOverrides => {
@@ -124,11 +129,9 @@ pub fn build_test_profile(
 
     for req_id in &project.requires_mods {
         let lower = req_id.to_ascii_lowercase();
-        let already_in_base = layers.iter().any(|l| {
-            l.enabled
-                && matches!(l.kind, LayerKind::ModFolder | LayerKind::KjkMod)
-                && l.name.eq_ignore_ascii_case(&lower)
-        });
+        let already_in_base = layers
+            .iter()
+            .any(|l| l.enabled && layer_matches_mod_id(l, &lower));
         if already_in_base {
             continue;
         }
@@ -199,27 +202,7 @@ pub fn find_required_mods(
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let id = if path.is_dir() {
-                let manifest_path = path.join("mod.toml");
-                std::fs::read_to_string(&manifest_path)
-                    .ok()
-                    .and_then(|text| ModManifest::from_toml(&text).ok())
-                    .map(|m| m.id)
-            } else if path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("kjkmod"))
-            {
-                record::ModSource::open(&path)
-                    .ok()
-                    .and_then(|src| src.read_file("mod.toml", 1024 * 1024).ok())
-                    .and_then(|bytes| String::from_utf8(bytes).ok())
-                    .and_then(|text| ModManifest::from_toml(&text).ok())
-                    .map(|m| m.id)
-            } else {
-                None
-            };
-            if let Some(id) = id {
+            if let Some(id) = read_layer_mod_id(&path) {
                 let lower = id.to_ascii_lowercase();
                 if wanted.contains(&lower) && !found.contains_key(&lower) {
                     found.insert(lower, path);
@@ -228,6 +211,43 @@ pub fn find_required_mods(
         }
     }
     found
+}
+
+fn read_layer_mod_id(path: &Path) -> Option<String> {
+    if path.is_dir() {
+        let manifest_path = path.join("mod.toml");
+        std::fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|text| ModManifest::from_toml(&text).ok())
+            .map(|m| m.id)
+    } else if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("kjkmod"))
+    {
+        record::ModSource::open(path)
+            .ok()
+            .and_then(|src| src.read_file("mod.toml", 1024 * 1024).ok())
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| ModManifest::from_toml(&text).ok())
+            .map(|m| m.id)
+    } else {
+        None
+    }
+}
+
+fn layer_matches_mod_id(layer: &ProfileLayer, mod_id: &str) -> bool {
+    if !matches!(layer.kind, LayerKind::ModFolder | LayerKind::KjkMod) {
+        return false;
+    }
+    if layer.name.eq_ignore_ascii_case(mod_id) {
+        return true;
+    }
+    layer
+        .path
+        .as_deref()
+        .and_then(read_layer_mod_id)
+        .is_some_and(|id| id.eq_ignore_ascii_case(mod_id))
 }
 
 /// Builds the CLI arguments for launching `kjk` in test-play mode with
@@ -247,7 +267,7 @@ pub fn test_play_args(
         args.push(bake.to_string_lossy().into_owned());
     }
     args.push("play".to_string());
-    args.push("--module".to_string());
+    args.push("--stage".to_string());
     args.push(module.to_string());
     if headless {
         args.push("--headless".to_string());

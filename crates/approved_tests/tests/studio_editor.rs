@@ -1164,34 +1164,49 @@ fn studio_round_trip() {
 #[test]
 fn studio_project_scripts() {
     let dir = temp_dir("scripts");
+    let ov_dir = dir.join("override");
+    let debug_dir = dir.join(".kjk-studio").join("debug");
+    std::fs::create_dir_all(&ov_dir).expect("mkdir override");
     std::fs::write(
-        dir.join("inc_helper.nss"),
+        ov_dir.join("inc_helper.nss"),
         "int HelperVal() { return 1; }\n",
     )
     .expect("write inc");
     std::fs::write(
-        dir.join("good_script.nss"),
+        ov_dir.join("good_script.nss"),
         "#include \"inc_helper\"\nvoid main() { int x = HelperVal(); }\n",
     )
     .expect("write good");
     std::fs::write(
-        dir.join("broken_lex.nss"),
+        ov_dir.join("broken_lex.nss"),
         "void main() { string s = \"unclosed string; }\n",
     )
     .expect("write broken");
 
     let catalog = sample_catalog();
-    let results = scripts::compile_all(&dir, &|_| None, &catalog);
+    let results = scripts::compile_all(&ov_dir, &debug_dir, None, &|_| None, &catalog);
     // Include file skipped; good script compiled; lexer error reported!
     assert_eq!(results.len(), 2);
     let good = results
         .iter()
         .find(|r| r.name == "good_script")
         .expect("good");
+    assert_eq!(
+        good.outcome.as_deref(),
+        Ok(debug_dir.join("good_script.ndb").as_path()),
+        "good_script writes .ndb to .kjk-studio/debug/"
+    );
     assert!(
-        good.outcome.is_ok(),
-        "good_script compiled: {:?}",
-        good.outcome
+        debug_dir.join("good_script.ndb").is_file(),
+        ".ndb written inside debug folder"
+    );
+    assert!(
+        !ov_dir.join("good_script.ncs").exists(),
+        ".ncs must not be written into override/"
+    );
+    assert!(
+        !ov_dir.join("good_script.ndb").exists(),
+        ".ndb must not be written into override/"
     );
     let broken = results
         .iter()
@@ -1201,6 +1216,26 @@ fn studio_project_scripts() {
         broken.outcome.is_err(),
         "lexer error must be reported as failed outcome (finding 32)"
     );
+
+    // Optional scratch .ncs folder writes bytecode there without polluting override/
+    let scratch_ncs = dir.join("scratch-ncs");
+    let with_ncs = scripts::compile_all(
+        &ov_dir,
+        &debug_dir,
+        Some(&scratch_ncs),
+        &|_| None,
+        &catalog,
+    );
+    let good_ncs = with_ncs
+        .iter()
+        .find(|r| r.name == "good_script")
+        .expect("good ncs");
+    assert_eq!(
+        good_ncs.outcome.as_deref(),
+        Ok(scratch_ncs.join("good_script.ncs").as_path())
+    );
+    assert!(scratch_ncs.join("good_script.ncs").is_file());
+    assert!(!ov_dir.join("good_script.ncs").exists());
 
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1989,10 +2024,44 @@ fn studio_mod_folder_round_trip_and_capabilities() {
     assert_eq!(reopened.area_file, project.area_file);
     assert_eq!(reopened.kinds, project.kinds);
 
-    // Export planner passes on small project and warns when kept bakes approach 64 MiB sync limit
+    // Export planner passes on small project and accounts for in-mod file symlinks
     let plan = plan_export(&project.folder).expect("plan export");
     assert!(plan.can_pack());
     assert!(plan.warnings.is_empty());
+
+    #[cfg(unix)]
+    {
+        let payload = vec![0xABu8; 4096];
+        let real_asset = project.folder.join("override").join("real_asset.bin");
+        let link_asset = project.folder.join("override").join("linked_asset.bin");
+        let studio_link = project.folder.join("override").join("studio_leak.toml");
+        std::fs::write(&real_asset, &payload).expect("write real asset");
+        std::os::unix::fs::symlink(&real_asset, &link_asset).expect("symlink in-mod file");
+        std::os::unix::fs::symlink(
+            project.folder.join(".kjk-studio").join("project.toml"),
+            &studio_link,
+        )
+        .expect("symlink editor-only file");
+
+        let sym_plan = plan_export(&project.folder).expect("plan export with file symlinks");
+        assert!(sym_plan.can_pack());
+        let linked = sym_plan
+            .entries
+            .iter()
+            .find(|e| e.rel_path == "override/linked_asset.bin")
+            .expect("in-mod file symlink must be included in ExportPlan");
+        assert_eq!(linked.bytes, payload.len() as u64);
+        assert!(
+            !sym_plan
+                .entries
+                .iter()
+                .any(|e| e.rel_path == "override/studio_leak.toml"),
+            "symlink to .kjk-studio/ must be skipped matching kjk mod pack"
+        );
+        let _ = std::fs::remove_file(&link_asset);
+        let _ = std::fs::remove_file(&studio_link);
+        let _ = std::fs::remove_file(&real_asset);
+    }
 
     // Simulate kept bakes > 64 MiB (using 3 x 22 MiB entries, each <= 32 MiB per-entry limit)
     let bake_dir = project.folder.join("bakes").join("danm13");
@@ -2111,11 +2180,112 @@ fn studio_ephemeral_test_play_profile_modes() {
     let saves = test_saves_folder(&project.id, env).expect("test saves folder");
     assert!(saves.ends_with("studio/test-saves/my-adventure"));
 
+    // BaseProfile mode strips any pre-existing layer matching project.id
+    // (by layer name or by mod.toml id) before appending project.folder last.
+    let installed_copy = root.join("installed-copy");
+    std::fs::create_dir_all(&installed_copy).expect("mkdir installed copy");
+    std::fs::write(installed_copy.join("mod.toml"), project.mod_toml())
+        .expect("write installed copy mod.toml");
+    let other_mod = root.join("other-mod");
+    std::fs::create_dir_all(&other_mod).expect("mkdir other mod");
+    let base_profile = vfs::profile::Profile {
+        schema_version: vfs::profile::Profile::SCHEMA_VERSION,
+        name: "k1cp-base".into(),
+        game: vfs::Game::from_key("k1").expect("k1"),
+        layers: vec![
+            vfs::profile::ProfileLayer {
+                name: "install".into(),
+                kind: vfs::profile::LayerKind::Install,
+                path: None,
+                namespace: None,
+                enabled: true,
+            },
+            vfs::profile::ProfileLayer {
+                name: "other-mod".into(),
+                kind: vfs::profile::LayerKind::ModFolder,
+                path: Some(other_mod.clone()),
+                namespace: None,
+                enabled: true,
+            },
+            vfs::profile::ProfileLayer {
+                name: "my-adventure".into(),
+                kind: vfs::profile::LayerKind::KjkMod,
+                path: Some(root.join("my-adventure.kjkmod")),
+                namespace: None,
+                enabled: true,
+            },
+            vfs::profile::ProfileLayer {
+                name: "custom-alias".into(),
+                kind: vfs::profile::LayerKind::ModFolder,
+                path: Some(installed_copy.clone()),
+                namespace: None,
+                enabled: true,
+            },
+        ],
+        rules_override: None,
+    };
+    project.test_play = TestPlayMode::BaseProfile("k1cp-base".into());
+    let based = build_test_profile(&project, Some(&base_profile), &req_map)
+        .expect("base profile test play");
+    assert!(
+        based.layers.iter().any(|l| l.name == "other-mod"),
+        "unrelated base profile layer kept"
+    );
+    assert!(
+        !based.layers.iter().any(|l| l.name == "custom-alias"),
+        "base profile layer whose mod.toml matches project.id must be stripped"
+    );
+    let self_layers: Vec<_> = based
+        .layers
+        .iter()
+        .filter(|l| l.name == "my-adventure")
+        .collect();
+    assert_eq!(
+        self_layers.len(),
+        1,
+        "project.id must appear only once in BaseProfile mode: {:?}",
+        based.layers
+    );
+    assert_eq!(
+        based.layers.last().and_then(|l| l.path.as_deref()),
+        Some(project.folder.as_path()),
+        "project.folder must be mounted last"
+    );
+
     // WithInstallOverrides mode turns override/ and Workshop back on
     project.test_play = TestPlayMode::WithInstallOverrides;
     let modded = build_test_profile(&project, None, &req_map).expect("with overrides");
     assert!(modded.uses_override());
     assert!(modded.uses_workshop());
+
+    // test_play_args emits --stage (not --module) matching kjk play CLI
+    let args = studio_core::launch::test_play_args(&prof_path, "ebo_m12aa", None, true);
+    assert_eq!(
+        args,
+        vec![
+            "--profile".to_string(),
+            prof_path.to_string_lossy().into_owned(),
+            "play".to_string(),
+            "--stage".to_string(),
+            "ebo_m12aa".to_string(),
+            "--headless".to_string(),
+        ]
+    );
+    let bake_dir = root.join("bake");
+    let bake_args =
+        studio_core::launch::test_play_args(&prof_path, "danm13", Some(&bake_dir), false);
+    assert_eq!(
+        bake_args,
+        vec![
+            "--profile".to_string(),
+            prof_path.to_string_lossy().into_owned(),
+            "--bake".to_string(),
+            bake_dir.to_string_lossy().into_owned(),
+            "play".to_string(),
+            "--stage".to_string(),
+            "danm13".to_string(),
+        ]
+    );
 
     let _ = std::fs::remove_dir_all(root);
 }

@@ -248,6 +248,29 @@ fn collect_entries(
                 visited.remove(&canon);
                 continue;
             }
+            if canon.is_file() {
+                let target_rel = canon
+                    .strip_prefix(root_canon)
+                    .ok()
+                    .map(|p| {
+                        p.components()
+                            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+                            .collect::<Vec<_>>()
+                            .join("/")
+                    })
+                    .unwrap_or_else(|| rel_lower.clone());
+                if vfs::not_part_of_mod(&target_rel) {
+                    continue;
+                }
+                let bytes = canon.metadata().map(|m| m.len()).unwrap_or(0);
+                let is_bake = rel_lower.starts_with("bakes/") || target_rel.starts_with("bakes/");
+                out.push(ExportEntry {
+                    rel_path: rel_lower,
+                    bytes,
+                    is_bake,
+                });
+                continue;
+            }
         }
         if file_type.is_dir() {
             let canon = path

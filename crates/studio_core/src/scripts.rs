@@ -1,11 +1,13 @@
-//! The project's own scripts: each `NAME.nss` at the top of the project's
-//! folder that has a body (`main` or `StartingConditional`) compiled to
-//! `NAME.ncs` beside it (`script_ncs::compile`), which the game then runs
-//! over the install's script of that name, as the folder is the highest
-//! layer of the install's files, and its debug notes to `NAME.ndb`
-//! (`script_ncs::compile::Debug`, which `kjk try-script --debug` reads).
-//! A file of functions alone is an include,
-//! read by the scripts that include it and compiled with them.
+//! The project's own scripts: each `NAME.nss` in `override/` that has a body
+//! (`main` or `StartingConditional`) is checked and compiled via
+//! `script_ncs::compile`.
+//!
+//! Under the mod-folder layout (plan sections 5.2 and 5.3), script sources
+//! stay in `override/`, compiled `.ncs` files are not stored in `override/`
+//! (the game compiles `.nss` on load in `RecordDB`), and debug notes are
+//! written to `.kjk-studio/debug/NAME.ndb` (`script_ncs::compile::Debug`,
+//! which `kjk try-script --debug` reads). A file of functions alone is an
+//! include, read by the scripts that include it and compiled with them.
 
 use std::path::{Path, PathBuf};
 
@@ -19,9 +21,9 @@ const NAME_LENGTH: usize = 16;
 pub struct Compiled {
     /// The script's name, lowercase, without `.nss`.
     pub name: String,
-    /// The `.ncs` written, or why there is none: a mistake with its file
-    /// and line, or a write that failed. A script that does not compile
-    /// keeps the `.ncs` it had.
+    /// The output written (`.ncs` when an output folder was supplied, else the
+    /// `.ndb` debug notes path), or why compilation failed: a mistake with its
+    /// file and line, or a write that failed.
     pub outcome: Result<PathBuf, String>,
 }
 
@@ -72,16 +74,23 @@ fn check_has_entry(name: &str, source: &[u8]) -> Result<bool, String> {
     }))
 }
 
-/// Compiles every script of `folder` that has a body, reporting lexer
+/// Compiles every script in `source_folder` that has a body, reporting lexer
 /// errors as failed outcomes instead of silently skipping them (finding 32).
-/// An include is read from the folder first, then from `install` (the
+/// An include is read from `source_folder` first, then from `install` (the
 /// game's own includes).
+///
+/// Debug notes (`.ndb`) are written to `debug_folder` (for Studio projects,
+/// `.kjk-studio/debug/`). Compiled `.ncs` bytecode is only written when
+/// `ncs_folder` is `Some(...)`, so compiling a Studio project never places
+/// `.ncs` or `.ndb` files inside `override/` (plan sections 5.2 and 5.3).
 pub fn compile_all(
-    folder: &Path,
+    source_folder: &Path,
+    debug_folder: &Path,
+    ncs_folder: Option<&Path>,
     install: &dyn Fn(&str) -> Option<Vec<u8>>,
     catalog: &Catalog,
 ) -> Vec<Compiled> {
-    let own = sources(folder);
+    let own = sources(source_folder);
     let read = |name: &str| {
         let name = name.to_ascii_lowercase();
         own.iter()
@@ -120,17 +129,15 @@ pub fn compile_all(
             script_ncs::compile::compile_debug(name, &source, &read, catalog)
                 .map_err(|error| error.to_string())
                 .and_then(|(ncs, debug)| {
-                    let notes = folder.join(format!("{name}.ndb"));
-                    let out = folder.join(format!("{name}.ncs"));
-                    let put = |path: &Path, bytes: &[u8]| {
-                        let fresh = path.with_extension("new");
-                        std::fs::write(&fresh, bytes)
-                            .and_then(|()| std::fs::rename(&fresh, path))
-                            .map_err(|error| format!("{}: {error}", path.display()))
-                    };
-                    put(&notes, debug.write().as_bytes())?;
-                    put(&out, &ncs.write())?;
-                    Ok(out)
+                    let notes = debug_folder.join(format!("{name}.ndb"));
+                    crate::project::write_atomic(&notes, debug.write().as_bytes())?;
+                    if let Some(out_dir) = ncs_folder {
+                        let out = out_dir.join(format!("{name}.ncs"));
+                        crate::project::write_atomic(&out, &ncs.write())?;
+                        Ok(out)
+                    } else {
+                        Ok(notes)
+                    }
                 })
         };
         compiled.push(Compiled {
