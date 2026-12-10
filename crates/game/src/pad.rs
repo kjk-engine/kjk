@@ -1896,6 +1896,15 @@ const DEFLECTED: Rumble = Rumble {
     weak: 0.3,
     seconds: 0.035,
 };
+/// A bolt sent back at its shooter by an aimed deflection (block and
+/// attack held, `Duel::aimed`), the skilled turn the game rewards: a
+/// sharper, brighter crack than a plain one (`DEFLECTED`), mostly the weak
+/// motor with a little weight, still well under a perfect block.
+const AIMED_DEFLECTED: Rumble = Rumble {
+    strong: 0.2,
+    weak: 0.5,
+    seconds: 0.06,
+};
 /// A blow the player's guard turns (a blade, a sword, a staff): a short
 /// clash with some weight and a crisp edge, the weak motor a little ahead.
 /// A hit taken is a long thud led by the strong motor (`taken`), so a block
@@ -1976,8 +1985,11 @@ pub(crate) fn ended(last: Option<u64>, shake: Rumble, now: u64) -> bool {
 struct FeltKept {
     /// Whose saber was out of the hand and whose power held, last frame.
     was_away: Option<(sim::SimId, bool, bool)>,
-    /// When the last turned bolt's zap was sent (sim ms).
+    /// When the last turned bolt's shake ends (sim ms).
     zapped: Option<u64>,
+    /// Whose block and attack were both held (an aimed deflection) last
+    /// frame.
+    aimed: Option<(sim::SimId, bool)>,
     /// When the last blocked blow's knock was sent (sim ms).
     blocked: Option<u64>,
     /// When the last hit's shake ends (sim ms) and its strength.
@@ -2031,6 +2043,13 @@ fn felt(
         .perfect_at
         .is_some_and(|(id, was)| id == me && perfect_at > was);
     kept.perfect_at = Some((me, perfect_at));
+    // Block and attack held: a bolt turned now is an aimed deflection, sent
+    // back at its shooter. Last frame's counts too, so a bolt met on the
+    // step they are let go is still the aimed one.
+    let aimed_now =
+        fighter.is_some_and(|fighter| fighter.saber.duel.aimed && fighter.saber.duel.block_held);
+    let aimed = aimed_now || kept.aimed.is_some_and(|(id, was)| id == me && was);
+    kept.aimed = Some((me, aimed_now));
     let landed = |event: &sim::combat::Event| {
         event.damage > 0
             && matches!(
@@ -2069,14 +2088,20 @@ fn felt(
                     hurt += event.damage as f32 / (f32::from(most.max(1)) * 100.0);
                 } else if event.result == sim::combat::Outcome::Deflected
                     && !turned
-                    && ended(kept.zapped, DEFLECTED, snapshot.time_ms)
+                    && kept.zapped.is_none_or(|until| snapshot.time_ms >= until)
                 {
-                    // A bolt turned: one zap at a time, so a burst turned at
-                    // once, or bolts turned on steps closer together than a
-                    // zap lasts, never add up in the motors.
-                    shakes.write(DEFLECTED);
+                    // A bolt turned: one shake at a time, so a burst turned
+                    // at once, or bolts turned on steps closer together than
+                    // a shake lasts, never add up in the motors. An aimed
+                    // deflection (not a wild one) cracks harder.
+                    let shake = if aimed && !event.wild {
+                        AIMED_DEFLECTED
+                    } else {
+                        DEFLECTED
+                    };
+                    shakes.write(shake);
                     turned = true;
-                    kept.zapped = Some(snapshot.time_ms);
+                    kept.zapped = Some(snapshot.time_ms + (shake.seconds * 1000.0).round() as u64);
                 } else if event.result == sim::combat::Outcome::Parried
                     && !blocked
                     && !perfect
@@ -2393,6 +2418,172 @@ fn perfected(
     *last = Some((me, now));
 }
 
+/// An energy shield coming up on the player: a soft swell, three light
+/// steps rising one after another (sim ms after it came up), each ending as
+/// the next begins.
+const SHIELD_UP: [(u64, Rumble); 3] = [
+    (
+        0,
+        Rumble {
+            strong: 0.0,
+            weak: 0.15,
+            seconds: 0.08,
+        },
+    ),
+    (
+        80,
+        Rumble {
+            strong: 0.05,
+            weak: 0.2,
+            seconds: 0.08,
+        },
+    ),
+    (
+        160,
+        Rumble {
+            strong: 0.1,
+            weak: 0.25,
+            seconds: 0.1,
+        },
+    ),
+];
+/// A hit the shield takes: a light shimmer, the weak motor alone, in place
+/// of a hit taken's thud (a hit it takes whole does the player no harm).
+const SHIELD_ABSORBED: Rumble = Rumble {
+    strong: 0.0,
+    weak: 0.2,
+    seconds: 0.05,
+};
+/// The shield failing (spent, or broken by a shield breaker): a short
+/// crackle that sputters out.
+const SHIELD_FAILED: [(u64, Rumble); 2] = [
+    (
+        0,
+        Rumble {
+            strong: 0.25,
+            weak: 0.35,
+            seconds: 0.06,
+        },
+    ),
+    (
+        60,
+        Rumble {
+            strong: 0.0,
+            weak: 0.2,
+            seconds: 0.08,
+        },
+    ),
+];
+/// The shield running out at its time: one soft fade, gentler than a
+/// failure, so the player knows it is gone.
+const SHIELD_EXPIRED: Rumble = Rumble {
+    strong: 0.0,
+    weak: 0.15,
+    seconds: 0.1,
+};
+
+/// What `shielded` keeps from frame to frame: whose shield it saw last and
+/// how it stood, and the steps of a swell or a sputter still to send (sim
+/// ms).
+#[derive(Default)]
+struct ShieldKept {
+    seen: Option<(sim::SimId, Option<sim::combat::items::Shielded>)>,
+    due: Vec<(u64, Rumble)>,
+    /// When the last shimmer ends (sim ms): hits taken closer together
+    /// than it lasts shimmer once, so they never add up in the motors.
+    shimmer_until: Option<u64>,
+}
+
+/// What the player's shield did between two frames, `was` and `now`, at
+/// sim ms `now_ms`: the shakes it asks for and when (sim ms).
+pub(crate) fn shield_shakes(
+    was: Option<sim::combat::items::Shielded>,
+    now: Option<sim::combat::items::Shielded>,
+    now_ms: u64,
+) -> Vec<(u64, Rumble)> {
+    let same = |a: &sim::combat::items::Shielded, b: &sim::combat::items::Shielded| {
+        (a.row, a.id, a.until) == (b.row, b.id, b.until)
+    };
+    let up = || {
+        SHIELD_UP
+            .iter()
+            .map(|(after, shake)| (now_ms + after, *shake))
+            .collect()
+    };
+    let failed = || {
+        SHIELD_FAILED
+            .iter()
+            .map(|(after, shake)| (now_ms + after, *shake))
+            .collect()
+    };
+    match (was, now) {
+        (None, Some(_)) => up(),
+        (Some(was), Some(now)) if !same(&was, &now) => up(),
+        (Some(was), Some(now)) if now.left < was.left => vec![(now_ms, SHIELD_ABSORBED)],
+        (Some(was), None) if now_ms >= was.until => vec![(now_ms, SHIELD_EXPIRED)],
+        (Some(_), None) => failed(),
+        _ => Vec::new(),
+    }
+}
+
+/// The player's own energy shield felt in the pad: a swell as it comes up,
+/// a shimmer for each hit it takes, a sputter as it fails, a soft fade as it
+/// runs out (`shield_shakes`). Nothing hums while it is up. The first frame
+/// a character is seen, and the first after the world's clock jumps (a
+/// loaded save, a new area), only note its shield, so one already up does
+/// not swell again.
+fn shielded(
+    presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
+    seat: Option<Res<crate::sim_host::OwnSeat>>,
+    mut kept: Local<ShieldKept>,
+    mut clock: Local<Option<u64>>,
+    mut shakes: MessageWriter<Rumble>,
+) {
+    let Some(presented) = presented else {
+        return;
+    };
+    let snapshot = presented.0.current();
+    if moved(&mut clock, snapshot.time_ms).is_none() {
+        *kept = ShieldKept::default();
+    }
+    let Some(me) = crate::cast::me(snapshot, seat.map_or(sim::Seat(0), |seat| seat.0)) else {
+        *kept = ShieldKept::default();
+        return;
+    };
+    let shield = (snapshot.entities.iter())
+        .find(|entity| entity.id == me)
+        .and_then(|entity| entity.fighter.as_ref())
+        .and_then(|fighter| fighter.pack.shield);
+    if let Some((id, was)) = kept.seen
+        && id == me
+    {
+        let asked = shield_shakes(was, shield, snapshot.time_ms);
+        let now = snapshot.time_ms;
+        if asked == [(now, SHIELD_ABSORBED)] {
+            // A shimmer goes out at once, beside any swell under way, once
+            // the last has ended.
+            if kept.shimmer_until.is_none_or(|until| now >= until) {
+                shakes.write(SHIELD_ABSORBED);
+                kept.shimmer_until = Some(now + (SHIELD_ABSORBED.seconds * 1000.0).round() as u64);
+            }
+        } else if !asked.is_empty() {
+            // A new swell or sputter replaces one still under way.
+            kept.due = asked;
+        }
+    } else {
+        kept.due.clear();
+    }
+    kept.seen = Some((me, shield));
+    let now = snapshot.time_ms;
+    kept.due.retain(|(at, shake)| {
+        let send = *at <= now;
+        if send {
+            shakes.write(*shake);
+        }
+        !send
+    });
+}
+
 /// Each pad as it connects, in the run's log: its name and maker, to tell
 /// from a report which device a player's buttons came from.
 fn connected(pads: Query<(Entity, &Gamepad, Option<&Name>), Added<Gamepad>>) {
@@ -2565,7 +2756,7 @@ impl Plugin for PadPlugin {
                     .after(Settled)
                     .after(crate::swallow::hold_up),
             )
-            .add_systems(Update, ((felt, fired, forced, perfected, injected, rumble).chain(), pad_names, connected, heard));
+            .add_systems(Update, ((felt, fired, forced, perfected, injected, shielded, rumble).chain(), pad_names, connected, heard));
         #[cfg(feature = "steam")]
         app.add_systems(Update, on_screen_keyboard.after(crate::ui_view::Stepped));
     }

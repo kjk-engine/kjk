@@ -14,6 +14,8 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("rumble deflections never stack", rumble_deflections_stack()),
         ("rumble hits taken never stack", rumble_hits_stack()),
         ("rumble blocks", rumble_blocks()),
+        ("rumble aimed deflections", rumble_aimed_deflections()),
+        ("rumble shields", rumble_shields()),
         ("camera chords", camera_chords()),
         ("pad crouch toggle", pad_crouch_toggle()),
         ("crouch press while running", crouch_press_while_running()),
@@ -2060,6 +2062,236 @@ fn rumble_blocks() -> Result<String, String> {
     )
 }
 
+/// Play's hit shakes (`felt`) as the player turns bolts on 16 ms steps:
+/// with block alone a turned bolt flicks (`DEFLECTED`); with block and
+/// attack held (an aimed deflection) it cracks (`AIMED_DEFLECTED`), also on
+/// the step they are let go; a wild turn while aiming still only flicks;
+/// and a stream of aimed turns never overlaps (each waits for the last).
+fn rumble_aimed_deflections() -> Result<String, String> {
+    use sim::combat::{Event, Location, Outcome};
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let shooter = sim::SimId(start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1);
+    let turned = |wild| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(shooter),
+        result: Outcome::Deflected,
+        location: Location::None,
+        damage: 0,
+        weapon: None,
+        at: None,
+        visual: None,
+        wild,
+    };
+    // Each step: block held, attack held with it, and the bolt turned
+    // (none, a held block's, or a wild one).
+    let mut steps: Vec<(&str, bool, bool, Option<bool>)> = vec![
+        ("settling", true, false, None),
+        ("blocked", true, false, Some(false)),
+        ("idle", true, false, None),
+        ("idle", true, false, None),
+        ("aimed", true, true, Some(false)),
+        ("idle", true, true, None),
+        ("idle", true, true, None),
+        ("idle", true, true, None),
+        ("wild while aiming", true, true, Some(true)),
+        ("idle", true, true, None),
+        ("idle", true, true, None),
+        ("let go as it is met", true, false, Some(false)),
+        ("idle", true, false, None),
+        ("idle", true, false, None),
+        ("idle", true, false, None),
+        ("idle", true, false, None),
+    ];
+    // Then a stream: an aimed turn on every step.
+    steps.extend(std::iter::repeat_n(("stream", true, true, Some(false)), 40));
+    let mut app = App::new();
+    app.add_message::<Rumble>()
+        .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+        .add_systems(Update, felt);
+    let mut player = me;
+    let mut log = Vec::new();
+    for (step, (name, block, attack, bolt)) in steps.iter().enumerate() {
+        let now = 1000 + step as u64 * 16;
+        if let Some(fighter) = player.fighter.as_mut() {
+            fighter.saber.duel.block_held = *block;
+            fighter.saber.duel.aimed = *attack;
+            if let Some(wild) = bolt {
+                fighter.record(turned(*wild));
+            }
+        }
+        let mut snapshot = start.clone();
+        snapshot.time_ms = now;
+        if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+            *own = player;
+        }
+        app.insert_resource(crate::sim_host::PresentedSnapshot(
+            sim::Presented::new(snapshot),
+            Vec::new(),
+        ));
+        app.update();
+        for shake in app.world_mut().resource_mut::<Messages<Rumble>>().drain() {
+            let kind = if shake == AIMED_DEFLECTED {
+                "crack"
+            } else if shake == DEFLECTED {
+                "flick"
+            } else {
+                "other"
+            };
+            log.push((now, *name, kind));
+        }
+    }
+    let opening: Vec<_> = log
+        .iter()
+        .filter(|(_, name, _)| *name != "stream")
+        .map(|(_, name, kind)| (*name, *kind))
+        .collect();
+    let stream: Vec<_> = log
+        .iter()
+        .filter(|(_, name, _)| *name == "stream")
+        .collect();
+    let lasts = (AIMED_DEFLECTED.seconds * 1000.0).round() as u64;
+    let overlaps = stream
+        .windows(2)
+        .filter(|pair| pair[1].0 - pair[0].0 < lasts)
+        .count();
+    let all_cracks = stream.iter().all(|(_, _, kind)| *kind == "crack");
+    check(
+        opening
+            == [
+                ("blocked", "flick"),
+                ("aimed", "crack"),
+                ("wild while aiming", "flick"),
+                ("let go as it is met", "crack"),
+            ]
+            && stream.len() > 5
+            && overlaps == 0
+            && all_cracks,
+        format!(
+            "{opening:?}; stream {} cracks, {overlaps} overlapping",
+            stream.len()
+        ),
+    )
+}
+
+/// Play's shield shakes (`shielded`) over the arena's snapshot on 16 ms
+/// steps, the player's energy shield coming up, taking hits, failing, and
+/// coming up again to run out: a swell of three rising steps as it comes
+/// up; a shimmer for a hit it takes, also during the swell, without cutting
+/// it; one shimmer for hits on two steps in a row; a crackle and a sputter
+/// as it fails; a soft fade as it runs out; nothing while it simply stays
+/// up; and nothing for a shield already up when the world's clock jumps (a
+/// loaded save) or when the player first comes into view.
+fn rumble_shields() -> Result<String, String> {
+    use sim::combat::items::Shielded;
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let mut app = App::new();
+    app.add_message::<Rumble>()
+        .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+        .add_systems(Update, shielded);
+    let mut player = me;
+    let mut log: Vec<(u64, &str)> = Vec::new();
+    let mut frame = |app: &mut App, now: u64, shield: Option<Shielded>| {
+        if let Some(fighter) = player.fighter.as_mut() {
+            fighter.pack.shield = shield;
+        }
+        let mut snapshot = start.clone();
+        snapshot.time_ms = now;
+        if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+            *own = player;
+        }
+        app.insert_resource(crate::sim_host::PresentedSnapshot(
+            sim::Presented::new(snapshot),
+            Vec::new(),
+        ));
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<Rumble>>()
+            .drain()
+            .map(|shake| {
+                if SHIELD_UP.iter().any(|(_, step)| *step == shake) {
+                    "swell"
+                } else if shake == SHIELD_ABSORBED {
+                    "shimmer"
+                } else if SHIELD_FAILED.iter().any(|(_, step)| *step == shake) {
+                    "sputter"
+                } else if shake == SHIELD_EXPIRED {
+                    "fade"
+                } else {
+                    "other"
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    // The shield: 20 points, up from 1100 ms until 3000 ms.
+    let first = Shielded::item(0, u16::MAX, 20, 3000);
+    let with = |left: u16| Shielded { left, ..first };
+    // Frames every 16 ms from `from` until before `to`, the shield as given.
+    let span = |from: u64, to: u64, shield: Option<Shielded>| {
+        (from..to).step_by(16).map(move |at| (at, shield))
+    };
+    let mut timeline: Vec<(u64, Option<Shielded>)> = Vec::new();
+    timeline.extend(span(1004, 1100, None));
+    // Up, a hit during its swell, then standing.
+    timeline.extend([
+        (1100, Some(with(20))),
+        (1116, Some(with(20))),
+        (1132, Some(with(16))),
+    ]);
+    timeline.extend(span(1148, 1400, Some(with(16))));
+    // Hits on two steps in a row, then one later.
+    timeline.extend([(1400, Some(with(12))), (1416, Some(with(9)))]);
+    timeline.extend(span(1432, 1600, Some(with(9))));
+    timeline.push((1600, Some(with(5))));
+    timeline.extend(span(1616, 1800, Some(with(5))));
+    // Spent before its end: it fails.
+    timeline.extend(span(1800, 2000, None));
+    // A second shield, up until 2400, runs out.
+    let second = Shielded::item(0, u16::MAX, 20, 2400);
+    timeline.extend(span(2000, 2400, Some(second)));
+    timeline.extend(span(2400, 2600, None));
+    for (at, shield) in timeline {
+        for kind in frame(&mut app, at, shield) {
+            log.push((at, kind));
+        }
+    }
+    // A loaded save with a shield up: the clock goes back, nothing shakes.
+    let mut after_load = Vec::new();
+    for step in 0..20u64 {
+        after_load.extend(frame(&mut app, 500 + step * 16, Some(with(20))));
+    }
+    let want: Vec<(u64, &str)> = vec![
+        (1100, "swell"),
+        (1132, "shimmer"),
+        (1180, "swell"),
+        (1260, "swell"),
+        (1400, "shimmer"),
+        (1600, "shimmer"),
+        (1800, "sputter"),
+        (1864, "sputter"),
+        (2000, "swell"),
+        (2080, "swell"),
+        (2160, "swell"),
+        (2400, "fade"),
+    ];
+    check(
+        log == want && after_load.is_empty(),
+        format!("{log:?}; after a load {after_load:?}"),
+    )
+}
+
 /// The shakes' strengths stay in order: a scratch is lighter than a heavy
 /// hit, which stays within the motors' range; a perfect block is the
 /// strongest of all; the interact tick is the lightest; a melee critical
@@ -2081,7 +2313,15 @@ fn rumble_strengths() -> Result<String, String> {
         PERFECT_BLOCK,
         INJECTED,
         DEFLECTED,
+        AIMED_DEFLECTED,
         BLOCKED,
+        SHIELD_ABSORBED,
+        SHIELD_EXPIRED,
+        SHIELD_UP[0].1,
+        SHIELD_UP[1].1,
+        SHIELD_UP[2].1,
+        SHIELD_FAILED[0].1,
+        SHIELD_FAILED[1].1,
     ];
     let in_range = all.iter().all(|shake| {
         (0.0..=1.0).contains(&shake.strong)
@@ -2106,6 +2346,23 @@ fn rumble_strengths() -> Result<String, String> {
             && SABER_THROWN.strong < SABER_CAUGHT.strong
             && total(&DEFLECTED) < total(&MELEE_CONTACT)
             && total(&DEFLECTED) < total(&BLOCKED)
+            && total(&DEFLECTED) < total(&AIMED_DEFLECTED)
+            && DEFLECTED.seconds < AIMED_DEFLECTED.seconds
+            && AIMED_DEFLECTED.weak > AIMED_DEFLECTED.strong
+            && total(&AIMED_DEFLECTED) < total(&PERFECT_BLOCK)
+            && total(&AIMED_DEFLECTED) < total(&MELEE_CRITICAL)
+            && total(&SHIELD_ABSORBED) < total(&scratch)
+            && SHIELD_ABSORBED.strong == 0.0
+            && total(&SHIELD_EXPIRED) < total(&SHIELD_FAILED[0].1)
+            && SHIELD_UP
+                .windows(2)
+                .all(|pair| total(&pair[0].1) < total(&pair[1].1))
+            && SHIELD_UP
+                .windows(2)
+                .all(|pair| pair[0].0 + (pair[0].1.seconds * 1000.0).round() as u64 <= pair[1].0)
+            && SHIELD_FAILED
+                .windows(2)
+                .all(|pair| pair[0].0 + (pair[0].1.seconds * 1000.0).round() as u64 <= pair[1].0)
             && DEFLECTED.seconds < BLOCKED.seconds
             && DEFLECTED.strong < BLOCKED.strong
             && PERFECT_BLOCK.seconds < heavy.seconds
