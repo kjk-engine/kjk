@@ -1,0 +1,2 @@
+# The sim's hash moves on purpose: why.
+sim = "TSL's ActionStartConversation clears the caller's actions when it is called, unless its fifteenth argument is TRUE"

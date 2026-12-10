@@ -1851,7 +1851,7 @@ impl Engine<'_> {
     /// cleared, and what it plays stops too, even a clip that outlasts its
     /// queued time. A loop played on until stopped is kept
     /// (`Acting::outlives_a_clear`).
-    fn clear_all(&mut self, who: ObjectId) {
+    pub(super) fn clear_all(&mut self, who: ObjectId) {
         if !self.state.uncommandable.contains(&who.0) {
             clear_queue(self.state, self.view, who);
             self.out.changes.push(Change::Clear { who });
