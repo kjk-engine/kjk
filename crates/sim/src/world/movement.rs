@@ -731,11 +731,7 @@ pub(super) fn move_actors(
         let own_body = object
             .and_then(|object| object.facts.as_ref())
             .and_then(|facts| facts.body.as_ref());
-        let appearance = own_body.map(|body| body.appearance).or_else(|| {
-            avatar
-                .and_then(|avatar| crate::persona::of(&personas.0, avatar.0))
-                .map(|persona| persona.appearance)
-        });
+        let appearance = super::appearance_of(object, avatar, &personas.0);
         let rates = || {
             if disguise.is_some() {
                 return disguise;
@@ -805,8 +801,10 @@ pub(super) fn move_actors(
         }
         // A droid that rolls or floats has no legs (`Library::legless`). Its
         // jump and crouch keys do nothing, so it never jumps, rolls, flips
-        // or runs along a wall. T3-M4 driven by its player is one.
-        if appearance.is_some_and(|appearance| legless(&level.0, appearance, rulebook)) {
+        // or runs along a wall. T3-M4 driven by its player is one. Its
+        // walks take no jump link (`walk::NoJump`).
+        let jumpless = appearance.is_some_and(|appearance| legless(&level.0, appearance, rulebook));
+        if jumpless {
             command.up = 0;
         }
         // KOTOR's stealth disables the run (`world::covert`) unless its
@@ -1022,7 +1020,9 @@ pub(super) fn move_actors(
                     scripts.state.actions.get(&id.0.0),
                     false,
                 );
-            let ways = walk::ThroughShut(&walled, waits);
+            let through = walk::ThroughShut(&walled, waits);
+            let no_jump = walk::NoJump(&through);
+            let ways: &dyn walk::Ways = if jumpless { &no_jump } else { &through };
             let ctx = walk::KotorStepCtx {
                 now_ms: clock.time_ms,
                 allow_reroute: true,
@@ -1033,7 +1033,7 @@ pub(super) fn move_actors(
                 walk::reset_replans();
             }
             let out = walk::kotor_step_at_with_rules(
-                &level.0, &player.0, walker, speed, clock.msec, run, space, &mets, &ways, ctx,
+                &level.0, &player.0, walker, speed, clock.msec, run, space, &mets, ways, ctx,
                 rulebook,
             );
             #[cfg(feature = "probes")]
@@ -1471,7 +1471,7 @@ pub(super) fn move_actors(
             };
             if scripted_move
                 && commanded
-                && !walk::crossing_link(&level.0, walker, &player.0)
+                && !walk::crossing_link(&level.0, walker, &player.0, rulebook)
                 && walker.stalls == 0
                 && walker.waypoint.is_some()
                 && math::flat_distance(before, player.0.origin) <= WALKED

@@ -671,6 +671,33 @@ pub trait Ways {
     fn waits_at_shut(&self) -> bool {
         false
     }
+    /// Whether the walk may take a jump link between floors. A body that
+    /// cannot jump is given `false` (`NoJump`). Drop links stay open to it.
+    fn jumps(&self) -> bool {
+        true
+    }
+}
+
+/// `ways` for a body that cannot jump, such as a droid that rolls or
+/// floats. Its walks are never routed over a jump link.
+pub struct NoJump<'a>(pub &'a dyn Ways);
+
+impl Ways for NoJump<'_> {
+    fn door(&self, index: u32) -> ObjectState {
+        self.0.door(index)
+    }
+    fn walls(&self, face: u32) -> bool {
+        self.0.walls(face)
+    }
+    fn leads_out(&self, body: Vec3) -> bool {
+        self.0.leads_out(body)
+    }
+    fn waits_at_shut(&self) -> bool {
+        self.0.waits_at_shut()
+    }
+    fn jumps(&self) -> bool {
+        false
+    }
 }
 
 /// `ways`, and whether the walk waits at a shut door: true for a script's
@@ -694,6 +721,9 @@ impl Ways for ThroughShut<'_> {
     }
     fn waits_at_shut(&self) -> bool {
         self.1
+    }
+    fn jumps(&self) -> bool {
+        self.0.jumps()
     }
 }
 
@@ -1375,9 +1405,6 @@ fn origin_at(feet: Vec3) -> Vec3 {
     [x, y, z - motion::SOLE_Z]
 }
 
-/// How near (units, seen from above) where a link leaves a walker jumps.
-const TAKE_OFF: f32 = rules::walking::route::TAKE_OFF;
-
 /// Whether a walker at `at` (its origin) stands on the floor a link leaves
 /// from at `leave` (an origin too): no more than `floor_below_m` over it
 /// and `floor_above_m` under it (`book`), as far as a character finds its
@@ -1392,11 +1419,21 @@ fn on_floor_of(at: Vec3, leave: Vec3, book: &rules::RuleBook) -> bool {
 
 /// The link a walker at `at` (its origin) crosses making for `corner`: one
 /// whose landing is `corner` (exactly: the walk makes for a link's landing
-/// only as `across_link` gives it), with where it leaves within
-/// `TAKE_OFF`. Its kind, and where it leaves (an origin). The walker may
-/// be in the air over it by now, so its height is not asked here.
-fn crossing(level: &Level, at: Vec3, corner: Vec3) -> Option<(collision::nav::LinkKind, Vec3)> {
+/// only as `across_link` gives it). The walker is within the rule book's
+/// `walking.route.take_off` of where the link leaves, or, seen from above,
+/// it is between the link's two ends along the link. A drop's walker walks
+/// on from where the link leaves to the floor's edge, and a jump's walker
+/// flies on toward the landing. Its kind, and where it leaves (an origin).
+/// The walker may be in the air over it by now, so its height is not asked
+/// here.
+fn crossing(
+    level: &Level,
+    at: Vec3,
+    corner: Vec3,
+    book: &rules::RuleBook,
+) -> Option<(collision::nav::LinkKind, Vec3)> {
     let nav = level.nav()?;
+    let take_off = book.walking.route.take_off;
     let same = |a: Vec3, b: Vec3| (0..3).all(|axis| a[axis].to_bits() == b[axis].to_bits());
     nav.links.iter().find_map(|link| {
         let ways = [(link.from, link.to), (link.to, link.from)];
@@ -1407,18 +1444,26 @@ fn crossing(level: &Level, at: Vec3, corner: Vec3) -> Option<(collision::nav::Li
         };
         ways.into_iter().take(take).find_map(|(leave, land)| {
             let leave = origin_at(leave);
-            (same(origin_at(land), corner) && math::flat_distance(leave, at) <= TAKE_OFF)
-                .then_some((link.kind, leave))
+            let near = math::flat_distance(leave, at) <= take_off;
+            let link_way = [corner[0] - leave[0], corner[1] - leave[1]];
+            let along = (at[0] - leave[0]) * link_way[0] + (at[1] - leave[1]) * link_way[1];
+            let between = along > 0.0 && along <= link_way[0].powi(2) + link_way[1].powi(2);
+            (same(origin_at(land), corner) && (near || between)).then_some((link.kind, leave))
         })
     })
 }
 
 /// Whether `walker` is crossing a link (a jump or a drop) from where
 /// `player` stands: the steps it takes then may go off the floor.
-pub fn crossing_link(level: &Level, walker: &Walker, player: &MotionState) -> bool {
+pub fn crossing_link(
+    level: &Level,
+    walker: &Walker,
+    player: &MotionState,
+    book: &rules::RuleBook,
+) -> bool {
     walker
         .waypoint
-        .is_some_and(|corner| crossing(level, player.origin, corner).is_some())
+        .is_some_and(|corner| crossing(level, player.origin, corner, book).is_some())
 }
 
 /// The command that runs `player` at `corner`, looking level at it.
@@ -1880,7 +1925,7 @@ impl Walker {
             now_ms,
             &|index| ways.door(index),
             &|face| ways.walls(face),
-            (true, ways.waits_at_shut()),
+            (true, ways.waits_at_shut(), ways.jumps()),
             collision::nav::NavProfile::Walkmesh,
             penalty,
             &blockers,
@@ -1916,7 +1961,7 @@ impl Walker {
             now_ms,
             &|index| ways.door(index),
             &|face| ways.walls(face),
-            (true, ways.waits_at_shut()),
+            (true, ways.waits_at_shut(), ways.jumps()),
             profile,
             book,
         )
@@ -1932,13 +1977,15 @@ impl Walker {
         now_ms: u64,
         ways: &dyn Ways,
     ) -> Command {
-        self.command_round(
+        self.command_round_profile_with_rules(
             level,
             player,
             now_ms,
             &|index| ways.door(index),
             &|face| ways.walls(face),
-            (false, false),
+            (false, false, ways.jumps()),
+            collision::nav::NavProfile::JaBox,
+            &rules::DEFAULTS,
         )
     }
 
@@ -1984,7 +2031,7 @@ impl Walker {
             now_ms,
             state,
             walled,
-            (waits, through_shut),
+            (waits, through_shut, true),
             profile,
             &rules::DEFAULTS,
         )
@@ -1998,7 +2045,7 @@ impl Walker {
         now_ms: u64,
         state: &dyn Fn(u32) -> ObjectState,
         walled: &dyn Fn(u32) -> bool,
-        (waits, through_shut): (bool, bool),
+        (waits, through_shut, jumps): (bool, bool, bool),
         profile: collision::nav::NavProfile,
         book: &rules::RuleBook,
     ) -> Command {
@@ -2008,7 +2055,7 @@ impl Walker {
             now_ms,
             state,
             walled,
-            (waits, through_shut),
+            (waits, through_shut, jumps),
             profile,
             0,
             &[],
@@ -2024,7 +2071,7 @@ impl Walker {
         now_ms: u64,
         state: &dyn Fn(u32) -> ObjectState,
         walled: &dyn Fn(u32) -> bool,
-        (waits, through_shut): (bool, bool),
+        (waits, through_shut, jumps): (bool, bool, bool),
         profile: collision::nav::NavProfile,
         blocker_penalty_mm: u32,
         blockers: &[collision::nav::BlockerDisk],
@@ -2039,7 +2086,16 @@ impl Walker {
         let flat = |corner: Vec3| math::flat_distance(corner, player.origin);
         let kotor_escalating = profile == collision::nav::NavProfile::Walkmesh && self.stage >= 1;
         let stalled = !kotor_escalating && now_ms >= self.since_ms + book.walking.route.stall_ms;
-        let reached = self.turns_at(player.origin, book);
+        // A walker crossing a link has reached the landing only once it
+        // stands within a step of the landing's height. A drop's walker on
+        // the lip of the floor above, already beside the landing, walks on
+        // and falls, rather than KOTOR's walker setting it down there.
+        let above_landing = |corner: Vec3| {
+            crossing(level, player.origin, corner, book).is_some()
+                && (player.origin[2] - corner[2]).abs() > motion::STEP_HEIGHT
+        };
+        let reached =
+            self.turns_at(player.origin, book) && !self.waypoint.is_some_and(above_landing);
         if reached && !self.rounding {
             self.stalls = 0;
         }
@@ -2054,7 +2110,7 @@ impl Walker {
             let _ = self.plan_avoid(
                 level,
                 player.origin,
-                (state, through_shut),
+                (state, through_shut, jumps),
                 walled,
                 stalled,
                 profile,
@@ -2080,11 +2136,23 @@ impl Walker {
             command.right = if self.stalls % 4 == 1 { 127 } else { -127 };
         }
         // A link's jump: from the ground where it leaves, as a player
-        // jumps (a drop's walker only walks off), and from the link's own
-        // floor (`on_floor_of`).
+        // jumps (a drop's walker only walks off), within a step of the
+        // height it leaves from and within `walking.route.take_off` of it.
+        // A walker that has just landed on a ledge above where the link
+        // leaves would still find that floor (`on_floor_of`) and jump
+        // again. A jump keeps the speed the body had on the ground, so a
+        // walker that comes to the link at a walk first runs at the landing.
+        // It jumps once it moves at `walking.route.run_up` of its run speed,
+        // or once it is no farther from the landing than the place the link
+        // leaves from.
         if player.ground.is_some()
-            && crossing(level, player.origin, corner).is_some_and(|(kind, leave)| {
-                kind == collision::nav::LinkKind::Jump && on_floor_of(player.origin, leave, book)
+            && crossing(level, player.origin, corner, book).is_some_and(|(kind, leave)| {
+                kind == collision::nav::LinkKind::Jump
+                    && (player.origin[2] - leave[2]).abs() <= motion::STEP_HEIGHT
+                    && math::flat_distance(leave, player.origin) <= book.walking.route.take_off
+                    && (math::flat_length(player.velocity)
+                        >= book.walking.route.run_up * player.run_speed
+                        || distance <= math::flat_distance(leave, corner))
             })
         {
             command.up = i8::MAX;
@@ -2097,7 +2165,7 @@ impl Walker {
         &mut self,
         level: &Level,
         at: Vec3,
-        (state, through_shut): (&dyn Fn(u32) -> ObjectState, bool),
+        (state, through_shut, jumps): (&dyn Fn(u32) -> ObjectState, bool, bool),
         walled: &dyn Fn(u32) -> bool,
         skip: bool,
         profile: collision::nav::NavProfile,
@@ -2177,7 +2245,7 @@ impl Walker {
                     level,
                     at,
                     (active_state, walled),
-                    skip,
+                    (skip, jumps),
                     profile,
                     (back, under),
                     book,
@@ -2188,7 +2256,7 @@ impl Walker {
                 level,
                 at,
                 (state, walled),
-                skip,
+                (skip, jumps),
                 profile,
                 (back, under),
                 book,
@@ -2207,12 +2275,12 @@ impl Walker {
         level: &Level,
         at: Vec3,
         (state, walled): (&dyn Fn(u32) -> ObjectState, &dyn Fn(u32) -> bool),
-        skip: bool,
+        (skip, jumps): (bool, bool),
         profile: collision::nav::NavProfile,
         (back, under): (Option<Vec3>, Option<Vec3>),
         book: &rules::RuleBook,
     ) -> bool {
-        let link = self.across_link(level, at, state, walled, skip, profile, book);
+        let link = self.across_link(level, at, (state, walled), (skip, jumps), profile, book);
         self.waypoint = link.or(back.filter(|_| under.is_none()));
         self.next = None;
         self.route_left_mm = 0;
@@ -2230,9 +2298,8 @@ impl Walker {
         &self,
         level: &Level,
         at: Vec3,
-        state: &dyn Fn(u32) -> ObjectState,
-        walled: &dyn Fn(u32) -> bool,
-        skip: bool,
+        (state, walled): (&dyn Fn(u32) -> ObjectState, &dyn Fn(u32) -> bool),
+        (skip, jumps): (bool, bool),
         profile: collision::nav::NavProfile,
         book: &rules::RuleBook,
     ) -> Option<Vec3> {
@@ -2246,7 +2313,7 @@ impl Walker {
         );
         let here = nav.island_at(soles(at), below, above)?;
         let there = nav.island_at(soles(self.goal), below, above)?;
-        let (leave, land) = nav.first_link(here, there)?;
+        let (leave, land) = nav.first_link(here, there, jumps)?;
         let (leave, land) = (origin_at(leave), origin_at(land));
         // Standing where the link leaves, on its floor (`on_floor_of`). A
         // walker under it, on a lower storey of the same island, walks up
@@ -2940,6 +3007,15 @@ pub fn kotor_step_at_with_rules(
         floor_above,
         collision::nav::NavProfile::Walkmesh,
     )?;
+    // KOTOR's walker keeps every step on the mesh, so it can neither jump nor
+    // walk off an edge. A walker on the floor a link leaves from, making for
+    // the link's landing, is moved by Jedi Academy's movement with the
+    // walker's own command (`Walker::command`), which presses jump.
+    if route.waypoint.is_some_and(|corner| {
+        crossing(level, at, corner, book).is_some_and(|(_, leave)| on_floor_of(at, leave, book))
+    }) {
+        return None;
+    }
     let stand = |bumped: Option<SimId>, door: Option<u32>, pass_through: bool| Stepped {
         origin: at,
         velocity: [0.0; 3],
@@ -3000,7 +3076,11 @@ pub fn kotor_step_at_with_rules(
         let has_static = route.plan_avoid(
             level,
             at,
-            (&|index| ways.door(index), ways.waits_at_shut()),
+            (
+                &|index| ways.door(index),
+                ways.waits_at_shut(),
+                ways.jumps(),
+            ),
             &|face| ways.walls(face),
             false,
             collision::nav::NavProfile::Walkmesh,
@@ -3203,7 +3283,11 @@ pub fn kotor_step_at_with_rules(
             let has_static = route.plan_avoid(
                 level,
                 at,
-                (&|index| ways.door(index), ways.waits_at_shut()),
+                (
+                    &|index| ways.door(index),
+                    ways.waits_at_shut(),
+                    ways.jumps(),
+                ),
                 &|face| ways.walls(face),
                 false,
                 collision::nav::NavProfile::Walkmesh,
@@ -3260,7 +3344,11 @@ pub fn kotor_step_at_with_rules(
             let has_route = route.plan_avoid(
                 level,
                 at,
-                (&|index| ways.door(index), ways.waits_at_shut()),
+                (
+                    &|index| ways.door(index),
+                    ways.waits_at_shut(),
+                    ways.jumps(),
+                ),
                 &|face| ways.walls(face),
                 false,
                 collision::nav::NavProfile::Walkmesh,
@@ -3451,7 +3539,11 @@ pub fn kotor_step_at_with_rules(
         let _ = route.plan_avoid(
             level,
             origin,
-            (&|index| ways.door(index), ways.waits_at_shut()),
+            (
+                &|index| ways.door(index),
+                ways.waits_at_shut(),
+                ways.jumps(),
+            ),
             &|face| ways.walls(face),
             false,
             collision::nav::NavProfile::Walkmesh,

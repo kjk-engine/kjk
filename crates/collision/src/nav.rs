@@ -1536,7 +1536,9 @@ impl NavMesh {
     /// island `to`, as a walker crosses it (`Link::crossed_from`): where it
     /// leaves and where it lands. The links are tried in their order, so
     /// every machine takes the same. `None` when no links lead there.
-    pub fn first_link(&self, from: u32, to: u32) -> Option<(Vec3, Vec3)> {
+    /// Without `jumps`, the walker cannot jump, and only drop links are
+    /// taken.
+    pub fn first_link(&self, from: u32, to: u32, jumps: bool) -> Option<(Vec3, Vec3)> {
         if from == to || self.links.is_empty() {
             return None;
         }
@@ -1548,6 +1550,7 @@ impl NavMesh {
         // end again, for every link and every island, gave the same
         // islands at many times the work.
         let ways: Vec<(u32, u32, Vec3, Vec3)> = (self.links.iter())
+            .filter(|link| jumps || link.kind != LinkKind::Jump)
             .flat_map(|link| {
                 let ends = link.islands(self);
                 let there = ends.map(|(start, end)| (start, end, link.from, link.to));

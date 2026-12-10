@@ -185,13 +185,17 @@ fn route_to(
     (level, doors): (&Level, &dyn walk::Ways),
     book: &rules::RuleBook,
 ) -> Command {
-    let step = mind.walk_to(goal, 1.0).command(level, ps, now, doors);
+    let step = mind
+        .walk_to(goal, 1.0)
+        .command_with_rules(level, ps, now, doors, book);
     let looks = math::short_to_degrees(step.angles[1].wrapping_add(ps.view_offset[1]));
     let (pitch, yaw) = mind::turned(ps, (0.0, looks), book.ai.tempo.turn_rate, msec);
     let (forward, right) = walk::rebased(ps, &step, yaw);
     Command {
         forward,
         right,
+        // A link's jump (`walk::crossing_link`).
+        up: step.up,
         ..mind::looking(ps, pitch, yaw)
     }
 }

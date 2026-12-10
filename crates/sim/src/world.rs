@@ -769,6 +769,35 @@ fn legless(level: &Level, appearance: u16, book: &rules::RuleBook) -> bool {
     (level.scripts()).is_some_and(|library| library.legless_with_rules(appearance, book))
 }
 
+/// The `appearance.2da` row of a body: its object's own body's, else the
+/// persona of the seat that plays it.
+fn appearance_of(
+    object: Option<&Object>,
+    avatar: Option<&Avatar>,
+    personas: &[crate::persona::Persona],
+) -> Option<u16> {
+    (object.and_then(|object| object.facts.as_ref()))
+        .and_then(|facts| facts.body.as_ref())
+        .map(|body| body.appearance)
+        .or_else(|| {
+            avatar
+                .and_then(|avatar| crate::persona::of(personas, avatar.0))
+                .map(|persona| persona.appearance)
+        })
+}
+
+/// Whether the body of `object`, or of the seat `avatar` plays, has no
+/// legs to jump with (`legless`). Its walks take no jump link
+/// (`walk::NoJump`).
+fn jumpless(
+    level: &Level,
+    (object, avatar): (Option<&Object>, Option<&Avatar>),
+    personas: &[crate::persona::Persona],
+    book: &rules::RuleBook,
+) -> bool {
+    appearance_of(object, avatar, personas).is_some_and(|row| legless(level, row, book))
+}
+
 /// The walk and run (m/s) a body disguised as `appearance.2da` row
 /// `appearance` moves at: the row's `creaturespeed.2da` rates, its walk the
 /// row's `driveanimwalk` while its player drives it (`driven`, as a body's

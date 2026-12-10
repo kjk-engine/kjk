@@ -553,7 +553,15 @@ to.
 A character takes a link only where no way leads on foot, so every walk
 that works today is the same with links. It walks to where the link
 leaves, then jumps toward where it lands (a drop's walker walks off the
-edge), and plans on from where it lands (`sim::walk`). The project keeps
+edge), and plans on from where it lands (`sim::walk`).
+
+A character that walks up to a jump link first runs toward the landing,
+because a jump keeps the speed the character had on the ground. It jumps
+once it moves at 0.9 times its run speed, or once it is as near the
+landing as the point the link leaves from. A character that a script tells to
+walk, or that follows a walking leader, also runs while it crosses a
+link. A droid that rolls or floats has no legs, so it never takes a jump
+link. It still takes drop links. The project keeps
 its links in `kjk-area.toml` as `[[link]]` tables, each with its `kind`
 (`jump` or `drop`), `from` and `to`. Play, scripted moves, followers and
 fighters chasing a foe all use them. `kjk --project NAME collision walk

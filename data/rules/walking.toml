@@ -46,8 +46,19 @@ see = "sim::walk::Walker::command"
 name = "Link Take-off"
 value = 24.0
 unit = "units"
-range = [1.0, 128.0]
-summary = "A character crossing a level editor project's link between floors jumps once it stands within {walking.route.take_off:m} of where the link leaves, seen from above."
+range = [12.0, 128.0]
+summary = "A character crossing a level editor project's link between floors jumps only within {walking.route.take_off:m} of where the link leaves, seen from above."
+detail = "The lowest value is 12 units, the distance at which a character has reached a corner of its path. A smaller value would turn the character toward the landing before it is close enough to jump."
+source = "ours"
+see = "sim::walk::Walker::command"
+
+[route.run_up]
+name = "Link Run-up"
+value = 0.9
+unit = "×"
+range = [0.0, 1.0]
+summary = "A character crossing a level editor project's jump link first runs toward the landing, because a jump keeps the speed the character had on the ground. It jumps once it moves at {walking.route.run_up:bare} times its run speed, or once it is as near the landing as the point the link leaves from."
+detail = "The level editor checks a jump link's length at the full run speed. A character that jumps at its walk falls short of a gap 2 m wide."
 source = "ours"
 see = "sim::walk::Walker::command"
 

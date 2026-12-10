@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `3d06eefc1acda963`.
+Edition `e585960ab5d06e48`.
 
 ## Contents
 
@@ -11925,7 +11925,17 @@ A character within 0.3 meters of a corner of its path has reached that corner.
 
 <a id="walking-route-take-off"></a>**Link Take-off** = **0.61 meters** (`24 units`) · `walking.route.take_off`
 
-A character crossing a level editor project's link between floors jumps once it stands within 0.61 meters of where the link leaves, seen from above.
+A character crossing a level editor project's link between floors jumps only within 0.61 meters of where the link leaves, seen from above.
+
+The lowest value is 12 units, the distance at which a character has reached a corner of its path. A smaller value would turn the character toward the landing before it is close enough to jump.
+
+<sub>Source: ours. Code: `sim::walk::Walker::command`.</sub>
+
+<a id="walking-route-run-up"></a>**Link Run-up** = **×0.9** · `walking.route.run_up`
+
+A character crossing a level editor project's jump link first runs toward the landing, because a jump keeps the speed the character had on the ground. It jumps once it moves at 0.9 times its run speed, or once it is as near the landing as the point the link leaves from.
+
+The level editor checks a jump link's length at the full run speed. A character that jumps at its walk falls short of a gap 2 m wide.
 
 <sub>Source: ours. Code: `sim::walk::Walker::command`.</sub>
 

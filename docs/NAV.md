@@ -97,7 +97,11 @@ level editor project's links between floors (`collision::nav::Link`,
 `docs/LEVEL-EDIT.md`): where no way leads on foot, the walker routes to
 where the first link of a way leaves (`NavMesh::first_link`, over the
 islands the links join), then makes for where it lands, pressing jump
-from the ground for a jump link and walking off the edge for a drop. A
+from the ground for a jump link and walking off the edge for a drop.
+KOTOR's walker keeps every step on the mesh, so while a body crosses a
+link (`walk::crossing_link`) Jedi Academy's movement moves it with the
+walker's own command. A body with no legs (`world::legless`) is given no
+jump link (`walk::NoJump`). A
 mesh without links keeps no link and writes and digests as before, and a
 walk on foot plans as before. After a stall, a body
 standing in its way (`Walker::around`, the others' origins) is gone

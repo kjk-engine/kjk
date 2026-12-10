@@ -1401,6 +1401,10 @@ impl crate::walk::Ways for KeptIn<'_> {
                 .iter()
                 .any(|&index| self.level.at_door(index, body))
     }
+
+    fn jumps(&self) -> bool {
+        self.ways.jumps()
+    }
 }
 
 /// What of the player's own cancels a walk besides moving and jumping: an

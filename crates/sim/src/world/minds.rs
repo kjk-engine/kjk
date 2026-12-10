@@ -317,13 +317,14 @@ pub(super) fn think(
         ResMut<super::scripts::WeaponSwaps>,
         ResMut<super::scripts::MoveMeter>,
     ),
-    (talking, world_held, made_walls, rules, rulebook, hooks): (
+    (talking, world_held, made_walls, rules, rulebook, hooks, personas): (
         Res<super::Talking>,
         Res<super::scene::Held>,
         Res<super::MadeFaces>,
         Res<super::Rules>,
         Res<super::RuleBookRes>,
         Res<crate::hooks::Hooks>,
+        Res<super::Personas>,
     ),
     (objects, placed, bolts): (
         Query<&Object>,
@@ -631,7 +632,7 @@ pub(super) fn think(
         })
         .collect();
     players.sort_by_key(|(id, ..)| id.0);
-    for (id, _, _, _, player, mut fighting) in players {
+    for (id, avatar, _, _, player, mut fighting) in players {
         // Back in its player's hands: what it was doing unmanned is over.
         if fighting.0.mind.task != Task::Idle {
             fighting.0.mind.task = Task::Idle;
@@ -651,7 +652,14 @@ pub(super) fn think(
         }
         let waits =
             crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), false);
-        let ways = crate::walk::ThroughShut(&party_ways, waits);
+        let through = crate::walk::ThroughShut(&party_ways, waits);
+        let no_jump = crate::walk::NoJump(&through);
+        let ways: &dyn crate::walk::Ways =
+            if super::jumpless(&level.0, (None, avatar), &personas.0, rulebook) {
+                &no_jump
+            } else {
+                &through
+            };
         let player_avoid: Vec<crate::walk::AvoidBody> = avoid_raw
             .iter()
             .map(|&(who, at, space, still, _)| crate::walk::AvoidBody {
@@ -667,7 +675,7 @@ pub(super) fn think(
             &player.0,
             goal,
             now,
-            &ways,
+            ways,
             id.0,
             &player_avoid,
             rulebook,
@@ -934,12 +942,20 @@ pub(super) fn think(
             && crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), true);
         // The doors as this mind's walks may meet them: a party member's
         // shut while the world is held (S4), unless a companion is following
-        // a scripted `ActionMoveToObject` or `ActionOpenDoor`.
-        let opening: &dyn crate::walk::Ways = if in_party && !opens_held {
+        // a scripted `ActionMoveToObject` or `ActionOpenDoor`. A body with
+        // no legs takes no jump link (`walk::NoJump`).
+        let doors_met: &dyn crate::walk::Ways = if in_party && !opens_held {
             &party_ways
         } else {
             &door_ways
         };
+        let no_jump = crate::walk::NoJump(doors_met);
+        let opening: &dyn crate::walk::Ways =
+            if super::jumpless(&level.0, (object, avatar), &personas.0, rulebook) {
+                &no_jump
+            } else {
+                doors_met
+            };
         let in_hand = held_with_rules(&me, fighter, rulebook);
         let gun_target = rules.0.paced_enemies()
             && target.is_some_and(|entry| matches!(entry.arms, pace::Arms::Gun { .. }));
@@ -1547,10 +1563,14 @@ pub(super) fn think(
                 };
                 match goal.filter(|_| !scripts.state.party.solo) {
                     Some(goal) if keeps_pace(goal) => {
-                        let mut command = mind
-                            .walk_to(goal, moved)
-                            .command_with_rules(&level.0, ps, now, opening, rulebook);
-                        command.walk_with_rules(rulebook);
+                        let walker = mind.walk_to(goal, moved);
+                        let mut command =
+                            walker.command_with_rules(&level.0, ps, now, opening, rulebook);
+                        // A jump keeps its run-up's speed, and a jump link's
+                        // length is checked at the run.
+                        if !crate::walk::crossing_link(&level.0, walker, ps, rulebook) {
+                            command.walk_with_rules(rulebook);
+                        }
                         command
                     }
                     Some(goal) => mind
@@ -2140,11 +2160,23 @@ fn scripted_walk(
         walker.command_walkmesh_avoid_with_rules(level, ps, now, state, me, avoid_bodies, book)
     };
     // A script's move without its run flag walks, as in KOTOR
-    // (`ActionMoveToObject(.., FALSE)`, `ActionRandomWalk`).
-    if !goal.run {
+    // (`ActionMoveToObject(.., FALSE)`, `ActionRandomWalk`). It runs while
+    // it crosses a link, because a jump keeps its run-up's speed.
+    if !goal.run && !crate::walk::crossing_link(level, walker, ps, book) {
         command.walk_with_rules(book);
     }
     command
+}
+
+/// Whether the walk of `mind` crosses a link from where `ps` stands
+/// (`walk::crossing_link`).
+fn crossing_link(
+    mind: &Mind,
+    level: &super::Level,
+    ps: &MotionState,
+    book: &rules::RuleBook,
+) -> bool {
+    (mind.walker.as_ref()).is_some_and(|walker| crate::walk::crossing_link(level, walker, ps, book))
 }
 
 /// Whether `leader` walks (moving, slower than `FOLLOW_WALK_SHARE` of the
@@ -3311,6 +3343,8 @@ fn shoot(
     let mut command = Command {
         forward,
         right,
+        // A link's jump (`walk::crossing_link`).
+        up: step.map_or(0, |step| step.up),
         ..mind::looking(ps, pitch, yaw)
     };
     let walking_in = apart > gun.reach && troop.spot.is_none();
@@ -3626,8 +3660,8 @@ fn fight(
         let (way, reaction) = mind
             .pace
             .decide_with_rules(&sight, now, &mut dice, &clear, book);
-        let (forward, right) = match way {
-            Way::Hold => (0, 0),
+        let (forward, right, up) = match way {
+            Way::Hold => (0, 0, 0),
             Way::Advance | Way::Retreat => {
                 // A charge runs straight at its target.
                 let near_spot =
@@ -3644,9 +3678,10 @@ fn fight(
                 };
                 let (forward, right) = crate::walk::rebased(ps, &step, yaw);
                 if way == Way::Retreat {
-                    (forward.saturating_neg(), right.saturating_neg())
+                    (forward.saturating_neg(), right.saturating_neg(), 0)
                 } else {
-                    (forward, right)
+                    // A link's jump (`walk::crossing_link`).
+                    (forward, right, step.up)
                 }
             }
         };
@@ -3657,11 +3692,23 @@ fn fight(
         let keys = pace::Keys {
             forward,
             right,
+            up,
             ..pace::Keys::default()
         };
         let turn = mind::turn(face.1, ps.view[1]);
+        // Crossing a link, its keys go off the floor's edge.
+        let crossing = crossing_link(mind, level, ps, book);
+        let clear_or_crossing = |forward: i8, right: i8| crossing || clear(forward, right);
         mind.pace.finish_with_rules(
-            keys, &sight, reaction, now, &mut dice, &clear, turn, from_foe, book,
+            keys,
+            &sight,
+            reaction,
+            now,
+            &mut dice,
+            &clear_or_crossing,
+            turn,
+            from_foe,
+            book,
         );
     }
     let keys = mind.pace.keys;
@@ -3670,7 +3717,8 @@ fn fight(
         right: keys.right,
         ..mind::looking(ps, pitch, yaw)
     };
-    if keys.walk {
+    // A jump keeps its run-up's speed, so it runs while it crosses a link.
+    if keys.walk && !crossing_link(mind, level, ps, book) {
         command.walk_with_rules(book);
     }
     // Jump counts as pressed from `movement.keys.jump_axis`, a crouch at any

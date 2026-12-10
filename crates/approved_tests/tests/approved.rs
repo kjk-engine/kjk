@@ -12601,7 +12601,8 @@ fn level_edit_turned_rooms() {
 /// A project's links between floors (`docs/LEVEL-EDIT.md`, "Links between
 /// floors"; `docs/NAV.md`): the navigation mesh takes a link only between
 /// floors it does not join, finds the first link of a way between islands
-/// (a jump either way, a drop down only), routes on foot as it did, and
+/// (a jump either way, a drop down only, and for a walker that cannot jump
+/// a drop alone), routes on foot as it did, and
 /// writes a mesh without links as before; a jump or a drop is checked as
 /// the containment audit moves a player; a project's area file keeps its
 /// links. No installs.
@@ -12639,23 +12640,33 @@ fn level_edit_nav_links() {
     let ground = nav.island_at([0.0, 0.0, 0.0], 0.5, 0.5).unwrap();
     let top = nav.island_at([8.0, 0.0, 1.0], 0.5, 0.5).unwrap();
     assert_eq!(
-        nav.first_link(ground, top),
+        nav.first_link(ground, top, true),
         Some(([4.5, 0.0, 0.0], [7.0, 0.0, 1.0]))
     );
     assert_eq!(
-        nav.first_link(top, ground),
+        nav.first_link(top, ground, true),
         Some(([7.0, 0.0, 1.0], [4.5, 0.0, 0.0])),
         "a jump goes back the other way"
     );
-    assert_eq!(nav.first_link(ground, ground), None);
+    assert_eq!(nav.first_link(ground, ground, true), None);
+    for (from, to) in [(ground, top), (top, ground)] {
+        assert_eq!(
+            nav.first_link(from, to, false),
+            None,
+            "a walker that cannot jump takes no jump link either way"
+        );
+    }
     let mut dropping = plain.clone();
     dropping.add_links(&[(LinkKind::Drop, [7.0, 0.0, 1.0], [4.5, 0.0, 0.0])]);
+    for jumps in [true, false] {
+        assert_eq!(
+            dropping.first_link(top, ground, jumps),
+            Some(([7.0, 0.0, 1.0], [4.5, 0.0, 0.0])),
+            "a drop is open to every walker"
+        );
+    }
     assert_eq!(
-        dropping.first_link(top, ground),
-        Some(([7.0, 0.0, 1.0], [4.5, 0.0, 0.0]))
-    );
-    assert_eq!(
-        dropping.first_link(ground, top),
+        dropping.first_link(ground, top, true),
         None,
         "a drop goes down only"
     );
@@ -12736,6 +12747,192 @@ fn level_edit_nav_links() {
     let text = area.write();
     assert!(text.contains("kind = \"drop\""), "{text}");
     assert_eq!(KjkArea::parse(&text).unwrap(), area);
+
+    // A link's take-off distance is never below the distance at which a
+    // walker has reached a corner. A walker then never turns toward the
+    // landing before it is close enough to jump.
+    let take_off = |units: f32| {
+        rules::RuleBook::defaults().apply_toml(&format!("walking.route.take_off = {units:.1}"))
+    };
+    assert!(take_off(sim::walk::REACHED - 1.0).is_err());
+    assert!(take_off(sim::walk::REACHED).is_ok());
+}
+
+/// A script's move over a project's links between floors
+/// (`docs/LEVEL-EDIT.md`, "Links between floors"). A creature that KOTOR's
+/// walker moves at a walk is sent to a goal on another floor. It jumps onto
+/// a ledge 0.6 m high by a jump link. It walks off the ledge by a drop link
+/// and falls, and is never set down on the floor below in one step. It jumps
+/// a gap 2 m wide by a jump link, which it clears only because it runs up to
+/// the jump instead of jumping at its walk. With no link, it stays on its
+/// own floor. Two runs of the same jump end in the same snapshot. No
+/// installs.
+#[test]
+fn script_move_crosses_links() {
+    use collision::nav::{LinkKind, NavMesh};
+    use sim::module::{Body, ObjectKind, Placement};
+
+    const STEP_MS: u32 = 8;
+    const RUN_MS: u32 = 10_000;
+    const LEDGE: f32 = 0.6;
+    // The near floor runs from x = -8 m to 0 at height 0. The far floor runs
+    // from `far.0` to `far.1` at height `rise`. A pit 3 m deep lies under
+    // any gap between them. The creature walks from `start` to `goal` (its
+    // feet, metres). It returns the last snapshot, the creature's feet, and
+    // the most its feet went down in one step (metres).
+    let run = |(far, rise): ((f32, f32), f32),
+               link: Option<(LinkKind, [f32; 3], [f32; 3])>,
+               (start, goal): ([f32; 3], [f32; 3])| {
+        let solid = collision::Tag::level(collision::Contents::SOLID, 1);
+        let mut builder = collision::LevelBuilder::new();
+        builder.aabb([-8.0, -3.0, -1.0], [0.0, 3.0, 0.0], solid);
+        builder.aabb([far.0, -3.0, -1.0], [far.1, 3.0, rise], solid);
+        builder.aabb([-8.0, -3.0, -4.0], [far.1, 3.0, -3.0], solid);
+        let square = |(x0, x1): (f32, f32), z: f32| {
+            [
+                [[x0, -3.0, z], [x1, -3.0, z], [x1, 3.0, z]],
+                [[x0, -3.0, z], [x1, 3.0, z], [x0, 3.0, z]],
+            ]
+        };
+        let tops: Vec<[[f32; 3]; 3]> = square((-8.0, 0.0), 0.0)
+            .into_iter()
+            .chain(square(far, rise))
+            .collect();
+        let mut nav = NavMesh::build(&tops, sim::walk::CLEARANCE * collision::UNIT);
+        if let Some(link) = link {
+            assert!(
+                nav.add_links(&[link]).is_empty(),
+                "the link joins the floors"
+            );
+        }
+        let ground = sim::determinism::proving_ground();
+        let mut module = (**ground.module().expect("the proving ground's module")).clone();
+        module.entry.position = [-7.0, 2.5, 0.0];
+        let Placement::Own(mut creature) = module.placements[0].clone() else {
+            panic!("the proving ground's first placement is its own");
+        };
+        creature.kind = ObjectKind::Creature;
+        creature.tag = "walker".into();
+        creature.opens = sim::module::Opens::Never;
+        creature.position = start;
+        creature.sheet = Some(sim::combat::Sheet {
+            faction: sim::combat::sheet::factions::PLAYER,
+            ..sim::combat::Sheet::dev_soldier()
+        });
+        creature.body = Some(Body {
+            appearance: 0,
+            size: 3,
+            movement: 4,
+            walk_mps: 1.75,
+            run_mps: 4.0,
+            head_arc_h: 0.0,
+            bag: 0,
+            destroy_ms: 0,
+            fade_ms: None,
+            bulk: None,
+        });
+        module.placements = vec![Placement::Own(creature)];
+        let level = sim::Level::new(
+            "links",
+            std::sync::Arc::new(builder.build()),
+            std::sync::Arc::new(sim::motion::AnimTable::stand_in()),
+        )
+        .with_module(module)
+        .with_nav(nav);
+        let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level).expect("a world");
+        let mut last = world.snapshot();
+        let walker = (last.entities.iter())
+            .find(|entity| matches!(entity.kind, sim::Kind::Object(ObjectKind::Creature, _)))
+            .expect("the creature")
+            .id
+            .0;
+        let unit = collision::UNIT;
+        let point = [
+            goal[0] / unit,
+            goal[1] / unit,
+            goal[2] / unit - sim::motion::SOLE_Z,
+        ];
+        let origin = |snapshot: &sim::Snapshot| {
+            (snapshot.entities.iter())
+                .find(|entity| entity.id.0 == walker)
+                .and_then(|entity| entity.player)
+                .expect("the creature's body")
+                .origin
+        };
+        let mut steepest: f32 = 0.0;
+        for _ in 0..RUN_MS / STEP_MS {
+            let mut state = world.script_state().clone();
+            state.goals.insert(
+                walker,
+                sim::script::actions::Goal {
+                    point,
+                    range: sim::walk::REACHED,
+                    run: false,
+                },
+            );
+            world.set_script_state(state);
+            let before = origin(&last)[2];
+            last = sim::step(
+                &mut world,
+                last.tick + 1,
+                &sim::TickInput::default(),
+                STEP_MS,
+                sim::StepReason::Authority,
+            );
+            steepest = steepest.max((before - origin(&last)[2]) * unit);
+        }
+        let at = origin(&last);
+        let feet = [
+            at[0] * unit,
+            at[1] * unit,
+            (at[2] + sim::motion::SOLE_Z) * unit,
+        ];
+        (last, feet, steepest)
+    };
+    let near = |feet: [f32; 3], goal: [f32; 3]| {
+        (feet[0] - goal[0]).hypot(feet[1] - goal[1]) < 0.5 && (feet[2] - goal[2]).abs() < 0.1
+    };
+
+    let ledge = ((0.0, 4.0), LEDGE);
+    let up = (LinkKind::Jump, [-0.6, 0.0, 0.0], [1.0, 0.0, LEDGE]);
+    let to_ledge = ([-6.0, 0.0, 0.0], [2.5, 0.0, LEDGE]);
+    let (jumped, feet, _) = run(ledge, Some(up), to_ledge);
+    assert!(
+        near(feet, to_ledge.1),
+        "a jump link onto the ledge: {feet:?}"
+    );
+    let (again, ..) = run(ledge, Some(up), to_ledge);
+    assert!(
+        jumped == again,
+        "two runs of the jump end in the same snapshot"
+    );
+
+    let down = (LinkKind::Drop, [1.0, 0.0, LEDGE], [-0.6, 0.0, 0.0]);
+    let off_ledge = ([2.5, 0.0, LEDGE], [-4.0, 0.0, 0.0]);
+    let (_, feet, steepest) = run(ledge, Some(down), off_ledge);
+    assert!(
+        near(feet, off_ledge.1),
+        "a drop link off the ledge: {feet:?}"
+    );
+    assert!(
+        steepest < 0.1,
+        "the creature falls off the ledge: {steepest} m in one step"
+    );
+
+    let (_, feet, _) = run(ledge, None, to_ledge);
+    assert!(
+        feet[0] < 0.0 && feet[2].abs() < 0.1,
+        "with no link the creature stays on its floor: {feet:?}"
+    );
+
+    let gap = ((2.0, 6.0), 0.0);
+    let across = (LinkKind::Jump, [-0.4, 0.0, 0.0], [2.4, 0.0, 0.0]);
+    let over_gap = ([-6.0, 0.0, 0.0], [4.5, 0.0, 0.0]);
+    let (_, feet, _) = run(gap, Some(across), over_gap);
+    assert!(
+        near(feet, over_gap.1),
+        "a jump link over a gap 2 m wide: {feet:?}"
+    );
 }
 
 /// Many objects at once (`docs/LEVEL-EDIT.md`, "Many objects at once"):
