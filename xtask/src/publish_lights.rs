@@ -109,17 +109,30 @@ pub fn publish_lights_to(mod_dir: &Path, light_data_dir: &Path) -> Result<Summar
             if is_new_map(mod_dir, &area.module) {
                 continue;
             }
-            if !area.lights.is_empty() || area.own_lights == Some(true) {
-                fittings_toml = write_placed(&fittings_toml, &game, &area.module, &area.lights)?;
-                fittings_dirty = true;
-                summary.placed_areas += 1;
-                summary.placed_lights += area.lights.len();
+            let replace = area.own_lights == Some(true);
+            if !area.lights.is_empty() || replace {
+                let (updated, written) =
+                    write_placed(&fittings_toml, &game, &area.module, &area.lights, replace)?;
+                if updated != fittings_toml {
+                    fittings_toml = updated;
+                    fittings_dirty = true;
+                }
+                if replace || written > 0 {
+                    summary.placed_areas += 1;
+                    summary.placed_lights += written;
+                }
             }
-            if !area.lamps.is_empty() || area.own_lights == Some(true) {
-                fittings_toml = write_lamps(&fittings_toml, &game, &area.module, &area.lamps)?;
-                fittings_dirty = true;
-                summary.lamp_areas += 1;
-                summary.lamps += area.lamps.len();
+            if !area.lamps.is_empty() || replace {
+                let (updated, written) =
+                    write_lamps(&fittings_toml, &game, &area.module, &area.lamps, replace)?;
+                if updated != fittings_toml {
+                    fittings_toml = updated;
+                    fittings_dirty = true;
+                }
+                if replace || written > 0 {
+                    summary.lamp_areas += 1;
+                    summary.lamps += written;
+                }
             }
         }
     }
@@ -494,20 +507,63 @@ fn lamp_table(lamp: &Lamp, game: &str, area: &str) -> Table {
     table
 }
 
-fn write_placed(text: &str, game: &str, area: &str, lights: &[Light]) -> Result<String, String> {
+fn write_placed(
+    text: &str,
+    game: &str,
+    area: &str,
+    lights: &[Light],
+    replace: bool,
+) -> Result<(String, usize), String> {
     let tables: Vec<Table> = lights
         .iter()
         .map(|light| light_table(light, game, area))
         .collect();
-    write_area_tables(text, "placed", game, area, &tables)
+    write_area_tables(text, "placed", game, area, &tables, replace)
 }
 
-fn write_lamps(text: &str, game: &str, area: &str, lamps: &[Lamp]) -> Result<String, String> {
+fn write_lamps(
+    text: &str,
+    game: &str,
+    area: &str,
+    lamps: &[Lamp],
+    replace: bool,
+) -> Result<(String, usize), String> {
     let tables: Vec<Table> = lamps
         .iter()
         .map(|lamp| lamp_table(lamp, game, area))
         .collect();
-    write_area_tables(text, "lamp", game, area, &tables)
+    write_area_tables(text, "lamp", game, area, &tables, replace)
+}
+
+fn item_value_eq(a: &Item, b: &Item) -> bool {
+    if let (Some(sa), Some(sb)) = (a.as_str(), b.as_str()) {
+        return sa == sb;
+    }
+    if let (Some(ba), Some(bb)) = (a.as_bool(), b.as_bool()) {
+        return ba == bb;
+    }
+    if let (Some(fa), Some(fb)) = (toml_f32(a), toml_f32(b)) {
+        return (fa - fb).abs() <= 1e-6;
+    }
+    if let (Some(aa), Some(ab)) = (a.as_array(), b.as_array()) {
+        if aa.len() != ab.len() {
+            return false;
+        }
+        return aa.iter().zip(ab.iter()).all(|(va, vb)| {
+            let ia = Item::Value(va.clone());
+            let ib = Item::Value(vb.clone());
+            item_value_eq(&ia, &ib)
+        });
+    }
+    a.to_string().trim() == b.to_string().trim()
+}
+
+fn tables_equal(a: &Table, b: &Table) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter()
+        .all(|(k, va)| b.get(k).is_some_and(|vb| item_value_eq(va, vb)))
 }
 
 fn write_area_tables(
@@ -516,22 +572,87 @@ fn write_area_tables(
     game: &str,
     area: &str,
     tables: &[Table],
-) -> Result<String, String> {
+    replace: bool,
+) -> Result<(String, usize), String> {
     let header = format!("[[{key}]]");
     let mut parts = blocks(text);
-    let ours = |block: &str| {
-        block.trim_start().starts_with(&header)
-            && block
-                .parse::<DocumentMut>()
-                .ok()
-                .and_then(|document| {
-                    let tables = document.get(key)?.as_array_of_tables()?;
-                    Some(tables.iter().any(|table| is_of(table, game, area)))
-                })
-                .unwrap_or(false)
+    let parse_ours = |block: &str| -> Option<Vec<Table>> {
+        if !block.trim_start().starts_with(&header) {
+            return None;
+        }
+        let document = block.parse::<DocumentMut>().ok()?;
+        let arr = document.get(key)?.as_array_of_tables()?;
+        let matching: Vec<Table> = arr
+            .iter()
+            .filter(|table| is_of(table, game, area))
+            .cloned()
+            .collect();
+        (!matching.is_empty()).then_some(matching)
     };
-    let first = parts.iter().position(|block| ours(block));
-    parts.retain(|block| !ours(block));
+
+    if !replace {
+        // Decision D23 additive mode: keep every existing built-in entry for
+        // `(game, area)` and append only entries that are not already present.
+        let mut existing: Vec<Table> = Vec::new();
+        let mut last_ours: Option<usize> = None;
+        for (index, block) in parts.iter().enumerate() {
+            if let Some(found) = parse_ours(block) {
+                existing.extend(found);
+                last_ours = Some(index);
+            }
+        }
+        let added: Vec<&Table> = tables
+            .iter()
+            .filter(|candidate| {
+                !existing
+                    .iter()
+                    .any(|present| tables_equal(present, candidate))
+            })
+            .collect();
+        if added.is_empty() {
+            return Ok((text.to_string(), 0));
+        }
+        let new: Vec<String> = added
+            .iter()
+            .map(|table| format!("{header}\n{table}\n"))
+            .collect();
+        let at = last_ours.map_or(parts.len(), |idx| idx + 1);
+        let mut out = String::new();
+        for (index, block) in parts.iter().enumerate() {
+            if index == at {
+                if !out.is_empty() && !out.ends_with("\n\n") {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    out.push('\n');
+                }
+                for table in &new {
+                    out.push_str(table);
+                }
+            }
+            out.push_str(block);
+        }
+        if at >= parts.len() {
+            if !out.is_empty() && !out.ends_with("\n\n") {
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push('\n');
+            }
+            for table in &new {
+                out.push_str(table);
+            }
+            if out.ends_with("\n\n") {
+                out.pop();
+            }
+        }
+        out.parse::<DocumentMut>()
+            .map_err(|error| format!("{key}: {error}"))?;
+        return Ok((out, added.len()));
+    }
+
+    let first = parts.iter().position(|block| parse_ours(block).is_some());
+    parts.retain(|block| parse_ours(block).is_none());
     let new: Vec<String> = tables
         .iter()
         .map(|table| format!("{header}\n{table}\n"))
@@ -547,7 +668,7 @@ fn write_area_tables(
         out.push_str(block);
     }
     if at >= parts.len() {
-        if !out.is_empty() && !out.ends_with("\n\n") {
+        if !new.is_empty() && !out.is_empty() && !out.ends_with("\n\n") {
             if !out.ends_with('\n') {
                 out.push('\n');
             }
@@ -562,7 +683,7 @@ fn write_area_tables(
     }
     out.parse::<DocumentMut>()
         .map_err(|error| format!("{key}: {error}"))?;
-    Ok(out)
+    Ok((out, tables.len()))
 }
 
 #[derive(Default)]
@@ -763,4 +884,14 @@ fn with_levels_file(
     out.parse::<DocumentMut>()
         .map_err(|error| format!("bake.toml: {error}"))?;
     Ok(out)
+}
+
+/// Counts `[[<key>]]` tables in `toml_text` matching `(game, area)`, for tests.
+pub fn count_area_tables(toml_text: &str, key: &str, game: &str, area: &str) -> usize {
+    let Ok(doc) = toml_text.parse::<DocumentMut>() else {
+        return 0;
+    };
+    doc.get(key)
+        .and_then(Item::as_array_of_tables)
+        .map_or(0, |arr| arr.iter().filter(|t| is_of(t, game, area)).count())
 }

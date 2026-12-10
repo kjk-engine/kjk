@@ -100,7 +100,9 @@ pub fn box_holds(shape: &CollisionBox, point: [f32; 3]) -> bool {
 /// solid Jedi Academy prop triangles) onto `clip`. Returns `clip` untouched
 /// when `additions` adds no collision geometry.
 pub fn apply_clip(clip: Option<ClipFile>, additions: Option<&AreaAdditions>) -> Option<ClipFile> {
-    let additions = additions.filter(|a| !a.is_empty())?;
+    let Some(additions) = additions.filter(|a| !a.is_empty()) else {
+        return clip;
+    };
     let mut hulls = Vec::new();
     if let Some(area) = &additions.area {
         for shape in area.boxes.iter().filter(|b| b.role.is_solid()) {

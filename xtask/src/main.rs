@@ -7,13 +7,13 @@ mod lobby;
 mod pgo;
 mod pin;
 mod publish_check;
-mod publish_lights;
 mod refusals;
 mod replay_corpus;
 mod rulebook;
 
-use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+
+use xtask::{publish_lights, repo_root};
 
 const USAGE: &str = "usage: cargo xtask <publish-check | publish-lights <mod folder> | email-hash | hooks | rulebook [--list] | console | duo [options] | lobby --saves <dir> [--load <id>] [--droid <id>] | refusals [options] | pin [--message <file>] | replay-corpus (record --out <dir> | check --from <dir>) [--only <names>] [--kjk <path>] [--jobs <n>] | dist [--skip-build] [--pgo <profile>] | pgo | icon | discord [--dry-run] <caption> <file>...>";
 
@@ -54,13 +54,6 @@ fn install_hooks() -> Result<(), String> {
     git(&["config", "core.hooksPath", ".githooks"])?;
     println!("hooks: core.hooksPath = .githooks");
     Ok(())
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(Path::to_path_buf)
-        .expect("xtask lives one level below the repo root")
 }
 
 fn git(args: &[&str]) -> Result<Vec<u8>, String> {
