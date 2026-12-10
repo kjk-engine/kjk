@@ -1445,3 +1445,128 @@ fn two_mods_area_files_merge() {
         "The mod studio replaces maps/studio_map.toml of the mod base."
     );
 }
+
+/// The area file of `001ebo` with one light and nothing else.
+const LIGHT_AREA: &[u8] = br#"
+schema_version = 1
+module = "001ebo"
+
+[[light]]
+name = "studio.lamp-light"
+at = [3.0, 3.0, 2.0]
+colour = [1.0, 0.9, 0.8]
+radius = 5.0
+"#;
+
+/// The `mod.toml` of a TSL mod named `level-mod` that asks for `api` and
+/// declares `capabilities` besides `assets`.
+fn level_manifest(api: &str, capabilities: &str) -> Vec<u8> {
+    format!(
+        "[mod]\nid = \"level-mod\"\nname = \"Level Mod\"\nversion = \"1.0.0\"\ngame = \"tsl\"\nengine_api = \"{api}\"\n\n[capabilities]\nassets = true\n{capabilities}\n"
+    )
+    .into_bytes()
+}
+
+/// A mod for [`level_files_need_api_and_capabilities`]: its engine API,
+/// its extra capability lines, its files besides `mod.toml`, and a piece
+/// of the error, or `None` when the mod passes.
+struct CapabilityCase {
+    api: &'static str,
+    capabilities: &'static str,
+    files: &'static [(&'static str, &'static [u8])],
+    refused: Option<&'static str>,
+}
+
+const CAPABILITY_CASES: &[CapabilityCase] = &[
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "areas = true",
+        files: &[("areas/001ebo.toml", LIGHT_AREA)],
+        refused: None,
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "",
+        files: &[("areas/001ebo.toml", LIGHT_AREA)],
+        refused: Some("need the capabilities areas"),
+    },
+    CapabilityCase {
+        api: "0.3",
+        capabilities: "",
+        files: &[("areas/001ebo.toml", LIGHT_AREA)],
+        refused: Some("need `[mod].engine_api = \"0.4\"` or newer"),
+    },
+    CapabilityCase {
+        api: "0.3",
+        capabilities: "areas = true",
+        files: &[],
+        refused: Some("`capabilities.areas`, which needs `[mod].engine_api = \"0.4\"`"),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "areas = true",
+        files: &[("areas/danm13.toml", AREA_FILE.as_bytes())],
+        refused: Some("need the capabilities ja_assets"),
+    },
+    CapabilityCase {
+        api: "0.4",
+        capabilities: "areas = true",
+        files: &[("areas/notes.txt", b"notes")],
+        refused: Some("the areas/ folder holds only <module>.toml files"),
+    },
+];
+
+/// `kjk mod check` and the game refuse a mod whose level files need an
+/// engine API or a capability the mod does not ask for, and a mod below
+/// engine API 0.4 that declares a level capability. The check of a folder
+/// and of the same mod packed come out the same.
+#[cfg(feature = "rig")]
+#[test]
+fn level_files_need_api_and_capabilities() {
+    use kjk::cli_mod::{OutputFormat, exec_check_with_discovery};
+    let scratch = Scratch::new("level-capabilities");
+    let no_install = vfs::discover(|_| Some("/nonexistent-kjk-path".to_string()));
+    for (n, case) in CAPABILITY_CASES.iter().enumerate() {
+        let manifest = level_manifest(case.api, case.capabilities);
+        let mut files: Vec<(&str, &[u8])> = vec![("mod.toml", &manifest)];
+        files.extend(case.files.iter().copied());
+        let folder = scratch.folder(&format!("case-{n}"), &files);
+        let (_, report) =
+            exec_check_with_discovery(&folder, OutputFormat::Json, false, &no_install);
+        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let archive = scratch.archive(&format!("case-{n}"), &files);
+        let source = record::ModSource::open(&archive).unwrap();
+        let packed = source
+            .manifest()
+            .and_then(|manifest| record::check_level_files(&manifest, &source));
+        match case.refused {
+            None => {
+                assert_eq!(report["status"], "ok", "case {n}: {report}");
+                assert_eq!(report["level_files"], case.files.len(), "case {n}");
+                assert_eq!(report["level_capabilities"], serde_json::json!(["areas"]));
+                assert!(packed.is_ok(), "case {n}: {packed:?}");
+            }
+            Some(refused) => {
+                let error = report["error"].as_str();
+                assert!(
+                    error.is_some_and(|error| error.contains(refused)),
+                    "case {n}: {report}"
+                );
+                let packed = packed.expect_err("the packed mod is refused too");
+                assert!(packed.contains(refused), "case {n}: {packed}");
+            }
+        }
+    }
+}
+
+/// Engine API versions compare as numbers, so 0.10 is newer than 0.4.
+#[test]
+fn engine_api_versions_compare_as_numbers() {
+    let api = |text| record::EngineApi::parse(text).unwrap();
+    assert!(api("0.10") > api("0.4"));
+    assert!(api("1.0") > api("0.99"));
+    assert_eq!(api("0.4").to_string(), "0.4");
+    for bad in ["0", "0.", ".4", "0.4.1", "0.x", "-1.0", "0.+4"] {
+        assert_eq!(record::EngineApi::parse(bad), None, "{bad}");
+    }
+}

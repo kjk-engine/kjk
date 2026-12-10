@@ -10,13 +10,54 @@ use serde::Serialize;
 use toml_edit::{DocumentMut, Item, TableLike};
 use vfs::Game;
 
-/// The newest engine API contract version (`engine_api = "0.3"`, Phase 5).
-pub const SUPPORTED_ENGINE_API: &str = "0.3";
+/// The newest engine API contract version (`engine_api = "0.4"`, the level
+/// files of kjk Studio).
+pub const SUPPORTED_ENGINE_API: &str = "0.4";
 /// All accepted `engine_api` versions. The game still loads `"0.1"` mods
-/// (Phases 1 to 3) and `"0.2"` mods (Phase 4).
-pub const SUPPORTED_ENGINE_APIS: &[&str] = &["0.1", "0.2", "0.3"];
+/// (Phases 1 to 3), `"0.2"` mods (Phase 4) and `"0.3"` mods (Phase 5).
+pub const SUPPORTED_ENGINE_APIS: &[&str] = &["0.1", "0.2", "0.3", "0.4"];
 /// The first engine API version that allows `[sim]` and `pause_policy`.
 pub const SIM_REPLACE_ENGINE_API: &str = "0.3";
+/// The first engine API version that allows the level folders (`areas/`,
+/// `maps/`, `lighting/`, `bakes/` and `ja/`) and their four capabilities.
+pub const LEVEL_DATA_ENGINE_API: &str = "0.4";
+
+/// An `engine_api` version as two numbers, so that versions compare as
+/// numbers and never as text. `0.10` is newer than `0.4`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EngineApi {
+    pub major: u32,
+    pub minor: u32,
+}
+
+impl EngineApi {
+    /// Reads `<major>.<minor>`, such as `0.4`.
+    pub fn parse(text: &str) -> Option<EngineApi> {
+        let (major, minor) = text.split_once('.')?;
+        let number = |part: &str| {
+            (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+                .then(|| part.parse().ok())
+                .flatten()
+        };
+        Some(EngineApi {
+            major: number(major)?,
+            minor: number(minor)?,
+        })
+    }
+
+    /// The version of a constant of this module, such as
+    /// [`LEVEL_DATA_ENGINE_API`].
+    pub(crate) fn of(constant: &str) -> EngineApi {
+        EngineApi::parse(constant).expect("the engine API constants are versions")
+    }
+}
+
+impl fmt::Display for EngineApi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
 /// Default mod tier number when `[mod].tier` is omitted.
 pub const SUPPORTED_TIER: u8 = 1;
 /// Supported mod tier numbers (Tier-1 data, Tier-2 cold scripts, Tier-3 WASM).
@@ -54,6 +95,32 @@ pub struct ModCapabilities {
     pub scripts: bool,
     /// The mod replaces built-in simulation stages (`[sim]`, PR 5.1).
     pub sim_replace: bool,
+    /// The mod adds to areas of the game in `areas/` (`engine_api` 0.4).
+    pub areas: bool,
+    /// The mod changes light kinds in `lighting/` or ships bakes in
+    /// `bakes/` (`engine_api` 0.4).
+    pub lighting: bool,
+    /// The mod adds new maps in `maps/` (`engine_api` 0.4).
+    pub maps: bool,
+    /// The mod uses files of the player's Jedi Academy install: cuts in
+    /// `ja/`, or a Jedi Academy prop, effect, room or sky (`engine_api` 0.4).
+    pub ja_assets: bool,
+}
+
+impl ModCapabilities {
+    /// The level file capabilities the mod declares.
+    pub fn level(&self) -> std::collections::BTreeSet<level_data::Capability> {
+        use level_data::Capability;
+        [
+            (Capability::Areas, self.areas),
+            (Capability::Lighting, self.lighting),
+            (Capability::Maps, self.maps),
+            (Capability::JaAssets, self.ja_assets),
+        ]
+        .into_iter()
+        .filter_map(|(capability, declared)| declared.then_some(capability))
+        .collect()
+    }
 }
 
 /// Optional `[scripts]` declaration for Tier-2 Rhai cold event scripts (PR 4.6).
@@ -1334,6 +1401,12 @@ impl HudSlotKind {
 }
 
 impl ModManifest {
+    /// The mod's `engine_api` as two numbers. `from_toml` accepts only
+    /// versions that read as numbers.
+    pub fn engine_api_version(&self) -> EngineApi {
+        EngineApi::parse(&self.engine_api).unwrap_or(EngineApi { major: 0, minor: 0 })
+    }
+
     /// Parses and validates a `mod.toml` document.
     pub fn from_toml(toml_src: &str) -> Result<Self, String> {
         let doc: DocumentMut = toml_src
@@ -1564,12 +1637,27 @@ impl ModManifest {
                         "kv" => caps.kv = b,
                         "scripts" => caps.scripts = b,
                         "sim_replace" => caps.sim_replace = b,
+                        "areas" => caps.areas = b,
+                        "lighting" => caps.lighting = b,
+                        "maps" => caps.maps = b,
+                        "ja_assets" => caps.ja_assets = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }
                 caps
             }
         };
+        let api = EngineApi::parse(&engine_api).ok_or_else(|| {
+            format!("`[mod].engine_api` {engine_api:?} is not a version such as \"0.4\"")
+        })?;
+        if api < EngineApi::of(LEVEL_DATA_ENGINE_API)
+            && let Some(capability) = capabilities.level().first()
+        {
+            return Err(format!(
+                "mod.toml declares `capabilities.{}`, which needs `[mod].engine_api = \"{LEVEL_DATA_ENGINE_API}\"` or newer",
+                capability.key()
+            ));
+        }
 
         let wasm = match doc.get("wasm") {
             None => None,
@@ -1590,7 +1678,7 @@ impl ModManifest {
             _ => {}
         }
 
-        let sim_api = engine_api.as_str() >= SIM_REPLACE_ENGINE_API;
+        let sim_api = api >= EngineApi::of(SIM_REPLACE_ENGINE_API);
         let inputs = match doc.get("inputs") {
             None => Vec::new(),
             Some(item) => inputs_section(item, sim_api)?,

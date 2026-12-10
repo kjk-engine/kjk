@@ -12,6 +12,7 @@ blake3.workspace = true
 ed25519-dalek.workspace = true
 fmt_odyssey.workspace = true
 getrandom.workspace = true
+level_data.workspace = true
 mod_abi.workspace = true
 rules.workspace = true
 script_ncs.workspace = true

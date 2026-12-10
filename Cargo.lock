@@ -6001,6 +6001,7 @@ dependencies = [
  "ed25519-dalek",
  "fmt_odyssey",
  "getrandom 0.3.4",
+ "level_data",
  "mod_abi",
  "rules",
  "script_ncs",

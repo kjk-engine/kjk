@@ -588,6 +588,11 @@ fn check_single_mod(
         Ok(m) => m,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let source = record::ModSource::Dir(mod_dir.to_path_buf());
+    let level = match record::check_level_files(&manifest, &source) {
+        Ok(level) => level,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
 
     let mut book = RuleBook::defaults();
     let mut warnings = Vec::new();
@@ -776,12 +781,14 @@ fn check_single_mod(
             "view_wasm_modules": view_wasm_modules,
             "ui_layouts": ui_layouts,
             "text_lines": text_count,
+            "level_files": level.files,
+            "level_capabilities": level.needs.iter().map(|need| need.key()).collect::<Vec<_>>(),
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {}, {} warning(s)",
+            "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s), {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             manifest.id,
             manifest.version,
@@ -797,6 +804,7 @@ fn check_single_mod(
             style_count,
             wasm_hooks.len(),
             text_count,
+            level.files,
             scripts.said(manifest.game),
             warnings.len(),
         ),

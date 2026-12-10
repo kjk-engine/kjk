@@ -155,6 +155,16 @@ replaces a box by name, removes another box and the sun, keeps the earlier
 mod's prop and light, and inherits `own_lights`. The merge lists every entry
 it replaced or removed. The test also merges two light kinds files and two
 maps.
+`level_files_need_api_and_capabilities` runs `kjk mod check` on six mods and
+checks the same mods packed, with `--features rig`. A mod with an area file
+and `capabilities.areas` passes. `kjk mod check` refuses a mod whose area
+file has no `capabilities.areas` in its `mod.toml`, and a mod whose area file
+has a Jedi Academy prop but no `capabilities.ja_assets`. It refuses a mod at
+`engine_api = "0.3"` that has an area file, and a mod at `engine_api = "0.3"`
+that declares `capabilities.areas`. It also refuses a file in `areas/` whose
+name does not end in `.toml`.
+`engine_api_versions_compare_as_numbers` checks that `engine_api` 0.10 is
+newer than 0.4, and that text such as `0.4.1` or `0.x` is not a version.
 The battle music probe "a blow stamped ahead of the clock: none" and the event
 clock probes (issue 864, https://github.com/kjk-engine/kjk/issues/864) were
 proposed 2026-11-29 and await approval. They are not approved tests, and they

@@ -207,6 +207,10 @@ impl LoadedProfile {
         let solved =
             record::solve_order(&mod_entries, Some(profile.game)).map_err(|err| err.to_string())?;
         let solved_mods = solved.mods;
+        for m in &solved_mods {
+            let source = record::ModSource::open(&m.root)?;
+            record::check_level_files(&m.manifest, &source)?;
+        }
         let sim_mod_indices = record::sim_mod_indices(&solved_mods);
         let (sim_mod_index_map, client_only_mods) =
             split_mod_labels(&solved_mods, &sim_mod_indices);

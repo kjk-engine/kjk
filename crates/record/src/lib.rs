@@ -9,6 +9,7 @@
 
 mod db;
 mod id;
+mod level;
 mod manifest;
 mod patch;
 pub mod pkg;
@@ -26,10 +27,12 @@ pub use db::{
 pub use id::{
     CustomRecordPack, RecordId, TagId, gff_file_type, is_gff_restype, tag_id, validate_interface_id,
 };
+pub use level::{check_level_files, mod_level_files};
 pub use manifest::{
-    ActionPausePolicy, AnimDriver, ClientCapability, HudSlotKind, LocomotionMode, MAX_MOD_SETTINGS,
-    MAX_SETTING_CHOICES, MAX_SETTING_TEXT_BYTES, MOST_MOD_ID_BYTES, MOST_WASM_BYTES,
-    MOST_WASM_NUMBERS, ModCapabilities, ModComponentLifetime, ModComponentMirror, ModComponentSize,
+    ActionPausePolicy, AnimDriver, ClientCapability, EngineApi, HudSlotKind, LEVEL_DATA_ENGINE_API,
+    LocomotionMode, MAX_MOD_SETTINGS, MAX_SETTING_CHOICES, MAX_SETTING_TEXT_BYTES,
+    MOST_MOD_ID_BYTES, MOST_WASM_BYTES, MOST_WASM_NUMBERS, ModCapabilities, ModComponentLifetime,
+    ModComponentMirror, ModComponentSize,
     ModComponentSpec, ModComponentSync, ModFileReadError, ModInputKind, ModInputSpec, ModKvSpec,
     ModManifest, ModSettingKind, ModSettingSpec, ModSettingValue, ModSimImpact,
     PresentationSection, ProvidedInterface, SIM_REPLACE_ENGINE_API, SUPPORTED_ENGINE_API,

@@ -341,7 +341,7 @@ fn rpc_bridge_and_record_get_work_and_charge_ops() {
 
 #[test]
 fn bounty_board_sample_end_to_end_and_deterministic_digest() {
-    assert_eq!(SUPPORTED_ENGINE_API, "0.3");
+    assert_eq!(SUPPORTED_ENGINE_API, "0.4");
 
     let mod_dir = approved_tests::workspace().join("samples/mods/bounty-board");
     let manifest =
