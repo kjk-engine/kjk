@@ -1210,3 +1210,28 @@ fn ja_door_teams_and_rooms() {
     let by_rooms = level("probe", &bsp, &no_static, &Paint::Rooms(&cutter, &palette));
     assert!(by_rooms.doors.is_empty());
 }
+
+/// What a 2DA cell holds that may be a strref or a mod's own words, as the
+/// galaxy map reads a planet's name (`ui::assets::strref_or_words`, finding
+/// 83 of the PR #767 review, proposed 2026-12-10, awaiting approval). No
+/// installs.
+///
+/// A cell that is a whole number and nothing else is a strref. A number
+/// below 0 names no text. Any other cell is the words written in it, kept
+/// whole. A planet named "3 Moons" used to be read as the strref 3, because
+/// only the cell's leading digits were read.
+#[test]
+fn strref_or_written_cell() {
+    use ui::assets::strref_or_words;
+    let cases: [(&str, Result<Option<u32>, &str>); 6] = [
+        ("38135", Ok(Some(38135))),
+        (" 42 ", Ok(Some(42))),
+        ("-1", Ok(None)),
+        ("3 Moons", Err("3 Moons")),
+        ("12abc", Err("12abc")),
+        ("Dxun", Err("Dxun")),
+    ];
+    for (cell, wanted) in cases {
+        assert_eq!(strref_or_words(cell), wanted, "{cell:?}");
+    }
+}
