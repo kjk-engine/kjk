@@ -1105,40 +1105,159 @@ fn at_most(count: usize, most: usize, what: &str) -> Result<usize, FormatError> 
     Ok(count)
 }
 
+/// What `Words::children` calls the nodes of a root, and of any other node.
+const UNDER_ROOT: &str = "nodes under a root";
+const UNDER_NODE: &str = "nodes under a node";
+
+/// A copy of a model file that `relit`, `shifted` and `turned` change. It
+/// reads and writes the words that follow the file header, at offsets from
+/// there, and refuses any word that lies outside the file.
+struct Words(Vec<u8>);
+
+/// One controller of a node, as `shifted` and `turned` change its rows:
+/// its kind, its rows, the offset of its first value, its columns, and
+/// whether its rows are Bézier curves.
+struct Key {
+    kind: u32,
+    rows: usize,
+    values: usize,
+    columns: u8,
+    bezier: bool,
+}
+
+impl Words {
+    /// A copy of `mdl`. Refused when the file is too short for its headers.
+    fn of(mdl: &[u8]) -> Result<Self, FormatError> {
+        if mdl.len() < DATA + 196 {
+            return Err(truncated(DATA + 196, mdl.len()));
+        }
+        Ok(Self(mdl.to_vec()))
+    }
+
+    /// Where the `len` bytes at offset `at` lie in the file.
+    fn range(&self, at: usize, len: usize) -> Result<std::ops::Range<usize>, FormatError> {
+        let start = DATA.checked_add(at);
+        let end = start.and_then(|start| start.checked_add(len));
+        match (start, end) {
+            (Some(start), Some(end)) if end <= self.0.len() => Ok(start..end),
+            _ => Err(truncated(end.unwrap_or(usize::MAX), self.0.len())),
+        }
+    }
+
+    fn u16(&self, at: usize) -> Result<u16, FormatError> {
+        let start = self.range(at, 2)?.start;
+        Ok(u16::from_le_bytes([self.0[start], self.0[start + 1]]))
+    }
+
+    fn u32(&self, at: usize) -> Result<u32, FormatError> {
+        let range = self.range(at, 4)?;
+        Ok(u32::from_le_bytes(
+            self.0[range].try_into().expect("4 bytes"),
+        ))
+    }
+
+    /// The word at `at`, an offset or a count.
+    fn offset(&self, at: usize) -> Result<usize, FormatError> {
+        self.u32(at).map(|word| word as usize)
+    }
+
+    fn f32(&self, at: usize) -> Result<f32, FormatError> {
+        self.u32(at).map(f32::from_bits)
+    }
+
+    fn put_u32(&mut self, at: usize, word: u32) -> Result<(), FormatError> {
+        let range = self.range(at, 4)?;
+        self.0[range].copy_from_slice(&word.to_le_bytes());
+        Ok(())
+    }
+
+    fn put_f32(&mut self, at: usize, value: f32) -> Result<(), FormatError> {
+        self.put_u32(at, value.to_bits())
+    }
+
+    /// Whether the node at `at` is of a type the games know (`NODE_TYPES`).
+    /// The games read the controllers and the children of such a node only,
+    /// as `Model::parse` does, so these functions leave those of any other
+    /// node as they are.
+    fn known(&self, at: usize) -> Result<bool, FormatError> {
+        self.u16(at).map(|flags| NODE_TYPES.contains(&flags))
+    }
+
+    /// The offsets of the nodes under the node at `at`, which `what` names.
+    /// A node of a type the games do not know has none. Refused when the
+    /// node claims more than `MOST_CHILDREN`.
+    fn children(&self, at: usize, what: &str) -> Result<Vec<usize>, FormatError> {
+        if !self.known(at)? {
+            return Ok(Vec::new());
+        }
+        let (list, count) = (self.offset(at + 44)?, self.offset(at + 48)?);
+        (0..at_most(count, MOST_CHILDREN, what)?)
+            .map(|child| self.offset(list + child * 4))
+            .collect()
+    }
+
+    /// The offsets of the root nodes of the model's animations. Refused
+    /// when the model claims more than `MOST_ANIMATIONS`.
+    fn animation_roots(&self) -> Result<Vec<usize>, FormatError> {
+        let (list, count) = (self.offset(80 + 8)?, self.offset(80 + 12)?);
+        (0..at_most(count, MOST_ANIMATIONS, "animations")?)
+            .map(|i| {
+                let animation = self.offset(list + i * 4)?;
+                self.offset(animation + 40)
+            })
+            .collect()
+    }
+
+    /// The controllers of the node at `at`. A node of a type the games do
+    /// not know has none. Refused when the node claims more than
+    /// `MOST_CONTROLLERS`.
+    fn keys(&self, at: usize) -> Result<Vec<Key>, FormatError> {
+        if !self.known(at)? {
+            return Ok(Vec::new());
+        }
+        let (list, count) = (self.offset(at + 56)?, self.offset(at + 60)?);
+        let data = self.offset(at + 68)?;
+        (0..at_most(count, MOST_CONTROLLERS, "controllers of a node")?)
+            .map(|k| {
+                let key = list + k * 16;
+                let raw = self.0[self.range(key + 12, 1)?.start];
+                Ok(Key {
+                    kind: self.u32(key)?,
+                    rows: usize::from(self.u16(key + 6)?),
+                    values: data + usize::from(self.u16(key + 10)?) * 4,
+                    columns: raw & !BEZIER,
+                    bezier: raw & BEZIER != 0,
+                })
+            })
+            .collect()
+    }
+}
+
 /// A copy of the model file `mdl` whose meshes name other lightmaps:
 /// each mesh's lightmap that `rename` gives a new name for takes that
 /// name. A room placed twice in one map gets lightmaps of its own in its
 /// second copy, so a bake lights each copy where it stands. Gives the copy
 /// and every lightmap name the model had. Every node under the root is
-/// visited once. Refused when a node or a name lies outside the file, or
-/// a new name does not fit.
+/// visited once, and the children of a node of a type the games do not
+/// know are not visited. Refused when the file is too short for its
+/// headers, a node or a name lies outside the file, a node claims more
+/// than 4,096 children, or a new name does not fit.
 pub fn relit(
     mdl: &[u8],
     rename: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(Vec<u8>, Vec<String>), FormatError> {
     const LIGHTMAP: usize = NODE_HEADER + 120;
-    let mut copy = mdl.to_vec();
-    let get = |copy: &[u8], at: usize| -> Result<u32, FormatError> {
-        copy.get(DATA + at..DATA + at + 4)
-            .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("4 bytes")))
-            .ok_or(truncated(DATA + at + 4, copy.len()))
-    };
+    let mut copy = Words::of(mdl)?;
     let mut names = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut nodes = vec![get(&copy, 40)? as usize];
+    let mut nodes = vec![copy.offset(40)?];
     while let Some(at) = nodes.pop() {
-        if !seen.insert(at) {
+        if !seen.insert(at) || !copy.known(at)? {
             continue;
         }
-        let flags = (copy.get(DATA + at..DATA + at + 2))
-            .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
-            .ok_or(truncated(DATA + at + 2, copy.len()))?;
-        if flags & FLAG_MESH != 0 {
-            let field = DATA + at + LIGHTMAP;
-            let len = copy.len();
-            let bytes = copy
-                .get_mut(field..field + 32)
-                .ok_or(truncated(field + 32, len))?;
+        if copy.u16(at)? & FLAG_MESH != 0 {
+            let field = copy.range(at + LIGHTMAP, 32)?;
+            let bytes = &mut copy.0[field];
             let end = bytes.iter().position(|&byte| byte == 0).unwrap_or(32);
             let name = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
             if !name.is_empty() && !fmt_is_null(&name) {
@@ -1159,12 +1278,9 @@ pub fn relit(
                 }
             }
         }
-        let (children, count) = (get(&copy, at + 44)? as usize, get(&copy, at + 48)? as usize);
-        for child in 0..count {
-            nodes.push(get(&copy, children + child * 4)? as usize);
-        }
+        nodes.extend(copy.children(at, UNDER_NODE)?);
     }
-    Ok((copy, names))
+    Ok((copy.0, names))
 }
 
 /// Whether a texture name is the games' word for none.
@@ -1182,94 +1298,53 @@ fn fmt_is_null(name: &str) -> bool {
 /// (`level_edit::map::room_copy`). Refused when a node or a controller
 /// lies outside the file.
 pub fn shifted(mdl: &[u8], by: [f32; 3]) -> Result<Vec<u8>, FormatError> {
-    if mdl.len() < DATA + 196 {
-        return Err(truncated(DATA + 196, mdl.len()));
-    }
-    let mut copy = mdl.to_vec();
-    let get = |copy: &[u8], at: usize| -> Result<u32, FormatError> {
-        copy.get(DATA + at..DATA + at + 4)
-            .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("4 bytes")))
-            .ok_or(truncated(DATA + at + 4, copy.len()))
-    };
-    let float = |copy: &[u8], at: usize| get(copy, at).map(f32::from_bits);
-    let add = |copy: &mut [u8], at: usize, value: f32| -> Result<(), FormatError> {
-        let len = copy.len();
-        let now = float(copy, at)?;
-        copy.get_mut(DATA + at..DATA + at + 4)
-            .ok_or(truncated(DATA + at + 4, len))?
-            .copy_from_slice(&(now + value).to_bits().to_le_bytes());
-        Ok(())
+    let mut copy = Words::of(mdl)?;
+    let add = |copy: &mut Words, at: usize, value: f32| -> Result<(), FormatError> {
+        let now = copy.f32(at)?;
+        copy.put_f32(at, now + value)
     };
     // One node: its header's place (x, y, z at 16), then its position
     // controller's rows.
-    let move_node = |copy: &mut Vec<u8>, at: usize| -> Result<(), FormatError> {
+    let move_node = |copy: &mut Words, at: usize| -> Result<(), FormatError> {
         for (axis, part) in by.iter().enumerate() {
             add(copy, at + 16 + axis * 4, *part)?;
         }
-        let (keys_at, keys) = (get(copy, at + 56)? as usize, get(copy, at + 60)? as usize);
-        let data_at = get(copy, at + 68)? as usize;
-        for k in 0..at_most(keys, MOST_CONTROLLERS, "controllers of a node")? {
-            let key = keys_at + k * 16;
-            let kind = get(copy, key)?;
-            let rows = (get(copy, key + 4)? >> 16) as usize;
-            let values = (get(copy, key + 8)? >> 16) as usize;
-            let raw = copy
-                .get(DATA + key + 12)
-                .copied()
-                .ok_or(truncated(DATA + key + 13, copy.len()))?;
-            let (columns, bezier) = (raw & !BEZIER, raw & BEZIER != 0);
-            if (kind, columns) != (CONTROLLER_POSITION, 3) {
+        for key in copy.keys(at)? {
+            if (key.kind, key.columns) != (CONTROLLER_POSITION, 3) {
                 continue;
             }
             // How a Bézier row's control points move with it is not known
             // here, so such a model is not moved.
-            if bezier {
+            if key.bezier {
                 return Err(unsupported(
                     "a node's position is a Bézier curve, which is not moved".to_string(),
                 ));
             }
-            let start = data_at + values * 4;
-            for row in 0..rows {
-                let at = start + row * 12;
+            for row in 0..key.rows {
                 for (axis, part) in by.iter().enumerate() {
-                    add(copy, at + axis * 4, *part)?;
+                    add(copy, key.values + row * 12 + axis * 4, *part)?;
                 }
             }
         }
         Ok(())
     };
-    let children = |copy: &[u8], root: usize| -> Result<Vec<usize>, FormatError> {
-        let (at, count) = (
-            get(copy, root + 44)? as usize,
-            get(copy, root + 48)? as usize,
-        );
-        (0..at_most(count, MOST_CHILDREN, "nodes under a root")?)
-            .map(|i| get(copy, at + i * 4).map(|offset| offset as usize))
-            .collect()
-    };
-    let root = get(&copy, 40)? as usize;
-    for child in children(&copy, root)? {
+    let root = copy.offset(40)?;
+    for child in copy.children(root, UNDER_ROOT)? {
         move_node(&mut copy, child)?;
     }
-    let header = 80;
-    let (animations_at, animations) = (
-        get(&copy, header + 8)? as usize,
-        get(&copy, header + 12)? as usize,
-    );
-    for i in 0..at_most(animations, MOST_ANIMATIONS, "animations")? {
-        let animation = get(&copy, animations_at + i * 4)? as usize;
-        let animation_root = get(&copy, animation + 40)? as usize;
-        for child in children(&copy, animation_root)? {
+    for animation_root in copy.animation_roots()? {
+        for child in copy.children(animation_root, UNDER_ROOT)? {
             move_node(&mut copy, child)?;
         }
     }
     // The bounding box.
+    let header = 80;
     for corner in 0..2 {
         for (axis, part) in by.iter().enumerate() {
             add(&mut copy, header + 24 + corner * 12 + axis * 4, *part)?;
         }
     }
-    Ok(copy)
+    Ok(copy.0)
 }
 
 /// A packed orientation word (`unpack_quaternion`) of a unit quaternion
@@ -1292,10 +1367,7 @@ pub fn pack_quaternion(q: [f32; 4]) -> u32 {
 /// it is. The model's bounding box is made round the turned box. Refused
 /// when a node or a controller lies outside the file.
 pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError> {
-    if mdl.len() < DATA + 196 {
-        return Err(truncated(DATA + 196, mdl.len()));
-    }
-    let mut copy = mdl.to_vec();
+    let mut copy = Words::of(mdl)?;
     // The half angle's, for the quaternions: cos² (a/2) = (1 + cos a) / 2.
     let half_cos = ((1.0 + cos) * 0.5).max(0.0).sqrt();
     let half_sin = ((1.0 - cos) * 0.5).max(0.0).sqrt().copysign(sin);
@@ -1310,80 +1382,54 @@ pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError
             c * q[3] - s * q[2],
         ]
     };
-    let get = |copy: &[u8], at: usize| -> Result<u32, FormatError> {
-        copy.get(DATA + at..DATA + at + 4)
-            .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("4 bytes")))
-            .ok_or(truncated(DATA + at + 4, copy.len()))
+    // The point (x, y) at `at` turned.
+    let turn_at = |copy: &mut Words, at: usize| -> Result<(), FormatError> {
+        let (x, y) = turn(copy.f32(at)?, copy.f32(at + 4)?);
+        copy.put_f32(at, x)?;
+        copy.put_f32(at + 4, y)
     };
-    let float = |copy: &[u8], at: usize| get(copy, at).map(f32::from_bits);
-    let put = |copy: &mut [u8], at: usize, word: u32| -> Result<(), FormatError> {
-        let len = copy.len();
-        copy.get_mut(DATA + at..DATA + at + 4)
-            .ok_or(truncated(DATA + at + 4, len))?
-            .copy_from_slice(&word.to_le_bytes());
-        Ok(())
-    };
-    let set = |copy: &mut [u8], at: usize, value: f32| put(copy, at, value.to_bits());
 
     // One node: its header's place (x, y, z at 16) and orientation
     // (w, x, y, z at 28), then its controllers' rows.
-    let turn_node = |copy: &mut Vec<u8>, at: usize| -> Result<(), FormatError> {
-        let (x, y) = turn(float(copy, at + 16)?, float(copy, at + 20)?);
-        set(copy, at + 16, x)?;
-        set(copy, at + 20, y)?;
+    let turn_node = |copy: &mut Words, at: usize| -> Result<(), FormatError> {
+        turn_at(copy, at + 16)?;
         let wxyz = [
-            float(copy, at + 28)?,
-            float(copy, at + 32)?,
-            float(copy, at + 36)?,
-            float(copy, at + 40)?,
+            copy.f32(at + 28)?,
+            copy.f32(at + 32)?,
+            copy.f32(at + 36)?,
+            copy.f32(at + 40)?,
         ];
         let q = spin([wxyz[1], wxyz[2], wxyz[3], wxyz[0]]);
         for (offset, value) in [(28, q[3]), (32, q[0]), (36, q[1]), (40, q[2])] {
-            set(copy, at + offset, value)?;
+            copy.put_f32(at + offset, value)?;
         }
-        let (keys_at, keys) = (get(copy, at + 56)? as usize, get(copy, at + 60)? as usize);
-        let data_at = get(copy, at + 68)? as usize;
-        for k in 0..at_most(keys, MOST_CONTROLLERS, "controllers of a node")? {
-            let key = keys_at + k * 16;
-            let kind = get(copy, key)?;
-            let head = get(copy, key + 4)?;
-            let rows = (head >> 16) as usize;
-            let values = (get(copy, key + 8)? >> 16) as usize;
-            let raw = copy
-                .get(DATA + key + 12)
-                .copied()
-                .ok_or(truncated(DATA + key + 13, copy.len()))?;
-            let (columns, bezier) = (raw & !BEZIER, raw & BEZIER != 0);
-            let start = data_at + values * 4;
-            match (kind, columns) {
+        for key in copy.keys(at)? {
+            match (key.kind, key.columns) {
                 (CONTROLLER_POSITION, 3) => {
-                    let triples = rows * if bezier { 3 } else { 1 };
+                    let triples = key.rows * if key.bezier { 3 } else { 1 };
                     for row in 0..triples {
-                        let at = start + row * 12;
-                        let (x, y) = turn(float(copy, at)?, float(copy, at + 4)?);
-                        set(copy, at, x)?;
-                        set(copy, at + 4, y)?;
+                        turn_at(copy, key.values + row * 12)?;
                     }
                 }
                 (CONTROLLER_ORIENTATION, 4) => {
-                    for row in 0..rows {
-                        let at = start + row * 16;
+                    for row in 0..key.rows {
+                        let at = key.values + row * 16;
                         let q = [
-                            float(copy, at)?,
-                            float(copy, at + 4)?,
-                            float(copy, at + 8)?,
-                            float(copy, at + 12)?,
+                            copy.f32(at)?,
+                            copy.f32(at + 4)?,
+                            copy.f32(at + 8)?,
+                            copy.f32(at + 12)?,
                         ];
                         for (i, value) in spin(q).into_iter().enumerate() {
-                            set(copy, at + i * 4, value)?;
+                            copy.put_f32(at + i * 4, value)?;
                         }
                     }
                 }
                 (CONTROLLER_ORIENTATION, 2) => {
-                    for row in 0..rows {
-                        let at = start + row * 4;
-                        let q = unpack_quaternion(get(copy, at)?);
-                        put(copy, at, pack_quaternion(spin(q)))?;
+                    for row in 0..key.rows {
+                        let at = key.values + row * 4;
+                        let q = unpack_quaternion(copy.u32(at)?);
+                        copy.put_u32(at, pack_quaternion(spin(q)))?;
                     }
                 }
                 _ => {}
@@ -1391,44 +1437,19 @@ pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError
         }
         Ok(())
     };
-    // The children of a root node at `root`.
-    let children = |copy: &[u8], root: usize| -> Result<Vec<usize>, FormatError> {
-        let (at, count) = (
-            get(copy, root + 44)? as usize,
-            get(copy, root + 48)? as usize,
-        );
-        (0..at_most(count, MOST_CHILDREN, "nodes under a root")?)
-            .map(|i| get(copy, at + i * 4).map(|offset| offset as usize))
-            .collect()
-    };
-    let root = get(&copy, 40)? as usize;
-    for child in children(&copy, root)? {
+    let root = copy.offset(40)?;
+    for child in copy.children(root, UNDER_ROOT)? {
         turn_node(&mut copy, child)?;
     }
-    let header = 80;
-    let (animations_at, animations) = (
-        get(&copy, header + 8)? as usize,
-        get(&copy, header + 12)? as usize,
-    );
-    for i in 0..at_most(animations, MOST_ANIMATIONS, "animations")? {
-        let animation = get(&copy, animations_at + i * 4)? as usize;
-        let animation_root = get(&copy, animation + 40)? as usize;
-        for child in children(&copy, animation_root)? {
+    for animation_root in copy.animation_roots()? {
+        for child in copy.children(animation_root, UNDER_ROOT)? {
             turn_node(&mut copy, child)?;
         }
     }
     // The bounding box round the turned box's corners.
-    let box_at = header + 24;
-    let low = [
-        float(&copy, box_at)?,
-        float(&copy, box_at + 4)?,
-        float(&copy, box_at + 8)?,
-    ];
-    let high = [
-        float(&copy, box_at + 12)?,
-        float(&copy, box_at + 16)?,
-        float(&copy, box_at + 20)?,
-    ];
+    let box_at = 80 + 24;
+    let low = [copy.f32(box_at)?, copy.f32(box_at + 4)?];
+    let high = [copy.f32(box_at + 12)?, copy.f32(box_at + 16)?];
     let (mut min, mut max) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
     for x in [low[0], high[0]] {
         for y in [low[1], high[1]] {
@@ -1438,12 +1459,12 @@ pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError
         }
     }
     if min.iter().chain(&max).all(|v| v.is_finite()) {
-        set(&mut copy, box_at, min[0])?;
-        set(&mut copy, box_at + 4, min[1])?;
-        set(&mut copy, box_at + 12, max[0])?;
-        set(&mut copy, box_at + 16, max[1])?;
+        copy.put_f32(box_at, min[0])?;
+        copy.put_f32(box_at + 4, min[1])?;
+        copy.put_f32(box_at + 12, max[0])?;
+        copy.put_f32(box_at + 16, max[1])?;
     }
-    Ok(copy)
+    Ok(copy.0)
 }
 
 /// One mesh of a model `written` lays out: its name, its texture and its

@@ -448,3 +448,73 @@ fn tool_window_is_not_a_player_run() {
         );
     }
 }
+
+/// A model as one mesh node under its root, with the mesh's lightmap named
+/// `lightmap`, as `fmt_odyssey::mdl::written` writes it.
+fn one_mesh_model(lightmap: &str) -> Vec<u8> {
+    use fmt_odyssey::mdl::{WrittenMesh, written};
+    let mesh = WrittenMesh {
+        name: "room_0".to_string(),
+        texture: "wall".to_string(),
+        lightmap: lightmap.to_string(),
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.0, 0.0]; 3],
+        uv2: vec![[0.0, 0.0]; 3],
+        triangles: vec![[0, 1, 2]],
+        ..WrittenMesh::default()
+    };
+    written("room", &[mesh]).unwrap().0
+}
+
+/// The word at offset `at` of a model file, after its file header.
+fn model_word(mdl: &[u8], at: usize) -> usize {
+    u32::from_le_bytes(mdl[12 + at..16 + at].try_into().unwrap()) as usize
+}
+
+/// Puts `word` at offset `at` of a model file, after its file header.
+fn put_model_word(mdl: &mut [u8], at: usize, word: u32) {
+    mdl[12 + at..16 + at].copy_from_slice(&word.to_le_bytes());
+}
+
+/// What `relit`, `shifted` and `turned` read of a model
+/// (`fmt_odyssey::mdl`, finding 80 of the PR #767 review, proposed
+/// 2026-12-10, awaiting approval), on a model of one mesh that the test
+/// makes. No installs.
+///
+/// The games read the controllers and the children of a node only when its
+/// flag word is a node type they know, as `Model::parse` does. A mesh node
+/// whose flag word has an unknown bit, and which claims a million
+/// controllers, is now left as it is. `relit` finds no lightmap in it, and
+/// `shifted` and `turned` move the model. They used to read the node's
+/// controllers and refuse the model.
+///
+/// `relit` refuses a node that claims 5,000 children, more than the 4,096
+/// that `shifted` and `turned` take. It used to read each of them. It also
+/// refuses a file of 100 bytes, too short for a model's headers.
+#[test]
+fn room_model_copies_bounded() {
+    use fmt_odyssey::mdl::{relit, shifted, turned};
+    let mdl = one_mesh_model("lm_room");
+    let names = |mdl: &[u8]| {
+        relit(mdl, &|_| None)
+            .map(|(_, names)| names)
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(names(&mdl), Ok(vec!["lm_room".to_string()]));
+    let root = model_word(&mdl, 40);
+    let mesh = model_word(&mdl, model_word(&mdl, root + 44));
+
+    let mut odd = mdl.clone();
+    let flags = u16::from_le_bytes([odd[12 + mesh], odd[13 + mesh]]) | 0x8000;
+    odd[12 + mesh..14 + mesh].copy_from_slice(&flags.to_le_bytes());
+    put_model_word(&mut odd, mesh + 60, 1_000_000);
+    assert_eq!(names(&odd), Ok(Vec::new()), "a node of an unknown type");
+    assert!(shifted(&odd, [1.0, 2.0, 3.0]).is_ok() && turned(&odd, (1.0, 0.0)).is_ok());
+
+    let mut many = mdl.clone();
+    put_model_word(&mut many, root + 48, 5000);
+    let why = names(&many).unwrap_err();
+    assert!(why.contains("5000 nodes under a node"), "{why}");
+    assert!(names(&mdl[..100]).is_err(), "a file of 100 bytes");
+}
