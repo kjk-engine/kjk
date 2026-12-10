@@ -127,7 +127,7 @@ pub struct Tally {
     /// no solid.
     pub other_contents: usize,
     pub no_solid: usize,
-    /// Brushes left out because they have more than `MOST_SIDES` (256)
+    /// Brushes left out because they have more than `MOST_SIDES` (4,096)
     /// sides.
     pub many_sides: usize,
     /// Triangles of curved surfaces added as solids, the world's and those
@@ -167,33 +167,198 @@ fn meeting(a: (V, f64), b: (V, f64), c: (V, f64)) -> Option<V> {
 
 /// The most sides of a brush that `hull` builds. The largest brushes of
 /// Jedi Academy's own levels have 138 sides (four brushes of
-/// `mp/siege_korriban`), and every other brush has 128 or fewer. `hull`
-/// takes time that grows with the fourth power of the sides, so a damaged
-/// brush with thousands of sides took hours.
-const MOST_SIDES: usize = 256;
+/// `mp/siege_korriban`), and every other brush has 128 or fewer. A brush of
+/// more sides is damaged. It is left out of the level's collision, and a
+/// warning names it.
+const MOST_SIDES: usize = 4096;
+
+/// How far (units) a plane may lie from a corner of a brush's face and
+/// still be one of the planes the corner is looked for on (`hull`).
+const NEAR_CORNER: f64 = 1.0;
+
+/// The most planes near one corner of a face whose every three are tried
+/// as the corner (`hull`). The tip of a cone of 128 sides lies on 128
+/// planes. A corner with more planes near it is taken only from the face's
+/// plane and the two planes that cut the face there.
+const MOST_AT_CORNER: usize = 192;
+
+/// How far (units) from the origin the polygon that a brush's face is cut
+/// from reaches. A level reaches 65,536 units at most.
+const FACE_REACH: f64 = 1.0e6;
+
+/// A corner of a face that `face` cuts: its place, and the plane of the
+/// face's edge from it to the next corner. An edge of the first square,
+/// which no plane cut, has none.
+#[derive(Clone, Copy)]
+struct FaceCorner {
+    at: V,
+    after: Option<usize>,
+}
+
+/// The face of the brush `planes` on its plane `at`, written to `corners`:
+/// a large square on that plane, cut by each other plane in turn, keeping
+/// the part inside it. This is how Quake's map tools build a brush's faces
+/// (`BaseWindingForPlane` and `ClipWinding`). A corner within `ON_PLANE` of
+/// a cutting plane counts as on it and is kept, as Quake's tools keep it.
+/// So two planes of a thin brush that lie a thousandth of a unit apart do
+/// not cut each other's face away. `corners` is left empty when the other
+/// planes leave nothing of the face. `spare` is room for the work.
+fn face(
+    planes: &[(V, f64)],
+    at: usize,
+    corners: &mut Vec<FaceCorner>,
+    spare: &mut Vec<FaceCorner>,
+) {
+    let unit = |v: V| {
+        let length = dot(v, v).sqrt();
+        v.map(|part| part / length)
+    };
+    let (normal, dist) = planes[at];
+    // Two directions along the plane, at right angles to each other.
+    let least = (0..3)
+        .min_by(|&a, &b| normal[a].abs().total_cmp(&normal[b].abs()))
+        .unwrap_or(0);
+    let mut axis = [0.0; 3];
+    axis[least] = 1.0;
+    let u = unit(cross(normal, axis));
+    let v = unit(cross(normal, u));
+    let centre = normal.map(|part| part * dist / dot(normal, normal));
+    corners.clear();
+    corners.extend(
+        [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].map(|(a, b)| FaceCorner {
+            at: std::array::from_fn(|i| centre[i] + (u[i] * a + v[i] * b) * FACE_REACH),
+            after: None,
+        }),
+    );
+    for (cut, &(normal, dist)) in planes.iter().enumerate() {
+        if cut == at || corners.is_empty() {
+            continue;
+        }
+        let side = |corner: &FaceCorner| dot(normal, corner.at) - dist;
+        if corners.iter().all(|corner| side(corner) <= ON_PLANE) {
+            continue;
+        }
+        spare.clear();
+        for a in 0..corners.len() {
+            let (p, q) = (corners[a], corners[(a + 1) % corners.len()]);
+            let (side_p, side_q) = (side(&p), side(&q));
+            if side_p > ON_PLANE {
+                // Outside. Coming back in, the edge to q crosses the plane.
+                if side_q < -ON_PLANE {
+                    spare.push(FaceCorner {
+                        at: crossing(p.at, q.at, side_p, side_q),
+                        after: p.after,
+                    });
+                }
+                continue;
+            }
+            // Inside or on the plane. Going out, the face's edge after p,
+            // or after the point where the edge to q crosses the plane, runs
+            // along the plane.
+            if side_q <= ON_PLANE {
+                spare.push(p);
+            } else if side_p < -ON_PLANE {
+                spare.push(p);
+                spare.push(FaceCorner {
+                    at: crossing(p.at, q.at, side_p, side_q),
+                    after: Some(cut),
+                });
+            } else {
+                spare.push(FaceCorner {
+                    at: p.at,
+                    after: Some(cut),
+                });
+            }
+        }
+        std::mem::swap(corners, spare);
+    }
+}
+
+/// Three planes of a brush in one number, the planes in their order, so
+/// that numbers sort as the threes do. A brush has fewer than 65,536 sides.
+fn packed(a: usize, b: usize, c: usize) -> u64 {
+    let mut three = [a, b, c].map(|plane| plane as u64);
+    three.sort_unstable();
+    three[0] << 32 | three[1] << 16 | three[2]
+}
+
+/// Where the edge from `p` to `q` crosses a plane, with `p` and `q` lying
+/// `side_p` and `side_q` from it.
+fn crossing(p: V, q: V, side_p: f64, side_q: f64) -> V {
+    let t = side_p / (side_p - side_q);
+    std::array::from_fn(|i| p[i] + (q[i] - p[i]) * t)
+}
 
 /// A brush as the builder takes it: its corners (units), its planes'
 /// normals, and its edges as pairs of corners. `None` where the planes
 /// bound no solid. The caller leaves out a brush of more than
 /// `MOST_SIDES` sides before it gets here.
+///
+/// A corner is where three of the brush's planes meet inside all the
+/// others, give or take `ON_PLANE`. Where several corners come within
+/// `SAME_CORNER` of each other, the first is kept, with the brush's planes
+/// taken three at a time in their order. Trying every three of the planes
+/// took time that grew with the fourth power of the sides. So the brush's
+/// faces are cut first (`face`), and only the threes of the planes near
+/// each corner of a face are tried. For a brush whose corners each lie on
+/// a few planes, that takes time that grows with the square of the sides.
+///
+/// The threes tried hold every three that makes a corner, and they are
+/// tried in the same order. So the corners found are the same, to the
+/// last bit, as those that trying every three finds. Both ways were
+/// compared on every brush of Jedi Academy's 57 levels. A three left out
+/// either makes no corner or comes within `SAME_CORNER` of an earlier
+/// corner, and the earlier corner is found in both ways.
 #[allow(clippy::type_complexity)]
 fn hull(planes: &[(V, f64)]) -> Option<(Vec<V>, Vec<[f32; 3]>, Vec<(usize, usize)>)> {
-    let mut corners: Vec<V> = Vec::new();
-    for i in 0..planes.len() {
-        for j in i + 1..planes.len() {
-            for k in j + 1..planes.len() {
-                let Some(point) = meeting(planes[i], planes[j], planes[k]) else {
-                    continue;
-                };
-                let inside =
-                    (planes.iter()).all(|(normal, dist)| dot(*normal, point) - dist <= ON_PLANE);
-                let known = corners.iter().any(|corner| {
-                    (0..3).all(|axis| (corner[axis] - point[axis]).abs() <= SAME_CORNER)
-                });
-                if inside && !known {
-                    corners.push(point);
-                }
+    // The planes near each corner of each face, each set once. A corner of
+    // the brush lies on three of its planes, so it is a corner of each of
+    // their faces. The sets lie one after another in `near`, and `sets`
+    // holds where each starts and ends.
+    let mut threes = Vec::new();
+    let (mut corners, mut spare) = (Vec::new(), Vec::new());
+    let (mut near, mut sets) = (Vec::new(), Vec::new());
+    for at in 0..planes.len() {
+        face(planes, at, &mut corners, &mut spare);
+        for (index, corner) in corners.iter().enumerate() {
+            let start = near.len();
+            near.extend((0..planes.len()).filter(|&plane| {
+                (dot(planes[plane].0, corner.at) - planes[plane].1).abs() <= NEAR_CORNER
+            }));
+            if near.len() - start <= MOST_AT_CORNER {
+                sets.push(start..near.len());
+                continue;
             }
+            near.truncate(start);
+            let before = corners[(index + corners.len() - 1) % corners.len()].after;
+            if let (Some(before), Some(after)) = (before, corner.after) {
+                threes.push(packed(at, before, after));
+            }
+        }
+    }
+    sets.sort_unstable_by(|a, b| near[a.clone()].cmp(&near[b.clone()]));
+    sets.dedup_by(|a, b| near[a.clone()] == near[b.clone()]);
+    for set in sets {
+        let set = &near[set];
+        for (a, &i) in set.iter().enumerate() {
+            for (b, &j) in set.iter().enumerate().skip(a + 1) {
+                threes.extend(set[b + 1..].iter().map(|&k| packed(i, j, k)));
+            }
+        }
+    }
+    threes.sort_unstable();
+    threes.dedup();
+    let mut corners: Vec<V> = Vec::new();
+    for three in threes {
+        let [i, j, k] = [32, 16, 0].map(|shift| usize::from((three >> shift) as u16));
+        let Some(point) = meeting(planes[i], planes[j], planes[k]) else {
+            continue;
+        };
+        let known = corners
+            .iter()
+            .any(|corner| (0..3).all(|axis| (corner[axis] - point[axis]).abs() <= SAME_CORNER));
+        if !known && (planes.iter()).all(|(normal, dist)| dot(*normal, point) - dist <= ON_PLANE) {
+            corners.push(point);
         }
     }
     if corners.len() < 4 {
@@ -310,8 +475,9 @@ pub fn collision(bsp: &Bsp) -> LevelCollision {
         let door = parts
             .get(&index)
             .map(|&(door, part)| (door as u32, doors[door].parts[part].1));
-        let (first, count) = model.brushes;
-        for brush in &bsp.brushes[first as usize..(first + count) as usize] {
+        let (first_brush, count) = model.brushes;
+        let brushes = &bsp.brushes[first_brush as usize..(first_brush + count) as usize];
+        for (brush_number, brush) in (0..).zip(brushes) {
             let shader = bsp.shaders.get(brush.shader as usize);
             let Some(contents) = shader.and_then(|shader| contents(shader.content_flags)) else {
                 tally.other_contents += 1;
@@ -327,6 +493,12 @@ pub fn collision(bsp: &Bsp) -> LevelCollision {
                 }
             }
             if planes.len() > MOST_SIDES {
+                tracing::warn!(
+                    "brush {} of the level's model {index} has {} sides, more than the \
+                     {MOST_SIDES} a brush may have, and is left out of the level's collision",
+                    first_brush + brush_number,
+                    planes.len()
+                );
                 tally.many_sides += 1;
                 continue;
             }

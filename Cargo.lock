@@ -407,6 +407,7 @@ dependencies = [
  "collision",
  "fmt_ja",
  "glam 0.33.11",
+ "tracing",
 ]
 
 [[package]]

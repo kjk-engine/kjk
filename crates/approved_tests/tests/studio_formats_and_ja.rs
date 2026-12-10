@@ -1348,13 +1348,19 @@ fn ja_static_models_placed() {
 /// The box still stands where the world puts it, so a line down through
 /// the middle of its top meets it. The origin used to move the whole world.
 ///
-/// A door of the level is a curved surface of 3 by 3 points. Its triangles
-/// are now solid, closed and open, as a door's brushes are. They used to be
-/// left out, so the door was walked through.
+/// A door of the level is a curved surface of 3 by 3 points, 64 units
+/// square, which opens 56 units along its width. Its triangles are now
+/// solid, closed and open, as a door's brushes are. A line down through the
+/// closed door meets it, and a line down where it lies once open does not.
+/// With the door open, the first line no longer meets it, and the second
+/// does. The triangles used to be left out, so the door was walked through.
 ///
-/// A brush of 257 sides, more than the 256 the builder takes, is left out
-/// and counted. Its corners used to be sought among every three of its
-/// sides, which takes time that grows with the fourth power of the sides.
+/// The box is also the level's brush of 257 sides: its six and 251 more
+/// that bound nothing. It is built, as the box is. A brush of more than 256
+/// sides used to be left out, because its corners were sought among every
+/// three of its sides, which takes time that grows with the fourth power
+/// of the sides. A brush of 4,097 sides, more than the 4,096 a brush may
+/// have, is still left out and counted.
 #[test]
 fn ja_level_collision_parts() {
     use asset_ja::level_collision::collision;
@@ -1363,8 +1369,8 @@ fn ja_level_collision_parts() {
         Brush, BrushSide, Bsp, Plane, STOPS_ALL, STYLES, Shader, Surface, SurfaceKind, Vertex,
     };
     let plane = |normal: [f32; 3], dist: f32| Plane { normal, dist };
-    // The box from -64 to 64 across and from -64 to 0 in height, and 251
-    // more planes that bound nothing for the second brush.
+    // The box from -64 to 64 across and from -64 to 0 in height, and 4,091
+    // more planes that bound nothing for the second and third brushes.
     let mut planes = vec![
         plane([1.0, 0.0, 0.0], 64.0),
         plane([-1.0, 0.0, 0.0], 64.0),
@@ -1373,7 +1379,7 @@ fn ja_level_collision_parts() {
         plane([0.0, 0.0, 1.0], 0.0),
         plane([0.0, 0.0, -1.0], 64.0),
     ];
-    planes.extend((1..=251).map(|far| plane([1.0, 0.0, 0.0], 64.0 + far as f32)));
+    planes.extend((1..=4091).map(|far| plane([1.0, 0.0, 0.0], 64.0 + far as f32)));
     let brush_sides: Vec<BrushSide> = (0..planes.len() as u32)
         .map(|plane| BrushSide { plane, shader: 0 })
         .collect();
@@ -1403,6 +1409,10 @@ fn ja_level_collision_parts() {
                 sides: (0, 257),
                 shader: 0,
             },
+            Brush {
+                sides: (0, 4097),
+                shader: 0,
+            },
         ],
         brush_sides,
         vertices,
@@ -1415,7 +1425,7 @@ fn ja_level_collision_parts() {
             patch: (3, 3),
         }],
         models: vec![
-            ja_model([-4096.0; 3], [4096.0; 3], (0, 0), (0, 2)),
+            ja_model([-4096.0; 3], [4096.0; 3], (0, 0), (0, 3)),
             ja_model([0.0, 0.0, 200.0], [64.0, 64.0, 200.0], (0, 1), (0, 0)),
         ],
         entities: vec![
@@ -1429,14 +1439,44 @@ fn ja_level_collision_parts() {
         ],
         ..Bsp::default()
     };
-    let made = collision(&bsp);
-    let (above, below) = ([0.0, 0.0, 10.0 * UNIT], [0.0, 0.0, -10.0 * UNIT]);
-    let met = made
-        .level
-        .trace(above, below, &Extents::POINT, Contents::SOLID);
-    assert!(met.fraction < 1.0, "the world's box stands where it is");
-    assert_eq!((made.tally.solid, made.tally.many_sides), (1, 1));
+    let mut made = collision(&bsp);
+    // Whether a line down through (x, y), from 10 units above the height
+    // `z` to 10 units under it, meets something solid.
+    let meets = |level: &collision::Level, [x, y, z]: [f32; 3]| {
+        let (above, below) = ([x, y, z + 10.0], [x, y, z - 10.0]);
+        let met = level.trace(
+            above.map(|part| part * UNIT),
+            below.map(|part| part * UNIT),
+            &Extents::POINT,
+            Contents::SOLID,
+        );
+        met.fraction < 1.0
+    };
+    assert!(
+        meets(&made.level, [0.0; 3]),
+        "the world's box stands where it is"
+    );
+    assert_eq!(
+        (made.tally.solid, made.tally.many_sides, made.tally.doors),
+        (2, 1, 0),
+        "{:?}",
+        made.tally
+    );
     assert!(made.tally.curve_triangles > 0, "{:?}", made.tally);
+    // The door is the level's door 0. It lies from 0 to 64 along both
+    // axes, and opens to lie from 56 to 120 along the second.
+    let (closed, open) = ([16.0, 16.0, 200.0], [16.0, 100.0, 200.0]);
+    assert_eq!(
+        [meets(&made.level, closed), meets(&made.level, open)],
+        [true, false],
+        "the door closed"
+    );
+    assert!(made.level.set_state(0, 1));
+    assert_eq!(
+        [meets(&made.level, closed), meets(&made.level, open)],
+        [false, true],
+        "the door open"
+    );
 }
 
 /// The doors and lifts of a Jedi Academy level by team, and a level drawn
