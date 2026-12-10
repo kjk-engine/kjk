@@ -319,6 +319,14 @@ pub(crate) fn carried(world: &sim::SimWorld, templates: &[(String, u16)]) -> Vec
 /// The most calls of scripts a conversation's trial lists.
 const MOST_CALLS: usize = 150;
 
+/// The conversation that `kjk try-conversation` plays for the name the
+/// player gave. The name is lowercased, and one `.dlg` is taken off its
+/// end, whatever its case (`ResType::named`). `Kje_Talk.DLG` names
+/// `kje_talk`. It used to name `kje_talk.dlg`, which no install has.
+pub(crate) fn dialog_name(given: &str) -> String {
+    fmt_odyssey::ResType::DLG.named(given)
+}
+
 /// `kjk try-conversation`: the conversation `dialog` of `module`, the
 /// player talking to the object tagged `on`, its replies picked by `picks`
 /// (by their place among those offered, from 1; the first when the list
@@ -340,7 +348,7 @@ pub fn try_conversation(
         let anims = std::sync::Arc::new(sim::motion::AnimTable::stand_in());
         let installer = Installer::new(discovery, game, anims)?;
         // Read through the install's layers.
-        let dialog = dialog.to_ascii_lowercase();
+        let dialog = dialog_name(dialog);
         let bytes = installer
             .resolver(module)?
             .read(&dialog, fmt_odyssey::ResType::DLG)
