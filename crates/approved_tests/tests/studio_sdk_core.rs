@@ -208,12 +208,13 @@ fn hex(digest: Option<[u8; 32]>) -> String {
     )
 }
 
+/// A mod layer of a golden profile: its name, its kind and its path.
+type GoldenLayer = (&'static str, LayerKind, PathBuf);
+
 /// The fixed profiles of the golden test, each a name and its mod layers.
 /// A layer's path is relative to the scratch folder, because the profile's
 /// text is part of `full_profile_digest`.
-fn golden_profiles(
-    scratch: &Scratch,
-) -> Vec<(&'static str, Vec<(&'static str, LayerKind, PathBuf)>)> {
+fn golden_profiles(scratch: &Scratch) -> Vec<(&'static str, Vec<GoldenLayer>)> {
     let relative = |path: PathBuf| path.strip_prefix(scratch.path()).unwrap().to_path_buf();
     let sim_folder = relative(scratch.folder("sith-bleed", &sim_mod_files()));
     let client_folder = relative(scratch.folder("hud-pack", &client_mod_files()));
@@ -240,9 +241,7 @@ fn golden_profiles(
     ]
 }
 
-fn layers<'a>(
-    mods: &'a [(&'static str, LayerKind, PathBuf)],
-) -> Vec<(&'a str, LayerKind, &'a Path)> {
+fn layers(mods: &[GoldenLayer]) -> Vec<(&str, LayerKind, &Path)> {
     mods.iter()
         .map(|(name, kind, path)| (*name, *kind, path.as_path()))
         .collect()
