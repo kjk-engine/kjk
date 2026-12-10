@@ -79,7 +79,7 @@ fn entry(kind: Kind, index: usize, item: &GffStruct) -> Entry {
     };
     let tag = item
         .bytes("Tag")
-        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+        .map(crate::game_text)
         .unwrap_or_else(String::new);
     let (position, facing) = if item.get("X").is_some() {
         let bearing = item.float("Bearing").unwrap_or(0.0);
@@ -123,7 +123,7 @@ fn list_mut(git: &mut Gff, kind: Kind) -> &mut Vec<GffStruct> {
         .root
         .fields
         .iter()
-        .position(|field| field.label == label.as_bytes())
+        .rposition(|field| field.label == label.as_bytes())
     {
         Some(at) => at,
         None => {

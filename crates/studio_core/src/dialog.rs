@@ -168,10 +168,101 @@ fn list_mut<'a>(item: &'a mut GffStruct, label: &str) -> &'a mut Vec<GffStruct> 
 }
 
 fn resref(name: &str) -> Result<GffValue, String> {
+    if !name.is_empty() && !crate::resource_name(name) {
+        return Err(format!("{name:?} is not a valid script name"));
+    }
     if name.len() > RESREF_LEN {
         return Err(format!("{name:?} is longer than a script's name"));
     }
     Ok(GffValue::ResRef(name.to_ascii_lowercase().into_bytes()))
+}
+
+/// Removes every field with a label in `labels` from `item`.
+fn remove_fields(item: &mut GffStruct, labels: &[&str]) {
+    item.fields
+        .retain(|field| !labels.iter().any(|label| field.label == label.as_bytes()));
+}
+
+/// TSL secondary condition and parameter fields cleared when replacing a
+/// link's `Active` condition (finding 31).
+const TSL_CONDITION_FIELDS: [&str; 16] = [
+    "Not",
+    "Active2",
+    "Not2",
+    "Logic",
+    "Param1",
+    "Param2",
+    "Param3",
+    "Param4",
+    "Param5",
+    "Param1b",
+    "Param2b",
+    "Param3b",
+    "Param4b",
+    "Param5b",
+    "ParamStrA",
+    "ParamStrB",
+];
+
+/// TSL secondary action script and parameter fields cleared when replacing
+/// a node's `Script` (finding 31).
+const TSL_SCRIPT_FIELDS: [&str; 13] = [
+    "Script2",
+    "ActionParam1",
+    "ActionParam2",
+    "ActionParam3",
+    "ActionParam4",
+    "ActionParam5",
+    "ActionParam1b",
+    "ActionParam2b",
+    "ActionParam3b",
+    "ActionParam4b",
+    "ActionParam5b",
+    "ActionParamStrA",
+    "ActionParamStrB",
+];
+
+/// Whether any existing link in `gff` already points to `(target_side, target_index)`
+/// as a primary (`IsChild == 0`) link (finding 73).
+fn has_primary_link(gff: &Gff, target_side: Side, target_index: usize) -> bool {
+    let is_primary = |link: &GffStruct| {
+        link.int("Index") == Some(target_index as i64) && link.uint("IsChild").unwrap_or(0) == 0
+    };
+    if target_side == Side::Entry && gff.root.list("StartingList").iter().any(is_primary) {
+        return true;
+    }
+    let parent_side = target_side.other();
+    gff.root
+        .list(parent_side.list())
+        .iter()
+        .any(|parent| parent.list(parent_side.links()).iter().any(is_primary))
+}
+
+/// If no primary (`IsChild == 0`) link points to `(target_side, target_index)`,
+/// promotes the first remaining `IsChild == 1` link pointing to it to
+/// `IsChild = 0` so its subtree stays reachable (finding 73).
+fn ensure_primary_link(gff: &mut Gff, target_side: Side, target_index: usize) {
+    if has_primary_link(gff, target_side, target_index) {
+        return;
+    }
+    if target_side == Side::Entry {
+        for link in list_mut(&mut gff.root, "StartingList") {
+            if link.int("Index") == Some(target_index as i64) {
+                set(link, "IsChild", GffValue::Byte(0));
+                return;
+            }
+        }
+    }
+    let parent_side = target_side.other();
+    let parents = list_mut(&mut gff.root, parent_side.list());
+    for parent in parents.iter_mut() {
+        for link in list_mut(parent, parent_side.links()) {
+            if link.int("Index") == Some(target_index as i64) {
+                set(link, "IsChild", GffValue::Byte(0));
+                return;
+            }
+        }
+    }
 }
 
 /// A conversation with nothing in it: no lines, skippable, cinematic.
@@ -338,15 +429,25 @@ pub fn apply(gff: &mut Gff, edit: &Edit) -> Result<Option<(Side, usize)>, String
         }
         Edit::Script(side, index, script) => {
             let value = resref(script)?;
-            set(node_mut(gff, *side, *index)?, "Script", value);
+            let node = node_mut(gff, *side, *index)?;
+            set(node, "Script", value);
+            // Finding 31: clear stale TSL secondary script and action params.
+            remove_fields(node, &TSL_SCRIPT_FIELDS);
         }
         Edit::Condition(at, script) => {
             let value = resref(script)?;
             let (links, n) = links_mut(gff, *at)?;
             let link = links.get_mut(n).ok_or(format!("there is no link {n}"))?;
             set(link, "Active", value);
+            // Finding 31: clear stale TSL negation, Active2, logic and params.
+            remove_fields(link, &TSL_CONDITION_FIELDS);
         }
         Edit::Quest(side, index, quest, entry) => {
+            if !quest.is_empty()
+                && let Some(problem) = crate::journal::tag_problem(quest)
+            {
+                return Err(problem);
+            }
             let node = node_mut(gff, *side, *index)?;
             set(node, "Quest", GffValue::String(quest.as_bytes().to_vec()));
             set(node, "QuestEntry", GffValue::Dword(*entry));
@@ -357,6 +458,9 @@ pub fn apply(gff: &mut Gff, edit: &Edit) -> Result<Option<(Side, usize)>, String
             if *to >= count {
                 return Err(format!("there is no {} {to}", side_name(side)));
             }
+            // Finding 73: set IsChild = 1 only when a primary link already
+            // points to `(side, *to)`.
+            let is_child = has_primary_link(gff, side, *to);
             let links = match from {
                 Some((parent, index)) => {
                     let node = node_mut(gff, *parent, *index)?;
@@ -364,16 +468,28 @@ pub fn apply(gff: &mut Gff, edit: &Edit) -> Result<Option<(Side, usize)>, String
                 }
                 None => list_mut(&mut gff.root, "StartingList"),
             };
-            links.push(link(*to, from.is_some()));
+            links.push(link(*to, is_child));
             renumber(links);
         }
         Edit::Unlink(at) => {
+            let target_side = match at {
+                LinkAt::Start(_) => Side::Entry,
+                LinkAt::From(parent, _, _) => parent.other(),
+            };
             let (links, n) = links_mut(gff, *at)?;
             if n >= links.len() {
                 return Err(format!("there is no link {n}"));
             }
-            links.remove(n);
+            let removed = links.remove(n);
             renumber(links);
+            // Finding 73: if a primary link was removed, promote any
+            // remaining IsChild = 1 link to the same target.
+            if removed.uint("IsChild").unwrap_or(0) == 0
+                && let Some(target_idx) = removed.int("Index")
+                && target_idx >= 0
+            {
+                ensure_primary_link(gff, target_side, target_idx as usize);
+            }
         }
         Edit::Shift(at, by) => {
             let (links, n) = links_mut(gff, *at)?;
@@ -386,11 +502,23 @@ pub fn apply(gff: &mut Gff, edit: &Edit) -> Result<Option<(Side, usize)>, String
             if *index >= count {
                 return Err(format!("there is no {} {index}", side_name(*side)));
             }
+            // Record primary child links owned by the deleted node so we
+            // can promote remaining links to those children (finding 73).
+            let orphaned_children: Vec<usize> = gff
+                .root
+                .list(side.list())
+                .get(*index)
+                .map(|node| {
+                    node.list(side.links())
+                        .iter()
+                        .filter(|l| l.uint("IsChild").unwrap_or(0) == 0)
+                        .filter_map(|l| l.int("Index").and_then(|i| usize::try_from(i).ok()))
+                        .collect()
+                })
+                .unwrap_or_else(Vec::new);
             let list = list_mut(&mut gff.root, side.list());
             list.remove(*index);
             renumber(list);
-            // Every link to the side's nodes: those to it go, those past it
-            // move down one.
             let fix = |links: &mut Vec<GffStruct>| {
                 links.retain(|link| link.int("Index") != Some(*index as i64));
                 for link in links.iter_mut() {
@@ -408,6 +536,9 @@ pub fn apply(gff: &mut Gff, edit: &Edit) -> Result<Option<(Side, usize)>, String
             let parents = list_mut(&mut gff.root, side.other().list());
             for parent in parents.iter_mut() {
                 fix(list_mut(parent, side.other().links()));
+            }
+            for child_idx in orphaned_children {
+                ensure_primary_link(gff, side.other(), child_idx);
             }
         }
         Edit::End(script) => {

@@ -58,8 +58,24 @@ pub fn sources(folder: &Path) -> Vec<(String, PathBuf)> {
     found
 }
 
-/// Compiles every script of `folder` that has a body. An include is read
-/// from the folder first, then from `install` (the game's own includes).
+/// Checks whether `source` has a `main` or `StartingConditional` entry,
+/// surfacing lexer errors instead of silently treating broken files as
+/// includes (finding 32).
+fn check_has_entry(name: &str, source: &[u8]) -> Result<bool, String> {
+    let tokens = script_ncs::compile::lexer::lex(source, name).map_err(|err| err.to_string())?;
+    Ok(tokens.windows(2).any(|pair| {
+        matches!(
+            &pair[0].tok,
+            script_ncs::compile::lexer::Tok::Name(ident)
+                if ident == "main" || ident == "StartingConditional"
+        ) && matches!(pair[1].tok, script_ncs::compile::lexer::Tok::Mark("("))
+    }))
+}
+
+/// Compiles every script of `folder` that has a body, reporting lexer
+/// errors as failed outcomes instead of silently skipping them (finding 32).
+/// An include is read from the folder first, then from `install` (the
+/// game's own includes).
 pub fn compile_all(
     folder: &Path,
     install: &dyn Fn(&str) -> Option<Vec<u8>>,
@@ -75,23 +91,35 @@ pub fn compile_all(
     };
     let mut compiled = Vec::new();
     for (name, path) in &own {
-        let Ok(source) = std::fs::read(path) else {
-            continue;
+        let source = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                compiled.push(Compiled {
+                    name: name.clone(),
+                    outcome: Err(format!("{}: {err}", path.display())),
+                });
+                continue;
+            }
         };
-        if !script_ncs::compile::has_entry(&source) {
-            continue;
+        match check_has_entry(name, &source) {
+            Ok(false) => continue,
+            Err(err) => {
+                compiled.push(Compiled {
+                    name: name.clone(),
+                    outcome: Err(err),
+                });
+                continue;
+            }
+            Ok(true) => {}
         }
-        let outcome = if name.len() > NAME_LENGTH {
+        let outcome = if name.len() > NAME_LENGTH || !crate::resource_name(name) {
             Err(format!(
-                "{name}.nss: a script's name is at most {NAME_LENGTH} characters"
+                "{name}.nss: a script's name must be 1–{NAME_LENGTH} valid resource characters"
             ))
         } else {
             script_ncs::compile::compile_debug(name, &source, &read, catalog)
                 .map_err(|error| error.to_string())
                 .and_then(|(ncs, debug)| {
-                    // The debug notes first (`kjk try-script --debug`), then
-                    // the program, each written beside and moved over the
-                    // old file, so a failed write leaves the old one whole.
                     let notes = folder.join(format!("{name}.ndb"));
                     let out = folder.join(format!("{name}.ncs"));
                     let put = |path: &Path, bytes: &[u8]| {

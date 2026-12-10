@@ -216,7 +216,7 @@ const PROJECT_SUN_WIDTH: f32 = 0.01;
 pub fn project_sun_args(sun: &level_data::area::Sun, middle: [f32; 3]) -> Option<String> {
     let way: [f32; 3] = std::array::from_fn(|axis| sun.at[axis] - middle[axis]);
     let distance = way.iter().map(|part| part * part).sum::<f32>().sqrt();
-    if distance <= 0.0 || distance >= sun.radius {
+    if !(distance > 0.0 && distance < sun.radius) {
         return None;
     }
     let falloff = (sun.radius * sun.radius) / ((sun.radius + distance) * (sun.radius + distance));

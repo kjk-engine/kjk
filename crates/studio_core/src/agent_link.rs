@@ -1,34 +1,108 @@
-//! What the level editor's agent link may do (`docs/LEVEL-EDIT-AGENT.md`).
+//! What kjk Studio's agent link may do (`docs/modding-sdk/studio/AGENT.md`).
 //!
 //! The link runs lines that a program on the same computer writes into a
 //! file of its folder. That program may have read text that other people
 //! wrote, such as a mod's files or a project's conversations, and it may
 //! have been talked into sending a line. So the link refuses the commands
-//! that decide for the person, and it keeps each command's paths to the
-//! folders that command needs. The editor is a program with no library, so
-//! these rules live here, where the tests reach them.
+//! that decide for the author, and it keeps each command's paths to the
+//! folders that command needs.
 
 use std::path::{Path, PathBuf};
 
+/// Per-instance agent-link state (finding 46: `keep_inbox` lives in state,
+/// never in a process-wide environment variable; finding 47: batch tracking
+/// uses `Editor::state_id` and enforces the stopped-batch guard ahead of
+/// `camera` and `begin`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentLinkState {
+    /// Whether the link keeps existing `inbox.txt` lines on the next enable.
+    pub keep_inbox: bool,
+    /// `Editor::state_id()` recorded at `begin`, if a batch is open.
+    pub batch_start: Option<u64>,
+    /// First error encountered in the current batch, which blocks all
+    /// remaining commands in the batch until `end`.
+    pub stopped: Option<String>,
+}
+
+impl AgentLinkState {
+    pub fn new(keep_inbox: bool) -> AgentLinkState {
+        AgentLinkState {
+            keep_inbox,
+            batch_start: None,
+            stopped: None,
+        }
+    }
+
+    /// Starts a command batch at `state_id`. Refuses nested `begin` and
+    /// refuses any command if a batch has already stopped on an error
+    /// (finding 47).
+    pub fn begin_batch(&mut self, state_id: u64) -> Result<(), String> {
+        if let Some(err) = &self.stopped {
+            return Err(format!("Batch already stopped on error: {err}"));
+        }
+        if self.batch_start.is_some() {
+            return Err("A batch is already open; end it before starting another.".into());
+        }
+        self.batch_start = Some(state_id);
+        Ok(())
+    }
+
+    /// Checks whether `words` (without a leading `edit`) may run right now.
+    /// Enforces the stopped-batch guard BEFORE `camera` and `begin`
+    /// (finding 47), refuses nested `begin`, and checks `refusal(words)`.
+    pub fn allow_command(&self, words: &[&str]) -> Result<(), String> {
+        if matches!(words, ["end"]) {
+            return Ok(());
+        }
+        if self.batch_start.is_some()
+            && let Some(err) = &self.stopped
+        {
+            return Err(format!(
+                "Skipped because an earlier command in this batch failed: {err}"
+            ));
+        }
+        if matches!(words, ["begin"]) && self.batch_start.is_some() {
+            return Err("A batch is already open; end it before starting another.".into());
+        }
+        if let Some(why) = refusal(words) {
+            return Err(why.to_string());
+        }
+        Ok(())
+    }
+
+    /// Records a command failure inside an active batch.
+    pub fn record_error(&mut self, err: &str) {
+        if self.batch_start.is_some() && self.stopped.is_none() {
+            self.stopped = Some(err.to_string());
+        }
+    }
+
+    /// Closes the active batch, returning `(start_state_id, stopped_error)`.
+    pub fn end_batch(&mut self) -> Result<(u64, Option<String>), String> {
+        let start = self
+            .batch_start
+            .take()
+            .ok_or_else(|| "No batch is open.".to_string())?;
+        let stopped = self.stopped.take();
+        Ok((start, stopped))
+    }
+}
+
 /// Why the link refuses the command `words`, or `None` when the link runs
 /// it. `words` are the line's words without the `edit` in front.
-///
-/// `ui quit`, `ui file open`, `ui file level` and `ui file new` are not
-/// refused. Each of them asks the person first when the project has
-/// unsaved changes, and the link cannot answer that question.
 pub fn refusal(words: &[&str]) -> Option<&'static str> {
     match words {
         ["ui", "confirm", ..] => Some(
-            "The agent link cannot answer the Save changes prompt. The person answers it in the \
-             editor's window.",
+            "The agent link cannot answer the Save changes prompt. Answer it in kjk Studio's \
+             window.",
         ),
         ["recover"] | ["recover", "discard"] => Some(
-            "The agent link cannot take or discard a recovery copy. The person chooses in the \
-             editor's window.",
+            "The agent link cannot take or discard a recovery copy. Choose in kjk Studio's \
+             window.",
         ),
         ["keys", "set" | "clear" | "reset", ..] => Some(
-            "The agent link cannot change the keyboard shortcuts, because they are saved for the \
-             person. Change them in the Keyboard shortcuts window.",
+            "The agent link cannot change keyboard shortcuts. Change them in the Keyboard \
+             shortcuts window.",
         ),
         _ => None,
     }
@@ -82,14 +156,9 @@ impl Folders {
 }
 
 /// Whether a command of the use `of` that came through the link may use
-/// `path`. The path is compared as the system resolves it
-/// (`crate::inside`), so `..` and a symbolic link do not lead out of the
-/// folders.
-///
-/// An export may not name the `exports` folder itself. That folder holds
-/// every other export, and an export takes out the files of an earlier
-/// export in the folder it is given.
-pub fn check(path: &Path, of: Use, folders: &Folders) -> Result<(), String> {
+/// `path`. Returns the resolved canonical path so callers never follow a
+/// dangling symlink planted inside an allowed folder (finding 3).
+pub fn check_path(path: &Path, of: Use, folders: &Folders) -> Result<PathBuf, String> {
     let refused = || {
         format!(
             "Path {} is outside the folders the agent link may use for this command. Write files \
@@ -105,7 +174,13 @@ pub fn check(path: &Path, of: Use, folders: &Folders) -> Result<(), String> {
     if of == Use::Export && is_a_root {
         return Err(refused());
     }
-    Ok(())
+    Ok(found)
+}
+
+/// Whether a command of the use `of` that came through the link may use
+/// `path`.
+pub fn check(path: &Path, of: Use, folders: &Folders) -> Result<(), String> {
+    check_path(path, of, folders).map(|_| ())
 }
 
 /// The answer that the link gives as number 0 when it has set aside the

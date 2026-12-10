@@ -1,8 +1,13 @@
-//! Edits made to a project, with undo and redo.
+//! Edits made to a project, with `Arc`-backed undo and redo.
 //!
 //! Imported from PR #767's `crates/level_edit/src/editor.rs` (`c85128f65`)
-//! and adapted to `level_data` types and the mod-folder `Project`.
+//! and updated to close findings 5, 28, 29, 33, 36, 47, 48, 68, 69, 71, 74.
 
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+
+use fmt_odyssey::ResType;
+use fmt_odyssey::gff::Gff;
 use level_data::area::{
     AreaFile, BoxRole, CollisionBox, EVERY, Effect, EntryKind, LEAST_SUN_RADIUS, Lamp, Light,
     NavLink, Panel, Prop, SCALES, SMALLEST_SIDE, Source, Sun, TILES,
@@ -10,9 +15,10 @@ use level_data::area::{
 use level_data::kinds::LightKind;
 use level_data::map::{MapFile, MapRoom, RoomSource};
 
-use crate::area::{sun_placed, sun_seen_from};
+use crate::area::{effect_path, sun_placed, sun_seen_from};
 use crate::git::{self, Entry, Kind};
-use crate::project::Project;
+use crate::project::{OtherArea, Project};
+use crate::template::Template;
 
 /// What an edit acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +115,7 @@ pub enum Edit {
     LinkOther {
         module: String,
         area: String,
-        base: Option<fmt_odyssey::gff::Gff>,
+        base: Option<Gff>,
         kind: Kind,
         index: usize,
         link: crate::template::Link,
@@ -118,7 +124,7 @@ pub enum Edit {
     AddOther {
         module: String,
         area: String,
-        base: Option<fmt_odyssey::gff::Gff>,
+        base: Option<Gff>,
         template: String,
         position: [f32; 3],
         tag: String,
@@ -130,7 +136,7 @@ pub enum Edit {
     /// journal), put in or changed whole.
     SetTemplate {
         name: String,
-        template: Box<crate::template::Template>,
+        template: Box<Template>,
     },
     /// Such a template taken out of the project.
     DropTemplate(String),
@@ -138,12 +144,12 @@ pub enum Edit {
     /// of the game.
     ImportTemplate {
         name: String,
-        template: Box<crate::template::Template>,
+        template: Box<Template>,
     },
     /// A conversation of the project made.
     NewConversation {
         name: String,
-        base: Option<fmt_odyssey::gff::Gff>,
+        base: Option<Gff>,
     },
     /// A change to one of the project's conversations (`dialog::Edit`).
     Conversation(String, crate::dialog::Edit),
@@ -156,14 +162,31 @@ pub enum Edit {
     /// The area's settings (`settings`).
     Area {
         change: crate::settings::AreaChange,
-        base: Option<fmt_odyssey::gff::Gff>,
+        base: Option<Gff>,
     },
+    /// Sets or removes an unsaved script draft (`name` -> source), tracked
+    /// in undo/redo so recovery, logic blocks, and skill-check drafts never
+    /// bypass undo (finding 48).
+    SetDraft(String, Option<String>),
+    /// Replaces all unsaved script drafts in one undoable edit (finding 48).
+    ReplaceDrafts(BTreeMap<String, String>),
+    /// Marks a quest tag as owned or edited by this project so saving
+    /// writes it into `records/quests.rec.toml` (finding 68).
+    MarkQuestOwned(String),
+    /// Unmarks a quest tag as owned by this project (finding 68).
+    UnmarkQuestOwned(String),
+    /// Edits or replaces an entry from a lower mod (D19), writing a
+    /// replacement of the same name into `Project::area_file`.
+    PutLowerBox(CollisionBox),
+    /// Removes an entry of `(kind, name)`, recording `remove = [...]` when
+    /// the entry comes from a lower mod (D19).
+    RemoveAreaEntry(EntryKind, String),
 }
 
 /// What a template change reads of the install: a template's bytes by
 /// resref and type, and whether the install has a template of a name.
 pub type Install<'a> = (
-    &'a dyn Fn(&str, fmt_odyssey::ResType) -> Option<Vec<u8>>,
+    &'a dyn Fn(&str, ResType) -> Option<Vec<u8>>,
     &'a dyn Fn(&str) -> bool,
 );
 
@@ -198,26 +221,127 @@ pub const UNDO_STEPS: usize = 200;
 /// the same setting still joins it.
 pub const RUN_GAP: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Undo snapshot sharing unchanged parts via `Arc` (finding 36).
 #[derive(Debug, Clone)]
 struct State {
     id: u64,
-    git: fmt_odyssey::gff::Gff,
-    area_file: AreaFile,
-    templates: std::collections::BTreeMap<String, crate::template::Template>,
-    own_quest_tags: std::collections::BTreeSet<String>,
-    map: Option<MapFile>,
-    kinds: Vec<LightKind>,
-    levels: std::collections::BTreeMap<String, f32>,
-    others: std::collections::BTreeMap<String, crate::project::OtherArea>,
-    are: Option<fmt_odyssey::gff::Gff>,
-    conversations: std::collections::BTreeMap<String, fmt_odyssey::gff::Gff>,
+    git: Arc<Gff>,
+    area_file: Arc<AreaFile>,
+    templates: BTreeMap<String, Arc<Template>>,
+    own_quest_tags: Arc<BTreeSet<String>>,
+    map: Option<Arc<MapFile>>,
+    kinds: Arc<Vec<LightKind>>,
+    levels: Arc<BTreeMap<String, f32>>,
+    others: BTreeMap<String, Arc<OtherArea>>,
+    are: Option<Arc<Gff>>,
+    conversations: BTreeMap<String, Arc<Gff>>,
+    drafts: BTreeMap<String, Arc<String>>,
     selected: Option<Target>,
     also: (Option<Target>, Vec<Target>),
+}
+
+/// Reuses `Arc` instances across undo snapshots whenever a value is equal
+/// to the last cached copy (finding 36).
+fn share<T: Clone + PartialEq>(cached: &mut Arc<T>, current: &T) -> Arc<T> {
+    if **cached != *current {
+        *cached = Arc::new(current.clone());
+    }
+    Arc::clone(cached)
+}
+
+fn share_opt<T: Clone + PartialEq>(
+    cached: &mut Option<Arc<T>>,
+    current: &Option<T>,
+) -> Option<Arc<T>> {
+    match current {
+        None => {
+            *cached = None;
+            None
+        }
+        Some(value) => {
+            if cached.as_deref() != Some(value) {
+                *cached = Some(Arc::new(value.clone()));
+            }
+            cached.clone()
+        }
+    }
+}
+
+fn share_map<T: Clone + PartialEq>(
+    cached: &mut BTreeMap<String, Arc<T>>,
+    current: &BTreeMap<String, T>,
+) -> BTreeMap<String, Arc<T>> {
+    cached.retain(|k, _| current.contains_key(k));
+    let mut out = BTreeMap::new();
+    for (k, v) in current {
+        let arc = match cached.get(k) {
+            Some(existing) if **existing == *v => Arc::clone(existing),
+            _ => {
+                let fresh = Arc::new(v.clone());
+                cached.insert(k.clone(), Arc::clone(&fresh));
+                fresh
+            }
+        };
+        out.insert(k.clone(), arc);
+    }
+    out
+}
+
+#[derive(Debug, Clone)]
+struct SnapshotCache {
+    git: Arc<Gff>,
+    area_file: Arc<AreaFile>,
+    templates: BTreeMap<String, Arc<Template>>,
+    own_quest_tags: Arc<BTreeSet<String>>,
+    map: Option<Arc<MapFile>>,
+    kinds: Arc<Vec<LightKind>>,
+    levels: Arc<BTreeMap<String, f32>>,
+    others: BTreeMap<String, Arc<OtherArea>>,
+    are: Option<Arc<Gff>>,
+    conversations: BTreeMap<String, Arc<Gff>>,
+    drafts: BTreeMap<String, Arc<String>>,
+}
+
+impl SnapshotCache {
+    fn from_project(project: &Project, drafts: &BTreeMap<String, String>) -> SnapshotCache {
+        SnapshotCache {
+            git: Arc::new(project.git.clone()),
+            area_file: Arc::new(project.area_file.clone()),
+            templates: project
+                .templates
+                .iter()
+                .map(|(k, v)| (k.clone(), Arc::new(v.clone())))
+                .collect(),
+            own_quest_tags: Arc::new(project.own_quest_tags.clone()),
+            map: project.map.as_ref().map(|m| Arc::new(m.clone())),
+            kinds: Arc::new(project.kinds.clone()),
+            levels: Arc::new(project.levels.clone()),
+            others: project
+                .others
+                .iter()
+                .map(|(k, v)| (k.clone(), Arc::new(v.clone())))
+                .collect(),
+            are: project.are.as_ref().map(|a| Arc::new(a.clone())),
+            conversations: project
+                .conversations
+                .iter()
+                .map(|(k, v)| (k.clone(), Arc::new(v.clone())))
+                .collect(),
+            drafts: drafts
+                .iter()
+                .map(|(k, v)| (k.clone(), Arc::new(v.clone())))
+                .collect(),
+        }
+    }
 }
 
 /// A project being edited.
 pub struct Editor {
     pub project: Project,
+    /// Unsaved script drafts (lowercase script name -> `.nss` text), stored
+    /// in undo/redo history so recovery, logic blocks, and skill-check
+    /// scripts all participate in Undo (finding 48).
+    pub drafts: BTreeMap<String, String>,
     /// What is selected: the one whose details show and that the gizmo
     /// stands on when it is alone.
     pub selected: Option<Target>,
@@ -233,8 +357,9 @@ pub struct Editor {
     pub seen_lights: Vec<(Light, String)>,
     /// Whether each of `seen_lights` is from a fitting on a placeable.
     pub seen_on_placeable: Vec<bool>,
-    undo: Vec<State>,
+    undo: VecDeque<State>,
     redo: Vec<State>,
+    cache: SnapshotCache,
     /// The run of edits the last edit belongs to, if made by `apply_run`.
     run: Option<(String, u64, std::time::Duration)>,
     /// Counts every change of the project (edits, undos, redos).
@@ -247,8 +372,11 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(project: Project) -> Editor {
+        let drafts = BTreeMap::new();
+        let cache = SnapshotCache::from_project(&project, &drafts);
         Editor {
             project,
+            drafts,
             selected: None,
             also: (None, Vec::new()),
             pasted: Vec::new(),
@@ -256,8 +384,9 @@ impl Editor {
             level_middle: [0.0; 3],
             seen_lights: Vec::new(),
             seen_on_placeable: Vec::new(),
-            undo: Vec::new(),
+            undo: VecDeque::new(),
             redo: Vec::new(),
+            cache,
             run: None,
             changes: 0,
             state_id: 0,
@@ -343,7 +472,7 @@ impl Editor {
         self.changes
     }
 
-    /// Current state identifier.
+    /// Current state identifier (used by agent-link batches per finding 47).
     pub fn state_id(&self) -> u64 {
         self.state_id
     }
@@ -353,15 +482,32 @@ impl Editor {
         self.state_id != self.saved
     }
 
+    /// Returns true when the last two undo snapshots share the exact same
+    /// `Arc` allocation for template `name` (finding 36 verification).
+    pub fn undo_template_arc_shared(&self, name: &str) -> bool {
+        let len = self.undo.len();
+        if len < 2 {
+            return false;
+        }
+        let lower = name.to_ascii_lowercase();
+        match (
+            self.undo[len - 2].templates.get(&lower),
+            self.undo[len - 1].templates.get(&lower),
+        ) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
     fn changed(&mut self) {
         self.changes += 1;
         self.state_id = self.changes;
     }
 
     fn keep(&mut self, before: State) {
-        self.undo.push(before);
+        self.undo.push_back(before);
         if self.undo.len() > UNDO_STEPS {
-            self.undo.remove(0);
+            self.undo.pop_front();
         }
     }
 
@@ -373,19 +519,20 @@ impl Editor {
         self.redo.len()
     }
 
-    fn state(&self) -> State {
+    fn state(&mut self) -> State {
         State {
             id: self.state_id,
-            git: self.project.git.clone(),
-            area_file: self.project.area_file.clone(),
-            templates: self.project.templates.clone(),
-            own_quest_tags: self.project.own_quest_tags.clone(),
-            map: self.project.map.clone(),
-            kinds: self.project.kinds.clone(),
-            levels: self.project.levels.clone(),
-            others: self.project.others.clone(),
-            are: self.project.are.clone(),
-            conversations: self.project.conversations.clone(),
+            git: share(&mut self.cache.git, &self.project.git),
+            area_file: share(&mut self.cache.area_file, &self.project.area_file),
+            templates: share_map(&mut self.cache.templates, &self.project.templates),
+            own_quest_tags: share(&mut self.cache.own_quest_tags, &self.project.own_quest_tags),
+            map: share_opt(&mut self.cache.map, &self.project.map),
+            kinds: share(&mut self.cache.kinds, &self.project.kinds),
+            levels: share(&mut self.cache.levels, &self.project.levels),
+            others: share_map(&mut self.cache.others, &self.project.others),
+            are: share_opt(&mut self.cache.are, &self.project.are),
+            conversations: share_map(&mut self.cache.conversations, &self.project.conversations),
+            drafts: share_map(&mut self.cache.drafts, &self.drafts),
             selected: self.selected,
             also: self.also.clone(),
         }
@@ -593,18 +740,7 @@ impl Editor {
     }
 
     fn restore(&mut self, state: State) {
-        self.project.git = state.git;
-        self.project.area_file = state.area_file;
-        self.project.templates = state.templates;
-        self.project.own_quest_tags = state.own_quest_tags;
-        self.project.map = state.map;
-        self.project.kinds = state.kinds;
-        self.project.levels = state.levels;
-        self.project.others = state.others;
-        self.project.are = state.are;
-        self.project.conversations = state.conversations;
-        self.selected = state.selected;
-        self.also = state.also;
+        self.apply_state_fields(&state);
         self.changes += 1;
         self.state_id = state.id;
     }
@@ -631,31 +767,94 @@ impl Editor {
     }
 
     fn restore_quietly(&mut self, state: State) {
-        self.project.git = state.git;
-        self.project.area_file = state.area_file;
-        self.project.templates = state.templates;
-        self.project.own_quest_tags = state.own_quest_tags;
-        self.project.map = state.map;
-        self.project.kinds = state.kinds;
-        self.project.levels = state.levels;
-        self.project.others = state.others;
-        self.project.are = state.are;
-        self.project.conversations = state.conversations;
-        self.selected = state.selected;
-        self.also = state.also;
+        self.apply_state_fields(&state);
     }
 
-    fn object_lists(&self) -> impl Iterator<Item = &fmt_odyssey::gff::Gff> {
+    fn apply_state_fields(&mut self, state: &State) {
+        self.project.git = (*state.git).clone();
+        self.project.area_file = (*state.area_file).clone();
+        self.project.templates = state
+            .templates
+            .iter()
+            .map(|(k, v)| (k.clone(), (**v).clone()))
+            .collect();
+        self.project.own_quest_tags = (*state.own_quest_tags).clone();
+        self.project.map = state.map.as_deref().cloned();
+        self.project.kinds = (*state.kinds).clone();
+        self.project.levels = (*state.levels).clone();
+        self.project.others = state
+            .others
+            .iter()
+            .map(|(k, v)| (k.clone(), (**v).clone()))
+            .collect();
+        self.project.are = state.are.as_deref().cloned();
+        self.project.conversations = state
+            .conversations
+            .iter()
+            .map(|(k, v)| (k.clone(), (**v).clone()))
+            .collect();
+        self.drafts = state
+            .drafts
+            .iter()
+            .map(|(k, v)| (k.clone(), (**v).clone()))
+            .collect();
+        self.selected = state.selected;
+        self.also = state.also.clone();
+        // Refresh cache pointers directly from the restored snapshot so
+        // subsequent edits keep sharing Arcs without reallocating.
+        self.cache.git = Arc::clone(&state.git);
+        self.cache.area_file = Arc::clone(&state.area_file);
+        self.cache.templates = state.templates.clone();
+        self.cache.own_quest_tags = Arc::clone(&state.own_quest_tags);
+        self.cache.map = state.map.clone();
+        self.cache.kinds = Arc::clone(&state.kinds);
+        self.cache.levels = Arc::clone(&state.levels);
+        self.cache.others = state.others.clone();
+        self.cache.are = state.are.clone();
+        self.cache.conversations = state.conversations.clone();
+        self.cache.drafts = state.drafts.clone();
+    }
+
+    fn object_lists(&self) -> impl Iterator<Item = &Gff> {
         std::iter::once(&self.project.git)
             .chain(self.project.parked.values().map(|level| &level.git))
             .chain(self.project.others.values().map(|other| &other.git))
     }
 
+    /// Collects all creature `.utc` resrefs referenced by `CreatureList` in
+    /// every `ResType::UTE` encounter template stored in `self.project.templates`
+    /// (finding 5).
+    fn encounter_creature_refs(&self) -> Vec<String> {
+        let mut refs = Vec::new();
+        for made in self.project.templates.values() {
+            if made.restype != ResType::UTE {
+                continue;
+            }
+            for creature in made.gff.root.list("CreatureList") {
+                if let Some(resref) = creature.resref("ResRef")
+                    && !resref.is_empty()
+                {
+                    refs.push(resref.to_ascii_lowercase());
+                }
+            }
+        }
+        refs
+    }
+
+    /// Counts how many GIT objects AND encounter `CreatureList` entries use
+    /// template `resref` (finding 5).
     pub fn users(&self, resref: &str) -> usize {
-        self.object_lists()
+        let direct = self
+            .object_lists()
             .flat_map(git::entries)
             .filter(|entry| entry.template.eq_ignore_ascii_case(resref))
-            .count()
+            .count();
+        let in_encounters = self
+            .encounter_creature_refs()
+            .into_iter()
+            .filter(|name| name.eq_ignore_ascii_case(resref))
+            .count();
+        direct + in_encounters
     }
 
     pub fn change_template(
@@ -680,94 +879,203 @@ impl Editor {
         }
     }
 
+    /// Ensures `target` (at `kind`, `index`) has its own project template of
+    /// `restype` (forking if shared or read from install) and returns its
+    /// lowercase resref.
+    fn fork_or_own_template(
+        &mut self,
+        kind: Kind,
+        index: usize,
+        restype: ResType,
+        (read, taken): Install<'_>,
+    ) -> Result<String, String> {
+        use crate::template;
+        let entry = self
+            .entry(kind, index)
+            .ok_or_else(|| format!("{:?} does not exist", Target::Object(kind, index)))?;
+        let key = entry.template.to_ascii_lowercase();
+        if let Some(made) = self.project.templates.get(&key)
+            && made.restype != restype
+        {
+            return Err(Self::other_kind(&key, made.restype));
+        }
+        let own = self.project.templates.contains_key(&key) && self.users(&key) == 1;
+        if own {
+            return Ok(key);
+        }
+        let (gff, from) = match self.project.templates.get(&key) {
+            Some(made) => (made.gff.clone(), made.from.clone()),
+            None => {
+                let bytes = read(&key, restype)
+                    .ok_or_else(|| format!("the template {key} does not read"))?;
+                let gff = Gff::parse(&bytes).map_err(|error| format!("{key}: {error}"))?;
+                (gff, key.clone())
+            }
+        };
+        let templates = &self.project.templates;
+        let name = template::fresh_name(&from, |cand| templates.contains_key(cand) || taken(cand));
+        self.project
+            .templates
+            .insert(name.clone(), Template { restype, from, gff });
+        git::set_template(&mut self.project.git, kind, index, &name);
+        Ok(name)
+    }
+
+    /// Drops project object templates no longer referenced by any GIT entry
+    /// or encounter `CreatureList` (finding 5).
+    fn gc_unused_templates(&mut self) {
+        let mut used: BTreeSet<String> = self
+            .object_lists()
+            .flat_map(git::entries)
+            .map(|entry| entry.template.to_ascii_lowercase())
+            .collect();
+        // Finding 5 (blocker): include transitive `.utc` creature templates
+        // referenced by every used `.ute` encounter template.
+        let mut encounter_creatures = BTreeSet::new();
+        for (name, made) in &self.project.templates {
+            if made.restype == ResType::UTE && used.contains(name) {
+                for creature in made.gff.root.list("CreatureList") {
+                    if let Some(resref) = creature.resref("ResRef")
+                        && !resref.is_empty()
+                    {
+                        encounter_creatures.insert(resref.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        used.extend(encounter_creatures);
+        self.project
+            .templates
+            .retain(|name, made| used.contains(name) || !crate::template::of_objects(made.restype));
+    }
+
     fn change_template_in(
         &mut self,
         target: Target,
         change: &crate::template::Change,
         (read, taken): Install<'_>,
     ) -> Result<(), String> {
-        use crate::template::{self, Template};
+        use crate::template;
         let Target::Object(kind, index) = target else {
             return Err("only an object of the area has a template".into());
         };
         let entry = self
             .entry(kind, index)
             .ok_or_else(|| format!("{target:?} does not exist"))?;
-        let in_entry = match change {
-            template::Change::Tag(_) => template::tag_in_entry(kind),
-            template::Change::Link(_) => {
+        let is_tsl = self.project.game.eq_ignore_ascii_case("tsl");
+
+        // Handle entry-level edits and dual GIT+template sync (findings 28, 29, 33).
+        match change {
+            template::Change::Link(link) => {
                 if !matches!(kind, Kind::Door | Kind::Trigger) {
                     return Err("only a door or a trigger leads somewhere".into());
                 }
-                true
-            }
-            template::Change::Field(_) if template::whole(kind) => {
-                if kind != Kind::Door {
-                    return Err("only a door's numbers are changed in its entry".into());
+                let item = git::item(&self.project.git, kind, index)
+                    .ok_or_else(|| format!("{target:?} does not exist"))?;
+                let mut item = item.clone();
+                template::apply_entry_for_game(&mut item, change, is_tsl)?;
+                for field in item.fields {
+                    let label = String::from_utf8_lossy(&field.label).into_owned();
+                    git::set_entry_field(&mut self.project.git, kind, index, &label, field.value);
                 }
-                true
+                // Finding 29: when linking a trigger, ensure its `.utt` has Type = 1
+                // (transition) whenever the `.utt` template is available.
+                if kind == Kind::Trigger && link.leads() {
+                    let key = entry.template.to_ascii_lowercase();
+                    let current_type = self
+                        .project
+                        .templates
+                        .get(&key)
+                        .and_then(|made| template::trigger_type(&made.gff))
+                        .or_else(|| {
+                            read(&key, ResType::UTT)
+                                .and_then(|bytes| Gff::parse(&bytes).ok())
+                                .and_then(|gff| template::trigger_type(&gff))
+                        });
+                    if current_type.is_some_and(|kind_id| kind_id != 1) {
+                        let resref =
+                            self.fork_or_own_template(kind, index, ResType::UTT, (read, taken))?;
+                        if let Some(made) = self.project.templates.get_mut(&resref) {
+                            template::set_trigger_type(&mut made.gff, 1);
+                        }
+                        self.gc_unused_templates();
+                    }
+                }
+                return Ok(());
             }
-            _ => template::whole(kind),
-        };
-        if in_entry {
-            let item = git::item(&self.project.git, kind, index)
-                .ok_or_else(|| format!("{target:?} does not exist"))?;
-            let mut item = item.clone();
-            template::apply_entry(&mut item, change)?;
-            for field in item.fields {
-                let label = String::from_utf8_lossy(&field.label).into_owned();
-                git::set_entry_field(&mut self.project.git, kind, index, &label, field.value);
+            template::Change::Tag(_) if template::tag_in_entry(kind) => {
+                // Write Tag to the GIT entry first.
+                let item = git::item(&self.project.git, kind, index)
+                    .ok_or_else(|| format!("{target:?} does not exist"))?;
+                let mut item = item.clone();
+                template::apply_entry_for_game(&mut item, change, is_tsl)?;
+                for field in item.fields {
+                    let label = String::from_utf8_lossy(&field.label).into_owned();
+                    git::set_entry_field(&mut self.project.git, kind, index, &label, field.value);
+                }
+                // Finding 29: also fork and write Tag into `.utt` for triggers
+                // and `.utd` for doors (especially K1 doors, where the game
+                // reads the tag from `.utd`) whenever the template is available.
+                if let Some(restype) = template::restype(kind) {
+                    let key = entry.template.to_ascii_lowercase();
+                    let template_available =
+                        self.project.templates.contains_key(&key) || read(&key, restype).is_some();
+                    if template_available {
+                        let resref =
+                            self.fork_or_own_template(kind, index, restype, (read, taken))?;
+                        let made = self
+                            .project
+                            .templates
+                            .get_mut(&resref)
+                            .expect("made above or found");
+                        template::apply(&mut made.gff, restype, change)?;
+                        self.gc_unused_templates();
+                    }
+                }
+                return Ok(());
             }
-            return Ok(());
+            template::Change::Field(_) if kind == Kind::Door => {
+                // Finding 33: write door lock/HP numbers to GIT entry (setting
+                // OpenLockDiff = 4 alongside OpenLockDC for TSL).
+                let item = git::item(&self.project.git, kind, index)
+                    .ok_or_else(|| format!("{target:?} does not exist"))?;
+                let mut item = item.clone();
+                template::apply_entry_for_game(&mut item, change, is_tsl)?;
+                for field in item.fields {
+                    let label = String::from_utf8_lossy(&field.label).into_owned();
+                    git::set_entry_field(&mut self.project.git, kind, index, &label, field.value);
+                }
+                return Ok(());
+            }
+            _ if template::whole(kind) => {
+                let item = git::item(&self.project.git, kind, index)
+                    .ok_or_else(|| format!("{target:?} does not exist"))?;
+                let mut item = item.clone();
+                template::apply_entry_for_game(&mut item, change, is_tsl)?;
+                for field in item.fields {
+                    let label = String::from_utf8_lossy(&field.label).into_owned();
+                    git::set_entry_field(&mut self.project.git, kind, index, &label, field.value);
+                }
+                return Ok(());
+            }
+            _ => {}
         }
+
+        // Template-backed edits (including Kind::Door Change::Script -> `.utd`
+        // per finding 28!).
         let restype = template::restype(kind).ok_or("this object has no template")?;
-        if let Some(made) = self.project.templates.get(&entry.template)
-            && made.restype != restype
-        {
-            return Err(Self::other_kind(&entry.template, made.restype));
-        }
-        let own = self.project.templates.contains_key(&entry.template)
-            && self.users(&entry.template) == 1;
-        let resref = if own {
-            entry.template.clone()
-        } else {
-            let (gff, from) = match self.project.templates.get(&entry.template) {
-                Some(made) => (made.gff.clone(), made.from.clone()),
-                None => {
-                    let bytes = read(&entry.template, restype)
-                        .ok_or(format!("the template {} does not read", entry.template))?;
-                    let gff = fmt_odyssey::gff::Gff::parse(&bytes)
-                        .map_err(|error| format!("{}: {error}", entry.template))?;
-                    (gff, entry.template.clone())
-                }
-            };
-            let templates = &self.project.templates;
-            let name =
-                template::fresh_name(&from, |name| templates.contains_key(name) || taken(name));
-            self.project
-                .templates
-                .insert(name.clone(), Template { restype, from, gff });
-            git::set_template(&mut self.project.git, kind, index, &name);
-            name
-        };
+        let resref = self.fork_or_own_template(kind, index, restype, (read, taken))?;
         let made = self
             .project
             .templates
             .get_mut(&resref)
             .expect("made above or found");
         template::apply(&mut made.gff, restype, change)?;
-        let used: std::collections::BTreeSet<String> = self
-            .object_lists()
-            .flat_map(git::entries)
-            .map(|entry| entry.template)
-            .collect();
-        self.project
-            .templates
-            .retain(|name, made| used.contains(name) || !crate::template::of_objects(made.restype));
+        self.gc_unused_templates();
         Ok(())
     }
 
-    fn other_kind(name: &str, had: fmt_odyssey::ResType) -> String {
+    fn other_kind(name: &str, had: ResType) -> String {
         format!(
             "the project already has {name}.{}, and keeps one template of a name: use another name",
             crate::template::extension(had)
@@ -948,16 +1256,41 @@ impl Editor {
                         .as_mut()
                         .map(|map| map.entry_facing = degrees)
                         .is_some(),
+                    // Finding 71: normalise aim (setting z = 0 when turning a
+                    // straight-down/zero-flat spotlight) and rotate strip `way`
+                    // about Z by the same yaw delta.
                     Target::Light(at) => self
                         .project
                         .area_file
                         .lights
                         .get_mut(at)
                         .map(|light| {
+                            let old_yaw = aim_facing(light.aim);
+                            let delta = degrees - old_yaw;
                             let (sin, cos) = degrees.to_radians().sin_cos();
                             let flat = (light.aim[0].powi(2) + light.aim[1].powi(2)).sqrt();
-                            let flat = if flat > 0.01 { flat } else { 1.0 };
-                            light.aim = [cos * flat, sin * flat, light.aim[2]];
+                            if flat > 0.01 {
+                                let raw = [cos * flat, sin * flat, light.aim[2]];
+                                let len =
+                                    (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]).sqrt();
+                                light.aim = if len > 1e-6 {
+                                    raw.map(|c| c / len)
+                                } else {
+                                    [cos, sin, 0.0]
+                                };
+                            } else {
+                                light.aim = [cos, sin, 0.0];
+                            }
+                            if light.half > 0.0 {
+                                let (ds, dc) = delta.to_radians().sin_cos();
+                                let wx = light.way[0] * dc - light.way[1] * ds;
+                                let wy = light.way[0] * ds + light.way[1] * dc;
+                                let wz = light.way[2];
+                                let len = (wx * wx + wy * wy + wz * wz).sqrt();
+                                if len > 1e-6 {
+                                    light.way = [wx / len, wy / len, wz / len];
+                                }
+                            }
                         })
                         .is_some(),
                 };
@@ -1108,7 +1441,8 @@ impl Editor {
                 if !ADDABLE.contains(&kind) {
                     return Err(format!("a {kind:?} cannot be added"));
                 }
-                if template.is_empty() || template.len() > git::RESREF_LEN {
+                let template = template.to_ascii_lowercase();
+                if !crate::resource_name(&template) {
                     return Err(format!("{template:?} is not a template's name"));
                 }
                 finite(
@@ -1125,6 +1459,7 @@ impl Editor {
                 Ok(Some(Target::Object(kind, index)))
             }
             Edit::AddProp(mut prop) => {
+                prop.model = prop.model.to_ascii_lowercase();
                 prop_problem(&prop)?;
                 if prop.name.is_empty()
                     || self
@@ -1140,6 +1475,7 @@ impl Editor {
                 Ok(Some(Target::Prop(self.project.area_file.props.len() - 1)))
             }
             Edit::AddPanel(mut panel) => {
+                panel.texture = panel.texture.to_ascii_lowercase();
                 panel_problem(&panel)?;
                 if panel.name.is_empty()
                     || self
@@ -1155,6 +1491,7 @@ impl Editor {
                 Ok(Some(Target::Panel(self.project.area_file.panels.len() - 1)))
             }
             Edit::SetProp(at, mut prop) => {
+                prop.model = prop.model.to_ascii_lowercase();
                 prop_problem(&prop)?;
                 let slot = self
                     .project
@@ -1167,6 +1504,7 @@ impl Editor {
                 Ok(Some(Target::Prop(at)))
             }
             Edit::SetPanel(at, mut panel) => {
+                panel.texture = panel.texture.to_ascii_lowercase();
                 panel_problem(&panel)?;
                 let slot = self
                     .project
@@ -1181,7 +1519,7 @@ impl Editor {
             Edit::Paste { clip, at, taken } => {
                 finite(at, "the place a copy is pasted at")?;
                 let added = crate::clip::paste(&mut self.project, &clip, at, &|name| {
-                    taken.iter().any(|had| had == name)
+                    taken.iter().any(|had| had.eq_ignore_ascii_case(name))
                 })?;
                 self.pasted = added.clone();
                 Ok(added.first().copied())
@@ -1313,15 +1651,27 @@ impl Editor {
             }
             Edit::SetKind(mut kind) => {
                 kind.texture = kind.texture.to_ascii_lowercase();
+                if !crate::resource_name(&kind.texture) {
+                    return Err(format!(
+                        "{:?} is not a valid light texture name",
+                        kind.texture
+                    ));
+                }
                 if let Some(shine) = &kind.shine {
                     let numbers =
                         shine
                             .colour
                             .iter()
                             .chain([&shine.reach, &shine.strength, &shine.cone]);
-                    if !numbers.copied().all(f32::is_finite) || shine.reach <= 0.0 {
+                    if !numbers.copied().all(f32::is_finite)
+                        || shine.reach <= 0.0
+                        || shine.colour.iter().any(|c| *c < 0.0)
+                        || shine.strength < 0.0
+                        || shine.cone < 0.0
+                    {
                         return Err(
-                            "a kind's numbers must be finite, and it must reach some way".into(),
+                            "a kind's numbers must be finite, reach above 0, and colour/strength/cone at least 0"
+                                .into(),
                         );
                     }
                 }
@@ -1336,6 +1686,7 @@ impl Editor {
                 Ok(self.selected)
             }
             Edit::AddLight(mut light) => {
+                light.texture = light.texture.to_ascii_lowercase();
                 light_problem(&light)?;
                 if light.name.is_empty()
                     || self
@@ -1372,7 +1723,7 @@ impl Editor {
                     std::collections::btree_map::Entry::Occupied(held) => held.into_mut(),
                     std::collections::btree_map::Entry::Vacant(free) => {
                         let git = base.ok_or(format!("{area}'s GIT was not read"))?;
-                        free.insert(crate::project::OtherArea {
+                        free.insert(OtherArea {
                             module: module.to_ascii_lowercase(),
                             git,
                         })
@@ -1462,8 +1813,8 @@ impl Editor {
                         if !crate::settings::MODULE_SCRIPTS.contains(&label.as_str()) {
                             return Err(format!("{label} is not a module script"));
                         }
-                        if script.len() > git::RESREF_LEN {
-                            return Err(format!("{script:?} is longer than a script's name"));
+                        if !script.is_empty() && !crate::resource_name(&script) {
+                            return Err(format!("{script:?} is not a valid script name"));
                         }
                         if script.is_empty() {
                             map.module_scripts.remove(&label);
@@ -1485,8 +1836,7 @@ impl Editor {
             }
             Edit::NewConversation { name, base } => {
                 let name = name.to_ascii_lowercase();
-                if name.is_empty()
-                    || name.len() > git::RESREF_LEN
+                if !crate::resource_name(&name)
                     || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                 {
                     return Err(format!(
@@ -1535,10 +1885,13 @@ impl Editor {
                     ));
                 }
                 self.not_a_level(&area)?;
-                if template.is_empty() || template.len() > git::RESREF_LEN {
+                let template = template.to_ascii_lowercase();
+                if !crate::resource_name(&template) {
                     return Err(format!("{template:?} is not a trigger template's name"));
                 }
-                if tag.len() > git::TAG_LEN || !position.iter().all(|value| value.is_finite()) {
+                let tag_bytes = crate::game_bytes(&tag);
+                if tag_bytes.len() > git::TAG_LEN || !position.iter().all(|value| value.is_finite())
+                {
                     return Err(
                         "the trigger's tag is too long, or its place is not a number".into(),
                     );
@@ -1547,7 +1900,7 @@ impl Editor {
                     std::collections::btree_map::Entry::Occupied(held) => held.into_mut(),
                     std::collections::btree_map::Entry::Vacant(free) => {
                         let git = base.ok_or(format!("{area}'s GIT was not read"))?;
-                        free.insert(crate::project::OtherArea {
+                        free.insert(OtherArea {
                             module: module.to_ascii_lowercase(),
                             git,
                         })
@@ -1566,7 +1919,7 @@ impl Editor {
                 crate::template::set_link(&mut item, &link)?;
                 item.fields.push(fmt_odyssey::gff::GffField {
                     label: b"Tag".to_vec(),
-                    value: fmt_odyssey::gff::GffValue::String(tag.into_bytes()),
+                    value: fmt_odyssey::gff::GffValue::String(tag_bytes),
                 });
                 for field in item.fields {
                     let label = String::from_utf8_lossy(&field.label).into_owned();
@@ -1574,9 +1927,9 @@ impl Editor {
                 }
                 Ok(self.selected)
             }
-            Edit::SetTemplate { name, template } => {
+            Edit::SetTemplate { name, mut template } => {
                 let name = name.to_ascii_lowercase();
-                if name.is_empty() || name.len() > git::RESREF_LEN {
+                if !crate::resource_name(&name) {
                     return Err(format!("{name:?} is not a template's name"));
                 }
                 if crate::template::of_objects(template.restype) {
@@ -1587,12 +1940,13 @@ impl Editor {
                 {
                     return Err(Self::other_kind(&name, had.restype));
                 }
+                template.from = template.from.to_ascii_lowercase();
                 self.project.templates.insert(name, *template);
                 Ok(self.selected)
             }
-            Edit::ImportTemplate { name, template } => {
+            Edit::ImportTemplate { name, mut template } => {
                 let name = name.to_ascii_lowercase();
-                if name.is_empty() || name.len() > git::RESREF_LEN {
+                if !crate::resource_name(&name) {
                     return Err(format!("{name:?} is not a template's name"));
                 }
                 if !crate::template::of_objects(template.restype) {
@@ -1603,6 +1957,7 @@ impl Editor {
                 {
                     return Err(Self::other_kind(&name, had.restype));
                 }
+                template.from = template.from.to_ascii_lowercase();
                 self.project.templates.entry(name).or_insert(*template);
                 Ok(self.selected)
             }
@@ -1624,6 +1979,8 @@ impl Editor {
                 Ok(self.selected)
             }
             Edit::AddLamp(mut lamp) => {
+                lamp.model = lamp.model.to_ascii_lowercase();
+                lamp.mesh = lamp.mesh.to_ascii_lowercase();
                 lamp_problem(&lamp)?;
                 if lamp.name.is_empty()
                     || self
@@ -1639,6 +1996,8 @@ impl Editor {
                 Ok(Some(Target::Lamp(self.project.area_file.lamps.len() - 1)))
             }
             Edit::SetLamp(at, mut lamp) => {
+                lamp.model = lamp.model.to_ascii_lowercase();
+                lamp.mesh = lamp.mesh.to_ascii_lowercase();
                 lamp_problem(&lamp)?;
                 let slot = self
                     .project
@@ -1653,6 +2012,7 @@ impl Editor {
                 Ok(Some(Target::Lamp(at)))
             }
             Edit::AddEffect(mut effect) => {
+                effect.effect = effect_path(&effect.effect);
                 if effect.name.trim().is_empty()
                     || self
                         .project
@@ -1669,18 +2029,34 @@ impl Editor {
                     self.project.area_file.effects.len() - 1,
                 )))
             }
-            Edit::SetEffect(at, effect) => {
+            Edit::SetEffect(at, mut effect) => {
+                // Finding 69: normalize effect path and enforce unique name.
+                effect.effect = effect_path(&effect.effect);
                 effect_problem(&effect)?;
-                let slot = self
+                if at >= self.project.area_file.effects.len() {
+                    return Err(missing(Target::Effect(at)));
+                }
+                if effect.name.trim().is_empty() {
+                    effect.name = self.project.area_file.effects[at].name.clone();
+                }
+                if self
                     .project
                     .area_file
                     .effects
-                    .get_mut(at)
-                    .ok_or_else(|| missing(Target::Effect(at)))?;
-                *slot = effect;
+                    .iter()
+                    .enumerate()
+                    .any(|(idx, other)| idx != at && other.name == effect.name)
+                {
+                    return Err(format!(
+                        "Another effect is already named {:?}.",
+                        effect.name
+                    ));
+                }
+                self.project.area_file.effects[at] = effect;
                 Ok(Some(Target::Effect(at)))
             }
             Edit::SetLight(at, mut light) => {
+                light.texture = light.texture.to_ascii_lowercase();
                 light_problem(&light)?;
                 let slot = self
                     .project
@@ -1704,14 +2080,16 @@ impl Editor {
                 shape.role = role;
                 Ok(Some(Target::Box(at)))
             }
-            Edit::AddRoom(room) => {
-                match &room.source {
+            Edit::AddRoom(mut room) => {
+                match &mut room.source {
                     RoomSource::Kotor { model } => {
-                        if model.is_empty() || model.len() > git::RESREF_LEN {
+                        *model = model.to_ascii_lowercase();
+                        if !crate::resource_name(model) {
                             return Err(format!("{model:?} is not a room's model"));
                         }
                     }
                     RoomSource::Ja { level, room: name } => {
+                        *level = level.to_ascii_lowercase();
                         if level.trim().is_empty() || name.trim().is_empty() {
                             return Err("a Jedi Academy room needs level and room names".into());
                         }
@@ -1729,6 +2107,65 @@ impl Editor {
                 let rooms = rooms(&mut self.project.map)?;
                 rooms.push(room);
                 Ok(Some(Target::Room(rooms.len() - 1)))
+            }
+            Edit::SetDraft(name, source) => {
+                let key = name.to_ascii_lowercase();
+                if !crate::resource_name(&key) {
+                    return Err(format!("{name:?} is not a valid script name"));
+                }
+                match source {
+                    Some(text) => {
+                        self.drafts.insert(key, text);
+                    }
+                    None => {
+                        self.drafts.remove(&key);
+                    }
+                }
+                Ok(self.selected)
+            }
+            Edit::ReplaceDrafts(drafts) => {
+                let mut normalized = BTreeMap::new();
+                for (name, source) in drafts {
+                    let key = name.to_ascii_lowercase();
+                    if !crate::resource_name(&key) {
+                        return Err(format!("{name:?} is not a valid script name"));
+                    }
+                    normalized.insert(key, source);
+                }
+                self.drafts = normalized;
+                Ok(self.selected)
+            }
+            Edit::MarkQuestOwned(tag) => {
+                if let Some(problem) = crate::journal::tag_problem(&tag) {
+                    return Err(problem);
+                }
+                self.project.mark_quest_owned(&tag);
+                Ok(self.selected)
+            }
+            Edit::UnmarkQuestOwned(tag) => {
+                self.project.unmark_quest_owned(&tag);
+                Ok(self.selected)
+            }
+            Edit::PutLowerBox(shape) => {
+                finite(
+                    shape.centre.into_iter().chain([shape.yaw]),
+                    "a box's place and turn",
+                )?;
+                if (shape.size.iter()).any(|side| !side.is_finite() || *side < SMALLEST_SIDE) {
+                    return Err(format!("a box's sides must be {SMALLEST_SIDE} m or more"));
+                }
+                if shape.name.is_empty() {
+                    return Err("a replacement box must keep its name".into());
+                }
+                self.project.put_box(shape);
+                let at = self.project.area_file.boxes.len() - 1;
+                Ok(Some(Target::Box(at)))
+            }
+            Edit::RemoveAreaEntry(kind, name) => {
+                if !self.project.remove_area_entry(kind, &name) {
+                    return Err(format!("no {} named {name:?} exists", kind.word()));
+                }
+                Ok(None)
             }
         }
     }
@@ -1770,10 +2207,13 @@ impl Editor {
         Ok(())
     }
 
+    /// Replaces the edited level's content AND script drafts in one undoable
+    /// step (finding 48: recovered drafts participate in undo/redo).
     pub fn replace_content(
         &mut self,
         other: Project,
-        lighting: Option<(Vec<LightKind>, std::collections::BTreeMap<String, f32>)>,
+        lighting: Option<(Vec<LightKind>, BTreeMap<String, f32>)>,
+        drafts: Option<BTreeMap<String, String>>,
     ) {
         let before = self.state();
         if let Some((kinds, levels)) = lighting {
@@ -1788,13 +2228,39 @@ impl Editor {
         self.project.others = other.others;
         self.project.are = other.are;
         self.project.conversations = other.conversations;
+        if let Some(drafts) = drafts {
+            self.drafts = drafts;
+        }
         self.keep(before);
         self.redo.clear();
+        self.run = None;
         self.select_all(Vec::new());
         self.changed();
     }
 
+    /// Joins every edit made since `start_state_id` into one undo step,
+    /// finding `start_state_id` by `State::id` so batches still collapse
+    /// cleanly even when the undo stack is at `UNDO_STEPS` (finding 47).
+    pub fn join_undo_since_id(&mut self, start_state_id: u64) -> usize {
+        self.run = None;
+        let Some(pos) = self
+            .undo
+            .iter()
+            .position(|state| state.id == start_state_id)
+        else {
+            return 0;
+        };
+        let made = self.undo.len().saturating_sub(pos);
+        if made > 1 {
+            self.undo.truncate(pos + 1);
+        }
+        made
+    }
+
+    /// Joins every edit since the undo list was `depth` deep into one undo
+    /// step, clearing any active edit run (finding 74).
     pub fn join_undo_since(&mut self, depth: usize) -> usize {
+        self.run = None;
         let made = self.undo.len().saturating_sub(depth);
         if made > 1 {
             self.undo.truncate(depth + 1);
@@ -1802,20 +2268,29 @@ impl Editor {
         made
     }
 
+    /// Takes back the last edit, ending any active edit run (finding 74).
     pub fn undo(&mut self) -> bool {
-        let Some(state) = self.undo.pop() else {
+        self.run = None;
+        let Some(state) = self.undo.pop_back() else {
             return false;
         };
-        self.redo.push(self.state());
+        let current = self.state();
+        self.redo.push(current);
         self.restore(state);
         true
     }
 
+    /// Makes the last edit undone again, ending any active edit run (finding 74).
     pub fn redo(&mut self) -> bool {
+        self.run = None;
         let Some(state) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(self.state());
+        let current = self.state();
+        self.undo.push_back(current);
+        if self.undo.len() > UNDO_STEPS {
+            self.undo.pop_front();
+        }
         self.restore(state);
         true
     }
@@ -1838,10 +2313,12 @@ impl Editor {
         }
     }
 
-    /// Writes the project's folder (`Project::save`).
+    /// Writes the project's folder (`Project::save`) and ends the current
+    /// edit run (finding 74).
     pub fn save(&mut self) -> Result<(), String> {
         self.project.save()?;
         self.saved = self.state_id;
+        self.run = None;
         Ok(())
     }
 }
@@ -1904,7 +2381,7 @@ pub(crate) fn prop_problem(prop: &Prop) -> Result<(), String> {
         if let Some((low, high)) = prop.bounds {
             finite(low.into_iter().chain(high), "a prop's box")?;
         }
-        if prop.model.len() > git::RESREF_LEN || !prop.model.is_ascii() {
+        if !crate::resource_name(&prop.model) {
             return Err(format!("{:?} is not a model's name", prop.model));
         }
     }
@@ -1935,12 +2412,14 @@ pub(crate) fn panel_problem(panel: &Panel) -> Result<(), String> {
             TILES.0, TILES.1
         ));
     }
-    if panel.texture.len() > git::RESREF_LEN || !panel.texture.is_ascii() {
+    if !crate::resource_name(&panel.texture) {
         return Err(format!("{:?} is not a texture's name", panel.texture));
     }
     Ok(())
 }
 
+/// Validates a placed light (finding 71: also rejects negative `cone` or
+/// `half`).
 pub(crate) fn light_problem(light: &Light) -> Result<(), String> {
     let numbers = light
         .at
@@ -1958,11 +2437,17 @@ pub(crate) fn light_problem(light: &Light) -> Result<(), String> {
     if light.colour.iter().any(|value| *value < 0.0) {
         return Err("a light's colour cannot be below 0".into());
     }
+    if light.cone < 0.0 {
+        return Err("Light cone cannot be negative.".into());
+    }
+    if light.half < 0.0 {
+        return Err("Light strip half-length cannot be negative.".into());
+    }
     Ok(())
 }
 
 pub(crate) fn lamp_problem(lamp: &Lamp) -> Result<(), String> {
-    if lamp.model.is_empty() || lamp.model.len() > git::RESREF_LEN {
+    if !crate::resource_name(&lamp.model) {
         return Err(format!("{:?} is not a lamp model's name", lamp.model));
     }
     finite(

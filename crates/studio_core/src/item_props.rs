@@ -98,24 +98,27 @@ pub fn properties(gff: &Gff) -> Vec<Property> {
     gff.root.list("PropertiesList").iter().map(read).collect()
 }
 
-/// Adds `property` at the end of the item's list. A property the item has
-/// already, of the same row and subtype, is changed where it stands, so
-/// an item never holds the same bonus twice.
+/// Adds `property` at the end of the item's list. A base property the item
+/// already has (with `UpgradeType` absent or `255`), of the same row and
+/// subtype, is changed where it stands so upgrade-gated properties are
+/// never overwritten and new base properties receive neutral `UpgradeType`
+/// `255` and `ChanceAppear` `100` (finding 30).
 pub fn add(gff: &mut Gff, property: Property) {
     let list = list(gff);
+    let is_base = |item: &GffStruct| item.int("UpgradeType").is_none_or(|upgrade| upgrade == 255);
     let had = list.iter().position(|had| {
+        if !is_base(had) {
+            return false;
+        }
         let had = read(had);
         had.name == property.name && had.subtype == property.subtype
     });
-    // A new entry is shaped as the item's own entries are, so a field the
-    // game's items carry (TSL's `UpgradeType`) is there. Without one it
-    // holds the fields both games' items have.
     let mut entry = match (had, list.first()) {
         (Some(at), _) => list[at].clone(),
         (None, Some(first)) => first.clone(),
         (None, None) => GffStruct {
             id: 0,
-            fields: vec![field("ChanceAppear", GffValue::Byte(100))],
+            fields: Vec::new(),
         },
     };
     set(&mut entry, "PropertyName", GffValue::Word(property.name));
@@ -124,6 +127,10 @@ pub fn add(gff: &mut Gff, property: Property) {
     set(&mut entry, "CostValue", GffValue::Word(property.value));
     set(&mut entry, "Param1", GffValue::Byte(property.param_table));
     set(&mut entry, "Param1Value", GffValue::Byte(property.param));
+    set(&mut entry, "ChanceAppear", GffValue::Byte(100));
+    if entry.get("UpgradeType").is_some() {
+        set(&mut entry, "UpgradeType", GffValue::Byte(255));
+    }
     match had {
         Some(at) => list[at] = entry,
         None => list.push(entry),

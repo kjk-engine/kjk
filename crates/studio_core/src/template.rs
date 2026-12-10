@@ -79,8 +79,12 @@ impl Link {
     }
 }
 
-/// Where the GIT entry `item` leads.
+/// Where the GIT entry `item` leads. Returns an unlinked `Link` when
+/// `LinkedToFlags == Some(0)`, matching KOTOR and TSL (finding 4).
 pub fn link_of(item: &GffStruct) -> Link {
+    if item.uint("LinkedToFlags") == Some(0) {
+        return Link::default();
+    }
     Link {
         module: item
             .resref("LinkedToModule")
@@ -88,22 +92,25 @@ pub fn link_of(item: &GffStruct) -> Link {
             .unwrap_or_else(String::new),
         to: item
             .bytes("LinkedTo")
-            .map(|tag| String::from_utf8_lossy(tag).into_owned())
+            .map(crate::game_text)
             .unwrap_or_else(String::new),
         to_door: item.uint("LinkedToFlags") == Some(1),
     }
 }
 
-/// Sets where the GIT entry `item` leads.
+/// Sets where the GIT entry `item` leads. Sets `LinkedToFlags = 2` whenever
+/// the link names a module with an empty arrival tag so doors to a module's
+/// default entry actually transition (finding 4).
 pub fn set_link(item: &mut GffStruct, link: &Link) -> Result<(), String> {
-    if link.module.len() > RESREF_LEN {
-        return Err(format!("{:?} is longer than a module's name", link.module));
+    if link.leads() && !crate::resource_name(&link.module) {
+        return Err(format!("{:?} is not a valid module name", link.module));
     }
     if link.to.len() > TAG_LEN {
         return Err(format!("a tag has at most {TAG_LEN} characters"));
     }
     let flags = match (link.leads(), link.to.is_empty(), link.to_door) {
-        (false, _, _) | (true, true, _) => 0,
+        (false, _, _) => 0,
+        (true, true, _) => 2,
         (true, false, true) => 1,
         (true, false, false) => 2,
     };
@@ -113,11 +120,11 @@ pub fn set_link(item: &mut GffStruct, link: &Link) -> Result<(), String> {
         GffValue::ResRef(link.module.to_ascii_lowercase().into_bytes()),
     );
     let to = if link.leads() {
-        link.to.as_bytes()
+        crate::game_bytes(&link.to)
     } else {
-        &[]
+        Vec::new()
     };
-    set(item, "LinkedTo", GffValue::String(to.to_vec()));
+    set(item, "LinkedTo", GffValue::String(to));
     set(item, "LinkedToFlags", GffValue::Byte(flags));
     Ok(())
 }
@@ -130,37 +137,51 @@ pub const FLAGS: [&str; 2] = ["Useable", "HasInventory"];
 
 /// The template type of a kind made from its template, which the editor
 /// gives templates of its own; `None` for a kind read whole from its GIT
-/// entry (`whole`).
+/// entry (`whole`). Doors use `.utd` templates for scripts and behaviour
+/// (finding 28).
 pub fn restype(kind: Kind) -> Option<ResType> {
     match kind {
         Kind::Placeable => Some(ResType::UTP),
         Kind::Creature => Some(ResType::UTC),
+        Kind::Door => Some(ResType::UTD),
         Kind::Trigger => Some(ResType::UTT),
         Kind::Sound => Some(ResType::UTS),
         Kind::Encounter => Some(ResType::UTE),
         Kind::Store => Some(ResType::UTM),
-        Kind::Door | Kind::Waypoint => None,
+        Kind::Waypoint => None,
     }
 }
 
-/// Whether the games read an object of `kind` whole from its GIT entry, so
-/// its tag and scripts are changed there (a door, a waypoint).
+/// Whether the games read an object of `kind` whole from its GIT entry
+/// without a separate template file (waypoints).
 pub fn whole(kind: Kind) -> bool {
     restype(kind).is_none()
 }
 
-/// Whether a trigger's own tag stands in its GIT entry: the module reader
-/// keeps a trigger's own tag that is not empty (`as_placed`), so the
-/// editor changes a trigger's tag there too.
+/// Whether an object's tag is written to its GIT entry (waypoints, doors,
+/// and triggers; doors and triggers also write their tag to their template
+/// per finding 29).
 pub fn tag_in_entry(kind: Kind) -> bool {
-    whole(kind) || kind == Kind::Trigger
+    whole(kind) || matches!(kind, Kind::Door | Kind::Trigger)
+}
+
+/// Reads the `Type` field of a `.utt` trigger template (`0` = generic,
+/// `1` = transition, `2` = trap; finding 29).
+pub fn trigger_type(utt: &Gff) -> Option<i64> {
+    utt.root.int("Type")
+}
+
+/// Sets the `Type` field of a `.utt` trigger template (finding 29).
+pub fn set_trigger_type(utt: &mut Gff, kind: i32) {
+    set(&mut utt.root, "Type", GffValue::Int(kind));
 }
 
 /// The template types the project's folder may hold, with their
 /// extensions.
-pub const TYPES: [(ResType, &str); 8] = [
+pub const TYPES: [(ResType, &str); 9] = [
     (ResType::UTP, "utp"),
     (ResType::UTC, "utc"),
+    (ResType::UTD, "utd"),
     (ResType::UTT, "utt"),
     (ResType::UTS, "uts"),
     (ResType::UTE, "ute"),
@@ -282,8 +303,8 @@ pub fn apply(gff: &mut Gff, restype: ResType, change: &Change) -> Result<(), Str
     match change {
         Change::Script(label, script) => {
             known_event(&gff.root, label)?;
-            if script.len() > RESREF_LEN {
-                return Err(format!("{script:?} is longer than a script's name"));
+            if !script.is_empty() && !crate::resource_name(script) {
+                return Err(format!("{script:?} is not a valid script name"));
             }
             set(
                 &mut gff.root,
@@ -305,7 +326,7 @@ pub fn apply(gff: &mut Gff, restype: ResType, change: &Change) -> Result<(), Str
                     "only a placeable's, a creature's or a store's items are changed here".into(),
                 );
             }
-            if item.is_empty() || item.len() > RESREF_LEN {
+            if !crate::resource_name(item) {
                 return Err(format!("{item:?} is not an item template's name"));
             }
             let list = item_list(gff);
@@ -370,8 +391,8 @@ pub fn fresh_name(from: &str, taken: impl Fn(&str) -> bool) -> String {
 }
 
 fn set_conversation(item: &mut GffStruct, name: &str) -> Result<(), String> {
-    if name.len() > RESREF_LEN {
-        return Err(format!("{name:?} is longer than a conversation's name"));
+    if !name.is_empty() && !crate::resource_name(name) {
+        return Err(format!("{name:?} is not a valid conversation name"));
     }
     set(
         item,
@@ -382,21 +403,26 @@ fn set_conversation(item: &mut GffStruct, name: &str) -> Result<(), String> {
 }
 
 fn set_tag(item: &mut GffStruct, tag: &str) -> Result<(), String> {
-    if tag.len() > TAG_LEN {
+    let bytes = crate::game_bytes(tag);
+    if bytes.len() > TAG_LEN {
         return Err(format!("a tag has at most {TAG_LEN} characters"));
     }
-    set(item, "Tag", GffValue::String(tag.as_bytes().to_vec()));
+    set(item, "Tag", GffValue::String(bytes));
     Ok(())
 }
 
-/// Makes `change` in a GIT entry read whole (`whole`): its tag or an
-/// event's script. Flags and items belong to placeables' templates.
-pub fn apply_entry(item: &mut GffStruct, change: &Change) -> Result<(), String> {
+/// Makes `change` in a GIT entry, setting `OpenLockDiff = 4` alongside
+/// `OpenLockDC` when `tsl` is true (finding 33).
+pub fn apply_entry_for_game(
+    item: &mut GffStruct,
+    change: &Change,
+    tsl: bool,
+) -> Result<(), String> {
     match change {
         Change::Script(label, script) => {
             known_event(item, label)?;
-            if script.len() > RESREF_LEN {
-                return Err(format!("{script:?} is longer than a script's name"));
+            if !script.is_empty() && !crate::resource_name(script) {
+                return Err(format!("{script:?} is not a valid script name"));
             }
             set(
                 item,
@@ -408,10 +434,15 @@ pub fn apply_entry(item: &mut GffStruct, change: &Change) -> Result<(), String> 
         Change::Tag(tag) => set_tag(item, tag),
         Change::Link(link) => set_link(item, link),
         Change::Conversation(name) => set_conversation(item, name),
-        // A door's lock and toughness (`fields::DOOR`).
-        Change::Field(change) => crate::fields::apply_door(item, change),
+        Change::Field(change) => crate::fields::apply_door_for_game(item, change, tsl),
         _ => Err("only a template has use, items and lists".into()),
     }
+}
+
+/// Makes `change` in a GIT entry read whole (`whole`): its tag or an
+/// event's script. Flags and items belong to placeables' templates.
+pub fn apply_entry(item: &mut GffStruct, change: &Change) -> Result<(), String> {
+    apply_entry_for_game(item, change, false)
 }
 
 /// The event scripts a GIT entry read whole names (`scripts`).

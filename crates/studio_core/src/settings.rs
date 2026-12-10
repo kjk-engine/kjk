@@ -100,7 +100,7 @@ pub fn set_property(git: &mut Gff, label: &str, value: u32) {
         .root
         .fields
         .iter()
-        .position(|field| field.label == b"AreaProperties");
+        .rposition(|field| field.label == b"AreaProperties");
     let at = at.unwrap_or_else(|| {
         git.root.fields.push(GffField {
             label: b"AreaProperties".to_vec(),
@@ -198,6 +198,7 @@ pub fn dry_rooms(are: &Gff) -> Vec<(String, bool)> {
 /// keeps the weather out.
 pub fn set_dry_room(are: &mut Gff, room: &str, dry: bool) -> Result<(), String> {
     let Some(GffValue::List(rooms)) = (are.root.fields.iter_mut())
+        .rev()
         .find(|field| field.label == b"Rooms")
         .map(|field| &mut field.value)
     else {
@@ -209,7 +210,10 @@ pub fn set_dry_room(are: &mut Gff, room: &str, dry: bool) -> Result<(), String> 
     let entry = (rooms.iter_mut())
         .find(|entry| named(entry))
         .ok_or_else(|| format!("the area has no room {room}"))?;
-    match (entry.fields.iter_mut()).find(|field| field.label == b"DisableWeather") {
+    match (entry.fields.iter_mut())
+        .rev()
+        .find(|field| field.label == b"DisableWeather")
+    {
         Some(field) => field.value = GffValue::Byte(u8::from(dry)),
         None => entry.fields.push(GffField {
             label: b"DisableWeather".to_vec(),

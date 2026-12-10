@@ -55,11 +55,41 @@ pub fn studio_folder(var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     store::kjk_folder(&var).map(|folder| folder.join("studio"))
 }
 
+/// Windows reserved device stems that cannot name a file on Windows.
+pub fn is_windows_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    matches!(
+        stem.to_ascii_lowercase().as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
 /// Whether `name` can name a project: 1 to 64 characters, each a letter, a
-/// digit, `-` or `_`. The name is a folder's name, so it holds no
-/// separator and no dot.
+/// digit, `-` or `_`, and not a Windows reserved device name.
 pub fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
+        && !is_windows_reserved(name)
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -67,9 +97,11 @@ pub fn valid_name(name: &str) -> bool {
 
 /// What is wrong with `name` as the name of a level or an area that a
 /// project or a mod keeps files of, if anything is. Such a name is 1 to 32
-/// characters, each a lowercase letter, a digit, `_` or `-`.
+/// characters, each a lowercase letter, a digit, `_` or `-`, and not a
+/// Windows reserved device name.
 pub fn file_name_problem(name: &str) -> Option<String> {
     let fits = (1..=32).contains(&name.len())
+        && !is_windows_reserved(name)
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
@@ -82,18 +114,24 @@ pub fn file_name_problem(name: &str) -> Option<String> {
 }
 
 /// Whether `name` can be the name of a game's resource: 1 to 16
-/// characters, each a letter, a digit, `_`, `-`, `+` or `!`.
+/// characters, each a letter, a digit, `_`, `-`, `+` or `!`, and not a
+/// Windows reserved device name.
 pub fn resource_name(name: &str) -> bool {
     (1..=16).contains(&name.len())
+        && !is_windows_reserved(name)
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '!'))
 }
 
-/// Whether `name` with an ending is one file of a folder: it is not empty
-/// and holds no separator, no drive's colon and no control character.
+/// Whether `name` with an ending is one file of a folder: it is not empty,
+/// not a Windows reserved device name, and holds no separator, no drive's
+/// colon and no control character.
 pub fn one_file(name: &str) -> bool {
     !name.is_empty()
+        && !is_windows_reserved(name)
+        && name != "."
+        && name != ".."
         && !name
             .chars()
             .any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
@@ -101,17 +139,33 @@ pub fn one_file(name: &str) -> bool {
 
 /// `path` as the system finds it: made whole from the folder the program
 /// runs in, its links followed and its `..` taken out.
+///
+/// Inspects `symlink_metadata()` before popping each component so a
+/// dangling symlink or inaccessible entry is rejected immediately instead
+/// of being treated as a nonexistent file (finding 3).
 pub(crate) fn resolved(path: &std::path::Path) -> Result<PathBuf, String> {
     let odd = || format!("Invalid path: {}", path.display());
     let whole = std::path::absolute(path).map_err(|_| odd())?;
     let mut exists = whole.as_path();
     let mut new = Vec::new();
     loop {
-        if let Ok(found) = exists.canonicalize() {
-            return Ok(new.iter().rev().fold(found, |out, name| out.join(name)));
+        match exists.symlink_metadata() {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    // A dangling symlink fails canonicalize(); reject it
+                    // immediately so a write cannot follow it outside roots.
+                    let found = exists.canonicalize().map_err(|_| odd())?;
+                    return Ok(new.iter().rev().fold(found, |out, name| out.join(name)));
+                }
+                let found = exists.canonicalize().map_err(|_| odd())?;
+                return Ok(new.iter().rev().fold(found, |out, name| out.join(name)));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                new.push(exists.file_name().ok_or_else(odd)?);
+                exists = exists.parent().ok_or_else(odd)?;
+            }
+            Err(_) => return Err(odd()),
         }
-        new.push(exists.file_name().ok_or_else(odd)?);
-        exists = exists.parent().ok_or_else(odd)?;
     }
 }
 

@@ -388,8 +388,18 @@ pub const DOOR: [Number; 9] = [
     ),
 ];
 
-/// Makes `change` in a door's GIT entry `item`: one of `DOOR`'s numbers.
-pub fn apply_door(item: &mut GffStruct, change: &FieldChange) -> Result<(), String> {
+/// `OpenLockDiff` value (`PLAIN_CLASS = 4`) required in TSL so `OpenLockDC`
+/// takes effect instead of being ignored as unrated (finding 33).
+pub const TSL_PLAIN_LOCK_DIFF: u8 = 4;
+
+/// Makes `change` in a door's GIT entry or `.utd` template `item`: one of
+/// `DOOR`'s numbers. When `tsl` is true and `OpenLockDC` is set, also sets
+/// `OpenLockDiff = 4` (finding 33).
+pub fn apply_door_for_game(
+    item: &mut GffStruct,
+    change: &FieldChange,
+    tsl: bool,
+) -> Result<(), String> {
     let FieldChange::Number(label, value) = change else {
         return Err("only a door's numbers are changed in its entry".into());
     };
@@ -405,9 +415,16 @@ pub fn apply_door(item: &mut GffStruct, change: &FieldChange) -> Result<(), Stri
     }
     let made = stored(item.get(label), number.store, *value);
     held(number, &made, *value)?;
-    let value = made;
-    set(item, label, value);
+    set(item, label, made);
+    if tsl && label == "OpenLockDC" {
+        set(item, "OpenLockDiff", GffValue::Byte(TSL_PLAIN_LOCK_DIFF));
+    }
     Ok(())
+}
+
+/// Makes `change` in a door's GIT entry `item`: one of `DOOR`'s numbers.
+pub fn apply_door(item: &mut GffStruct, change: &FieldChange) -> Result<(), String> {
+    apply_door_for_game(item, change, false)
 }
 
 /// The numbers of templates of `restype` the editor changes.
