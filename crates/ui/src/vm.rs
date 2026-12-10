@@ -987,6 +987,16 @@ pub struct TargetView {
     /// Where the target's menu point is on the screen (`TargetPoint`), for
     /// KOTOR 2's target block that floats over it (`screens::hud::floated`).
     pub point: Option<TargetPoint>,
+    /// Where the middle of the target is on the screen and how large it
+    /// looks there (`TargetReticle`), for the reticle drawn round it
+    /// (`screens::hud::interaction_reticle`).
+    pub reticle: Option<TargetReticle>,
+    /// The way from the middle of the screen to the target while it is off
+    /// the screen (`TargetArrow`), for the small arrow near the side of the
+    /// screen that points to it (`screens::hud::offscreen_arrow`). The game
+    /// fills it only while the Reticle Settings page shows the arrow for
+    /// this kind of target.
+    pub arrow: Option<TargetArrow>,
     /// The pad's buttons that move the chosen action back and on, as two
     /// textures (`icons::pad_texture`). The game fills them only while a pad
     /// plays and the target offers more than one action, and the block
@@ -1004,6 +1014,63 @@ pub struct TargetView {
 pub struct TargetPoint {
     pub at: [f32; 2],
     pub behind: bool,
+}
+
+/// The target as the reticle round it sees it on the screen. `at` is the
+/// middle of the target's pick volume, in shares of the window across and
+/// down. `tall` is how high the volume's width looks at that distance, as a
+/// share of the window's height. The game leaves the reticle out while the
+/// middle is behind the camera.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TargetReticle {
+    pub at: [f32; 2],
+    pub tall: f32,
+    /// How the reticle is drawn. A target that is not hostile always takes
+    /// `ReticleStyle::Vanilla`. A hostile one takes the Reticle option
+    /// "Enemy reticle style" (`draw::ENEMY_RETICLE_STYLE`).
+    pub style: ReticleStyle,
+    /// How far the Dot style's ring has swollen just after the lock went to
+    /// another enemy, from 0 (its usual size) to 1 (`game::lock_on`).
+    pub pulse: f32,
+    /// How far the reticle has faded out, from 0 (drawn in full) to 1 (not
+    /// drawn): an enemy's Vanilla reticle fades in and out as the target
+    /// glow does (`game::target_view::project`).
+    pub faded: f32,
+    /// The reticle is on the enemy locked onto (`game::lock_on`). The Dot
+    /// style is drawn in the interface colour then, and in the HUD's enemy
+    /// red on an enemy looked at without the lock.
+    pub locked: bool,
+    /// The target is not an enemy: its Dot (the non-enemy reticle style
+    /// "Dot") is drawn white.
+    #[serde(default)]
+    pub friendly: bool,
+}
+
+/// How the interaction reticle round a hostile target is drawn
+/// (`screens::hud::interaction_reticle`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReticleStyle {
+    /// The games' own combat reticle: four red arrows pointing in.
+    #[default]
+    Vanilla,
+    /// A thin white glow round the enemy's outline. Its look is merged from
+    /// another branch. Until then it is drawn as `Vanilla`.
+    Glow,
+    /// The crosshair's dot, in its size and colour, on the target's chest,
+    /// with a thin white glow round the dot alone.
+    Dot,
+}
+
+/// The way to a target that is off the screen, as the off-screen arrow
+/// points (`screens::hud::offscreen_arrow`). `toward` is a unit vector on
+/// the screen, x to the right and y down, measured in pixels so that the
+/// window's shape is already allowed for. A target behind the camera points
+/// to the side it is on, not through the middle of the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TargetArrow {
+    pub toward: [f32; 2],
 }
 
 /// One thing that may be done to a target: its icon and its words.
@@ -1717,17 +1784,27 @@ pub struct ViewModel {
     pub camera_feed: bool,
     /// What the player looks at, for the HUD's target block.
     pub target: Option<TargetView>,
+    /// The reticle of the enemy targeted before, fading out where it last
+    /// stood (`TargetReticle::faded`), while the new target's fades in or
+    /// there is no target: an enemy's Vanilla reticle, as the target glow
+    /// fades (`game::target_view::ReticleFade`).
+    pub reticle_fading: Option<TargetReticle>,
     /// The area the door or exit the player faces leads to, as the
     /// game names it (`screens::transition`).
     pub transition: Option<Vec<u8>>,
     /// The crosshair shows (the game in play, its camera behind).
     pub crosshair: bool,
+    /// The crosshair is hidden: the Reticle page's option for what the
+    /// character uses is off (`draw::RETICLES`). A blaster's reticle is
+    /// hidden with it. A landed shot's mark and the targeted blocks' arcs
+    /// show as ever.
+    pub dot_hidden: bool,
     /// With a blaster in hand, the crosshair is its reticle in place of
     /// the dot (`screens::hud::reticle`).
     pub reticle: Option<ReticleView>,
-    /// The player's character has a melee weapon readied: a lightsaber, a
-    /// sword, a stun baton or bare fists. The crosshair's dot is not drawn
-    /// then.
+    /// The player's character has a melee weapon readied (a lightsaber, a
+    /// sword, a stun baton or bare fists) and the Reticle page's "Reticle
+    /// using melee" is off. The crosshair's dot is not drawn then.
     pub melee_out: bool,
     /// The mark a landed own blaster shot flashes about the crosshair, and
     /// how long ago it came (ms; `screens::hud::hitmarker`).

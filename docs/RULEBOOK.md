@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `bd0ac65166996b4d`.
+Edition `b6c1fd73ce562a51`.
 
 ## Contents
 
@@ -2681,8 +2681,9 @@ the items that slain creatures leave behind.
 
 ### <a id="items-using"></a>Using Items in Combat
 
-Use from the action bar or power wheel. The item is consumed when you start
-and takes effect when finished; moving or taking a hit does not interrupt
+Use from the action bar or power wheel. The item is consumed when you start;
+an injected item takes effect as the injector reaches the thigh
+(0.64 seconds in), anything else when finished; moving or taking a hit does not interrupt
 it, but being stunned, choked, knocked down, or downed does.
 
 Using the medpac slot while poisoned or attribute-drained uses an antidote
@@ -2714,6 +2715,12 @@ Medpac and repair kit use always takes at least 0.5 seconds.
 Takes 1.5 seconds to activate.
 
 <sub>Source: spells.2da (K1 and TSL): every item row's conjtime 170 + casttime 1330, its impact script run at the cast's end. Code: `sim::combat::items::USE_MS`.</sub>
+
+<a id="items-using-impact-ms"></a>**Injection Impact** = **0.64 seconds** (`640 ms`) · `items.using.impact_ms`
+
+A medpac, stim or antidote takes effect 0.64 seconds into its use, the moment the hand drives the injector into the thigh; the rest of the use is the arm coming back.
+
+<sub>Source: ours: the `inject` clip's hand stops on the thigh 0.64 s in, on K1's and TSL's male and female bodies alike (`pmbal`, `pfbal`, `pmbam`, `pfbam`); a use shorter than that lasts until it. Code: `sim::combat::items::impact_ms`.</sub>
 
 ### <a id="items-medpacs"></a>Medpacs
 

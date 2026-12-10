@@ -16,6 +16,7 @@ mod formats;
 mod galaxy;
 mod hitmarker;
 mod hud;
+mod interaction_reticle;
 mod layout_files;
 mod lobby;
 mod map_page;
@@ -91,6 +92,9 @@ pub fn all() -> Vec<Check> {
     checks.extend(vm_screens::all());
     checks.extend(hud::all());
     checks.extend(reticle::all());
+    checks.extend(interaction_reticle::all());
+    checks.extend(interaction_reticle::arrow());
+    checks.extend(interaction_reticle::arrow_clear());
     checks.extend(block_reticle::all());
     checks.extend(hitmarker::all());
     checks.extend(minimap::all());
@@ -113,6 +117,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::options());
     checks.extend(menus::key_rebinding());
     checks.extend(menus::key_chords());
+    checks.extend(menus::key_unbind());
     checks.extend(menus::key_shared_button());
     checks.extend(menus::key_names());
     checks.extend(menus::pad_menus());
@@ -137,6 +142,8 @@ pub fn all() -> Vec<Check> {
     ));
     checks.extend(menus::datapad_one_body());
     checks.extend(menus::interface_options());
+    checks.extend(menus::camera_options());
+    checks.extend(menus::reticle_options());
     checks.extend(menus::saber_options());
     checks.extend(menus::option_list_rows());
     checks.extend(menus::feedback_options());
@@ -152,6 +159,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::equip_tells_off_hand());
     checks.extend(menus::equip_locks_slots());
     checks.extend(menus::equip_lists_open_at_top());
+    checks.extend(menus::equip_back_key_returns_to_slots());
     checks.extend(hud::feat_slot());
     checks.extend(hud::solo_button());
     checks.extend(hud::target_cycle());

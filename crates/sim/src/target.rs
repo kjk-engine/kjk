@@ -184,7 +184,7 @@ impl Drawn {
 impl Candidate {
     /// How far across the floor (metres) it stands from `feet`: from its
     /// nearest drawn mesh where it has them, else from its own feet.
-    fn flat_distance(&self, feet: Vec3) -> f32 {
+    pub fn flat_distance(&self, feet: Vec3) -> f32 {
         let own = math::flat_distance(self.feet, feet);
         self.drawn
             .as_ref()
@@ -624,6 +624,71 @@ pub fn pick(
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, index)| index)
+}
+
+/// The objects that Swap to previous and next interaction step through once
+/// the target's own interactions run out: every object within `pick`'s
+/// range of the player and in sight of its eyes, in any direction (a
+/// companion beside or behind the player too), left to right round the
+/// player as the view faces, from straight behind on the left to straight
+/// behind on the right. Each comes with its bearing from the way the view
+/// faces (degrees across the floor, to the right above 0). The game may
+/// leave some out (only enemies while one is in reach) before it steps
+/// (`step_order`, `nearest_step`).
+pub fn stepping(
+    level: &Level,
+    states: Option<&[u8]>,
+    look: &Look,
+    looker: &Looker,
+    candidates: &[Candidate],
+) -> Vec<(f32, u32)> {
+    stepping_placed(level, states, look, looker, candidates)
+}
+
+/// The objects of `stepping`'s list, by their numbers, in its order.
+pub fn step_order(placed: &[(f32, u32)]) -> Vec<u32> {
+    placed.iter().map(|(_, index)| *index).collect()
+}
+
+/// The object of `stepping`'s list nearest the way the view faces (the
+/// least turn across the floor): the one Swap to previous or next
+/// interaction picks while there is no target.
+pub fn nearest_step(placed: &[(f32, u32)]) -> Option<u32> {
+    placed
+        .iter()
+        .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()).then(a.1.cmp(&b.1)))
+        .map(|(_, index)| *index)
+}
+
+/// `stepping`'s objects in its order, each with its bearing from the way
+/// the view faces (degrees across the floor, to the right above 0).
+fn stepping_placed(
+    level: &Level,
+    states: Option<&[u8]>,
+    look: &Look,
+    looker: &Looker,
+    candidates: &[Candidate],
+) -> Vec<(f32, u32)> {
+    let flat = [look.forward[0], look.forward[1]];
+    let norm = (flat[0] * flat[0] + flat[1] * flat[1]).sqrt().max(1e-6);
+    let (ahead, right) = (
+        [flat[0] / norm, flat[1] / norm],
+        [flat[1] / norm, -flat[0] / norm],
+    );
+    let eyes = [looker.feet[0], looker.feet[1], looker.feet[2] + EYES];
+    let mut placed: Vec<(f32, u32)> = candidates
+        .iter()
+        .filter(|candidate| candidate.flat_distance(looker.feet) <= RANGE)
+        .filter(|candidate| seen(level, states, eyes, looker.feet, candidate))
+        .map(|candidate| {
+            let to = math::sub(candidate.middle(), looker.feet);
+            let along = to[0] * ahead[0] + to[1] * ahead[1];
+            let across = to[0] * right[0] + to[1] * right[1];
+            (math::atan2_deg(across, along), candidate.index)
+        })
+        .collect();
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    placed
 }
 
 /// Those of `candidates` that `pick` may choose for `looker`: within its

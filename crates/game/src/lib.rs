@@ -22,6 +22,7 @@ macro_rules! outln {
 pub(crate) use sim::pending;
 
 pub mod acting;
+pub mod aim_assist;
 mod aim_fx;
 mod aim_pose;
 #[cfg(feature = "probes")]
@@ -126,6 +127,7 @@ pub mod light_probes;
 pub mod lighting_bakes;
 pub mod lobby_guest;
 pub mod lobby_host;
+pub mod lock_on;
 mod lock_view;
 mod loose_parts;
 mod loose_sim;
@@ -243,6 +245,7 @@ pub mod sim_worker;
 pub mod skeleton;
 mod skin_once;
 pub mod solo;
+pub mod stim_fx;
 #[cfg(feature = "probes")]
 pub use solo::reload_probes as solo_reload_probes;
 pub mod sound;
@@ -257,6 +260,7 @@ pub mod store_verbs;
 pub mod stored_fill;
 pub mod story_stage;
 mod swallow;
+pub mod target_glow;
 pub mod target_view;
 pub mod temporal;
 pub mod terminal;

@@ -10,6 +10,8 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("chord names", chord_names()),
         ("chords read", chords_read()),
         ("reversed mouse", reversed_mouse()),
+        ("lock-on takes its buttons", lock_on_takes_buttons()),
+        ("layout 15 kick and saber style", layout_15()),
         ("bindings refused", refused()),
         ("pad reset", pad_reset()),
         ("feedback defaults", feedback_reset()),
@@ -1034,6 +1036,136 @@ fn chords_read() -> Result<String, String> {
             && !shifted.0.contains(&Action::AltAttack)
             && shifted.1,
         format!("alone {alone:?}, with Shift and Ctrl {shifted:?}"),
+    )
+}
+
+/// Files of layout 14. In one, Saber style still on its old default (LB with
+/// the D-pad's right) and Kick unbound both take layout 15's defaults: no
+/// setting left for them, so Saber style shares the orbit's LB with the
+/// D-pad's left and Kick takes LB with its right. In another, a Saber style
+/// the player moved keeps its chord and Kick still takes its default. In a
+/// third, a Kick the player bound keeps its chord.
+fn layout_15() -> Result<String, String> {
+    let file = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        let mut read: BTreeMap<String, String> = pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        relayout(&mut read);
+        read
+    };
+    let old = file(&[
+        ("keys.layout", "14"),
+        ("pad.saber_style", "LB+DPadRight"),
+        ("pad.kick", "none"),
+        ("pad.orbit", "LB+DPadLeft"),
+    ]);
+    let moved = file(&[
+        ("keys.layout", "14"),
+        ("pad.saber_style", "LB+RB"),
+        ("pad.kick", "none"),
+    ]);
+    let kick = file(&[
+        ("keys.layout", "14"),
+        ("pad.saber_style", "LB+DPadRight"),
+        ("pad.kick", "LB+RB"),
+    ]);
+    let got = |read: &BTreeMap<String, String>, key: &str| read.get(key).cloned();
+    let some = |value: &str| Some(value.to_string());
+    let defaults = crate::settings::Settings::defaults().pads();
+    check(
+        got(&old, "pad.saber_style").is_none()
+            && got(&old, "pad.kick").is_none()
+            && got(&old, "pad.orbit") == some("LB+DPadLeft")
+            && got(&old, "keys.layout") == some("15")
+            && got(&moved, "pad.saber_style") == some("LB+RB")
+            && got(&moved, "pad.kick").is_none()
+            && got(&kick, "pad.kick") == some("LB+RB")
+            && got(&kick, "pad.saber_style").is_none()
+            && defaults.chord(Action::SaberStyle) == defaults.chord(Action::Orbit)
+            && defaults.chord(Action::Kick).is_some()
+            && defaults.chord(Action::Kick) != defaults.chord(Action::SaberStyle),
+        format!("old {old:?}, moved {moved:?}, kick {kick:?}"),
+    )
+}
+
+/// A file of layout 10 with Lock-On unbound, its buttons still on the old
+/// actions: Lock-On takes the middle mouse button and the right stick's
+/// click, and Swap camera shoulder, Saber style and the orbit take layout
+/// 12's defaults (no setting: the left Ctrl, LB with the D-pad's right and
+/// LB with its left). In a second file, a Swap camera shoulder and a Saber
+/// style the player moved keep their bindings, and a Lock-On the player
+/// bound keeps its button. In a third, of layout 11, a Crouch the player
+/// put on the left Ctrl keeps it, Swap camera shoulder takes Caps Lock and
+/// Crouch (toggle) takes C. In a fourth, of layout 12 (Swap camera shoulder
+/// saved on the left Ctrl, Crouch on C), all three move to layout 13's
+/// defaults: no setting left for them. In a fifth, of layout 12, with Use
+/// moved to Caps Lock, the shoulder is left unbound and Use keeps it.
+fn lock_on_takes_buttons() -> Result<String, String> {
+    let file = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    };
+    let mut old = file(&[
+        ("keys.layout", "10"),
+        ("key.lock_on", "none"),
+        ("key.swap_shoulder", "MouseMiddle"),
+        ("pad.lock_on", "none"),
+        ("pad.saber_style", "RightThumb"),
+        ("pad.orbit", "RightThumb"),
+    ]);
+    relayout(&mut old);
+    let mut moved = file(&[
+        ("keys.layout", "10"),
+        ("key.lock_on", "KeyQ"),
+        ("key.swap_shoulder", "MouseMiddle"),
+        ("pad.lock_on", "none"),
+        ("pad.saber_style", "LB+North"),
+        ("pad.orbit", "RightThumb"),
+    ]);
+    relayout(&mut moved);
+    let mut ctrl = file(&[
+        ("keys.layout", "11"),
+        ("key.crouch", "ControlLeft"),
+        ("key.swap_shoulder", "none"),
+    ]);
+    relayout(&mut ctrl);
+    let mut twelve = file(&[
+        ("keys.layout", "12"),
+        ("key.crouch", "KeyC"),
+        ("key.swap_shoulder", "ControlLeft"),
+    ]);
+    relayout(&mut twelve);
+    let mut caps = file(&[
+        ("keys.layout", "12"),
+        ("key.use", "CapsLock"),
+        ("key.swap_shoulder", "ControlLeft"),
+    ]);
+    relayout(&mut caps);
+    let got = |read: &BTreeMap<String, String>, key: &str| read.get(key).cloned();
+    let some = |value: &str| Some(value.to_string());
+    check(
+        got(&old, "key.lock_on") == some("MouseMiddle")
+            && got(&old, "key.swap_shoulder").is_none()
+            && got(&old, "pad.lock_on") == some("RightThumb")
+            && got(&old, "pad.saber_style").is_none()
+            && got(&old, "pad.orbit").is_none()
+            && got(&moved, "key.lock_on") == some("KeyQ")
+            && got(&moved, "key.swap_shoulder") == some("MouseMiddle")
+            && got(&moved, "pad.lock_on") == some("RightThumb")
+            && got(&moved, "pad.saber_style") == some("LB+North")
+            && got(&moved, "pad.orbit").is_none()
+            && got(&ctrl, "key.crouch") == some("ControlLeft")
+            && got(&ctrl, "key.swap_shoulder").is_none()
+            && got(&ctrl, "key.crouch_toggle").is_none()
+            && ["key.crouch", "key.swap_shoulder", "key.crouch_toggle"]
+                .iter()
+                .all(|key| got(&twelve, key).is_none())
+            && got(&caps, "key.use") == some("CapsLock")
+            && got(&caps, "key.swap_shoulder") == some(UNBOUND),
+        format!("old {old:?}; moved {moved:?}; ctrl {ctrl:?}; twelve {twelve:?}; caps {caps:?}"),
     )
 }
 

@@ -770,12 +770,31 @@ Running and checking:
 - Settings live in the user's config folder (`KJK_SETTINGS` overrides it).
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
-  reverse box, drawn as the Mouse Settings button is; `optsound`'s layout: distance, height, shoulder and field of
-  view on its sliders, the preset on its Advanced button, and three copies
-  of that button stacked under the sliders, `screens::stack_under`, for the
-  guns' camera (its own page, the same layout, `options_camera_guns`, its
-  preset button moved into the sliders' box),
-  how closely the camera follows and the body's fade; `MOVEMENT.md`), the
+  reverse box, drawn as the Mouse Settings button is; `optsound`'s layout
+  with its sliders hidden and eight copies of its Advanced button in their
+  place, `screens::stack_under` and `screens::raise_to`). The eight buttons
+  open the Default Camera, Melee Camera and Guns Camera pages and the
+  Reticle Settings page (below), set whether the camera glides between
+  the cameras, how closely the camera follows and the body's fade
+  (`MOVEMENT.md`), and turn the Low Health Vignette on or off
+  (`display.low_health_vignette`, on by default). While it is on, no menu,
+  conversation or photo mode is open, and the HUD shows the player alive with
+  health at a quarter of its most or less, a red vignette comes in from the
+  screen's edges over a quarter of a second, starting fast. Once health is
+  above a quarter it fades back out over a second and a half, easing in and
+  out (`display::low_health`). The composite pass draws it into the world
+  under every screen and HUD element (`ui_composite.wgsl`): red at the
+  edges, thinning towards the middle, at most 60% opaque, never more than
+  a quarter of the way in, with a clear oval middle as wide as the
+  screen is, wider on an ultrawide screen. A photo mode shot leaves it
+  out. Each of
+  the three cameras' pages is the same layout again: distance, height,
+  shoulder and field of view on its sliders and the preset on its
+  Advanced button, moved into the sliders' box. The default camera's page
+  has an "Always Face Forward" button above the sliders (`MOVEMENT.md`).
+  The melee and guns' pages have a "Use Default Camera Settings" button above the
+  sliders, which grays the sliders and the preset while it is on
+  (`Role::Unless`). The
   mouse's sensitivity and buttons, key mapping, the
   four volumes (`SOUND.md`), and the graphics (`game::display`):
   brightness (a gamma over the whole frame in `ui_composite`, a half to
@@ -927,6 +946,68 @@ Running and checking:
 
   The page's Default button puts all seven back to kjk's defaults
   (`settings::page_keys`).
+- The Reticle Settings page (`options_reticle`) is kjk's own. The camera
+  page's Reticle Settings button opens it. It is a list on the Feedback
+  page's layout, with a Default button that puts back its defaults. Its
+  first row turns Interaction Stepping on or off. Six rows of the
+  interaction reticle, its look and the off-screen arrow follow. Each row after
+  them says whether the crosshair shows for what the player's character
+  uses (`play_view::Hands`, `ui::draw::RETICLES`):
+  - Interaction Stepping (`display.interaction_stepping`): it starts on,
+    and an unset setting counts as on (`draw::interaction_stepping`). On,
+    Swap to previous and next interaction and the mouse wheel step past the
+    target's interactions to other objects ("Targeting and use", "The
+    block"). Off, they only move through the target's own interactions
+    and go round again, as on `main`. With no target, they do nothing.
+  - Interaction reticle on non-enemies (`display.interact_reticle`): the
+    reticle round a target that is not hostile ("Targeting and use",
+    "The reticle"). It starts on, and an unset setting counts as on
+    (`draw::interact_reticle`). Off, no door, container, corpse or
+    character the player may talk to has a reticle. Their target block
+    still shows.
+  - Vanilla Reticle Appearance With Non-enemies
+    (`display.vanilla_reticle`): the reticle round a target that is not
+    hostile keeps the games' look. It starts on, and an unset setting
+    counts as on (`draw::vanilla_reticle`). Off, the reticle is replaced
+    by a blue glow round the target's outline ("The target glow"). The
+    row does nothing while the reticle row above is off.
+  - Off-screen interactable arrow indicator on non-enemies
+    (`display.offscreen_arrow`): the small blue arrow that points to a
+    target off the screen that is not hostile ("Targeting and use", "The
+    off-screen arrow"). It starts on, and an unset setting counts as on
+    (`draw::offscreen_arrow`). It shows only while the reticle row is on,
+    with the games' look or the glow.
+  - Reticle on enemies (`display.enemy_reticle`): a hostile
+    target has the reticle too, in red. It starts off.
+  - Enemy reticle style (`display.enemy_reticle_style`): how a hostile
+    target's reticle is drawn (`draw::enemy_reticle_style`). Vanilla, the
+    default, is the games' combat reticle. Glow replaces it with a red glow
+    round the target's outline ("The target glow"). Dot draws the
+    crosshair's dot on the enemy's chest with a thin white ring round it.
+    The style is used whenever an enemy has a reticle: while the row above
+    is on, and always on the enemy locked onto ("Lock-on").
+  - Off-screen interactable arrow indicator on enemies
+    (`display.enemy_offscreen_arrow`): the arrow for a hostile target off
+    the screen, in red. It starts off. It shows only while the enemy
+    reticle row is on.
+  - Reticle when weapons are away (`display.reticle.away`, off). A
+    Force power used with the weapons away follows this row too.
+  - Reticle using melee (`display.reticle.melee`, off): a lightsaber,
+    a sword, a stun baton or the fists readied.
+  - Reticle using blaster hipfire (`display.reticle.blaster`, on): the
+    blaster's own reticle while it is not aimed down its sights. Off,
+    no crosshair shows with a blaster.
+  - Reticle using blaster ADS (`display.reticle.blaster_ads`, on): the
+    blaster's reticle while it is aimed down its sights, from the moment
+    the blaster starts to rise (`Shooting::aim`).
+  - Reticle using Force powers (`display.reticle.force`, off): with a
+    melee weapon or a blaster readied, while a power is under way (a
+    channel, a busy hand, or the second after a power is paid for:
+    `play_view::casting`).
+  - Reticle using grenades (`display.reticle.grenade`, on): a grenade
+    readied, to aim the throw by.
+  A medpac, a stim, an energy shield or Security on a lock keeps the
+  row of what the character held when it was used, as the camera does.
 - The combat page (`options_sabers`, "Combat Options") is kjk's own. KOTOR
   2 has no such page. It was named "Saber Options" until the damage
   multipliers joined it. The gameplay page opens it from the unused reverse
@@ -1013,7 +1094,9 @@ Running and checking:
 The equip page: a slot chosen lists what the party carries that fits it,
 after "None" and, on a line of its own, what the slot holds marked
 "(Equipped)" (choosing that row changes nothing; the list's rows grow to
-their text, `ListView::fit` with `pick`); Equip wears the chosen one on the member the bar's portraits bring up
+their text, `ListView::fit` with `pick`); Escape (a pad's B) with a slot's list open goes back to the slots, as
+the page's Back button does there, and leaves the menu open; on the slots it
+closes the menu, as Close does (`equip_back_key_returns_to_slots`). Equip wears the chosen one on the member the bar's portraits bring up
 (`GameAction::Equip { who, .. }` → `Action::EquipOn`) when the bar marks
 it dressed (`MemberView::dresses`): the seat's own body, and for the host
 the companions nobody plays. A guest's party starts with its body
@@ -1316,7 +1399,9 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   hold a bar slot's key with `ui key hold slot N`, where N is the slot from
   1 to 10, and let it go with `ui key up slot N`. They hold [Aim] and
   [Attack] with `ui key hold aim` and `ui key hold attack`, and let them go
-  with `ui key up aim` and `ui key up attack`. `ui look 10 -5` turns the
+  with `ui key up aim` and `ui key up attack`. They hold the movement keys
+  with `ui key hold forward`, `backward`, `left` and `right`, and let them
+  go with `ui key up`. `ui key hold switch` exchanges the weapon sets. `ui look 10 -5` turns the
   player's view 10° to the right and 5° up. `ui look to 90 0` turns it to a
   yaw of 90° and a level pitch. `ui look at g_sithtroop01` turns it so the
   crosshair's line meets the chest of the nearest living creature with that
@@ -1518,7 +1603,8 @@ kjk play --stage tar_m02aa --arrive wp_01_03 --headless --moves '1s; 4s w; 3s' \
   stays held and closes after a rest: wider at once, narrower eased
   (`reticle_view::ease`). A gun holstered or lowered out of a fight
   (`reticle_view::drawn`), a melee weapon, and a disruptor's Sniper
-  Shot while it is steadied show the dot alone. It is drawn over the HUD as kept, in the HUD's frame as anchored,
+  Shot while it is steadied show the dot alone, as the Reticle page
+  says. The page's two blaster rows hide the reticle when off. It is drawn over the HUD as kept, in the HUD's frame as anchored,
   so a changing gap never redraws the HUD.
 - **Hit marks** (`hud::hitmarker`, `game::hitmarker_view`): each blaster
   shot of the player's own that lands flashes four strokes on the
@@ -1570,10 +1656,45 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   may be done to it with KOTOR's icons (`i_opendoor`, `i_openplace`,
   `i_useplace`, `i_dialog`, `isk_security`), the chosen lit and spelt out
   beneath (Open 365, Use 366, Dialog 371, Security 255). The mouse wheel
-  chooses. On a pad, the D-pad's left and right choose, on every
-  object alike (a mine's Disarm and Recover too). While a pad plays and
-  the target offers more than one action, those two buttons are drawn
-  beside the first and the last slot (`hud::cycle_badges`). A locked door or container: Open (its key, else its
+  chooses, and so do the keymapping menu's Swap to previous interaction
+  and Swap to next interaction (by default the comma and the period, and
+  on a pad the D-pad's left and right), on every object alike (a mine's
+  Disarm and Recover too). Past the first or the last interaction, they step on to
+  the next object along (a target with no interactions, such as an enemy,
+  steps straight on), left to right as the view sees them, within
+  reach (10 metres) and in sight, in any direction, a companion beside or
+  behind the player too (`sim::target::stepping`): stepping on lands on its first interaction,
+  stepping back on its last. The object stepped to stays the target until
+  the view picks something else (`Targeted::stepped`). One the camera does not
+  see turns the view onto it, to the middle of the screen, in a time as
+  long as the turn is wide: a quarter of a second for a half turn, an
+  eighth for a quarter turn (`target_view::LookTurn`). The turn speeds up
+  evenly until halfway and slows down evenly after, so it starts and ends
+  at rest and still takes the same time (`target_view::eased`). The view
+  turns only while the player stands still. A step made while a movement
+  key is held or the left stick is pushed does not turn it, even after the
+  player stops. The view never turns onto an enemy, so a fight does not
+  spin the camera. Moving, pushing the right stick, or turning the view
+  with the mouse by more than 3 degrees in all during the turn stops it
+  where it is, and the player has the camera again
+  (`pick_view::TAKES_OVER_DEGREES`). The small movements of a hand resting
+  on the mouse add up to less, so they do not stop it. The turn is aimed from where the
+  camera will stand when it ends (it swings round the character's
+  crosshair), so that one turn lands on the object, with no second turn
+  to correct it. The camera goes straight to where it should be while the
+  view turns and for 300 ms after (`play_view::View::snap_camera`), so it
+  does not ease up or down after it. An object at the screen's edge (past
+  80% of the way out) is turned onto too. With no target, a step takes the
+  object nearest the way the view faces (`sim::target::nearest_step`). While a
+  hostile creature is among the objects in reach, the player is in combat,
+  and only enemies (hostile creatures and traps) can be stepped to
+  (`target_view::steppable`). A hostile trap alone does not count as
+  combat. Looking at an object still targets it in combat, as on `main`.
+  With Interaction Stepping off (the Reticle Settings page), none of this
+  happens: the keys and the wheel go round the target's own interactions
+  only, as on `main`. While a pad plays and the target offers more
+  than one action, those two actions' bound buttons are drawn beside the
+  first and the last slot (`pad::cycle_badges`). A locked door or container: Open (its key, else its
   fail-to-open script and "Locked"), Security, Security with the best
   spike carried (owner, 2026-10-09: Open is the default; Security only
   for a body with ranks in it and not on a lock only its key opens, as
@@ -1592,6 +1713,73 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   reach and sends `Action::UseItem` with the foe); a downed party member:
   Revive (`isk_treatinj`, Treat Injury 257). `kjk play --class droid`
   plays the dev soldier as a droid.
+- **The reticle** (`hud::interaction_reticle`, `target_view::reticle_on_screen`):
+  a reticle is drawn round the target while there is one in sight, under
+  the target block. It marks what the player may use or talk to: a door,
+  a container, remains, a creature that is not hostile, or a downed party
+  member, while the Reticle option "Interaction reticle on non-enemies"
+  is on (`display.interact_reticle`, on at first). A hostile target has
+  no reticle (owner, 2026-12-01), unless the Reticle option "Interaction
+  reticle on enemies" is on (`display.enemy_reticle`, off at first). It is the campaign's own
+  texture, in the interface colour. KOTOR 1 draws a ring
+  (`friendlyreticle2`). KOTOR 2 draws four corner pieces that make a
+  square with a gap in each side (`friendlyreticle`). With the option
+  on, a hostile target takes the games' own combat reticle in both: four
+  red arrows on the diagonals, pointing in (`combatreticle`; owner,
+  2026-12-03). The reticle is drawn adding, as
+  the textures' TXI asks. A creature's is centred on its head, as the
+  original games place it: its model's head node as it is posed now
+  (`head_g` on people such as Carth and Calo Nord, `head` on the Hutt, and
+  the middle of the head model hung on the `headhook` of a body such as
+  the Republic soldier's, Trask, the two-headed alien's top head
+  (`headsml_g`, Ja'Gatcha, `target_view::MODEL_HEAD_NODES`), `target_view::HEAD_NODES`,
+  `target_view::body_middle`). A creature whose model has no such node (a
+  droid, a beast), and a door or placeable, is centred on the middle of
+  its drawn model, the box around its meshes as they rest where the model
+  stands (`target_view::object_middle`), so a footlocker's sits low on the
+  box. A target whose
+  model is not drawn, or has no meshes, is centred on the middle of its
+  pick volume, half its height over its feet. The reticle is
+  half as wide as the pick volume looks at that distance on the screen. An open door has no pick
+  volume of its own, so it is measured as 0.8 metres wide, as a creature is
+  (`target_view::RETICLE_LEAST_WIDTH`). Its side is kept between 20 and
+  120 pixels of a 1080-high layout (`hud::INTERACTION_RETICLE`), so a far
+  target's reticle can still be seen and a near one's does not cover the
+  screen. It is placed again with each frame's camera, as the floating
+  block is (`float_layers`), and it shows also while the block stands at
+  the top centre. It is left out while the target's middle is behind the
+  camera. Probes: `kjk gui probes` (`interaction_reticle_centred`,
+  `interaction_reticle_kept`, `interaction_reticle_texture`).
+- **The off-screen arrow** (`ui::screens::hud::offscreen_arrow`): while the
+  target's middle is off the screen, a small chevron (">") near the left or
+  right edge marks it. It shows on the side the target is on, and moves up
+  or down with the way to it. It always points straight out from the
+  exact middle of the screen through itself, toward the edge, as along a
+  line drawn from the middle, so it never points sideways along the edge.
+  It moves up or down at most 50% of the way from the
+  middle to the top or bottom, clear of the minimap and the other HUD
+  pieces in the corners (`hud::OFFSCREEN_ARROW_RISE`). Its tip stays
+  40 pixels of a 1080-high layout in from the edge, so it never touches
+  it. Every piece of the HUD counts as part of the edge as well: the arrow
+  never covers one, and keeps 8 pixels from it, moving in from the side or
+  toward the middle past it, whichever is the shorter move
+  (`hud::arrow_clear_of`). A target behind the camera shows the arrow on
+  the side it is on. One
+  straight behind keeps the side the arrow was on. The arrow appears once
+  the target is 2 degrees past an edge of the screen, and goes away once
+  it is back on the screen (`target_view::ARROW_BUFFER_DEGREES`), so a
+  camera moved back and forth across the edge does not make it flicker.
+  It is kjk's own smooth chevron texture (`ui::icons::chevron_icon`),
+  drawn from a 128-pixel square so that its edges stay clean, in a square
+  36 pixels of a 1080-high layout wide (`hud::OFFSCREEN_ARROW_SIDE`). It is
+  tinted with the interaction reticle's brightest and most opaque colour
+  (`hud::reticle_ink`): blue for a target that is not hostile, and the
+  combat reticle's red for an enemy, adding as the reticle does. It shows only while both the target's reticle row
+  and its arrow row on the Reticle Settings page are on. Probes: `kjk gui
+  probes` (`offscreen_arrow_sides`, `offscreen_arrow_moves`,
+  `offscreen_arrow_drawn`, `offscreen_arrow_ink`) and `kjk sim probes
+  --only "interaction stepping"` (`step_turn_eased`, `step_turn_on_time`,
+  `step_combat_enemies_only`, `step_order_round`).
 - **E** does the chosen: at once within four fifths of its reach (doors
   2 m, Dialog 4 m, else 2.5 m; the host checks the whole reach), else the
   player walks there first. A door with action points (the two use
@@ -1624,6 +1812,38 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   verb }` (wire 16) is checked (a verb the object takes, within reach, in
   sight) and does what the use key does; the games' scripts see their
   usual events (`OnOpen`, `OnUsed`, `ScriptDialogue`, `OnClick`, …).
+
+  The target glow (`target_glow`) takes the reticle's place for a target
+  that is not hostile while the Reticle option "Vanilla Reticle
+  Appearance With Non-enemies" is off, and for a hostile one while "Enemy
+  reticle style" is Glow. It is a thin glow round the outline of the
+  target's drawn model, in the HUD's own colours: the interface colour
+  (`ui::skin::interface_colour`, KOTOR 1's blue and KOTOR 2's green) round
+  a door, container, corpse or character that is not hostile, and the red
+  of a hostile target's name and bar (`ui::screens::hud::HOSTILE`) round a
+  hostile one. It looks like light coming off the target, but it lights
+  nothing. It is strongest at the outline and fades to nothing about 4
+  pixels out at a 1080-high window, and it is never opaque (at most 75%).
+  A new target's glow fades in over a quarter of a second. The glow of the
+  target the player looked at before fades out over a quarter of a second
+  at the same time.
+
+  Each of the target's meshes gets a copy of itself on a layer of its own
+  (`target_glow::MASK_LAYER`), and so does every other solid mesh of the
+  scene, as an occluder. A camera of the glow's own follows the scene's
+  camera and draws those copies into a mask of floats at the window's
+  size, with four samples a pixel: the fading-in target in one channel,
+  the fading-out target in another, the target's distance from the camera
+  in a third, and the nearest occluder's distance in the fourth. The
+  target is hidden wherever an occluder stands in front of it. The pass
+  that puts the screens over the world (`ui_composite.wgsl`) spreads the
+  mask out on three rings round each pixel and shines the glow's colour on
+  the world outside the outline, under the screens, as the low health
+  vignette is drawn. A ring's tap counts only while the surface at the
+  pixel is no nearer than the outline it reads, so the glow never shows in
+  front of a wall or of someone standing before the target, the player's
+  own head included. A mesh that only adds light (a glow, a flame, a
+  blade) is not part of the outline.
 
 Approved tests: `use_actions`, `use_scripts`, `use_walk`; the block's
 checks are in `gui_layouts`.

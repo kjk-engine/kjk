@@ -26,8 +26,10 @@ pub const INVERT_CAMERA: &str = "Invert camera";
 /// The main menu options' way into the combat sandbox.
 pub const DEBUG: &str = "Debug";
 pub const CONTROLLER: &str = "Controller";
+pub const CONTROLLER_SETTINGS: &str = "Controller Settings";
 pub const CONTROLLER_OPTIONS: &str = "Controller Options";
-pub const PRESS_KEY: &str = "Press a key or mouse button. Press Escape to cancel.";
+pub const PRESS_KEY: &str =
+    "Press a key or mouse button. Press Escape to cancel, or Backspace to unbind it.";
 pub const NOW_ON: &str = "Now:";
 pub const UNBOUND: &str = "-";
 pub const KEYS_TITLE: &str = "Keyboard and Mouse";
@@ -35,9 +37,6 @@ pub const PAD_TITLE: &str = "Controller";
 pub const LOOK_SPEED: &str = "Look Speed";
 pub const INVERT_LOOK: &str = "Invert look";
 pub const VIBRATION: &str = "Vibration";
-pub const DEAD_ZONE_SMALL: &str = "Stick Dead Zone: Small";
-pub const DEAD_ZONE_MEDIUM: &str = "Stick Dead Zone: Medium";
-pub const DEAD_ZONE_LARGE: &str = "Stick Dead Zone: Large";
 pub const CAMERA: &str = "Camera";
 pub const CAMERA_OPTIONS: &str = "Camera Options";
 pub const CAMERA_DISTANCE: &str = "Distance";
@@ -58,20 +57,39 @@ pub const CAMERA_HEIGHT_HELP: &str = "The camera's height.";
 pub const CAMERA_SHOULDER_HELP: &str =
     "Moves the camera to the left or right of your character. Press {swap_shoulder} to swap sides.";
 pub const CAMERA_FOV_HELP: &str = "The camera's viewing angle.";
-pub const CAMERA_FOLLOW_HELP: &str =
-    "Camera smoothing. Loose lags slightly behind your character. Locked has no lag.";
+pub const CAMERA_FOLLOW_HELP: &str = "How closely the camera follows your character as it moves. Loose trails slightly behind, Tight less, and Locked not at all.\n\nTurning the camera is not smoothed: in every mode it turns at once and stops where you stop, unless Camera Sway is on.\n\nDefault: Tight.";
+pub const CAMERA_SWAY_ON: &str = "Camera Sway: On";
+pub const CAMERA_SWAY_OFF: &str = "Camera Sway: Off";
+pub const CAMERA_SWAY_HELP: &str = "When on, the camera sways: it trails behind a turn, then swings round to catch up after you stop turning. Camera Follow sets how far it trails: Loose the most, Tight less, and Locked not at all.\n\nWhen off, the camera turns with you at once and stops where you stop.\n\nDefault: Off.";
 pub const BODY_FADE_HELP: &str = "Fades your character when a wall pushes the camera up close.";
+pub const HEALTH_EFFECTS: &str = "Health Screen Effects";
+pub const HEALTH_EFFECTS_HELP: &str = "Choose the effects drawn over the screen as your health changes: the red vignette at low health, the cyan surge when a medpac heals you or a stim takes effect, and the calm glow when a Force Heal lands on you.";
+pub const LOW_HEALTH_VIGNETTE: &str = "Low Health Vignette";
+pub const STIM_EFFECT: &str = "Medpac and Stim Effect";
+pub const STIM_EFFECT_HELP: &str = "When on, a brief cyan surge washes in from the edges of the screen the moment a medpac heals you or a stim takes effect: the edges tint cyan and pulse twice like a heartbeat, the outer edges of the view split into red and cyan and bend for an instant, the colours turn cooler and crisper, and the view widens a little, then everything settles back. It lasts half a second and stops at once if you take damage. Nothing of it covers the middle of the screen, so your aim is never hidden. While it shows, the low health vignette clears.\n\nWhen off, nothing is drawn when a medpac or a stim lands.\n\nDefault: On.";
+pub const FORCE_VIGNETTE: &str = "Force Vignette";
+pub const FORCE_VIGNETTE_HELP: &str = "When on, a soft cyan-blue glow swells in from the edges of the screen and slowly fades when a Force Heal lands on you, whether you cast it or a companion did. It is calmer than the medpac's surge: one slow swell over a second, with no colour split, no bending of the view and no change to its width. Small cyan-white sparkles twinkle round the edges of the screen while it shows. It stops at once if you take damage, and nothing of it covers the middle of the screen. While it shows, the low health vignette clears.\n\nThe same glow, without the sparkles, shows when you cast a Force power on yourself, such as Force Speed, Force Aura, Resist Force, Force Valor, Energy Resistance, Fury or Force Sight. Powers you use on others, such as Force Drain, do not show it.\n\nWhen off, nothing is drawn for either of these.\n\nDefault: On.";
+pub const LOW_HEALTH_VIGNETTE_HELP: &str = "When on, a red vignette creeps in from the edges of the screen while your health is at a quarter or less, and creeps back out when it rises above a quarter.\n\nWhen off, no vignette is shown at low health.\n\nDefault: On.";
 pub const CAMERA_PRESET_HELP: &str =
     "Camera presets. Changing a slider switches the preset to Custom.";
-pub const GUN_CAMERA_SHOULDER: &str = "Guns: Over the Shoulder";
-pub const GUN_CAMERA_CLOSE: &str = "Guns: Close";
-pub const GUN_CAMERA_KOTOR: &str = "Guns: KOTOR";
-pub const GUN_CAMERA_SAME: &str = "Guns: Default Camera";
-pub const GUN_CAMERA_JA: &str = "Guns: Jedi Academy";
-pub const GUN_CAMERA_CUSTOM: &str = "Guns: Custom";
+pub const DEFAULT_CAMERA: &str = "Default Camera";
+pub const DEFAULT_CAMERA_OPTIONS: &str = "Default Camera Options";
+pub const DEFAULT_CAMERA_HELP: &str = "The camera while your weapons are put away. The melee and guns cameras can use these settings too.";
+pub const MELEE_CAMERA: &str = "Melee Camera";
+pub const MELEE_CAMERA_OPTIONS: &str = "Melee Camera Options";
+pub const MELEE_CAMERA_HELP: &str = "The camera while a lightsaber, vibroblade, stun baton or your fists are ready. The camera moves to it when you ready one, and back to the default camera when you put it away: it glides there while Camera Glide is on, and jumps there while it is off.";
 pub const GUN_CAMERA: &str = "Guns Camera";
 pub const GUN_CAMERA_OPTIONS: &str = "Guns Camera Options";
-pub const GUN_CAMERA_HELP: &str = "The camera while a ranged weapon is ready.";
+pub const GUN_CAMERA_HELP: &str = "The camera while a blaster is ready. The camera moves to it when you ready one, and back to the default camera when you put it away: it glides there while Camera Glide is on, and jumps there while it is off.";
+pub const USE_DEFAULT_CAMERA_ON: &str = "Use Default Camera Settings: On";
+pub const USE_DEFAULT_CAMERA_OFF: &str = "Use Default Camera Settings: Off";
+pub const USE_DEFAULT_CAMERA_HELP: &str = "When this is on, this camera uses the Default Camera's settings, and the settings below are grayed out. When it is off, this camera uses the settings below.";
+pub const CAMERA_GLIDE_ON: &str = "Camera Glide: On";
+pub const CAMERA_GLIDE_OFF: &str = "Camera Glide: Off";
+pub const CAMERA_GLIDE_HELP: &str = "When this is on, the camera glides smoothly between the Default, Melee and Guns cameras as you draw, swap and put away weapons. When it is off, the camera jumps to the new view at once.";
+pub const FACE_FORWARD_ON: &str = "Always Face Forward: On";
+pub const FACE_FORWARD_OFF: &str = "Always Face Forward: Off";
+pub const FACE_FORWARD_HELP: &str = "When this is on, your character always turns to face where the camera looks.\n\nWhen it is off and your weapons are put away, your character faces the direction they are moving. This emulates the original KOTOR movement.\n\nWhile you are locked on to an enemy, your character always faces where the camera looks, whatever this option says.";
 pub const BODY_FADE_ON: &str = "Body Fade Up Close: On";
 pub const BODY_FADE_OFF: &str = "Body Fade Up Close: Off";
 pub const ANTI_ALIASING: &str = "Anti-Aliasing";
@@ -150,7 +168,89 @@ pub const COLLISION_LIMITED: &str = "Collision: Limited";
 pub const COLLISION_HELP: &str = "Restricted: Characters collide with the world as in the original game. A jump cannot land on furniture or containers.\n\nLimited: A jump can land on tables, crates, containers and other objects.\n\nA change applies when you next start or load a game. In co-op, the host's collision applies.";
 pub const CONTROLLER_HELP: &str = "Controller settings.";
 pub const LOOK_SPEED_HELP: &str = "How fast the right stick looks around.";
-pub const DEAD_ZONE_HELP: &str = "How far a stick must move before it registers.\n\nA worn stick that drifts on its own needs a larger dead zone.";
+pub const ADS_LOOK_SPEED: &str = "ADS Look Speed";
+pub const LOOK_CURVE_NONLINEAR: &str = "Look Curve: Non-linear";
+pub const LOOK_CURVE_LINEAR: &str = "Look Curve: Linear";
+pub const LOOK_CURVE_EXPONENTIAL: &str = "Look Curve: Exponential";
+pub const LOOK_CURVE_HELP: &str = "How the right stick's push becomes the speed the view turns at.\n\nNon-linear: A small push turns the view slowly, for fine aim, and the speed quickens toward the stick's edge. The default.\n\nLinear: The speed grows evenly with the push, from the middle to the edge.\n\nExponential: Finer still near the middle; the speed stays low until the stick nears its edge.";
+pub const ADS_LOOK_SPEED_HELP: &str = "How fast the right stick looks around while you aim a blaster down its sights, relative to the screen's zoom: 0% to 150%.\n\nAt 100% the sensitivity decrease is proportional to the amount of zoom, so it moves at the same relative speed. Above 100% it moves faster than that, and below 100% slower.\n\nDefault: 100%.";
+pub const AIM_ASSIST: &str = "Aim Assist";
+pub const AIM_ASSIST_HELP: &str = "Aim assist only applies to a controller. It never helps the mouse, and it only works while the character holds a blaster, or while it uses a held Force power such as Force Lightning or Drain Life, which it helps as it helps a blaster aimed down its sights. Aim Assist Tuning's \"Aim assist applies to\" can limit it to the blaster or to the Force.\n\nWhile the reticle is over or near an enemy, the right stick turns the view more slowly. While you push a stick, the view follows an enemy that moves and is drawn gently toward it. When you raise the blaster to aim down its sights, the view is drawn onto an enemy close to the reticle. Pushing the right stick hard away from the enemy turns all of this off for that push.\n\nAim assist only helps with an enemy you can see.";
+pub const AIM_ASSIST_TUNING: &str = "Aim Assist Tuning";
+pub const TOGGLE_CROUCH: &str = "Toggle crouch";
+pub const TOGGLE_CROUCH_HELP: &str = "ON: The controller's Crouch button (B by default) crouches when pressed and stands when pressed again. A jump also stands the character up. Pressed while running, it rolls, as a tap of the button does when this is off.\n\nOFF: The character crouches only while the button is held, the default.\n\nOn the keyboard both are always there: Crouch (hold) on the left Ctrl and Crouch (toggle) on C.";
+pub const AIM_APPLIES: &str = "Aim assist applies to";
+pub const AIM_APPLIES_ALL: &str = "All";
+pub const AIM_APPLIES_BOTH: &str = "Blaster + Force";
+pub const AIM_APPLIES_BLASTER_MELEE: &str = "Blaster + Melee";
+pub const AIM_APPLIES_FORCE_MELEE: &str = "Force + Melee";
+pub const AIM_APPLIES_BLASTER: &str = "Blaster";
+pub const AIM_APPLIES_FORCE: &str = "Force";
+pub const AIM_APPLIES_MELEE: &str = "Melee";
+pub const AIM_APPLIES_HELP: &str = "What aim assist helps you aim. Choose any mix of these three, or All.
+
+Blaster: A blaster, from the hip and down its sights.
+
+Force: A held Force power such as Force Lightning or Drain Life, whatever is in hand. It is helped as a blaster fired from the hip is, or as one aimed down its sights if Force Aim Assist Level below is set to ADS.
+
+Melee: A lightsaber, a sword, a vibroblade, a stun baton or the fists, while drawn for a fight. It is helped as a blaster fired from the hip is, with the same range and no snap.
+
+What the choice leaves out gets no help. The Preset above does not change it.
+
+Default: All.";
+pub const AIM_FORCE_LEVEL: &str = "Force Aim Assist Level";
+pub const AIM_FORCE_LEVEL_ADS: &str = "ADS";
+pub const AIM_FORCE_LEVEL_HIP: &str = "Hipfire";
+pub const AIM_FORCE_LEVEL_HELP: &str =
+    "How strongly aim assist helps a held Force power such as Force Lightning or Drain Life.
+
+Hipfire: As a blaster fired from the hip is, with the hipfire range and no snap. It keeps you on a target you are channelling into without pulling the camera as the power starts.
+
+ADS: As a blaster aimed down its sights is, with the ADS range and a snap toward an enemy near the reticle as the power starts.
+
+It only matters while Aim assist applies to includes the Force.
+
+Default: Hipfire.";
+pub const AIM_PRESET: &str = "Preset";
+pub const AIM_PRESET_DEFAULT: &str = "Default";
+pub const AIM_PRESET_COD: &str = "COD";
+pub const AIM_PRESET_HIGH: &str = "High";
+pub const AIM_PRESET_LOW: &str = "Low";
+pub const AIM_PRESET_SENSITIVITY: &str = "Just Sensitivity";
+pub const AIM_PRESET_CUSTOM: &str = "Custom";
+pub const AIM_PRESET_HELP: &str = "Sets every value of the Hip Fire and Aim Down Sights pages at once.\n\nDefault: The usual help: the view slows near an enemy and follows one that moves, more the nearer the reticle is to it, and less from the hip than down the sights. The view does not snap as you raise the sights.\n\nCOD: As in Call of Duty: no help at all from the hip, Default's slowing and following down the sights, and a firm snap onto an enemy near the reticle as you raise the sights.\n\nHigh: Stronger help, further away and in a wider area round the reticle, and a gentle snap toward an enemy as you raise the sights.\n\nLow: Weaker help, nearer and in a narrower area.\n\nJust Sensitivity: The view only turns more slowly while the reticle is close to an enemy. It is never drawn or pulled toward one.\n\nChanging any of those values shows Custom.";
+pub const AIM_ASSIST_TUNING_HELP: &str = "Adjusts what aim assist helps (a blaster, a held Force power, a melee weapon), how far away it helps and how strongly it helps, from the hip and down the sights. Each change takes effect at once, during play.";
+pub const AIM_HIP_PAGE: &str = "Hip Fire";
+pub const AIM_HIP_PAGE_HELP: &str = "How aim assist helps with a gun fired from the hip, a melee weapon, or a held Force power while Force Aim Assist Level is Hip: its range, its outer cone, its friction and its rotational assist.";
+pub const AIM_ADS_PAGE: &str = "Aim Down Sights";
+pub const AIM_ADS_PAGE_HELP: &str = "How aim assist helps with a gun raised to aim down its sights, or a held Force power while Force Aim Assist Level is ADS: its range, its cones, its friction, its rotational assist and the snap as you raise the sights.";
+pub const AIM_HIP_RANGE: &str = "Range";
+pub const AIM_HIP_RANGE_HELP: &str = "The farthest an enemy can be for aim assist to help while the gun is fired from the hip, or a melee weapon is used. The default is 10 meters.";
+pub const AIM_ADS_RANGE: &str = "Range";
+pub const AIM_ADS_RANGE_HELP: &str = "The farthest an enemy can be for aim assist to help while the gun is raised to aim down its sights. The default is 50 meters.";
+pub const AIM_INNER_CONE: &str = "Inner cone";
+pub const AIM_INNER_CONE_HELP: &str = "How far from the reticle an enemy can be for the aim down sights snap to draw the view onto it. The default is 4 degrees.";
+pub const AIM_OUTER_CONE: &str = "Outer cone";
+pub const AIM_OUTER_CONE_HELP: &str = "How far from the reticle aim assist looks for an enemy while you fire from the hip. Friction and rotational assist work anywhere inside this cone. The default is 12 degrees.";
+pub const AIM_ADS_OUTER_CONE_HELP: &str = "How far from the reticle aim assist looks for an enemy while you aim down the sights. Friction and rotational assist work anywhere inside this cone. The sights zoom in, so the same cone covers more of the screen than from the hip: the default, 8 degrees, covers about as much of the screen as the hip's 12. The default is 8 degrees.";
+pub const AIM_FRICTION: &str = "Friction";
+pub const AIM_FRICTION_HELP: &str = "How fast the right stick turns the view with the reticle on an enemy, as a share of its usual speed, while you aim down the sights. The view slows more the nearer the reticle is to the enemy, from the edge of the outer cone in. A lower value slows the view more. 100% turns friction off. The default is 60%.";
+pub const AIM_HIP_FRICTION_HELP: &str = "How fast the right stick turns the view with the reticle on an enemy, as a share of its usual speed, while you fire from the hip. The view slows more the nearer the reticle is to the enemy, from the edge of the outer cone in. A lower value slows the view more. 100% turns friction off. The default is 75%.";
+pub const AIM_ROTATIONAL: &str = "Rotational assist";
+pub const AIM_ROTATIONAL_HELP: &str = "How strongly the view follows an enemy that moves across the screen, and how strongly the view is drawn toward that enemy, while you aim down the sights. Rotational assist only works while you push a stick, and it follows an enemy more strongly the nearer the reticle is to it. The default is 35%.";
+pub const AIM_HIP_ROTATIONAL_HELP: &str = "How strongly the view follows an enemy that moves across the screen, and how strongly the view is drawn toward that enemy, while you fire from the hip. Rotational assist only works while you push a stick, and it follows an enemy more strongly the nearer the reticle is to it. The default is 20%.";
+pub const AIM_SNAP: &str = "Aim down sights snap";
+pub const AIM_SNAP_HELP: &str = "How long the view is drawn toward an enemy inside the inner cone after the player raises the gun to aim down its sights. It only works when Snap strength is above Off. It only draws the view onto an enemy within the snap range below. The default is 0.25 seconds.";
+pub const AIM_SNAP_STRENGTH: &str = "Snap strength";
+pub const AIM_SNAP_STRENGTH_HELP: &str = "How hard the aim down sights snap draws the view onto an enemy, as how much of the way to the enemy it turns the view over the whole snap. A lower value is a gentler pull. 100% puts the view on the enemy at once. Off turns the snap off. The snap only moves the view while a stick is pushed. The default is Off.";
+pub const AIM_SNAP_INSTANT: &str = "100% (instant)";
+pub const AIM_SNAP_RANGE: &str = "Snap range";
+pub const AIM_SNAP_RANGE_HELP: &str = "The farthest an enemy can be for the aim down sights snap to draw the view onto it. Friction and rotational assist still help out to the aim down sights range. The default is 30 meters.";
+pub const AIM_POINT: &str = "Aim point";
+pub const AIM_POINT_HELP: &str = "Where on an enemy aim assist aims, from the chest to the head. The default is the chest. When the reticle is already on the enemy's head, aim assist aims at the head.";
+pub const AIM_DEBUG: &str = "Show aim assist debug";
+pub const AIM_DEBUG_HELP: &str = "Draws what aim assist works with, for testing. The inner cone is yellow and the outer cone is blue. The line of sight to the enemy aim assist helps with is green, and the enemy's body is red.";
+pub const DEAD_ZONE_HELP: &str = "How far a stick must move before it registers, as a share of its travel from its middle: 0% to 100%. At 100% the stick does not move the view or the character at all.\n\nA worn stick that drifts on its own needs a larger dead zone. 0% takes every movement of the stick, however small: the view may drift, or your character creep, if a stick does not rest exactly in its middle.\n\nDefault: 13%.";
 pub const GRAPHICS: &str = "Graphics";
 pub const GAMMA: &str = "Gamma";
 pub const GAMMA_HELP: &str =
@@ -403,6 +503,40 @@ pub const CORNER_NOTICES: &str = "Notifications in the corner";
 pub const CORNER_NOTICES_HELP: &str = "ON: Notifications such as \"Game saved\", experience gained and a journal entry added slide in at the top right of the screen, under the menu buttons. A datapad you pick up gets a notification of its own there, with the key that reads it.\n\nOFF: Notifications show in the middle of the screen, as in the original game. The status summary of experience, credits and journal entries pauses the game until you press its OK button.";
 pub const TARGET_TOP: &str = "Target block at the top centre";
 pub const TARGET_TOP_HELP: &str = "ON: The target's name, health bar and actions stay at the top centre of the screen, and the chosen action is named under them.\n\nOFF: The target's name, health bar and actions float above the target, as in the original game.";
+pub const RETICLE: &str = "Reticle Settings";
+pub const RETICLE_HELP: &str = "Choose which reticles are visible and how they look, and whether Swap to previous and next interaction can step to other objects.\n\nThe interaction reticle marks the door, container, corpse or character that is your target, and can also mark enemies. It can be the original game's reticle or a glow around the target's outline, and the enemy you are locked on to has a style of its own. A target with a reticle that is off the screen has a small arrow at the side of the screen pointing to it.\n\nThe crosshair can be shown or hidden with your weapons away, with a melee weapon, with a blaster, aiming down a blaster's sights, while using a Force power, and with a grenade. Medpacs, stims and energy shields keep the crosshair of whatever you were holding when you used them. While you are locked on to an enemy, the crosshair is hidden.";
+pub const RETICLE_AWAY: &str = "Reticle when weapons are away";
+pub const RETICLE_AWAY_HELP: &str = "When on, the reticle is visible while your weapons are put away.\n\nWhen off, no reticle is visible while your weapons are put away.\n\nDefault: Off.";
+pub const RETICLE_MELEE: &str = "Reticle using melee";
+pub const RETICLE_MELEE_HELP: &str = "When on, the reticle is visible while a lightsaber or another melee weapon is readied.\n\nWhen off, no reticle is visible while a lightsaber or another melee weapon is readied.\n\nDefault: Off.";
+pub const RETICLE_BLASTER: &str = "Reticle using blaster hipfire";
+pub const RETICLE_BLASTER_HELP: &str = "When on, the blaster's reticle is visible while a blaster is readied and not aimed down its sights.\n\nWhen off, no reticle is visible while a blaster is readied and not aimed down its sights.\n\nDefault: On.";
+pub const RETICLE_BLASTER_ADS: &str = "Reticle using blaster ADS";
+pub const RETICLE_BLASTER_ADS_HELP: &str = "When on, the blaster's reticle is visible while you aim down the sights (ADS) of a blaster.\n\nWhen off, no reticle is visible while you aim down a blaster's sights.\n\nDefault: On.";
+pub const RETICLE_FORCE: &str = "Reticle using Force powers";
+pub const RETICLE_FORCE_HELP: &str = "When on, the reticle is visible while you use a Force power with a melee weapon or a blaster readied.\n\nWhen off, no reticle is visible while you use a Force power with a melee weapon or a blaster readied.\n\nWith your weapons away, a Force power follows \"Reticle when weapons are away\" instead.\n\nDefault: Off.";
+pub const RETICLE_GRENADE: &str = "Reticle using grenades";
+pub const RETICLE_GRENADE_HELP: &str = "When on, the reticle is visible while a grenade is readied, to aim the throw.\n\nWhen off, no reticle is visible while a grenade is readied.\n\nDefault: On.";
+pub const RETICLE_FIRST_PERSON: &str = "First Person Reticle";
+pub const RETICLE_FIRST_PERSON_HELP: &str = "When on, the crosshair is visible in first person whatever you hold: with your weapons away, a melee weapon, a blaster from the hip or down its sights, a Force power or a grenade. It changes only those crosshair options above; the reticles on non-enemies, on enemies and on the enemy you are locked on to keep their own settings. Third person always follows the options above.\n\nWhen off, first person uses the same crosshair settings as third person.\n\nDefault: On.";
+pub const INTERACT_RETICLE: &str = "Interaction reticle on non-enemies";
+pub const INTERACT_RETICLE_HELP: &str = "ON: The door, container, corpse or character you can talk to that is your target is marked, as \"Non-enemy reticle style\" says: the original game's reticle, a glow around its outline, or a white dot.\n\nOFF: A door, a container, a corpse or a character you can talk to is not marked. The target's name and actions still show.\n\nDefault: On.";
+pub const ENEMY_RETICLE: &str = "Reticle on enemies";
+pub const INTERACTION_STEPPING: &str = "Interaction Stepping";
+pub const INTERACTION_STEPPING_HELP: &str = "ON: Swap to previous and next interaction, and the mouse wheel, move through your target's actions and then on to the next object within reach, in any direction. With no target, they pick the object nearest to where you are looking. When you stand still, the camera turns quickly to an object that is off the screen. It does not turn while you move, and it never turns to an enemy. Moving, or turning the camera yourself, stops the turn. While an enemy is within reach, only enemies can be stepped to.\n\nOFF: Swap to previous and next interaction, and the mouse wheel, only move through your target's actions, such as Open and Security on a door. They never move to another object.\n\nWhile you are locked on to an enemy, these keys step between enemies instead, whether this option is on or off.\n\nDefault: On.";
+pub const INTERACT_RETICLE_STYLE: &str = "Non-enemy reticle style";
+pub const INTERACT_RETICLE_STYLE_HELP: &str = "Vanilla: The door, container, corpse or character you can talk to that you are looking at has the original game's reticle around it.\n\nGlow Outline: The reticle is replaced by a thin glow around the outline of the door, container, corpse or character, in the colour of the menus.\n\nDot: A white dot the size of the crosshair's is drawn on the target, on a character's chest and on the middle of a door, container or corpse, with a thin white glow around the dot.\n\nThis option does nothing while \"Interaction reticle on non-enemies\" is off.\n\nDefault: Vanilla.";
+pub const INTERACT_RETICLE_VANILLA: &str = "Vanilla";
+pub const INTERACT_RETICLE_GLOW: &str = "Glow Outline";
+pub const INTERACT_RETICLE_DOT: &str = "Dot";
+pub const ENEMY_RETICLE_HELP: &str = "ON: A hostile target is marked, as \"Enemy reticle style\" says: the red combat reticle, a red glow around its outline, or a dot on its chest.\n\nOFF: Only a door, a container, a corpse or a character you can talk to is marked. A hostile target is not, unless you are locked on to it.\n\nDefault: Off.";
+pub const ENEMY_RETICLE_STYLE: &str = "Enemy reticle style";
+pub const ENEMY_RETICLE_STYLE_HELP: &str = "Vanilla: The red combat reticle, four arrows pointing in, is drawn around a hostile target.\n\nGlow Outline: The combat reticle is replaced by a thin red glow around the hostile target's outline.\n\nDot: A red dot, the size of the crosshair's dot, is drawn on the hostile target's chest. A thin white glow surrounds the dot. The glow is only around the dot, not around the enemy.\n\nThis style is used for an enemy you look at while \"Reticle on enemies\" is on. The enemy you are locked on to takes \"Lock-on reticle style\" instead.\n\nDefault: Vanilla.";
+pub const LOCK_RETICLE_STYLE: &str = "Lock-on reticle style";
+pub const LOCK_RETICLE_STYLE_HELP: &str = "How the enemy you are locked on to is marked.\n\nVanilla: The red combat reticle, four arrows pointing in, is drawn around the enemy.\n\nGlow Outline: A thin red glow is drawn around the enemy's outline.\n\nDot: A dot like the crosshair's dot, in the colour of the menus, is drawn on the enemy's chest, with a thin white glow around the dot. When the lock goes to another enemy, the glow briefly swells out and settles back.\n\nDefault: Dot.";
+pub const ENEMY_RETICLE_VANILLA: &str = "Vanilla";
+pub const ENEMY_RETICLE_GLOW: &str = "Glow Outline";
+pub const ENEMY_RETICLE_DOT: &str = "Dot";
 pub const JOIN_TALKS: &str = "Join nearby conversations";
 pub const JOIN_TALKS_HELP: &str = "ON: In co-op, when the main character's player starts a conversation, you join it if you stand within 10 meters and can see it. You do not join while you fight, talk, trade, play pazaak, loot a container or have a menu open. You can press Leave to step out of it.\n\nOFF: You join a conversation only by walking up to someone in it.";
 pub const SHOW_REPLIES: &str = "Show chosen replies";

@@ -83,6 +83,13 @@ pub struct GlowMaterial {
     /// A hologram's depth shell (`Glow::hologram_material`): drawn with the
     /// opaque meshes, writing depth and no colour.
     depth_only: bool,
+    /// A surface of the scene in the glow's mask (`GlowMaterial::occluder`):
+    /// drawn with the opaque meshes, writing depth and its colour, unblended.
+    solid: bool,
+    /// Drawn into the target glow's mask (`target_glow`): its tint's red
+    /// and green as they are, and its blue and alpha times how far the
+    /// surface is from the camera (metres).
+    mask: bool,
 }
 
 impl GlowMaterial {
@@ -107,6 +114,8 @@ impl GlowMaterial {
             sway: crate::dangly::SWAY,
             surface,
             depth_only,
+            solid: false,
+            mask: false,
         };
         let glow = Vec4::new(PUSH_M, 0.0, 0.0, 0.0);
         let hologram = Vec4::new(0.0, 0.0, 0.0, 1.0);
@@ -123,12 +132,64 @@ impl GlowMaterial {
 
     /// Index into `GlowMaterial::stand_ins()` for pipeline warm-up.
     pub(crate) fn warmup_index(&self) -> Option<usize> {
-        if self.distorts() {
+        if self.solid || self.mask {
+            None
+        } else if self.distorts() {
             Some(Surface::ALL.len())
         } else if self.hologram() {
             Some(Surface::ALL.len() + if self.depth_only { 2 } else { 1 })
         } else {
             Surface::ALL.iter().position(|&s| s == self.surface)
+        }
+    }
+
+    /// A target's outline in the glow's mask (`target_glow`): the mesh as
+    /// it is drawn, not pushed out, added to what the mask holds: `tint`'s
+    /// red and green as they are, its blue times the surface's distance from
+    /// the camera. Hidden behind the scene's surfaces (`occluder`), it shows
+    /// only where the target is seen.
+    pub fn silhouette(tint: Vec4) -> GlowMaterial {
+        GlowMaterial {
+            push: Vec4::ZERO,
+            texture: None,
+            tint,
+            filter: None,
+            surface: Surface::AddOne,
+            depth_only: false,
+            solid: false,
+            mask: true,
+            sway: crate::dangly::SWAY,
+        }
+    }
+
+    /// A surface of the scene that is not the target, in the glow's mask
+    /// (`target_glow`): the mesh as it is drawn, opaque, writing depth and,
+    /// in the mask's alpha, its distance from the camera. The target's
+    /// outline is hidden behind it, and the glow is not painted over a
+    /// surface nearer than the outline it comes from, so it never shows in
+    /// front of a wall or of someone standing before the target.
+    pub fn occluder() -> GlowMaterial {
+        GlowMaterial {
+            push: Vec4::ZERO,
+            texture: None,
+            tint: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            filter: None,
+            surface: Surface::Blend,
+            depth_only: false,
+            solid: true,
+            mask: true,
+            sway: crate::dangly::SWAY,
+        }
+    }
+
+    /// This mask material cut where a see-through surface is (`cut`, the
+    /// alpha of `texture` at or under which nothing is drawn), as the scene
+    /// draws it (`OdysseyMaterial::alpha_cut`).
+    pub fn cut_by(self, texture: Handle<Image>, cut: f32) -> GlowMaterial {
+        GlowMaterial {
+            push: Vec4::new(0.0, 0.0, cut, 0.0),
+            texture: Some(texture),
+            ..self
         }
     }
 
@@ -142,6 +203,8 @@ impl GlowMaterial {
             filter: None,
             surface,
             depth_only: false,
+            solid: false,
+            mask: false,
             sway: crate::dangly::SWAY,
         }
     }
@@ -174,6 +237,8 @@ pub struct GlowKey {
     surface: Surface,
     hologram: bool,
     depth_only: bool,
+    solid: bool,
+    mask: bool,
 }
 
 impl From<&GlowMaterial> for GlowKey {
@@ -182,6 +247,8 @@ impl From<&GlowMaterial> for GlowKey {
             surface: material.surface,
             hologram: material.hologram(),
             depth_only: material.depth_only,
+            solid: material.solid,
+            mask: material.mask,
         }
     }
 }
@@ -202,7 +269,7 @@ impl Material for GlowMaterial {
     /// A distortion in the transmissive phase, drawn over the whole scene
     /// (`heat_haze::draw_after_transparent`); `specialize` sets its blend.
     fn alpha_mode(&self) -> AlphaMode {
-        if self.distorts() || self.depth_only {
+        if self.distorts() || self.depth_only || self.solid {
             AlphaMode::Opaque
         } else {
             AlphaMode::Add
@@ -230,11 +297,36 @@ impl Material for GlowMaterial {
         }
         descriptor.primitive.cull_mode = None;
         let depth_only = key.bind_group_data.depth_only;
+        let solid = key.bind_group_data.solid;
         if let Some(fragment) = descriptor.fragment.as_mut() {
+            if key.bind_group_data.mask {
+                fragment.shader_defs.push("GLOW_MASK".into());
+            }
             for target in fragment.targets.iter_mut().flatten() {
                 if depth_only {
                     target.blend = None;
                     target.write_mask = ColorWrites::empty();
+                    continue;
+                }
+                if solid {
+                    target.blend = None;
+                    continue;
+                }
+                // A target's silhouette in the mask keeps the most of what its
+                // faces write, not their sum: the faces in front and behind and
+                // the meshes over each other (body, head, armour) write 1 where
+                // one would, so the resolved mask is the outline's cover and
+                // the glow fades from its edge (`ui_composite.wesl`).
+                if key.bind_group_data.mask {
+                    let most = BlendComponent {
+                        src_factor: BlendFactor::One,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Max,
+                    };
+                    target.blend = Some(BlendState {
+                        color: most,
+                        alpha: most,
+                    });
                     continue;
                 }
                 target.blend = match key.bind_group_data.hologram {
@@ -244,7 +336,7 @@ impl Material for GlowMaterial {
             }
         }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
-            depth.depth_write_enabled = Some(depth_only);
+            depth.depth_write_enabled = Some(depth_only || solid);
         }
         Ok(())
     }
@@ -333,6 +425,8 @@ impl Glow {
             filter: None,
             surface,
             depth_only: false,
+            solid: false,
+            mask: false,
             sway: crate::dangly::SWAY,
         });
         Glow::of(material, (frames, fps))
@@ -349,6 +443,8 @@ impl Glow {
             filter: None,
             surface: Surface::Blend,
             depth_only: false,
+            solid: false,
+            mask: false,
             sway: crate::dangly::SWAY,
         });
         Glow {
@@ -382,6 +478,8 @@ impl Glow {
             filter: self.hologram.clone(),
             surface: Surface::Blend,
             depth_only,
+            solid: false,
+            mask: false,
             sway: crate::dangly::SWAY,
         }
     }

@@ -44,6 +44,10 @@ pub enum Action {
     /// blaster ignores the alternate attack and only a blade blocks.
     Aim,
     Use,
+    /// The target's interaction before or after the one chosen
+    /// (`target_view`), as the mouse wheel turns it.
+    PreviousInteraction,
+    NextInteraction,
     Security,
     SaberStyle,
     /// The next feat attack of the weapon in hand (`feat_view`).
@@ -121,6 +125,9 @@ pub enum Action {
     Orbit,
     /// The camera's shoulder to the other side.
     SwapShoulder,
+    /// Lock the camera onto the enemy nearest the middle of the screen, or
+    /// let go of the one locked onto (`lock_on`).
+    LockOn,
     /// Hide the HUD, or show it again (`ui_view::Ui::hud_hidden`). It has
     /// no key until the player binds one.
     HideInterface,
@@ -137,6 +144,9 @@ pub enum Action {
     /// Open or close the console (`console_view`), active whenever it is
     /// bound.
     Console,
+    /// Crouch on, or off again (`pad::sample`): the toggle beside Crouch,
+    /// which crouches only while held. A jump or a press of Crouch ends it.
+    CrouchToggle,
 }
 
 /// The action bar's slots, from the first to the tenth.
@@ -193,7 +203,7 @@ pub fn mod_key_binding(raw: &str) -> Option<Binding> {
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 67] = [
     (
         Action::Forward,
         "forward",
@@ -232,7 +242,14 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
     (
         Action::Crouch,
         "crouch",
-        "Crouch",
+        "Crouch (hold)",
+        Some(Input::Key(KeyCode::ControlLeft)),
+        true,
+    ),
+    (
+        Action::CrouchToggle,
+        "crouch_toggle",
+        "Crouch (toggle)",
         Some(Input::Key(KeyCode::KeyC)),
         true,
     ),
@@ -269,6 +286,27 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
         "use",
         "Use",
         Some(Input::Key(KeyCode::KeyE)),
+        false,
+    ),
+    (
+        Action::LockOn,
+        "lock_on",
+        "Lock-On",
+        Some(Input::Mouse(MouseButton::Middle)),
+        false,
+    ),
+    (
+        Action::PreviousInteraction,
+        "previous_interaction",
+        "Swap to previous interaction",
+        Some(Input::Key(KeyCode::Comma)),
+        false,
+    ),
+    (
+        Action::NextInteraction,
+        "next_interaction",
+        "Swap to next interaction",
+        Some(Input::Key(KeyCode::Period)),
         false,
     ),
     (
@@ -565,7 +603,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
         Action::SwapShoulder,
         "swap_shoulder",
         "Swap camera shoulder",
-        Some(Input::Mouse(MouseButton::Middle)),
+        Some(Input::Key(KeyCode::CapsLock)),
         false,
     ),
     (
@@ -776,6 +814,16 @@ impl Input {
         mouse: Option<&ButtonInput<MouseButton>>,
     ) -> (bool, bool) {
         match self {
+            // On macOS, winit reports Caps Lock down as the lock turns on and up
+            // as it turns off, so a key bound to it saw only every other
+            // press. There each change of the lock is one press of the key,
+            // held for that frame only.
+            #[cfg(target_os = "macos")]
+            Input::Key(KeyCode::CapsLock) => keys.map_or((false, false), |keys| {
+                let tapped =
+                    keys.just_pressed(KeyCode::CapsLock) || keys.just_released(KeyCode::CapsLock);
+                (tapped, tapped)
+            }),
             Input::Key(key) => keys.map_or((false, false), |keys| {
                 (keys.pressed(key), keys.just_pressed(key))
             }),
@@ -938,7 +986,8 @@ impl KeyMap {
     /// pressed here.
     pub fn key_pressed(&self, action: Action, keys: &ButtonInput<KeyCode>) -> bool {
         self.binding(action).is_some_and(|binding| {
-            matches!(binding.input, Input::Key(key) if keys.just_pressed(key))
+            matches!(binding.input, Input::Key(_))
+                && binding.input.state(Some(keys), None).1
                 && Mods::held(keys).covers(binding.mods)
         })
     }
@@ -1199,12 +1248,15 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 67] = [
+const DEFAULTS: [(&str, &str); 86] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
+    (ui::screens::options::ADS_SENSITIVITY, "1"),
+    (ui::screens::options::LOOK_CURVE, "nonlinear"),
     ("pad.invert", "false"),
-    ("pad.deadzone", "0.15"),
+    ("pad.deadzone", "0.13"),
     ("pad.rumble", "true"),
+    (ui::screens::options::CROUCH_TOGGLE, "false"),
     ("camera.invert", "false"),
     ("camera.view", "third"),
     ("sound.music", "1.00"),
@@ -1253,6 +1305,22 @@ const DEFAULTS: [(&str, &str); 67] = [
     (ui::draw::IMAGE_ASPECT, "true"),
     (ui::draw::CORNER_NOTICES, "true"),
     (ui::draw::TARGET_TOP, "true"),
+    (ui::draw::RETICLE_AWAY, "false"),
+    (ui::draw::RETICLE_MELEE, "false"),
+    (ui::draw::RETICLE_BLASTER, "true"),
+    (ui::draw::RETICLE_BLASTER_ADS, "true"),
+    (ui::draw::RETICLE_FORCE, "false"),
+    (ui::draw::RETICLE_GRENADE, "true"),
+    (ui::draw::RETICLE_FIRST_PERSON, "true"),
+    (ui::draw::LOW_HEALTH_VIGNETTE, "true"),
+    (ui::draw::STIM_EFFECT, "true"),
+    (ui::draw::FORCE_VIGNETTE, "true"),
+    (ui::draw::INTERACTION_STEPPING, "true"),
+    (ui::draw::INTERACT_RETICLE, "true"),
+    (ui::draw::ENEMY_RETICLE, "false"),
+    (ui::draw::INTERACT_RETICLE_STYLE, "vanilla"),
+    (ui::draw::ENEMY_RETICLE_STYLE, "vanilla"),
+    (ui::draw::LOCK_RETICLE_STYLE, "dot"),
     (AUTOSAVE, "true"),
     (
         ui::screens::options::CHEATS,
@@ -1279,6 +1347,10 @@ const HILT_DOUBLE: &str = "saber.hilt.double";
 /// The camera's options page (`camera_tune`): its Default puts every camera
 /// setting back.
 pub(crate) const CAMERA_PAGE: &str = "options_camera";
+/// The default camera's page: its Default puts the default camera back.
+pub(crate) const DEFAULT_CAMERA_PAGE: &str = "options_camera_default";
+/// The melee camera's page: its Default puts the melee camera back.
+pub(crate) const MELEE_CAMERA_PAGE: &str = "options_camera_melee";
 /// The guns' camera page: its Default puts their camera back.
 pub(crate) const GUN_CAMERA_PAGE: &str = "options_camera_guns";
 
@@ -1402,7 +1474,58 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// Layout 6 added the action bar's slots 7 to 10 on the keys 7, 8, 9 and 0
 /// (`ADDED_SLOTS`). Layout 7 added Aim (`aim_on_alt`, `ADDED_7`). Layout 8
 /// made Feat attack and Saber throw and kata one action (`one_alt_feat`).
-const KEY_LAYOUT: (&str, &str) = ("keys.layout", "8");
+/// Layout 9 added Swap to previous interaction and Swap to next interaction
+/// (`ADDED_9`), on the comma and the period and on the D-pad's left and
+/// right, which had turned the target's interaction without a binding.
+/// Layout 10 added Lock-On (`ADDED_10`), on the middle mouse button and the
+/// right stick's click. Swap camera shoulder lost the middle mouse button,
+/// and Saber style and the camera's orbit lost the right stick's click. All
+/// three have no default binding now. Layout 11 takes those buttons for
+/// Lock-On in a file that layout 10 left with Lock-On unbound, because the
+/// three still held them (`lock_on_buttons`). Layout 12 gave those three new defaults
+/// (`ADDED_12`): Swap camera shoulder on the left Ctrl, and on the
+/// controller the camera's orbit on LB with the D-pad's left and Saber
+/// style on LB with its right. A file that leaves one unbound takes it,
+/// unless another action holds it there. Layout 13 split Crouch in two: Crouch (hold)
+/// on the left Ctrl and Crouch (toggle) on C, where Crouch was, with Swap
+/// camera shoulder moved to Caps Lock to free the left Ctrl (`ADDED_13`). Layout 14
+/// put the controller's stick dead zone in whole percents, 0% to 100%, the
+/// old Medium (15%, the default then) on the new default, 13%
+/// (`dead_zone_percent`). It put the ADS look speed in whole percents
+/// too, 0% to 150% (`ads_percent`). And it moved Camera Follow from Loose, its
+/// default then, to Tight.
+/// Layout 15 gave LB with the D-pad's right to Kick, as `main` binds it,
+/// and moved Saber style off it onto the camera's orbit chord, LB with the
+/// D-pad's left, which the two share (`ADDED_15`).
+const KEY_LAYOUT: (&str, &str) = ("keys.layout", "15");
+
+/// The settings' names of the actions layout 9 added.
+const ADDED_9: [&str; 2] = ["previous_interaction", "next_interaction"];
+
+/// The settings' names of the actions layout 10 added.
+const ADDED_10: [&str; 1] = ["lock_on"];
+
+/// The actions layout 12 gave a default binding, which layout 10 had left
+/// with none: each with the devices it gained one on.
+const ADDED_12: [(&str, &[&str]); 3] = [
+    ("swap_shoulder", &["key."]),
+    ("orbit", &["pad."]),
+    ("saber_style", &["pad."]),
+];
+
+/// The keys layout 13 moved, each with the default it had before: Swap
+/// camera shoulder off the left Ctrl, Crouch (hold) off C, and Crouch
+/// (toggle), new, on C.
+const ADDED_13: [(&str, &str); 3] = [
+    ("swap_shoulder", "ControlLeft"),
+    ("crouch", "KeyC"),
+    ("crouch_toggle", ""),
+];
+
+/// The controller chords layout 15 moved, each with the default it had
+/// before: Saber style off LB with the D-pad's right, and Kick, which had
+/// no chord in older files, onto it.
+const ADDED_15: [(&str, &str); 2] = [("saber_style", "LB+DPadRight"), ("kick", UNBOUND)];
 
 /// The settings' names of the action bar slots that layout 6 added.
 const ADDED_SLOTS: [&str; 4] = ["bar_7", "bar_8", "bar_9", "bar_10"];
@@ -1484,10 +1607,31 @@ fn reset_pages(page: &str) -> Vec<&str> {
     }
 }
 
+/// Every page `page_keys` names, for the probe that resets each
+/// (`page_resets_probe`). A page added to `page_keys` belongs here too.
+#[cfg(feature = "probes")]
+const RESET_PAGES: [&str; 15] = [
+    "options_gameplay",
+    "options_sabers",
+    "options_mouse",
+    "options_controller",
+    "options_aim_assist",
+    "options_aim_hip",
+    "options_aim_ads",
+    "options_sound",
+    "options_graphics_display",
+    "options_graphics_quality",
+    "options_graphics_lighting",
+    "options_interface",
+    "options_health_fx",
+    "options_reticle",
+    "display",
+];
+
 /// What a page's Default button puts back.
 fn page_keys(page: &str) -> &'static [&'static str] {
     match page {
-        "options_gameplay" => &["camera.invert", AUTOSAVE, COLLISION],
+        "options_gameplay" => &[AUTOSAVE, COLLISION],
         "options_sabers" => &[
             SABER_RULES,
             DUEL_BARS,
@@ -1500,13 +1644,20 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             DAMAGE_ENEMIES,
             ui::screens::options::JOIN_TALKS,
         ],
-        "options_mouse" => &["mouse.sensitivity"],
+        "options_mouse" => &["mouse.sensitivity", "camera.invert"],
         "options_controller" => &[
             "pad.sensitivity",
+            ui::screens::options::ADS_SENSITIVITY,
+            ui::screens::options::LOOK_CURVE,
             "pad.invert",
             "pad.deadzone",
             "pad.rumble",
+            ui::screens::options::CROUCH_TOGGLE,
+            crate::aim_assist::ON,
         ],
+        "options_aim_assist" => &crate::aim_assist::TUNING_KEYS,
+        "options_aim_hip" => &crate::aim_assist::HIP_KEYS,
+        "options_aim_ads" => &crate::aim_assist::ADS_KEYS,
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
         // The graphics menu's tabs (`ui::screens::graphics`). The window's
         // mode and size are kept, as the Display tab only applies them.
@@ -1556,6 +1707,26 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::TextScale::SETTING,
             ui::draw::CORNER_NOTICES,
             ui::draw::TARGET_TOP,
+        ],
+        "options_health_fx" => &[
+            ui::draw::LOW_HEALTH_VIGNETTE,
+            ui::draw::STIM_EFFECT,
+            ui::draw::FORCE_VIGNETTE,
+        ],
+        "options_reticle" => &[
+            ui::draw::INTERACTION_STEPPING,
+            ui::draw::INTERACT_RETICLE,
+            ui::draw::INTERACT_RETICLE_STYLE,
+            ui::draw::ENEMY_RETICLE,
+            ui::draw::ENEMY_RETICLE_STYLE,
+            ui::draw::LOCK_RETICLE_STYLE,
+            ui::draw::RETICLE_AWAY,
+            ui::draw::RETICLE_MELEE,
+            ui::draw::RETICLE_BLASTER,
+            ui::draw::RETICLE_BLASTER_ADS,
+            ui::draw::RETICLE_FORCE,
+            ui::draw::RETICLE_GRENADE,
+            ui::draw::RETICLE_FIRST_PERSON,
         ],
         // The window's mode and size alone: a start that did not get going
         // with them (`display::recover`), `kjk --reset-display`.
@@ -1672,6 +1843,7 @@ impl Settings {
             .iter()
             .copied()
             .chain(camera_tune::defaults())
+            .chain(crate::aim_assist::DEFAULTS)
             .chain(ui::feedback::defaults())
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect();
@@ -1717,8 +1889,10 @@ impl Settings {
                         | retire_duel_stances(&mut read)
                         | migrate_ambient_occlusion(&mut read)
                         | retire_v0_24_0_effects(&mut read);
+                    changed |= camera_tune::retire_same(&mut read);
                     settings.values.extend(read);
                     changed |= settings.refresh_preset();
+                    settings.name_aim_preset();
                 }
                 // The file is kept aside for the player, and the defaults
                 // are saved in its place below (they have no host id).
@@ -1778,6 +1952,21 @@ impl Settings {
         let text = serde_json::to_string_pretty(&self.values).expect("strings serialize");
         if let Err(error) = store::write_atomically(path, text.as_bytes()) {
             warn!("{}: {error}", path.display());
+        }
+    }
+
+    /// An aim assist preset the file names that no longer exists (Halo,
+    /// taken out) is named again by what its values match, Custom when
+    /// none. Only the values read change: the file is kept as saved until
+    /// the player next changes a setting.
+    fn name_aim_preset(&mut self) {
+        let known = self.value(crate::aim_assist::PRESET).is_none_or(|name| {
+            name == "custom" || crate::aim_assist::preset_values(name).is_some()
+        });
+        if !known {
+            let preset = crate::aim_assist::preset_named(|name| self.value(name));
+            self.values
+                .insert(crate::aim_assist::PRESET.into(), preset.into());
         }
     }
 
@@ -1982,9 +2171,29 @@ impl Settings {
             }
             return;
         }
-        // A camera's preset sets its sliders (Custom, the cycle's last, and
-        // the guns' Same as Melee move none); a slider moved names its
-        // camera's preset again.
+        // Aim assist's preset sets its tuning (Custom moves none); a tuning
+        // value changed names the preset it matches again.
+        if key == crate::aim_assist::PRESET {
+            for (name, set) in crate::aim_assist::preset_values(value)
+                .into_iter()
+                .flatten()
+            {
+                self.values.insert(name.into(), set.into());
+            }
+            self.values.insert(key.into(), value.into());
+            self.save();
+            return;
+        }
+        if crate::aim_assist::in_preset(key) {
+            self.values.insert(key.into(), value.into());
+            let preset = crate::aim_assist::preset_named(|name| self.value(name));
+            self.values
+                .insert(crate::aim_assist::PRESET.into(), preset.into());
+            self.save();
+            return;
+        }
+        // A camera's preset sets its sliders (Custom, the cycle's last,
+        // moves none); a slider moved names its camera's preset again.
         if let Some(profile) = camera_tune::preset_of(key) {
             for (name, share) in profile.preset_values(value).into_iter().flatten() {
                 self.values.insert(name.into(), share.into());
@@ -2016,11 +2225,15 @@ impl Settings {
                     self.values.remove(&format!("pad.{name}"));
                 }
             }
-            ("reset", page @ (CAMERA_PAGE | GUN_CAMERA_PAGE)) => {
-                let reset: Vec<_> = if page == CAMERA_PAGE {
-                    camera_tune::camera_defaults().collect()
-                } else {
-                    camera_tune::GUNS.defaults().collect()
+            (
+                "reset",
+                page @ (CAMERA_PAGE | DEFAULT_CAMERA_PAGE | MELEE_CAMERA_PAGE | GUN_CAMERA_PAGE),
+            ) => {
+                let reset: Vec<_> = match page {
+                    DEFAULT_CAMERA_PAGE => camera_tune::DEFAULT.defaults().collect(),
+                    MELEE_CAMERA_PAGE => camera_tune::MELEE.defaults().collect(),
+                    GUN_CAMERA_PAGE => camera_tune::GUNS.defaults().collect(),
+                    _ => camera_tune::defaults().collect(),
                 };
                 for (name, default) in reset {
                     self.values.insert(name.into(), default.into());
@@ -2045,6 +2258,14 @@ impl Settings {
                 }
                 if !self.preset_holds(&keys) {
                     self.values.insert("display.preset".into(), "custom".into());
+                }
+                // Aim assist's preset names what its values now match: a
+                // tier's page put back on its own can leave the other tier
+                // a preset's, which is Custom.
+                if keys.iter().any(|key| crate::aim_assist::in_preset(key)) {
+                    let preset = crate::aim_assist::preset_named(|name| self.value(name));
+                    self.values
+                        .insert(crate::aim_assist::PRESET.into(), preset.into());
                 }
             }
             (name, key)
@@ -2197,17 +2418,38 @@ impl Settings {
     pub fn pad(&self) -> crate::pad::PadFeel {
         let on = |key: &str| self.values.get(key).is_none_or(|value| value != "false");
         crate::pad::PadFeel {
-            turn: 80.0 + 240.0 * self.fraction("pad.sensitivity", 0.5),
+            turn: crate::pad::TURN * (0.4 + 1.2 * self.fraction("pad.sensitivity", 0.5)),
             invert: self.values.get("pad.invert").is_some_and(|v| v == "true"),
             dead: self
                 .values
                 .get("pad.deadzone")
                 .and_then(|value| value.parse::<f32>().ok())
                 .map_or(crate::pad::PadFeel::default().dead, |dead| {
-                    dead.clamp(0.0, 0.6)
+                    dead.clamp(0.0, 1.0)
                 }),
             rumble: on("pad.rumble"),
+            crouch_toggle: self
+                .values
+                .get(ui::screens::options::CROUCH_TOGGLE)
+                .is_some_and(|value| value == "true"),
+            ads: self
+                .values
+                .get(ui::screens::options::ADS_SENSITIVITY)
+                .and_then(|value| value.parse::<f32>().ok())
+                .filter(|ads| ads.is_finite())
+                .map_or(crate::pad::ADS, |ads| ads.clamp(0.0, 1.5)),
+            curve: crate::pad::LookCurve::named(
+                self.values
+                    .get(ui::screens::options::LOOK_CURVE)
+                    .map_or("nonlinear", String::as_str),
+            ),
         }
+    }
+
+    /// Aim assist's tuning as the controller options set it
+    /// (`aim_assist::AimAssistTune`).
+    pub fn aim_assist(&self) -> crate::aim_assist::AimAssistTune {
+        crate::aim_assist::AimAssistTune::read(|key| self.values.get(key).map(String::as_str))
     }
 
     /// KOTOR's "Tutorial Popups" option (on by default, as the game's): a
@@ -2572,13 +2814,13 @@ const STICK: [Action; 5] = [
 /// moments never meet (a ready check's Ready and a join request's Accept;
 /// following while watching and ending a join request) or a screen takes
 /// one (Leave, on a conversation or a watched pazaak table), or a tap is
-/// one and a hold the other (a pad's R3: Saber style tapped, the camera's
-/// orbit held, `pad::TAP_ON_ORBIT`), or what is in hand picks one (the
-/// right mouse button blocks under the duel rules with a lit lightsaber,
-/// and is the alternate attack otherwise, `sim_host::share_button`). The
-/// weapon in hand also picks between Aim and the actions on the right mouse
-/// button, because a blaster ignores the alternate attack and only a blade
-/// blocks. A rebinding swaps with every other action on the binding asked
+/// one and a hold the other (Saber style tapped and the camera's orbit held
+/// on one chord a player gives both, `pad::TAP_ON_ORBIT`), or what is in
+/// hand picks one (the right mouse button blocks under the duel rules with
+/// a lit lightsaber, and is the alternate attack otherwise,
+/// `sim_host::share_button`). The weapon in hand also picks between Aim
+/// and the actions on the right mouse button, because a blaster ignores
+/// the alternate attack and only a blade blocks. A rebinding swaps with every other action on the binding asked
 /// for.
 pub(crate) const SHARES: [[Action; 2]; 8] = [
     [Action::AltAttack, Action::Block],
@@ -2731,6 +2973,37 @@ fn retire_mda(read: &mut BTreeMap<String, String>, movie_duels: bool) -> bool {
     true
 }
 
+/// The stick dead zone a file of a layout before 14 saved, in whole percents
+/// from 0% to 100% as the controller page steps it (`0.1` for 10%): the old
+/// Medium, 15% and the default then, takes the default now, 13%.
+fn dead_zone_percent(read: &mut BTreeMap<String, String>) {
+    let Some(saved) = read.get("pad.deadzone") else {
+        return;
+    };
+    let percent = if saved == "0.15" {
+        13.0
+    } else {
+        match saved.parse::<f32>() {
+            Ok(dead) if dead.is_finite() => (dead * 100.0).round().clamp(0.0, 100.0),
+            _ => return,
+        }
+    };
+    read.insert("pad.deadzone".into(), format!("{}", percent / 100.0));
+}
+
+/// The ADS look speed a file of a layout before 14 saved, in whole percents
+/// from 0% to 150% as the controller page steps it now (`0.85` for 85%).
+fn ads_percent(read: &mut BTreeMap<String, String>) {
+    let key = ui::screens::options::ADS_SENSITIVITY;
+    let Some(ads) = read.get(key).and_then(|saved| saved.parse::<f32>().ok()) else {
+        return;
+    };
+    if ads.is_finite() {
+        let percent = (ads * 100.0).round().clamp(0.0, 150.0);
+        read.insert(key.into(), format!("{}", percent / 100.0));
+    }
+}
+
 /// A file with no binding for Block (one written before it existed) that
 /// has the alternate attack on another button than the default puts Block
 /// on that button too, so the two share it as the defaults do (a reversed
@@ -2788,6 +3061,59 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
     if saved < 5 {
         pad_layout(read);
     }
+    if saved < 11 {
+        lock_on_buttons(read);
+    }
+    if saved < 12 {
+        for (name, prefixes) in ADDED_12 {
+            // Unbound by layout 10, it is named `none`: dropped, it takes
+            // its default below where that is free.
+            for prefix in prefixes {
+                let setting = format!("{prefix}{name}");
+                if read.get(&setting).is_some_and(|value| value == UNBOUND) {
+                    read.remove(&setting);
+                }
+            }
+            place_defaults(read, |placed| placed == name, prefixes);
+        }
+    }
+    if saved < 14 {
+        dead_zone_percent(read);
+        ads_percent(read);
+        // Camera Follow's default moved from Loose to Tight when follow
+        // stopped smoothing turns: a file still on Loose takes Tight.
+        if read
+            .get(crate::camera_tune::TRACKING)
+            .is_some_and(|value| value == "ja")
+        {
+            read.insert(crate::camera_tune::TRACKING.into(), "tight".into());
+        }
+    }
+    if saved < 15 {
+        // Each still on its old default chord takes its new one, Saber style
+        // first so that LB with the D-pad's right is free for Kick. A chord
+        // the player chose is kept.
+        for (name, old) in ADDED_15 {
+            let setting = format!("pad.{name}");
+            if read.get(&setting).is_some_and(|value| value == old) {
+                read.remove(&setting);
+            }
+            place_defaults(read, |placed| placed == name, &["pad."]);
+        }
+    }
+    if saved < 13 {
+        // Each still on its old default key takes its new one, the shoulder
+        // first so that the left Ctrl is free for Crouch (hold), and Crouch
+        // (hold) before Crouch (toggle) takes C. A key the player chose is
+        // kept.
+        for (name, old) in ADDED_13 {
+            let setting = format!("key.{name}");
+            if read.get(&setting).is_some_and(|value| value == old) {
+                read.remove(&setting);
+            }
+            place_defaults(read, |placed| placed == name, &["key."]);
+        }
+    }
     // A slot that layout 6 added takes its default key, unless another
     // action of the file is on that key. Then the slot is left unbound. The
     // test builds' files of layouts 6 and 7 name no slots 7 to 10, so the
@@ -2795,6 +3121,8 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
     let placed = |name: &str| {
         (saved < 7 && (ADDED_7.contains(&name) || name == MERGED_8.0))
             || (saved < 8 && ADDED_SLOTS.contains(&name))
+            || (saved < 9 && ADDED_9.contains(&name))
+            || (saved < 10 && ADDED_10.contains(&name))
     };
     place_defaults(read, placed, &["key.", "pad."]);
     read.insert(key.into(), layout.into());
@@ -2913,6 +3241,40 @@ fn pad_layout(read: &mut BTreeMap<String, String>) {
     place_defaults(read, |_| true, &["pad."]);
 }
 
+/// Lock-On takes the buttons layout 10 gave it from the actions that held
+/// them by default: the middle mouse button from Swap camera shoulder, and
+/// the right stick's click from Saber style and the camera's orbit. Only an
+/// action still on that old default loses it; one the player moved keeps
+/// its binding. Lock-On takes a button only while it has none of its own
+/// (unbound, or not named yet) and no other action holds the button.
+/// Without this, layout 10 left Lock-On unbound in every older file, as its
+/// buttons were still taken.
+fn lock_on_buttons(read: &mut BTreeMap<String, String>) {
+    let takes = [
+        ("key.", "MouseMiddle", &["swap_shoulder"][..]),
+        ("pad.", "RightThumb", &["saber_style", "orbit"][..]),
+    ];
+    for (prefix, button, from) in takes {
+        let lock = format!("{prefix}lock_on");
+        let unbound = read.get(&lock).is_none_or(|value| value == UNBOUND);
+        if !unbound {
+            continue;
+        }
+        for name in from {
+            let setting = format!("{prefix}{name}");
+            if read.get(&setting).is_some_and(|value| value == button) {
+                read.insert(setting, UNBOUND.into());
+            }
+        }
+        let held = read
+            .iter()
+            .any(|(other, value)| value == button && other.starts_with(prefix) && *other != lock);
+        if !held {
+            read.insert(lock, button.into());
+        }
+    }
+}
+
 /// Gives each action that `placed` names, and that the file does not bind
 /// on a device of `prefixes` (`key.`, `pad.`), its default key or chord, but
 /// only if no other action of the file is on that binding. Otherwise the
@@ -2979,6 +3341,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.mouse())
             .insert_resource(settings.pads())
             .insert_resource(settings.pad())
+            .insert_resource(settings.aim_assist())
             .insert_resource(settings.volumes())
             .insert_resource(settings.display())
             .insert_resource(settings.shadows())
@@ -3059,7 +3422,11 @@ pub(crate) fn apply(
         Option<Res<ActiveModInputs>>,
         ResMut<MouseFeel>,
     ),
-    (mut pads, mut pad): (ResMut<crate::pad::PadMap>, ResMut<crate::pad::PadFeel>),
+    (mut pads, mut pad, mut assist): (
+        ResMut<crate::pad::PadMap>,
+        ResMut<crate::pad::PadFeel>,
+        ResMut<crate::aim_assist::AimAssistTune>,
+    ),
     (mut volumes, mut display, mut camera): (
         ResMut<Volumes>,
         ResMut<Display>,
@@ -3095,6 +3462,7 @@ pub(crate) fn apply(
         *mouse = settings.mouse();
         pads.set_if_neq(settings.pads());
         pad.set_if_neq(settings.pad());
+        assist.set_if_neq(settings.aim_assist());
         volumes.set_if_neq(settings.volumes());
         display.set_if_neq(settings.display());
         shadows.set_if_neq(settings.shadows());
@@ -3149,6 +3517,11 @@ pub fn binding_probes() -> sim::probe::Checks {
 pub fn file_probes() -> sim::probe::Checks {
     let mut checks = probes::file_checks();
     checks.push(("graphics presets and reset", graphics_preset_probe()));
+    checks.push(("every page resets", page_resets_probe()));
+    checks.push((
+        "aim assist preset after a page reset",
+        aim_preset_reset_probe(),
+    ));
     checks.push((
         "graphics change undone",
         crate::graphics_guard::undo_probe(),
@@ -3227,6 +3600,94 @@ fn stale_effects_probe() -> Result<String, String> {
         }
     }
     Ok(format!("{} files", cases.len()))
+}
+
+#[cfg(feature = "probes")]
+/// Aim assist's Preset row after a page's Default: COD with the Hip Fire
+/// or Aim Down Sights page put back is Custom (the other tier is still
+/// COD's), with the Tuning page put back it is Default, and a hip value
+/// moved and put back names Default again. A file naming a preset taken out
+/// (Halo) reads as the preset its values match, Custom when none.
+fn aim_preset_reset_probe() -> Result<String, String> {
+    use crate::aim_assist::PRESET;
+    let after = |preset: &str, page: &str| {
+        let mut s = Settings::defaults();
+        s.apply(PRESET, preset);
+        s.apply("reset", page);
+        s.value(PRESET).unwrap_or("unset").to_string()
+    };
+    let hip = after("cod", "options_aim_hip");
+    let ads = after("cod", "options_aim_ads");
+    let tuning = after("cod", "options_aim_assist");
+    let back = {
+        let mut s = Settings::defaults();
+        s.apply(crate::aim_assist::HIP_FRICTION, "0.5");
+        let moved = s.value(PRESET).unwrap_or("unset").to_string();
+        s.apply("reset", "options_aim_hip");
+        (moved, s.value(PRESET).unwrap_or("unset").to_string())
+    };
+    let old = {
+        let mut s = Settings::defaults();
+        s.values.insert(PRESET.into(), "halo".into());
+        s.name_aim_preset();
+        let fine = s.value(PRESET).map(str::to_string);
+        s.values.insert(PRESET.into(), "halo".into());
+        s.values
+            .insert(crate::aim_assist::HIP_FRICTION.into(), "0.5".into());
+        s.name_aim_preset();
+        (fine, s.value(PRESET).map(str::to_string))
+    };
+    let right = hip == "custom"
+        && ads == "custom"
+        && tuning == "default"
+        && back == ("custom".to_string(), "default".to_string())
+        && old == (Some("default".into()), Some("custom".into()));
+    let said = format!(
+        "COD then Hip Fire's Default: {hip}, Aim Down Sights': {ads}, Tuning's: {tuning};          a hip value moved and put back: {back:?}; Halo read with Default's values, then with one moved: {old:?}"
+    );
+    if right { Ok(said) } else { Err(said) }
+}
+
+#[cfg(feature = "probes")]
+/// Every key each page's Default button puts back has a default, so the
+/// reset never looks one up in vain (a missing default panicked the
+/// Reticle Settings page's Default). Each page's reset is then applied and
+/// leaves its keys at their defaults. Every page in `page_keys` must be in
+/// `RESET_PAGES`: the probe checks that each listed page has keys.
+fn page_resets_probe() -> Result<String, String> {
+    let defaults = Settings::default_values();
+    let missing: Vec<String> = RESET_PAGES
+        .iter()
+        .flat_map(|page| page_keys(page).iter().map(move |key| (page, key)))
+        .filter(|(_, key)| !defaults.contains_key(**key))
+        .map(|(page, key)| format!("{page}: {key}"))
+        .collect();
+    let empty: Vec<&str> = RESET_PAGES
+        .iter()
+        .copied()
+        .filter(|page| page_keys(page).is_empty())
+        .collect();
+    if !missing.is_empty() || !empty.is_empty() {
+        return Err(format!("no default for {missing:?}; no keys for {empty:?}"));
+    }
+    let mut wrong = Vec::new();
+    for page in RESET_PAGES {
+        let mut s = Settings::defaults();
+        for key in page_keys(page) {
+            s.values.insert((*key).to_string(), "changed".into());
+        }
+        s.apply("reset", page);
+        wrong.extend(
+            page_keys(page)
+                .iter()
+                .filter(|key| s.value(key) != defaults.get(**key).map(String::as_str))
+                .map(|key| format!("{page}: {key}")),
+        );
+    }
+    sim::probe::check(
+        wrong.is_empty(),
+        format!("{} pages reset, not put back {wrong:?}", RESET_PAGES.len()),
+    )
 }
 
 #[cfg(feature = "probes")]

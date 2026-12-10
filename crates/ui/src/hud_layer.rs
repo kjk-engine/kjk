@@ -212,13 +212,17 @@ pub fn target_top(vm: &ViewModel) -> bool {
 }
 
 /// Whether the HUD draws its crosshair dot (`hud::crosshair`). A blaster
-/// draws its own crosshair instead. A character with a melee weapon readied
-/// has no crosshair. While the main character blocks with targeted blocks on, the
-/// arcs of targeted blocks take the dot's place. The HUD's redraw key
-/// (`Drawn::crosshair`) holds this value, so the HUD is drawn again when it
-/// changes.
+/// draws its own crosshair instead. The Reticle page hides it for what the
+/// character uses (`ViewModel::dot_hidden`, `ViewModel::melee_out`). While
+/// the main character blocks with targeted blocks on, the arcs of targeted
+/// blocks take the dot's place. The HUD's redraw key (`Drawn::crosshair`)
+/// holds this value, so the HUD is drawn again when it changes.
 pub fn dot_shown(vm: &ViewModel) -> bool {
-    vm.crosshair && vm.reticle.is_none() && vm.block_reticle.is_none() && !vm.melee_out
+    vm.crosshair
+        && !vm.dot_hidden
+        && vm.reticle.is_none()
+        && vm.block_reticle.is_none()
+        && !vm.melee_out
 }
 
 impl Hud {
@@ -358,6 +362,141 @@ impl Hud {
         })
     }
 
+    /// The reticle round the target for a window of `window` pixels, in the
+    /// HUD's frame as placed for the window (`hud::interaction_reticle`), while
+    /// there is a target in sight that is not hostile, or a hostile one while
+    /// the Reticle option "Reticle on enemies" is on or the player
+    /// is locked on to it. It is the campaign's own reticle texture: a ring in
+    /// KOTOR 1, a square with a gap in each side in KOTOR 2, red on a foe. A
+    /// foe's is drawn in the style of the Reticle option "Enemy reticle style"
+    /// (`hud::styled_reticle`). It shows whether the target block floats or
+    /// stands at the top centre.
+    pub fn target_reticle(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Vec<Quad> {
+        use crate::draw::Textures;
+        // The target's reticle, and the one of the enemy before fading out
+        // where it last stood (`ViewModel::reticle_fading`), with or without
+        // a target now.
+        let drawn: Vec<(crate::vm::TargetReticle, bool)> = (frame.vm.target.as_ref())
+            .and_then(|target| Some((target.reticle?, target.hostile)))
+            .into_iter()
+            .chain(frame.vm.reticle_fading.map(|reticle| (reticle, true)))
+            .collect();
+        if drawn.is_empty() {
+            return Vec::new();
+        }
+        let Some(placed) = self.gui(frame.assets, frame.vm, window) else {
+            return Vec::new();
+        };
+        let (brush, source) = (frame.brush, placed.source);
+        let game = frame.assets.game;
+        let textures: Vec<_> = drawn
+            .iter()
+            .filter_map(|(reticle, hostile)| {
+                let name = hud::interaction_reticle_texture(game, *hostile);
+                let texture = frame.assets.texture(Source::Campaign, name)?;
+                Some((*reticle, texture, frame.assets.additive(texture)))
+            })
+            .collect();
+        // The Dot style's smooth disc and ring.
+        let smooth = frame
+            .assets
+            .texture(Source::Campaign, crate::icons::DISC)
+            .zip(frame.assets.texture(Source::Campaign, crate::icons::RING));
+        let gui_frame = placed.gui.frame();
+        placed
+            .sized(frame, window, |assets, sizing| {
+                let tint = brush.painter(assets, source).interface_colour();
+                Some(
+                    textures
+                        .iter()
+                        .flat_map(|&(reticle, texture, additive)| {
+                            hud::styled_reticle(
+                                gui_frame,
+                                reticle,
+                                (texture, additive),
+                                smooth,
+                                sizing.pixel,
+                                tint,
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .unwrap_or_else(Vec::new)
+    }
+
+    /// The small arrow near the side of the screen that points to the target
+    /// while it is off the screen (`hud::offscreen_arrow`), for a window of
+    /// `window` pixels, in the HUD's frame as placed for the window. The game
+    /// fills `TargetView::arrow` only while the Reticle Settings page shows
+    /// the arrow for this kind of target. The arrow is drawn in the UI's own
+    /// colours, at the interaction reticle's opacity (`hud::reticle_ink`):
+    /// the interface colour (`skin::interface_colour`) for a target that is
+    /// not hostile, and the red of a hostile target's name and bar
+    /// (`hud::HOSTILE`) for an enemy, as the target glow has them. The chevron
+    /// is kjk's own smooth texture (`icons::chevron_icon`).
+    /// The arrow never covers a piece of the HUD: each counts as part of
+    /// the screen's edge (`hud::arrow_clear_of`), as the HUD was last drawn.
+    pub fn target_arrow(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<Quad> {
+        use crate::draw::Textures;
+        let target = frame.vm.target.as_ref()?;
+        let (arrow, hostile) = (target.arrow?, target.hostile);
+        let placed = self.gui(frame.assets, frame.vm, window)?;
+        let name = hud::interaction_reticle_texture(frame.assets.game, hostile);
+        let reticle = frame.assets.texture(Source::Campaign, name)?;
+        // The UI's own colours, as the target glow has them: the interface
+        // colour on a target that is not hostile, the red of a hostile
+        // target's name and bar on an enemy, at the reticle's opacity. Drawn
+        // as the HUD is, not added, so it keeps that colour over any ground.
+        let opacity = frame.assets.pixels(reticle).and_then(hud::reticle_ink)?[3];
+        let [red, green, blue] = if hostile {
+            hud::HOSTILE
+        } else {
+            crate::skin::interface_colour(frame.assets.game != vfs::Game::Kotor2)
+        };
+        let ink = [red, green, blue, opacity];
+        let additive = false;
+        let chevron = frame
+            .assets
+            .texture(Source::Campaign, crate::icons::CHEVRON)?;
+        let frame_size = placed.gui.frame();
+        let quad = hud::offscreen_arrow(frame_size, arrow, chevron, ink, additive);
+        // The HUD as last drawn: its pieces count as the screen's edge.
+        let edges = self.drawn[0].as_ref().map_or_else(Vec::new, |(_, kept)| {
+            hud::hud_edges(&kept.out.quads, frame_size)
+        });
+        Some(hud::arrow_clear_of(quad, &edges, frame_size))
+    }
+
+    /// The interaction reticle, the off-screen arrow and the floating target
+    /// block for a window of `window` pixels, drawn afresh each frame
+    /// (`Hud::target_reticle`, `Hud::target_arrow` and `Hud::target_block`),
+    /// plus whether the target block itself floated.
+    pub fn target_overlay(
+        &mut self,
+        frame: &mut Frame<'_>,
+        window: (f32, f32),
+        pointer: Option<[f32; 2]>,
+    ) -> (Option<DrawList>, bool) {
+        let mut under: Vec<Quad> = self.target_reticle(frame, window).into_iter().collect();
+        under.extend(self.target_arrow(frame, window));
+        let floats = self.target_block(frame, window, pointer);
+        let floating = floats.is_some();
+        // The reticle round the target and the arrow lie under the block.
+        let combined = match (under.is_empty(), floats) {
+            (false, Some(mut block)) => {
+                block.quads.splice(0..0, under);
+                Some(block)
+            }
+            (false, None) => Some(DrawList {
+                quads: under,
+                ..DrawList::default()
+            }),
+            (true, block) => block,
+        };
+        (combined, floating)
+    }
+
     /// The power wheel for a window of `window` pixels, in the frame of the
     /// HUD's layout as placed for the window, while the wheel is open
     /// (`crate::screens::wheel`).
@@ -410,6 +549,8 @@ impl Hud {
             party: vm.party.clone(),
             target: vm.target.clone().map(|target| crate::vm::TargetView {
                 point: None,
+                reticle: None,
+                arrow: None,
                 ..target
             }),
             target_top: target_top(vm),

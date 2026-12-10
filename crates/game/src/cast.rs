@@ -3045,10 +3045,16 @@ impl Cast {
             .collect()
     }
 
+    /// Whether `id` has its weapons readied for a fight (a lightsaber lit,
+    /// a blade, baton or gun drawn, or the fists raised), not put away.
+    pub fn readied(&self, id: SimId) -> bool {
+        self.figure(id).is_some_and(|figure| figure.readied)
+    }
+
     /// Whether `id` has a gun readied: drawn for a fight, not only carried
     /// or holstered.
     pub fn gun_readied(&self, id: SimId) -> bool {
-        self.figure(id).is_some_and(|figure| figure.readied)
+        self.readied(id)
             && self
                 .holdings
                 .wielded(id)
