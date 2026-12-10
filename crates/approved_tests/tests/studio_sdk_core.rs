@@ -289,7 +289,7 @@ const GOLDEN_MOUNT: &[(&str, &str)] = &[
     ),
     (
         "sim_archive/sim",
-        "09d741f219c4e0b41fdc3e753b09b64ce698b816f2bc67fbcac867cf768ccfd3",
+        "46d22c2b64c56428bbeb6084e99e93cb67be11ecd7d843643790ce5b9359b772",
     ),
     (
         "sim_archive/full",
@@ -298,10 +298,8 @@ const GOLDEN_MOUNT: &[(&str, &str)] = &[
 ];
 
 /// `ProfileMount::sim_content_digest_with` and `content_digest_with` for each
-/// golden profile. The case `sim_archive/sim` hashes the whole archive into
-/// one section today. Task 6 of M2a collects an archive's simulation files
-/// one by one, like a folder's, so that case gets the value of
-/// `sim_folder/sim` there.
+/// golden profile. An archive's simulation files are hashed one by one, like
+/// a folder's, so `sim_archive/sim` equals `sim_folder/sim`.
 #[test]
 fn golden_mount_digests() {
     let scratch = Scratch::new("golden-mount");
@@ -325,10 +323,10 @@ fn golden_mount_digests() {
 
 /// The digests of an opened install (`Install::sim_profile_digest` and
 /// `Install::full_profile_digest`) for each golden profile. On the base, an
-/// install with a packed mod among its layers did not open (M2a task 2).
-/// The archive cases were recorded right after that fix, before any other
-/// change. The case `sim_archive/sim` changes in task 6, as in
-/// `GOLDEN_MOUNT`.
+/// install with a packed mod among its layers did not open. The archive
+/// cases were first recorded right after that fix. Since an archive's
+/// simulation files are hashed one by one, `sim_archive/sim` equals
+/// `sim_folder/sim`, as in `GOLDEN_MOUNT`.
 #[cfg(feature = "rig")]
 const GOLDEN_INSTALL: &[(&str, &str)] = &[
     ("no_mods/sim", "none"),
@@ -353,7 +351,7 @@ const GOLDEN_INSTALL: &[(&str, &str)] = &[
     ),
     (
         "sim_archive/sim",
-        "88848b95b43bb76d3c4f6123f4f6dc61e37dc83df74f6307d373a8938b6f63cf",
+        "5f18992c046072fa7d3ec30696988de5c4c2d2269f0e137435bbbe4e3768cc60",
     ),
     (
         "sim_archive/full",
@@ -663,7 +661,11 @@ fn record_readers_read_packed_mods() {
     for (id, expected) in samples {
         let folder = sample_mod(id);
         let packed = scratch.path().join(format!("{id}.kjkmod"));
-        fs::write(&packed, KjkmArchive::pack_dir(&folder, Compression::Store).unwrap()).unwrap();
+        fs::write(
+            &packed,
+            KjkmArchive::pack_dir(&folder, Compression::Store).unwrap(),
+        )
+        .unwrap();
         let from_folder = mod_readout(&folder);
         assert!(from_folder.contains(expected), "{id}: {from_folder}");
         assert!(!from_folder.contains("Err("), "{id}: {from_folder}");
@@ -684,11 +686,78 @@ fn mod_folder_walk_stops_on_loops_and_depth() {
     let deepest = (0..70).fold(deep.join("records"), |dir, n| dir.join(format!("d{n}")));
     fs::create_dir_all(&deepest).unwrap();
     fs::write(deepest.join("z.rec.toml"), b"").unwrap();
-    for (root, expected) in [(&looped, "already read"), (&deep, "more than 64 folders deep")] {
+    for (root, expected) in [
+        (&looped, "already read"),
+        (&deep, "more than 64 folders deep"),
+    ] {
         let listed = record::ModSource::open(root)
             .unwrap()
             .list_subdir("records", "");
         let error = listed.expect_err("the walk stops");
         assert!(error.contains(expected), "{}: {error}", root.display());
+    }
+}
+
+/// A mod folder and its packed archive count the same files as simulation
+/// files (`vfs::sim_entry`). Both get the same simulation impact from
+/// `record::classify_mod_sim_impact` and the same simulation digest of the
+/// profile. A file of a simulation type outside `override/`, `modules/`,
+/// `lips/` and the mod's top folder does not count, and a `scripts/*.rhai`
+/// file does.
+#[test]
+fn folder_and_archive_count_the_same_sim_files() {
+    use record::ModSimImpact::{ClientOnly, SimAffecting};
+    let scratch = Scratch::new("sim-files");
+    let game_root = install(&scratch);
+    let manifest =
+        record::ModManifest::from_toml(std::str::from_utf8(STUDIO_MOD).unwrap()).unwrap();
+    let module = erf(ErfKind::Mod, &[("conv_a", ResType::DLG, b"conv")]);
+    let cases: [(&str, &str, &[u8], record::ModSimImpact); 5] = [
+        (
+            "outside",
+            "extra/bleed_table.2da",
+            b"2DA V2.0\n",
+            ClientOnly,
+        ),
+        (
+            "texture",
+            "override/custom_icon.tga",
+            b"icon-bytes",
+            ClientOnly,
+        ),
+        (
+            "override",
+            "override/bleed_table.2da",
+            b"2DA V2.0\n",
+            SimAffecting,
+        ),
+        ("module", "modules/001ebo.mod", &module, SimAffecting),
+        ("rhai", "scripts/ai.rhai", b"fn tick() {}", SimAffecting),
+    ];
+    for (name, path, bytes, expected) in cases {
+        let files = [("mod.toml", STUDIO_MOD), (path, bytes)];
+        let folder = scratch.folder(&format!("{name}-folder"), &files);
+        let packed = scratch.archive(&format!("{name}-packed"), &files);
+        let mut digests = Vec::new();
+        for (kind, root) in [
+            (LayerKind::ModFolder, &folder),
+            (LayerKind::KjkMod, &packed),
+        ] {
+            let impact = record::classify_mod_sim_impact(&manifest, root, None);
+            assert_eq!(impact, expected, "{name} from a {kind:?} layer");
+            let layer = root.strip_prefix(scratch.path()).unwrap();
+            let mount = ProfileMount::stage(
+                profile(&[("studio-files", kind, layer)]),
+                Some(scratch.path()),
+                &game_root,
+                None,
+            )
+            .unwrap();
+            digests.push(hex(mount
+                .sim_content_digest_with(&BTreeMap::new())
+                .unwrap()
+                .0));
+        }
+        assert_eq!(digests[0], digests[1], "{name}: the folder and the archive");
     }
 }

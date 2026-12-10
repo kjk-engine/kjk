@@ -891,37 +891,32 @@ impl ProfileMount {
     ) -> io::Result<(Option<[u8; 32]>, OverlayTxiImpact)> {
         let uses_override = self.profile.uses_override();
         let uses_workshop = self.profile.uses_workshop();
-        let overlay_dirs: Vec<(&str, &Path)> = self.overlay_dirs().collect();
-        let kjkm_sim_archives: Vec<[u8; 32]> = self
-            .kjkm_archives()
-            .filter_map(|(_, archive)| {
-                let has_sim = archive.entries().iter().any(|entry| {
-                    let p = entry.path.as_str();
-                    (p.starts_with("rules/") && p.ends_with(".toml"))
-                        || (p.starts_with("records/") && p.ends_with(".toml"))
-                        || (p.starts_with("powers/") && p.ends_with(".toml"))
-                        || (p.starts_with("styles/") && p.ends_with(".toml"))
-                        || (p.starts_with("scripts/") && p.ends_with(".nss"))
-                        || p.rsplit('/')
-                            .next()
-                            .and_then(|name| name.rsplit_once('.'))
-                            .and_then(|(_, ext)| fmt_odyssey::ResType::from_extension(ext))
-                            .is_some_and(fmt_odyssey::is_sim_restype)
-                });
-                has_sim.then(|| archive.mod_digest())
-            })
-            .collect();
-
+        // Folders and packed mods in load order, each file by `sim_entry`.
         let mut collected = CollectedSimOverlays::default();
-        for (_, dir) in &overlay_dirs {
-            let owned_index;
-            let index = if let Some(cached) = built.get(*dir) {
-                cached.as_ref()
-            } else {
-                owned_index = DirIndex::build(dir)?;
-                &owned_index
-            };
-            collect_sim_overlay_files(self.profile.game, index, &mut collected)?;
+        for (_, layer) in self.mod_layers() {
+            match layer {
+                MountedMod::Folder(dir) => {
+                    let owned_index;
+                    let index = if let Some(cached) = built.get(dir) {
+                        cached.as_ref()
+                    } else {
+                        owned_index = DirIndex::build(dir)?;
+                        &owned_index
+                    };
+                    collect_sim_overlay_files(
+                        self.profile.game,
+                        folder_rows(index),
+                        &mut collected,
+                    )?;
+                }
+                MountedMod::Archive(archive) => {
+                    collect_sim_overlay_files(
+                        self.profile.game,
+                        archive_rows(archive),
+                        &mut collected,
+                    )?;
+                }
+            }
         }
 
         let diffs =
@@ -938,7 +933,6 @@ impl ProfileMount {
             && collected.resolved_rim_modules.is_empty()
             && collected.stacked_modules.is_empty()
             && impact.diffs.is_empty()
-            && kjkm_sim_archives.is_empty()
         {
             return Ok((None, impact));
         }
@@ -947,25 +941,25 @@ impl ProfileMount {
         hasher.update(b"kjk-profile-sim-world-v3\0");
         hasher.update(&[u8::from(uses_override), u8::from(uses_workshop)]);
         hasher.update(b"override\0");
-        for ((resref, restype), disk_path) in &collected.resolved_override {
+        for ((resref, restype), file) in &collected.resolved_override {
             hasher.update(&(resref.len() as u64).to_le_bytes());
             hasher.update(resref.as_bytes());
             hasher.update(&restype.0.to_le_bytes());
-            hasher.update(&blake3_file(disk_path)?);
+            hasher.update(&file.digest()?);
         }
         hasher.update(b"rim_modules\0");
-        for (rel, disk_path) in &collected.resolved_rim_modules {
+        for (rel, file) in &collected.resolved_rim_modules {
             hasher.update(&(rel.len() as u64).to_le_bytes());
             hasher.update(rel.as_bytes());
-            hasher.update(&blake3_file(disk_path)?);
+            hasher.update(&file.digest()?);
         }
         hasher.update(b"stacked_modules\0");
-        for (rel, paths) in &collected.stacked_modules {
+        for (rel, files) in &collected.stacked_modules {
             hasher.update(&(rel.len() as u64).to_le_bytes());
             hasher.update(rel.as_bytes());
-            hasher.update(&(paths.len() as u64).to_le_bytes());
-            for disk_path in paths {
-                hasher.update(&blake3_file(disk_path)?);
+            hasher.update(&(files.len() as u64).to_le_bytes());
+            for file in files {
+                hasher.update(&file.digest()?);
             }
         }
         hasher.update(b"additive_txi\0");
@@ -973,12 +967,6 @@ impl ProfileMount {
             hasher.update(&(stem.len() as u64).to_le_bytes());
             hasher.update(stem.as_bytes());
             hasher.update(&[u8::from(effective)]);
-        }
-        if !kjkm_sim_archives.is_empty() {
-            hasher.update(b"kjkmod_sim\0");
-            for digest in &kjkm_sim_archives {
-                hasher.update(digest);
-            }
         }
         Ok((Some(*hasher.finalize().as_bytes()), impact))
     }
@@ -996,11 +984,107 @@ pub struct OverlayTxiImpact {
 
 #[derive(Default)]
 struct CollectedSimOverlays {
-    resolved_override: BTreeMap<(String, fmt_odyssey::ResType), PathBuf>,
-    resolved_rim_modules: BTreeMap<String, PathBuf>,
-    stacked_modules: BTreeMap<String, Vec<PathBuf>>,
+    resolved_override: BTreeMap<(String, fmt_odyssey::ResType), SimFile>,
+    resolved_rim_modules: BTreeMap<String, SimFile>,
+    stacked_modules: BTreeMap<String, Vec<SimFile>>,
     txi_flags: BTreeMap<String, bool>,
     tpc_flags: BTreeMap<String, bool>,
+}
+
+impl CollectedSimOverlays {
+    /// Whether any file was collected that changes the simulation, and the
+    /// texture files whose additive blending differs from `stock`.
+    fn impact(
+        &self,
+        stock: Option<&crate::resolver::StockTxiLookup>,
+    ) -> (bool, BTreeMap<String, bool>) {
+        let diffs = crate::resolver::diff_additive_txi(&self.txi_flags, &self.tpc_flags, stock);
+        let has_sim = !self.resolved_override.is_empty()
+            || !self.resolved_rim_modules.is_empty()
+            || !self.stacked_modules.is_empty()
+            || !diffs.is_empty();
+        (has_sim, diffs)
+    }
+}
+
+/// A file of a mod that can change the simulation, on disk in a mod folder
+/// or as an entry of a packed mod.
+#[derive(Clone, Debug)]
+enum SimFile {
+    Disk(PathBuf),
+    Entry(Arc<crate::kjkm::KjkmArchive>, String),
+}
+
+impl SimFile {
+    /// The BLAKE3 hash of the file's bytes. A packed entry's hash is the one
+    /// its archive records, which is the hash of the same bytes, so a file
+    /// hashes the same in a folder and in an archive.
+    fn digest(&self) -> io::Result<[u8; 32]> {
+        match self {
+            SimFile::Disk(path) => blake3_file(path),
+            SimFile::Entry(archive, path) => archive
+                .entry(path)
+                .map(|entry| entry.file_blake3)
+                .ok_or_else(|| io::Error::other(format!("{path} is not in the archive"))),
+        }
+    }
+
+    /// The bytes of a packed entry, at most the archive's limit for one
+    /// entry.
+    fn entry_bytes(archive: &crate::kjkm::KjkmArchive, path: &str) -> io::Result<Vec<u8>> {
+        archive
+            .read_entry_bounded(path, crate::kjkm::MAX_ENTRY_UNCOMPRESSED as u64)
+            .map_err(|error| io::Error::other(format!("{path}: {error:?}")))
+    }
+
+    /// Whether the texture file sets `blending additive`.
+    fn sets_additive_blending(
+        &self,
+        restype: fmt_odyssey::ResType,
+        size: u64,
+        modified: Option<u128>,
+    ) -> io::Result<bool> {
+        match self {
+            SimFile::Disk(path) => {
+                crate::resolver::cached_path_sets_additive_blending(restype, path, size, modified)
+            }
+            SimFile::Entry(archive, path) => Ok(fmt_odyssey::texture::file_sets_additive_blending(
+                restype,
+                &Self::entry_bytes(archive, path)?,
+            )),
+        }
+    }
+
+    /// Whether the lips archive holds a resource of a simulation type, or
+    /// cannot be read cleanly.
+    fn lips_have_sim_resources(&self) -> bool {
+        match self {
+            SimFile::Disk(path) => erf_has_sim_resources(path),
+            SimFile::Entry(archive, path) => Self::entry_bytes(archive, path)
+                .map_or(true, |bytes| erf_bytes_have_sim_resources(&bytes)),
+        }
+    }
+}
+
+/// One file of a mod layer for [`collect_sim_overlay_files`]: its path
+/// inside the mod, the file, its size and its modification time when known.
+type SimRow<'a> = (&'a str, SimFile, u64, Option<u128>);
+
+fn folder_rows(index: &DirIndex) -> impl Iterator<Item = SimRow<'_>> {
+    index
+        .iter_with_meta()
+        .map(|(rel, path, size, modified)| (rel, SimFile::Disk(path.to_path_buf()), size, modified))
+}
+
+fn archive_rows(archive: &Arc<crate::kjkm::KjkmArchive>) -> impl Iterator<Item = SimRow<'_>> {
+    archive.entries().iter().map(|entry| {
+        (
+            entry.path.as_str(),
+            SimFile::Entry(archive.clone(), entry.path.clone()),
+            u64::from(entry.uncompressed_len),
+            None,
+        )
+    })
 }
 
 /// Checks whether a single mod or materialized overlay directory contains any
@@ -1031,14 +1115,20 @@ pub fn dir_sim_file_impact_with_stock(
         }
     };
     let mut collected = CollectedSimOverlays::default();
-    collect_sim_overlay_files(game, index, &mut collected)?;
-    let diffs =
-        crate::resolver::diff_additive_txi(&collected.txi_flags, &collected.tpc_flags, stock);
-    let has_sim = !collected.resolved_override.is_empty()
-        || !collected.resolved_rim_modules.is_empty()
-        || !collected.stacked_modules.is_empty()
-        || !diffs.is_empty();
-    Ok((has_sim, diffs))
+    collect_sim_overlay_files(game, folder_rows(index), &mut collected)?;
+    Ok(collected.impact(stock))
+}
+
+/// Like [`dir_sim_file_impact_with_stock`] for a packed mod. It counts the
+/// same files as for the mod's folder.
+pub fn archive_sim_file_impact_with_stock(
+    game: Game,
+    archive: &Arc<crate::kjkm::KjkmArchive>,
+    stock: Option<&crate::resolver::StockTxiLookup>,
+) -> io::Result<(bool, BTreeMap<String, bool>)> {
+    let mut collected = CollectedSimOverlays::default();
+    collect_sim_overlay_files(game, archive_rows(archive), &mut collected)?;
+    Ok(collected.impact(stock))
 }
 
 /// Returns whether `dir` contains any `.txi` or `.tpc` files in `override/` or
@@ -1101,7 +1191,21 @@ pub fn erf_has_sim_resources(path: &Path) -> bool {
     {
         return true;
     }
-    let Ok(erf) = fmt_odyssey::erf::Erf::parse(&buf) else {
+    erf_bytes_have_sim_resources(&buf)
+}
+
+/// Like [`erf_has_sim_resources`] for the bytes of a `lips/*.mod` archive.
+fn erf_bytes_have_sim_resources(bytes: &[u8]) -> bool {
+    let Some(header) = bytes.get(..fmt_odyssey::erf::HEADER_LEN) else {
+        return true;
+    };
+    let Ok(table_end) = fmt_odyssey::erf::Erf::table_end(header) else {
+        return true;
+    };
+    let Some(table) = bytes.get(..table_end) else {
+        return true;
+    };
+    let Ok(erf) = fmt_odyssey::erf::Erf::parse(table) else {
         return true;
     };
     erf.entries
@@ -1109,94 +1213,70 @@ pub fn erf_has_sim_resources(path: &Path) -> bool {
         .any(|entry| fmt_odyssey::is_sim_restype(entry.restype))
 }
 
-fn collect_sim_overlay_files(
+/// Collects the files of one mod layer that change the simulation, by
+/// [`crate::sim_entry`], into `out`. A mod folder and a packed mod give the
+/// same rows for the same files.
+fn collect_sim_overlay_files<'a>(
     game: Game,
-    index: &DirIndex,
+    rows: impl Iterator<Item = SimRow<'a>>,
     out: &mut CollectedSimOverlays,
 ) -> io::Result<()> {
+    use crate::SimEntry;
     // Within a single overlay's `override/`, top-level files beat subfolders
     // and alphabetical first wins, matching `Resolver::folder`. Mod-root files
     // sit above `override/` within the same overlay (`Resolver::base_with_options`).
-    let mut override_entries: Vec<(&str, &Path, u64, Option<u128>)> = Vec::new();
-    let mut root_entries: Vec<(&str, &Path, u64, Option<u128>)> = Vec::new();
+    let mut override_entries: Vec<(&str, fmt_odyssey::ResType, SimFile, u64, Option<u128>)> =
+        Vec::new();
+    let mut root_entries: Vec<(&str, fmt_odyssey::ResType, SimFile, u64, Option<u128>)> =
+        Vec::new();
 
-    for (rel, disk_path, size, modified) in index.iter_with_meta() {
-        let name = rel.rsplit('/').next().unwrap_or(rel);
-        if crate::system_file(name) {
-            continue;
-        }
-        if let Some(rest) = rel.strip_prefix("override/") {
-            if crate::resolver::read_from_override(game, rest) {
-                override_entries.push((rest, disk_path, size, modified));
+    for (rel, file, size, modified) in rows {
+        match crate::sim_entry(game, rel) {
+            Some(SimEntry::Override(restype)) => {
+                let rest = &rel["override/".len()..];
+                override_entries.push((rest, restype, file, size, modified));
             }
-        } else if let Some(rest) = rel.strip_prefix("modules/") {
-            if rest.contains('/') {
-                continue;
+            Some(SimEntry::Root(restype)) => {
+                root_entries.push((rel, restype, file, size, modified))
             }
-            let is_sim = name
-                .rsplit_once('.')
-                .and_then(|(_, ext)| fmt_odyssey::ResType::from_extension(ext))
-                .is_none_or(fmt_odyssey::is_sim_restype);
-            if !is_sim {
-                continue;
+            // `Resolver::with_module` picks one `.rim` / `_s.rim` copy (last overlay wins).
+            Some(SimEntry::SingleModule) => {
+                out.resolved_rim_modules.insert(rel.to_string(), file);
             }
-            if rest.ends_with(".rim") {
-                // `Resolver::with_module` picks one `.rim` / `_s.rim` copy (last overlay wins).
-                out.resolved_rim_modules
-                    .insert(rel.to_string(), disk_path.to_path_buf());
-            } else {
-                // `modules/*.mod` and `modules/*_dlg.erf` stack across overlays in load order.
+            // `modules/*.mod` and `modules/*_dlg.erf` stack across overlays in load order.
+            Some(SimEntry::StackedModule) => {
                 out.stacked_modules
                     .entry(rel.to_string())
                     .or_default()
-                    .push(disk_path.to_path_buf());
+                    .push(file);
             }
-        } else if let Some(rest) = rel.strip_prefix("lips/") {
-            if rest.contains('/') || !rest.ends_with(".mod") {
-                continue;
-            }
-            if erf_has_sim_resources(disk_path) {
+            Some(SimEntry::Lips) if file.lips_have_sim_resources() => {
                 out.stacked_modules
                     .entry(rel.to_string())
                     .or_default()
-                    .push(disk_path.to_path_buf());
+                    .push(file);
             }
-        } else if !rel.contains('/') && rel != "dialog.tlk" && crate::resolver::resource_file(rel) {
-            root_entries.push((rel, disk_path, size, modified));
+            // The record readers hash their own data.
+            Some(SimEntry::Lips | SimEntry::ModData) | None => {}
         }
     }
 
-    override_entries.sort_by_key(|(rest, _, _, _)| (rest.contains('/'), *rest));
-    let mut layer = LayerSimSlot::default();
-    for (rest, disk_path, size, modified) in override_entries {
-        let name = rest.rsplit('/').next().unwrap_or(rest);
-        let Some((stem, ext)) = name.rsplit_once('.') else {
-            continue;
-        };
-        let Some(restype) = fmt_odyssey::ResType::from_extension(ext) else {
-            continue;
-        };
-        layer.record(stem, restype, disk_path, size, modified)?;
+    override_entries.sort_by_key(|(rest, ..)| (rest.contains('/'), *rest));
+    for entries in [override_entries, root_entries] {
+        let mut layer = LayerSimSlot::default();
+        for (rel, restype, file, size, modified) in entries {
+            let name = rel.rsplit('/').next().unwrap_or(rel);
+            let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+            layer.record(stem, restype, file, size, modified)?;
+        }
+        layer.merge_into(out);
     }
-    layer.merge_into(out);
-
-    let mut root_layer = LayerSimSlot::default();
-    for (rel, disk_path, size, modified) in root_entries {
-        let Some((stem, ext)) = rel.rsplit_once('.') else {
-            continue;
-        };
-        let Some(restype) = fmt_odyssey::ResType::from_extension(ext) else {
-            continue;
-        };
-        root_layer.record(stem, restype, disk_path, size, modified)?;
-    }
-    root_layer.merge_into(out);
     Ok(())
 }
 
 #[derive(Default)]
 struct LayerSimSlot {
-    resolved_override: BTreeMap<(String, fmt_odyssey::ResType), PathBuf>,
+    resolved_override: BTreeMap<(String, fmt_odyssey::ResType), SimFile>,
     txi_flags: BTreeMap<String, bool>,
     tpc_flags: BTreeMap<String, bool>,
 }
@@ -1206,7 +1286,7 @@ impl LayerSimSlot {
         &mut self,
         stem: &str,
         restype: fmt_odyssey::ResType,
-        disk_path: &Path,
+        file: SimFile,
         size: u64,
         modified: Option<u128>,
     ) -> io::Result<()> {
@@ -1223,16 +1303,14 @@ impl LayerSimSlot {
             if target.contains_key(&stem_lower) {
                 return Ok(());
             }
-            let additive = crate::resolver::cached_path_sets_additive_blending(
-                restype, disk_path, size, modified,
-            )?;
+            let additive = file.sets_additive_blending(restype, size, modified)?;
             target.insert(stem_lower, additive);
             return Ok(());
         }
         if fmt_odyssey::is_sim_restype(restype) {
             self.resolved_override
                 .entry((stem.to_ascii_lowercase(), restype))
-                .or_insert_with(|| disk_path.to_path_buf());
+                .or_insert(file);
         }
         Ok(())
     }

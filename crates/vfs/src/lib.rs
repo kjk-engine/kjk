@@ -15,12 +15,14 @@ pub mod probes;
 pub mod profile;
 pub mod resolver;
 pub mod rows;
+mod sim_files;
 
 pub use dir_index::{CaseCollision, DirIndex, FileCopy, WorkshopFolder};
 pub use discover::{
     Discovery, Install, JA_MOD_VAR, MAX_WORKSHOP_ITEMS, MovieDuels, Refusal, Source, Store,
     WORKSHOP_VAR, WorkshopItem, WorkshopItems, discover, install_at, movie_duels_archive,
 };
+pub use sim_files::{SimEntry, sim_entry};
 
 /// Whether a lowercased file name is the metadata a file browser leaves in
 /// any folder it shows (Finder's, Explorer's): never a game's data.

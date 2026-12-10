@@ -274,42 +274,42 @@ pub fn classify_mod_sim_impact_with_stock(
         return ModSimImpact::SimAffecting;
     }
 
+    let game = manifest.game;
+    let is_mod_data = |rel: &str| vfs::sim_entry(game, rel) == Some(vfs::SimEntry::ModData);
     if root.is_file() {
         let Ok(archive) = vfs::kjkm::KjkmArchive::open(root) else {
             return ModSimImpact::SimAffecting;
         };
-        let has_sim_entry = archive.entries().iter().any(|entry| {
-            let p = entry.path.as_str();
-            (p.starts_with("rules/") && p.ends_with(".toml"))
-                || (p.starts_with("records/") && p.ends_with(".toml"))
-                || (p.starts_with("powers/") && p.ends_with(".toml"))
-                || (p.starts_with("styles/") && p.ends_with(".toml"))
-                || (p.starts_with("scripts/") && (p.ends_with(".nss") || p.ends_with(".rhai")))
-                || p.rsplit('/')
-                    .next()
-                    .and_then(|name| name.rsplit_once('.'))
-                    .and_then(|(_, ext)| fmt_odyssey::ResType::from_extension(ext))
-                    .is_some_and(fmt_odyssey::is_sim_restype)
-        });
-        return if has_sim_entry {
+        let archive = std::sync::Arc::new(archive);
+        let affects_sim = archive
+            .entries()
+            .iter()
+            .any(|entry| is_mod_data(&entry.path))
+            || vfs::profile::archive_sim_file_impact_with_stock(game, &archive, stock)
+                .map_or(true, |(has_sim, _)| has_sim);
+        return if affects_sim {
             ModSimImpact::SimAffecting
         } else {
             ModSimImpact::ClientOnly
         };
     }
 
-    if has_matching_file(&root.join("rules"), "toml")
-        || has_matching_file(&root.join("records"), "toml")
-        || has_matching_file(&root.join("powers"), "toml")
-        || has_matching_file(&root.join("styles"), "toml")
-        || has_matching_file(&root.join("scripts"), "nss")
-        || has_matching_file(&root.join("scripts"), "rhai")
-    {
-        return ModSimImpact::SimAffecting;
-    }
-
-    if vfs::profile::dir_sim_file_impact_with_stock(manifest.game, root, cached_index, stock)
-        .map_or(true, |(has_sim, _)| has_sim)
+    let built;
+    let index = match cached_index {
+        Some(index) => Some(index),
+        None if root.is_dir() => match vfs::DirIndex::build(root) {
+            Ok(index) => {
+                built = index;
+                Some(&built)
+            }
+            Err(_) => return ModSimImpact::SimAffecting,
+        },
+        None => None,
+    };
+    if let Some(index) = index
+        && (index.iter().any(|(rel, _)| is_mod_data(rel))
+            || vfs::profile::dir_sim_file_impact_with_stock(game, root, Some(index), stock)
+                .map_or(true, |(has_sim, _)| has_sim))
     {
         return ModSimImpact::SimAffecting;
     }
