@@ -4492,6 +4492,7 @@ dependencies = [
  "toml_edit",
  "transform-gizmo-egui",
  "vfs",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

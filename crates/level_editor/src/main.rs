@@ -6,6 +6,11 @@
 //! game install. Started with no module, KJK-SDK lists the projects and
 //! the levels to pick from (`picker`).
 
+// A window program on Windows: no console beside it in a release build.
+// Started from a terminal with arguments, it writes to that terminal
+// (`attach_console`).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod agent;
 mod bake;
 mod child;
@@ -95,7 +100,24 @@ fn parse_size(text: &str) -> Result<(u32, u32), String> {
     Ok((number(width)?, number(height)?))
 }
 
+/// Lets a release build on Windows write to the terminal it was started
+/// from, when it was given arguments such as `--help` or `--cmds`. Such a
+/// build has no console of its own (`windows_subsystem`), so it takes its
+/// parent's. Without arguments, or when the parent has no console, the
+/// editor writes nowhere, as a window program does.
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_console() {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    if std::env::args_os().len() > 1 {
+        // SAFETY: AttachConsole takes a process's id and reads nothing else.
+        // It fails without harm when the parent has no console.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+}
+
 fn main() -> ExitCode {
+    #[cfg(all(windows, not(debug_assertions)))]
+    attach_console();
     let cli = Cli::parse();
     // The lighting view switches between the stored lightmaps, the live
     // fitted lights and a bake while the editor runs, so its shaders hold
