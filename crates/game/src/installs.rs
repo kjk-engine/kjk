@@ -393,9 +393,7 @@ fn opened(
                 found.game,
                 &index,
                 &mount,
-                solved_mods,
-                &refined.sim_mod_indices,
-                &refined.sources,
+                &refined,
                 materialization.reusable_pre_base,
                 map_provider.as_ref(),
             )?;
@@ -802,18 +800,17 @@ fn materialize_profile_records(
     game: Game,
     index: &DirIndex,
     mount: &ProfileMount,
-    solved_mods: &[record::SolvedMod],
-    sim_mod_indices: &[(u32, usize)],
-    sources: &record::ModSources,
+    loaded: &crate::profile::LoadedProfile,
     reusable_pre_base: Option<Resolver>,
     map_provider: Option<&Arc<map_build::MapProvider>>,
 ) -> Result<(Option<Arc<record::RecordDB>>, Option<Resolver>), String> {
+    let solved_mods = loaded.solved_mods.as_slice();
     if !matches!(game, Game::Kotor1 | Game::Kotor2) || solved_mods.is_empty() {
         return Ok((None, reusable_pre_base));
     }
     let mut has_content = false;
     for solved in solved_mods {
-        let source = sources.get(&solved.root)?;
+        let source = loaded.sources.get(&solved.root)?;
         has_content |= !source.list_subdir("records", "")?.is_empty()
             || !source.list_subdir("text", "")?.is_empty()
             || !record::mod_scripts_in(&source, game)?.is_empty();
@@ -834,8 +831,8 @@ fn materialize_profile_records(
         index,
         &pre_rec,
         solved_mods,
-        sim_mod_indices,
-        sources,
+        &loaded.sim_mod_indices,
+        &loaded.sources,
     )
     .map_err(|error| error.to_string())?;
     if db.is_empty() {
