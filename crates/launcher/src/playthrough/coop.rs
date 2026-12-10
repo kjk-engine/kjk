@@ -462,6 +462,8 @@ impl CoopSession {
                 join_key: None,
                 credentials: Credentials {
                     build: "coop-playthrough".into(),
+        rules_edition: 0,
+        sync_capable: false,
                     games: Vec::new(),
                     name: "host".into(),
                     reconnect: None,
@@ -483,6 +485,8 @@ impl CoopSession {
         let client = Client::connect(
             Credentials {
                 build: "coop-playthrough".into(),
+        rules_edition: 0,
+        sync_capable: false,
                 games: Vec::new(),
                 name: "guest".into(),
                 reconnect: None,

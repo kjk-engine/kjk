@@ -4800,9 +4800,11 @@ dependencies = [
  "blake3",
  "libc",
  "lz4_flex",
+ "record",
  "session",
  "sim",
  "steamworks",
+ "vfs",
  "windows-sys 0.61.2",
 ]
 

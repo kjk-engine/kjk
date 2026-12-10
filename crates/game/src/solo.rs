@@ -404,11 +404,9 @@ pub fn credentials_with_rules_and_client_mods(
     client_mods: &[String],
 ) -> Credentials {
     Credentials {
-        build: format!(
-            "{} rules {:016x}",
-            env!("KJK_GIT_SHA"),
-            book.handshake_edition()
-        ),
+        build: env!("KJK_GIT_SHA").to_string(),
+        rules_edition: book.handshake_edition(),
+        sync_capable: false,
         games,
         name: name.to_string(),
         reconnect: None,

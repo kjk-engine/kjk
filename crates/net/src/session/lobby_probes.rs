@@ -24,6 +24,8 @@ const CLOSED: &str = "The host closed the lobby.";
 fn credentials(name: &str, build: &str) -> Credentials {
     Credentials {
         build: build.to_string(),
+        rules_edition: 0,
+        sync_capable: false,
         games: Vec::new(),
         name: name.to_string(),
         reconnect: None,

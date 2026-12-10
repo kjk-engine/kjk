@@ -71,7 +71,7 @@
 //!                 [--camera 'X Y Z YAW PITCH']  # both sides' camera, pinned
 //!                 [--host-saves DIR]  # the host's saves start as these
 //!                                    # (e.g. with --host-args '--load 0001')
-//!                 [--preset exit|race|turret]   # (above)
+//!                 [--preset exit|race|turret|mod-sync]   # (above)
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -276,13 +276,28 @@ fn options(args: &[String]) -> Result<Options, String> {
     }
     let preset = named.remove("preset");
     let remote = preset.as_deref() == Some("remote");
+    let mod_sync = preset.as_deref() == Some("mod-sync");
     let (exit, minigame) = match preset.as_deref() {
-        None | Some("remote") => (false, None),
+        None | Some("remote") | Some("mod-sync") => (false, None),
         Some("exit") => (true, None),
         Some("race") => (false, Some("race")),
         Some("turret") => (false, Some("turret")),
-        Some(other) => return Err(format!("--preset {other}: exit, race, turret or remote")),
+        Some(other) => {
+            return Err(format!(
+                "--preset {other}: exit, race, turret, remote or mod-sync"
+            ));
+        }
     };
+    if mod_sync {
+        named
+            .entry("join-args")
+            .and_modify(|existing| {
+                if !existing.contains("--accept-mod-sync") {
+                    existing.push_str(" --accept-mod-sync");
+                }
+            })
+            .or_insert_with(|| "--accept-mod-sync".to_string());
+    }
     for (key, value) in (exit.then_some(EXIT_PRESET.as_slice()))
         .or(remote.then_some(REMOTE_PRESET.as_slice()))
         .unwrap_or(&[])

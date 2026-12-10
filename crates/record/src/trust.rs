@@ -155,6 +155,13 @@ impl TrustRing {
             fs::read_to_string(path).map_err(|err| format!("reading {}: {err}", path.display()))?;
         Self::from_toml(&src)
     }
+
+    /// Loads the engine's compiled-in `data/trust_ring.toml` (trusted official keys
+    /// and revocation tombstones).
+    pub fn bundled() -> Self {
+        Self::from_toml(include_str!("../../../data/trust_ring.toml"))
+            .expect("bundled data/trust_ring.toml must be valid")
+    }
 }
 
 /// Local Trust-On-First-Use (TOFU) pin store (`KJK_HOME/trusted_keys.toml`),
@@ -250,6 +257,12 @@ pub enum TrustVerdict {
         expected_pubkey: [u8; 32],
         actual_pubkey: [u8; 32],
     },
+    /// A previously TOFU-pinned mod was delivered without a `SIG1` signature
+    /// (signature-stripping downgrade attack).
+    PinnedButUnsigned {
+        mod_id: String,
+        expected_pubkey: [u8; 32],
+    },
     InvalidSignature {
         reason: String,
     },
@@ -263,6 +276,7 @@ impl TrustVerdict {
             TrustVerdict::InvalidSignature { .. }
                 | TrustVerdict::RevokedKey { .. }
                 | TrustVerdict::KeyMismatch { .. }
+                | TrustVerdict::PinnedButUnsigned { .. }
         )
     }
 
@@ -275,6 +289,7 @@ impl TrustVerdict {
             TrustVerdict::Unsigned => "unsigned",
             TrustVerdict::RevokedKey { .. } => "revoked_key",
             TrustVerdict::KeyMismatch { .. } => "key_mismatch",
+            TrustVerdict::PinnedButUnsigned { .. } => "pinned_but_unsigned",
             TrustVerdict::InvalidSignature { .. } => "invalid_signature",
         }
     }
@@ -318,11 +333,89 @@ impl fmt::Display for TrustVerdict {
                 &hex_encode(expected_pubkey)[..16],
                 &hex_encode(actual_pubkey)[..16]
             ),
+            TrustVerdict::PinnedButUnsigned {
+                mod_id,
+                expected_pubkey,
+            } => write!(
+                f,
+                "TOFU SIGNATURE STRIPPED for mod {mod_id:?}: pinned {}, archive is unsigned",
+                &hex_encode(expected_pubkey)[..16]
+            ),
             TrustVerdict::InvalidSignature { reason } => {
                 write!(f, "INVALID Ed25519 signature: {reason}")
             }
         }
     }
+}
+
+/// Verifies an offered or archived `SIG1` Ed25519 signature over `mod_digest`
+/// using **`VerifyingKey::verify_strict`**, then checks revocation tombstones,
+/// built-in trust ring, and local TOFU pins for `mod_id`.
+///
+/// If `mod_id` is already pinned in `tofu` and no signature is present, returns
+/// [`TrustVerdict::PinnedButUnsigned`] (a hard error) to prevent signature-stripping
+/// downgrade attacks.
+pub fn verify_offer_signature(
+    mod_id: &str,
+    mod_digest: &[u8; 32],
+    pubkey: Option<&[u8; 32]>,
+    signature: Option<&[u8; 64]>,
+    trust_ring: &TrustRing,
+    tofu: &TofuStore,
+) -> TrustVerdict {
+    let id = mod_id.to_ascii_lowercase();
+    let (pk_bytes, sig_bytes) = match (pubkey, signature) {
+        (None, None) => {
+            if let Some(&pinned) = tofu.pins.get(&id) {
+                return TrustVerdict::PinnedButUnsigned {
+                    mod_id: id,
+                    expected_pubkey: pinned,
+                };
+            }
+            return TrustVerdict::Unsigned;
+        }
+        (Some(pk), Some(sig)) => (pk, sig),
+        _ => {
+            return TrustVerdict::InvalidSignature {
+                reason: "incomplete Ed25519 signature metadata".to_string(),
+            };
+        }
+    };
+    let Ok(vk) = VerifyingKey::from_bytes(pk_bytes) else {
+        return TrustVerdict::InvalidSignature {
+            reason: "malformed Ed25519 public key".to_string(),
+        };
+    };
+    let sig = Signature::from_bytes(sig_bytes);
+    let msg = sig1_signing_message(mod_digest);
+    if let Err(err) = vk.verify_strict(&msg, &sig) {
+        return TrustVerdict::InvalidSignature {
+            reason: err.to_string(),
+        };
+    }
+    if let Some(reason) = trust_ring.revoked.get(pk_bytes) {
+        return TrustVerdict::RevokedKey {
+            pubkey: *pk_bytes,
+            reason: reason.clone(),
+        };
+    }
+    if let Some(label) = trust_ring.trusted.get(pk_bytes) {
+        return TrustVerdict::TrustedBuiltIn {
+            label: label.clone(),
+            pubkey: *pk_bytes,
+        };
+    }
+    if let Some(&pinned) = tofu.pins.get(&id) {
+        if pinned == *pk_bytes {
+            return TrustVerdict::TrustedTofu { pubkey: *pk_bytes };
+        }
+        return TrustVerdict::KeyMismatch {
+            mod_id: id,
+            expected_pubkey: pinned,
+            actual_pubkey: *pk_bytes,
+        };
+    }
+    TrustVerdict::UntrustedNewKey { pubkey: *pk_bytes }
 }
 
 /// Verifies `archive`'s optional `SIG1` Ed25519 trailer using
@@ -334,47 +427,13 @@ pub fn verify_kjkm(
     trust_ring: &TrustRing,
     tofu: &TofuStore,
 ) -> TrustVerdict {
-    let Some(trailer) = archive.signature() else {
-        return TrustVerdict::Unsigned;
-    };
-    let Ok(vk) = VerifyingKey::from_bytes(&trailer.pubkey) else {
-        return TrustVerdict::InvalidSignature {
-            reason: "malformed Ed25519 public key".to_string(),
-        };
-    };
-    let sig = Signature::from_bytes(&trailer.signature);
-    let msg = sig1_signing_message(&archive.mod_digest());
-    if let Err(err) = vk.verify_strict(&msg, &sig) {
-        return TrustVerdict::InvalidSignature {
-            reason: err.to_string(),
-        };
-    }
-    if let Some(reason) = trust_ring.revoked.get(&trailer.pubkey) {
-        return TrustVerdict::RevokedKey {
-            pubkey: trailer.pubkey,
-            reason: reason.clone(),
-        };
-    }
-    if let Some(label) = trust_ring.trusted.get(&trailer.pubkey) {
-        return TrustVerdict::TrustedBuiltIn {
-            label: label.clone(),
-            pubkey: trailer.pubkey,
-        };
-    }
-    let id = mod_id.to_ascii_lowercase();
-    if let Some(&pinned) = tofu.pins.get(&id) {
-        if pinned == trailer.pubkey {
-            return TrustVerdict::TrustedTofu {
-                pubkey: trailer.pubkey,
-            };
-        }
-        return TrustVerdict::KeyMismatch {
-            mod_id: id,
-            expected_pubkey: pinned,
-            actual_pubkey: trailer.pubkey,
-        };
-    }
-    TrustVerdict::UntrustedNewKey {
-        pubkey: trailer.pubkey,
-    }
+    let sig = archive.signature();
+    verify_offer_signature(
+        mod_id,
+        &archive.mod_digest(),
+        sig.as_ref().map(|t| &t.pubkey),
+        sig.as_ref().map(|t| &t.signature),
+        trust_ring,
+        tofu,
+    )
 }

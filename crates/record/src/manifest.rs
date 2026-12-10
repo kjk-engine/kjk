@@ -1549,7 +1549,7 @@ fn scripts_section(item: &Item) -> Result<ScriptsSection, String> {
             "mod.toml `[scripts].entry` ({entry:?}) must be a `.rhai` file"
         ));
     }
-    if entry.starts_with('/') || entry.contains('\\') || entry.split('/').any(|s| s == "..") {
+    if !mod_abi::view::is_safe_mod_rel_path(&entry) {
         return Err(format!(
             "mod.toml `[scripts].entry` ({entry:?}) must be a safe relative path inside the mod folder"
         ));

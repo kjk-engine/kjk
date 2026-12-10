@@ -507,6 +507,8 @@ fn duel_policy_refuses_client_mods_while_coop_accepts() {
     let guest_mod_ids = vec!["sith-bleed-hud".to_string(), "fancy-hud".to_string()];
     let host = Credentials {
         build: "sha-123".into(),
+        rules_edition: 0,
+        sync_capable: false,
         games: vec![GameFingerprint {
             game: "tsl".into(),
             digest: [7; 32],
@@ -572,6 +574,8 @@ fn connect_packet_fits_max_datagram_with_sixteen_long_client_mod_ids() {
 
     let creds = Credentials {
         build: "0123456789abcdef rules 0123456789abcdef".into(),
+        rules_edition: 0,
+        sync_capable: false,
         games: vec![
             GameFingerprint {
                 game: "ja".into(),
@@ -639,6 +643,8 @@ fn server_duel_policy_refuses_guest_and_lobby_receives_client_mod_names_reliably
 
     let make_creds = |name: &str, mods: &[String]| Credentials {
         build: "phase3-policy-test".into(),
+        rules_edition: 0,
+        sync_capable: false,
         games: Vec::new(),
         name: name.into(),
         reconnect: None,
@@ -1206,6 +1212,8 @@ fn stacked_module_archives_refuse_join_on_lower_copy_diff_and_lips_checks_restyp
         let guest_world = base_fp.sim_world().with_profile(Some(guest_d));
         let creds = |w: vfs::fingerprint::WorldData| Credentials {
             build: "sha-t10".into(),
+            rules_edition: 0,
+            sync_capable: false,
             games: vec![GameFingerprint {
                 game: "tsl".into(),
                 digest: w.digest,
