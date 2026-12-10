@@ -2328,7 +2328,9 @@ fn pack_and_verify_leave_out_what_is_not_part_of_a_mod() {
 /// A mod with an area file and a table in `override/` has the same
 /// `sim_profile_digest` as a folder and packed. When the packed mod's light
 /// changes, `sim_profile_digest` stays the same and `full_profile_digest`
-/// changes.
+/// changes. M2a does not hash area files into `sim_profile_digest` yet.
+/// M2b adds the `areas_sim` section and extends this test with a changed
+/// box.
 #[cfg(feature = "rig")]
 #[test]
 fn level_mod_folder_and_archive_share_sim_digest() {
