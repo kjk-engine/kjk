@@ -441,8 +441,9 @@ impl WeaponColumns {
 
 /// The `baseitems.2da` rows of the melee weapons held in both hands
 /// (`weaponwield` 3 in K1 and TSL): the quarterstaff, the double-bladed
-/// sword and vibro double blade, the gaffi stick, the Wookiee warblade.
-pub const TWO_HANDED_MELEE: [u16; 5] = [0, 6, 7, 78, 79];
+/// sword and vibro double blade, the gaffi stick, the Wookiee warblade,
+/// and TSL's force pike.
+pub const TWO_HANDED_MELEE: [u16; 6] = [0, 6, 7, 78, 79, 93];
 
 impl Delivery {
     /// The delivery of a `baseitems.2da` row (the rows K1 and TSL share for
@@ -746,7 +747,7 @@ impl Weapon {
     /// the table (a test's); a game's weapons read its columns.
     pub fn build_of(row: u16) -> u8 {
         let (wield, size) = match row {
-            0 | 6 | 7 | 9 | 78 | 79 => (3, 4),
+            0 | 6 | 7 | 9 | 78 | 79 | 93 => (3, 4),
             1 => (1, 1),
             2 | 3 | 8 => (2, 3),
             4 | 5 | 10 => (2, 2),
@@ -1159,13 +1160,15 @@ impl Sheet {
     /// with nothing in the left): a gun's shot clip goes by it.
     pub fn right_class(&self) -> u8 {
         let main = self.main_weapon();
-        // Held in one hand by its `weaponwield` (`build::of`).
+        // Held in one hand or two hands by its `weaponwield` (`build::of`).
         let one_handed = main.build & build::ONE_HANDED != 0;
+        let two_handed = main.build & build::DOUBLE != 0
+            || (main.build == 0 && TWO_HANDED_MELEE.contains(&main.base_item));
         match (main.delivery, main.base_item) {
             (Delivery::Unarmed, _) => crate::combat::rounds::UNARMED,
             (Delivery::Baton, _) => 1,
             (Delivery::Saber(SaberShape::Staff), _) => 3,
-            (Delivery::Melee, row) if TWO_HANDED_MELEE.contains(&row) => 3,
+            (Delivery::Melee, _) if two_handed => 3,
             (Delivery::Blaster(Blaster::Repeater), _) => 9,
             (Delivery::Blaster(_), _) if one_handed => 5,
             (Delivery::Blaster(_), _) => 7,

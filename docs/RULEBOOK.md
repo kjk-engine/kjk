@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `1935477e334ac284`.
+Edition `a590fadbf3a845b1`.
 
 ## Contents
 
@@ -12621,6 +12621,11 @@ sequence. The conversation's name decides where in the sequence it starts.
 Angle 1 is a close-up of the speaker. Angle 2 is a shot over the listener's
 shoulder. Angle 3 is a wide shot of both. A speaker turns its head toward the
 listener. It turns its body only as far as its head cannot turn.
+
+Only some characters can turn their heads: the player, the party and a few
+named characters. Their row in `appearance.2da` sets `headtrack` to 1. Every
+other character keeps its head still and turns its whole body to face the
+listener.
 
 <a id="dialogue-cameras-default-angles"></a>**Default Angles** = **1 / 3 / 1 / 3 / 2 / 2 / 1 / 3 / 1 / 2 / 1 / 2 / 1 / 3 / 2 / 3 / 1 / 1 / 1** · `dialogue.cameras.default_angles`
 

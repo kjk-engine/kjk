@@ -1201,7 +1201,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 65] = [
+const DEFAULTS: [(&str, &str); 67] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1221,6 +1221,7 @@ const DEFAULTS: [(&str, &str); 65] = [
     (ui::screens::options::FRAME_LIMIT, "0"),
     ("display.msaa", "4"),
     (ui::screens::options::SHARPENING, "0.35"),
+    ("display.frame_gen", "off"),
     ("display.preset", "custom"),
     (GRAPHICS_REVISION, "1"),
     ("display.shadows", "high"),
@@ -1228,6 +1229,7 @@ const DEFAULTS: [(&str, &str); 65] = [
     ("display.tonemap", "agx"),
     ("display.bloom", "1.00"),
     ("display.exposure_bias", "0.0"),
+    ("display.dark_room_light", "0.00"),
     ("display.pbr", "true"),
     ("display.pbr_specular", "1.00"),
     (EFFECTS, "high"),
@@ -1521,6 +1523,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "display.lighting",
             "display.msaa",
             ui::screens::options::SHARPENING,
+            "display.frame_gen",
             "display.shadows",
             AMBIENT_OCCLUSION,
             "display.ao_strength",
@@ -1533,6 +1536,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "display.tonemap",
             "display.bloom",
             "display.exposure_bias",
+            "display.dark_room_light",
             "display.pbr",
             "display.pbr_specular",
             "display.water",
@@ -2312,6 +2316,8 @@ impl Settings {
             sharpening: self.fraction(ui::screens::options::SHARPENING, crate::sharpen::MEDIUM),
             gamma: crate::display::gamma(self.fraction("display.gamma", 0.5)),
             grass: get("display.grass") != "false",
+            frame_gen: crate::frame_gen::env_override()
+                .unwrap_or_else(|| crate::frame_gen::FrameGenMode::named(get("display.frame_gen"))),
         }
     }
 
@@ -2402,6 +2408,7 @@ impl Settings {
             tonemap: get("display.tonemap").map_or(TonemapMode::AgX, TonemapMode::named),
             bloom_strength: (BLOOM_BASE * bloom_scale).clamp(0.0, 0.30),
             exposure_bias: f32_or("display.exposure_bias", 0.0, -1.0, 1.0),
+            dark_room_light: f32_or("display.dark_room_light", 0.0, 0.0, 2.0),
             pbr: bool_or("display.pbr", true),
             pbr_specular: f32_or("display.pbr_specular", 1.0, 0.25, 1.50),
             ao_quality: self.ambient_occlusion(),

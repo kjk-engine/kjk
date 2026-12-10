@@ -3513,8 +3513,9 @@ fn settle_head_drop(state: Option<(f32, f32, f64)>, live: f32, ms: f64) -> (f32,
 /// stabilized `camerahook` anchor (`Cast::camera_anchor`), lowered by a
 /// filtered vertical head drop (`settle_head_drop`) so crouched/combat stances
 /// frame lower without breathing or talking head-bob shaking the camera; else
-/// its soles raised by its model's height (`Cast::model_height`), else by a
-/// human's (`cast::HEAD_M`). The own body stands at `soles`, as predicted.
+/// its soles raised by its own model's height and 0.1 m (`Cast::talk_height`),
+/// else by a human's (`cast::HEAD_M`). The own body stands at `soles`, as
+/// predicted.
 fn head_point(
     view: &View,
     id: SimId,
@@ -3540,7 +3541,7 @@ fn head_point(
         };
         anchor - Vec3::Z * filtered
     });
-    let height = view.cast.model_height(id).unwrap_or(cast::HEAD_M);
+    let height = view.cast.talk_height(id).unwrap_or(cast::HEAD_M);
     Some(
         hook.filter(|hook| hook.distance(feet) <= HOOK_REACH)
             .unwrap_or(feet + Vec3::Z * height),

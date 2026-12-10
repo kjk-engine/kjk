@@ -61,7 +61,9 @@ impl Bus {
 /// A character's sound slots: a new sound in a slot cuts off the one
 /// there (any voice slot cuts off another), except `Auto` and `Mod(_, 0)`,
 /// which only add. `Mod(tag, slot)` isolates each view mod's channels from
-/// base-game channels and from other view mods.
+/// base-game channels and from other view mods. `OneShot` is shared
+/// globally across all entities (matching K1/TSL's `m_pOneShotStream` for
+/// `c_`/`p_`/`n_` 3D scripted sounds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     Auto,
@@ -70,6 +72,7 @@ pub enum Channel {
     Item,
     Body,
     Mod(u32, u8),
+    OneShot,
 }
 
 impl Channel {
@@ -80,6 +83,10 @@ impl Channel {
             Channel::Auto | Channel::Mod(_, 0) => false,
             _ => self == other,
         }
+    }
+
+    fn is_global(self) -> bool {
+        self == Channel::OneShot
     }
 }
 
@@ -710,7 +717,8 @@ impl Mixer {
         }
         let own = sound.emitter.entity.is_some() && sound.emitter.entity == self.listener.entity;
         let taken = self.voices.iter().position(|voice| {
-            voice.emitter.entity == sound.emitter.entity && sound.channel.cuts_off(voice.channel)
+            sound.channel.cuts_off(voice.channel)
+                && (sound.channel.is_global() || voice.emitter.entity == sound.emitter.entity)
         });
         let freed =
             taken.or_else(|| (self.voices.len() >= MOST_VOICES).then(|| self.oldest(own))?);

@@ -170,6 +170,12 @@ impl Step<'_> {
         // The looping gestures of the entry shown before end, unless this
         // one plays them again (`held_gestures`).
         let before = self.held_gestures(at, (owner, player));
+        // Its first line, in a conversation a player started by using its
+        // owner (`Conversation::asker`), not one a script started.
+        let clicked = {
+            let c = &self.state.talk.conversations[at];
+            c.before_first_entry() && c.asker != ObjectId::INVALID
+        };
         // One waiting on its gestures lasts the longest of their clips,
         // played once (none where the model has no length for its clip
         // [verify]); stunt clips are not measured.
@@ -228,7 +234,6 @@ impl Step<'_> {
             c.locked |= story_line(library, dlg, entry);
             c.angle = c.entry_angle(entry, node);
         }
-        let prev_pair = self.state.talk.conversations[at].pair;
         let listener = self.listener_for(node, speaker, &self.state.talk.conversations[at], player);
         self.says(at, speaker, listener);
         self.line(Line::Entry {
@@ -241,24 +246,27 @@ impl Step<'_> {
         });
         self.progress(node);
         self.node_fade(&node.fade);
-        if !dlg.animated_cut && !dlg.staged() {
-            let mut seen = [ObjectId::INVALID; 4];
-            let mut count = 0;
-            for who in [prev_pair.0, prev_pair.1, speaker, listener] {
-                if who == ObjectId::INVALID || seen[..count].contains(&who) {
-                    continue;
-                }
-                seen[count] = who;
-                count += 1;
-                if !gestures.iter().any(|&(g, _)| g == who) {
-                    self.out
-                        .changes
-                        .push(crate::script::Change::ResetDialogPose { who });
-                }
-            }
+        // A player who starts a conversation by clicking a body stands it
+        // up from a loop it sits or meditates in (a seated companion on the
+        // Ebon Hawk), unless its first line lists it with a gesture. A scene
+        // that a script starts leaves its bodies in the loops its scripts
+        // played, such as Atton at the helm and the crew at their posts.
+        if clicked
+            && !dlg.animated_cut
+            && !dlg.staged()
+            && !gestures.iter().any(|&(who, _)| who == owner)
+        {
+            self.out
+                .changes
+                .push(crate::script::Change::ResetDialogPose { who: owner });
         }
+        // A lying or sitting gesture lasts through the lines that leave its
+        // body out (`combat::gesture::posture`). The party knocked out on
+        // Telos (`261exit`) and the player shocked in Visquis's ambush on
+        // Nar Shaddaa (`visquis`) stay down while others speak.
         for (who, animation) in before {
-            if !gestures.contains(&(who, animation)) {
+            if !crate::combat::gesture::posture(animation) && !gestures.contains(&(who, animation))
+            {
                 self.out
                     .changes
                     .push(crate::script::Change::StopAnimating { who, animation });
@@ -270,19 +278,18 @@ impl Step<'_> {
         // scene on the Orion lays the player and Daemon Drexl down with
         // `ANIMATION_LOOPING_DEAD` on every entry, and its scripts pause the
         // conversation between the lines. Any other gesture plays for the
-        // line's length.
+        // line's length. When a gesture ends, its body plays what it went
+        // over again (`combat::gesture`).
         for (who, animation) in gestures {
-            let change = match looping(animation) {
-                true => crate::script::Change::KeepAnimating {
-                    who,
-                    play: (animation, u32::MAX),
-                },
-                false => crate::script::Change::Animate {
-                    who,
-                    play: (animation, u32::try_from(length).unwrap_or(u32::MAX)),
-                },
+            let ms = match looping(animation) {
+                true => u32::MAX,
+                false => u32::try_from(length).unwrap_or(u32::MAX),
             };
-            self.out.changes.push(change);
+            self.out.changes.push(crate::script::Change::Gesture {
+                who,
+                play: (animation, ms),
+                talk: id,
+            });
         }
         for call in [&node.script, &node.script2] {
             self.call_action(call, id, owner, pc);

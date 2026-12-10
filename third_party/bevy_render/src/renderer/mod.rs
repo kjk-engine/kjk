@@ -14,7 +14,11 @@ pub(crate) use wgpu_wrapper::wgpu_wrapper;
 use crate::{
     settings::{RenderResources, WgpuSettings, WgpuSettingsPriority},
     sync_world::MainEntity,
-    view::{screenshot::SubmitScreenshotCommandsState, ExtractedWindow, ViewTarget},
+    view::{
+        screenshot::SubmitScreenshotCommandsState,
+        window::frame_gen::{FrameGenPresentContext, PrimaryWindowPresenter},
+        ExtractedWindow, SurfaceData, ViewTarget,
+    },
 };
 use bevy_camera::NormalizedRenderTarget;
 use bevy_ecs::schedule::ScheduleLabel;
@@ -23,7 +27,7 @@ use bevy_ecs::{prelude::*, system::SystemState};
 use bevy_log::info_span;
 use bevy_log::{debug, info, warn};
 use bevy_render::camera::ExtractedCamera;
-use bevy_window::RawHandleWrapperHolder;
+use bevy_window::{PrimaryWindow, RawHandleWrapperHolder};
 use wgpu::{
     Adapter, AdapterInfo, Backends, DeviceType, ForceShaderModelToken, Instance, Queue,
     RequestAdapterOptions, Trace,
@@ -79,12 +83,20 @@ pub enum RenderGraphSystems {
 /// The main render system that drives the rendering process. This system runs the [`RenderGraph`]
 /// schedule, runs any finalization commands like screenshot captures and GPU readbacks, and
 /// calls present on swap chains that need to be presented.
+#[expect(clippy::type_complexity, reason = "render system state queries")]
 pub fn render_system(
     world: &mut World,
     present_state: &mut SystemState<(
         Query<(&ViewTarget, &ExtractedCamera)>,
-        Query<(MainEntity, &mut ExtractedWindow)>,
+        Query<(
+            MainEntity,
+            &mut ExtractedWindow,
+            Option<&SurfaceData>,
+            Has<PrimaryWindow>,
+        )>,
+        Res<RenderDevice>,
         Res<RenderQueue>,
+        Option<ResMut<PrimaryWindowPresenter>>,
     )>,
     screenshot_state: &mut SystemState<SubmitScreenshotCommandsState>,
 ) {
@@ -110,8 +122,10 @@ pub fn render_system(
         #[cfg(feature = "trace")]
         let _span = info_span!("present_frames").entered();
 
-        if let Ok((views, mut windows, render_queue)) = present_state.get_mut(world) {
-            for (window_entity, mut window) in &mut windows {
+        if let Ok((views, mut windows, render_device, render_queue, mut presenter)) =
+            present_state.get_mut(world)
+        {
+            for (window_entity, mut window, surface_data, is_primary) in &mut windows {
                 let view_needs_present = views.iter().any(|(view_target, camera)| {
                     matches!(
                         camera.target,
@@ -120,7 +134,25 @@ pub fn render_system(
                 });
 
                 if view_needs_present || window.needs_initial_present {
-                    window.present(&render_queue);
+                    if is_primary
+                        && let Some(scene_texture) = window.offscreen_scene_texture.take()
+                        && let Some(surface_data) = surface_data
+                        && let Some(p) = presenter.as_deref_mut().and_then(|p| p.0.as_deref_mut())
+                    {
+                        let needs_reconfig = p.present(FrameGenPresentContext {
+                            device: render_device.wgpu_device(),
+                            queue: &render_queue,
+                            surface: surface_data.surface_arc(),
+                            surface_config: surface_data.configuration(),
+                            scene_texture: &scene_texture,
+                            needs_initial_present: window.needs_initial_present,
+                        });
+                        if needs_reconfig {
+                            window.surface_needs_reconfigure = true;
+                        }
+                    } else {
+                        window.present(&render_queue);
+                    }
                     window.needs_initial_present = false;
                 }
             }

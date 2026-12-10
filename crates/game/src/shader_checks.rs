@@ -128,13 +128,24 @@ const CLAMPED: &[(&str, &[&str])] = &[
     ("glow_shell.wesl", &["sway["]),
     ("volumetrics.wesl", &["vol.lights["]),
     ("ssr.wesl", &["ddgi.probes[", "lights.lights["]),
-    ("rt_gi.wesl", &["ddgi.probes[", "lights.lights[", "fitted["]),
+    (
+        "rt_gi.wesl",
+        &[
+            "ddgi.probes[",
+            "lights.lights[",
+            "fitted[",
+            "ray_geoms[",
+            "ray_tris[",
+        ],
+    ),
     (
         "rt_direct.wesl",
         &[
             "res_prev[",
             "res_temp[",
             "res_next[",
+            "irrad_prev[",
+            "irrad_next[",
             "out_grid.texels[",
             "fitted[",
         ],

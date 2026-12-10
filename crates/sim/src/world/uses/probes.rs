@@ -3701,6 +3701,13 @@ pub fn door_opening_blocks_probes() -> Vec<(&'static str, Result<String, String>
 /// scripted move goal (`101per` Kreia) opens and walks through an unlocked closed
 /// door, and a party companion with queued `Action::Door` (`106per` Atton) walks
 /// to a distant closed door rather than standing idle.
+///
+/// In P5 the door is locked (issue 1108). Without the door's key the
+/// companion's opening fails. The door stays shut, the action ends, and the
+/// door records the companion as its last opener for its `OnFailToOpen`.
+/// The door then opens itself, though it is locked, as Peragus's hangar door
+/// opens after T3-M4 unlocks it. With the door's key in the party's bag, the
+/// companion unlocks the door, opens it and uses the key up.
 pub fn companion_door_walk_during_held_probes() -> Vec<(&'static str, Result<String, String>)> {
     use crate::combat::Sheet;
     use crate::determinism::TURN_DEGREES;
@@ -3858,125 +3865,205 @@ pub fn companion_door_walk_during_held_probes() -> Vec<(&'static str, Result<Str
         }
     }
 
-    // P5: clear goal & close gate by resetting a fresh world with companion queued for Action::Door from 3.5m away.
-    let mut data2 = (**ground.module().unwrap()).clone();
-    if let Some(Placement::Own(door)) = data2.placements.get_mut(GATE as usize) {
-        door.opens = crate::module::Opens::Locked;
-    }
-    data2.entry.position = spawn;
-    data2.entry.yaw = TURN_DEGREES;
-    let far_start = floor_at([-3.5, 0.0]);
-    data2.placements.push(Placement::Own(ObjectData {
-        template: "atton".into(),
-        ..ObjectData::creature("atton", "atton", far_start, Sheet::commoner())
-    }));
-    let mut world2 = super::super::SimWorld::new(
-        WorldConfig {
-            wanderers: 0,
-            ..WorldConfig::one_seat()
-        },
-        ground
-            .with_module(data2)
-            .with_scripts(empty_lib())
-            .with_nav(nav),
-    )
-    .expect("p5 world");
-    let mut t2 = 1u64;
-    let s2 = crate::step(&mut world2, t2, &still, 8, StepReason::Authority);
-    let p2_id = s2.body(Seat(0)).map(|e| e.id.0).unwrap_or(1);
-    let atton_id = s2
-        .entities
-        .iter()
-        .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Creature, _)))
-        .map(|e| e.id.0)
-        .unwrap();
-    let gate2_id = s2
-        .entities
-        .iter()
-        .find(|e| e.kind == crate::Kind::Object(ObjectKind::Door, GATE))
-        .map(|e| e.id.0)
-        .unwrap();
-    {
-        let mut creatures = world2
-            .world
-            .query::<(&super::super::Id, &mut super::super::Fighting)>();
-        for (id, mut fighting) in creatures.iter_mut(&mut world2.world) {
-            if id.0.0 == atton_id {
-                fighting.0.mind.leader = Some(Seat(0));
+    // P5: a fresh world with the gate locked, and the companion queued to
+    // open it (`Action::Door`) from 3.5 m away. In the second run the
+    // gate's key is in the party's inventory.
+    let p5 = |key: bool| -> Result<(LockedOpen, Option<bool>), String> {
+        use crate::inventory::{Catalog, Item, ItemFacts, PARTY};
+        let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+        if let Some(Placement::Own(door)) = data.placements.get_mut(GATE as usize) {
+            door.opens = Opens::Locked;
+            door.lock = Some(crate::module::Lock {
+                key: GATE_KEY.into(),
+                auto_remove_key: true,
+                ..door.lock.clone().unwrap_or_default()
+            });
+        }
+        data.entry.position = spawn;
+        data.entry.yaw = TURN_DEGREES;
+        let far_start = floor_at([-3.5, 0.0]);
+        data.placements.push(Placement::Own(ObjectData {
+            template: "atton".into(),
+            ..ObjectData::creature("atton", "atton", far_start, Sheet::commoner())
+        }));
+        let scripts = empty_lib().with_items(Catalog::new([ItemFacts::plain(GATE_KEY)]));
+        let mut world2 = super::super::SimWorld::new(
+            WorldConfig {
+                wanderers: 0,
+                ..WorldConfig::one_seat()
+            },
+            ground
+                .clone()
+                .with_module(data)
+                .with_scripts(scripts)
+                .with_nav(nav.clone()),
+        )
+        .map_err(|error| error.to_string())?;
+        let mut t2 = 1u64;
+        let s2 = crate::step(&mut world2, t2, &still, 8, StepReason::Authority);
+        let p2_id = s2.body(Seat(0)).map(|e| e.id.0).unwrap_or(1);
+        let find = |kind: ObjectKind| {
+            (s2.entities.iter())
+                .find(|e| matches!(e.kind, crate::Kind::Object(of, _) if of == kind))
+                .map(|e| e.id.0)
+        };
+        let (atton_id, gate2_id) = find(ObjectKind::Creature)
+            .zip(find(ObjectKind::Door))
+            .ok_or("no companion or gate")?;
+        {
+            let mut creatures = world2
+                .world
+                .query::<(&super::super::Id, &mut super::super::Fighting)>();
+            for (id, mut fighting) in creatures.iter_mut(&mut world2.world) {
+                if id.0.0 == atton_id {
+                    fighting.0.mind.leader = Some(Seat(0));
+                }
             }
         }
-    }
-    let mut st2 = world2.script_state().clone();
-    st2.party.available.insert(
-        0,
-        Npc {
-            template: "atton".into(),
-            object: None,
-            kept: None,
-            template_data: None,
-        },
-    );
-    st2.party.join(0, atton_id);
-    st2.talk.conversations.push(Conversation {
-        id: 1,
-        dialog: "106atton".into(),
-        owner: ObjectId(atton_id),
-        pc: ObjectId(p2_id),
-        asker: ObjectId(p2_id),
-        entry: 0,
-        speaker: ObjectId(atton_id),
-        replies: Vec::new(),
-        shown_ms: 0,
-        until_ms: u64::MAX,
-        auto: false,
-        paused: true,
-        marks: Default::default(),
-        camera: 0,
-        listener: ObjectId(p2_id),
-        joined: Vec::new(),
-        party: true,
-        locked: true,
-        asking: ObjectId::INVALID,
-        ..crate::script::dialogue_probes::conversation()
-    });
-    world2.set_script_state(st2);
-    t2 += 1;
-    let _ = crate::step(&mut world2, t2, &still, 8, StepReason::Authority);
-
-    let mut st2 = world2.script_state().clone();
-    st2.actions.insert(
-        atton_id,
-        vec![Queued {
-            action: ScriptAction::Door {
-                door: ObjectId(gate2_id),
-                open: true,
+        let mut st2 = world2.script_state().clone();
+        st2.party.available.insert(
+            0,
+            Npc {
+                template: "atton".into(),
+                object: None,
+                kept: None,
+                template_data: None,
             },
-            started_ms: None,
-        }],
-    );
-    world2.set_script_state(st2);
-
-    let start_x = local_x(far_start);
-    let mut max_x = start_x;
-    for _ in 0..250 {
-        t2 += 1;
-        let snap = crate::step(&mut world2, t2, &still, 8, StepReason::Authority);
-        if let Some(pos) = snap
-            .entities
-            .iter()
-            .find(|e| e.id.0 == atton_id)
-            .map(|e| local_x(e.position))
-        {
-            max_x = max_x.max(pos);
+        );
+        st2.party.join(0, atton_id);
+        st2.talk.conversations.push(Conversation {
+            id: 1,
+            dialog: "106atton".into(),
+            owner: ObjectId(atton_id),
+            pc: ObjectId(p2_id),
+            asker: ObjectId(p2_id),
+            entry: 0,
+            speaker: ObjectId(atton_id),
+            replies: Vec::new(),
+            shown_ms: 0,
+            until_ms: u64::MAX,
+            auto: false,
+            paused: true,
+            marks: Default::default(),
+            camera: 0,
+            listener: ObjectId(p2_id),
+            joined: Vec::new(),
+            party: true,
+            locked: true,
+            asking: ObjectId::INVALID,
+            ..crate::script::dialogue_probes::conversation()
+        });
+        if key {
+            let item = Item {
+                template: GATE_KEY.into(),
+                holder: PARTY,
+                slot: None,
+                stack: 1,
+                charges: 0,
+                droppable: true,
+                plot: false,
+                identified: true,
+                infinite: false,
+                non_equippable: false,
+                upgrades: 0,
+                fitted: Vec::new(),
+            };
+            st2.items.insert(GATE_KEY_ID, item);
         }
-    }
-    let moved_to_door = max_x > start_x + 1.0 && max_x < 0.0;
+        world2.set_script_state(st2);
+        t2 += 1;
+        let _ = crate::step(&mut world2, t2, &still, 8, StepReason::Authority);
+
+        // `who` opens the gate (`Action::Door`), and the world steps on for
+        // `P5_STEPS`.
+        let start_x = local_x(far_start);
+        let mut max_x = start_x;
+        let mut opens = |who: u32| {
+            let mut st2 = world2.script_state().clone();
+            st2.actions.insert(
+                who,
+                vec![Queued {
+                    action: ScriptAction::Door {
+                        door: ObjectId(gate2_id),
+                        open: true,
+                    },
+                    started_ms: None,
+                }],
+            );
+            world2.set_script_state(st2);
+            let (mut opened, mut locked) = (false, None);
+            for _ in 0..P5_STEPS {
+                t2 += 1;
+                let snap = crate::step(&mut world2, t2, &still, 8, StepReason::Authority);
+                let at = |id: u32| snap.entities.iter().find(|e| e.id.0 == id);
+                if let Some(entity) = at(atton_id) {
+                    max_x = max_x.max(local_x(entity.position));
+                }
+                let gate = at(gate2_id).and_then(|entity| entity.object);
+                opened |= gate.is_some_and(|gate| gate.state != 0);
+                locked = gate.map(|gate| gate.locked(Opens::Locked));
+            }
+            let state = world2.script_state();
+            LockedOpen {
+                moved_to_door: max_x > start_x + 1.0 && max_x < 0.0,
+                opened,
+                locked,
+                queued: state.actions.get(&atton_id).map_or(0, Vec::len),
+                opener: state.last.get(&(gate2_id, crate::script::last::OPENED)) == Some(&atton_id),
+                keys: (state.items.held_by(PARTY))
+                    .filter(|(_, item)| item.template == GATE_KEY)
+                    .count(),
+            }
+        };
+        let by_companion = opens(atton_id);
+        // The gate then opens itself, though it is locked.
+        let by_itself = (!key).then(|| opens(gate2_id).opened);
+        Ok((by_companion, by_itself))
+    };
+    let ((shut, itself), (keyed, _)) = match p5(false).and_then(|shut| Ok((shut, p5(true)?))) {
+        Ok(ran) => ran,
+        Err(why) => return vec![("companion_door_walk_during_held", Err(why))],
+    };
+    let shut_ok = shut.moved_to_door
+        && !shut.opened
+        && shut.locked == Some(true)
+        && shut.queued == 0
+        && shut.opener
+        && itself == Some(true);
+    let keyed_ok = keyed.moved_to_door
+        && keyed.opened
+        && keyed.locked == Some(false)
+        && keyed.queued == 0
+        && keyed.keys == 0;
 
     vec![(
         "companion_door_walk_during_held",
         check(
-            crossed && moved_to_door,
-            format!("crossed={crossed}, max_x={max_x:.2} (start_x={start_x:.2})"),
+            crossed && shut_ok && keyed_ok,
+            format!(
+                "crossed={crossed}, the locked gate without its key: {shut:?}, then opened by itself: {itself:?}, with its key: {keyed:?}"
+            ),
         ),
     )]
 }
+
+/// The P5 probe's run: whether the companion walked to the locked gate
+/// without crossing it, whether the gate opened, whether it was still
+/// locked at the end, how many actions the companion still had queued,
+/// whether the gate named the companion as its last opener, and how many of
+/// the gate's keys are left in the party's inventory.
+#[derive(Debug)]
+struct LockedOpen {
+    moved_to_door: bool,
+    opened: bool,
+    locked: Option<bool>,
+    queued: usize,
+    opener: bool,
+    keys: usize,
+}
+
+/// The P5 probe's gate key, an item id no other item of the probe has, and
+/// how long each opening runs (8 ms steps).
+const GATE_KEY: &str = "probe_gate_key";
+const GATE_KEY_ID: u32 = 0x7d00_0001;
+const P5_STEPS: usize = 500;

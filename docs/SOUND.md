@@ -9,14 +9,16 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
 - **Files** through `vfs`, decoded once at load; nothing is copied out.
   Names are JA's code's; one missing as a WAV is read as the MP3 of that
   name, as JA does (most of JA's sounds are MP3s). KOTOR's are `k1/<resref>`
-  (`sound::kotor_file`, `Resolver::sound`: a WAV of the install's layers,
-  else of any stream folder, there a WAV or an MP3 of the name (a mod's
-  new tracks, TSLRCM's), as the games look them up; one that does not read
-  is warned of once, as is a music row `ambientmusic.2da` lacks;
-  `audio::Clip::kotor`: bytes before a `RIFF` passed over (the ambience's
-  whole MP3 frame, `FF F3 60 C4`), an
-  MP3 behind an empty `data` chunk taken out, IMA ADPCM decoded block by
-  block by `fmt_odyssey::wav::Ima`).
+  (`sound::kotor_file`, `Resolver::sound`: `override/` and mod overlays
+  first — WAV or MP3 — then `streamsounds/`, then the lower archive layers,
+  then `streammusic` and `streamwaves`/`streamvoice`, each stream folder
+  accepting a WAV or an MP3 of the name (a mod's new tracks, TSLRCM's);
+  one that does not read is warned of once, as is a music row
+  `ambientmusic.2da` lacks; `audio::Clip::kotor`: bytes before a `RIFF`
+  passed over (the ambience's whole MP3 frame, `FF F3 60 C4`), an MP3
+  behind an empty `data` chunk taken out while a plain empty-data PCM WAV
+  decodes as silence, IMA ADPCM decoded block by block by
+  `fmt_odyssey::wav::Ima`).
 - **Beds are streamed** (`audio::Stream`): music, ambience and a movie's
   sound are kept as their coded bytes (MP3, IMA ADPCM, PCM) and decoded as
   they play, through the same decoder a clip is decoded whole with (an
@@ -212,7 +214,11 @@ the view's:
   soon as its file is read (dropped if not read within 2 s): at the object
   that played it and moving with it (a ronto's bellow, a tach's cry), in
   the scripts' sounds' group ("Placed sounds by group" below); the
-  module's or area's heard alike everywhere. `dump`'s `ambience.scripted` counts them.
+  module's or area's heard alike everywhere. Placed `c_`, `p_` and `n_`
+  resrefs share a single global `Channel::OneShot` slot (`m_pOneShotStream`
+  in both K1 and TSL): a different one-shot replaces the active one, while
+  a duplicate of the same sound still playing is dropped rather than
+  restarted. `dump`'s `ambience.scripted` counts them.
 - **Sound-set lines** the engine has a character say (Security: begun
   "No problem.", failed "Didn't work.", done "Got it." for K1's male
   player; slots 22, 23, 24, `fmt_odyssey::ssf::slots`): a `Sound` named

@@ -98,7 +98,9 @@ pub const CONVERTING_OLDEST: u32 = 60;
 /// (`Action::Cheat`, action code 75, cheat order codes 0 to 9).
 /// 60: a feat attack action may name Shield Breaker
 /// (`FeatLine::ShieldBreaker`).
-const VERSION: u32 = 60 + crate::pending::REPLAY;
+/// 61: Phase 2B: mod input bits (`Command::extra`) and mod actions
+/// (`Action::Mod`, tag 81).
+const VERSION: u32 = 61 + crate::pending::REPLAY;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedTick {

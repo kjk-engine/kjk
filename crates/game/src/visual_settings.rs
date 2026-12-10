@@ -167,6 +167,7 @@ pub struct VisualSettings {
     pub tonemap: TonemapMode,
     pub bloom_strength: f32,
     pub exposure_bias: f32,
+    pub dark_room_light: f32,
     pub pbr: bool,
     pub pbr_specular: f32,
     pub ao_quality: AmbientOcclusion,
@@ -192,6 +193,7 @@ impl VisualSettings {
             tonemap: TonemapMode::AgX,
             bloom_strength: BLOOM_BASE,
             exposure_bias: 0.0,
+            dark_room_light: 0.0,
             pbr: true,
             pbr_specular: 1.0,
             ao_quality: AmbientOcclusion::Off,
@@ -221,6 +223,9 @@ impl VisualSettings {
         }
         if let Some(v) = env.exposure_bias {
             self.exposure_bias = v;
+        }
+        if let Some(v) = env.dark_room_light {
+            self.dark_room_light = v;
         }
         if let Some(v) = env.pbr {
             self.pbr = v;
@@ -320,6 +325,7 @@ pub struct EnvOverrides {
     pub tonemap: Option<TonemapMode>,
     pub bloom_strength: Option<f32>,
     pub exposure_bias: Option<f32>,
+    pub dark_room_light: Option<f32>,
     pub pbr: Option<bool>,
     pub pbr_specular: Option<f32>,
     pub ao_quality: Option<AmbientOcclusion>,
@@ -381,6 +387,7 @@ impl EnvOverrides {
             // which is a `[0.0, 2.5]` multiplier on `BLOOM_BASE`).
             bloom_strength: float_var("KJK_BLOOM", 0.0, 0.30),
             exposure_bias: float_var("KJK_EXPOSURE_BIAS", -1.0, 1.0),
+            dark_room_light: float_var("KJK_DARK_ROOM_LIGHT", 0.0, 2.0),
             pbr: bool_var("KJK_PBR"),
             pbr_specular: float_var("KJK_PBR_SPECULAR", 0.25, 1.50),
             ao_quality: get("KJK_AO").as_deref().map(AmbientOcclusion::named),
@@ -441,6 +448,7 @@ pub fn probes() -> sim::probe::Checks {
     let defaults_ok = defaults.tonemap == TonemapMode::AgX
         && (defaults.bloom_strength - BLOOM_BASE).abs() < 1e-6
         && defaults.exposure_bias == 0.0
+        && defaults.dark_room_light == 0.0
         && defaults.pbr
         && (defaults.pbr_specular - 1.0).abs() < 1e-6
         && defaults.ao_quality == AmbientOcclusion::Off
@@ -468,6 +476,7 @@ pub fn probes() -> sim::probe::Checks {
     settings.apply("display.tonemap", "aces");
     settings.apply("display.bloom", "1.50");
     settings.apply("display.exposure_bias", "-0.4");
+    settings.apply("display.dark_room_light", "0.60");
     settings.apply("display.ambient_occlusion", "on");
     settings.apply("display.ssr", "half");
     settings.apply("display.volumetrics", "low");
@@ -476,6 +485,7 @@ pub fn probes() -> sim::probe::Checks {
     let settings_ok = from_settings.tonemap == TonemapMode::Aces
         && (from_settings.bloom_strength - BLOOM_BASE * 1.5).abs() < 1e-5
         && (from_settings.exposure_bias + 0.4).abs() < 1e-5
+        && (from_settings.dark_room_light - 0.6).abs() < 1e-5
         && from_settings.ao_quality == AmbientOcclusion::High
         && from_settings.ssr_quality == SsrQuality::Half
         && from_settings.volumetrics_quality == VolumetricsQuality::Low

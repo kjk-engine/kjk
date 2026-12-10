@@ -451,6 +451,7 @@ struct RtDirectHeader {
 struct RtDirectTexel {
     irrad_depth: vec4<f32>,
     dom_sun: vec4<f32>,
+    normal_sun2: vec4<f32>,
 }
 
 struct RtDirectGrid {
@@ -638,10 +639,11 @@ struct RtDirectSample {
     irrad: vec3<f32>,
     dom_packed: vec3<f32>,
     sun1_vis: f32,
+    sun2_vis: f32,
     weight: f32,
 }
 
-fn rt_direct_sample(pixel_xy: vec2<f32>, view_dist: f32) -> RtDirectSample {
+fn rt_direct_sample(pixel_xy: vec2<f32>, view_dist: f32, geom_n: vec3<f32>, has_n: bool) -> RtDirectSample {
     let dims = max(min(rt_direct.header.dims_flags.xy, vec2<u32>(RT_DI_W, RT_DI_H)), vec2<u32>(1u));
     let vp_origin = rt_direct.header.vp_bounds.xy;
     let vp_size = max(rt_direct.header.vp_bounds.zw, vec2<f32>(1.0));
@@ -651,7 +653,8 @@ fn rt_direct_sample(pixel_xy: vec2<f32>, view_dist: f32) -> RtDirectSample {
 
     var acc_irr = vec3<f32>(0.0);
     var acc_dom = vec3<f32>(0.0);
-    var acc_sun = 0.0;
+    var acc_sun1 = 0.0;
+    var acc_sun2 = 0.0;
     var acc_w = 0.0;
     let d_scale = max(view_dist * 0.07, 0.10);
 
@@ -666,18 +669,25 @@ fn rt_direct_sample(pixel_xy: vec2<f32>, view_dist: f32) -> RtDirectSample {
             let off = vec2<f32>(base + vec2<i32>(dx, dy)) - coord;
             let spatial = exp(-dot(off, off) * 1.15);
             let dw = exp(-abs(texel.irrad_depth.w - view_dist) / d_scale);
-            let w = spatial * dw;
+            let tap_n = texel.normal_sun2.xyz;
+            let nw = select(
+                1.0,
+                pow(max(dot(tap_n, geom_n), 0.0), 4.0) + 0.02,
+                has_n && dot(tap_n, tap_n) > 0.25,
+            );
+            let w = spatial * dw * nw;
             acc_irr = acc_irr + texel.irrad_depth.rgb * w;
             acc_dom = acc_dom + texel.dom_sun.xyz * w;
-            acc_sun = acc_sun + texel.dom_sun.w * w;
+            acc_sun1 = acc_sun1 + texel.dom_sun.w * w;
+            acc_sun2 = acc_sun2 + texel.normal_sun2.w * w;
             acc_w = acc_w + w;
         }
     }
     if acc_w <= 1e-4 {
-        return RtDirectSample(vec3<f32>(0.0), vec3<f32>(0.0), 1.0, 0.0);
+        return RtDirectSample(vec3<f32>(0.0), vec3<f32>(0.0), 1.0, 1.0, 0.0);
     }
     let inv = 1.0 / acc_w;
-    return RtDirectSample(acc_irr * inv, acc_dom * inv, acc_sun * inv, acc_w);
+    return RtDirectSample(acc_irr * inv, acc_dom * inv, acc_sun1 * inv, acc_sun2 * inv, acc_w);
 }
 
 // Bits of an instance's number (`ray_structures.rs`). The low 10 bits are
@@ -1588,10 +1598,72 @@ const RAY_START: f32 = 0.002;
 // and ends this far short of the light (metres). The surface's own room
 // mesh then does not stop it.
 const RAY_LIFT: f32 = 0.03;
-// The instances' masks. A lamp's or the sun's ray traces the characters,
-// placeables and doors. A fight's light's ray traces the rooms too.
+// The instances' masks. Characters carry bit 4 (`16u`) in addition to bit 0,
+// rooms carry bit 1 (`2u`), placeables carry bits 0|2 (`5u`), and doors carry
+// bits 0|2|3 (`13u`). Narrowing masks lets hardware BVH traversal skip
+// irrelevant geometry classes without waking candidate intersection shaders.
 const RAY_CASTERS: u32 = 1u;
 const RAY_WALLS: u32 = 3u;
+const RAY_PROPS: u32 = 4u;
+const RAY_ROOM_DOORS: u32 = 10u;
+const RAY_CHARS: u32 = 16u;
+const RAY_WALLS_CHARS: u32 = 26u;
+
+// Conservative sphere-vs-cone test against `near` characters and placeables.
+// Returns bit 0 when any eligible character's padded sphere intersects the
+// shadow cone from `position` along `direction` up to `distance`, and bit 1
+// when any eligible placeable's padded sphere does. `tan_s` is `tan(source)`.
+fn near_cone_hits(
+    position: vec3<f32>,
+    direction: vec3<f32>,
+    distance: f32,
+    tan_s: f32,
+    near: Near,
+    lights: u32,
+) -> u32 {
+    var hits = 0u;
+    let sec_s = sqrt(1.0 + tan_s * tan_s);
+    var casters = near.at;
+    for (var k = 0u; k < near_count(near); k++) {
+        let caster = caster_at(casters[k]);
+        if lights != 0u && (caster.lights.x & lights) == 0u {
+            continue;
+        }
+        let centre = caster.sphere.xyz - position;
+        let ahead = dot(centre, direction);
+        let r_sph = caster.sphere.w + 0.15;
+        if ahead <= -r_sph || ahead >= distance + r_sph {
+            continue;
+        }
+        let perp = centre - direction * clamp(ahead, 0.0, distance);
+        let r_cone = r_sph * sec_s + max(ahead, 0.0) * tan_s;
+        if dot(perp, perp) <= r_cone * r_cone {
+            hits = hits | 1u;
+            break;
+        }
+    }
+    var placeables = near.box_at;
+    for (var k = 0u; k < near_box_count(near); k++) {
+        let near_box = near_box_at(placeables[k]);
+        if lights != 0u && (near_box.y & lights) == 0u {
+            continue;
+        }
+        let b = boxes.boxes[min(near_box.x, BOXES - 1u)].centre;
+        let centre = b.xyz - position;
+        let ahead = dot(centre, direction);
+        let r_sph = b.w + 0.15;
+        if ahead <= -r_sph || ahead >= distance + r_sph {
+            continue;
+        }
+        let perp = centre - direction * clamp(ahead, 0.0, distance);
+        let r_cone = r_sph * sec_s + max(ahead, 0.0) * tan_s;
+        if dot(perp, perp) <= r_cone * r_cone {
+            hits = hits | 2u;
+            break;
+        }
+    }
+    return hits;
+}
 
 // Interleaved gradient noise of `pixel`: a number from 0 to 1 that changes
 // from one pixel to the next in a pattern the temporal resolve blends well.
@@ -1695,9 +1767,16 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
     // Declared here, not in the loop: naga's Metal output fails on a ray
     // query declared in a nested block.
     var query: ray_query;
-    if !fight && lights != 0u && (near_lights_mask(near) & lights) == 0u {
+    let tan_s = tan(source);
+    let cone_hits = near_cone_hits(position, direction, distance, tan_s, near, lights);
+    if !fight && cone_hits == 0u {
         return 1.0;
     }
+    let room_doors_only = fight && cone_hits == 0u;
+    let opaque_room_doors = room_doors_only && near.owner == NO_OWNER;
+    let base_mask = select(0u, RAY_CHARS, (cone_hits & 1u) != 0u)
+        | select(0u, RAY_PROPS, (cone_hits & 2u) != 0u)
+        | select(0u, RAY_ROOM_DOORS, fight);
     let noise = ray_noise();
     let side = normalize(select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(direction.x) > 0.9));
     let across = normalize(cross(direction, side));
@@ -1706,14 +1785,14 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
     for (var s = 0u; s < 2u; s++) {
         let r = select(vec2<f32>(noise.x, noise.y), vec2<f32>(1.0 - noise.x, fract(noise.y + 0.5)), s == 1u);
         let turn = 6.2831853 * r.y;
-        let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan(source));
+        let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan_s);
         let way = direction + offset;
         let length_of_way = max(length(way), 1e-6);
         var toward = way / length_of_way;
         var reach = min(distance * length_of_way, RAY_REACH);
         var origin = position;
         var start = RAY_START;
-        var mask = RAY_CASTERS;
+        let mask = base_mask;
         if fight {
             // The point of the source this sample's ray goes to, seen from the
             // lifted start.
@@ -1725,11 +1804,17 @@ fn ray_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, 
             toward = path / max(path_length, 1e-4);
             reach = path_length - RAY_LIFT;
             start = select(RAY_START, RAY_LIFT, dot(normal, normal) < 1e-8);
-            mask = RAY_WALLS;
             if reach <= start {
                 vis_sum = vis_sum + 1.0;
                 continue;
             }
+        }
+        if opaque_room_doors {
+            rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_ROOM_DOORS, start, reach, origin, toward));
+            _ = rayQueryProceed(&query);
+            let hit = rayQueryGetCommittedIntersection(&query);
+            vis_sum = vis_sum + select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
+            continue;
         }
         var soft_block = 0.0;
         rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, start, reach, origin, toward));
@@ -1913,6 +1998,40 @@ fn pbr_specular_scale() -> f32 {
 fn ao_strength_scale() -> f32 {
     let raw = (lights.visual_scales >> 16u) & 0xffffu;
     return select(f32(raw - 1u) * 0.001, 1.0, raw == 0u);
+}
+
+fn dark_room_light() -> f32 {
+    return max(lights.sun_color.w, 0.0);
+}
+
+// Smoothly lifts very dark and unlit indirect lighting in linear space when the
+// player raises `display.dark_room_light` (`0.0` = off, `1.0` = 100%). Bright
+// lit areas are untouched, and subtle hemisphere + AO modulation preserves 3D
+// form inside otherwise pitch-black rooms.
+fn apply_dark_room_lift(
+    lin: vec3<f32>,
+    normal: vec3<f32>,
+    has_normal: bool,
+    ao_lin: vec3<f32>,
+) -> vec3<f32> {
+    let lift = dark_room_light();
+    if lift <= 0.001 {
+        return lin;
+    }
+    let hemi = select(0.84, 0.72 + 0.28 * clamp(normal.y * 0.5 + 0.5, 0.0, 1.0), has_normal);
+    let ao_mod = mix(vec3<f32>(1.0), clamp(ao_lin, vec3<f32>(0.25), vec3<f32>(1.0)), 0.65);
+    let amb_lin = decode_22(params.world_ambient.rgb);
+    let amb_luma = dot(amb_lin, LUMA);
+    let tint = select(
+        vec3<f32>(1.0),
+        mix(vec3<f32>(1.0), clamp(amb_lin / max(amb_luma, 0.02), vec3<f32>(0.75), vec3<f32>(1.25)), 0.30),
+        amb_luma > 0.008,
+    );
+    let fill = vec3<f32>(0.10 * lift) * tint * hemi * ao_mod;
+    let cur_luma = dot(lin, LUMA);
+    let target_luma = dot(fill, LUMA);
+    let dark_w = 1.0 - smoothstep(0.0, max(target_luma * 3.0, 0.08), cur_luma);
+    return lin + fill * dark_w;
 }
 
 fn room_light_kept(open: f32, base: vec3<f32>) -> vec3<f32> {
@@ -2310,15 +2429,25 @@ fn fight_light(light: GpuLight, position: vec3<f32>, normal: vec3<f32>, has_norm
     return light.color_multiplier.rgb * (light.color_multiplier.w * fight_falloff(distance, radius) * facing * cone);
 }
 
-// Where the grid's cells start (words, `fitted_lights::CELLS_AT`), and the
-// strongest colour a list holds (`fitted_lights::COLOUR_MOST`).
-const FITTED_CELLS: u32 = 520u;
+// Where each room's set `b` direct-light receiving scale starts (`fitted_lights::SCALES_AT`),
+// where the grid's cells start (`fitted_lights::CELLS_AT`), and the strongest colour a list holds.
+const FITTED_SCALES: u32 = 520u;
+const FITTED_CELLS: u32 = 648u;
 const FITTED_COLOUR_MOST: f32 = 4.0;
 
 @if(FITTED_LIGHTS) {
 // A word of the fitted lights' grid.
 fn fitted_word(at: u32) -> u32 {
     return fitted[at / 4u][at % 4u];
+}
+
+// The receiving room's calibrated set `b` direct-light scale (`0.5..=6.0`, default 1.0).
+fn fitted_room_scale(room: u32) -> f32 {
+    if room >= VIS_ROOMS || arrayLength(&fitted) <= (FITTED_SCALES + VIS_ROOMS) / 4u {
+        return 1.0;
+    }
+    let s = bitcast<f32>(fitted_word(FITTED_SCALES + room));
+    return select(1.0, s, s > 1e-4 && s < 64.0);
 }
 }
 
@@ -2527,7 +2656,9 @@ fn fitted_visibility(position: vec3<f32>, surface_normal: vec3<f32>, direction: 
     // query declared in a nested block.
     var query: ray_query;
     if shadows.rays != 0u {
-        if !block_rooms && near.count == 0u && near.boxes == 0u {
+        let tan_s = tan(source);
+        let cone_hits = near_cone_hits(position, direction, distance, tan_s, near, 0u);
+        if !block_rooms && cone_hits == 0u {
             return 1.0;
         }
         let noise = ray_noise();
@@ -2539,18 +2670,29 @@ fn fitted_visibility(position: vec3<f32>, surface_normal: vec3<f32>, direction: 
         if block_rooms && trimmed * 1.05 <= RAY_START {
             return 1.0;
         }
-        let mask = select(RAY_CASTERS, RAY_WALLS, block_rooms);
+        let room_doors_only = block_rooms && cone_hits == 0u;
+        let opaque_room_doors = room_doors_only && near.owner == NO_OWNER;
+        let mask = select(0u, RAY_CHARS, (cone_hits & 1u) != 0u)
+            | select(0u, RAY_PROPS, (cone_hits & 2u) != 0u)
+            | select(0u, RAY_ROOM_DOORS, block_rooms);
         var vis_sum = 0.0;
         for (var s = 0u; s < 2u; s++) {
             let r = select(vec2<f32>(noise.x, noise.y), vec2<f32>(1.0 - noise.x, fract(noise.y + 0.5)), s == 1u);
             let turn = 6.2831853 * r.y;
-            let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan(source));
+            let offset = (across * cos(turn) + up * sin(turn)) * (sqrt(r.x) * tan_s);
             let way = direction + offset;
             let length_of_way = max(length(way), 1e-6);
             let toward = way / length_of_way;
             let reach = min(trimmed * length_of_way, RAY_REACH);
             if block_rooms && reach <= RAY_START {
                 vis_sum = vis_sum + 1.0;
+                continue;
+            }
+            if opaque_room_doors {
+                rayQueryInitialize(&query, scene_rays, RayDesc(RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_ROOM_DOORS, RAY_START, reach, origin, toward));
+                _ = rayQueryProceed(&query);
+                let hit = rayQueryGetCommittedIntersection(&query);
+                vis_sum = vis_sum + select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
                 continue;
             }
             var soft_block = 0.0;
@@ -2797,6 +2939,188 @@ fn fight_reaches(light: GpuLight, room: u32) -> bool {
     }
 }
     return reaches_room(light, room);
+}
+
+// At most this many combat lights trace shadows at a single pixel. Any weaker
+// combat lights beyond the brightest six still contribute unshadowed so
+// heavy firefights keep a bounded shadow-ray budget.
+const MAX_COMBAT_SHADOW_LIGHTS: u32 = 6u;
+
+// Fused diffuse and specular combat lighting evaluated with one visibility
+// query per light.
+struct CombatResult {
+    lit: vec3<f32>,
+    spec: vec3<f32>,
+}
+
+// Selects up to `MAX_COMBAT_SHADOW_LIGHTS` highest-contribution combat lights
+// from `mask` at `position`. When `mask` already has at most six bits set, it
+// returns `mask` directly with no extra pass.
+fn combat_shadow_mask(
+    mask: u32,
+    position: vec3<f32>,
+    room: u32,
+    is_room: bool,
+    static_only: bool,
+) -> u32 {
+    if countOneBits(mask) <= MAX_COMBAT_SHADOW_LIGHTS {
+        return mask;
+    }
+    var top_idx = array<u32, 6>(0u, 0u, 0u, 0u, 0u, 0u);
+    var top_score = array<f32, 6>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var count = 0u;
+    var rem = mask;
+    while rem != 0u {
+        let i = countTrailingZeros(rem);
+        rem = rem & (rem - 1u);
+        let light = light_at(i);
+        if is_room && !fight_reaches(light, room) {
+            continue;
+        }
+        if static_only && light.kind.y != LIGHT_DYNAMIC_TYPE_ALL {
+            continue;
+        }
+        let radius = light.position_radius.w;
+        let to_light = fight_point(light, position) - position;
+        let dist2 = dot(to_light, to_light);
+        if dist2 >= radius * radius {
+            continue;
+        }
+        let score = max3(light.color_multiplier.rgb) * light.color_multiplier.w * fight_falloff(sqrt(dist2), radius);
+        if score <= FAINT {
+            continue;
+        }
+        if count < MAX_COMBAT_SHADOW_LIGHTS {
+            top_idx[count] = i;
+            top_score[count] = score;
+            count = count + 1u;
+        } else {
+            var min_k = 0u;
+            var min_s = top_score[0];
+            for (var k = 1u; k < MAX_COMBAT_SHADOW_LIGHTS; k++) {
+                if top_score[k] < min_s {
+                    min_s = top_score[k];
+                    min_k = k;
+                }
+            }
+            if score > min_s {
+                top_idx[min_k] = i;
+                top_score[min_k] = score;
+            }
+        }
+    }
+    var chosen = 0u;
+    for (var k = 0u; k < count; k++) {
+        chosen = chosen | (1u << top_idx[k]);
+    }
+    return chosen;
+}
+
+// Evaluates combat diffuse and specular highlights together in one pass over
+// the active combat lights, sharing one shadow visibility query per light and
+// lifting shadow rays along `geom_normal`.
+fn combat_lights_fused(
+    position: vec3<f32>,
+    diff_normal: vec3<f32>,
+    geom_normal: vec3<f32>,
+    shade_normal: vec3<f32>,
+    has_normal: bool,
+    view_dir: vec3<f32>,
+    pbr_on: bool,
+    roughness: f32,
+    f0: vec3<f32>,
+    legacy_shiny: f32,
+    want_spec: bool,
+    room: u32,
+    is_room: bool,
+    static_only: bool,
+    near: Near,
+    frag_xy: vec2<f32>,
+) -> CombatResult {
+    var mask = 0u;
+@if(TILED_LIGHTS) {
+    mask = tile_combat_mask(frag_xy);
+} @else {
+    let cc = combat_light_count();
+    for (var i = 0u; i < cc; i++) {
+        if light_at(i).kind.z == LIGHT_COMBAT {
+            mask = mask | (1u << i);
+        }
+    }
+}
+    if mask == 0u {
+        return CombatResult(vec3<f32>(0.0), vec3<f32>(0.0));
+    }
+    let surface_normal = select(vec3<f32>(0.0), geom_normal, has_normal);
+    let spec_n = select(geom_normal, shade_normal, pbr_on);
+    let mirrored = select(vec3<f32>(0.0, 1.0, 0.0), reflect(-view_dir, spec_n), want_spec);
+    let shadow_mask = combat_shadow_mask(mask, position, room, is_room, static_only);
+    var lit_sum = vec3<f32>(0.0);
+    var spec_sum = vec3<f32>(0.0);
+    while mask != 0u {
+        let i = countTrailingZeros(mask);
+        mask = mask & (mask - 1u);
+        let light = light_at(i);
+        if is_room && !fight_reaches(light, room) {
+            continue;
+        }
+        if static_only && light.kind.y != LIGHT_DYNAMIC_TYPE_ALL {
+            continue;
+        }
+        let lit_raw = fight_light(light, position, diff_normal, has_normal);
+        let has_diff = max3(lit_raw) > FAINT;
+        var spec_add = vec3<f32>(0.0);
+        var has_spec = false;
+        if want_spec {
+            let radius = light.position_radius.w;
+            let to_hl = highlight_point(light, position, mirrored) - position;
+            let dist2 = dot(to_hl, to_hl);
+            if dist2 < radius * radius {
+                if pbr_on {
+                    if dot(shade_normal, to_hl) > 0.0 {
+                        let inv_d = inverseSqrt(max(dist2, 1e-8));
+                        let dist = dist2 * inv_d;
+                        let spec = ggx_spec(shade_normal, view_dir, to_hl * inv_d, roughness, f0);
+                        let strength = light.color_multiplier.w * fight_falloff(dist, radius);
+                        if max3(spec) * strength > FAINT {
+                            spec_add = decode(light.color_multiplier.rgb) * spec * (strength * 2.2);
+                            has_spec = true;
+                        }
+                    }
+                } else {
+                    let dist = sqrt(dist2);
+                    let halfway = safe_normalize(to_hl / max(dist, 1e-4) + view_dir, geom_normal);
+                    let shine = pow(max(dot(geom_normal, halfway), 0.0), HIGHLIGHT_POWER);
+                    let strength = light.color_multiplier.w * fight_falloff(dist, radius) * shine;
+                    if strength > FAINT {
+                        spec_add = decode(light.color_multiplier.rgb) * (strength * HIGHLIGHT_GAIN * legacy_shiny);
+                        has_spec = true;
+                    }
+                }
+            }
+        }
+        if !has_diff && !has_spec {
+            continue;
+        }
+        var vis = 1.0;
+@if(!TRANSPARENT_SURFACE) {
+        if (shadow_mask & (1u << i)) != 0u {
+            vis = light_visibility(i, light, position, surface_normal, near);
+        }
+}
+        if has_diff {
+            let colour = select(
+                select(params.diffuse.rgb, params.ambient.rgb, light.kind.x != 0u),
+                vec3<f32>(1.0),
+                is_room,
+            );
+            lit_sum = lit_sum + lit_raw * colour * vis;
+        }
+        if has_spec {
+            spec_sum = spec_sum + spec_add * vis;
+        }
+    }
+    return CombatResult(lit_sum, spec_sum);
 }
 
 // What a fight's lights add to the surface at `position` of room `room`,
@@ -4458,7 +4782,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     if is_linear_lm {
         // `.klm` stores true linear HDR radiance; apply AO linearly and keep HDR > 1.0 in `baked_linear_hdr`.
         let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
-        let lin = max(lightmap, vec3<f32>(0.0)) * ao_lin * select(dimmed, 1.0, baked_room) * dir_mod;
+        var lin = max(lightmap, vec3<f32>(0.0)) * ao_lin * select(dimmed, 1.0, baked_room) * dir_mod;
+        if enhanced && (params.flags & (OPAQUE_WATER | WATER | SHORE_WATER | ON_TOP)) == 0u {
+            lin = apply_dark_room_lift(lin, geom_normal, raw_has_normal, ao_lin);
+        }
         baked_linear_hdr = max(lin - vec3<f32>(1.0), vec3<f32>(0.0));
         baked = encode_22(min(lin, vec3<f32>(1.0)));
     } else {
@@ -4486,6 +4813,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 }
         baked = lm_rgb * mix(vec3<f32>(1.0), room_kept, LIGHTMAP_OCCLUDED)
             * select(dimmed, BAKED_GAIN, baked_room);
+        if enhanced && (params.flags & (OPAQUE_WATER | WATER | SHORE_WATER | ON_TOP)) == 0u && dark_room_light() > 0.001 {
+            let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+            let lifted = apply_dark_room_lift(decode_22(baked), geom_normal, raw_has_normal, ao_lin);
+            baked = encode_22(min(lifted, vec3<f32>(1.0)));
+        }
     }
 } @else {
     let baked_room = false;
@@ -4523,9 +4855,14 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         // one that `DARK_UNLIT` marks keeps `BAKED_UNLIT_LIGHT`.
         // Its bright texels, a strip's tubes, keep full light.
         let dark_kept = mix(BAKED_UNLIT_LIGHT, 1.0, smoothstep(0.6, 0.9, max3(texel.rgb)));
-        let unlit_kept = select(dimmed, dark_kept,
-            baked_trial && (params.flags & DARK_UNLIT) != 0u);
-        lighting = min(vec3<f32>(1.0), dull_glow + vec3<f32>(unlit_kept));
+        var unlit_kept = vec3<f32>(select(dimmed, dark_kept,
+            baked_trial && (params.flags & DARK_UNLIT) != 0u));
+        if enhanced && (params.flags & (OPAQUE_WATER | WATER | SHORE_WATER | ON_TOP)) == 0u && dark_room_light() > 0.001 {
+            let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+            let lifted = apply_dark_room_lift(decode_22(unlit_kept), geom_normal, raw_has_normal, ao_lin);
+            unlit_kept = encode_22(min(lifted, vec3<f32>(1.0)));
+        }
+        lighting = min(vec3<f32>(1.0), dull_glow + unlit_kept);
     }
     // The characters whose shadows may fall on this fragment.
 @if(SHADOWED_SURFACE) {
@@ -4537,6 +4874,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     // It is added to the finished colour as linear light (below). Under
     // Classic lighting it stays at nothing.
     var fight_added = vec3<f32>(0.0);
+    var fused_fight_spec = vec3<f32>(0.0);
+    let legacy_fight_shiny = select(0.0, 1.0 - texel.a, !pbr_on && (params.flags & ENVMAP) != 0u);
+    let want_fight_spec = enhanced
+        && (params.flags & (WATER | OPAQUE_WATER)) == 0u
+        && raw_has_normal
+        && (pbr_on || legacy_fight_shiny > 0.0);
     var baked_over = vec3<f32>(0.0);
     var hybrid_over = vec3<f32>(0.0);
     // How much of a room's baked light the characters' and placeables'
@@ -4606,17 +4949,36 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         } else if vertex_lit {
 @if(VERTEX_COLORS) {
             ambient_sum = in.color.rgb * mix(vec3<f32>(1.0), room_kept, LIGHTMAP_OCCLUDED);
+            if enhanced && dark_room_light() > 0.001 {
+                let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+                let lifted = apply_dark_room_lift(decode_22(ambient_sum), normal, has_normal, ao_lin);
+                ambient_sum = encode_22(min(lifted, vec3<f32>(1.0)));
+            }
 }
             from_probes = true;
         } else if hybrid_probe {
             let probe_n = select(vec3<f32>(0.0), normal, has_normal);
             indirect_raw = probe_indirect_linear(owner, probe_n);
+@if(RAY_QUERIES) {
+            if linear_output
+                && (lights.enhanced & RT_DIRECT_BIT) != 0u
+                && (lights.enhanced & RT_GI_BIT) != 0u
+                && (ddgi.header.near_origin_flags.w & 1) != 0
+            {
+                let char_ddgi = ddgi_sample(in.world_position.xyz, select(vec3<f32>(0.0, 1.0, 0.0), normal, has_normal), view_dir, false);
+                let gi_strength = ddgi.header.bounce_params.z;
+                indirect_raw = mix(indirect_raw * gi_strength, char_ddgi.rgb, char_ddgi.w);
+            }
+}
             if probe_list.sun_way.w > 0.5 {
                 let hemi = select(0.75, 0.55 + 0.45 * clamp(normal.y * 0.5 + 0.5, 0.0, 1.0), has_normal);
                 let sky_floor = max(decode_22(params.world_ambient.rgb), decode_22(params.fog_color.rgb) * 0.35);
                 indirect_raw = max(indirect_raw, sky_floor * (0.45 * hemi));
             }
             hybrid_ao = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+            if dark_room_light() > 0.001 {
+                indirect_raw = apply_dark_room_lift(indirect_raw, normal, has_normal, hybrid_ao);
+            }
             indirect_lin = indirect_raw * ambient_colour * hybrid_ao;
             from_probes = true;
             if probe_list.mode == 1u {
@@ -4642,6 +5004,23 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                         probe_only = vec4<f32>(probed.rgb, 1.0);
                     }
                 }
+            }
+@if(RAY_QUERIES) {
+            if linear_output
+                && (lights.enhanced & RT_DIRECT_BIT) != 0u
+                && (lights.enhanced & RT_GI_BIT) != 0u
+                && (ddgi.header.near_origin_flags.w & 1) != 0
+            {
+                let char_ddgi = ddgi_sample(in.world_position.xyz, select(vec3<f32>(0.0, 1.0, 0.0), normal, has_normal), view_dir, false);
+                let gi_strength = ddgi.header.bounce_params.z;
+                let amb_lin = mix(decode_22(area_ambient) * gi_strength, char_ddgi.rgb, char_ddgi.w);
+                area_ambient = encode_22(min(amb_lin, vec3<f32>(1.0)));
+            }
+}
+            if enhanced && dark_room_light() > 0.001 {
+                let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+                let lifted = apply_dark_room_lift(decode_22(area_ambient), normal, has_normal, ao_lin);
+                area_ambient = encode_22(min(lifted, vec3<f32>(1.0)));
             }
             ambient_sum = ambient_sum + ambient_colour * area_ambient * room_kept;
         }
@@ -4685,46 +5064,29 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         // A room's mesh without a lightmap is lit here too, and takes a
         // fight's lights the way the rest of its room does (below).
         let room = (params.flags & ROOM) != 0u;
-@if(TILED_LIGHTS) {
         if !room {
-            var cmask = tile_combat_mask(in.position.xy);
-            if is_static && !enhanced_room_foliage {
-                // Static non-foliage meshes take only LIGHT_DYNAMIC_TYPE_ALL lights.
-                // Filter inline on the small tiled combat set.
-                while cmask != 0u {
-                    let i = countTrailingZeros(cmask);
-                    cmask = cmask & (cmask - 1u);
-                    let light = light_at(i);
-                    if light.kind.y != LIGHT_DYNAMIC_TYPE_ALL {
-                        continue;
-                    }
-                    let colour = select(params.diffuse.rgb, params.ambient.rgb, light.kind.x != 0u);
-                    let lit = fight_light(light, position, fight_normal, has_normal);
-                    if max3(lit) > FAINT {
-@if(TRANSPARENT_SURFACE) {
-                        fight = fight + lit * colour;
-} @else {
-                        fight = fight + lit * colour * light_visibility(i, light, position, surface_normal, near);
-}
-                    }
-                }
-            } else {
-                while cmask != 0u {
-                    let i = countTrailingZeros(cmask);
-                    cmask = cmask & (cmask - 1u);
-                    let light = light_at(i);
-                    let colour = select(params.diffuse.rgb, params.ambient.rgb, light.kind.x != 0u);
-                    let lit = fight_light(light, position, fight_normal, has_normal);
-                    if max3(lit) > FAINT {
-@if(TRANSPARENT_SURFACE) {
-                        fight = fight + lit * colour;
-} @else {
-                        fight = fight + lit * colour * light_visibility(i, light, position, surface_normal, near);
-}
-                    }
-                }
-            }
+            let res = combat_lights_fused(
+                position,
+                fight_normal,
+                geom_normal,
+                shade_normal,
+                has_normal,
+                view_dir,
+                pbr_on,
+                pbr.roughness,
+                pbr.f0,
+                legacy_fight_shiny,
+                want_fight_spec,
+                VIS_ROOMS,
+                false,
+                is_static && !enhanced_room_foliage,
+                near,
+                in.position.xy,
+            );
+            fight = res.lit;
+            fused_fight_spec = res.spec;
         }
+@if(TILED_LIGHTS) {
         let skip_non_combat = hybrid_probe
             || (vertex_lit && (params.flags & VERTEX_LIGHT_ALONE) != 0u)
             || (probed_bake && probe_list.lamps_off != 0u);
@@ -4773,26 +5135,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 } @else {
         for (var i = 0u; i < light_count(); i++) {
             let light = light_at(i);
-            if room && light.kind.z == LIGHT_COMBAT {
+            if light.kind.z == LIGHT_COMBAT {
                 continue;
             }
             // A static mesh takes only the lights meant for everything,
             // except un-lightmapped outdoor room foliage under Enhanced lighting.
             if is_static && !enhanced_room_foliage && light.kind.y != LIGHT_DYNAMIC_TYPE_ALL {
-                continue;
-            }
-            // A fight's light lights a character the way it lights the floor
-            // under it. It is measured from each fragment by the same curve.
-            if light.kind.z == LIGHT_COMBAT {
-                let colour = select(params.diffuse.rgb, params.ambient.rgb, light.kind.x != 0u);
-                let lit = fight_light(light, position, fight_normal, has_normal);
-                if max3(lit) > FAINT {
-@if(TRANSPARENT_SURFACE) {
-                    fight = fight + lit * colour;
-} @else {
-                    fight = fight + lit * colour * light_visibility(i, light, position, surface_normal, near);
-}
-                }
                 continue;
             }
             if hybrid_probe {
@@ -4840,10 +5188,19 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 @if(FITTED_LIGHTS) {
         // The area's light fittings light it as they light the rooms (only under fitted-light trials).
         if trial && !probed_bake {
+            var char_gain = 1.0;
+            if (lights.enhanced & RT_DIRECT_BIT) != 0u {
+                let char_room = select(
+                    mesh_room(in.instance_index),
+                    min(u32(probe_hybrid_meta(owner).w + 0.5), VIS_ROOMS),
+                    (params.flags & PROBED) != 0u,
+                );
+                char_gain = fitted_room_scale(char_room);
+            }
             let fitted_res = fitted_lights(position, fight_normal, fight_normal, surface_normal, has_normal, VIS_ROOMS, no_casters(), 1.0, 1.0, COMBAT_WRAP, false, pbr_on && has_normal, true, view_dir, pbr.roughness, pbr.f0);
-            fight = fight + fitted_res.lit * params.diffuse.rgb;
+            fight = fight + fitted_res.lit * (params.diffuse.rgb * char_gain);
             if pbr_on {
-                pbr_spec = pbr_spec + fitted_res.spec;
+                pbr_spec = pbr_spec + fitted_res.spec * char_gain;
             }
         }
 }
@@ -5026,9 +5383,28 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 @if(!TRANSPARENT_SURFACE) {
     if (params.flags & ROOM) != 0u {
         let room = mesh_room(in.instance_index);
-        let combat_n = select(in.world_normal, shade_normal, pbr_on && raw_has_normal);
-        var fight = combat_lights(in.world_position.xyz, combat_n, room, near, in.position.xy);
         let has_normal = raw_has_normal;
+        let combat_n = select(vec3<f32>(0.0, 0.0, 1.0), select(geom_normal, shade_normal, pbr_on), has_normal);
+        let combat_res = combat_lights_fused(
+            in.world_position.xyz,
+            combat_n,
+            geom_normal,
+            shade_normal,
+            has_normal,
+            view_dir,
+            pbr_on,
+            pbr.roughness,
+            pbr.f0,
+            legacy_fight_shiny,
+            want_fight_spec,
+            room,
+            true,
+            false,
+            near,
+            in.position.xy,
+        );
+        var fight = combat_res.lit;
+        fused_fight_spec = combat_res.spec;
         let fitted_normal = select(vec3<f32>(0.0, 0.0, 1.0), geom_normal, has_normal);
         let spec_normal = select(fitted_normal, shade_normal, pbr_on && has_normal);
         // A room's surface with a baked lightmap holds the fitted lights'
@@ -5127,22 +5503,16 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     }
 }
 @if(ENHANCED_LIGHTING) {
-@if(!RAY_QUERIES) {
-    // Compute combat specular highlights while `near` is still live so the
-    // 14-register `Near` struct can die before envmap, water, and contact shadows.
-    var pre_fight_spec = vec3<f32>(0.0);
-    if enhanced && lights.combat_count != 0u && (params.flags & (WATER | OPAQUE_WATER)) == 0u
-        && ((params.flags & ROOM) != 0u || (params.flags & UNLIT) == 0u)
-    {
+@if(TRANSPARENT_SURFACE) {
+    // Transparent room surfaces skip the opaque combat loop above, so compute
+    // their combat specular here before `near` goes out of scope.
+    var pre_fight_spec = fused_fight_spec;
+    if (params.flags & ROOM) != 0u && want_fight_spec && lights.combat_count != 0u {
+        let room = mesh_room(in.instance_index);
         if pbr_on {
-            let room = mesh_room(in.instance_index);
-            pre_fight_spec = fight_highlights_pbr(in.world_position.xyz, shade_normal, geom_normal, view_dir, pbr.roughness, pbr.f0, room, near, in.position.xy) * pbr_specular_scale();
+            pre_fight_spec = fight_highlights_pbr(in.world_position.xyz, shade_normal, geom_normal, view_dir, pbr.roughness, pbr.f0, room, near, in.position.xy);
         } else {
-            let shiny = 1.0 - texel.a;
-            if (params.flags & ENVMAP) != 0u && shiny > 0.0 {
-                let room = mesh_room(in.instance_index);
-                pre_fight_spec = fight_highlights(in.world_position.xyz, in.world_normal, room, near, in.position.xy) * shiny;
-            }
+            pre_fight_spec = fight_highlights(in.world_position.xyz, in.world_normal, room, near, in.position.xy) * legacy_fight_shiny;
         }
     }
 }
@@ -5374,52 +5744,66 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             && (params.flags & PROBED) == 0u;
         if rt_direct_on {
             rt_handled = true;
-            let rt_di = rt_direct_sample(in.position.xy, view_distance(in.position.z));
-            if (rt_direct.header.dims_flags.z & 4u) != 0u {
-                return vec4<f32>(sanitize_hdr(rt_di.irrad), 1.0);
-            }
-            var rt_irrad = rt_di.irrad;
-            var rt_dom = rt_di.dom_packed;
+            let room = mesh_room(in.instance_index);
+            var room_gain = 1.0;
+@if(FITTED_LIGHTS) {
+            room_gain = fitted_room_scale(room);
+}
+            let rt_di = rt_direct_sample(in.position.xy, view_distance(in.position.z), geom_normal, raw_has_normal);
+            var rt_fitted = rt_di.irrad * room_gain;
+            var rt_dom = rt_di.dom_packed * room_gain;
             var rt_sun1_vis = rt_di.sun1_vis;
+            var rt_sun2_vis = rt_di.sun2_vis;
+            var c1_vis = 1.0;
             var c2_vis = 1.0;
             if rt_di.weight < 0.05 {
-                rt_irrad = vec3<f32>(0.0);
+                rt_fitted = vec3<f32>(0.0);
                 rt_dom = vec3<f32>(0.0);
 @if(FITTED_LIGHTS) {
-                let fb_room = mesh_room(in.instance_index);
-                let fb_res = fitted_lights(in.world_position.xyz, geom_normal, geom_normal, geom_normal, raw_has_normal, fb_room, near, 1.0, 1.0, 0.0, true, false, true, view_dir, pbr.roughness, pbr.f0);
-                rt_irrad = rt_irrad + fb_res.lit;
+                let fb_res = fitted_lights(in.world_position.xyz, geom_normal, geom_normal, geom_normal, raw_has_normal, room, near, 1.0, 1.0, 0.0, true, false, true, view_dir, pbr.roughness, pbr.f0);
+                rt_fitted = fb_res.lit * room_gain;
 }
-                if probe_list.sun_way.w > 0.5 {
-                    let s1_n = max(dot(geom_normal, probe_list.sun_way.xyz), 0.0);
-                    rt_irrad = rt_irrad + probe_list.sun_colour.rgb * s1_n;
-                    rt_dom = rt_dom + probe_list.sun_way.xyz * (dot(probe_list.sun_colour.rgb, LUMA) * s1_n);
-                }
-                if probe_list.sun2_way.w > 0.5 {
-                    let s2_n = max(dot(geom_normal, probe_list.sun2_way.xyz), 0.0);
-                    rt_irrad = rt_irrad + probe_list.sun2_colour.rgb * s2_n;
-                }
                 rt_sun1_vis = 1.0;
+                rt_sun2_vis = 1.0;
             }
+            var rt_sun_irrad = vec3<f32>(0.0);
+            if probe_list.sun_way.w > 0.5 && raw_has_normal {
+                let s1_face = max(0.0, dot(geom_normal, probe_list.sun_way.xyz));
+                if s1_face > 0.0 && rt_sun1_vis > 0.01 {
 @if(FITTED_LIGHTS) {
-            if near.count != 0u && raw_has_normal {
-                if probe_list.sun_way.w > 0.5 && rt_sun1_vis > 0.01 {
-                    let s1_face = max(0.0, dot(geom_normal, probe_list.sun_way.xyz));
-                    if s1_face > 0.0 {
-                        let c1_vis = fitted_visibility(in.world_position.xyz, geom_normal, probe_list.sun_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
-                        rt_irrad = max(rt_irrad - probe_list.sun_colour.rgb * (s1_face * rt_sun1_vis * (1.0 - c1_vis)), vec3<f32>(0.0));
-                        rt_sun1_vis = rt_sun1_vis * c1_vis;
+                    if near.count != 0u {
+                        c1_vis = fitted_visibility(in.world_position.xyz, geom_normal, probe_list.sun_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
                     }
-                }
-                if probe_list.sun2_way.w > 0.5 {
-                    let s2_face = max(0.0, dot(geom_normal, probe_list.sun2_way.xyz));
-                    if s2_face > 0.0 {
-                        c2_vis = fitted_visibility(in.world_position.xyz, geom_normal, probe_list.sun2_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
-                        rt_irrad = max(rt_irrad - probe_list.sun2_colour.rgb * (s2_face * (1.0 - c2_vis)), vec3<f32>(0.0));
-                    }
+}
+                    rt_sun1_vis = rt_sun1_vis * c1_vis;
+                    let s1_col = probe_list.sun_colour.rgb * (s1_face * rt_sun1_vis);
+                    rt_sun_irrad = rt_sun_irrad + s1_col;
+                    rt_dom = rt_dom + probe_list.sun_way.xyz * dot(s1_col, LUMA);
+                } else {
+                    rt_sun1_vis = 0.0;
                 }
             }
+            if probe_list.sun2_way.w > 0.5 && raw_has_normal {
+                let s2_face = max(0.0, dot(geom_normal, probe_list.sun2_way.xyz));
+                if s2_face > 0.0 && rt_sun2_vis > 0.01 {
+@if(FITTED_LIGHTS) {
+                    if near.count != 0u {
+                        c2_vis = fitted_visibility(in.world_position.xyz, geom_normal, probe_list.sun2_way.xyz, 20.0, SUN_RAY_SOURCE, characters_only(near), false);
+                    }
 }
+                    rt_sun2_vis = rt_sun2_vis * c2_vis;
+                    let s2_col = probe_list.sun2_colour.rgb * (s2_face * rt_sun2_vis);
+                    rt_sun_irrad = rt_sun_irrad + s2_col;
+                    rt_dom = rt_dom + probe_list.sun2_way.xyz * dot(s2_col, LUMA);
+                } else {
+                    rt_sun2_vis = 0.0;
+                }
+            }
+            let rt_irrad = rt_fitted + rt_sun_irrad;
+            let rt_dbg = (rt_direct.header.dims_flags.z >> 2u) & 7u;
+            if rt_dbg == 1u {
+                return vec4<f32>(sanitize_hdr(rt_irrad), 1.0);
+            }
             var rt_dir_mod = 1.0;
             let rt_dom_len = length(rt_dom);
             if pbr_on && raw_has_normal && rt_dom_len > 0.01 {
@@ -5428,19 +5812,37 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 let s_ndotl = max(dot(shade_normal, d_dir), 0.0);
                 rt_dir_mod = clamp(s_ndotl / g_ndotl, 0.35, 1.85);
             }
+            let rt_gi_on = (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 1) != 0;
             var ddgi_res = vec4<f32>(0.0);
-            if (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 1) != 0 {
+            if rt_gi_on {
                 ddgi_res = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, false);
             }
             let gi_cov = ddgi_res.w;
+            let ao_full = decode_22(room_kept);
             let base_indirect = decode_22(lighting) * 0.48;
-            let ddgi_lit = max(ddgi_res.rgb * decode_22(room_kept), base_indirect * 0.55);
-            let gi_lin = mix(base_indirect, ddgi_lit, gi_cov);
+            var gi_lin: vec3<f32>;
+            if rt_gi_on {
+                let gi_strength = ddgi.header.bounce_params.z;
+                let fallback_indirect = base_indirect * gi_strength;
+                let ddgi_lit = ddgi_res.rgb * ao_full;
+                gi_lin = mix(fallback_indirect, ddgi_lit, gi_cov);
+            } else {
+                gi_lin = base_indirect;
+            }
+            let base_lin = decode_22(base.rgb) * diffuse_scale;
+            if rt_dbg == 2u {
+                return vec4<f32>(sanitize_hdr(base_lin * (rt_irrad * rt_dir_mod * contact_vis)), 1.0);
+            }
+            if rt_dbg == 3u {
+                return vec4<f32>(sanitize_hdr(base_lin * gi_lin), 1.0);
+            }
+            if rt_dbg == 4u {
+                return vec4<f32>(sanitize_hdr(base_lin * decode_22(self_lit)), 1.0);
+            }
 
             var rt_spec = vec3<f32>(0.0);
             if pbr_on && raw_has_normal {
-                let room = mesh_room(in.instance_index);
-                rt_spec = fight_highlights_pbr(in.world_position.xyz, shade_normal, geom_normal, view_dir, pbr.roughness, pbr.f0, room, near, in.position.xy);
+                rt_spec = fused_fight_spec;
                 if rt_dom_len > 0.01 {
                     let d_dir = rt_dom / rt_dom_len;
                     rt_spec = rt_spec + ggx_spec(shade_normal, view_dir, d_dir, pbr.roughness, pbr.f0) * (min(rt_dom_len, 4.0) * 0.45 * contact_vis);
@@ -5448,8 +5850,8 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 if probe_list.sun_way.w > 0.5 && rt_sun1_vis > 0.01 {
                     rt_spec = rt_spec + probe_list.sun_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun_way.xyz, pbr.roughness, pbr.f0) * (rt_sun1_vis * contact_vis);
                 }
-                if probe_list.sun2_way.w > 0.5 && c2_vis > 0.01 {
-                    rt_spec = rt_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (c2_vis * contact_vis);
+                if probe_list.sun2_way.w > 0.5 && rt_sun2_vis > 0.01 {
+                    rt_spec = rt_spec + probe_list.sun2_colour.rgb * ggx_spec(shade_normal, view_dir, probe_list.sun2_way.xyz, pbr.roughness, pbr.f0) * (rt_sun2_vis * contact_vis);
                 }
             }
             var rt_ibl = vec3<f32>(0.0);
@@ -5461,8 +5863,13 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
                 rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
             }
-            let rt_total_light = decode_22(self_lit) + rt_irrad * rt_dir_mod * contact_vis + gi_lin + decode_22(fight_added);
-            colour = decode_22(base.rgb) * rt_total_light * diffuse_scale + rt_spec * pbr_specular_scale() + rt_ibl;
+            var rt_lit = rt_irrad * rt_dir_mod * contact_vis + gi_lin;
+            if dark_room_light() > 0.001 {
+                let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
+                rt_lit = apply_dark_room_lift(rt_lit, geom_normal, raw_has_normal, ao_lin);
+            }
+            let rt_total_light = decode_22(self_lit) + rt_lit + decode_22(fight_added);
+            colour = base_lin * rt_total_light + rt_spec * pbr_specular_scale() + rt_ibl;
         } else if lit && linear_output && (lights.enhanced & RT_GI_BIT) != 0u && (ddgi.header.near_origin_flags.w & 33) == 33 {
             let dyn_gi = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, true);
             if max3(dyn_gi.rgb) > 1e-4 && dyn_gi.w > 1e-4 {
@@ -5472,24 +5879,16 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 }
         if !rt_handled {
             if lit {
-@if(RAY_QUERIES) {
+@if(TRANSPARENT_SURFACE) {
+                let fight_spec = pre_fight_spec;
+} @else {
+                let fight_spec = fused_fight_spec;
+}
                 if pbr_on {
-                    let room = mesh_room(in.instance_index);
-                    let fight_spec = fight_highlights_pbr(in.world_position.xyz, shade_normal, geom_normal, view_dir, pbr.roughness, pbr.f0, room, near, in.position.xy);
                     extra = extra + (fight_spec + pbr_spec) * pbr_specular_scale();
                 } else {
-                    let shiny = 1.0 - texel.a;
-                    if shiny > 0.0 && (params.flags & ENVMAP) != 0u {
-                        let room = mesh_room(in.instance_index);
-                        extra = extra + fight_highlights(in.world_position.xyz, in.world_normal, room, near, in.position.xy) * shiny;
-                    }
+                    extra = extra + fight_spec;
                 }
-} @else {
-                extra = extra + pre_fight_spec;
-                if pbr_on {
-                    extra = extra + pbr_spec * pbr_specular_scale();
-                }
-}
             }
             if linear_output {
                 colour = decode_22(colour) * diffuse_scale + extra;
@@ -5579,6 +5978,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                     let lip_band = (1.0 - smoothstep(0.02, 0.34, swash_depth)) * smoothstep(-0.14, 0.02, sdf.shore_dist - swash_reach_m);
 
                     var shore_out_lin = wet_sand_lin;
+                    var swash_lip_foam = 0.0;
                     if water_cover > 0.002 || lip_band > 0.002 {
                         let shore_w = water_modern_core(in, uv, dp1, dp2, duv1, duv2, true, lit_shore, true, true, sdf, true, warp_m);
                         let cam_dist_s = length(view.world_position - in.world_position.xyz);
@@ -5595,9 +5995,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                                 shore_w.rgb,
                                 smoothstep(0.45, 0.95, swash_depth),
                             );
-                            shore_out_lin = mix(wet_sand_lin, shallow_water_col, water_cover);
+                            let water_col = mix(shallow_water_col, shore_w.rgb, sea_tex_blend);
+                            shore_out_lin = mix(wet_sand_lin, water_col, water_cover);
+                            shore_out_lin = mix(shore_out_lin, shore_w.rgb, sea_tex_blend * smoothstep(0.0, 0.15, water_cover));
                         }
-                        var swash_lip_foam = 0.0;
                         if lip_band > 0.002 {
                             let cf_swash = sample_cellular_foam(in.world_position.xz, sdf.shore_dir, 0.80, globals.time, cam_dist_s);
                             swash_lip_foam = lip_band * smoothstep(0.18, 0.62, cf_swash.x * 0.68 + cf_swash.z * 0.45) * (0.55 + 0.45 * swash_up) * shore_active;
@@ -5605,7 +6006,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                         }
                         shore_foam = max(shore_w.foam * water_cover, swash_lip_foam);
                     }
+                    shore_edge_fade = shore_edge_fade * mix(1.0, max(water_cover, swash_lip_foam), sea_tex_blend);
                     colour = select(encode_22(clamp(shore_out_lin, vec3<f32>(0.0), vec3<f32>(1.0))), shore_out_lin, linear_output);
+                } else {
+                    // Pure-water shore overlays (e.g. Telos `TEL_sand02`) fade out inland over dry sand,
+                    // while Lehon's `LUN_sand02` sand pixels (`sea_tex_blend == 0`) remain untouched.
+                    shore_edge_fade = shore_edge_fade * (1.0 - sea_tex_blend);
                 }
             }
         }

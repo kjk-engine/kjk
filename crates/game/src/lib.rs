@@ -84,6 +84,7 @@ pub mod foot_plant_probes;
 mod force_fx;
 mod force_view;
 mod form_view;
+pub mod frame_gen;
 mod fsr_pass;
 mod fx_model;
 mod gait;
@@ -195,6 +196,8 @@ pub mod story_watch;
 
 #[cfg(feature = "probes")]
 pub mod held_probes;
+#[cfg(feature = "probes")]
+pub use loose_parts::probes as loose_turn_probes;
 pub mod particle_light;
 mod particle_surfaces;
 mod pass_times;

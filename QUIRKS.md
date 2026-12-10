@@ -2984,3 +2984,30 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   Undercity gate rescue in co-op). Verified by
   `kjk sim probes --only "drivers"` (`guest_private_scene_walks_and_resumes`)
   and `kjk sim probes --only "push"` (all 3 Q-0267 checks unchanged).
+
+### Q-0769 — `override/` sound replacers win over `streamsounds/` for `c_`/`p_`/`n_` sounds
+
+- Reference:  K1 (`CExoSoundInternal::PlayOneShotSoundAt`) and TSL
+  (`CExoSoundInternal::Play3DOneShotSound`).
+- Behaviour:  Both retail executables route 3D `PlaySound` one-shots whose
+  resref starts with `c_`, `p_`, or `n_` (and creature sound-set streams)
+  straight to `streamsounds/<resref>.wav`, bypassing `CExoResMan` (`override/`
+  and `sounds.bif`). Many KOTOR sound-replacer mods install to `streamsounds/`,
+  while others drop replacement `.wav`/`.mp3` files into `override/`.
+- Expected:   Both `override/` and `streamsounds/` sound-replacer mods should
+  override the vanilla copies in `chitin.key` (`sounds.bif`), with `override/`
+  (and mod overlays) checked first, then `streamsounds/`, then lower archive
+  layers (`patch.erf`, RIMs, ERFs, `chitin.key`), and finally `streammusic` /
+  `streamwaves` / `streamvoice`.
+- Status:     intentional improvement. `Resolver::sound` now checks
+  `Rank::Directory` layers (`override/` and mod overlays, WAV or MP3) first,
+  then `streamsounds/`, then lower archive layers, then other stream folders
+  (keeping `streammusic` below archives so TSL's `mus_s_lightshort` /
+  `mus_s_darkshort` alignment-shift jingles stay intact). A stale `c_*.wav`
+  in `override/` will therefore win over `streamsounds/`, matching player
+  expectations for `override/` mods.
+- Ours:       `vfs::resolver::Resolver::sound`
+- Evidence:   Discord `#feedback` thread `1577333364372013148` (Kashyyyk Tach
+  sound-replacer mods ignored because `chitin.key`/`sounds.bif` shadowed
+  `streamsounds/`). Verified by `kjk sim probes --only "vfs"` and
+  `kjk sim probes --only "sound"`.

@@ -107,7 +107,7 @@ pub(super) const DISPLAY: [Row; 6] = [
     )),
 ];
 
-pub(super) const QUALITY: [Row; 12] = [
+pub(super) const QUALITY: [Row; 13] = [
     row(
         "display.preset",
         strings::GRAPHICS_PRESET,
@@ -137,6 +137,12 @@ pub(super) const QUALITY: [Row; 12] = [
         strings::SHARPENING,
         strings::SHARPENING_HELP,
         Kind::Slide(Values::Choice(SHARPENINGS, "0.35"), None),
+    ),
+    row(
+        FRAME_GEN_KEY,
+        strings::FRAME_GEN,
+        strings::FRAME_GEN_HELP,
+        Kind::Step(Values::Choice(FRAME_GEN_CHOICES, "off")),
     ),
     row(
         SHADOWS_KEY,
@@ -182,7 +188,7 @@ pub(super) const QUALITY: [Row; 12] = [
     ),
 ];
 
-pub(super) const LIGHTING_AND_EFFECTS: [Row; 16] = [
+pub(super) const LIGHTING_AND_EFFECTS: [Row; 17] = [
     row(
         "display.tonemap",
         strings::TONEMAP,
@@ -200,6 +206,12 @@ pub(super) const LIGHTING_AND_EFFECTS: [Row; 16] = [
         strings::EXPOSURE_BIAS,
         strings::EXPOSURE_BIAS_HELP,
         Kind::Slide(Values::Choice(EXPOSURE_BIASES, "0.0"), Some("0.0")),
+    ),
+    row(
+        "display.dark_room_light",
+        strings::DARK_ROOM_LIGHT,
+        strings::DARK_ROOM_LIGHT_HELP,
+        Kind::Slide(Values::Choice(DARK_ROOM_LIGHTS, "0.00"), None),
     ),
     row(
         "display.pbr",
@@ -295,6 +307,13 @@ const _: () = {
         tab += 1;
     }
 };
+
+pub const FRAME_GEN_KEY: &str = "display.frame_gen";
+
+pub(super) const FRAME_GEN_CHOICES: &[(&str, &str)] = &[
+    ("off", strings::FRAME_GEN_OFF),
+    ("fsr3", strings::FRAME_GEN_FSR3),
+];
 
 /// The frame rate limits offered, from none up to the refresh rates of
 /// common screens.
@@ -398,6 +417,20 @@ pub(super) const BLOOMS: &[(&str, &str)] = &[
     ("1.25", "125%"),
     ("1.50", "150%"),
     ("2.00", "200%"),
+];
+
+pub(super) const DARK_ROOM_LIGHTS: &[(&str, &str)] = &[
+    ("0.00", strings::OFF),
+    ("0.10", "10%"),
+    ("0.20", "20%"),
+    ("0.30", "30%"),
+    ("0.40", "40%"),
+    ("0.50", "50%"),
+    ("0.60", "60%"),
+    ("0.70", "70%"),
+    ("0.80", "80%"),
+    ("0.90", "90%"),
+    ("1.00", "100%"),
 ];
 
 pub(super) const EXPOSURE_BIASES: &[(&str, &str)] = &[
@@ -552,6 +585,11 @@ pub(super) fn lock(vm: &ViewModel, row: &Row) -> Option<&'static str> {
             strings::NEEDS_UPSCALER,
         ),
         (SHARPENING, _) => needs(temporal(vm), strings::NEEDS_TEMPORAL),
+        (FRAME_GEN_KEY, _) => {
+            let single_sample = !matches!(antialias(vm), "2" | "4" | "8");
+            needs(vm.frame_gen_available, strings::NEEDS_FRAME_GEN_SUPPORT)
+                .or(needs(single_sample, strings::NEEDS_SINGLE_SAMPLE_AA))
+        }
         (AO_KEY, _) => needs(ao_can_run(vm), strings::NEEDS_AO_RUN),
         ("display.ao_strength", _) => needs(ao_can_run(vm), strings::NEEDS_AO_RUN)
             .or(needs(!turned_off(vm, AO_KEY, true), strings::NEEDS_AO_ON)),
@@ -560,6 +598,7 @@ pub(super) fn lock(vm: &ViewModel, row: &Row) -> Option<&'static str> {
             "display.tonemap"
             | "display.bloom"
             | "display.exposure_bias"
+            | "display.dark_room_light"
             | "display.pbr"
             | "display.water"
             | "display.soft_particles",

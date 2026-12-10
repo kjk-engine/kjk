@@ -1672,7 +1672,8 @@ impl Library {
     }
 
     /// How far (degrees) the head of a body of `appearance.2da` row
-    /// `appearance` turns from it; 0 for a row it doesn't know.
+    /// `appearance` turns from it; 0 for a row it doesn't know, and for a
+    /// row whose `headtrack` is 0 (`asset_odyssey::creature::head_arc_h`).
     pub fn head_arc(&self, appearance: u16) -> f32 {
         self.head_arcs
             .get(usize::from(appearance))
@@ -2872,11 +2873,21 @@ pub enum Change {
     Animate { who: ObjectId, play: (u16, u32) },
     /// As `Animate`, but a body already playing that clip goes on with it.
     KeepAnimating { who: ObjectId, play: (u16, u32) },
-    /// `who` stops `animation` if it plays it until stopped (`u32::MAX`): a
-    /// conversation's looping gesture whose entry has gone.
+    /// Conversation `talk`'s line has `who` play a gesture for `ms`
+    /// (`u32::MAX`: a loop, until a line ends it), over what it played
+    /// (`combat::gesture`, `Fighter::gesture`).
+    Gesture {
+        who: ObjectId,
+        play: (u16, u32),
+        talk: u32,
+    },
+    /// `who`'s looping gesture `animation` ends, its line gone: the body
+    /// goes back to what the gesture went over (`Fighter::end_gesture`). A
+    /// script's loop is no gesture and goes on.
     StopAnimating { who: ObjectId, animation: u16 },
-    /// `who` drops any non-debilitated looping pose when entering or leaving a
-    /// normal conversation (`ResetDialogPose`), matching `SetDialogAnimations`.
+    /// `who` stands up from any loop it sits or meditates in as a player
+    /// starts a conversation with it, unless it lies down or is stunned or
+    /// dead (`Fighter::debilitated`): its gesture is forgotten too.
     ResetDialogPose { who: ObjectId },
     /// `who` struck by a scene's shot that landed without its bolt, its
     /// answer row `row` (`effects::blows::struck`).
@@ -4006,11 +4017,15 @@ impl Step<'_> {
                     // first door in its entrance scene (`a_entrance_cs`).
                     &Action::Door { door, open } => {
                         self.within_reach(id, thing, legs_free, door, |step| {
-                            step.out.changes.push(Change::Door {
-                                door,
-                                open,
-                                by: who,
-                            });
+                            if open {
+                                step.open_door(who, door);
+                            } else {
+                                step.out.changes.push(Change::Door {
+                                    door,
+                                    open,
+                                    by: who,
+                                });
+                            }
                         })
                     }
                     &Action::UseObject { object } => {
@@ -5196,6 +5211,7 @@ pub fn run_due_with_rules(
     pazaak::engaged_stop_watching(&mut step);
     step.levels();
     step.state.dress_changed(library.items(), view, step.out);
+    light_cutscene_sabers(view, step.state, step.out);
     step.summary_closed();
     step.level_up_dlg();
     // A module a script started: the party leaves it as this step ends,
@@ -5213,6 +5229,99 @@ pub fn run_due_with_rules(
             state.galaxy.selected = Some(planet);
             state.pending.push(Pending::new(TRAVEL_SCRIPT, player));
         }
+    }
+}
+
+/// Whether a scripted animation played during a conversation or cutscene
+/// should ignite an equipped lightsaber: `ANIMATION_LOOPING_READY` (`19`),
+/// `ANIMATION_FIREFORGET_ACTIVATE` (`115`, used by `a_createpcsaber` and
+/// `a_atrisweapon` in `262tel`), and TSL's `animations.2da` lightsaber and
+/// melee combat, ready, wield, flourish, and saber-throw rows (`10_000 + row`
+/// or `20_000 + row`).
+fn lights_cutscene_saber(animation: u16) -> bool {
+    if matches!(animation, 19 | 115) {
+        return true;
+    }
+    let row = if (10_000..20_000).contains(&animation) {
+        animation - 10_000
+    } else if (20_000..30_000).contains(&animation) {
+        animation - 20_000
+    } else {
+        return false;
+    };
+    matches!(row, 69 | 71 | 94..=216 | 376..=378 | 386..=454)
+}
+
+/// Ignites an equipped lightsaber when a conversation or cutscene plays a
+/// lightsaber-activation, ready, flourish, or combat animation on a creature
+/// holding one (`a_createpcsaber` in `262tel`, lightsaber-form training
+/// cutscenes in mods like Expanded Jedi Training), unless the same step
+/// explicitly called `SetLightsaberPowered` for that creature.
+fn light_cutscene_sabers(view: &View, state: &State, out: &mut Out) {
+    let talking = !state.talk.conversations.is_empty() || state.has_pending_talk();
+    if !talking {
+        return;
+    }
+    let mut to_light: Vec<ObjectId> = Vec::new();
+    for change in &out.changes {
+        let (who, animation) = match *change {
+            Change::Animate {
+                who,
+                play: (animation, _),
+            }
+            | Change::KeepAnimating {
+                who,
+                play: (animation, _),
+            }
+            | Change::Gesture {
+                who,
+                play: (animation, _),
+                ..
+            } => (who, animation),
+            _ => continue,
+        };
+        if !lights_cutscene_saber(animation) || to_light.contains(&who) {
+            continue;
+        }
+        let explicit_power = out
+            .changes
+            .iter()
+            .any(|c| matches!(c, Change::SaberPower { who: target, .. } if *target == who));
+        if explicit_power {
+            continue;
+        }
+        let sheet = out
+            .changes
+            .iter()
+            .rev()
+            .find_map(|c| match c {
+                Change::Sheet { who: target, sheet } if *target == who => Some(*sheet),
+                _ => None,
+            })
+            .or_else(|| view.thing(who).and_then(|t| t.character).map(|c| c.worn))
+            .or_else(|| {
+                out.made
+                    .iter()
+                    .find(|m| m.id == who)
+                    .and_then(|m| m.facts.sheet)
+            });
+        let has_saber = sheet.is_some_and(|sheet| {
+            sheet
+                .weapons
+                .iter()
+                .flatten()
+                .any(|w| matches!(w.delivery, crate::combat::sheet::Delivery::Saber(_)))
+        });
+        if has_saber {
+            to_light.push(who);
+        }
+    }
+    for who in to_light {
+        out.changes.push(Change::SaberPower {
+            who,
+            on: true,
+            held: true,
+        });
     }
 }
 

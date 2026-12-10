@@ -595,11 +595,17 @@ impl Blade {
     /// The blade `weapon` is, if it is one, in `sheet`'s hands: lightsabers
     /// and the melee base items; two-bladed are the double-bladed lightsaber
     /// and KOTOR's `weaponwield` 3 melee rows (quarterstaff, double-bladed
-    /// sword, vibro double-blade).
+    /// sword, vibro double-blade, gaffi stick, Wookiee warblade, force pike,
+    /// and any mod-added `weaponwield` 3 melee weapon).
     pub fn of(weapon: &Weapon, sheet: &Sheet) -> Option<Blade> {
         let (saber, double) = match weapon.delivery {
             Delivery::Saber(shape) => (true, shape == SaberShape::Staff),
-            Delivery::Melee => (false, matches!(weapon.base_item, 0 | 6 | 7)),
+            Delivery::Melee => (
+                false,
+                weapon.build & crate::combat::sheet::build::DOUBLE != 0
+                    || (weapon.build == 0
+                        && crate::combat::sheet::TWO_HANDED_MELEE.contains(&weapon.base_item)),
+            ),
             _ => return None,
         };
         let proficient = weapon

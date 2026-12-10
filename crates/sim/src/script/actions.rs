@@ -19,11 +19,14 @@
 //!   runs out of time jumps there;
 //! - **jump** (`ActionJumpTo…`): the object is put there;
 //! - **door** (`ActionOpenDoor`, `ActionCloseDoor`): walks to within
-//!   `DOOR_REACH` of the door, then opens or closes it;
+//!   `DOOR_REACH` of the door, then opens or closes it. A creature opens a
+//!   shut, locked door only with its key. Without the key the door stays
+//!   shut and its `OnFailToOpen` runs. An object that is not a creature
+//!   opens a locked door (`Step::open_door`);
 //! - **use** (`ActionUseObject`, `ActionInteractObject`): walks to
-//!   within `DOOR_REACH` of the object, then uses it: a door opens (as
-//!   `ActionOpenDoor`), anything else runs its `OnUsed` with the object
-//!   using it as its last user;
+//!   within `DOOR_REACH` of the object, then uses it: a door that is not
+//!   locked opens, a locked door stays shut, and anything else runs its
+//!   `OnUsed` with the object using it as its last user;
 //! - **lock** (`ActionUnlockObject`, `ActionLockObject`): walks to within
 //!   `DOOR_REACH` of the door or placeable, then unlocks or locks it unless
 //!   `KeyRequired` is set (which both actions reject, leaving `SetLocked` for

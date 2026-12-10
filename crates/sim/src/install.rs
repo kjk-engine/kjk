@@ -1170,10 +1170,7 @@ pub(crate) fn spots(
             &box_extents,
             Contents::PLAYER_SOLID,
         );
-        if trace.start_solid
-            || trace.fraction >= 1.0
-            || trace.plane.normal[2] < crate::motion::WALKABLE_NORMAL_Z
-        {
+        if !on_walkable(&trace) {
             continue;
         }
         let stand = math::scale(trace.end, 1.0 / UNIT);
@@ -1280,6 +1277,11 @@ const JUMP_COLUMN_M: f32 = f32::INFINITY;
 /// How many steps below a place its floor is looked for (and a step above
 /// it).
 const JUMP_FLOOR_STEPS: f32 = 2.0;
+/// How far (metres) the drawn top under a body's edge may lie over or under
+/// the plane of the top under its middle, for both to count as one floor
+/// (`wide_top`). It allows for the seams and bumps of a drawn floor, and it
+/// is less than the height of any seat over its floor.
+const WIDE_TOP_BUMP_M: f32 = 0.1;
 /// What a place's column must be clear of above its floor. The executables
 /// test the column against the walkmesh alone. Its non-walkable faces are
 /// a table's top or a room's wall, and kjk's walls along the walkmesh's
@@ -1306,6 +1308,40 @@ pub(crate) fn walker_has_room(world: &dyn CollisionWorld, at: [f32; 3], top: f32
     !world
         .trace_excluding(at, at, &column, WALKMESH_SOLID, Contents::SHAPE)
         .start_solid
+}
+
+/// Whether a trace down started in the open and stopped on a floor a body
+/// can stand on.
+fn on_walkable(trace: &collision::Trace) -> bool {
+    !trace.start_solid && trace.fraction < 1.0 && trace.plane.normal[2] >= motion::WALKABLE_NORMAL_Z
+}
+
+/// Whether the walkable drawn top that a trace of `extents` stopped on at
+/// `top` (a box origin, metres), with the plane `normal`, is as wide as a
+/// body. The top counts as wide when it lies under at least three of the
+/// body's four edges, a body's half width out along x and along y, within
+/// `WIDE_TOP_BUMP_M` of its plane. A floor drawn a little over the walkmesh
+/// is wide, also where it meets a wall on one side. A chair's seat is
+/// narrower than a body, and a bench is no deeper than one.
+fn wide_top(
+    world: &dyn CollisionWorld,
+    top: [f32; 3],
+    normal: [f32; 3],
+    extents: &Extents,
+) -> bool {
+    let half = motion::HALF_WIDTH * UNIT;
+    let edges = [[half, 0.0], [-half, 0.0], [0.0, half], [0.0, -half]];
+    let under = edges.iter().filter(|[dx, dy]| {
+        let [x, y] = [top[0] + dx, top[1] + dy];
+        let z = top[2] - (normal[0] * dx + normal[1] * dy) / normal[2];
+        on_walkable(&world.trace(
+            [x, y, z + WIDE_TOP_BUMP_M],
+            [x, y, z - WIDE_TOP_BUMP_M],
+            extents,
+            Contents::PLAYER_SOLID,
+        ))
+    });
+    under.count() + 1 >= edges.len()
 }
 
 /// Where the safe-location search (`jump_place`) stands a body of personal
@@ -1378,9 +1414,12 @@ pub fn probe_party_place(level: &Level, to: [f32; 3]) -> Option<[f32; 3]> {
 /// a straight walk on the walkmesh to it, so no jump lands beyond a wall.
 /// A placeable's drawn shape takes no room from the column, because the
 /// shape is not part of the walkmesh. The floor under the soles is the
-/// top of a drawn shape that lies over the walkmesh's height within a step,
-/// unless the place is inside that shape (a seated character in its chair),
-/// where it stays at the walkmesh's height. A `reach` of the
+/// top of a drawn shape that lies over the walkmesh's height within a step.
+/// The place stays at the walkmesh's height when it is inside that shape.
+/// A walker's column also stays there when the top is part of the room,
+/// the top is narrower than a body (`wide_top`), as a chair's seat is, and
+/// the column has room at the walkmesh's height (a seated character in its
+/// chair). A `reach` of the
 /// whole body (`ARENA`, `PARTY`) also needs room in the level for the
 /// body's standing box there, drawn shapes included. `PARTY`'s box starts a
 /// step over the floor, so the drawn ground's bumps do not keep a body from
@@ -1486,9 +1525,16 @@ pub(crate) fn jump_place_reachable(
                 // needs its whole box in the level, shapes included, so it
                 // stands on the floor of what is drawn where one lies a
                 // little over the walkmesh. Any other body stands on a drawn
-                // top that lies over its place too, unless its place is
-                // inside the drawn shape: a seated character's place is in
-                // the chair, and the executables keep it there.
+                // top that lies over its place too, with two exceptions. It
+                // stays at the walkmesh's height when its place is inside
+                // the drawn shape. It also stays there when the top is part
+                // of the room, the top is narrower than a body (`wide_top`),
+                // and the walkmesh's height has room for its column. A
+                // seated character's place is in its chair, and the
+                // executables keep it there (the bridge crew in 222tel). A
+                // placeable's top still lifts a body, so that the body does
+                // not stand inside the placeable's shape (a shyrack on a
+                // dung heap in Korriban's shyrack cave, 711kor).
                 let inside = || {
                     world
                         .trace(on_mesh, on_mesh, &soles_extents, Contents::SHAPE)
@@ -1502,12 +1548,17 @@ pub(crate) fn jump_place_reachable(
                         Contents::PLAYER_SOLID,
                     )
                 });
-                let lifted = up.filter(|up| {
-                    !up.start_solid
-                        && up.fraction < 1.0
-                        && up.plane.normal[2] >= motion::WALKABLE_NORMAL_Z
-                });
-                let at = lifted.map_or(on_mesh, |up| up.end);
+                let at = match up.filter(on_walkable) {
+                    Some(up)
+                        if whole_body
+                            || up.entity.is_some()
+                            || wide_top(world, up.end, up.plane.normal, &soles_extents)
+                            || room_at(on_mesh) =>
+                    {
+                        up.end
+                    }
+                    _ => on_mesh,
+                };
                 (at, drawn && !room_at(at))
             }
             None => {
@@ -1520,13 +1571,7 @@ pub(crate) fn jump_place_reachable(
                     &soles_extents,
                     Contents::PLAYER_SOLID,
                 );
-                (
-                    trace.end,
-                    !trace.start_solid
-                        && trace.fraction < 1.0
-                        && trace.plane.normal[2] >= motion::WALKABLE_NORMAL_Z
-                        && !room_at(trace.end),
-                )
+                (trace.end, on_walkable(&trace) && !room_at(trace.end))
             }
         };
         let stand = math::scale(end, 1.0 / UNIT);
@@ -1624,7 +1669,9 @@ const MAGIC: &[u8; 4] = b"KJKA";
 /// 5: the script library's digest, its digest without the game text, and the
 /// digests of the game text it reads and of its voiced lines' lengths
 /// (`Digests::scripts`). 6: per-section component digests (`component_digests`).
-const VERSION: u32 = 5 + crate::pending::INSTALL;
+/// 6: Phase 2B: mod component section digests in install announcements for
+/// desync attribution.
+const VERSION: u32 = 6 + crate::pending::INSTALL;
 /// The install version that added `component_digests` (`5 + 1`; verify against
 /// `VERSION` if another install bump merges before this branch).
 const COMPONENT_DIGESTS_SINCE: u32 = 6;

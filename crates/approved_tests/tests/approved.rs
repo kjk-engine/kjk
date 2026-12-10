@@ -6446,13 +6446,15 @@ fn tucked_at_furniture() {
 
 /// A door's or placeable's facing, as scripts read and set it, is the way
 /// its model's +Y points: its bearing turned a quarter left. A creature
-/// made at a placeable's location faces that way, and a placeable made at a
-/// location turns its -Y to the location's facing: `sim::facing_probes`
-/// (TSL's Exile lying across the Ebon Hawk's medical bed, and the player's
-/// torture cage on the Leviathan facing away from Saul Karath).
+/// made at a placeable's location faces that way, a placeable made at a
+/// location turns its +Y to the location's facing, and `SetFacing` assigned
+/// to a placeable turns its bearing the same way: `sim::facing_probes`
+/// (TSL's Exile lying across the Ebon Hawk's medical bed, the player's
+/// torture cage on the Leviathan turned by `SetFacing(180.0)`, and Ebon
+/// Hawk cockpit skyboxes made at facing 90°).
 #[test]
 fn placeable_facing_is_its_front() {
-    probed("facing", &sim::facing_probes::probes(), 3);
+    probed("facing", &sim::facing_probes::probes(), 4);
 }
 
 /// A script makes a waypoint from its template, and a party that leaves the
@@ -10446,7 +10448,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 11] = [
+const PREPASS_READERS: [(&str, &str); 12] = [
     (
         "saber_capsule.rs",
         "While a lightsaber blade is lit and the depth prepass is left out, `saber_capsule::fill_depth` copies the main pass's depth into the prepass's depth texture for the blade's shader. It reads no prepass and declares nothing.",
@@ -10490,6 +10492,10 @@ const PREPASS_READERS: [(&str, &str); 11] = [
     (
         "volumetrics.rs",
         "Volumetrics reads full depth. `volumetrics::mark` declares `volumetrics` (`PrepassNeeds`) for it.",
+    ),
+    (
+        "frame_gen/render.rs",
+        "FSR 3.1 frame generation reads the depth and the motion. `frame_gen::render::declare_prepass_needs` declares `Need::TEMPORAL` for it.",
     ),
 ];
 
@@ -12650,4 +12656,541 @@ fn skin_normalizes_sub_unit_and_zero_vertex_weights() {
     assert!((sum1 - 1.0).abs() < 1e-6);
     assert_eq!(skin.vertex_joints[2][0], 0);
     assert_eq!(skin.vertex_weights[2], [1.0, 0.0, 0.0, 0.0]);
+}
+
+/// The FSR 3.1 frame-generation gate (`game::frame_gen::evaluate_gate`)
+/// enforces hard disable conditions (off, unsupported, failed, MSAA, headless,
+/// external FG conflict), bypasses cleanly on non-play and fade/UI/screenshot
+/// frames, resets history on cuts/resizes/dt spikes/first active frames, and
+/// generates only during steady single-sample play.
+#[cfg(feature = "rig")]
+#[test]
+fn frame_gen_gate_rules() {
+    use kjk_game::frame_gen::{FgFrameAction, GateInputs, evaluate_gate};
+
+    let steady = GateInputs {
+        enabled_in_settings: true,
+        device_supported: true,
+        worker_failed: false,
+        msaa_samples: 1,
+        headless: false,
+        external_fg_conflict: false,
+        loading_active: false,
+        movie_or_splash_active: false,
+        fade_alpha: 0.0,
+        ui_open: false,
+        world_still_active: false,
+        window_focused: true,
+        window_width: 2560,
+        window_height: 1440,
+        photo_mode_stopped: false,
+        bare_capture: false,
+        screenshot_pending: false,
+        reshade_depth_debug: false,
+        has_scene_camera: true,
+        temporal_cut: false,
+        config_or_size_changed: false,
+        frame_dt_ms: 16.6,
+        previous_was_generating_or_reset: true,
+    };
+
+    assert_eq!(evaluate_gate(&steady), FgFrameAction::Generate);
+
+    // Hard disable cases
+    assert_eq!(
+        evaluate_gate(&GateInputs {
+            enabled_in_settings: false,
+            ..steady
+        }),
+        FgFrameAction::Disabled
+    );
+    assert_eq!(
+        evaluate_gate(&GateInputs {
+            device_supported: false,
+            ..steady
+        }),
+        FgFrameAction::Disabled
+    );
+    assert_eq!(
+        evaluate_gate(&GateInputs {
+            worker_failed: true,
+            ..steady
+        }),
+        FgFrameAction::Disabled
+    );
+    assert_eq!(
+        evaluate_gate(&GateInputs {
+            msaa_samples: 4,
+            ..steady
+        }),
+        FgFrameAction::Disabled
+    );
+    assert_eq!(
+        evaluate_gate(&GateInputs {
+            headless: true,
+            ..steady
+        }),
+        FgFrameAction::Disabled
+    );
+    assert_eq!(
+        evaluate_gate(&GateInputs {
+            external_fg_conflict: true,
+            ..steady
+        }),
+        FgFrameAction::Disabled
+    );
+
+    // Clean 1x bypass cases
+    for (label, case) in [
+        (
+            "loading",
+            GateInputs {
+                loading_active: true,
+                ..steady
+            },
+        ),
+        (
+            "movie_or_splash",
+            GateInputs {
+                movie_or_splash_active: true,
+                ..steady
+            },
+        ),
+        (
+            "fade",
+            GateInputs {
+                fade_alpha: 0.25,
+                ..steady
+            },
+        ),
+        (
+            "ui_open",
+            GateInputs {
+                ui_open: true,
+                ..steady
+            },
+        ),
+        (
+            "world_still",
+            GateInputs {
+                world_still_active: true,
+                ..steady
+            },
+        ),
+        (
+            "unfocused",
+            GateInputs {
+                window_focused: false,
+                ..steady
+            },
+        ),
+        (
+            "small_window",
+            GateInputs {
+                window_width: 32,
+                window_height: 32,
+                ..steady
+            },
+        ),
+        (
+            "photo_mode_stopped",
+            GateInputs {
+                photo_mode_stopped: true,
+                ..steady
+            },
+        ),
+        (
+            "bare_capture",
+            GateInputs {
+                bare_capture: true,
+                ..steady
+            },
+        ),
+        (
+            "screenshot",
+            GateInputs {
+                screenshot_pending: true,
+                ..steady
+            },
+        ),
+        (
+            "reshade_depth",
+            GateInputs {
+                reshade_depth_debug: true,
+                ..steady
+            },
+        ),
+        (
+            "no_scene_camera",
+            GateInputs {
+                has_scene_camera: false,
+                ..steady
+            },
+        ),
+    ] {
+        assert!(
+            matches!(evaluate_gate(&case), FgFrameAction::Bypass(_)),
+            "expected Bypass for {label}, got {:?}",
+            evaluate_gate(&case)
+        );
+    }
+
+    // History reset cases
+    for (label, case) in [
+        (
+            "first_active_frame",
+            GateInputs {
+                previous_was_generating_or_reset: false,
+                ..steady
+            },
+        ),
+        (
+            "temporal_cut",
+            GateInputs {
+                temporal_cut: true,
+                ..steady
+            },
+        ),
+        (
+            "config_or_size_changed",
+            GateInputs {
+                config_or_size_changed: true,
+                ..steady
+            },
+        ),
+        (
+            "dt_spike",
+            GateInputs {
+                frame_dt_ms: 400.0,
+                ..steady
+            },
+        ),
+    ] {
+        assert!(
+            matches!(evaluate_gate(&case), FgFrameAction::Reset(_)),
+            "expected Reset for {label}, got {:?}",
+            evaluate_gate(&case)
+        );
+    }
+}
+
+/// Frame generation mode parsing, default setting (`"off"`), and play-rate
+/// halving (`paced_rate_for_fg`) so output FPS respects the player's limit and
+/// `PLAY_CEILING`.
+#[cfg(feature = "rig")]
+#[test]
+fn frame_gen_mode_and_pacing_rate() {
+    use kjk_game::display::{Display, paced_rate_for_fg};
+    use kjk_game::frame_gen::FrameGenMode;
+
+    assert_eq!(FrameGenMode::default(), FrameGenMode::Off);
+    assert_eq!(FrameGenMode::named("off"), FrameGenMode::Off);
+    assert_eq!(FrameGenMode::named("fsr3"), FrameGenMode::Fsr3);
+    assert_eq!(FrameGenMode::named("FSR3"), FrameGenMode::Fsr3);
+    assert_eq!(FrameGenMode::Fsr3.name(), "fsr3");
+    assert_eq!(FrameGenMode::Off.name(), "off");
+    assert!(!FrameGenMode::Off.enabled());
+    assert!(FrameGenMode::Fsr3.enabled());
+
+    let mut d = Display::default();
+    assert_eq!(d.frame_gen, FrameGenMode::Off);
+
+    // Uncapped play with vsync off -> PLAY_CEILING (240) halves to 120 real FPS
+    d.vsync = false;
+    d.frame_limit = None;
+    assert_eq!(paced_rate_for_fg(&d, false, true, false), Some(240));
+    assert_eq!(paced_rate_for_fg(&d, false, true, true), Some(120));
+
+    // Explicit player cap of 144 -> 72 real FPS (144 presented)
+    d.frame_limit = Some(144);
+    assert_eq!(paced_rate_for_fg(&d, false, true, true), Some(72));
+
+    // Odd cap 165 -> div_ceil(2) = 83 real FPS
+    d.frame_limit = Some(165);
+    assert_eq!(paced_rate_for_fg(&d, false, true, true), Some(83));
+
+    // Resting (menu/unfocused) is never halved because FG bypasses
+    assert_eq!(paced_rate_for_fg(&d, true, true, true), Some(60));
+}
+
+/// The Graphics -> Quality options screen exposes Frame Generation with
+/// plain-English player text and clean `ViewModel` defaults.
+#[test]
+fn frame_gen_ui_options_smoke() {
+    use ui::vm::ViewModel;
+
+    let mut vm = ViewModel::default();
+    assert!(!vm.frame_gen_available);
+    assert!(!vm.frame_gen_failed);
+
+    vm.frame_gen_available = true;
+    vm.settings
+        .insert("display.aa".into(), "fsr_quality".into());
+    vm.settings.insert("display.frame_gen".into(), "off".into());
+
+    assert!(ui::screens::open(ui::screens::graphics::GRAPHICS, &vm).is_some());
+}
+
+/// Borrowed-clip rigid-mesh compatibility (`asset_odyssey::anim::clip_fits_model`):
+/// table-driven check covering the five owner-approved character cases:
+/// 1. Skinned humanoid whose brow bones are 29.34° off keeps its talking clip (Atton).
+/// 2. Rigid eye meshes under a different parent are protected (Rakata, talking and listening).
+/// 3. Body whose eye nodes are 180° off and draw nothing, paired with a matching hung head,
+///    keeps its face keys (Mira).
+/// 4. Body whose skinned forearms are 116° off keeps its borrowed clips (one-handed Kreia).
+/// 5. Matching humanoid control still passes (Visas).
+#[test]
+fn borrowed_clip_rigid_mesh_compatibility() {
+    use asset_odyssey::anim::{
+        AnimationIr, NodeTrack, clip_avoids_nodes, clip_fits_model, clip_without_node_orientations,
+        unsafe_rigid_nodes,
+    };
+    use asset_odyssey::model::{IDENTITY, MeshIr, ModelIr, NodeIr};
+
+    fn rot_z(deg: f32) -> [f32; 4] {
+        let half = deg.to_radians() * 0.5;
+        [0.0, 0.0, half.sin(), half.cos()]
+    }
+
+    fn node(name: &str, parent: Option<usize>, rotation: [f32; 4], animated: bool) -> NodeIr {
+        NodeIr {
+            name: name.to_string(),
+            parent,
+            translation: [0.0, 0.0, 0.0],
+            rotation,
+            world: IDENTITY,
+            animated,
+        }
+    }
+
+    fn mesh(node_idx: usize, skinned: bool) -> MeshIr {
+        MeshIr {
+            node: node_idx,
+            positions: vec![[0.0, 0.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]],
+            uv1: vec![[0.0, 0.0]],
+            uv2: Vec::new(),
+            indices: vec![0, 0, 0],
+            texture: None,
+            lightmap: None,
+            transparency_hint: 0,
+            skinned,
+            shadow: false,
+            self_illum: [0.0; 3],
+            alpha: 1.0,
+            ambient: [1.0; 3],
+            diffuse: [1.0; 3],
+            uv_scroll: None,
+            skin: None,
+            dangly: None,
+            referenced: false,
+        }
+    }
+
+    fn model(name: &str, nodes: Vec<NodeIr>, meshes: Vec<MeshIr>) -> ModelIr {
+        ModelIr {
+            name: name.to_string(),
+            supermodel: Some("s_male02".to_string()),
+            nodes,
+            meshes,
+            lights: Vec::new(),
+            emitters: Vec::new(),
+            animations: Vec::new(),
+            animation_scale: 1.0,
+            affected_by_fog: true,
+            refusals: Vec::new(),
+            folded: Vec::new(),
+        }
+    }
+
+    fn clip(name: &str, turned_nodes: &[&str]) -> AnimationIr {
+        AnimationIr {
+            name: name.to_string(),
+            length: 1.0,
+            transition: 0.25,
+            root: None,
+            tracks: turned_nodes
+                .iter()
+                .map(|n| NodeTrack {
+                    node: (*n).to_string(),
+                    positions: Vec::new(),
+                    orientations: vec![(0.0, rot_z(5.0)), (1.0, rot_z(15.0))],
+                })
+                .collect(),
+            settings: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+
+    let parent = model(
+        "s_male02",
+        vec![
+            node("s_male02", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("head_g", Some(1), rot_z(0.0), true),
+            node("f_rbrw_g", Some(2), rot_z(0.0), true),
+            node("eyela", Some(2), rot_z(0.0), true),
+            node("eyellid", Some(2), rot_z(0.0), true),
+            node("lforearm_g", Some(1), rot_z(0.0), true),
+        ],
+        Vec::new(),
+    );
+
+    let tlknorm = clip(
+        "tlknorm",
+        &["head_g", "f_rbrw_g", "eyela", "eyellid", "lforearm_g"],
+    );
+    let listen = clip("listen", &["eyela", "eyellid", "lforearm_g"]);
+
+    // 1. Atton: skinned brow bones 29.34° off on both body (unrendered) and head (skinned).
+    let atton_body = model(
+        "p_attonbb",
+        vec![
+            node("p_attonbb", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("head_g", Some(1), rot_z(0.0), true),
+            node("f_rbrw_g", Some(2), rot_z(29.34), true),
+        ],
+        vec![mesh(1, true)],
+    );
+    let atton_head = model(
+        "p_attonh",
+        vec![
+            node("p_attonh", None, rot_z(0.0), false),
+            node("head_g", Some(0), rot_z(0.0), true),
+            node("f_rbrw_g", Some(1), rot_z(29.34), true),
+        ],
+        vec![mesh(1, true)],
+    );
+
+    // 2. Rakata: rigid eye meshes under eye stalks (different parent, 90.14° / 176.46°).
+    let rakata = model(
+        "n_rakata",
+        vec![
+            node("n_rakata", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("head_g", Some(1), rot_z(0.0), true),
+            node("leyestalk_g", Some(2), rot_z(90.0), true),
+            node("eyela", Some(3), rot_z(90.14), true),
+            node("eyellid", Some(3), rot_z(176.46), true),
+        ],
+        vec![mesh(4, false), mesh(5, false)],
+    );
+
+    // 3. Mira: 180° unrendered body eye placeholders + matching hung head within 10°.
+    let mira_body = model(
+        "p_mirabb",
+        vec![
+            node("p_mirabb", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("head_g", Some(1), rot_z(0.0), true),
+            node("eyela", Some(2), rot_z(180.0), true),
+            node("eyellid", Some(2), rot_z(178.45), true),
+        ],
+        vec![mesh(1, true)],
+    );
+    let mira_head = model(
+        "p_mirah",
+        vec![
+            node("p_mirah", None, rot_z(0.0), false),
+            node("head_g", Some(0), rot_z(0.0), true),
+            node("eyela", Some(1), rot_z(9.82), true),
+            node("eyellid", Some(1), rot_z(10.84), true),
+        ],
+        vec![mesh(1, true), mesh(2, false), mesh(3, false)],
+    );
+
+    // 4. One-handed Kreia: skinned forearm 116.37° off.
+    let kreia_1h = model(
+        "p_kreia1hbb",
+        vec![
+            node("p_kreia1hbb", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("lforearm_g", Some(1), rot_z(116.37), true),
+        ],
+        vec![mesh(1, true)],
+    );
+
+    // 5. Visas: matching humanoid control within 7.45°.
+    let visas_body = model(
+        "p_visasbb",
+        vec![
+            node("p_visasbb", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("head_g", Some(1), rot_z(7.45), true),
+        ],
+        vec![mesh(1, true)],
+    );
+
+    let cases: &[(&str, &ModelIr, &AnimationIr, bool)] = &[
+        (
+            "Atton body (29.34 deg unrendered brow)",
+            &atton_body,
+            &tlknorm,
+            true,
+        ),
+        (
+            "Atton head (29.34 deg skinned brow)",
+            &atton_head,
+            &tlknorm,
+            true,
+        ),
+        (
+            "Rakata talking (rigid eyes on stalk)",
+            &rakata,
+            &tlknorm,
+            false,
+        ),
+        (
+            "Rakata listening (rigid eyes on stalk)",
+            &rakata,
+            &listen,
+            false,
+        ),
+        (
+            "Mira body (180 deg unrendered eyes)",
+            &mira_body,
+            &tlknorm,
+            true,
+        ),
+        (
+            "Mira head (10.84 deg rigid eyes)",
+            &mira_head,
+            &tlknorm,
+            true,
+        ),
+        (
+            "One-handed Kreia (116.37 deg skinned forearm) talking",
+            &kreia_1h,
+            &tlknorm,
+            true,
+        ),
+        (
+            "One-handed Kreia (116.37 deg skinned forearm) listening",
+            &kreia_1h,
+            &listen,
+            true,
+        ),
+        ("Visas control (7.45 deg)", &visas_body, &tlknorm, true),
+    ];
+
+    for &(label, target, anim, expected) in cases {
+        let got = clip_fits_model(target, &parent, anim);
+        assert_eq!(got, expected, "case {label}");
+    }
+
+    // Non-talking borrowed clips on Rakata (e.g. `listen`, `die`) strip only
+    // the unsafe rigid eye orientations while keeping body tracks intact.
+    let rakata_unsafe = unsafe_rigid_nodes(&rakata, &parent);
+    assert!(rakata_unsafe.contains("eyela") && rakata_unsafe.contains("eyellid"));
+    let stripped_listen = clip_without_node_orientations(&listen, &rakata_unsafe);
+    assert!(clip_avoids_nodes(&stripped_listen, &rakata_unsafe));
+    assert!(
+        stripped_listen
+            .tracks
+            .iter()
+            .find(|t| t.node == "lforearm_g")
+            .is_some_and(|t| !t.orientations.is_empty()),
+        "body track orientation keys must stay intact after stripping unsafe rigid eye tracks"
+    );
 }

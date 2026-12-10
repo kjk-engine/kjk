@@ -358,7 +358,7 @@ fn appearance_static(appearances: Option<&TwoDa>, speeds: Option<&TwoDa>) -> App
     let mut heads = Vec::with_capacity(count);
     let mut locked = Vec::with_capacity(count);
     for row in 0..count {
-        head_arcs.push(table.float(row, "head_arc_h").unwrap_or(0.0));
+        head_arcs.push(asset_odyssey::creature::head_arc_h(table, row));
         drive_walks.push(table.float(row, "driveanimwalk").unwrap_or(0.0));
         let footstep = table
             .int(row, "footsteptype")

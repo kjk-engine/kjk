@@ -225,8 +225,15 @@ struct Prop {
 
 /// A made placeable the scene has: its template, and its model's root and
 /// indices (`None`: not drawn; not tried again).
+struct PropLoading {
+    template: String,
+    yaw: f32,
+    task: Task<Result<Prop, String>>,
+}
+
 struct PropDrawn {
     template: String,
+    yaw: f32,
     models: Option<(Entity, Range<usize>)>,
 }
 
@@ -253,9 +260,9 @@ pub struct Made {
     loading: BTreeMap<u32, Loading>,
     drawn: BTreeMap<u32, Drawn>,
     present: Vec<(u32, (&'static EntityState, &'static str))>,
-    /// Made placeables, by object index: loading (with their template),
-    /// and those the scene has.
-    props_loading: BTreeMap<u32, (String, Task<Result<Prop, String>>)>,
+    /// Made placeables, by object index: loading (with their template and
+    /// initial bearing), and those the scene has.
+    props_loading: BTreeMap<u32, PropLoading>,
     props: BTreeMap<u32, PropDrawn>,
     /// Detected traps' models, by object index: loading (with their model's
     /// name and tint), and those the scene has.
@@ -810,6 +817,7 @@ pub fn track(
         Option<Res<crate::settings::Settings>>,
         Res<crate::headgear::TalkHides>,
     ),
+    mut transforms: Query<&mut Transform>,
 ) {
     let made = &mut *made;
     if swap.generation != made.generation {
@@ -951,7 +959,7 @@ pub fn track(
             made,
             (snapshot, &objects, level),
             (scene, root),
-            (&mut assets, &mut commands, &mut animated),
+            (&mut assets, &mut commands, &mut animated, &mut transforms),
         );
         track_mines(
             made,
@@ -1413,10 +1421,11 @@ fn track_props(
     made: &mut Made,
     (snapshot, objects, level): (&sim::Snapshot, &Instances, &sim::Level),
     (scene, root): (&mut LoadedScene, Entity),
-    (assets, commands, animated): (
+    (assets, commands, animated, transforms): (
         &mut ModelAssets,
         &mut Commands,
         &mut crate::scene::AnimatedMaterials,
+        &mut Query<&mut Transform>,
     ),
 ) {
     let present: BTreeMap<u32, (&EntityState, &Spawned)> = snapshot
@@ -1443,36 +1452,70 @@ fn track_props(
         made.depart_prop(index, scene, commands);
     }
     made.props_loading
-        .retain(|index, (template, _)| same(index, template));
+        .retain(|index, loading| same(index, &loading.template));
     for (&index, &(entity, spawned)) in &present {
-        if !made.props.contains_key(&index) && !made.props_loading.contains_key(&index) {
+        if let Some(drawn) = made.props.get_mut(&index) {
+            if (drawn.yaw - spawned.yaw).abs() > 1e-3 {
+                drawn.yaw = spawned.yaw;
+                let facing = spawned.yaw.to_radians();
+                if let Some((prop_root, models)) = &drawn.models {
+                    if let Some(placed) = scene.models.get_mut(models.start) {
+                        placed.facing = facing;
+                    }
+                    if let Ok(mut transform) = transforms.get_mut(*prop_root) {
+                        transform.rotation = Quat::from_rotation_z(facing);
+                    }
+                }
+            }
+        } else if !made.props_loading.contains_key(&index) {
             let task = made.load_prop(
                 (index, &spawned.template, entity.position, spawned.yaw),
                 level,
             );
-            made.props_loading
-                .insert(index, (spawned.template.clone(), task));
+            made.props_loading.insert(
+                index,
+                PropLoading {
+                    template: spawned.template.clone(),
+                    yaw: spawned.yaw,
+                    task,
+                },
+            );
         }
     }
     let done: Vec<u32> = made
         .props_loading
         .iter()
-        .filter(|(_, (_, task))| task.is_finished())
+        .filter(|(_, loading)| loading.task.is_finished())
         .map(|(&index, _)| index)
         .collect();
     for index in done {
-        let Some((template, task)) = made.props_loading.remove(&index) else {
+        let Some(PropLoading {
+            template,
+            mut yaw,
+            task,
+        }) = made.props_loading.remove(&index)
+        else {
             continue;
         };
         let Some(read) = block_on(poll_once(task)) else {
             continue;
         };
         let models = match read {
-            Ok(prop) => Some(Made::spawn_prop(
-                prop,
-                (scene, root),
-                (assets, commands, animated),
-            )),
+            Ok(mut prop) => {
+                if let Some(&(_, spawned)) = present.get(&index)
+                    && (spawned.yaw - yaw).abs() > 1e-3
+                {
+                    yaw = spawned.yaw;
+                    if let Some(placed) = prop.models.first_mut() {
+                        placed.facing = yaw.to_radians();
+                    }
+                }
+                Some(Made::spawn_prop(
+                    prop,
+                    (scene, root),
+                    (assets, commands, animated),
+                ))
+            }
             Err(error) => {
                 made.notes.push(format!("#{index} {error}"));
                 None
@@ -1486,7 +1529,14 @@ fn track_props(
                 "not drawn"
             }
         );
-        made.props.insert(index, PropDrawn { template, models });
+        made.props.insert(
+            index,
+            PropDrawn {
+                template,
+                yaw,
+                models,
+            },
+        );
     }
 }
 
@@ -1635,6 +1685,7 @@ fn track_mines(
             index,
             PropDrawn {
                 template: model,
+                yaw: 0.0,
                 models,
             },
         );
@@ -1768,7 +1819,14 @@ fn track_floor(
                 "not drawn"
             }
         );
-        made.floor.insert(id, PropDrawn { template, models });
+        made.floor.insert(
+            id,
+            PropDrawn {
+                template,
+                yaw: 0.0,
+                models,
+            },
+        );
     }
 }
 

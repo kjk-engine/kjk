@@ -381,8 +381,10 @@ struct Pipeline {
     groups: RefCell<Vec<(Vec<JobBinding>, wgpu::BindGroup)>>,
 }
 
-/// Groups each pipeline keeps (`Pipeline::groups`).
-const KEPT_GROUPS: usize = 2;
+/// Groups each pipeline keeps (`Pipeline::groups`). Sized for multi-mip
+/// optical-flow pyramid passes and triple-buffered frame-generation swap slots
+/// so steady-state frames avoid per-frame `VkImageView`/`VkDescriptorSet` churn.
+const KEPT_GROUPS: usize = 16;
 
 /// What a compute job binds at one WGSL binding and array index: a texture,
 /// whole for an SRV or one mip for a UAV, or a buffer range.

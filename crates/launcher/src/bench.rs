@@ -248,6 +248,13 @@ pub const SCENES: &[Scene] = &[
         held_out: true,
     },
     Scene {
+        name: "rakata_fight",
+        why: "K1 arena@unk_m44aa, 8 foes: lightsaber combat in Rakata Temple (Discord RT report)",
+        args: &["play", "--stage", "arena@unk_m44aa", "--class", "jedi"],
+        setup: concat!("wait 20s; arena god; ", eight_foes!(), "wait 3s"),
+        held_out: true,
+    },
+    Scene {
         name: "crowd_brawl",
         why: "TSL arena@304nar, held out: Jekk'Jekk Tarr's 82 characters and 40 foes, seen from above",
         args: &[
@@ -338,6 +345,7 @@ fn preset(name: &str) -> Option<Value> {
         "display.mode": "window",
         "display.size": "1920x1080",
         "display.vsync": "false",
+        "display.revision": "1",
         "game.autosave": "false",
         "feedback.tutorials": "false",
     });
@@ -436,6 +444,73 @@ fn preset(name: &str) -> Option<Value> {
         "taa-sharpen-off" => json!({
             "display.msaa": "taa",
             "display.sharpening": "0",
+        }),
+        // Paired RT presets matching the Rakata Temple reports (FSR 3.1 Quality,
+        // Baked lighting, Ultra vs High shadows, RT GI and RT reflections isolated).
+        "rt-control" => json!({
+            "display.msaa": "fsr_quality",
+            "display.lighting": "baked",
+            "display.shadows": "high",
+            "display.rt_direct": "off",
+            "display.rt_gi": "false",
+            "display.rt_reflections": "false",
+            "display.ssr": "full",
+            "display.volumetrics": "high",
+            "display.ambient_occlusion": "high",
+            "display.contact_shadows": "true",
+            "display.pbr": "true",
+        }),
+        "rt-shadows" => json!({
+            "display.msaa": "fsr_quality",
+            "display.lighting": "baked",
+            "display.shadows": "ultra",
+            "display.rt_direct": "auto",
+            "display.rt_gi": "false",
+            "display.rt_reflections": "false",
+            "display.ssr": "full",
+            "display.volumetrics": "high",
+            "display.ambient_occlusion": "high",
+            "display.contact_shadows": "true",
+            "display.pbr": "true",
+        }),
+        "rt-gi" => json!({
+            "display.msaa": "fsr_quality",
+            "display.lighting": "baked",
+            "display.shadows": "ultra",
+            "display.rt_direct": "auto",
+            "display.rt_gi": "true",
+            "display.rt_reflections": "false",
+            "display.ssr": "full",
+            "display.volumetrics": "high",
+            "display.ambient_occlusion": "high",
+            "display.contact_shadows": "true",
+            "display.pbr": "true",
+        }),
+        "rt-full" => json!({
+            "display.msaa": "fsr_quality",
+            "display.lighting": "baked",
+            "display.shadows": "ultra",
+            "display.rt_direct": "auto",
+            "display.rt_gi": "true",
+            "display.rt_reflections": "true",
+            "display.ssr": "full",
+            "display.volumetrics": "high",
+            "display.ambient_occlusion": "high",
+            "display.contact_shadows": "true",
+            "display.pbr": "true",
+        }),
+        "rt-full-half-ssr" => json!({
+            "display.msaa": "fsr_quality",
+            "display.lighting": "baked",
+            "display.shadows": "ultra",
+            "display.rt_direct": "auto",
+            "display.rt_gi": "true",
+            "display.rt_reflections": "true",
+            "display.ssr": "half",
+            "display.volumetrics": "high",
+            "display.ambient_occlusion": "high",
+            "display.contact_shadows": "true",
+            "display.pbr": "true",
         }),
         _ => return None,
     };
@@ -545,12 +620,73 @@ impl Measured {
         for step in ["gather", "extract", "prepare", "draw"] {
             cpu.insert(step.into(), json!(averaged(&["cpu_us", step])));
         }
+        let summed = |key: &str| -> f64 {
+            self.windows
+                .iter()
+                .filter_map(|window| window["shadow_tiles"][key].as_f64())
+                .sum()
+        };
         Some(json!({
             "tiles": averaged(&["tiles"]),
             "draws": averaged(&["draws"]),
             "calls": averaged(&["calls"]),
+            "remade": summed("remade"),
             "kept_redraws": averaged(&["kept_redraws"]),
             "cpu_us": cpu,
+        }))
+    }
+
+    /// The ray-tracing acceleration structure counters (`game::ray_structures`),
+    /// summarized across the measurement windows.
+    fn ray_structures(&self) -> Option<Value> {
+        let last = self
+            .windows
+            .iter()
+            .rev()
+            .find_map(|window| window["ray_structures"].as_object())?;
+        let mean = |key: &str| -> Option<f64> {
+            let values: Vec<f64> = self
+                .windows
+                .iter()
+                .filter_map(|window| window["ray_structures"][key].as_f64())
+                .collect();
+            (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+        };
+        let sum = |key: &str| -> u64 {
+            self.windows
+                .iter()
+                .filter_map(|window| window["ray_structures"][key].as_u64())
+                .sum()
+        };
+        let max_u64 = |key: &str| -> u64 {
+            self.windows
+                .iter()
+                .filter_map(|window| window["ray_structures"][key].as_u64())
+                .max()
+                .unwrap_or(0)
+        };
+        let frames = sum("frames");
+        let build_cpu_us = sum("build_cpu_us");
+        Some(json!({
+            "traced": last.get("traced").and_then(Value::as_bool).unwrap_or(false),
+            "instances": mean("instances"),
+            "dependencies": mean("dependencies"),
+            "character_structures": mean("character_structures"),
+            "still_structures": mean("still_structures"),
+            "triangles": mean("triangles"),
+            "character_triangles": mean("character_triangles"),
+            "props_apart": mean("props_apart"),
+            "doors_apart": mean("doors_apart"),
+            "rigid_meshes": mean("rigid_meshes"),
+            "prop_builds": last.get("prop_builds").and_then(Value::as_u64).unwrap_or(0),
+            "door_builds": last.get("door_builds").and_then(Value::as_u64).unwrap_or(0),
+            "room_builds": last.get("room_builds").and_then(Value::as_u64).unwrap_or(0),
+            "frames": frames,
+            "character_builds": sum("character_builds"),
+            "blas_created": sum("blas_created"),
+            "blas_dropped": sum("blas_dropped"),
+            "build_cpu_mean_us": (frames > 0).then(|| build_cpu_us as f64 / frames as f64),
+            "build_cpu_max_us": max_u64("build_cpu_max_us"),
         }))
     }
 
@@ -744,6 +880,9 @@ fn run_scene(
             let mut window = dump["facts"]["vitals"].clone();
             if let Some(tiles) = dump["facts"].get("shadow_tiles") {
                 window["shadow_tiles"] = tiles.clone();
+            }
+            if let Some(rays) = dump["facts"].get("ray_structures") {
+                window["ray_structures"] = rays.clone();
             }
             for key in ["view_particles", "level_particles"] {
                 if let Some(particles) = dump["facts"].get(key) {
@@ -1131,6 +1270,25 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                         );
                     }
                 }
+                let ray_structures = measured.ray_structures();
+                if let Some(ray) = &ray_structures
+                    && ray["traced"].as_bool() == Some(true)
+                {
+                    outln!(
+                        "  {:<16} ray_structures: instances {:.0}, chars {:.0}, blas +{}/-{}, char_builds {}/{}, prop/door builds {}/{}, cpu {:.0} us (max {} us)",
+                        "",
+                        ray["instances"].as_f64().unwrap_or(0.0),
+                        ray["character_structures"].as_f64().unwrap_or(0.0),
+                        ray["blas_created"].as_u64().unwrap_or(0),
+                        ray["blas_dropped"].as_u64().unwrap_or(0),
+                        ray["character_builds"].as_u64().unwrap_or(0),
+                        ray["frames"].as_u64().unwrap_or(0),
+                        ray["prop_builds"].as_u64().unwrap_or(0),
+                        ray["door_builds"].as_u64().unwrap_or(0),
+                        ray["build_cpu_mean_us"].as_f64().unwrap_or(0.0),
+                        ray["build_cpu_max_us"].as_u64().unwrap_or(0),
+                    );
+                }
                 let tiles = measured.tiles();
                 if let Some(tiles) = &tiles {
                     let us = |step: &str| {
@@ -1196,6 +1354,7 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                     "size": options.size,
                     "headless": options.headless,
                     "shadow_tiles": tiles,
+                    "ray_structures": ray_structures,
                     "frames": measured.frames,
                     "seconds": measured.seconds,
                     "fps": 1000.0 / mean,
