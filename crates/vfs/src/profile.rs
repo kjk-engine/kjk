@@ -800,8 +800,8 @@ impl ProfileMount {
     }
 
     /// Deterministic BLAKE3 digest of all active virtual world overlays (`override`
-    /// / `workshop` toggles, enabled `ModFolder` files, and materialized virtual overlays
-    /// in ascending precedence).
+    /// / `workshop` toggles, enabled `ModFolder` files, materialized virtual overlays
+    /// and packed mods, together in ascending precedence).
     ///
     /// Returns `Ok(None)` when the profile is equivalent to an unprofiled stock mount
     /// (`uses_override() && uses_workshop() && no overlay_dirs`), so stock-equivalent
@@ -818,41 +818,50 @@ impl ProfileMount {
     ) -> io::Result<Option<[u8; 32]>> {
         let uses_override = self.profile.uses_override();
         let uses_workshop = self.profile.uses_workshop();
-        let overlay_dirs: Vec<(&str, &Path)> = self.overlay_dirs().collect();
-        let kjkm_archives: Vec<(&str, &Arc<crate::kjkm::KjkmArchive>)> =
-            self.kjkm_archives().collect();
-        if uses_override && uses_workshop && overlay_dirs.is_empty() && kjkm_archives.is_empty() {
+        let mod_layers: Vec<(&str, MountedMod<'_>)> = self.mod_layers().collect();
+        if uses_override && uses_workshop && mod_layers.is_empty() {
             return Ok(None);
         }
 
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"kjk-profile-world-v1\0");
         hasher.update(&[u8::from(uses_override), u8::from(uses_workshop)]);
-        for (idx, (_, dir)) in overlay_dirs.iter().enumerate() {
-            hasher.update(b"layer\0");
-            hasher.update(&(idx as u32).to_le_bytes());
-            let owned_index;
-            let index = if let Some(cached) = built.get(*dir) {
-                cached.as_ref()
-            } else {
-                owned_index = DirIndex::of_mod_folder(dir)?;
-                &owned_index
-            };
-            // A cached index may come from a plain walk, so the files that
-            // are not part of the mod are left out here too.
-            for (rel, disk_path) in index.iter() {
-                if crate::not_part_of_mod(rel) {
-                    continue;
+        // The layers in the profile's load order. Each kind counts its own
+        // layers, so a profile of only folders or only packed mods hashes
+        // the same bytes as when folders and packed mods were hashed in two
+        // separate passes.
+        let (mut folders, mut archives) = (0u32, 0u32);
+        for (_, layer) in &mod_layers {
+            match layer {
+                MountedMod::Folder(dir) => {
+                    hasher.update(b"layer\0");
+                    hasher.update(&folders.to_le_bytes());
+                    folders += 1;
+                    let owned_index;
+                    let index = if let Some(cached) = built.get(*dir) {
+                        cached.as_ref()
+                    } else {
+                        owned_index = DirIndex::of_mod_folder(dir)?;
+                        &owned_index
+                    };
+                    // A cached index may come from a plain walk, so the files
+                    // that are not part of the mod are left out here too.
+                    for (rel, disk_path) in index.iter() {
+                        if crate::not_part_of_mod(rel) {
+                            continue;
+                        }
+                        hasher.update(&(rel.len() as u64).to_le_bytes());
+                        hasher.update(rel.as_bytes());
+                        hasher.update(&blake3_file(disk_path)?);
+                    }
                 }
-                hasher.update(&(rel.len() as u64).to_le_bytes());
-                hasher.update(rel.as_bytes());
-                hasher.update(&blake3_file(disk_path)?);
+                MountedMod::Archive(archive) => {
+                    hasher.update(b"kjkmod\0");
+                    hasher.update(&archives.to_le_bytes());
+                    archives += 1;
+                    hasher.update(&archive.mod_digest());
+                }
             }
-        }
-        for (idx, (_, archive)) in kjkm_archives.iter().enumerate() {
-            hasher.update(b"kjkmod\0");
-            hasher.update(&(idx as u32).to_le_bytes());
-            hasher.update(&archive.mod_digest());
         }
         Ok(Some(*hasher.finalize().as_bytes()))
     }

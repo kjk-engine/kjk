@@ -321,6 +321,26 @@ fn golden_mount_digests() {
     assert_golden(GOLDEN_MOUNT, &actual);
 }
 
+/// `ProfileMount::content_digest` hashes mod folders and packed mods
+/// together, in the profile's load order. Swapping a folder and a packed
+/// mod changes the digest. Before, it hashed every folder first and every
+/// packed mod after them, so both orders gave one digest.
+#[test]
+fn full_digest_follows_folder_and_archive_order() {
+    let scratch = Scratch::new("full-order");
+    let game_root = install(&scratch);
+    let folder = scratch.folder("hud-pack", &client_mod_files());
+    let archive = scratch.archive("sith-bleed", &sim_mod_files());
+    let digest = |mods: &[(&str, LayerKind, &Path)]| {
+        let mount =
+            ProfileMount::stage(profile(mods), Some(scratch.path()), &game_root, None).unwrap();
+        hex(mount.content_digest().unwrap())
+    };
+    let folder = ("hud-pack", LayerKind::ModFolder, folder.as_path());
+    let archive = ("sith-bleed", LayerKind::KjkMod, archive.as_path());
+    assert_ne!(digest(&[folder, archive]), digest(&[archive, folder]));
+}
+
 /// The digests of an opened install (`Install::sim_profile_digest` and
 /// `Install::full_profile_digest`) for each golden profile. On the base, an
 /// install with a packed mod among its layers did not open. The archive

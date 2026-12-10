@@ -105,6 +105,9 @@ client-only mod folder, a client-only packed mod, and a packed mod that
 changes the simulation. `golden_install_digests` records the same five as
 opened installs, with `--features rig`. A packed mod and its folder have the
 same simulation digest.
+`full_digest_follows_folder_and_archive_order` stages a profile with a mod
+folder and a packed mod, once in each order. It checks that the two orders
+give different full digests of the mount.
 `install_opens_with_a_packed_mod` opens a KOTOR 1 install whose profile has
 a `.kjkmod` layer, with `--features rig`.
 `rule_files_come_from_the_top_of_rules` loads a profile whose mod has one
