@@ -460,6 +460,34 @@ impl SimWorld {
                 away,
             );
         }
+        // Sanitize any weapon pairs that violate the active RuleBook (for
+        // example, a save created with `saber-blaster-stance` enabled and
+        // loaded later with `allow_saber_blaster = false`).
+        let book = self.rules().clone();
+        if !book.weapons.pistol.allow_saber_blaster {
+            if let Some(library) = level.scripts() {
+                let catalog = library.items();
+                let party_holders: Vec<u32> = snapshot
+                    .entities
+                    .iter()
+                    .filter(|e| {
+                        matches!(e.kind, Kind::Avatar(_))
+                            || e.fighter.is_some_and(|f| f.mind.leader.is_some())
+                    })
+                    .map(|e| e.id.0)
+                    .collect();
+                self.world
+                    .resource_mut::<scripts::Scripts>()
+                    .state
+                    .sanitize_weapon_pairs(catalog, &book, &party_holders);
+            }
+            let mut sheets = self.world.query::<&mut PlayerSheet>();
+            for mut sheet in sheets.iter_mut(&mut self.world) {
+                if sheet.0.hybrid_offhand_blaster().is_some() {
+                    sheet.0.weapons[1] = None;
+                }
+            }
+        }
         Ok(())
     }
 

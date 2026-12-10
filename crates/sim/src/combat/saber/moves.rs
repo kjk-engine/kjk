@@ -23,6 +23,41 @@ use crate::motion::Anim;
 
 use Move::*;
 
+impl super::Style {
+    /// First animation of this style's 77-animation combat group (`BOTH_A#_T__B_`).
+    pub const fn anim_base(self) -> Anim {
+        match self {
+            super::Style::Fast => Anim::BOTH_A1_T__B_,
+            super::Style::Medium => Anim::BOTH_A2_T__B_,
+            super::Style::Strong => Anim::BOTH_A3_T__B_,
+            super::Style::Desann => Anim::BOTH_A4_T__B_,
+            super::Style::Tavion => Anim::BOTH_A5_T__B_,
+            super::Style::Dual => Anim::BOTH_A6_T__B_,
+            super::Style::Staff => Anim::BOTH_A7_T__B_,
+        }
+    }
+
+    /// Ready stance animation when the blade is lit.
+    pub const fn ready_stance(self) -> Anim {
+        match self {
+            super::Style::Fast => Anim::BOTH_SABERFAST_STANCE,
+            super::Style::Medium => Anim::BOTH_STAND2,
+            super::Style::Strong => Anim::BOTH_SABERSLOW_STANCE,
+            super::Style::Desann => Anim::BOTH_SABERDESANN_STANCE,
+            super::Style::Tavion => Anim::BOTH_SABERTAVION_STANCE,
+            super::Style::Dual => Anim::BOTH_SABERDUAL_STANCE,
+            super::Style::Staff => Anim::BOTH_SABERSTAFF_STANCE,
+        }
+    }
+
+    /// Signed index offset from `Anim::BOTH_A1_T__B_` to this style's
+    /// 77-animation combat block. Works for both the original contiguous
+    /// groups and the appended Desann/Tavion groups.
+    pub const fn anim_offset(self) -> i32 {
+        self.anim_base() as i32 - Anim::BOTH_A1_T__B_ as i32
+    }
+}
+
 /// Where the blade is in the swinger's view: clockwise from bottom right,
 /// with bottom last. The first seven are the ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

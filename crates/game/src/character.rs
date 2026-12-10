@@ -605,7 +605,13 @@ fn view(
     (hp, fp): (i32, i32),
     rules: sim::combat::saber::SaberRules,
     goods: &Goods,
-    (me, bao_dur_met, library, wearer): (u32, bool, Option<&Library>, Option<&Wearer>),
+    (me, bao_dur_met, library, wearer, book): (
+        u32,
+        bool,
+        Option<&Library>,
+        Option<&Wearer>,
+        &rules::RuleBook,
+    ),
 ) -> CharacterView {
     let catalog = library.map(|library| library.items());
     let saves = [0, 1, 2].map(|index| sheet.save(index));
@@ -680,9 +686,9 @@ fn view(
                     previews(sheet, goods, me, item, catalog, game)
                 }),
                 unpaired: mains.map(|main| {
-                    !main
-                        .zip(off)
-                        .is_some_and(|(main, off)| sim::inventory::pairs(&main, &off))
+                    !main.zip(off).is_some_and(|(main, off)| {
+                        sim::inventory::pairs_with_rules(&main, &off, book)
+                    })
                 }),
                 ..owned(assets, id, item, bao_dur_met)
             }
@@ -1324,7 +1330,10 @@ fn show(
         Res<crate::script_screens::Shown>,
         Res<crate::workbench_view::OpenBench>,
     ),
-    scene: Option<Res<crate::scene::SceneContent>>,
+    (scene, active_rules): (
+        Option<Res<crate::scene::SceneContent>>,
+        Option<Res<crate::profile::ActiveRules>>,
+    ),
     mut ui: ResMut<Ui>,
 ) {
     let ui = &mut *ui;
@@ -1359,6 +1368,9 @@ fn show(
     ui.vm.workbench = bench.0.as_ref().map(|(bench, shop)| {
         crate::workbench_view::view(assets, (bench, shop), snapshot, library_now)
     });
+    let rulebook: &rules::RuleBook = active_rules
+        .as_deref()
+        .map_or(&rules::DEFAULTS, |rules| &rules.0);
     let viewed = ui.vm.viewed;
     ui.vm.character = party.get(viewed).map(|member| CharacterView {
         name: member.view.name.clone(),
@@ -1387,7 +1399,13 @@ fn show(
             (member.fighter.hp, member.fighter.fp),
             snapshot.saber_rules,
             &snapshot.goods,
-            (member.id, bao_dur_met, library_now, Some(&member.wearer)),
+            (
+                member.id,
+                bao_dur_met,
+                library_now,
+                Some(&member.wearer),
+                rulebook,
+            ),
         )
     });
     let library = swap.as_ref().and_then(|swap| swap.level.scripts().cloned());

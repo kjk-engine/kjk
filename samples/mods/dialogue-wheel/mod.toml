@@ -1,0 +1,12 @@
+[mod]
+id = "dialogue-wheel"
+name = "Cinematic Dialogue Wheel"
+version = "0.1.0"
+game = "tsl"
+tier = 1
+engine_api = "0.1"
+replaces = ["ui.dialog"]
+description = "Removes cinematic letterbox bars and replaces KOTOR's bottom reply list with a radial Dialogue Wheel featuring tone tints, turning-ring pagination for long dialogue trees, and full co-op peer marking parity."
+
+[capabilities]
+ui = true

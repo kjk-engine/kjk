@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `b6c1fd73ce562a51`.
+Edition `751866def09422b5`.
 
 ## Contents
 
@@ -1446,6 +1446,14 @@ In playtests, two pistols missed too often under KOTOR's two-weapon fighting pen
 A blaster pistol's bolt flies at 40.6 meters per second.
 
 <sub>Source: JA: projectile speed. Code: `sim::combat::weapons::primary`.</sub>
+
+<a id="weapons-pistol-allow-saber-blaster"></a>**Allow Saber and Off-Hand Pistol** = **false** · `weapons.pistol.allow_saber_blaster`
+
+Whether a character cannot equip a one-handed blaster pistol in the off hand beside a one-handed lightsaber or melee blade and fire it with the Feat Attack key.
+
+Off in the base game so standard KOTOR pairing rules remain unchanged. Mods can set this to true in a rule file to unlock hybrid lightsaber-and-blaster combat.
+
+<sub>Source: modding spike. Code: `sim::inventory::pairs_with`.</sub>
 
 <a id="weapons-pistol-bloom"></a>**Bloom** = **0.6° / 2.5° / 8°** (`0.6 / 2.5 / 8°`) · `weapons.pistol.bloom`
 

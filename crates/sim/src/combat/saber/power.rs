@@ -32,12 +32,7 @@ pub fn style_level(style: Style) -> i32 {
 
 /// [`style_level`] reading a live [`rules::RuleBook`].
 pub fn style_level_with_rules(style: Style, book: &rules::RuleBook) -> i32 {
-    let level = book.sabers.power.style_level;
-    match style {
-        Style::Fast => level[0],
-        Style::Medium | Style::Dual | Style::Staff => level[1],
-        Style::Strong => level[2],
-    }
+    book.sabers.power.style_level[style.spec().power_tier]
 }
 
 /// One of the eight deflections, the bottom one included (M2's `bounce`
@@ -63,12 +58,7 @@ pub fn attacking(saber_move: Move, blocked: Blocked, weapon_wait_ms: i32) -> boo
 
 /// How far a hilt may travel per bonus point, by style.
 fn tolerance(style: Style, book: &rules::RuleBook) -> i32 {
-    let tolerance = book.sabers.power.tolerance;
-    match style {
-        Style::Strong => tolerance[2],
-        Style::Fast => tolerance[0],
-        Style::Medium | Style::Dual | Style::Staff => tolerance[1],
-    }
+    book.sabers.power.tolerance[style.spec().power_tier]
 }
 
 /// The attack power: the style's level, and while attacking that level
@@ -207,13 +197,13 @@ pub fn animation_with_rules(
     };
     let while_true = |held: bool| if held { power.special } else { 0 };
 
-    if torso.between(BOTH_A1_T__B_, BOTH_D1_B____) {
+    if torso.between(BOTH_A1_T__B_, BOTH_D1_B____) || torso.between(BOTH_A5_T__B_, BOTH_D5_B____) {
         return power.groups[0];
     }
     if torso.between(BOTH_A2_T__B_, BOTH_D2_B____) {
         return power.groups[1];
     }
-    if torso.between(BOTH_A3_T__B_, BOTH_D3_B____) {
+    if torso.between(BOTH_A3_T__B_, BOTH_D3_B____) || torso.between(BOTH_A4_T__B_, BOTH_D4_B____) {
         return power.groups[2];
     }
     if torso.between(BOTH_A6_T__B_, BOTH_D7_B____) {

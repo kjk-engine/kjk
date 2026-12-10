@@ -1095,7 +1095,8 @@ fn show(
     if let (Some(point), Some(window), Some(assets)) = (overlay.pointer, window, ui.assets.as_mut())
     {
         let window = (window.width(), window.height());
-        let mut painter = ui::paint::Painter::new(assets, ui::paint::Palette::TSL);
+        let palette = assets.tokens().tsl;
+        let mut painter = ui::paint::Painter::new(assets, palette);
         if let Some(row) = ui::screens::console::choice_at(&mut painter, &view, window, point)
             && std::mem::take(&mut overlay.clicked)
         {

@@ -1,7 +1,7 @@
 # Tier-3 mods: code in WebAssembly
 
 A Tier-3 mod is a Tier-1 mod (`tier1-spec.md`) that also brings code. The
-code is a WebAssembly module that offers one or more of the sim's five
+code is a WebAssembly module that offers one or more of the sim's seven
 hooks. The game runs the module inside the sim, on every co-op peer and in
 every replay, and gets the same result on Windows, macOS and Linux.
 
@@ -70,8 +70,9 @@ The hook functions are these:
 | `kjk_component_tick` | component tick | Runs once per step on the host for each declared component table that has rows; may mutate rows, remove them (`COMP_FLAG_REMOVE`), and return vitality/Force `StatDelta`s. |
 
 Every module must also export `kjk_abi_version() -> u32` matching
-`mod_abi::wasm::ABI_VERSION`; `mod_abi::export_io_buffer!()` provides it
-automatically. A module built against an older ABI is refused with
+`mod_abi::wasm::ABI_VERSION` (4) or `mod_abi::wasm::ABI_VERSION_V3` (3);
+`mod_abi::export_io_buffer!()` provides `ABI_VERSION` automatically. A
+module built against an unsupported ABI version is refused with
 `"rebuild this mod with the current kjk"`.
 
 A mod is a Tier-3 mod because it has a `[wasm]` section. `[mod].tier` stays 1 or is left out, because 1 is the only value `mod.toml` v0.1 accepts.
@@ -143,9 +144,11 @@ folder and checks the result.
 
 ## What the game compares
 
-- Two co-op peers must have the same bytes of every module. The profile's
-  digest includes every file of each mod's folder, and the modules of all
-  the mods are also compared together. A peer with another build of a mod's
+- Two co-op peers must have the same bytes of every sim `[wasm]` module.
+  The profile's simulation digest hashes simulation-affecting files across
+  each mod's folder, and the `[wasm]` modules of all sim mods are also
+  compared together. Presentation-only files and `[view_wasm]` modules do
+  not change the join digest. A peer with another build of a sim mod's
   module cannot join. The message says that the WASM code of the profile's
   mods differs, and it does not name the mod.
 - A recording names the digest of the profile it was made with. A replay
@@ -190,7 +193,30 @@ A module in Rust:
 - exports `init_post_load` and each hook function with
   `#[unsafe(no_mangle)] pub extern "C"`.
 
-`samples/mods/sith-bleed/wasm/src/lib.rs` is a module of 80 lines that
-does all of this. A module must not keep state between calls, must not
+`samples/mods/sith-bleed/wasm/src/lib.rs` is a module of 178 lines that
+does all of this. A sim module must not keep state between calls, must not
 recurse deeply, and may import only the three trig functions of
 `docs/WASM.md`.
+
+## Client-side presentation modules
+
+A mod with `capabilities.view_wasm = true` and a `[view_wasm]` section runs a
+stateful client-side WASM module (`VIEW_ABI_VERSION = 1`, `docs/WASM.md`) that
+can read frame snapshots, subscribed `all_peers` components, and reliable
+`ModNotice` events, and emit `UiDataBus` values, VFX, audio, declared
+`send_mod_input` actions, and clamped camera poses without affecting co-op join
+digests. `samples/mods/sith-bleed-hud` is a complete client-only companion mod
+pairing `[view_wasm]` with `ui/tokens.json` and `ui/mipc28x6.toml`.
+
+```toml
+[capabilities]
+ui = true
+view_wasm = true
+
+[view_wasm]
+module = "sith_bleed_hud.wasm"
+priority = 0
+components = ["sith-bleed:bleed"]
+targets = []
+notices = []
+```

@@ -1,8 +1,8 @@
 //! One loaded WASM module, reset to the same image before every call.
 
 use mod_abi::wasm::{
-    ABI_VERSION, EXPORT_ABI_VERSION, EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY, IO_BYTES,
-    output_offset, put_init_numbers,
+    ABI_VERSION, ABI_VERSION_V3, ABI_VERSION_V4, EXPORT_ABI_VERSION, EXPORT_INIT, EXPORT_IO,
+    EXPORT_MEMORY, EXPORT_MOVE_TICK, IO_BYTES, output_offset, put_init_numbers,
 };
 use wasmtime::{
     Extern, Global, InstancePre, Memory, Mutability, ResourceLimiter, Store, Trap, TypedFunc, Val,
@@ -88,6 +88,8 @@ struct Live {
     /// The hook functions, at the index of their names in `HOOK_EXPORTS`.
     hooks: [Option<HookFunc>; HOOK_EXPORTS.len()],
     io: usize,
+    /// The `kjk_abi_version()` reported by this guest (3 or 4).
+    abi_version: u32,
 }
 
 /// The state of the module right after `init_post_load`: its memory and
@@ -198,6 +200,11 @@ impl Guest {
     /// The fuel the last call used. A call that ran out used `CALL_FUEL`.
     pub fn fuel_used(&self) -> u64 {
         self.fuel_used
+    }
+
+    /// The `kjk_abi_version()` reported by this guest (`ABI_VERSION_V3` or `ABI_VERSION`).
+    pub fn abi_version(&self) -> u32 {
+        self.live.abi_version
     }
 
     /// Calls the hook function `export`. The host restores the image,
@@ -344,9 +351,14 @@ fn start(
         .get_typed_func::<(), i32>(&mut store, EXPORT_ABI_VERSION)
         .and_then(|func| func.call(&mut store, ()))
         .map_err(|error| trap(mod_id, error))? as u32;
-    if abi_version != ABI_VERSION {
+    if !matches!(abi_version, ABI_VERSION_V3 | ABI_VERSION_V4 | ABI_VERSION) {
         return Err(invalid(format!(
-            "`{EXPORT_ABI_VERSION}` returned {abi_version}, expected {ABI_VERSION} (rebuild this mod with the current kjk)"
+            "`{EXPORT_ABI_VERSION}` returned {abi_version}, expected {ABI_VERSION_V3}, {ABI_VERSION_V4}, or {ABI_VERSION} (rebuild this mod with the current kjk)"
+        )));
+    }
+    if abi_version < ABI_VERSION && hook_names.contains(&EXPORT_MOVE_TICK) {
+        return Err(invalid(format!(
+            "`{EXPORT_MOVE_TICK}` requires ABI version {ABI_VERSION}, but `{EXPORT_ABI_VERSION}` returned {abi_version}"
         )));
     }
     let io = instance
@@ -403,6 +415,7 @@ fn start(
             globals,
             hooks,
             io,
+            abi_version,
         },
         image,
     ))

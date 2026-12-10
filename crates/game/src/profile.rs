@@ -1,21 +1,35 @@
 //! Loaded mod staging profiles and runtime rulebook overlay resolution.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bevy::prelude::Resource;
 use rules::RuleBook;
+use vfs::DirIndex;
 use vfs::profile::{LayerKind, Profile};
+use vfs::resolver::StockTxiLookup;
+
+/// The active session's frozen runtime [`RuleBook`] as a Bevy resource.
+#[derive(Resource, Clone, Debug)]
+pub struct ActiveRules(pub Arc<RuleBook>);
 
 /// Validated [`Profile`] paired with its resolved base directory, solved
-/// Tier-1 mods (`mod.toml`), and frozen runtime [`RuleBook`] built from
-/// enabled mod-folder `rules/*.toml` overlays plus any profile-level
-/// `rules_override`.
+/// Tier-1 mods (`mod.toml`), precomputed sim/client-only mod labels, and
+/// frozen runtime [`RuleBook`] built from enabled mod-folder `rules/*.toml`
+/// overlays plus any profile-level `rules_override`.
 #[derive(Clone, Debug)]
 pub struct LoadedProfile {
     pub profile: Profile,
     pub base_dir: PathBuf,
     pub solved_mods: Vec<record::SolvedMod>,
+    /// Compact `(sim_mod_index, solved_mods_pos)` list for sim-affecting mods.
+    pub sim_mod_indices: Vec<(u32, usize)>,
+    /// Map from sim-affecting mod ID to its `sim_mod_index`.
+    pub sim_mod_index_map: BTreeMap<String, u32>,
+    /// Client-only mod IDs in solved load order.
+    pub client_only_mods: Vec<String>,
     pub inputs: session::mod_hooks::ModInputs,
     pub components: Vec<sim::hooks::ComponentDescriptor>,
     pub rules: Arc<RuleBook>,
@@ -24,6 +38,42 @@ pub struct LoadedProfile {
 }
 
 impl LoadedProfile {
+    /// Returns the IDs of all client-only mods in this profile in load order.
+    pub fn client_only_mods(&self) -> Vec<String> {
+        self.client_only_mods.clone()
+    }
+
+    /// Refines this profile's mod labels and `sim_mod_indices` against an open
+    /// install's stock texture layers (reusing `built_indices` and the per-file
+    /// additive cache). Returns a clone immediately when the indices match.
+    pub fn with_install_classification(
+        &self,
+        built_indices: &BTreeMap<PathBuf, Arc<DirIndex>>,
+        stock: &StockTxiLookup,
+    ) -> Result<Self, String> {
+        let sim_mod_indices =
+            record::sim_mod_indices_with_stock(&self.solved_mods, Some(built_indices), Some(stock));
+        if sim_mod_indices == self.sim_mod_indices {
+            return Ok(self.clone());
+        }
+        let (sim_mod_index_map, client_only_mods) =
+            split_mod_labels(&self.solved_mods, &sim_mod_indices);
+        let inputs =
+            session::mod_hooks::resolve_inputs_with_indices(&self.solved_mods, &sim_mod_indices)?;
+        let components = session::mod_hooks::resolve_components_with_indices(
+            &self.solved_mods,
+            &sim_mod_indices,
+        )?;
+        Ok(Self {
+            sim_mod_indices,
+            sim_mod_index_map,
+            client_only_mods,
+            inputs,
+            components,
+            ..self.clone()
+        })
+    }
+
     /// Reads, validates, and resolves a profile TOML file from disk without
     /// modifying any install directory.
     pub fn from_file(path: &Path) -> Result<Self, String> {
@@ -92,8 +142,13 @@ impl LoadedProfile {
         let solved =
             record::solve_order(&mod_entries, Some(profile.game)).map_err(|err| err.to_string())?;
         let solved_mods = solved.mods;
-        let inputs = session::mod_hooks::resolve_inputs(&solved_mods)?;
-        let components = session::mod_hooks::resolve_components(&solved_mods)?;
+        let sim_mod_indices = record::sim_mod_indices(&solved_mods);
+        let (sim_mod_index_map, client_only_mods) =
+            split_mod_labels(&solved_mods, &sim_mod_indices);
+        let inputs =
+            session::mod_hooks::resolve_inputs_with_indices(&solved_mods, &sim_mod_indices)?;
+        let components =
+            session::mod_hooks::resolve_components_with_indices(&solved_mods, &sim_mod_indices)?;
 
         // Interleave plain folders (without mod.toml) back into solved mod order
         // at their original profile_index so `rules/*.toml` precedence honors the
@@ -168,6 +223,9 @@ impl LoadedProfile {
             profile,
             base_dir,
             solved_mods,
+            sim_mod_indices,
+            sim_mod_index_map,
+            client_only_mods,
             inputs,
             components,
             rules: Arc::new(book),
@@ -175,6 +233,22 @@ impl LoadedProfile {
             applied_rule_count,
         })
     }
+}
+
+fn split_mod_labels(
+    solved_mods: &[record::SolvedMod],
+    sim_mod_indices: &[(u32, usize)],
+) -> (BTreeMap<String, u32>, Vec<String>) {
+    let sim_mod_index_map: BTreeMap<String, u32> = sim_mod_indices
+        .iter()
+        .map(|&(sim_idx, pos)| (solved_mods[pos].manifest.id.clone(), sim_idx))
+        .collect();
+    let client_only_mods = solved_mods
+        .iter()
+        .filter(|solved| !sim_mod_index_map.contains_key(&solved.manifest.id))
+        .map(|solved| solved.manifest.id.clone())
+        .collect();
+    (sim_mod_index_map, client_only_mods)
 }
 
 fn resolve_path(base: &Path, path: &Path) -> PathBuf {

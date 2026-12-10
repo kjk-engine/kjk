@@ -60,7 +60,8 @@ use sim::{Announcement, Command, Parts, Seat, Snapshot, TickInput, TickRate};
 
 use super::msg::{
     ClockReport, Commands, FRAGMENT, Fragment, InstallRequest, LevelRequest, MAX_FRAGMENTS,
-    MAX_SAVE_PARTS, Message, SAVE_PART, SavePart, Welcome, put_payload_body_for, put_payload_head,
+    MAX_MOD_NOTICES_PER_BATCH, MAX_SAVE_PARTS, Message, SAVE_PART, SavePart, Welcome,
+    put_payload_body_for, put_payload_head,
 };
 use crate::codec::{
     Confirmed, FrameHeader, SERVER_RING, ServerRing, Stepped, encode_frame, encode_parts_frame,
@@ -185,6 +186,20 @@ pub struct ServerConfig {
 /// Per-mod `mod_components` byte threshold above which the server emits a
 /// rate-limited `ServerEvent::ModComponentBudget` warning (Phase 2B.4).
 pub const MOD_COMPONENT_FRAME_WARN_BYTES: usize = 1024;
+/// Maximum number of reliable control messages held in a connection's retry
+/// queue when the link's reliable window is full.
+pub const MAX_CONTROL_QUEUE: usize = 64;
+/// Maximum time (µs) a connection's control queue may stay blocked before the
+/// host drops the guest.
+pub const CONTROL_STALL_US: u64 = 4_000_000;
+/// Maximum in-flight reliable messages on a connection below which mod notices
+/// may still be queued (half of `link::MAX_IN_FLIGHT`).
+pub const MOD_NOTICE_MAX_IN_FLIGHT: usize = link::MAX_IN_FLIGHT / 2;
+/// Maximum in-flight reliable window bytes on a connection below which mod
+/// notices may still be queued (half of `link::MAX_WINDOW_BYTES`).
+pub const MOD_NOTICE_MAX_WINDOW_BYTES: usize = link::MAX_WINDOW_BYTES / 2;
+/// Minimum interval (µs) between `ServerEvent::ModNoticesDropped` reports per seat.
+const MOD_NOTICE_DROP_LOG_US: u64 = 1_000_000;
 
 fn is_power_of_ten(mut count: u64) -> bool {
     while count >= 10 && count.is_multiple_of(10) {
@@ -235,6 +250,8 @@ pub enum ServerEvent {
     },
     /// The player in lobby slot `slot` set their Ready mark.
     LobbyReady { slot: usize, on: bool },
+    /// The player in lobby slot `slot` reported its client-only mod IDs after join.
+    LobbyClientMods { slot: usize, mods: Vec<String> },
     /// A connection in this process moved from seat `from` to seat `to`:
     /// the host's own player took the first seat, which its player left
     /// (`Server::begin` gave the host another seat, and nobody keeps the
@@ -248,6 +265,14 @@ pub enum ServerEvent {
         bytes: usize,
         limit: usize,
         count: u64,
+    },
+    /// Discrete mod notices were dropped for `seat` because its reliable window
+    /// reached the half-full notice limit (reported at most once per second per
+    /// seat).
+    ModNoticesDropped {
+        peer: Peer,
+        seat: Seat,
+        dropped: u64,
     },
 }
 
@@ -486,6 +511,8 @@ pub struct ConnectionStats {
     pub interval_changes: u64,
     /// Save copy parts sent (I30 P17).
     pub copy_parts: u64,
+    /// Mod notices dropped because the reliable window reached its notice limit.
+    pub mod_notices_dropped: u64,
 }
 
 /// One client.
@@ -528,6 +555,19 @@ struct Connection {
     pinned_view: Option<(u64, Arc<Parts>)>,
     /// Consecutive budget-skips per entity id in `seats > 4` interest culling.
     entity_skips: BTreeMap<u32, u8>,
+    /// Reliable control messages waiting for room in `link`'s send window.
+    /// Flushed in FIFO order before keyframes, save copies, and mod notices.
+    control_queue: VecDeque<Vec<u8>>,
+    /// Time when `control_queue` first became blocked by `WindowFull`.
+    control_stalled_since: Option<NetTime>,
+    /// Fatal control-channel error (queue overflow or message over `MAX_MESSAGE`).
+    control_failed: Option<String>,
+    /// Dropped mod notices accumulated since the last `ModNoticesDropped` event.
+    dropped_mod_notices: u64,
+    /// Time of the last `ModNoticesDropped` event for this connection.
+    last_notice_drop_log: Option<NetTime>,
+    /// Client-only mod display IDs reported over the reliable stream after join.
+    client_mods: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -563,6 +603,8 @@ pub struct ConnectionView {
     /// client's being reassembled.
     pub window_bytes: usize,
     pub held_bytes: usize,
+    /// Reliable control messages queued behind a full reliable window.
+    pub control_queued: usize,
 }
 
 /// The host's counts.
@@ -641,6 +683,13 @@ pub struct Server {
     last_comp_warn_tick: u64,
     /// Per-mod count of ticks exceeding `MOD_COMPONENT_FRAME_WARN_BYTES`.
     comp_warn_counts: std::collections::BTreeMap<String, u64>,
+    /// Discrete mod notices buffered per seat for the current tick until
+    /// `keep_stepped` (or `flush_mod_notices`) packs one `Message::ModNotices`
+    /// per seat.
+    pending_mod_notices: std::collections::BTreeMap<Seat, Vec<sim::notice::ModNotice>>,
+    /// Whether peers may use different client-only mods (`true` in co-op,
+    /// `false` in PvP duels).
+    allow_client_mods: bool,
 }
 
 impl Server {
@@ -679,7 +728,35 @@ impl Server {
             host_seat: 0,
             last_comp_warn_tick: 0,
             comp_warn_counts: std::collections::BTreeMap::new(),
+            pending_mod_notices: std::collections::BTreeMap::new(),
+            allow_client_mods: true,
         }
+    }
+
+    /// Sets whether peers may use different client-only mods (`true` in co-op,
+    /// `false` in PvP duels).
+    pub fn with_allow_client_mods(mut self, allow: bool) -> Self {
+        self.allow_client_mods = allow;
+        self
+    }
+
+    /// Updates whether peers may use different client-only mods.
+    pub fn set_allow_client_mods(&mut self, allow: bool) {
+        self.allow_client_mods = allow;
+    }
+
+    /// Whether peers may use client-only mods in this session.
+    pub fn allow_client_mods(&self) -> bool {
+        self.allow_client_mods
+    }
+
+    /// Returns the client-only mod list reported by the connection in `slot`
+    /// over the reliable stream after join, if present.
+    pub fn slot_client_mods(&self, slot: usize) -> Vec<String> {
+        self.connections
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map_or_else(Vec::new, |s| s.conn.client_mods.clone())
     }
 
     fn connection(&self, peer: Peer) -> Option<&Connection> {
@@ -728,7 +805,7 @@ impl Server {
                 slot: slot.conn.seat.0,
                 lobby: lobby.clone(),
             };
-            let _ = slot.conn.link.send_reliable(&message.to_bytes());
+            send_control(&mut slot.conn, None, message.to_bytes());
         }
     }
 
@@ -755,7 +832,7 @@ impl Server {
         self.lobby = Some(Lobby::Starting);
         let start = Message::Start.to_bytes();
         for slot in self.connections.iter_mut().flatten() {
-            let _ = slot.conn.link.send_reliable(&start);
+            send_control(&mut slot.conn, None, start.clone());
         }
     }
 
@@ -768,7 +845,8 @@ impl Server {
                 continue;
             };
             let peer = slot.peer;
-            let _ = slot.conn.link.send_reliable(&closed);
+            send_control(&mut slot.conn, Some(now), closed.clone());
+            flush_control(&mut slot.conn, now);
             self.end(now, peer, Refusal::Kicked(reason.to_string()), true);
         }
     }
@@ -859,7 +937,7 @@ impl Server {
             let (seat, token, name) = (slot.conn.seat, slot.conn.token, slot.conn.name.clone());
             let welcome = self.welcome(seat, token);
             if let Some(slot) = self.connections[idx].as_mut() {
-                let _ = slot.conn.link.send_reliable(&welcome);
+                send_control(&mut slot.conn, Some(now), welcome);
             }
             self.events
                 .push_back(ServerEvent::Joined { peer, seat, name });
@@ -874,7 +952,13 @@ impl Server {
 
     /// Why the host's credentials refuse `theirs`, if they do.
     fn refusal(&self, theirs: &Credentials) -> Option<Refusal> {
-        check(&self.config.credentials, &self.config.stances, theirs).err()
+        check(
+            &self.config.credentials,
+            &self.config.stances,
+            theirs,
+            self.allow_client_mods,
+        )
+        .err()
     }
 
     /// The welcome of a connection in `seat` with reconnect token `token`.
@@ -889,6 +973,7 @@ impl Server {
             token,
             stances: !self.config.stances.is_empty(),
             collision: self.config.collision,
+            allow_client_mods: self.allow_client_mods,
         })
         .to_bytes()
     }
@@ -927,6 +1012,96 @@ impl Server {
         self.tell(seat, &Message::Sound(sound));
     }
 
+    /// Buffers a discrete mod notice for `seat` on the current tick.
+    /// `stepped` (or `flush_mod_notices`) packs all buffered notices for each
+    /// seat into one `Message::ModNotices` with the tick and scene epoch.
+    pub fn mod_notice(&mut self, seat: Seat, notice: sim::notice::ModNotice) {
+        self.pending_mod_notices
+            .entry(seat)
+            .or_default()
+            .push(notice);
+    }
+
+    /// Flushes all buffered mod notices as at most one `Message::ModNotices`
+    /// per seat for `tick` and the current scene epoch. Notices are dropped
+    /// (and counted) for any seat whose link has queued control messages or
+    /// has reached half of `MAX_IN_FLIGHT` messages or half of
+    /// `MAX_WINDOW_BYTES` in flight.
+    pub fn flush_mod_notices(&mut self, now: NetTime, tick: u64) {
+        let pending = std::mem::take(&mut self.pending_mod_notices);
+        if pending.is_empty() {
+            return;
+        }
+        // Compute per-mod payload bytes per seat for this tick (the largest
+        // single-seat total across seats) so broadcast notices to multiple
+        // seats are not summed together and bytes never carry across ticks.
+        let mut max_per_mod: BTreeMap<u16, usize> = BTreeMap::new();
+        for batch in pending.values() {
+            let mut seat_per_mod: BTreeMap<u16, usize> = BTreeMap::new();
+            for notice in batch {
+                *seat_per_mod.entry(notice.mod_index).or_insert(0) += notice.payload.len();
+            }
+            for (mod_index, bytes) in seat_per_mod {
+                let entry = max_per_mod.entry(mod_index).or_insert(0);
+                *entry = (*entry).max(bytes);
+            }
+        }
+        for (mod_index, bytes) in max_per_mod {
+            if bytes > MOD_COMPONENT_FRAME_WARN_BYTES {
+                let mod_id = format!("mod#{mod_index}");
+                let count = self.comp_warn_counts.entry(mod_id.clone()).or_insert(0);
+                *count += 1;
+                let c = *count;
+                if is_power_of_ten(c) {
+                    self.events.push_back(ServerEvent::ModComponentBudget {
+                        mod_id,
+                        bytes,
+                        limit: MOD_COMPONENT_FRAME_WARN_BYTES,
+                        count: c,
+                    });
+                }
+            }
+        }
+        let epoch = self.epoch;
+        for (seat, mut batch) in pending {
+            let Some(slot) = self
+                .connections
+                .get_mut(usize::from(seat.0))
+                .and_then(Option::as_mut)
+            else {
+                continue;
+            };
+            flush_control(&mut slot.conn, now);
+            let mut dropped = 0u64;
+            if batch.len() > MAX_MOD_NOTICES_PER_BATCH {
+                dropped += (batch.len() - MAX_MOD_NOTICES_PER_BATCH) as u64;
+                batch.truncate(MAX_MOD_NOTICES_PER_BATCH);
+            }
+            let batch_len = batch.len();
+            let over_limit = !slot.conn.control_queue.is_empty()
+                || slot.conn.link.reliable_in_flight() >= MOD_NOTICE_MAX_IN_FLIGHT
+                || slot.conn.link.window_bytes() >= MOD_NOTICE_MAX_WINDOW_BYTES;
+            if over_limit {
+                dropped += batch_len as u64;
+            } else {
+                let encoded = Message::ModNotices {
+                    tick,
+                    epoch,
+                    notices: batch,
+                }
+                .to_bytes();
+                let over_bytes =
+                    slot.conn.link.window_bytes() + encoded.len() > MOD_NOTICE_MAX_WINDOW_BYTES;
+                if over_bytes || slot.conn.link.send_reliable(&encoded).is_err() {
+                    dropped += batch_len as u64;
+                }
+            }
+            if dropped > 0 {
+                record_notice_drop(&mut self.events, slot, now, dropped);
+            }
+        }
+    }
+
     fn tell(&mut self, seat: Seat, message: &Message) {
         let message = message.to_bytes();
         if let Some(slot) = self
@@ -934,7 +1109,7 @@ impl Server {
             .get_mut(usize::from(seat.0))
             .and_then(Option::as_mut)
         {
-            let _ = slot.conn.link.send_reliable(&message);
+            send_control(&mut slot.conn, None, message);
         }
     }
 
@@ -1023,6 +1198,7 @@ impl Server {
         let free = self.free_seat(from).is_some();
         let reserved = &self.reserved;
         let seats = self.config.seats;
+        let allow_client_mods = self.allow_client_mods;
         let outcome = self
             .handshake
             .receive(now, from, bytes, |peer, session, theirs| {
@@ -1033,7 +1209,12 @@ impl Server {
                 {
                     return Ok(());
                 }
-                check(host, stances, theirs)?;
+                check(
+                    host,
+                    stances,
+                    theirs,
+                    allow_client_mods || in_process.contains(&peer),
+                )?;
                 let token = theirs.reconnect;
                 let live = token.and_then(|token| holder(connections, in_process, token));
                 if let Some((_, connection)) = live
@@ -1223,50 +1404,52 @@ impl Server {
         if in_process {
             link.set_in_process();
         }
+        self.next_conn_id += 1;
+        let conn_id = self.next_conn_id;
+        let mut conn = Connection {
+            id: conn_id,
+            link,
+            seat,
+            token,
+            name: name.clone(),
+            joined: false,
+            loaded: None,
+            confirmed: Confirmed::default(),
+            confirmed_mask: 0,
+            pinned: None,
+            due: false,
+            encoding: None,
+            every: base_every(&self.config, self.in_process_every(peer), peer),
+            paced_fragments: VecDeque::new(),
+            paced_at: now,
+            window: (now, 0, 0),
+            clean_since: now,
+            report: ClockReport::default(),
+            report_due: false,
+
+            stats: ConnectionStats::default(),
+            copies: VecDeque::new(),
+            theirs: self.lobby.is_some().then(|| credentials.clone()),
+            sent_views: VecDeque::new(),
+            pinned_view: None,
+            entity_skips: BTreeMap::new(),
+            control_queue: VecDeque::new(),
+            control_stalled_since: None,
+            control_failed: None,
+            dropped_mod_notices: 0,
+            last_notice_drop_log: None,
+            client_mods: Vec::new(),
+        };
         // In the lobby the welcome waits for `begin`. A player who joins
         // after Start is told at once that the game is starting.
         match self.lobby {
-            None => {
-                let _ = link.send_reliable(&self.welcome(seat, token));
-            }
+            None => send_control(&mut conn, Some(now), self.welcome(seat, token)),
             Some(Lobby::Starting) => {
-                let _ = link.send_reliable(&Message::Start.to_bytes());
+                send_control(&mut conn, Some(now), Message::Start.to_bytes());
             }
             Some(Lobby::Gathering) => {}
         }
-        self.next_conn_id += 1;
-        let conn_id = self.next_conn_id;
-        self.connections[index] = Some(Slot {
-            peer,
-            conn: Connection {
-                id: conn_id,
-                link,
-                seat,
-                token,
-                name: name.clone(),
-                joined: false,
-                loaded: None,
-                confirmed: Confirmed::default(),
-                confirmed_mask: 0,
-                pinned: None,
-                due: false,
-                encoding: None,
-                every: base_every(&self.config, self.in_process_every(peer), peer),
-                paced_fragments: VecDeque::new(),
-                paced_at: now,
-                window: (now, 0, 0),
-                clean_since: now,
-                report: ClockReport::default(),
-                report_due: false,
-
-                stats: ConnectionStats::default(),
-                copies: VecDeque::new(),
-                theirs: self.lobby.is_some().then(|| credentials.clone()),
-                sent_views: VecDeque::new(),
-                pinned_view: None,
-                entity_skips: BTreeMap::new(),
-            },
-        });
+        self.connections[index] = Some(Slot { peer, conn });
         self.peer_to_slot.insert(peer, index);
         self.events.push_back(match self.lobby {
             Some(_) => ServerEvent::LobbyJoined { slot: index, name },
@@ -1305,7 +1488,7 @@ impl Server {
             slot.conn.pinned_view = None;
             slot.conn.entity_skips.clear();
             slot.conn.due = true;
-            let _ = slot.conn.link.send_reliable(&level);
+            send_control(&mut slot.conn, None, level.clone());
         }
     }
 
@@ -1338,6 +1521,9 @@ impl Server {
         if let Some(why) = disconnect {
             self.end(now, from, why, false);
             return;
+        }
+        if let Some(connection) = self.connection_mut(from) {
+            flush_control(connection, now);
         }
         if let Some(commands) = commands {
             self.take_commands(now, from, &commands);
@@ -1408,6 +1594,14 @@ impl Server {
             Message::Ready(on) if lobby == Some(Lobby::Gathering) => {
                 let slot = usize::from(connection.seat.0);
                 self.events.push_back(ServerEvent::LobbyReady { slot, on });
+            }
+            Message::ClientMods(mods) => {
+                connection.client_mods = mods.clone();
+                if lobby.is_some() {
+                    let slot = usize::from(connection.seat.0);
+                    self.events
+                        .push_back(ServerEvent::LobbyClientMods { slot, mods });
+                }
             }
             // Actions name objects by their index in the module: only a
             // player who holds this epoch's world acts on it, and none while
@@ -1654,6 +1848,7 @@ impl Server {
         self.last = Some((tick, now));
         self.ring.push(stepped);
         self.cache.clear();
+        self.flush_mod_notices(now, tick);
         self.join_waiting();
         let slot = (tick % SEAT_BUFFER as u64) as usize;
         let in_process = &self.in_process;
@@ -1830,7 +2025,7 @@ impl Server {
                     &mut payload,
                 );
             }
-            let _ = connection.link.send_reliable(&wrap(&payload));
+            send_control(connection, None, wrap(&payload));
         }
     }
 
@@ -1842,7 +2037,7 @@ impl Server {
         let resume = Message::Resume { tick }.to_bytes();
         for slot in self.connections.iter_mut().flatten() {
             if slot.conn.joined {
-                let _ = slot.conn.link.send_reliable(&resume);
+                send_control(&mut slot.conn, Some(now), resume.clone());
             }
         }
         self.events.push_back(ServerEvent::Resumed { tick, late });
@@ -1871,6 +2066,7 @@ impl Server {
         self.epoch = self.epoch.wrapping_add(1);
         self.encode_gen = self.encode_gen.wrapping_add(1);
         self.actions.clear();
+        self.pending_mod_notices.clear();
         self.idle_ticks = 0;
         self.ring.begin_epoch(self.epoch);
         let first = Stepped::new(after);
@@ -1904,7 +2100,7 @@ impl Server {
                 slot.conn.entity_skips.clear();
                 slot.conn.due = false;
                 slot.conn.encoding = None;
-                let _ = slot.conn.link.send_reliable(&message);
+                send_control(&mut slot.conn, Some(now), message.clone());
             }
         }
         self.level = LevelRequest::Module(announcement);
@@ -2099,15 +2295,17 @@ impl Server {
         }
         match done.base_tick {
             None => {
+                flush_control(&mut slot.conn, now);
                 let mut payload = std::mem::take(&mut self.scratch);
                 payload.clear();
                 put_payload_head(&mut payload, done.since_us, done.every);
                 payload.extend_from_slice(&done.body_bytes);
-                let sent_ok = slot
-                    .conn
-                    .link
-                    .send_reliable(&Message::Snapshot(&payload).to_bytes())
-                    .is_ok();
+                let sent_ok = slot.conn.control_queue.is_empty()
+                    && slot
+                        .conn
+                        .link
+                        .send_reliable(&Message::Snapshot(&payload).to_bytes())
+                        .is_ok();
                 self.scratch = payload;
                 if sent_ok {
                     slot.conn.stats.keyframes += 1;
@@ -2132,6 +2330,8 @@ impl Server {
                             from_install: false,
                         });
                     }
+                } else {
+                    slot.conn.due = true;
                 }
             }
             Some(base_tick) => {
@@ -2193,6 +2393,7 @@ impl Server {
         self.expire(now);
         let slot_idx = *self.peer_to_slot.get(&target)?;
         if let Some(slot) = self.connections[slot_idx].as_mut() {
+            flush_control(&mut slot.conn, now);
             flush_paced(&mut slot.conn, now);
         }
         let sent = self.send_snapshot_slot(now, slot_idx, true);
@@ -2233,6 +2434,7 @@ impl Server {
                 continue;
             }
             if let Some(slot) = self.connections[idx].as_mut() {
+                flush_control(&mut slot.conn, now);
                 flush_paced(&mut slot.conn, now);
             }
             let sent = self.send_snapshot_slot(now, idx, sync_encode);
@@ -2289,6 +2491,9 @@ impl Server {
             if !sync_encode {
                 return false;
             }
+            if !slot.conn.control_queue.is_empty() {
+                return false;
+            }
             slot.conn.due = false;
             // Nothing it holds: a keyframe, pinned as its baseline.
             let mut payload = Vec::new();
@@ -2321,6 +2526,8 @@ impl Server {
                         .unwrap_or_else(|| Arc::new(TickInput::default())),
                     from_install: false,
                 });
+            } else {
+                slot.conn.due = true;
             }
             return false;
         };
@@ -2452,8 +2659,9 @@ impl Server {
         whole
     }
 
-    /// Ends connections that broke the protocol (their seats free at once)
-    /// or timed out (their seats kept for their tokens).
+    /// Ends connections that broke the protocol (their seats free at once),
+    /// stalled their reliable control queue beyond `CONTROL_STALL_US`, or
+    /// timed out (their seats kept for their tokens).
     fn expire(&mut self, now: NetTime) {
         let kept = self.reserved.len();
         self.reserved.retain(|reserved| reserved.until > now);
@@ -2461,11 +2669,39 @@ impl Server {
             self.host_takes_first_seat();
         }
         for idx in 0..self.connections.len() {
+            if let Some(slot) = self.connections[idx].as_mut() {
+                flush_control(&mut slot.conn, now);
+                if slot.conn.dropped_mod_notices > 0
+                    && slot
+                        .conn
+                        .last_notice_drop_log
+                        .is_none_or(|at| now.since(at) >= MOD_NOTICE_DROP_LOG_US)
+                {
+                    let dropped = std::mem::take(&mut slot.conn.dropped_mod_notices);
+                    slot.conn.last_notice_drop_log = Some(now);
+                    self.events.push_back(ServerEvent::ModNoticesDropped {
+                        peer: slot.peer,
+                        seat: slot.conn.seat,
+                        dropped,
+                    });
+                }
+            }
             let reason = self.connections[idx].as_ref().and_then(|slot| {
-                let why = match slot.conn.link.broken() {
-                    Some(reason) => Refusal::Kicked(format!("broke the protocol: {reason}")),
-                    None if slot.conn.link.timed_out(now) => Refusal::Timeout,
-                    None => return None,
+                let why = if let Some(reason) = slot.conn.link.broken() {
+                    Refusal::Kicked(format!("broke the protocol: {reason}"))
+                } else if let Some(reason) = &slot.conn.control_failed {
+                    Refusal::Kicked(reason.clone())
+                } else if !slot.conn.control_queue.is_empty()
+                    && slot
+                        .conn
+                        .control_stalled_since
+                        .is_some_and(|since| now.since(since) >= CONTROL_STALL_US)
+                {
+                    Refusal::Kicked("reliable control channel stalled".to_string())
+                } else if slot.conn.link.timed_out(now) {
+                    Refusal::Timeout
+                } else {
+                    return None;
                 };
                 Some((slot.peer, why))
             });
@@ -2572,6 +2808,14 @@ impl Server {
             .iter()
             .flatten()
             .filter_map(|slot| {
+                if !slot.conn.control_queue.is_empty()
+                    && slot.conn.link.reliable_in_flight() < link::MAX_IN_FLIGHT
+                {
+                    return Some(NetTime(0));
+                }
+                if slot.conn.control_failed.is_some() {
+                    return Some(NetTime(0));
+                }
                 if slot.conn.due
                     && slot.conn.encoding.is_none()
                     && slot.conn.paced_fragments.is_empty()
@@ -2581,7 +2825,11 @@ impl Server {
                 } else {
                     let paced =
                         (!slot.conn.paced_fragments.is_empty()).then_some(slot.conn.paced_at);
-                    [slot.conn.link.next_deadline(), paced]
+                    let stall = (!slot.conn.control_queue.is_empty())
+                        .then_some(slot.conn.control_stalled_since)
+                        .flatten()
+                        .map(|since| since.plus(CONTROL_STALL_US));
+                    [slot.conn.link.next_deadline(), paced, stall]
                         .into_iter()
                         .flatten()
                         .min()
@@ -2609,6 +2857,7 @@ impl Server {
                         stats: c.stats,
                         window_bytes: c.link.window_bytes(),
                         held_bytes: c.link.held_bytes(),
+                        control_queued: c.control_queue.len(),
                     }
                 })
                 .collect(),
@@ -2693,10 +2942,11 @@ fn enqueue_delta(
         connection.stats.snapshots += 1;
     } else {
         connection.paced_fragments.clear();
-        if connection
-            .link
-            .send_reliable(&Message::Snapshot(payload).to_bytes())
-            .is_ok()
+        if connection.control_queue.is_empty()
+            && connection
+                .link
+                .send_reliable(&Message::Snapshot(payload).to_bytes())
+                .is_ok()
         {
             connection.stats.reliable_deltas += 1;
         }
@@ -3112,11 +3362,102 @@ fn adapt(connection: &mut Connection, now: NetTime, least: u8) {
     }
 }
 
+/// Queues a reliable control message for `connection`. If the link's reliable
+/// window is full or earlier control messages are already queued, appends the
+/// message to `connection.control_queue` so FIFO ordering is preserved and no
+/// control message is dropped silently.
+fn send_control(connection: &mut Connection, now: Option<NetTime>, bytes: Vec<u8>) {
+    if connection.control_failed.is_some() {
+        return;
+    }
+    if connection.control_queue.is_empty() {
+        match connection.link.send_reliable(&bytes) {
+            Ok(_) => return,
+            Err(link::LinkError::WindowFull) => {}
+            Err(link::LinkError::TooLarge { len }) => {
+                connection.control_failed = Some(format!(
+                    "reliable control message exceeded the {} byte limit ({len} bytes)",
+                    wire::MAX_MESSAGE
+                ));
+                return;
+            }
+            Err(_) => return,
+        }
+    }
+    if connection.control_queue.len() >= MAX_CONTROL_QUEUE {
+        connection.control_failed = Some(format!(
+            "reliable control queue exceeded {MAX_CONTROL_QUEUE} messages"
+        ));
+        return;
+    }
+    if connection.control_stalled_since.is_none() {
+        connection.control_stalled_since = now;
+    }
+    connection.control_queue.push_back(bytes);
+}
+
+/// Retries queued control messages on `connection` in FIFO order ahead of all
+/// other reliable traffic.
+fn flush_control(connection: &mut Connection, now: NetTime) {
+    while let Some(front) = connection.control_queue.front() {
+        match connection.link.send_reliable(front) {
+            Ok(_) => {
+                connection.control_queue.pop_front();
+            }
+            Err(link::LinkError::WindowFull) => {
+                if connection.control_stalled_since.is_none() {
+                    connection.control_stalled_since = Some(now);
+                }
+                return;
+            }
+            Err(link::LinkError::TooLarge { len }) => {
+                connection.control_queue.pop_front();
+                if connection.control_failed.is_none() {
+                    connection.control_failed = Some(format!(
+                        "reliable control message exceeded the {} byte limit ({len} bytes)",
+                        wire::MAX_MESSAGE
+                    ));
+                }
+                return;
+            }
+            Err(_) => {
+                connection.control_queue.pop_front();
+            }
+        }
+    }
+    connection.control_stalled_since = None;
+}
+
+/// Counts dropped mod notices for `slot` and emits `ServerEvent::ModNoticesDropped`
+/// at most once per second per seat.
+fn record_notice_drop(
+    events: &mut VecDeque<ServerEvent>,
+    slot: &mut Slot,
+    now: NetTime,
+    dropped: u64,
+) {
+    slot.conn.stats.mod_notices_dropped += dropped;
+    slot.conn.dropped_mod_notices += dropped;
+    if slot
+        .conn
+        .last_notice_drop_log
+        .is_none_or(|at| now.since(at) >= MOD_NOTICE_DROP_LOG_US)
+    {
+        let total = std::mem::take(&mut slot.conn.dropped_mod_notices);
+        slot.conn.last_notice_drop_log = Some(now);
+        events.push_back(ServerEvent::ModNoticesDropped {
+            peer: slot.peer,
+            seat: slot.conn.seat,
+            dropped: total,
+        });
+    }
+}
+
 /// The next part of the connection's oldest save copy, when its reliable
 /// window is empty: a part never holds up the session's own messages by
 /// more than itself.
 fn feed_copy(connection: &mut Connection) {
-    if connection.link.reliable_in_flight() > 0 {
+    if !connection.control_queue.is_empty() || connection.link.reliable_in_flight() > 0 {
         return;
     }
     let Some(outbound) = connection.copies.front_mut() else {
@@ -3146,8 +3487,10 @@ fn check(
     host: &Credentials,
     stances: &[(String, [u8; 32])],
     theirs: &Credentials,
+    allow_client_mods: bool,
 ) -> Result<(), Refusal> {
-    Credentials::check(host, theirs).map_err(|refusal| match refusal {
+    Credentials::check_with_policy(host, theirs, allow_client_mods).map_err(|refusal| match refusal
+    {
         Refusal::GameData { game, .. } if game == wire::STANCE_GAME => Refusal::stances(stances),
         refusal => refusal,
     })

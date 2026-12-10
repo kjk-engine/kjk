@@ -6,15 +6,11 @@ use std::sync::Arc;
 
 use asset_odyssey::font::Font;
 use ui::draw::{DrawList, Mark, Quad, TextureId};
-use ui::paint::CATALOGUE;
-
-const LAYERS: [[f32; 3]; 4] = CATALOGUE.outline.screens;
+use ui::paint::catalogue;
 
 /// How much of its colour the frame of a screen that another screen covers
 /// keeps.
 const COVERED: f32 = 0.45;
-
-const FOCUS: [f32; 3] = CATALOGUE.outline.focus;
 
 /// The text beside a control's frame. The UI lint of
 /// https://github.com/kjk-engine/roadmap/issues/24 adds the numbers of the
@@ -37,10 +33,13 @@ pub fn list(layers: &[DrawList], window: (f32, f32), pixel: f32) -> DrawList {
         .next()
         .map(|words| (words.texture, Arc::clone(&words.font)));
     let line = (pixel * 2.0).max(1.0);
+    let outline = catalogue().outline;
+    let layers_cols = outline.screens;
+    let focus_col = outline.focus;
     for (at, layer) in layers.iter().enumerate() {
         let (scale, [x, y]) = layer.placed(window);
         let alpha = if at + 1 == layers.len() { 1.0 } else { COVERED };
-        let [r, g, b] = LAYERS[at % LAYERS.len()];
+        let [r, g, b] = layers_cols[at % layers_cols.len()];
         for mark in &layer.marks {
             let [left, top, width, height] = mark.rect;
             let rect = [
@@ -52,7 +51,7 @@ pub fn list(layers: &[DrawList], window: (f32, f32), pixel: f32) -> DrawList {
             if mark.tag.is_empty() || rect[2] < 1.0 || rect[3] < 1.0 {
                 continue;
             }
-            let [r, g, b] = if mark.focused { FOCUS } else { [r, g, b] };
+            let [r, g, b] = if mark.focused { focus_col } else { [r, g, b] };
             let thick = if mark.focused { line * 2.0 } else { line };
             frame(&mut out, rect, thick, [r, g, b, alpha]);
             if let Some((texture, font)) = &font {
@@ -92,7 +91,7 @@ fn text(
     height: f32,
     [r, g, b, alpha]: [f32; 4],
 ) {
-    let plate = CATALOGUE.outline.tag_plate;
+    let plate = catalogue().outline.tag_plate;
     let scale = height / font.height.max(1.0);
     let glyphs: Vec<_> = words.bytes().filter_map(|byte| font.glyph(byte)).collect();
     let width: f32 = glyphs.iter().map(|glyph| glyph.width * scale + scale).sum();

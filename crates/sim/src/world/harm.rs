@@ -1535,14 +1535,20 @@ pub(super) fn hurt(
                 let length = level.0.anims.get(anim).length_ms().max(0) as u64;
                 fighting.0.pain_until = clock.time_ms + length;
                 fighting.0.weapon_wait_ms = 0;
-                // The next swing is a quick one, and the move in hand is
-                // dropped (as JA's NPCs do in pain); a pair or a staff keeps its own.
+                // The next swing is a quick one when the character has the fast
+                // style unlocked, and the move in hand is dropped (as JA's NPCs
+                // do in pain); a pair, a staff, or a fighter without fast keeps
+                // its style.
+                let hand = fighting.0.hand;
                 let saber = &mut fighting.0.saber;
-                if saber
-                    .style
-                    .is_some_and(|style| !matches!(style, Style::Dual | Style::Staff))
-                {
-                    saber.style = Some(Style::Fast);
+                if saber.style.is_some_and(Style::is_single) {
+                    let target_kit =
+                        Kit::of_with_styles(&target_sheet, rulebook, level.0.style_unlocks());
+                    if target_kit.blade(hand).is_some_and(|blade| {
+                        target_kit.level_with_rules(Style::Fast, blade, rulebook) > 0
+                    }) {
+                        saber.style = Some(Style::Fast);
+                    }
                     saber.current_move = SaberMove::READY;
                 }
             }

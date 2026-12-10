@@ -879,6 +879,10 @@ impl Page for ActionBar {
     ///   takes no room.
     /// - The info box (the name and the description) stays at the right.
     fn shape(&self, gui: &mut Gui) {
+        self.shape_with_tokens(gui, crate::tokens::UiTokens::embedded());
+    }
+
+    fn shape_with_tokens(&self, gui: &mut Gui, tokens: &crate::tokens::UiTokens) {
         let (Some(list), Some(desc), Some(band)) = (
             gui.find("LB_ABILITY").cloned(),
             gui.find("LB_DESC").cloned(),
@@ -941,7 +945,7 @@ impl Page for ActionBar {
         let square = |color: [f32; 3]| Border {
             fill_style: STRETCHED,
             color: Some(color),
-            ..crate::tokens::border::RIM.border()
+            ..tokens.border("rim").border()
         };
         let framed = |tag: String, extent: Rect, [border, hilight]: [Border; 2]| Control {
             kind: ControlKind::Button,

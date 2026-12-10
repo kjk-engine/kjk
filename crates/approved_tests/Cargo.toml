@@ -24,6 +24,7 @@ collision_odyssey = { workspace = true, features = ["probes"] }
 fmt_odyssey.workspace = true
 loose = { workspace = true, features = ["probes"] }
 loose_wear.workspace = true
+mod_abi.workspace = true
 net = { workspace = true, features = ["probes"] }
 original_find.workspace = true
 patcher.workspace = true
@@ -43,6 +44,7 @@ session.workspace = true
 store.workspace = true
 sim = { workspace = true, features = ["probes"] }
 sim_core.workspace = true
+tracing.workspace = true
 ui = { workspace = true, features = ["probes"] }
 vfs = { workspace = true, features = ["probes"] }
 # The WASM mod host and the adversarial modules its test builds
@@ -77,6 +79,30 @@ required-features = ["wasm"]
 
 [[test]]
 name = "phase2a3_wasm_timing"
+required-features = ["wasm"]
+
+[[test]]
+name = "phase3_mod_notices"
+required-features = ["wasm"]
+
+[[test]]
+name = "phase3_view_wasm"
+required-features = ["wasm"]
+
+[[test]]
+name = "phase3_sample_view_mod"
+required-features = ["wasm"]
+
+[[test]]
+name = "mod_view_abi_v2"
+required-features = ["wasm"]
+
+[[test]]
+name = "mod_hybrid_saber_blaster"
+required-features = ["wasm"]
+
+[[test]]
+name = "mod_predicted_motion_abi_v5"
 required-features = ["wasm"]
 
 [lints]

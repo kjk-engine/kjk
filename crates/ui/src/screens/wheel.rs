@@ -81,9 +81,7 @@ const STACKED: usize = 2;
 const STACK_STEP: f32 = 0.16;
 
 /// How far bearing `a` is from bearing `b`, from -180 to 180 degrees.
-pub fn apart(a: f32, b: f32) -> f32 {
-    (a - b + 180.0).rem_euclid(360.0) - 180.0
-}
+pub use crate::radial::apart;
 
 /// Where the ring's entries stand. Each entry is `PITCH` from the next, and
 /// a change of group adds `GROUP_GAP` between two entries, also between the

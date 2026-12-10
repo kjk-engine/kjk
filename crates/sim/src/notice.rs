@@ -10,6 +10,8 @@ use bevy_ecs::prelude::*;
 use crate::input::Seat;
 use crate::wire::{DecodeError, Reader, Writer};
 
+pub use sim_core::hooks::ModNotice;
+
 /// A screen the games' scripts open for a player (the GUI natives), with
 /// what it is about (objects by script object id).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -785,6 +787,9 @@ pub enum Notice {
     /// Why the seat's cheat order was refused (`world::cheats`), told to
     /// that seat's player. An order carried out sends no notice.
     Cheat(crate::cheats::Outcome),
+    /// A discrete event emitted by a sim mod hook for client-side view mods
+    /// (Phase 3.1a).
+    Mod(ModNotice),
 }
 
 impl Notice {

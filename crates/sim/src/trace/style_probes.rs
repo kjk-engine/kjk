@@ -437,6 +437,9 @@ fn chained_swing_damage() -> Result<String, String> {
             mod_index: 0,
             entry: 0,
         },
+        unlock_feat_rows: Vec::new(),
+        display_name: None,
+        hud_color: None,
     };
     let (plain_cadence, plain_hit) = run_chained_swing(None)?;
     let (slow_cadence, slow_hit) = run_chained_swing(Some(make(1000, 1500)))?;
@@ -492,6 +495,7 @@ fn bound(moves: MoveMod) -> Bound {
         set: STYLE_SET,
         style: Style::Medium as u8,
         moves,
+        unlock_bit: None,
     }
 }
 
@@ -523,9 +527,11 @@ fn ordered(hook: fn(&crate::hooks::MoveActor, &mut MoveMod), priority: i32) -> O
         damage_permille: 900,
         ..MoveMod::default()
     })];
+    let no_unlocks = crate::combat::saber::styles::StyleUnlocks::new();
     let site = MoveSite {
         hooks: &hooks,
         styles: &styles,
+        unlocks: &no_unlocks,
         input_ranges: &[],
         components: None,
     };
@@ -549,9 +555,11 @@ fn order_and_bounds() -> Result<String, String> {
         damage_permille: 900,
         ..MoveMod::default()
     })];
+    let no_unlocks = crate::combat::saber::styles::StyleUnlocks::new();
     let only_styles = MoveSite {
         hooks: &HookList::new(),
         styles: &styles,
+        unlocks: &no_unlocks,
         input_ranges: &[],
         components: None,
     };

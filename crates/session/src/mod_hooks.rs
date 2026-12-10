@@ -46,6 +46,8 @@ pub struct ResolvedModInput {
     pub name: String,
     /// The default key binding string from `mod.toml`, if any.
     pub default_key: Option<String>,
+    /// The default gamepad binding string from `mod.toml`, if any.
+    pub default_gamepad: Option<String>,
     /// What pressing or holding this key does.
     pub kind: ResolvedModInputKind,
 }
@@ -59,6 +61,8 @@ pub enum ResolvedModInputKind {
     Cast { power: String },
     /// Sends `Action::Mod { mod_index, tag, payload: Vec::new() }`.
     Action { tag: u16, during_pause: bool },
+    /// Client-only view input delivered to `[view_wasm]` via `read_view_inputs`.
+    View { tag: u16 },
 }
 
 /// All mod inputs of a profile, resolved in load order and declaration order.
@@ -73,15 +77,22 @@ pub struct ModInputs {
 }
 
 impl ModInputs {
-    /// BLAKE3 digest over the sim-relevant input layout (held bit assignments
-    /// and pause-passing action tags) so co-op peers agree on `Command::extra`
-    /// and `Action::Mod` routing.
+    /// BLAKE3 digest over the sim-relevant input layout (held bit assignments,
+    /// action tags, and pause-passing action tags) so co-op peers agree on
+    /// `Command::extra` and `Action::Mod` routing.
     pub fn digest(&self) -> [u8; 32] {
         let mut hasher = blake3::Hasher::new();
-        hasher.update(b"kjk-mod-inputs-v1\n");
+        hasher.update(b"kjk-mod-inputs-v2\n");
         for range in &self.input_ranges {
             hasher.update(&range.mod_index.to_le_bytes());
             hasher.update(&[range.start, range.count]);
+        }
+        for entry in &self.entries {
+            if let ResolvedModInputKind::Action { tag, during_pause } = entry.kind {
+                hasher.update(&entry.mod_index.to_le_bytes());
+                hasher.update(&tag.to_le_bytes());
+                hasher.update(&[u8::from(during_pause)]);
+            }
         }
         for &(mod_index, tag) in &self.pause_actions {
             hasher.update(&mod_index.to_le_bytes());
@@ -89,13 +100,175 @@ impl ModInputs {
         }
         *hasher.finalize().as_bytes()
     }
+
+    /// Whether any declared input affects deterministic simulation routing.
+    pub fn has_sim_inputs(&self) -> bool {
+        !self.input_ranges.is_empty()
+            || !self.pause_actions.is_empty()
+            || self
+                .entries
+                .iter()
+                .any(|e| matches!(e.kind, ResolvedModInputKind::Action { .. }))
+    }
+
+    /// Resolves a declared `Action` input (`"<sim_mod_id>:<input_id>"`) into
+    /// `(sim_mod_index, tag, during_pause)`. Returns `None` if undeclared or
+    /// not an `Action` input.
+    pub fn resolve_action(&self, mod_id: &str, input_id: &str) -> Option<(u16, u16, bool)> {
+        self.entries.iter().find_map(|entry| {
+            if entry.mod_id.eq_ignore_ascii_case(mod_id)
+                && entry.input_id.eq_ignore_ascii_case(input_id)
+                && let ResolvedModInputKind::Action { tag, during_pause } = entry.kind
+            {
+                return Some((entry.mod_index, tag, during_pause));
+            }
+            None
+        })
+    }
+}
+
+/// Canonical audio bank key for a `[view_wasm]` mod clip so it never collides
+/// with base game sound keys (Phase 3.4a).
+pub fn mod_audio_clip_key(mod_id: &str, rel_path: &str) -> String {
+    let clean = rel_path.trim_start_matches('/');
+    format!("mod/{mod_id}/{clean}")
+}
+
+/// Camera pose requested by a `[view_wasm]` mod for the current frame (PR 3.4b).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ModCameraPose {
+    Additive {
+        offset: [f32; 3],
+        dangles: [f32; 3],
+        dfov: f32,
+        shake_amp: f32,
+        shake_freq: f32,
+    },
+    Override {
+        pos: [f32; 3],
+        angles: [f32; 3],
+        fov: f32,
+        blend: f32,
+    },
+}
+
+/// Camera shot triple `(location_m, angles_deg, vertical_fov_deg)`.
+pub type CameraShot = ([f32; 3], [f32; 3], f32);
+
+/// Applies a mod camera command onto a base camera shot `(location, angles, fov)`
+/// and recomputes the player's `Aim` ray from the final placed camera.
+///
+/// Returns `(base_shot, base_aim, false)` when `photo_active`, `talking`,
+/// `fixed_camera`, or `watching` (spectating another player) is true, or when
+/// `command` is `None`. Both `Additive` and `Override` positions are limited to
+/// `mod_abi::view::MAX_CAMERA_OFFSET_M` (5 m) from the stock camera position
+/// and traced against solid walls via `wall_trace`.
+pub fn apply_mod_camera(
+    base_shot: CameraShot,
+    base_aim: Option<sim::target::Look>,
+    command: Option<ModCameraPose>,
+    (photo_active, talking, fixed_camera, watching): (bool, bool, bool, bool),
+    clock_secs: f32,
+    wall_trace: impl FnOnce([f32; 3], [f32; 3]) -> [f32; 3],
+) -> (CameraShot, Option<sim::target::Look>, bool) {
+    if photo_active || talking || fixed_camera || watching {
+        return (base_shot, base_aim, false);
+    }
+    let Some(pose) = command else {
+        return (base_shot, base_aim, false);
+    };
+    let (base_loc, base_ang, base_fov) = base_shot;
+    let max_m = sim::hooks::view::MAX_CAMERA_OFFSET_M;
+    let clamp_offset = |mut delta: [f32; 3]| -> [f32; 3] {
+        let len_sq = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+        if len_sq > max_m * max_m {
+            let scale = max_m / len_sq.sqrt();
+            delta = [delta[0] * scale, delta[1] * scale, delta[2] * scale];
+        }
+        delta
+    };
+    let final_shot = match pose {
+        ModCameraPose::Additive {
+            offset,
+            dangles,
+            dfov,
+            shake_amp,
+            shake_freq,
+        } => {
+            let offset = clamp_offset(offset);
+            let desired = [
+                base_loc[0] + offset[0],
+                base_loc[1] + offset[1],
+                base_loc[2] + offset[2],
+            ];
+            let clamped_loc = wall_trace(base_loc, desired);
+            let shake = if shake_amp > 0.0 && shake_freq > 0.0 {
+                let deg = clock_secs * shake_freq * 360.0;
+                let (s, _, _) = sim::math::angle_vectors([0.0, deg, 0.0]);
+                let (c, _, _) = sim::math::angle_vectors([0.0, deg * 1.37, 0.0]);
+                [s[1] * shake_amp, c[0] * shake_amp]
+            } else {
+                [0.0; 2]
+            };
+            let angles = [
+                (base_ang[0] + dangles[0] + shake[0]).clamp(-89.0, 89.0),
+                base_ang[1] + dangles[1] + shake[1],
+                (base_ang[2] + dangles[2]).clamp(-45.0, 45.0),
+            ];
+            let fov = (base_fov + dfov).clamp(20.0, 120.0);
+            (clamped_loc, angles, fov)
+        }
+        ModCameraPose::Override {
+            pos,
+            angles,
+            fov,
+            blend,
+        } => {
+            let t = blend.clamp(0.0, 1.0);
+            let lerp = |a: f32, b: f32| a + (b - a) * t;
+            let clamped_delta = clamp_offset([
+                pos[0] - base_loc[0],
+                pos[1] - base_loc[1],
+                pos[2] - base_loc[2],
+            ]);
+            let desired = [
+                base_loc[0] + clamped_delta[0] * t,
+                base_loc[1] + clamped_delta[1] * t,
+                base_loc[2] + clamped_delta[2] * t,
+            ];
+            let loc = wall_trace(base_loc, desired);
+            let ang = [
+                lerp(base_ang[0], angles[0]).clamp(-89.0, 89.0),
+                base_ang[1] + sim::combat::mind::turn(angles[1], base_ang[1]) * t,
+                lerp(base_ang[2], angles[2]).clamp(-45.0, 45.0),
+            ];
+            let fov = lerp(base_fov, fov).clamp(20.0, 120.0);
+            (loc, ang, fov)
+        }
+    };
+    let final_aim = base_aim.map(|_| sim::target::Look {
+        from: final_shot.0,
+        forward: sim::math::angle_vectors(final_shot.1).0,
+    });
+    (final_shot, final_aim, true)
 }
 
 /// Resolves all `[inputs.<id>]` declarations of `solved` in load order and
-/// declaration order. Assigns `held` inputs bits 16..64 of `Command::extra`;
-/// refuses a profile whose mods declare more than 48 `held` inputs with an
-/// error naming those mods.
+/// declaration order, assigning `sim_mod_index` (`0, 1, 2, ...`) only over
+/// sim-affecting mods so inserting a client-only mod never shifts mod indices.
+/// Assigns `held` inputs bits 16..64 of `Command::extra`; refuses a profile
+/// whose mods declare more than 48 `held` inputs with an error naming those mods.
 pub fn resolve_inputs(solved: &[record::SolvedMod]) -> Result<ModInputs, String> {
+    let sim_indices = record::sim_mod_indices(solved);
+    resolve_inputs_with_indices(solved, &sim_indices)
+}
+
+/// Like [`resolve_inputs`], reusing precomputed `sim_indices` (`(sim_mod_index,
+/// solved_pos)`) so callers do not rescan mod folders.
+pub fn resolve_inputs_with_indices(
+    solved: &[record::SolvedMod],
+    sim_indices: &[(u32, usize)],
+) -> Result<ModInputs, String> {
     let mut entries = Vec::new();
     let mut input_ranges = Vec::new();
     let mut pause_actions = Vec::new();
@@ -103,10 +276,11 @@ pub fn resolve_inputs(solved: &[record::SolvedMod]) -> Result<ModInputs, String>
     let mut total_held: usize = 0;
     let mut held_by_mod: Vec<(String, usize)> = Vec::new();
 
-    for (load_index, solved_mod) in (0u32..).zip(solved) {
+    for &(load_index, pos) in sim_indices {
+        let solved_mod = &solved[pos];
         let mod_index = u16::try_from(load_index).map_err(|_| {
             format!(
-                "Profile has more than {} mods, cannot assign input mod_index for {}",
+                "Profile has more than {} sim mods, cannot assign input mod_index for {}",
                 u16::MAX,
                 solved_mod.manifest.id
             )
@@ -134,6 +308,7 @@ pub fn resolve_inputs(solved: &[record::SolvedMod]) -> Result<ModInputs, String>
                         during_pause: *during_pause,
                     }
                 }
+                record::ModInputKind::View { .. } => continue,
             };
             let default_key = (!spec.default_key.is_empty()).then(|| spec.default_key.clone());
             entries.push(ResolvedModInput {
@@ -144,6 +319,7 @@ pub fn resolve_inputs(solved: &[record::SolvedMod]) -> Result<ModInputs, String>
                 setting_key: format!("modkey.{}.{}", solved_mod.manifest.id, spec.id),
                 name: spec.name.clone(),
                 default_key,
+                default_gamepad: spec.default_gamepad.clone(),
                 kind,
             });
         }
@@ -156,6 +332,28 @@ pub fn resolve_inputs(solved: &[record::SolvedMod]) -> Result<ModInputs, String>
                     count: mod_held as u8,
                 });
             }
+        }
+    }
+
+    // Second pass over ALL solved mods (including client-only mods) for
+    // `ModInputKind::View`, never touching `sim_mod_index` or `input_ranges`.
+    for solved_mod in solved {
+        for spec in &solved_mod.manifest.inputs {
+            let record::ModInputKind::View { tag } = spec.kind else {
+                continue;
+            };
+            let default_key = (!spec.default_key.is_empty()).then(|| spec.default_key.clone());
+            entries.push(ResolvedModInput {
+                mod_id: solved_mod.manifest.id.clone(),
+                mod_name: solved_mod.manifest.name.clone(),
+                mod_index: u16::MAX,
+                input_id: spec.id.clone(),
+                setting_key: format!("modkey.{}.{}", solved_mod.manifest.id, spec.id),
+                name: spec.name.clone(),
+                default_key,
+                default_gamepad: spec.default_gamepad.clone(),
+                kind: ResolvedModInputKind::View { tag },
+            });
         }
     }
 
@@ -191,13 +389,24 @@ pub const MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY: usize = 512;
 pub fn resolve_components(
     solved: &[record::SolvedMod],
 ) -> Result<Vec<ComponentDescriptor>, String> {
+    let sim_indices = record::sim_mod_indices(solved);
+    resolve_components_with_indices(solved, &sim_indices)
+}
+
+/// Like [`resolve_components`], reusing precomputed `sim_indices`
+/// (`(sim_mod_index, solved_pos)`) so callers do not rescan mod folders.
+pub fn resolve_components_with_indices(
+    solved: &[record::SolvedMod],
+    sim_indices: &[(u32, usize)],
+) -> Result<Vec<ComponentDescriptor>, String> {
     let mut out = Vec::new();
     let mut total_all_peers: usize = 0;
     let mut total_authority: usize = 0;
     let mut all_peers_by_mod: Vec<(String, usize)> = Vec::new();
     let mut authority_by_mod: Vec<(String, usize)> = Vec::new();
 
-    for (load_index, solved_mod) in (0u32..).zip(solved) {
+    for &(load_index, pos) in sim_indices {
+        let solved_mod = &solved[pos];
         let mut mod_all_peers: usize = 0;
         let mut mod_authority: usize = 0;
         for (local_index, spec) in (0u16..).zip(&solved_mod.manifest.components) {
@@ -333,8 +542,19 @@ pub fn unsupported(id: &str) -> String {
 /// (`record::read_wasm_module`), and so is every WASM mod when this build
 /// cannot run them.
 pub fn wasm_mods(solved: &[record::SolvedMod]) -> Result<Vec<WasmMod>, String> {
+    let sim_indices = record::sim_mod_indices(solved);
+    wasm_mods_with_indices(solved, &sim_indices)
+}
+
+/// Like [`wasm_mods`], reusing precomputed `sim_indices` (`(sim_mod_index,
+/// solved_pos)`) so callers do not rescan mod folders.
+pub fn wasm_mods_with_indices(
+    solved: &[record::SolvedMod],
+    sim_indices: &[(u32, usize)],
+) -> Result<Vec<WasmMod>, String> {
     let mut mods = Vec::new();
-    for (load_index, solved) in (0u32..).zip(solved) {
+    for &(load_index, pos) in sim_indices {
+        let solved = &solved[pos];
         let Some(section) = &solved.manifest.wasm else {
             continue;
         };
@@ -354,6 +574,53 @@ pub fn wasm_mods(solved: &[record::SolvedMod]) -> Result<Vec<WasmMod>, String> {
         });
     }
     Ok(mods)
+}
+
+/// Deterministic BLAKE3 digest covering every WASM mod's ID, `sim_mod_index`,
+/// module bytes digest, `[wasm.hooks]` priorities, `[wasm].rules`, and
+/// `[wasm].rows`.
+pub fn wasm_meta_digest(mods: &[WasmMod]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-wasm-meta-v1\n");
+    for m in mods {
+        hasher.update(&(m.id.len() as u64).to_le_bytes());
+        hasher.update(m.id.as_bytes());
+        hasher.update(&m.load_index.to_le_bytes());
+        hasher.update(&m.digest);
+        hasher.update(&(m.section.hooks.len() as u64).to_le_bytes());
+        for (hook, priority) in &m.section.hooks {
+            hasher.update(&(hook.len() as u64).to_le_bytes());
+            hasher.update(hook.as_bytes());
+            hasher.update(&priority.to_le_bytes());
+        }
+        hasher.update(&(m.section.rules.len() as u64).to_le_bytes());
+        for rule in &m.section.rules {
+            hasher.update(&(rule.len() as u64).to_le_bytes());
+            hasher.update(rule.as_bytes());
+        }
+        hasher.update(&(m.section.rows.len() as u64).to_le_bytes());
+        for (table, label) in &m.section.rows {
+            hasher.update(&(table.len() as u64).to_le_bytes());
+            hasher.update(table.as_bytes());
+            hasher.update(&(label.len() as u64).to_le_bytes());
+            hasher.update(label.as_bytes());
+        }
+        if let Some(feat) = &m.section.motion_require_feat {
+            hasher.update(&[1]);
+            hasher.update(&(feat.len() as u64).to_le_bytes());
+            hasher.update(feat.as_bytes());
+        } else {
+            hasher.update(&[0]);
+        }
+        if let Some(comp) = &m.section.motion_require_component {
+            hasher.update(&[1]);
+            hasher.update(&(comp.len() as u64).to_le_bytes());
+            hasher.update(comp.as_bytes());
+        } else {
+            hasher.update(&[0]);
+        }
+    }
+    *hasher.finalize().as_bytes()
 }
 
 /// The numbers the host passes to `init_post_load` of `wasm`
@@ -383,6 +650,9 @@ pub struct ProfileMods {
     input_ranges: Vec<ModInputRange>,
     pause_actions: Vec<(u16, u16)>,
     components: Vec<ComponentDescriptor>,
+    mod_feat_rows: std::collections::BTreeMap<u32, Vec<Option<u16>>>,
+    motion_require_feat: std::collections::BTreeMap<u32, Option<u16>>,
+    motion_require_component: std::collections::BTreeMap<u32, u16>,
     #[cfg(feature = "wasm-mods")]
     modules: Vec<Module>,
 }
@@ -424,6 +694,40 @@ pub fn hooks_of(
     hooks_of_with_inputs(rules, mods, rows, digest, &ModInputs::default())
 }
 
+/// Validates a `[view_wasm]` module's bytes against the client-side view WASM
+/// sandbox rules (Phase 3.4a / 3.5).
+pub fn checked_view_module(id: &str, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(feature = "wasm-mods")]
+    {
+        let validated = wasm_host::validate_view(id, bytes).map_err(|f| f.to_string())?;
+        let host = shared_host()?;
+        let compiled =
+            wasm_host::CompiledView::compile(host, &validated).map_err(|f| f.to_string())?;
+        let config = wasm_host::ViewGuestConfig {
+            mod_id: id.to_string(),
+            ..Default::default()
+        };
+        wasm_host::ViewGuest::new(compiled, config).map_err(|f| f.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(feature = "wasm-mods"))]
+    {
+        let _ = bytes;
+        Err(unsupported(id))
+    }
+}
+
+/// Shared process-wide [`wasm_host::Host`] so sim hooks and client-side view
+/// WASM mods reuse a single `wasmtime::Engine` and compiled-module cache.
+#[cfg(feature = "wasm-mods")]
+pub fn shared_host() -> Result<&'static wasm_host::Host, String> {
+    static HOST: std::sync::OnceLock<Result<wasm_host::Host, String>> = std::sync::OnceLock::new();
+    match HOST.get_or_init(wasm_host::Host::new) {
+        Ok(host) => Ok(host),
+        Err(err) => Err(err.clone()),
+    }
+}
+
 /// Like [`hooks_of`], also carrying resolved mod input ranges and pause action
 /// rules onto every world built with the returned [`ProfileMods`].
 pub fn hooks_of_with_inputs(
@@ -449,6 +753,33 @@ pub fn hooks_of_full(
     let input_ranges = inputs.input_ranges.clone();
     let pause_actions = inputs.pause_actions.clone();
     let components = components.to_vec();
+    let mut mod_feat_rows = std::collections::BTreeMap::new();
+    let mut motion_require_feat = std::collections::BTreeMap::new();
+    let mut motion_require_component = std::collections::BTreeMap::new();
+    for wasm in mods {
+        let feat_rows: Vec<Option<u16>> = wasm
+            .section
+            .rows
+            .iter()
+            .filter(|(table, _)| table.eq_ignore_ascii_case("feat"))
+            .map(|(table, label)| rows(table, label))
+            .collect();
+        if !feat_rows.is_empty() {
+            mod_feat_rows.insert(wasm.load_index, feat_rows);
+        }
+        if let Some(feat_label) = &wasm.section.motion_require_feat {
+            motion_require_feat.insert(wasm.load_index, rows("feat", feat_label));
+        }
+        if let Some(comp_id) = &wasm.section.motion_require_component
+            && let Some(desc) = components.iter().find(|d| {
+                d.mod_index == wasm.load_index
+                    && d.component_id == *comp_id
+                    && d.sync == ComponentSync::AllPeers
+            })
+        {
+            motion_require_component.insert(wasm.load_index, desc.local_index);
+        }
+    }
     #[cfg(feature = "wasm-mods")]
     {
         let mut modules = Vec::new();
@@ -458,14 +789,17 @@ pub fn hooks_of_full(
                 input_ranges,
                 pause_actions,
                 components,
+                mod_feat_rows,
+                motion_require_feat,
+                motion_require_component,
                 modules,
             });
         }
-        let host = wasm_host::Host::new()?;
+        let host = shared_host()?;
         for wasm in mods {
             let validated = validated(&wasm.id, &wasm.bytes, &wasm.section)?;
             let numbers = init_numbers(wasm, rules, rows);
-            let compiled = wasm_host::Compiled::new(&host, &validated, &numbers)
+            let compiled = wasm_host::Compiled::new(host, &validated, &numbers)
                 .and_then(|compiled| compiled.guest().map(|_| compiled))
                 .map_err(|fault| fault.to_string())?;
             modules.push(Module {
@@ -479,6 +813,9 @@ pub fn hooks_of_full(
             input_ranges,
             pause_actions,
             components,
+            mod_feat_rows,
+            motion_require_feat,
+            motion_require_component,
             modules,
         })
     }
@@ -492,6 +829,9 @@ pub fn hooks_of_full(
                 input_ranges,
                 pause_actions,
                 components,
+                mod_feat_rows,
+                motion_require_feat,
+                motion_require_component,
             }),
         }
     }
@@ -509,6 +849,9 @@ impl ModHooks for ProfileMods {
             input_ranges: self.input_ranges.clone(),
             pause_actions: self.pause_actions.iter().copied().collect(),
             components: self.components.clone(),
+            mod_feat_rows: self.mod_feat_rows.clone(),
+            motion_require_feat: self.motion_require_feat.clone(),
+            motion_require_component: self.motion_require_component.clone(),
             ..Default::default()
         };
         #[cfg(feature = "wasm-mods")]
@@ -551,8 +894,8 @@ impl ModHooks for ProfileMods {
 #[cfg(feature = "wasm-mods")]
 fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::GuestHandle) {
     use sim::hooks::wasm::{
-        EXPORT_ACTION, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_POWER, EXPORT_SABER_MOVE,
-        EXPORT_STATUS, EXPORT_TACTIC,
+        EXPORT_ACTION, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_MOVE_TICK, EXPORT_POWER,
+        EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
     };
     let added = match export {
         EXPORT_DAMAGE => wasm_host::WasmDamageHook::new(handle)
@@ -576,6 +919,9 @@ fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::Gue
         EXPORT_COMPONENT_TICK => wasm_host::WasmComponentTick::new(handle)
             .ok()
             .map(|hook| hooks.component_tick.insert(key, Box::new(hook))),
+        EXPORT_MOVE_TICK => wasm_host::WasmMotionHook::new(handle)
+            .ok()
+            .map(|hook| hooks.motion.insert(key, Box::new(hook))),
         _ => None,
     };
     debug_assert!(matches!(added, Some(Ok(()))), "{export} at {key:?}");

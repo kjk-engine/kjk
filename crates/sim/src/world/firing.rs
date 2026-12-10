@@ -365,11 +365,21 @@ pub(super) fn fire(
             fighter.shooting.lower();
             continue;
         }
-        // Only a blaster aims. A blade, bare hands and a wrist launcher
-        // never do.
-        let Delivery::Blaster(blaster) = weapon.delivery else {
-            fighter.shooting.interrupt();
-            continue;
+        let hybrid = rulebook
+            .weapons
+            .pistol
+            .allow_saber_blaster
+            .then(|| sheet.hybrid_offhand_blaster())
+            .flatten();
+        // Only a blaster aims, unless the character wields a hybrid
+        // lightsaber + off-hand blaster pairing (`allow_saber_blaster`).
+        let (blaster, is_hybrid) = match (weapon.delivery, hybrid) {
+            (Delivery::Blaster(blaster), _) => (blaster, false),
+            (_, Some((_, off_blaster))) => (off_blaster, true),
+            _ => {
+                fighter.shooting.interrupt();
+                continue;
+            }
         };
         // A gun put away fires not: the press raises it first (`move_body`).
         if fighter.weapon_away(clock.time_ms) {
@@ -383,6 +393,7 @@ pub(super) fn fire(
         // switch is asked for, so it never leaves first.
         let wanted = fighter.last_command.weapon;
         let switching = !pair
+            && !is_hybrid
             && wanted != fighter.hand
             && sheet
                 .weapons
@@ -394,7 +405,7 @@ pub(super) fn fire(
         let blasters =
             [0, 1].map(
                 |hand| match in_hand_with_rules(&sheet, fighter, hand, rulebook).delivery {
-                    Delivery::Blaster(own) if pair => own,
+                    Delivery::Blaster(own) if pair || is_hybrid => own,
                     _ => blaster,
                 },
             );
@@ -454,7 +465,35 @@ pub(super) fn fire(
         let duel = scene.saber_rules(&talking.0, id.0, rules.0).block_points();
         let bar = specials::Bar::of_with_rules(&base, fighter, duel, rulebook);
         let mut pool = bar.pool;
-        let fired: [Option<(specials::Shot, u8)>; 2] = if pair {
+        let fired: [Option<(specials::Shot, u8)>; 2] = if is_hybrid {
+            // Hybrid saber + off-hand blaster: count down the off-hand refire
+            // independently without ever calling `interrupt()`, and fire on
+            // `holds::FEAT` when not blocking, mid-swing, locked, or knocked
+            // down. RMB remains reserved for saber blocking (`ALT_ATTACK` clear).
+            let alt_pressed = pressed(buttons::ALT_ATTACK);
+            weapons::count_down(&mut fighter.shooting.off_ms, clock.msec);
+            let saber_busy = fighter.saber.current_move.attack()
+                || fighter.saber.blocking != crate::combat::saber::Block::No
+                || fighter.saber.lock.is_some()
+                || fighter.saber.hand == crate::combat::saber::Hand::Knockdown;
+            let trigger_off = fighter.alive() && feat && !alt_pressed && !saber_busy;
+            if trigger_off && fighter.shooting.off_ms <= 0 {
+                fighter.shooting.off_ms = refires[1] as i32;
+                fighter.shooting.hands = 1 << 1;
+                [
+                    Some((
+                        specials::Shot {
+                            special: None,
+                            cadence_ms: refires[1],
+                        },
+                        1,
+                    )),
+                    None,
+                ]
+            } else {
+                [None, None]
+            }
+        } else if pair {
             // A scene's shot leaves the hand its clip fires it from
             // (`minds::scene_attack`, `Discharge::hand`).
             if scripted {
@@ -499,10 +538,13 @@ pub(super) fn fire(
         // would toggle the flip bit back, and a torso already in its shot
         // would then look unchanged to a view, which sees no shot, so it
         // plays no sound and no muzzle flash (issue 556).
-        let mut torso_started = false;
+        // In hybrid stance, skip `begin_torso` so the off-hand blaster never
+        // clobbers the lightsaber torso animation.
+        let mut torso_started = is_hybrid;
         for (shot, hand) in fired.into_iter().flatten() {
+            fighter.shooting.record_shot(hand);
             let mut weapon = weapon;
-            let blaster = if pair {
+            let blaster = if pair || is_hybrid {
                 weapon = in_hand_with_rules(&sheet, fighter, hand, rulebook);
                 blasters[usize::from(hand)]
             } else {
@@ -540,7 +582,7 @@ pub(super) fn fire(
             }
             let ps = &player.0;
             let eye = mind::eye(ps);
-            let muzzle = hand_muzzle(ps, spec.muzzle, if pair { hand } else { 0 });
+            let muzzle = hand_muzzle(ps, spec.muzzle, if pair || is_hybrid { hand } else { 0 });
             let share = (1000 / u16::from(spec.shards.max(1))).max(1);
             // A player's shot meets the others as it saw them (I25, C18).
             let view = match super::keyed_by(avatar.map(|a| a.0), id.0, lent) {

@@ -37,6 +37,98 @@ use crate::script::Cast;
 use crate::script::effects::{Applied, Effect};
 use crate::snapshot::SimId;
 
+/// Per-tick collector enforcing hard count and byte limits on discrete
+/// `Notice::Mod` messages emitted by simulation hooks (Phase 3.1a).
+#[derive(Debug, Default)]
+pub struct ModNoticeSink {
+    per_mod: std::collections::BTreeMap<u16, (usize, usize)>,
+    per_seat: std::collections::BTreeMap<u8, (usize, usize)>,
+    out: Vec<(crate::input::Seat, crate::notice::ModNotice)>,
+    dropped: usize,
+}
+
+impl ModNoticeSink {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Pushes one mod notice for `seat` (or broadcasts to `0..seat_count` when
+    /// `seat` is `None`). Enforces:
+    /// - `payload.len() <= MAX_MOD_NOTICE_PAYLOAD` (256 B)
+    /// - at most 8 notices and 512 payload bytes per mod per tick
+    /// - at most 16 notices and 1,024 payload bytes per seat per tick
+    ///
+    /// Returns `true` if accepted for at least one seat, or `false` if dropped.
+    pub fn push(
+        &mut self,
+        seat: Option<crate::input::Seat>,
+        mod_index: u16,
+        tag: u16,
+        payload: Vec<u8>,
+        seat_count: u8,
+    ) -> bool {
+        use sim_core::hooks::wasm::{
+            MAX_MOD_NOTICE_BYTES_PER_MOD_TICK, MAX_MOD_NOTICE_BYTES_PER_SEAT_TICK,
+            MAX_MOD_NOTICE_PAYLOAD, MAX_MOD_NOTICES_PER_MOD_TICK, MAX_MOD_NOTICES_PER_SEAT_TICK,
+        };
+        let len = payload.len();
+        if len > MAX_MOD_NOTICE_PAYLOAD {
+            self.dropped += 1;
+            return false;
+        }
+        let mod_slot = self.per_mod.entry(mod_index).or_insert((0, 0));
+        if mod_slot.0 + 1 > MAX_MOD_NOTICES_PER_MOD_TICK
+            || mod_slot.1 + len > MAX_MOD_NOTICE_BYTES_PER_MOD_TICK
+        {
+            self.dropped += 1;
+            return false;
+        }
+        let targets: Vec<u8> = match seat {
+            Some(s) => vec![s.0],
+            None => (0..seat_count.max(1)).collect(),
+        };
+        let mut accepted_any = false;
+        for s in targets {
+            let seat_slot = self.per_seat.entry(s).or_insert((0, 0));
+            if seat_slot.0 + 1 > MAX_MOD_NOTICES_PER_SEAT_TICK
+                || seat_slot.1 + len > MAX_MOD_NOTICE_BYTES_PER_SEAT_TICK
+            {
+                self.dropped += 1;
+                continue;
+            }
+            seat_slot.0 += 1;
+            seat_slot.1 += len;
+            self.out.push((
+                crate::input::Seat(s),
+                crate::notice::ModNotice {
+                    mod_index,
+                    tag,
+                    payload: payload.clone(),
+                },
+            ));
+            accepted_any = true;
+        }
+        if accepted_any {
+            mod_slot.0 += 1;
+            mod_slot.1 += len;
+        }
+        accepted_any
+    }
+
+    /// How many notices were dropped due to payload, per-mod, or per-seat caps.
+    pub fn dropped(&self) -> usize {
+        self.dropped
+    }
+
+    /// Drains all accepted notices and resets per-tick counters.
+    pub fn drain(&mut self) -> Vec<(crate::input::Seat, crate::notice::ModNotice)> {
+        self.per_mod.clear();
+        self.per_seat.clear();
+        self.dropped = 0;
+        std::mem::take(&mut self.out)
+    }
+}
+
 /// The hooks of a world, one ordered list for each kind.
 ///
 /// A world built in a level that has a profile's mods (`Level::with_mods`)
@@ -53,6 +145,7 @@ pub struct Hooks {
     pub saber_move: HookList<dyn SaberMove>,
     pub action: HookList<dyn ModAction>,
     pub component_tick: HookList<dyn ComponentTick>,
+    pub motion: HookList<dyn MotionHook>,
     /// Component descriptors registered by the profile's mods (Phase 2B.3).
     pub components: Vec<ComponentDescriptor>,
     /// Bit slices of `Command::extra` allocated to each mod's `held` inputs.
@@ -60,9 +153,40 @@ pub struct Hooks {
     /// `(mod_index, tag)` pairs for mod actions that declared
     /// `during_pause = true` in `mod.toml`.
     pub pause_actions: std::collections::BTreeSet<(u16, u16)>,
+    /// Resolved `feat.2da` row indices for each mod's `[wasm].rows` entries
+    /// (table == `"feat"`), keyed by `mod_index`, preserving positional bit
+    /// slots (`None` when a feat label was unresolved) for `MotionCtx::feat_mask`.
+    pub mod_feat_rows: std::collections::BTreeMap<u32, Vec<Option<u16>>>,
+    /// Optional host-side feat gate for `kjk_move_tick` (`[wasm].motion_require_feat`).
+    /// When present for `mod_index`, actors lacking that feat row skip WASM entirely.
+    pub motion_require_feat: std::collections::BTreeMap<u32, Option<u16>>,
+    /// Optional host-side `AllPeers` component gate for `kjk_move_tick`
+    /// (`[wasm].motion_require_component`), storing the component's `local_index`.
+    pub motion_require_component: std::collections::BTreeMap<u32, u16>,
 }
 
 impl Hooks {
+    /// Sorted, deduplicated mod IDs that both register a `kjk_move_tick`
+    /// motion hook and declare at least one `AllPeers` component. Prediction
+    /// rollback hashing tracks only these tables so authority-only damage/buff
+    /// components never trigger false rollbacks.
+    pub fn predicted_motion_mod_ids(&self) -> Vec<String> {
+        if self.motion.is_empty() || self.components.is_empty() {
+            return Vec::new();
+        }
+        let motion_mods: std::collections::BTreeSet<u32> =
+            self.motion.keys().map(|k| k.mod_index).collect();
+        let mut ids: Vec<String> = self
+            .components
+            .iter()
+            .filter(|d| d.sync == ComponentSync::AllPeers && motion_mods.contains(&d.mod_index))
+            .map(|d| d.mod_id.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     /// Whether no list has a hook.
     pub fn is_empty(&self) -> bool {
         self.damage.is_empty()
@@ -72,6 +196,7 @@ impl Hooks {
             && self.saber_move.is_empty()
             && self.action.is_empty()
             && self.component_tick.is_empty()
+            && self.motion.is_empty()
     }
 
     /// The `held` input bits from `extra` belonging to `mod_index`, shifted
@@ -133,13 +258,17 @@ pub trait ModHooks: Send + Sync {
 /// The empty lightsaber move list, for a site that runs no hooks.
 static NO_MOVE_HOOKS: HookList<dyn SaberMove> = HookList::new();
 
-/// What scales a character's lightsaber moves: the code hooks `hooks` and
-/// the level's mod styles `styles` (`Level::styles`). Both run as entries of
-/// one list, in the order of their keys.
+static NO_STYLE_UNLOCKS: crate::combat::saber::styles::StyleUnlocks =
+    crate::combat::saber::styles::StyleUnlocks::new();
+
+/// What scales a character's lightsaber moves: the code hooks `hooks`,
+/// the level's mod styles `styles` (`Level::styles`), and feat-gated
+/// style unlocks (`Level::style_unlocks`).
 #[derive(Clone, Copy)]
 pub struct MoveSite<'a> {
     pub hooks: &'a HookList<dyn SaberMove>,
     pub styles: &'a [crate::combat::saber::styles::Bound],
+    pub unlocks: &'a crate::combat::saber::styles::StyleUnlocks,
     pub input_ranges: &'a [ModInputRange],
     pub components: Option<&'a crate::components::ModComponentTables>,
 }
@@ -150,6 +279,7 @@ impl MoveSite<'static> {
         MoveSite {
             hooks: &NO_MOVE_HOOKS,
             styles: &[],
+            unlocks: &NO_STYLE_UNLOCKS,
             input_ranges: &[],
             components: None,
         }
@@ -161,7 +291,22 @@ impl MoveSite<'_> {
     /// nothing else when it is true.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.hooks.is_empty() && self.styles.is_empty()
+        self.hooks.is_empty() && self.styles.is_empty() && self.unlocks.is_empty()
+    }
+
+    /// Evaluates move hooks and mod styles, including feat-gated style
+    /// multipliers whose unlock bit is set in `kit.unlock_mask`, all in strict
+    /// ascending [`HookKey`] order.
+    pub fn eval_for_kit(
+        &self,
+        id: crate::snapshot::SimId,
+        style: Option<crate::combat::saber::Style>,
+        stance_set: u8,
+        saber_move: crate::combat::saber::Move,
+        extra: u64,
+        kit: &crate::combat::saber::Kit,
+    ) -> Option<MoveMod> {
+        self.eval_with_unlock_mask(id, style, stance_set, saber_move, extra, kit.unlock_mask)
     }
 
     /// What the hooks and the styles make of the move `saber_move` of the
@@ -176,7 +321,19 @@ impl MoveSite<'_> {
         saber_move: crate::combat::saber::Move,
         extra: u64,
     ) -> Option<MoveMod> {
-        if self.is_empty() {
+        self.eval_with_unlock_mask(id, style, stance_set, saber_move, extra, 0)
+    }
+
+    fn eval_with_unlock_mask(
+        &self,
+        id: crate::snapshot::SimId,
+        style: Option<crate::combat::saber::Style>,
+        stance_set: u8,
+        saber_move: crate::combat::saber::Move,
+        extra: u64,
+        unlock_mask: u64,
+    ) -> Option<MoveMod> {
+        if self.hooks.is_empty() && self.styles.is_empty() && unlock_mask == 0 {
             return None;
         }
         let base_actor = MoveActor {
@@ -188,12 +345,49 @@ impl MoveSite<'_> {
         };
         let mut out = MoveMod::default();
         let mut styles = self.styles.iter().peekable();
+        let mut unlocks = self.unlocks.entries().iter().enumerate().peekable();
         let mut comp_rows = Vec::new();
-        for (key, hook) in self.hooks.keyed() {
-            while let Some(style) = styles.next_if(|style| style.key < key) {
-                style.eval(&base_actor, &mut out);
-                out = out.bounded();
+        let drain_before = |limit: Option<HookKey>,
+                            styles: &mut std::iter::Peekable<
+            std::slice::Iter<'_, crate::combat::saber::styles::Bound>,
+        >,
+                            unlocks: &mut std::iter::Peekable<
+            std::iter::Enumerate<std::slice::Iter<'_, crate::combat::saber::styles::StyleUnlock>>,
+        >,
+                            out: &mut MoveMod| {
+            loop {
+                let next_style = styles
+                    .peek()
+                    .filter(|s| limit.is_none_or(|k| s.key < k))
+                    .map(|s| s.key);
+                let next_unlock = unlocks
+                    .peek()
+                    .filter(|(_, u)| limit.is_none_or(|k| u.key < k))
+                    .map(|(_, u)| u.key);
+                match (next_style, next_unlock) {
+                    (Some(sk), Some(uk)) if sk <= uk => {
+                        let bound = styles.next().expect("peeked style");
+                        bound.eval_with_unlock_mask(&base_actor, unlock_mask, out);
+                        *out = out.bounded();
+                    }
+                    (Some(_), None) => {
+                        let bound = styles.next().expect("peeked style");
+                        bound.eval_with_unlock_mask(&base_actor, unlock_mask, out);
+                        *out = out.bounded();
+                    }
+                    (_, Some(_)) => {
+                        let (idx, _) = unlocks.next().expect("peeked unlock");
+                        if let Some(active) = style {
+                            self.unlocks.apply_entry(idx, active, unlock_mask, out);
+                            *out = out.bounded();
+                        }
+                    }
+                    (None, None) => break,
+                }
             }
+        };
+        for (key, hook) in self.hooks.keyed() {
+            drain_before(Some(key), &mut styles, &mut unlocks, &mut out);
             let actor = MoveActor {
                 inputs: mod_inputs_for(self.input_ranges, key.mod_index, extra),
                 ..base_actor
@@ -208,10 +402,7 @@ impl MoveSite<'_> {
             hook.eval_move_with_components(&actor, &comp_rows, &mut out);
             out = out.bounded();
         }
-        for style in styles {
-            style.eval(&base_actor, &mut out);
-            out = out.bounded();
-        }
+        drain_before(None, &mut styles, &mut unlocks, &mut out);
         (!out.is_plain()).then_some(out)
     }
 }
@@ -713,10 +904,182 @@ pub fn run_power(
     }
 }
 
+/// Runs predicted per-tick `MotionHook`s for one actor just before
+/// `motion::move_body_with_rules` (`world::movement`). Skips each hook on the
+/// host when its declared `motion_require_feat` or `motion_require_component`
+/// gate is not satisfied, or when the actor is neither player-controlled
+/// (`is_seat`) nor present in that mod's `all_peers` component tables.
+///
+/// Each hook executes in isolation starting from `MotionOut::default()`, and
+/// the host deterministically aggregates all hook outputs (summing accelerations
+/// and impulses, multiplying permille factors, ORing non-animation flags, and
+/// arbitrating animation overrides by `(claim_priority, HookKey)`), clamping
+/// once at the end.
+#[allow(clippy::too_many_arguments)]
+pub fn run_motion_hooks(
+    hooks: &Hooks,
+    id: crate::snapshot::SimId,
+    is_seat: bool,
+    is_predict: bool,
+    now_ms: u64,
+    dt_ms: u32,
+    ps: &crate::motion::MotionState,
+    cmd: &crate::input::Command,
+    feats: &crate::combat::sheet::Rows<8>,
+    fp: i32,
+    max_fp: i32,
+    cc_flags: u16,
+    mut ground_normal: impl FnMut() -> [f32; 3],
+    components: &mut crate::components::ModComponentTables,
+) -> Option<MotionOut> {
+    if hooks.motion.is_empty() {
+        return None;
+    }
+    let mut ran = false;
+    let mut accel_sum = [0.0f32; 3];
+    let mut impulse_sum = [0.0f32; 3];
+    let mut grav_prod: i64 = 1000;
+    let mut air_prod: u64 = 1000;
+    let mut speed_prod: u64 = 1000;
+    let mut flags_or: u32 = 0;
+    let mut best_legs: Option<(u8, HookKey, u16)> = None;
+    let mut best_torso: Option<(u8, HookKey, u16)> = None;
+    let mut cached_normal: Option<[f32; 3]> = None;
+    let mut comp_writes = Vec::new();
+    let mut pending_writes: Vec<(u32, Vec<CompWrite>)> = Vec::new();
+    {
+        let mut comp_rows = Vec::new();
+        for (key, hook) in hooks.motion.keyed() {
+            if let Some(req_feat) = hooks.motion_require_feat.get(&key.mod_index)
+                && !req_feat.is_some_and(|row| feats.has(row))
+            {
+                continue;
+            }
+            components.collect_rows_for_mod(key.mod_index, &[id], true, &mut comp_rows);
+            if let Some(&req_comp) = hooks.motion_require_component.get(&key.mod_index)
+                && !comp_rows.iter().any(|row| row.comp_index == req_comp)
+            {
+                continue;
+            }
+            if !is_seat && comp_rows.is_empty() {
+                continue;
+            }
+            let mut feat_mask = 0u64;
+            if let Some(rows) = hooks.mod_feat_rows.get(&key.mod_index) {
+                for (bit, &row) in rows.iter().take(64).enumerate() {
+                    if let Some(row) = row
+                        && feats.has(row)
+                    {
+                        feat_mask |= 1u64 << bit;
+                    }
+                }
+            }
+            let normal = *cached_normal.get_or_insert_with(&mut ground_normal);
+            let ctx = MotionCtx {
+                struct_size: size_of::<MotionCtx>() as u16,
+                comp_offset: size_of::<MotionCtx>() as u16,
+                cc_flags,
+                motion_flags: ps.flags,
+                now_ms,
+                mod_inputs: hooks.mod_inputs(key.mod_index, cmd.extra),
+                feat_mask,
+                origin: ps.origin,
+                velocity: ps.velocity,
+                view: ps.view,
+                ground_normal: normal,
+                takeoff_z: ps.takeoff_z,
+                gravity: ps.gravity,
+                run_speed: ps.run_speed,
+                dt_ms,
+                entity: id.0,
+                fp,
+                max_fp,
+                buttons: cmd.buttons,
+                holds: cmd.holds,
+                grounded: u8::from(ps.ground.is_some()),
+                forward: cmd.forward,
+                right: cmd.right,
+                up: cmd.up,
+                comp_count: 0,
+                pad: 0,
+            };
+            let mut single = MotionOut::default();
+            comp_writes.clear();
+            hook.on_motion(&ctx, is_predict, &comp_rows, &mut single, &mut comp_writes);
+            single = single.bounded();
+            for axis in 0..3 {
+                accel_sum[axis] += single.accel[axis];
+                impulse_sum[axis] += single.impulse[axis];
+            }
+            grav_prod = (grav_prod.saturating_mul(i64::from(single.gravity_permille)) / 1000)
+                .clamp(-1_000_000, 1_000_000);
+            air_prod = (air_prod.saturating_mul(u64::from(single.air_accel_permille)) / 1000)
+                .min(1_000_000);
+            speed_prod = (speed_prod.saturating_mul(u64::from(single.max_speed_permille)) / 1000)
+                .min(1_000_000);
+            flags_or |= single.flags
+                & !(motion_out_flags::SET_LEGS_ANIM | motion_out_flags::SET_TORSO_ANIM);
+            if single.flags & motion_out_flags::SET_LEGS_ANIM != 0 {
+                let candidate = (single.claim_priority, key, single.legs_anim);
+                if best_legs.is_none_or(|cur| (candidate.0, candidate.1) >= (cur.0, cur.1)) {
+                    best_legs = Some(candidate);
+                }
+            }
+            if single.flags & motion_out_flags::SET_TORSO_ANIM != 0 {
+                let candidate = (single.claim_priority, key, single.torso_anim);
+                if best_torso.is_none_or(|cur| (candidate.0, candidate.1) >= (cur.0, cur.1)) {
+                    best_torso = Some(candidate);
+                }
+            }
+            if !comp_writes.is_empty() {
+                pending_writes.push((key.mod_index, std::mem::take(&mut comp_writes)));
+            }
+            ran = true;
+        }
+    }
+    for (mod_index, writes) in pending_writes {
+        components.apply_all_peers_writes(mod_index, id, &writes);
+    }
+    if !ran {
+        return None;
+    }
+    let mut acc = MotionOut {
+        accel: accel_sum,
+        impulse: impulse_sum,
+        gravity_permille: grav_prod.clamp(
+            i64::from(MIN_GRAVITY_PERMILLE),
+            i64::from(MAX_GRAVITY_PERMILLE),
+        ) as i32,
+        air_accel_permille: air_prod.clamp(
+            u64::from(MIN_AIR_ACCEL_PERMILLE),
+            u64::from(MAX_AIR_ACCEL_PERMILLE),
+        ) as u32,
+        max_speed_permille: speed_prod.clamp(
+            u64::from(MIN_MAX_SPEED_PERMILLE),
+            u64::from(MAX_MAX_SPEED_PERMILLE),
+        ) as u32,
+        flags: flags_or,
+        legs_anim: 0,
+        torso_anim: 0,
+        ..MotionOut::default()
+    };
+    if let Some((_, _, anim)) = best_legs {
+        acc.flags |= motion_out_flags::SET_LEGS_ANIM;
+        acc.legs_anim = anim;
+    }
+    if let Some((_, _, anim)) = best_torso {
+        acc.flags |= motion_out_flags::SET_TORSO_ANIM;
+        acc.torso_anim = anim;
+    }
+    acc = acc.bounded();
+    (!acc.is_plain()).then_some(acc)
+}
+
 /// Runs the `ModAction` hooks belonging to `mod_index` for an `Action::Mod`
 /// sent by a seat (`seats.rs`, Phase 2B.2). Returned `EffectCmd`s may target
 /// only `actor` or `target`, and are applied through the same `State::applied`
-/// / `State::removed` pipeline as `run_power`.
+/// / `State::removed` pipeline as `run_power`. Optional actor component writes
+/// (`ABI_VERSION >= 5`) are applied to `components`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_mod_action(
     hooks: &Hooks,
@@ -727,6 +1090,7 @@ pub fn run_mod_action(
     target: Option<ObjectId>,
     extra: u64,
     state: &mut crate::script::State,
+    components: &mut crate::components::ModComponentTables,
     now: u64,
 ) {
     if hooks.action.is_empty() {
@@ -743,13 +1107,30 @@ pub fn run_mod_action(
         payload_len: slice.len() as u16,
         reserved: 0,
     };
+    let actor_sim = crate::snapshot::SimId(actor.0);
+    let mut entities = Vec::with_capacity(2);
+    entities.push(actor_sim);
+    if let Some(tid) = target {
+        let tsim = crate::snapshot::SimId(tid.0);
+        if tsim != actor_sim {
+            entities.push(tsim);
+        }
+    }
+    let mut comp_writes = Vec::new();
     let target_allowed = |who: u32| who == actor.0 || (target_id != NO_ID && who == target_id);
     for (key, hook) in hooks.action.keyed() {
         if key.mod_index != u32::from(mod_index) {
             continue;
         }
         let mut out = EffectCmds::default();
-        hook.on_action(&ctx, slice, &mut out);
+        comp_writes.clear();
+        let mut comp_rows = Vec::new();
+        components.collect_rows_for_mod(key.mod_index, &entities, false, &mut comp_rows);
+        hook.on_action_with_components(&ctx, slice, &comp_rows, &mut out, &mut comp_writes);
+        drop(comp_rows);
+        if !comp_writes.is_empty() {
+            components.apply_writes(key.mod_index, actor_sim, &comp_writes);
+        }
         for cmd in out.given().iter().filter(|cmd| target_allowed(cmd.who)) {
             if CmdKind::of(cmd.kind) == Some(CmdKind::RemoveLasting) {
                 if matches!(cmd.id, effects::POISON_ID | items::NO_EFFECT) {

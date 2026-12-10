@@ -18,7 +18,9 @@ const FAMILIES: [(Family, usize); 6] = [
 ];
 
 /// The interface colour the probes draw with: KOTOR 2's green.
-const TINT: [f32; 3] = crate::paint::Palette::TSL.base;
+fn tint() -> [f32; 3] {
+    crate::paint::Palette::tsl().base
+}
 
 /// How near the middle any corner of `quad` comes, turned by its spin.
 fn nearest(quad: &Quad, middle: [f32; 2]) -> f32 {
@@ -45,7 +47,8 @@ pub(super) fn all() -> Vec<Check> {
     let shapes: Vec<(Family, usize, usize, f32)> = FAMILIES
         .iter()
         .map(|&(family, strokes)| {
-            let quads = reticle(gui.frame(), family, gap, 1.0, TINT);
+            let t = tint();
+            let quads = reticle(gui.frame(), family, gap, 1.0, t);
             // Each stroke has an edge under it. The strokes come first and
             // the round dot's quads after them, at the middle.
             let nearest = quads
@@ -59,7 +62,7 @@ pub(super) fn all() -> Vec<Check> {
                 .take(2 * strokes)
                 .skip(1)
                 .step_by(2)
-                .filter(|quad| quad.color == [TINT[0], TINT[1], TINT[2], 1.0])
+                .filter(|quad| quad.color == [t[0], t[1], t[2], 1.0])
                 .count();
             (family, tinted, strokes, nearest)
         })

@@ -1001,9 +1001,20 @@ pub fn load_for(
     let weapon_sounds = crate::weapon_sounds::WeaponSounds::read(resolver.as_deref());
     timed("kotor sounds", || {
         let files = weapon_sounds.files();
+        let (ui_tokens, _, _) = resolver.as_deref().map_or_else(
+            || {
+                (
+                    std::sync::Arc::clone(ui::tokens::UiTokens::embedded()),
+                    Vec::new(),
+                    Vec::new(),
+                )
+            },
+            ui::tokens::UiTokens::layer_from_vfs,
+        );
+        let ui_resrefs = crate::ui_sounds::resrefs(&ui_tokens);
         let resrefs = crate::power_fx::kotor_sounds()
             .into_iter()
-            .chain(crate::ui_sounds::resrefs())
+            .chain(ui_resrefs.iter().map(String::as_str))
             .chain(files.iter().map(String::as_str));
         sounds.load_kotor(
             resolver.as_deref(),
@@ -1053,6 +1064,11 @@ pub fn load_for(
     let yaw = saved
         .and_then(|(save, ..)| save.snapshot.own(sim::Seat(0))?.player)
         .map_or(stage.yaw, |player| player.view[1]);
+    let resolved_profile = stage
+        .installer
+        .as_ref()
+        .and_then(|installer| installer.loaded_profile().cloned().map(Arc::new))
+        .or_else(|| options.profile.clone());
     let sim = SimSetup {
         setup: sim::determinism::Setup {
             world: sim::WorldConfig {
@@ -1081,12 +1097,12 @@ pub fn load_for(
         seat: sim::Seat(options.seat),
         step_policy: crate::sim_host::StepPolicy::from_env(),
         rules: active_rules,
-        mod_inputs: options
-            .profile
+        mod_inputs: resolved_profile
             .as_ref()
             .map_or_else(session::mod_hooks::ModInputs::default, |loaded| {
                 loaded.inputs.clone()
             }),
+        view_profile: resolved_profile,
     };
     let view = PlayViewSetup {
         bodies,

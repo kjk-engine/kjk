@@ -1,7 +1,10 @@
 //! Tier-1 `mod.toml` v0.1 manifest schema and parser.
 
+use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::io::Read as _;
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 use toml_edit::{DocumentMut, Item, TableLike};
@@ -30,10 +33,609 @@ pub struct ModCapabilities {
     /// The mod declares synced or authority-only character components in
     /// `[components.<id>]` (Phase 2B.3).
     pub components: bool,
+    /// The mod ships UI token or layout overrides in `ui/`.
+    pub ui: bool,
+    /// The mod ships a client-side view WASM module (`[view_wasm]`).
+    pub view_wasm: bool,
+    /// Opt-in capability permitting `[view_wasm]` to call `set_look_steer`
+    /// (requires `view_wasm = true`; still blocked when `!allow_client_mods`
+    /// or `FriendlyFire::Full`).
+    pub view_look_steer: bool,
+}
+
+/// A mod's `[view_wasm]` section: its client-side presentation WASM module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ViewWasmSection {
+    /// The module file, relative to the mod's folder (`.wasm`, stays inside folder).
+    pub module: String,
+    /// Ordering priority among view mods (lower runs first).
+    pub priority: i32,
+    /// Subscribed `"<mod_id>.<component_id>"` pairs read from `PresentedSnapshot`.
+    pub components: Vec<String>,
+    /// Target sim mod IDs whose declared action inputs this view mod may invoke.
+    pub targets: Vec<String>,
+    /// Subscribed sim mod IDs whose discrete notices this view mod receives,
+    /// numbered 0..len in this list's order.
+    pub notices: Vec<String>,
+}
+
+/// Whether a mod affects deterministic simulation state or is strictly client-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModSimImpact {
+    SimAffecting,
+    ClientOnly,
+}
+
+impl ModSimImpact {
+    pub const fn is_sim_affecting(self) -> bool {
+        matches!(self, ModSimImpact::SimAffecting)
+    }
+
+    pub const fn is_client_only(self) -> bool {
+        matches!(self, ModSimImpact::ClientOnly)
+    }
+}
+
+/// Error returned by [`read_mod_file_bounded`].
+#[derive(Debug)]
+pub enum ModFileReadError {
+    /// Path text failed the relative-path check before any filesystem call.
+    UnsafePath,
+    /// Canonicalized target escaped the mod's canonical root directory.
+    OutsideRoot { resolved: PathBuf },
+    /// File exceeded the requested byte limit.
+    TooLarge { limit: u64 },
+    /// Underlying filesystem error.
+    Io(std::io::Error),
+}
+
+impl fmt::Display for ModFileReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ModFileReadError::UnsafePath => {
+                f.write_str("path is not a safe relative path inside the mod folder")
+            }
+            ModFileReadError::OutsideRoot { resolved } => {
+                write!(
+                    f,
+                    "path resolves to {}, outside the mod folder",
+                    resolved.display()
+                )
+            }
+            ModFileReadError::TooLarge { limit } => {
+                write!(f, "file is larger than {limit} bytes")
+            }
+            ModFileReadError::Io(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for ModFileReadError {}
+
+/// Reads `rel_path` inside `root` with a byte limit `max_bytes`.
+///
+/// Validates `rel_path` with [`mod_abi::view::is_safe_mod_rel_path`] and checks
+/// that every path component is [`Component::Normal`] before touching the
+/// filesystem, then canonicalizes both `root` and the joined path to reject
+/// symbolic links escaping `root`, and reads at most `max_bytes` bytes.
+pub fn read_mod_file_bounded(
+    root: &Path,
+    rel_path: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, ModFileReadError> {
+    if !mod_abi::view::is_safe_mod_rel_path(rel_path) {
+        return Err(ModFileReadError::UnsafePath);
+    }
+    if !Path::new(rel_path)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(ModFileReadError::UnsafePath);
+    }
+    let folder = root.canonicalize().map_err(ModFileReadError::Io)?;
+    let named = root.join(rel_path);
+    let resolved = named.canonicalize().map_err(ModFileReadError::Io)?;
+    if !resolved.starts_with(&folder) || resolved == folder {
+        return Err(ModFileReadError::OutsideRoot { resolved });
+    }
+    let file = fs::File::open(&resolved).map_err(ModFileReadError::Io)?;
+    if let Ok(meta) = file.metadata()
+        && meta.len() > max_bytes
+    {
+        return Err(ModFileReadError::TooLarge { limit: max_bytes });
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(ModFileReadError::Io)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(ModFileReadError::TooLarge { limit: max_bytes });
+    }
+    Ok(bytes)
+}
+
+/// Reads the bytes of a `[view_wasm]` module inside `root`, enforcing the same
+/// containment and size rules as [`read_wasm_module`].
+pub fn read_view_wasm_module(
+    id: &str,
+    root: &Path,
+    section: &ViewWasmSection,
+) -> Result<Vec<u8>, String> {
+    let named = root.join(&section.module);
+    read_mod_file_bounded(root, &section.module, MOST_WASM_BYTES).map_err(|err| match err {
+        ModFileReadError::UnsafePath => format!(
+            "The mod {id} names the view WASM module {:?}, which is not a safe relative path inside the mod's folder.",
+            section.module
+        ),
+        ModFileReadError::OutsideRoot { resolved } => format!(
+            "The mod {id} names the view WASM module {}, which is a link to {}, outside the mod's folder.",
+            named.display(),
+            resolved.display()
+        ),
+        ModFileReadError::TooLarge { limit } => format!(
+            "The mod {id} names the view WASM module {}, which is larger than {limit} bytes.",
+            named.display()
+        ),
+        ModFileReadError::Io(error) => format!(
+            "The mod {id} names the view WASM module {}, which cannot be read ({error}).",
+            named.display()
+        ),
+    })
+}
+
+/// Shared canonical classifier used by both `kjk mod check` and multiplayer
+/// join digests. When no install stock lookup is available, uses conservative
+/// additive TXI checks (prefer [`classify_mod_sim_impact_with_stock`] when an
+/// install is open).
+pub fn classify_mod_sim_impact(
+    manifest: &ModManifest,
+    root: &Path,
+    materialized_dir: Option<&Path>,
+) -> ModSimImpact {
+    classify_mod_sim_impact_with_stock(manifest, root, materialized_dir, None, None)
+}
+
+/// Like [`classify_mod_sim_impact`], reusing `cached_index` when already built
+/// and comparing `.txi`/`.tpc` additive flags against `stock` when an install
+/// is open.
+pub fn classify_mod_sim_impact_with_stock(
+    manifest: &ModManifest,
+    root: &Path,
+    materialized_dir: Option<&Path>,
+    cached_index: Option<&vfs::DirIndex>,
+    stock: Option<&vfs::resolver::StockTxiLookup>,
+) -> ModSimImpact {
+    let caps = &manifest.capabilities;
+    let has_sim_inputs = manifest
+        .inputs
+        .iter()
+        .any(|inp| !matches!(inp.kind, ModInputKind::View { .. }));
+    if caps.rules
+        || caps.records
+        || caps.powers
+        || caps.styles
+        || caps.wasm
+        || has_sim_inputs
+        || (caps.inputs && manifest.inputs.is_empty())
+        || caps.components
+        || manifest.wasm.is_some()
+        || !manifest.components.is_empty()
+    {
+        return ModSimImpact::SimAffecting;
+    }
+
+    if has_matching_file(&root.join("rules"), "toml")
+        || has_matching_file(&root.join("records"), "toml")
+        || has_matching_file(&root.join("powers"), "toml")
+        || has_matching_file(&root.join("styles"), "toml")
+        || has_matching_file(&root.join("scripts"), "nss")
+    {
+        return ModSimImpact::SimAffecting;
+    }
+
+    if vfs::profile::dir_sim_file_impact_with_stock(manifest.game, root, cached_index, stock)
+        .map_or(true, |(has_sim, _)| has_sim)
+    {
+        return ModSimImpact::SimAffecting;
+    }
+
+    if let Some(mat) = materialized_dir {
+        if vfs::profile::dir_sim_file_impact_with_stock(manifest.game, mat, None, stock)
+            .map_or(true, |(has_sim, _)| has_sim)
+        {
+            return ModSimImpact::SimAffecting;
+        }
+    } else if caps.tsl_patch && tsl_patch_source_affects_sim(root, stock) {
+        return ModSimImpact::SimAffecting;
+    }
+
+    ModSimImpact::ClientOnly
+}
+
+/// Returns whether the mod at `root` contains any `.txi` or `.tpc` files (in
+/// `override/`, the mod root, or `tslpatchdata/`). Used by `kjk mod check` to
+/// warn when no game install is available to compare texture additive flags
+/// against the stock layers.
+pub fn mod_has_txi_or_tpc_files(manifest: &ModManifest, root: &Path) -> bool {
+    if vfs::profile::dir_has_txi_or_tpc(manifest.game, root).unwrap_or(false) {
+        return true;
+    }
+    if manifest.capabilities.tsl_patch {
+        let data_dir = find_subdir_ci(root, "tslpatchdata").unwrap_or_else(|| root.to_path_buf());
+        if has_matching_file(&data_dir, "txi") || has_matching_file(&data_dir, "tpc") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Assigns compact `sim_mod_index` values (`0, 1, 2, ...`) only to
+/// simulation-affecting mods in solved load order. Client-only mods receive no
+/// `sim_mod_index` so inserting or reordering them never shifts sim mod indices.
+pub fn sim_mod_indices(solved: &[crate::SolvedMod]) -> Vec<(u32, usize)> {
+    sim_mod_indices_with_stock(solved, None, None)
+}
+
+/// Like [`sim_mod_indices`], reusing prebuilt directory indices and comparing
+/// texture additive flags against `stock` when an install is open.
+pub fn sim_mod_indices_with_stock(
+    solved: &[crate::SolvedMod],
+    built_indices: Option<&BTreeMap<PathBuf, std::sync::Arc<vfs::DirIndex>>>,
+    stock: Option<&vfs::resolver::StockTxiLookup>,
+) -> Vec<(u32, usize)> {
+    let mut next_index = 0u32;
+    let mut out = Vec::new();
+    for (pos, solved_mod) in solved.iter().enumerate() {
+        let cached_idx = built_indices
+            .and_then(|map| map.get(&solved_mod.root))
+            .map(std::sync::Arc::as_ref);
+        if classify_mod_sim_impact_with_stock(
+            &solved_mod.manifest,
+            &solved_mod.root,
+            None,
+            cached_idx,
+            stock,
+        )
+        .is_sim_affecting()
+        {
+            out.push((next_index, pos));
+            next_index += 1;
+        }
+    }
+    out
+}
+
+/// Maps each sim-affecting mod ID in `solved` to its `sim_mod_index`.
+pub fn sim_mod_index_map(solved: &[crate::SolvedMod]) -> BTreeMap<String, u32> {
+    sim_mod_indices_with_stock(solved, None, None)
+        .into_iter()
+        .map(|(sim_idx, pos)| (solved[pos].manifest.id.clone(), sim_idx))
+        .collect()
+}
+
+fn has_matching_file(dir: &Path, ext: &str) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return true;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if has_matching_file(&path, ext) {
+                return true;
+            }
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_subdir_ci(parent: &Path, name: &str) -> Option<PathBuf> {
+    let entries = fs::read_dir(parent).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn find_file_ci(parent: &Path, name: &str) -> Option<PathBuf> {
+    let entries = fs::read_dir(parent).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn resolve_rel_path_ci(base: &Path, rel: &str) -> Option<PathBuf> {
+    let trimmed = rel.trim().replace('\\', "/");
+    let trimmed = trimmed.trim_start_matches("./").trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Some(base.to_path_buf());
+    }
+    if trimmed.starts_with('/') || trimmed.contains(':') {
+        return None;
+    }
+    let mut cur = base.to_path_buf();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return None;
+        }
+        let entries = fs::read_dir(&cur).ok()?;
+        let mut found = None;
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(seg))
+            {
+                found = Some(entry.path());
+                break;
+            }
+        }
+        cur = found?;
+    }
+    Some(cur)
+}
+
+type IniSection = (String, Vec<(String, String)>);
+
+/// Parses an INI file into `(section_name_lower, entries)` preserving section order.
+fn parse_simple_ini(path: &Path) -> Option<Vec<IniSection>> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut sections: Vec<IniSection> = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let name = line[1..line.len() - 1].trim().to_ascii_lowercase();
+            sections.push((name, Vec::new()));
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=')
+            && let Some((_, entries)) = sections.last_mut()
+        {
+            entries.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+        }
+    }
+    Some(sections)
+}
+
+/// Offline inspection of a `tsl_patch` mod directory when no materialized
+/// overlay is available yet. Walks `namespaces.ini` option folders when
+/// present; returns `true` (sim-affecting) whenever parsing or walking fails,
+/// when any option's INI modifies 2DA/GFF/Compile/HACK/SSF/TLK data, or when
+/// any option ships sim-affecting files or textures whose additive flag differs
+/// from `stock`.
+fn tsl_patch_source_affects_sim(
+    root: &Path,
+    stock: Option<&vfs::resolver::StockTxiLookup>,
+) -> bool {
+    let data_dir = if let Some(dir) = find_subdir_ci(root, "tslpatchdata") {
+        dir
+    } else if find_file_ci(root, "namespaces.ini").is_some()
+        || find_file_ci(root, "changes.ini").is_some()
+    {
+        root.to_path_buf()
+    } else {
+        return true;
+    };
+
+    if let Some(ns_path) =
+        find_file_ci(&data_dir, "namespaces.ini").or_else(|| find_file_ci(root, "namespaces.ini"))
+    {
+        let Some(sections) = parse_simple_ini(&ns_path) else {
+            return true;
+        };
+        let find_sec = |name: &str| {
+            let lower = name.to_ascii_lowercase();
+            sections.iter().find(|(s, _)| *s == lower)
+        };
+        let mut chosen: Vec<&[(String, String)]> = Vec::new();
+        if let Some((_, ns_entries)) = find_sec("namespaces")
+            && !ns_entries.is_empty()
+        {
+            for (k, v) in ns_entries {
+                if let Some((_, entries)) = find_sec(v) {
+                    chosen.push(entries);
+                } else if let Some((_, entries)) = find_sec(k) {
+                    chosen.push(entries);
+                } else {
+                    return true;
+                }
+            }
+        } else {
+            let mut numbered: Vec<(usize, &[(String, String)])> = sections
+                .iter()
+                .filter_map(|(name, entries)| {
+                    let num = name.strip_prefix("namespace")?.parse::<usize>().ok()?;
+                    Some((num, entries.as_slice()))
+                })
+                .collect();
+            numbered.sort_by_key(|(n, _)| *n);
+            for (_, entries) in numbered {
+                chosen.push(entries);
+            }
+        }
+        if chosen.is_empty() {
+            return true;
+        }
+        let mut options: Vec<(PathBuf, PathBuf, Option<String>)> = Vec::with_capacity(chosen.len());
+        let mut option_dirs: std::collections::BTreeSet<PathBuf> =
+            std::collections::BTreeSet::new();
+        for entries in chosen {
+            let get = |key: &str| {
+                entries
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.as_str())
+                    .filter(|v| !v.is_empty())
+            };
+            let ini_name = get("ininame").unwrap_or("changes.ini");
+            let raw_data_path = get("datapath").unwrap_or("");
+            let info_name = get("infoname").map(str::to_string);
+            let norm = raw_data_path
+                .trim()
+                .replace('\\', "/")
+                .trim_start_matches("./")
+                .trim_end_matches('/')
+                .to_ascii_lowercase();
+            let resolved_dir = if norm.is_empty() {
+                Some(data_dir.clone())
+            } else if norm == "tslpatchdata" || norm.starts_with("tslpatchdata/") {
+                resolve_rel_path_ci(root, raw_data_path)
+            } else {
+                resolve_rel_path_ci(&data_dir, raw_data_path)
+            };
+            let Some(resolved_dir) = resolved_dir.filter(|d| d.is_dir()) else {
+                return true;
+            };
+            let Some(resolved_ini) =
+                resolve_rel_path_ci(&resolved_dir, ini_name).filter(|p| p.is_file())
+            else {
+                return true;
+            };
+            option_dirs.insert(resolved_dir.clone());
+            options.push((resolved_dir, resolved_ini, info_name));
+        }
+        for (opt_dir, opt_ini, info_name) in &options {
+            if tsl_patch_option_affects_sim(
+                opt_dir,
+                opt_ini,
+                info_name.as_deref(),
+                &option_dirs,
+                stock,
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    let Some(changes_ini) = find_file_ci(&data_dir, "changes.ini") else {
+        return true;
+    };
+    let option_dirs = std::collections::BTreeSet::from([data_dir.clone()]);
+    tsl_patch_option_affects_sim(&data_dir, &changes_ini, None, &option_dirs, stock)
+}
+
+fn tsl_patch_option_affects_sim(
+    data_dir: &Path,
+    ini_path: &Path,
+    info_name: Option<&str>,
+    option_dirs: &std::collections::BTreeSet<PathBuf>,
+    stock: Option<&vfs::resolver::StockTxiLookup>,
+) -> bool {
+    let Some(sections) = parse_simple_ini(ini_path) else {
+        return true;
+    };
+    for (sec, entries) in &sections {
+        if matches!(
+            sec.as_str(),
+            "2dalist" | "gfflist" | "compilelist" | "hacklist" | "ssflist" | "tlklist"
+        ) && !entries.is_empty()
+        {
+            return true;
+        }
+    }
+
+    let ini_file_name = ini_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("changes.ini");
+    let mut txi_flags = BTreeMap::new();
+    let mut tpc_flags = BTreeMap::new();
+    let mut stack = vec![data_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return true;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                // Skip sibling namespace option directories when walking `data_root`.
+                if !option_dirs.contains(&path) {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if vfs::system_file(name)
+                || name.eq_ignore_ascii_case("changes.ini")
+                || name.eq_ignore_ascii_case("namespaces.ini")
+                || name.eq_ignore_ascii_case("info.rtf")
+                || name.eq_ignore_ascii_case(ini_file_name)
+                || info_name.is_some_and(|info| name.eq_ignore_ascii_case(info))
+            {
+                continue;
+            }
+            let Some((stem, ext)) = name.rsplit_once('.') else {
+                return true;
+            };
+            let Some(rt) = fmt_odyssey::ResType::from_extension(ext) else {
+                return true;
+            };
+            if fmt_odyssey::is_sim_restype(rt) {
+                return true;
+            }
+            if matches!(rt, fmt_odyssey::ResType::TXI | fmt_odyssey::ResType::TPC) {
+                let Ok(additive) =
+                    vfs::resolver::cached_path_sets_additive_blending(rt, &path, 0, None)
+                else {
+                    return true;
+                };
+                let stem_lower = stem.to_ascii_lowercase();
+                match rt {
+                    fmt_odyssey::ResType::TXI => {
+                        txi_flags.insert(stem_lower, additive);
+                    }
+                    fmt_odyssey::ResType::TPC => {
+                        tpc_flags.insert(stem_lower, additive);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    !vfs::resolver::diff_additive_txi(&txi_flags, &tpc_flags, stock).is_empty()
 }
 
 /// The hook functions a WASM mod may export, as `[wasm.hooks]` names them.
-pub const WASM_HOOKS: [&str; 7] = [
+pub const WASM_HOOKS: [&str; 8] = [
     mod_abi::wasm::EXPORT_DAMAGE,
     mod_abi::wasm::EXPORT_STATUS,
     mod_abi::wasm::EXPORT_POWER,
@@ -41,6 +643,7 @@ pub const WASM_HOOKS: [&str; 7] = [
     mod_abi::wasm::EXPORT_SABER_MOVE,
     mod_abi::wasm::EXPORT_ACTION,
     mod_abi::wasm::EXPORT_COMPONENT_TICK,
+    mod_abi::wasm::EXPORT_MOVE_TICK,
 ];
 
 /// Declared byte layout of a mod component (`[components.<id>]`).
@@ -76,6 +679,9 @@ pub enum ModInputKind {
     Cast { power: String },
     /// Sends `Action::Mod { mod_index, tag, payload: [] }` to the host.
     Action { tag: u16, during_pause: bool },
+    /// Client-only view input delivered to `[view_wasm]` via `read_view_inputs`
+    /// (`tag` in `0..64`, setting bit `1u64 << tag`). Never affects simulation.
+    View { tag: u16 },
 }
 
 /// One player input declared in `[inputs.<id>]` of `mod.toml` (Phase 2B.2).
@@ -84,6 +690,8 @@ pub struct ModInputSpec {
     pub id: String,
     pub name: String,
     pub default_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_gamepad: Option<String>,
     pub kind: ModInputKind,
 }
 
@@ -96,35 +704,26 @@ pub const MOST_WASM_BYTES: u64 = 8 * 1024 * 1024;
 /// real path of `root`, and the file may be at most `MOST_WASM_BYTES`
 /// long. `id` is the mod's ID, for the words of a refusal.
 pub fn read_wasm_module(id: &str, root: &Path, section: &WasmSection) -> Result<Vec<u8>, String> {
-    use std::io::Read as _;
     let named = root.join(&section.module);
-    let cannot = |error: std::io::Error| {
-        format!(
-            "The mod {id} names the WASM module {}, which cannot be read ({error}). Build it with `kjk mod build`.",
-            named.display()
-        )
-    };
-    let folder = root.canonicalize().map_err(cannot)?;
-    let module = named.canonicalize().map_err(cannot)?;
-    if !module.starts_with(&folder) {
-        return Err(format!(
+    read_mod_file_bounded(root, &section.module, MOST_WASM_BYTES).map_err(|err| match err {
+        ModFileReadError::UnsafePath => format!(
+            "The mod {id} names the WASM module {:?}, which is not a safe relative path inside the mod's folder.",
+            section.module
+        ),
+        ModFileReadError::OutsideRoot { resolved } => format!(
             "The mod {id} names the WASM module {}, which is a link to {}, outside the mod's folder.",
             named.display(),
-            module.display()
-        ));
-    }
-    let file = fs::File::open(&module).map_err(cannot)?;
-    let mut bytes = Vec::new();
-    file.take(MOST_WASM_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(cannot)?;
-    if bytes.len() as u64 > MOST_WASM_BYTES {
-        return Err(format!(
-            "The mod {id} names the WASM module {}, which is larger than {MOST_WASM_BYTES} bytes.",
+            resolved.display()
+        ),
+        ModFileReadError::TooLarge { limit } => format!(
+            "The mod {id} names the WASM module {}, which is larger than {limit} bytes.",
             named.display()
-        ));
-    }
-    Ok(bytes)
+        ),
+        ModFileReadError::Io(error) => format!(
+            "The mod {id} names the WASM module {}, which cannot be read ({error}). Build it with `kjk mod build`.",
+            named.display()
+        ),
+    })
 }
 
 /// The most numbers that `[wasm].rules` and `[wasm].rows` may list together.
@@ -145,6 +744,12 @@ pub struct WasmSection {
     /// The rows that the host passes to `init_post_load` after the rules, in
     /// this order, each as a table and a label (`spells.SITH_BLEED`).
     pub rows: Vec<(String, String)>,
+    /// Optional `feat.2da` label required on an actor before the host calls
+    /// `kjk_move_tick` (zero WASM calls for actors lacking the feat).
+    pub motion_require_feat: Option<String>,
+    /// Optional component ID declared in `[components.<id>]` required on an
+    /// actor before the host calls `kjk_move_tick`.
+    pub motion_require_component: Option<String>,
 }
 
 impl WasmSection {
@@ -172,16 +777,23 @@ impl WasmSection {
         id: &str,
         find: &dyn Fn(&str, &str) -> Option<usize>,
     ) -> Result<(), String> {
-        match self
+        if let Some((table, label)) = self
             .rows
             .iter()
             .find(|(table, label)| find(table, label).is_none())
         {
-            Some((table, label)) => Err(format!(
+            return Err(format!(
                 "{id}: `[wasm].rows` lists the row `{table}.{label}`, and the table {table}.2da has no row with the label {label} with this profile's mods. The module would get NaN for it."
-            )),
-            None => Ok(()),
+            ));
         }
+        if let Some(feat_label) = &self.motion_require_feat
+            && find("feat", feat_label).is_none()
+        {
+            return Err(format!(
+                "{id}: `[wasm].motion_require_feat` names `{feat_label}`, and feat.2da has no row with that label with this profile's mods."
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -202,8 +814,12 @@ pub struct ModManifest {
     pub before: Vec<String>,
     pub optional_after: Vec<String>,
     pub capabilities: ModCapabilities,
+    /// Built-in surfaces this mod replaces (for example `["ui.hud"]`).
+    pub replaces: Vec<String>,
     /// The mod's `[wasm]` section, if it has one.
     pub wasm: Option<WasmSection>,
+    /// The mod's `[view_wasm]` section, if it has one.
+    pub view_wasm: Option<ViewWasmSection>,
     /// The mod's declared player inputs (`[inputs.<id>]`), in declaration order.
     pub inputs: Vec<ModInputSpec>,
     /// The mod's declared character components (`[components.<id>]`), in declaration order.
@@ -220,7 +836,14 @@ impl ModManifest {
         for (key, _) in doc.iter() {
             if !matches!(
                 key,
-                "mod" | "requires" | "order" | "capabilities" | "wasm" | "inputs" | "components"
+                "mod"
+                    | "requires"
+                    | "order"
+                    | "capabilities"
+                    | "wasm"
+                    | "view_wasm"
+                    | "inputs"
+                    | "components"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -241,6 +864,7 @@ impl ModManifest {
                     | "engine_api"
                     | "authors"
                     | "description"
+                    | "replaces"
             ) {
                 return Err(format!("unknown key `{key}` in `[mod]`"));
             }
@@ -287,6 +911,14 @@ impl ModManifest {
                     .to_string(),
             ),
         };
+        let replaces = optional_str_array(mod_tbl, "replaces", "[mod]", true)?;
+        for surface in &replaces {
+            if !matches!(surface.as_str(), "ui.hud" | "ui.dialog") {
+                return Err(format!(
+                    "mod.toml `[mod].replaces` names unknown surface {surface:?} (expected \"ui.hud\" or \"ui.dialog\")"
+                ));
+            }
+        }
 
         let (requires_mods, conflicts) = match doc.get("requires") {
             None => (Vec::new(), Vec::new()),
@@ -346,6 +978,9 @@ impl ModManifest {
                         "wasm" => caps.wasm = b,
                         "inputs" => caps.inputs = b,
                         "components" => caps.components = b,
+                        "ui" => caps.ui = b,
+                        "view_wasm" => caps.view_wasm = b,
+                        "view_look_steer" => caps.view_look_steer = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }
@@ -412,6 +1047,43 @@ impl ModManifest {
             _ => {}
         }
 
+        if let Some(wasm_sec) = &wasm
+            && let Some(req_comp) = &wasm_sec.motion_require_component
+            && !components
+                .iter()
+                .any(|c| c.id == *req_comp && c.sync == ModComponentSync::AllPeers)
+        {
+            return Err(format!(
+                "mod.toml `[wasm].motion_require_component` names {req_comp:?}, which is not a declared `all_peers` component in `[components]`"
+            ));
+        }
+
+        let view_wasm = match doc.get("view_wasm") {
+            None => None,
+            Some(item) => Some(view_wasm_section(item)?),
+        };
+        if capabilities.view_look_steer && !capabilities.view_wasm {
+            return Err(
+                "mod.toml has `capabilities.view_look_steer = true` but `capabilities.view_wasm` is not true"
+                    .to_string(),
+            );
+        }
+        match (capabilities.view_wasm, view_wasm.is_some()) {
+            (true, false) => {
+                return Err(
+                    "mod.toml has `capabilities.view_wasm = true` but no `[view_wasm]` section"
+                        .to_string(),
+                );
+            }
+            (false, true) => {
+                return Err(
+                    "mod.toml has a `[view_wasm]` section but `capabilities.view_wasm` is not true"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+
         Ok(ModManifest {
             id,
             name,
@@ -427,7 +1099,9 @@ impl ModManifest {
             before,
             optional_after,
             capabilities,
+            replaces,
             wasm,
+            view_wasm,
             inputs,
             components,
         })
@@ -482,18 +1156,20 @@ fn wasm_section(item: &Item) -> Result<WasmSection, String> {
         .as_table_like()
         .ok_or_else(|| "mod.toml `[wasm]` must be a table".to_string())?;
     for (key, _) in tbl.iter() {
-        if !matches!(key, "module" | "hooks" | "rules" | "rows") {
+        if !matches!(
+            key,
+            "module"
+                | "hooks"
+                | "rules"
+                | "rows"
+                | "motion_require_feat"
+                | "motion_require_component"
+        ) {
             return Err(format!("unknown key `{key}` in `[wasm]`"));
         }
     }
     let module = required_str(tbl, "module", "[wasm]")?;
-    // A backslash or a colon (a drive letter, `C:`) means another folder on
-    // Windows, so the path is refused on every system.
-    let inside = !module.contains(['\\', ':'])
-        && Path::new(&module)
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)));
-    if !inside || !module.ends_with(".wasm") {
+    if !mod_abi::view::is_safe_mod_rel_path(&module) || !module.ends_with(".wasm") {
         return Err(format!(
             "mod.toml `[wasm].module` {module:?} must be a `.wasm` file inside the mod's folder"
         ));
@@ -537,11 +1213,102 @@ fn wasm_section(item: &Item) -> Result<WasmSection, String> {
             rules.len() + rows.len()
         ));
     }
+    let motion_require_feat = match tbl.get("motion_require_feat") {
+        None => None,
+        Some(item) => {
+            let s = item
+                .as_str()
+                .ok_or_else(|| {
+                    "mod.toml `[wasm].motion_require_feat` must be a string".to_string()
+                })?
+                .trim();
+            if s.is_empty() {
+                return Err("mod.toml `[wasm].motion_require_feat` must be non-empty".to_string());
+            }
+            Some(s.to_string())
+        }
+    };
+    let motion_require_component = match tbl.get("motion_require_component") {
+        None => None,
+        Some(item) => {
+            let s = item
+                .as_str()
+                .ok_or_else(|| {
+                    "mod.toml `[wasm].motion_require_component` must be a string".to_string()
+                })?
+                .trim();
+            if s.is_empty() {
+                return Err(
+                    "mod.toml `[wasm].motion_require_component` must be non-empty".to_string(),
+                );
+            }
+            Some(s.to_string())
+        }
+    };
     Ok(WasmSection {
         module,
         hooks,
         rules,
         rows,
+        motion_require_feat,
+        motion_require_component,
+    })
+}
+
+/// Reads and checks a `[view_wasm]` section.
+fn view_wasm_section(item: &Item) -> Result<ViewWasmSection, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[view_wasm]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(
+            key,
+            "module" | "priority" | "components" | "targets" | "notices"
+        ) {
+            return Err(format!("unknown key `{key}` in `[view_wasm]`"));
+        }
+    }
+    let module = required_str(tbl, "module", "[view_wasm]")?;
+    if !mod_abi::view::is_safe_mod_rel_path(&module) || !module.ends_with(".wasm") {
+        return Err(format!(
+            "mod.toml `[view_wasm].module` {module:?} must be a `.wasm` file inside the mod's folder"
+        ));
+    }
+    let priority = match tbl.get("priority") {
+        None => 0,
+        Some(v) => v
+            .as_integer()
+            .and_then(|raw| i32::try_from(raw).ok())
+            .ok_or_else(|| "mod.toml `[view_wasm].priority` must be an integer".to_string())?,
+    };
+    let raw_components = optional_str_array(tbl, "components", "[view_wasm]", true)?;
+    let mut components = Vec::with_capacity(raw_components.len());
+    for comp in raw_components {
+        let Some((raw_mod_id, raw_comp_id)) = comp.split_once(':') else {
+            return Err(format!(
+                "mod.toml `[view_wasm].components` entry {comp:?} must be `<mod_id>:<component_id>`"
+            ));
+        };
+        let mod_id = validate_mod_id(raw_mod_id)?;
+        let comp_id = validate_mod_id(raw_comp_id)?;
+        components.push(format!("{mod_id}:{comp_id}"));
+    }
+    let targets = validate_id_list(optional_str_array(tbl, "targets", "[view_wasm]", true)?)?;
+    let notices = validate_id_list(optional_str_array(tbl, "notices", "[view_wasm]", true)?)?;
+    let mut seen_notices = std::collections::BTreeSet::new();
+    for mod_id in &notices {
+        if !seen_notices.insert(mod_id.as_str()) {
+            return Err(format!(
+                "mod.toml `[view_wasm].notices` lists duplicate mod id {mod_id:?}"
+            ));
+        }
+    }
+    Ok(ViewWasmSection {
+        module,
+        priority,
+        components,
+        targets,
+        notices,
     })
 }
 
@@ -559,7 +1326,13 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
         for (key, _) in sub.iter() {
             if !matches!(
                 key,
-                "name" | "default_key" | "kind" | "power" | "tag" | "during_pause"
+                "name"
+                    | "default_key"
+                    | "default_gamepad"
+                    | "kind"
+                    | "power"
+                    | "tag"
+                    | "during_pause"
             ) {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
@@ -572,6 +1345,19 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
                 .ok_or_else(|| format!("mod.toml `{section}.default_key` must be a string"))?
                 .trim()
                 .to_string(),
+        };
+        let default_gamepad = match sub.get("default_gamepad") {
+            None => None,
+            Some(v) => {
+                let s = v
+                    .as_str()
+                    .ok_or_else(|| {
+                        format!("mod.toml `{section}.default_gamepad` must be a string")
+                    })?
+                    .trim()
+                    .to_string();
+                (!s.is_empty()).then_some(s)
+            }
         };
         let kind_str = required_str(sub, "kind", &section)?;
         let kind = match kind_str.as_str() {
@@ -614,9 +1400,29 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
                 };
                 ModInputKind::Action { tag, during_pause }
             }
+            "view" => {
+                if sub.get("power").is_some() || sub.get("during_pause").is_some() {
+                    return Err(format!(
+                        "mod.toml `{section}` with kind = \"view\" cannot set `power` or `during_pause`"
+                    ));
+                }
+                let tag_raw = sub.get("tag").and_then(|v| v.as_integer()).ok_or_else(|| {
+                    format!(
+                        "mod.toml `{section}` with kind = \"view\" requires integer `tag` (0..64)"
+                    )
+                })?;
+                if !(0..64).contains(&tag_raw) {
+                    return Err(format!(
+                        "mod.toml `{section}.tag` for kind = \"view\" must be in 0..64, got {tag_raw}"
+                    ));
+                }
+                ModInputKind::View {
+                    tag: tag_raw as u16,
+                }
+            }
             other => {
                 return Err(format!(
-                    "mod.toml `{section}.kind` has unknown value {other:?} (expected \"held\", \"cast\", or \"action\")"
+                    "mod.toml `{section}.kind` has unknown value {other:?} (expected \"held\", \"cast\", \"action\", or \"view\")"
                 ));
             }
         };
@@ -624,6 +1430,7 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
             id,
             name,
             default_key,
+            default_gamepad,
             kind,
         });
     }

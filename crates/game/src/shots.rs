@@ -78,46 +78,91 @@ pub fn shots(
         .filter(|entity| Some(entity.id) != skip)
         .flat_map(|entity| {
             let ps = entity.player?;
+            let earlier = cast::entity(before, entity.id)?;
             let sheet = cast::sheet(entity, &objects);
             let weapon = cast::weapon(entity, &objects);
-            let Delivery::Blaster(blaster) = weapon.delivery else {
-                return None;
+            let hybrid = sheet.hybrid_offhand_blaster();
+            let (blaster, is_hybrid) = match (weapon.delivery, hybrid) {
+                (Delivery::Blaster(blaster), _) => (blaster, false),
+                (_, Some((_, off_blaster))) => (off_blaster, true),
+                _ => return None,
             };
-            let torso = ps.torso;
-            if !matches!(torso.anim, Anim::BOTH_ATTACK2 | Anim::BOTH_ATTACK3) {
-                return None;
-            }
-            let earlier = cast::entity(before, entity.id)?;
-            let was = earlier.player?.torso;
-            if was.anim == torso.anim && was.flip == torso.flip
-                || threw(entity.fighter.as_ref(), before.time_ms)
-            {
-                return None;
-            }
             let shooting =
                 |e: &sim::EntityState| e.fighter.map_or_else(Default::default, |f| f.shooting);
             let (then, shooting_now) = (shooting(earlier), shooting(entity));
+            // A pair's guns each their own; a hybrid's left-hand pistol leaves
+            // hand 1; one gun's shots leave hand 0 (where `Wielded::guns()` puts it).
+            let pair = sheet.pistol_pair();
+            // Prefer the per-hand wrapping shot counter (`Shooting::shots`) when
+            // populated so hybrid off-hand shots (which keep the saber torso
+            // anim), dual pistols, and skipped snapshots all trigger muzzle
+            // flash, SFX, and recoil reliably. Fall back to the torso anim flip
+            // only when `shots == [0, 0]` for legacy replays.
+            let hands: Vec<u8> = if shooting_now.shots != [0, 0] || then.shots != [0, 0] {
+                if is_hybrid {
+                    if shooting_now.shots[1] != then.shots[1] {
+                        vec![1]
+                    } else {
+                        return None;
+                    }
+                } else if pair {
+                    let h: Vec<u8> = [0u8, 1]
+                        .into_iter()
+                        .filter(|&hand| {
+                            shooting_now.shots[usize::from(hand)] != then.shots[usize::from(hand)]
+                        })
+                        .collect();
+                    if h.is_empty() {
+                        return None;
+                    }
+                    h
+                } else if shooting_now.shots != then.shots {
+                    vec![0]
+                } else {
+                    return None;
+                }
+            } else {
+                if is_hybrid {
+                    return None;
+                }
+                let torso = ps.torso;
+                if !matches!(torso.anim, Anim::BOTH_ATTACK2 | Anim::BOTH_ATTACK3) {
+                    return None;
+                }
+                let was = earlier.player?.torso;
+                if was.anim == torso.anim && was.flip == torso.flip
+                    || threw(entity.fighter.as_ref(), before.time_ms)
+                {
+                    return None;
+                }
+                if pair {
+                    [0, 1]
+                        .into_iter()
+                        .filter(|hand| shooting_now.hands & 1 << hand != 0)
+                        .collect()
+                } else {
+                    vec![0]
+                }
+            };
             // The special its trigger was under: a charge let go, a burst
             // going, a Sniper Shot steadied.
-            let special = Special::of(&sheet, blaster).filter(|special| match special {
-                Special::PowerBlast(_) => then.charging_from.is_some(),
-                Special::RapidShot(_) => then.burst > 0 || shooting_now.burst > 0,
-                Special::SniperShot(_) => then.steadying,
-            });
-            // A pair's guns each their own; one gun's shots leave the gun out.
-            let pair = sheet.pistol_pair();
-            let hands: Vec<u8> = if pair {
-                [0, 1]
-                    .into_iter()
-                    .filter(|hand| shooting_now.hands & 1 << hand != 0)
-                    .collect()
-            } else {
-                vec![0]
-            };
+            let special = (!is_hybrid)
+                .then(|| {
+                    Special::of(&sheet, blaster).filter(|special| match special {
+                        Special::PowerBlast(_) => then.charging_from.is_some(),
+                        Special::RapidShot(_) => then.burst > 0 || shooting_now.burst > 0,
+                        Special::SniperShot(_) => then.steadying,
+                    })
+                })
+                .flatten();
             let shots: Vec<Shot> = hands
                 .into_iter()
                 .map(|hand| {
-                    let held = if pair { sheet.held(hand) } else { weapon };
+                    let held = if pair || is_hybrid {
+                        sheet.held(hand)
+                    } else {
+                        weapon
+                    };
                     let own = match held.delivery {
                         Delivery::Blaster(own) => own,
                         _ => blaster,

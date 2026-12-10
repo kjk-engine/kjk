@@ -115,6 +115,14 @@ summary = "A blaster pistol's bolt flies at {weapons.pistol.speed:m}."
 source = "JA: projectile speed"
 see = "sim::combat::weapons::primary"
 
+[pistol.allow_saber_blaster]
+name = "Allow Saber and Off-Hand Pistol"
+value = false
+summary = "Whether a character {weapons.pistol.allow_saber_blaster:can} equip a one-handed blaster pistol in the off hand beside a one-handed lightsaber or melee blade and fire it with the Feat Attack key."
+detail = "Off in the base game so standard KOTOR pairing rules remain unchanged. Mods can set this to true in a rule file to unlock hybrid lightsaber-and-blaster combat."
+source = "modding spike"
+see = "sim::inventory::pairs_with"
+
 [rifle]
 title = "Blaster Rifles"
 summary = "Fires a steady stream of bolts (one every {weapons.rifle.refire_ms:s})."

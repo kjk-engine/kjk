@@ -129,6 +129,10 @@ pub struct RecordDB {
     conflicts: Vec<ConflictDiagnostic>,
     /// The talk-table lines the mods add (`text/*.toml`), numbered.
     talk_lines: Vec<TalkLine>,
+    /// Talk-table line numbers referenced via `@mod.key` inside record patches.
+    referenced_talk_strrefs: BTreeSet<u32>,
+    /// Mod IDs that contributed record patches or compiled scripts to this DB.
+    contributing_mods: BTreeSet<String>,
 }
 
 struct PendingTwoDaRef {
@@ -305,21 +309,39 @@ enum GffKey {
 
 impl RecordDB {
     /// Scans `records/*.rec.toml` from `mods` in solved order and builds a
-    /// merged [`RecordDB`]. It also numbers the talk-table lines of the
-    /// mods' text files (`text/*.toml`) after the lines of `base`'s talk
-    /// table, puts their numbers in place of the text keys in the records,
-    /// and compiles the mods' scripts (`.nss`) against `base` with the
-    /// merged tables.
+    /// merged [`RecordDB`]. It numbers talk-table lines of sim-affecting mods
+    /// first (in `sim_mod_indices` order), followed by any text-only mods
+    /// referenced by a sim mod's records, and finally unreferenced client-only
+    /// mods, so inserting or reordering client-only text mods never shifts sim
+    /// strrefs. It then substitutes those numbers for text keys in the records
+    /// and compiles the mods' scripts (`.nss`) against `base` with the merged
+    /// tables.
     pub fn build(
         game: Game,
         index: &DirIndex,
         base: &Resolver,
         mods: &[SolvedMod],
     ) -> Result<Self, RecordError> {
-        let talk_lines = mods_talk_lines(base, mods)?;
-        let numbers = LineNumbers::of(&talk_lines);
-        let mut loaded: Vec<(String, Vec<RecordPatch>)> = Vec::new();
-        for m in mods {
+        let stock = vfs::resolver::StockTxiLookup::from_resolver(base);
+        let sim_indices = crate::sim_mod_indices_with_stock(mods, None, Some(&stock));
+        Self::build_with_sim_indices(game, index, base, mods, &sim_indices)
+    }
+
+    /// Like [`Self::build`], reusing precomputed `sim_indices` (`(sim_mod_index,
+    /// solved_pos)`) so callers do not rescan mod folders.
+    pub fn build_with_sim_indices(
+        game: Game,
+        index: &DirIndex,
+        base: &Resolver,
+        mods: &[SolvedMod],
+        sim_indices: &[(u32, usize)],
+    ) -> Result<Self, RecordError> {
+        // Parse record patches first so any text-only mod referenced by a sim
+        // mod's `@mod.key` is numbered alongside the sim mods instead of after
+        // unrelated client-only text mods.
+        let mut parsed_by_mod: Vec<(usize, Vec<RecordPatch>)> = Vec::new();
+        let mut referenced_text_mods: BTreeSet<String> = BTreeSet::new();
+        for (pos, m) in mods.iter().enumerate() {
             let records_dir = m.root.join("records");
             if !records_dir.is_dir() {
                 continue;
@@ -328,21 +350,43 @@ impl RecordDB {
             let mut mod_patches = Vec::new();
             for (rel, full_path) in files {
                 let display = format!("{}/records/{rel}", m.manifest.id);
-                let mut parsed =
-                    parse_record_file(&full_path, &display).map_err(RecordError::Parse)?;
-                for patch in &mut parsed {
-                    resolve_text_keys(patch, &numbers).map_err(|detail| {
-                        invalid_patch(&m.manifest.id, &patch.source_file, &patch.record, detail)
-                    })?;
+                let parsed = parse_record_file(&full_path, &display).map_err(RecordError::Parse)?;
+                for patch in &parsed {
+                    for (id, _) in crate::text::patch_text_keys(patch) {
+                        referenced_text_mods.insert(id);
+                    }
                 }
-                mod_patches.append(&mut parsed);
+                mod_patches.extend(parsed);
             }
             if !mod_patches.is_empty() {
-                loaded.push((m.manifest.id.clone(), mod_patches));
+                parsed_by_mod.push((pos, mod_patches));
             }
+        }
+
+        let ordered_positions = talk_line_mod_order(mods, sim_indices, &referenced_text_mods);
+        let talk_lines = mods_talk_lines(base, mods, &ordered_positions)?;
+        let numbers = LineNumbers::of(&talk_lines);
+        let mut loaded: Vec<(String, Vec<RecordPatch>)> = Vec::with_capacity(parsed_by_mod.len());
+        let mut referenced_talk_strrefs = BTreeSet::new();
+        let mut contributing_mods = BTreeSet::new();
+        for (pos, mut mod_patches) in parsed_by_mod {
+            let mod_id = &mods[pos].manifest.id;
+            for patch in &mut mod_patches {
+                for (id, key) in crate::text::patch_text_keys(patch) {
+                    if let Some(strref) = numbers.get(&id, &key) {
+                        referenced_talk_strrefs.insert(strref);
+                    }
+                }
+                resolve_text_keys(patch, &numbers).map_err(|detail| {
+                    invalid_patch(mod_id, &patch.source_file, &patch.record, detail)
+                })?;
+            }
+            contributing_mods.insert(mod_id.clone());
+            loaded.push((mod_id.clone(), mod_patches));
         }
         let mut db = Self::build_from_patches(game, index, base, mods, &loaded)?;
         db.talk_lines = talk_lines;
+        db.referenced_talk_strrefs = referenced_talk_strrefs;
         let folders: Vec<(&str, &Path)> = mods
             .iter()
             .map(|m| (m.manifest.id.as_str(), m.root.as_path()))
@@ -351,6 +395,15 @@ impl RecordDB {
             Some(layer) => base.with_layer(layer),
             None => base.clone(),
         };
+        for m in mods {
+            if !crate::scripts::mod_scripts(&m.root, game)
+                .map_err(RecordError::Script)?
+                .is_empty()
+            {
+                contributing_mods.insert(m.manifest.id.clone());
+            }
+        }
+        db.contributing_mods = contributing_mods;
         let compiled = compile_mod_scripts(&merged, game, &folders).map_err(RecordError::Script)?;
         for (resref, bytes) in compiled {
             db.global_resources
@@ -625,6 +678,11 @@ impl RecordDB {
             }
         }
 
+        let contributing_mods: BTreeSet<String> = mod_patches
+            .iter()
+            .filter(|(_, patches)| !patches.is_empty())
+            .map(|(id, _)| id.clone())
+            .collect();
         Ok(Self {
             game,
             solved_mods: solved_mods.to_vec(),
@@ -634,6 +692,8 @@ impl RecordDB {
             provenance: tracker.provenance,
             conflicts: tracker.conflicts,
             talk_lines: Vec::new(),
+            referenced_talk_strrefs: BTreeSet::new(),
+            contributing_mods,
         })
     }
 
@@ -755,14 +815,119 @@ impl RecordDB {
         }
         *hasher.finalize().as_bytes()
     }
+
+    /// Simulation-only BLAKE3 digest for multiplayer join handshakes.
+    ///
+    /// Returns `None` when no records, compiled scripts, or record deletions
+    /// exist (for example a profile with only client-only mods or pure
+    /// `text/`-only mods, whose lines are verified per-module by
+    /// `Announcement::check` if any script reads them). Excludes non-contributing
+    /// client-only mods from the hashed mod list so inserting a client-only mod
+    /// never alters `sim_digest`.
+    pub fn sim_digest(&self) -> Option<[u8; 32]> {
+        if self.global_resources.is_empty()
+            && self.module_resources.is_empty()
+            && self.deleted_records.is_empty()
+        {
+            return None;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-record-db-sim-v2\n");
+        hasher.update(self.game.key().as_bytes());
+        hasher.update(b"\n");
+        for m in &self.solved_mods {
+            if !self.contributing_mods.contains(&m.manifest.id) {
+                continue;
+            }
+            hasher.update(m.manifest.id.as_bytes());
+            hasher.update(b"@");
+            hasher.update(m.manifest.version.as_bytes());
+            hasher.update(b"\n");
+        }
+        hasher.update(b"global\n");
+        for ((resref, restype), bytes) in &self.global_resources {
+            hasher.update(resref.as_bytes());
+            hasher.update(&restype.0.to_le_bytes());
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+        hasher.update(b"modules\n");
+        for (module, resources) in &self.module_resources {
+            hasher.update(module.as_bytes());
+            hasher.update(b"\n");
+            for ((resref, restype), bytes) in resources {
+                hasher.update(resref.as_bytes());
+                hasher.update(&restype.0.to_le_bytes());
+                hasher.update(&(bytes.len() as u64).to_le_bytes());
+                hasher.update(bytes);
+            }
+        }
+        hasher.update(b"deleted\n");
+        for id in &self.deleted_records {
+            hasher.update(id.to_string().as_bytes());
+            hasher.update(b"\n");
+        }
+        let referenced_lines: Vec<&TalkLine> = self
+            .talk_lines
+            .iter()
+            .filter(|line| self.referenced_talk_strrefs.contains(&line.strref))
+            .collect();
+        if !referenced_lines.is_empty() {
+            hasher.update(b"talk\n");
+            for line in referenced_lines {
+                for part in [line.by.as_bytes(), line.key.as_bytes(), &line.text] {
+                    hasher.update(&(part.len() as u64).to_le_bytes());
+                    hasher.update(part);
+                }
+                hasher.update(&line.strref.to_le_bytes());
+            }
+        }
+        Some(*hasher.finalize().as_bytes())
+    }
 }
 
-/// The talk-table lines of the text files of `mods`, in load order, each
-/// mod's by key, numbered after the lines of `base`'s talk table and
-/// written in its code page.
-fn mods_talk_lines(base: &Resolver, mods: &[SolvedMod]) -> Result<Vec<TalkLine>, RecordError> {
+/// Orders mod positions for talk-line numbering: sim-affecting mods first (in
+/// `sim_mod_indices` order), then any text-only mod whose ID is referenced by a
+/// record patch (in solved load order), then all remaining client-only mods (in
+/// solved load order).
+fn talk_line_mod_order(
+    mods: &[SolvedMod],
+    sim_indices: &[(u32, usize)],
+    referenced_text_mods: &BTreeSet<String>,
+) -> Vec<usize> {
+    let mut seen = vec![false; mods.len()];
+    let mut order = Vec::with_capacity(mods.len());
+    for &(_, pos) in sim_indices {
+        if pos < mods.len() && !seen[pos] {
+            seen[pos] = true;
+            order.push(pos);
+        }
+    }
+    for (pos, m) in mods.iter().enumerate() {
+        if !seen[pos] && referenced_text_mods.contains(&m.manifest.id) {
+            seen[pos] = true;
+            order.push(pos);
+        }
+    }
+    for (pos, already) in seen.into_iter().enumerate() {
+        if !already {
+            order.push(pos);
+        }
+    }
+    order
+}
+
+/// The talk-table lines of the text files of `mods`, in `ordered_positions`
+/// order, each mod's by key, numbered after the lines of `base`'s talk table
+/// and written in its code page.
+fn mods_talk_lines(
+    base: &Resolver,
+    mods: &[SolvedMod],
+    ordered_positions: &[usize],
+) -> Result<Vec<TalkLine>, RecordError> {
     let mut lines = Vec::new();
-    for m in mods {
+    for &pos in ordered_positions {
+        let m = &mods[pos];
         lines.extend(mod_text_lines(&m.root, &m.manifest.id).map_err(RecordError::Text)?);
     }
     if lines.is_empty() {

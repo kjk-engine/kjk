@@ -615,7 +615,7 @@ pub(super) fn action_bar() -> Vec<Check> {
         action_keys(
             &gui,
             &vm,
-            &mut Painter::new(&mut fake, Palette::K1),
+            &mut Painter::new(&mut fake, Palette::k1()),
             &mut out,
         );
         (0..10)
@@ -626,7 +626,7 @@ pub(super) fn action_bar() -> Vec<Check> {
                 let icon = state(label, &vm);
                 // A dimmed icon is drawn, and drawn faded and grey.
                 let mut painted = DrawList::default();
-                Painter::new(&mut fake, Palette::K1).control(label, &icon, &mut painted);
+                Painter::new(&mut fake, Palette::k1()).control(label, &icon, &mut painted);
                 let faded = !painted.quads.is_empty()
                     && painted
                         .quads
@@ -739,7 +739,7 @@ pub(super) fn all() -> Vec<Check> {
     // How far the dot's quads reach left, up, right and down of the middle
     // of the 1280 by 720 frame, and whether its top band is narrower than
     // the dot is wide.
-    let dot = crosshair(&gui, 1.0, Palette::K1.base);
+    let dot = crosshair(&gui, 1.0, Palette::k1().base);
     let reach = dot.iter().fold([0.0f32; 4], |reach, quad| {
         let [left, top, width, height] = quad.rect;
         [
@@ -920,7 +920,7 @@ pub(super) fn all() -> Vec<Check> {
         busy(
             &gui,
             vm,
-            &mut Painter::new(&mut fake, Palette::K1),
+            &mut Painter::new(&mut fake, Palette::k1()),
             &mut out,
         );
         let names = |id| fake.named(id);

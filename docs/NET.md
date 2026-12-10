@@ -18,7 +18,7 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   (past that, dropped), so online guessing goes at 32 a second at most;
   a captured proof can still be attacked offline, and a reconnect token
   travels in clear (see below). Hellos are limited per host too (8 a
-  second). Protocol 16.
+  second). Protocol 17.
 - `codec`: snapshots as exact XOR deltas against one the peer confirmed,
   LZ4-compressed when that is smaller (`pack`: a fight's deltas by half,
   keyframes by ~10); an 8-byte hash check on every rebuild. The modules
@@ -291,6 +291,16 @@ Measured in 3-player LAN sessions (`seats = 3`, 125 Hz sim, 62.5 Hz snapshots, `
 
 One mod at the 32 B/char cap changing every byte every tick across 160 characters stays below 16 fragments/frame (7.10 avg) and uses unreliable fragmented datagrams (0 reliable deltas), though it adds 366.8 KB/s per client. Three mods simultaneously at the 96 B/char combined cap rewriting all 160 characters every tick (~15.4 KB/frame of component deltas plus ~1.6 KB/frame of entity deltas) would reach ~16 fragments/frame and spill onto the 256 KB/s reliable channel; per-connection throttling is intentionally not implemented because it would require per-client world views and break single-encoding and duo snapshot-hash verification.
 
+## Sim-only handshake and reliable mod notices
+
+In `PROTOCOL_VERSION = 17`, the co-op handshake compares only simulation-affecting assets (`Fingerprint::sim_world` and `Install::sim_profile_digest`), simulation-affecting `RecordDB::sim_digest()`, sim mod inputs (`ModInputs::digest()` v2), and `[wasm]` modules. Stacked overlay module archives (`modules/*.mod` and `modules/*_dlg.erf`) are hashed across every copy in load order, `.rim` and `_s.rim` archives keep last-wins hashing, and `lips/*.mod` archives are hashed only when their ERF resource table contains a simulation-affecting resource type. Texture `.txi` and `.tpc` overrides hash `(stem, effective_additive)` only for stems whose effective additive flag differs from the install's stock layers (including a `.txi` that removes a stock additive flag), and each file's additive flag is cached in a companion additive cache file beside the fingerprint cache by path, size, and modification time using a header-and-trailer TPC reader. Mod `streamwaves/` and `streamvoice/` folders stay out of the join digest just like base and Workshop voice folders, with area entry catching duration mismatches via `Mismatch::Voices`. Presentation-only mods (`ui`, `view_wasm`, and presentation-only textures or audio) do not alter the sim digest, while local collision, template, and patcher caches use the full content digest of every active layer (`Install::full_profile_digest`, `Install::world`, and `Install::fast_world_digest`). A guest can run client-only companion mods without matching the host's UI setup.
+
+`Credentials` sends a fixed 34-byte `ClientModsSummary` (`count: u16` and a 32-byte BLAKE3 digest of the sorted, lowercased client-only mod IDs) instead of mod names, so `Connect` stays within `MAX_DATAGRAM` (1,120 bytes) even when a guest runs 16 or more client-only mods. After a connection is accepted, a guest with client-only mods sends their display IDs on the reliable stream in `Message::ClientMods` (wire ID 25) so the host's lobby can list them.
+
+`Welcome` includes `allow_client_mods: bool`. The host defaults `allow_client_mods` to `false` on duel and other player-against-player stages (`FriendlyFire::Full`) and to `true` on co-op stages (`FriendlyFire::Off` and `FriendlyFire::Area`). A host can override the default with `kjk host --allow-client-mods=true` or `--allow-client-mods=false`. When `allow_client_mods` is `false`, the host refuses any remote guest whose `ClientModsSummary::count` is above 0 with `Refusal::ClientMods` (wire code 15, with the count), the refused guest lists its own active client-only mods in the refusal message, and the host does not mount its own `[view_wasm]` mods.
+
+Authority-only discrete mod events (`Notice::Mod`) are packed per seat per tick into one reliable `Message::ModNotices` (wire ID 24, exempt from `needs_settled_ring`) that includes the tick, the scene epoch, and up to 16 notices. The host checks per-mod notice payload bytes per seat per tick against `MOD_COMPONENT_FRAME_WARN_BYTES` (1,024 bytes) for `ServerEvent::ModComponentBudget`. While a seat's connection has queued control messages, at least 128 reliable messages in flight (half of `MAX_IN_FLIGHT`), or at least half of `MAX_WINDOW_BYTES` in flight, the host drops that seat's mod notices, counts the drops in `ConnectionStats::mod_notices_dropped`, and emits `ServerEvent::ModNoticesDropped` at most once per second per seat. Every server control message (`Welcome`, `Level`, `Installing`, `Hold`, `Installed`, `Resume`, `Notice`, `Screen`, `Sound`, `Explosion`, `Lobby`, `Start`, `Closed`) uses a 64-entry per-connection FIFO queue flushed ahead of keyframes, save copies, and mod notices when the reliable window is full, and the host disconnects the peer if its control queue stays blocked for 4 seconds or overflows. On the guest side, `Client` drops any `Message::ModNotices` whose epoch does not match the current scene epoch, and `IncomingModNotices` releases each current-epoch batch when the presented snapshot reaches that batch's tick.
+
 ## Commands
 ```bash
 kjk net probes | kjk net codec          # the core (with seats: breaks, timeouts, takeovers, actions across installs); the snapshot codec
@@ -304,7 +314,7 @@ kjk host --stage end_m01aa --steam   # Steam friends join too, no port forwarded
 kjk join steam:76561197960287930    # or a hosting Steam friend's name: kjk join "Bastila"
 kjk join 127.0.0.1[:29170] [--password P] [--moves …] [--plan-delay S] [--trace own.csv] [--headless --cmds '…']
 #   --password: the command line only for now (the menu's host and join screens have no field for it)
-cargo xtask duo [--netem …] [--connect ::1] [--plan-delay 35]   # or: make duo
+cargo xtask duo [--netem …] [--connect ::1] [--plan-delay 35] [--profile HOST] [--guest-profile GUEST]   # or: make duo
 #   host + player as processes: rebuilds, replay, installs, avatars, net-feel.md
 cargo xtask duo --stage duel   # two Jedi facing off, fighting
 cargo xtask refusals [--old-build PATH]   # each refusal, as processes

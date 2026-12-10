@@ -34,7 +34,9 @@ asset_ja.workspace = true
 blake3.workspace = true
 commands.workspace = true
 console.workspace = true
+mod_abi.workspace = true
 sim.workspace = true
+wasm_host = { workspace = true, optional = true }
 collision.workspace = true
 collision_odyssey.workspace = true
 ragdoll.workspace = true
@@ -102,7 +104,7 @@ windows = { version = "0.62", default-features = false, features = [
 # Wasmtime enters the game's build. `launcher` turns it on by default and
 # for the players' build. Without it the game refuses a profile with a WASM
 # mod (`mod_hooks::unsupported`).
-wasm-mods = ["session/wasm-mods"]
+wasm-mods = ["session/wasm-mods", "dep:wasm_host"]
 # Hosting and joining through Steam as well as by address (`net/steam`).
 steam = ["net/steam"]
 # NVIDIA DLSS as an anti-aliasing choice (`temporal`): Vulkan on Windows and

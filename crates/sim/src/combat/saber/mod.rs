@@ -43,14 +43,48 @@ use crate::combat::sheet::{Blaster, Delivery, SaberShape, Sheet, Weapon, feats};
 use crate::snapshot::SimId;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
+/// Per-style combat metadata so every subsystem reads one exhaustive table
+/// rather than scattered match arms with silent defaults.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StyleSpec {
+    /// Index into `rules.sabers.power.groups` (0 fast, 1 medium, 2 strong, 3 dual/staff).
+    pub power_group: usize,
+    /// Index into `rules.sabers.power.style_level` and `tolerance` (0 fast, 1 medium, 2 strong).
+    pub power_tier: usize,
+    /// Index into `rules.duel.speed.styles` (0 fast, 1 medium, 2 strong/desann, 3 dual/tavion, 4 staff).
+    pub duel_speed_idx: usize,
+    /// Whether blocks against this style cause fatigued parries (`docs/SABER-RULES.md` 4.3).
+    pub heavy_parry: bool,
+    /// Whether blocked blows from this style deal heavy hilt wear (`docs/SABER-RULES.md` 7.5).
+    pub heavy_wear: bool,
+    /// Whether single-blade transitions use the fast speedup (`1.5x`) or strong slowdown (`0.75x`).
+    pub transition_pace: TransitionPace,
+    /// Whether this style is a single-blade style (selectable by `SABER_STYLE` cycling).
+    pub single: bool,
+    /// Human-readable display name.
+    pub display_name: &'static str,
+    /// Default HUD badge RGB color (0..=1).
+    pub hud_color: [f32; 3],
+}
+
+/// Stock single-blade transition speed bracket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransitionPace {
+    Fast,
+    Normal,
+    Strong,
+}
+
 /// A saber style (JA's `saberAnimLevel`), numbered as JA numbers them.
-/// Desann's and Tavion's (4 and 5) are left out: JA's multiplayer never
-/// cycles to them, and no KOTOR feat maps to them.
+/// Desann (4, purple) and Tavion (5, cyan) are unlocked only when a mod
+/// declares feat-gated unlocks for them (`StyleUnlocks`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Style {
     Fast = 1,
     Medium = 2,
     Strong = 3,
+    Desann = 4,
+    Tavion = 5,
     Dual = 6,
     Staff = 7,
 }
@@ -61,10 +95,100 @@ impl Style {
             1 => Style::Fast,
             2 => Style::Medium,
             3 => Style::Strong,
+            4 => Style::Desann,
+            5 => Style::Tavion,
             6 => Style::Dual,
             7 => Style::Staff,
             _ => return None,
         })
+    }
+
+    /// Exhaustive per-style specification table.
+    pub const fn spec(self) -> StyleSpec {
+        match self {
+            Style::Fast => StyleSpec {
+                power_group: 0,
+                power_tier: 0,
+                duel_speed_idx: 0,
+                heavy_parry: false,
+                heavy_wear: false,
+                transition_pace: TransitionPace::Fast,
+                single: true,
+                display_name: "Fast (Blue)",
+                hud_color: [0.25, 0.62, 1.0],
+            },
+            Style::Medium => StyleSpec {
+                power_group: 1,
+                power_tier: 1,
+                duel_speed_idx: 1,
+                heavy_parry: false,
+                heavy_wear: false,
+                transition_pace: TransitionPace::Normal,
+                single: true,
+                display_name: "Medium (Yellow)",
+                hud_color: [1.0, 0.85, 0.22],
+            },
+            Style::Strong => StyleSpec {
+                power_group: 2,
+                power_tier: 2,
+                duel_speed_idx: 2,
+                heavy_parry: true,
+                heavy_wear: true,
+                transition_pace: TransitionPace::Strong,
+                single: true,
+                display_name: "Strong (Red)",
+                hud_color: [0.95, 0.24, 0.22],
+            },
+            Style::Desann => StyleSpec {
+                power_group: 2,
+                power_tier: 2,
+                duel_speed_idx: 2,
+                heavy_parry: true,
+                heavy_wear: true,
+                transition_pace: TransitionPace::Normal,
+                single: true,
+                display_name: "Desann (Purple)",
+                hud_color: [0.72, 0.30, 0.98],
+            },
+            Style::Tavion => StyleSpec {
+                power_group: 0,
+                power_tier: 0,
+                duel_speed_idx: 3,
+                heavy_parry: false,
+                heavy_wear: true,
+                transition_pace: TransitionPace::Fast,
+                single: true,
+                display_name: "Tavion (Cyan)",
+                hud_color: [0.20, 0.92, 0.95],
+            },
+            Style::Dual => StyleSpec {
+                power_group: 3,
+                power_tier: 1,
+                duel_speed_idx: 3,
+                heavy_parry: false,
+                heavy_wear: false,
+                transition_pace: TransitionPace::Normal,
+                single: false,
+                display_name: "Dual",
+                hud_color: [0.35, 0.85, 0.55],
+            },
+            Style::Staff => StyleSpec {
+                power_group: 3,
+                power_tier: 1,
+                duel_speed_idx: 4,
+                heavy_parry: false,
+                heavy_wear: false,
+                transition_pace: TransitionPace::Normal,
+                single: false,
+                display_name: "Staff",
+                hud_color: [0.95, 0.58, 0.22],
+            },
+        }
+    }
+
+    /// Whether this style is one of the single-blade styles.
+    pub const fn is_single(self) -> bool {
+        self.spec().single
     }
 
     /// The share of the second blade's own attack a blow in the style
@@ -80,12 +204,12 @@ impl Style {
         match self {
             Style::Staff => Some(second_attack[0]),
             Style::Dual => Some(second_attack[1]),
-            _ => None,
+            Style::Fast | Style::Medium | Style::Strong | Style::Desann | Style::Tavion => None,
         }
     }
 
-    /// Where the style's animations sit among the style groups (fast,
-    /// medium, strong, dual, staff).
+    /// Where the style's animations sit among the style groups (0..=6).
+    /// Do not multiply this by 77 — use [`Style::anim_offset`] instead.
     pub fn group(self) -> u16 {
         match self {
             Style::Fast => 0,
@@ -93,11 +217,24 @@ impl Style {
             Style::Strong => 2,
             Style::Dual => 3,
             Style::Staff => 4,
+            Style::Desann => 5,
+            Style::Tavion => 6,
         }
     }
 
-    /// Every style, in the order of their numbers.
-    pub const ALL: [Style; 5] = [
+    /// Every style, in the order of their JA numbers.
+    pub const ALL: [Style; 7] = [
+        Style::Fast,
+        Style::Medium,
+        Style::Strong,
+        Style::Desann,
+        Style::Tavion,
+        Style::Dual,
+        Style::Staff,
+    ];
+
+    /// The five styles that exist without mod feat unlocks.
+    pub const VANILLA: [Style; 5] = [
         Style::Fast,
         Style::Medium,
         Style::Strong,
@@ -117,6 +254,8 @@ impl Style {
             Style::Fast => "fast",
             Style::Medium => "medium",
             Style::Strong => "strong",
+            Style::Desann => "desann",
+            Style::Tavion => "tavion",
             Style::Dual => "dual",
             Style::Staff => "staff",
         }
@@ -516,11 +655,18 @@ pub struct Kit {
     /// bare hands grab (`motion::Move::duel_grab`).
     pub bare: bool,
     /// Critical Strike (medium, `styles::MEDIUM_LEVELS`), Flurry (fast), Power Attack
-    /// (strong), Two-Weapon Fighting (dual or staff) tiers.
+    /// (strong), Two-Weapon Fighting (dual or staff) tiers, plus optional
+    /// mod-unlocked Desann and Tavion melee feat tiers.
     pub critical: u8,
     pub flurry: u8,
     pub power: u8,
     pub two_weapon: u8,
+    pub desann: u8,
+    pub tavion: u8,
+    /// Bitmask of feat-gated `StyleUnlocks` entries this actor has unlocked
+    /// (`StyleUnlocks::unlock_mask_for`), so `MoveSite` applies only entries
+    /// whose feat requirements this actor actually satisfies.
+    pub unlock_mask: u64,
     /// The melee line the dual style, then the staff style, carries
     /// (`combat::picks`).
     pub picks: [Melee; 2],
@@ -584,6 +730,9 @@ impl Kit {
             flurry: passive::best_tier(&sheet.feats, &feats::FLURRY_RANKS) as u8,
             power: sheet.feats.count(&feats::POWER_ATTACK),
             two_weapon: sheet.feats.count(&feats::TWO_WEAPON_FIGHTING),
+            desann: 0,
+            tavion: 0,
+            unlock_mask: 0,
             picks: sheet.picks.blades(),
             jedi_defense: sheet.feats.count(&feats::JEDI_DEFENSE),
             force_jump: sheet.feats.count(&feats::FORCE_JUMP),
@@ -599,6 +748,27 @@ impl Kit {
             constitution: sheet.modifier(crate::combat::sheet::Ability::Constitution),
             reflex: sheet.save(REFLEX),
         }
+    }
+
+    /// Applies mod-declared feat unlocks from `unlocks` onto this `Kit`,
+    /// populating `desann`, `tavion`, and the per-entry `unlock_mask` from
+    /// `sheet.feats`.
+    pub fn with_style_unlocks(mut self, sheet: &Sheet, unlocks: &styles::StyleUnlocks) -> Kit {
+        if !unlocks.is_empty() {
+            self.desann = unlocks.tier_for(Style::Desann, &sheet.feats);
+            self.tavion = unlocks.tier_for(Style::Tavion, &sheet.feats);
+            self.unlock_mask = unlocks.unlock_mask_for(&sheet.feats);
+        }
+        self
+    }
+
+    /// [`Kit::of_with_rules`] plus mod-declared feat unlocks.
+    pub fn of_with_styles(
+        sheet: &Sheet,
+        book: &rules::RuleBook,
+        unlocks: &styles::StyleUnlocks,
+    ) -> Kit {
+        Self::of_with_rules(sheet, book).with_style_unlocks(sheet, unlocks)
     }
 
     pub fn held(&self, hand: u8) -> Held {
@@ -659,18 +829,26 @@ impl Kit {
                 tier => book.saber_moves.styles.medium_levels[usize::from(tier) - 1],
             },
             Style::Strong => self.power,
+            Style::Desann => self.desann,
+            Style::Tavion => self.tavion,
             Style::Dual | Style::Staff => self.two_weapon,
         }
     }
 
     /// The single-blade styles open to `blade`, in cycling order (fast,
-    /// medium, strong); the medium style when none is (KOTOR's plain
-    /// attack, at level 0).
+    /// medium, strong, and any feat-unlocked desann or tavion styles); the
+    /// medium style when none is (KOTOR's plain attack, at level 0).
     pub fn singles(&self, blade: Blade) -> Vec<Style> {
-        let open: Vec<Style> = [Style::Fast, Style::Medium, Style::Strong]
-            .into_iter()
-            .filter(|style| self.level(*style, blade) > 0)
-            .collect();
+        let open: Vec<Style> = [
+            Style::Fast,
+            Style::Medium,
+            Style::Strong,
+            Style::Desann,
+            Style::Tavion,
+        ]
+        .into_iter()
+        .filter(|style| self.level(*style, blade) > 0)
+        .collect();
         if open.is_empty() {
             vec![Style::Medium]
         } else {
@@ -739,7 +917,7 @@ impl Kit {
         hand: u8,
         book: &rules::RuleBook,
     ) -> u8 {
-        let alone = self.forced_style(hand).is_none() && !blade.double;
+        let alone = self.held(1 - hand.min(1)) == Held::Nothing && !blade.double;
         let dueling = if self.dueling > 0 && alone {
             book.saber_moves.styles.dueling
         } else {
@@ -765,11 +943,36 @@ impl Kit {
     pub fn swing_with_rules(
         &self,
         style: Style,
-        weapon: Weapon,
+        mut weapon: Weapon,
         game: Game,
         book: &rules::RuleBook,
     ) -> Weapon {
-        self.carry_with_rules(self.line(style), weapon, game, book)
+        let styles = &book.saber_moves.styles;
+        match style {
+            Style::Desann => {
+                if let Some(tier) = usize::from(self.desann.min(3)).checked_sub(1) {
+                    let bonus = styles.power_attack[tier];
+                    weapon.damage_bonus = weapon.damage_bonus.saturating_add(bonus);
+                    weapon.attack_bonus = weapon
+                        .attack_bonus
+                        .saturating_sub(styles.power_attack_penalty);
+                }
+                weapon
+            }
+            Style::Tavion => {
+                if let Some(rank) = usize::from(self.tavion.min(3)).checked_sub(1) {
+                    let penalties = match game {
+                        Game::K1 => styles.flurry_penalty,
+                        Game::Tsl => styles.flurry_penalty_tsl,
+                    };
+                    weapon.attack_bonus = weapon.attack_bonus.saturating_sub(penalties[rank]);
+                }
+                weapon
+            }
+            Style::Fast | Style::Medium | Style::Strong | Style::Dual | Style::Staff => {
+                self.carry_with_rules(self.line(style), weapon, game, book)
+            }
+        }
     }
 
     /// `weapon` as a blow carrying melee feat line `line` carries it, as
@@ -842,6 +1045,16 @@ impl Kit {
         game: Game,
         book: &rules::RuleBook,
     ) -> i8 {
+        if style == Style::Tavion {
+            let styles = &book.saber_moves.styles;
+            return match usize::from(self.tavion.min(3)).checked_sub(1) {
+                Some(rank) => match game {
+                    Game::K1 => styles.flurry_defence[rank],
+                    Game::Tsl => styles.flurry_defence_tsl[rank],
+                },
+                None => 0,
+            };
+        }
         self.line_defence_with_rules(self.line(style), game, book)
     }
 
@@ -866,9 +1079,9 @@ impl Kit {
     /// own, the dual and staff styles the chosen one.
     fn line(&self, style: Style) -> Melee {
         match style {
-            Style::Strong => Melee::Power,
+            Style::Strong | Style::Desann => Melee::Power,
             Style::Medium => Melee::Critical,
-            Style::Fast => Melee::Flurry,
+            Style::Fast | Style::Tavion => Melee::Flurry,
             Style::Dual => self.picks[0],
             Style::Staff => self.picks[1],
         }
@@ -889,12 +1102,24 @@ impl Kit {
 
     /// [`Kit::paced`] reading a live [`rules::RuleBook`].
     pub fn paced_with_rules(&self, style: Style, cadence_ms: u32, book: &rules::RuleBook) -> u32 {
-        match (style, self.flurry_rank()) {
-            (Style::Fast, Some(rank)) => {
-                (u64::from(cadence_ms) * u64::from(book.saber_moves.styles.fast_damage[rank])
-                    / 1000) as u32
+        match style {
+            Style::Fast => match self.flurry_rank() {
+                Some(rank) => {
+                    (u64::from(cadence_ms) * u64::from(book.saber_moves.styles.fast_damage[rank])
+                        / 1000) as u32
+                }
+                None => cadence_ms,
+            },
+            Style::Tavion => match usize::from(self.tavion.min(3)).checked_sub(1) {
+                Some(rank) => {
+                    (u64::from(cadence_ms) * u64::from(book.saber_moves.styles.fast_damage[rank])
+                        / 1000) as u32
+                }
+                None => cadence_ms,
+            },
+            Style::Medium | Style::Strong | Style::Desann | Style::Dual | Style::Staff => {
+                Self::sped_with_rules(cadence_ms, self.attack_speed_with_rules(style, book), book)
             }
-            _ => Self::sped_with_rules(cadence_ms, self.attack_speed_with_rules(style, book), book),
         }
     }
 
@@ -920,7 +1145,7 @@ impl Kit {
     pub fn attack_speed_with_rules(&self, style: Style, book: &rules::RuleBook) -> u16 {
         match style {
             Style::Dual | Style::Staff => self.line_speed_with_rules(self.line(style), book),
-            _ => 1000,
+            Style::Fast | Style::Medium | Style::Strong | Style::Desann | Style::Tavion => 1000,
         }
     }
 
@@ -949,8 +1174,11 @@ impl Kit {
     pub fn whole_ms_with_rules(style: Option<Style>, book: &rules::RuleBook) -> u32 {
         let whole = damage::whole_cadence_ms(book);
         match style {
-            Some(Style::Strong) => book.saber_moves.styles.strong_time_ms.max(whole),
-            _ => whole,
+            Some(Style::Strong | Style::Desann) => {
+                book.saber_moves.styles.strong_time_ms.max(whole)
+            }
+            Some(Style::Fast | Style::Medium | Style::Tavion | Style::Dual | Style::Staff)
+            | None => whole,
         }
     }
 

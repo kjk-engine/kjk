@@ -51,8 +51,9 @@ pub fn of(own: &EntityState, objects: &Instances, own_ms: f64, fov: f32) -> Opti
     let ps = own.player?;
     let now = own_ms.max(0.0) as u64;
     let shooting = own.fighter.filter(|fighter| drawn(fighter, now))?.shooting;
-    let Delivery::Blaster(blaster) = crate::cast::weapon(own, objects).delivery else {
-        return None;
+    let blaster = match crate::cast::weapon(own, objects).delivery {
+        Delivery::Blaster(blaster) => blaster,
+        _ => crate::cast::sheet(own, objects).hybrid_offhand_blaster()?.1,
     };
     if blaster == Blaster::Disruptor && shooting.steadying {
         return None;

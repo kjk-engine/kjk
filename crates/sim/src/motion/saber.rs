@@ -26,7 +26,8 @@ use crate::combat::pace;
 use crate::combat::saber::duel::{self, meter};
 use crate::combat::saber::moves::{self as table, Quad};
 use crate::combat::saber::{
-    Blade, Blocked, Change, Hold, Kit, Move as SaberMove, Style, Thrown, power, throw,
+    Blade, Blocked, Change, Hold, Kit, Move as SaberMove, Style, Thrown, TransitionPace, power,
+    throw,
 };
 use crate::input::{buttons, holds};
 use crate::math::{self, Vec3};
@@ -34,29 +35,21 @@ use crate::math::{self, Vec3};
 use Anim::*;
 use SaberMove::*;
 
-/// Animations per style group in the animation list: a style's version of
-/// a fast-style animation sits this many places on per group.
-const GROUP_SIZE: i32 = 77;
-
-/// How fast `style` plays `anim`: the fast and strong styles' transitions
-/// have their own pace, everything else plays at its own.
-#[cfg(feature = "probes")]
-#[allow(dead_code)]
-pub(crate) fn play_speed(style: Option<Style>, anim: Anim) -> f32 {
-    play_speed_with_rules(style, anim, &rules::DEFAULTS)
-}
-
 pub(crate) fn play_speed_with_rules(
     style: Option<Style>,
     anim: Anim,
     rules: &rules::RuleBook,
 ) -> f32 {
-    match style {
-        Some(Style::Fast) if single_transition(anim) => rules.saber_moves.styles.fast_transitions,
-        Some(Style::Strong) if single_transition(anim) => {
-            rules.saber_moves.styles.strong_transitions
-        }
-        _ => 1.0,
+    if !single_transition(anim) {
+        return 1.0;
+    }
+    match style.map(Style::spec) {
+        Some(spec) => match spec.transition_pace {
+            TransitionPace::Fast => rules.saber_moves.styles.fast_transitions,
+            TransitionPace::Strong => rules.saber_moves.styles.strong_transitions,
+            TransitionPace::Normal => 1.0,
+        },
+        None => 1.0,
     }
 }
 
@@ -111,7 +104,7 @@ fn style_anim(style: Option<Style>, next: SaberMove) -> Anim {
     let Some(style) = style else {
         return base;
     };
-    let in_group = || base.offset(i32::from(style.group()) * GROUP_SIZE);
+    let in_group = || base.offset(style.anim_offset());
     let two_blades = matches!(style, Style::Dual | Style::Staff);
     match next {
         DRAW => match style {
@@ -440,8 +433,8 @@ impl Move<'_, '_> {
         }
         if self.kata_possible(arms) {
             let kata = match arms.fighter.saber.style {
-                Some(Style::Fast) => A1_SPECIAL,
-                Some(Style::Strong) => A3_SPECIAL,
+                Some(Style::Fast | Style::Tavion) => A1_SPECIAL,
+                Some(Style::Strong | Style::Desann) => A3_SPECIAL,
                 Some(Style::Dual) => DUAL_SPIN_PROTECT,
                 Some(Style::Staff) => STAFF_SOULCAL,
                 Some(Style::Medium) | None => A2_SPECIAL,
@@ -646,10 +639,7 @@ impl Move<'_, '_> {
     /// takes the hand's style afresh.
     fn fit_style(&mut self, arms: &mut Arms, forced: Option<Style>) {
         let saber = &mut arms.fighter.saber;
-        let single = matches!(
-            saber.style,
-            Some(Style::Fast | Style::Medium | Style::Strong)
-        );
+        let single = saber.style.is_some_and(Style::is_single);
         let fits = match (forced, saber.second_off) {
             (Some(Style::Staff | Style::Dual), true) => single,
             (Some(style), false) => saber.style == Some(style),
@@ -1365,7 +1355,7 @@ impl Move<'_, '_> {
             .is_some();
         if behind && !is_special_move(torso) {
             return match style {
-                Style::Fast | Style::Staff => A_BACKSTAB,
+                Style::Fast | Style::Tavion | Style::Staff => A_BACKSTAB,
                 _ if self.ps.ducked() || self.cmd.up < 0 => A_BACK_CR,
                 _ => A_BACK,
             };
@@ -1415,14 +1405,16 @@ impl Move<'_, '_> {
             self.leap(specials.flip_leap[0], specials.flip_leap[1]);
             return A_FLIP_SLASH;
         }
-        if !secondary && style == Style::Strong && leaps(self, arms) {
+        if !secondary && matches!(style, Style::Strong | Style::Desann) && leaps(self, arms) {
             self.pay(arms, forward_back);
             self.leap(specials.strong_leap[0], specials.strong_leap[1]);
             return A_JUMP_T__B_;
         }
 
-        let crouched = matches!(style, Style::Fast | Style::Dual | Style::Staff)
-            && self.on_ground()
+        let crouched = matches!(
+            style,
+            Style::Fast | Style::Tavion | Style::Dual | Style::Staff
+        ) && self.on_ground()
             && self.ps.ducked()
             && arms.fighter.weapon_wait_ms <= 0
             && !is_special_move(torso)
@@ -1435,6 +1427,7 @@ impl Move<'_, '_> {
                     self.ps.events |= events::JUMP;
                     A_LUNGE
                 }
+                Style::Tavion => SPINATTACK_ALORA,
                 Style::Staff => SPINATTACK,
                 _ => SPINATTACK_DUAL,
             };
@@ -1515,7 +1508,9 @@ impl Move<'_, '_> {
         if Self::roll(arms, 0, offence - 1) != 0 {
             return true;
         }
-        style == Some(Style::Fast) && pace::RANK >= pace::FENCER && Self::roll(arms, 0, 1) != 0
+        matches!(style, Some(Style::Fast | Style::Tavion))
+            && pace::RANK >= pace::FENCER
+            && Self::roll(arms, 0, 1) != 0
     }
 
     /// A creature's swing from ready at its enemy's eye: across or
@@ -1543,7 +1538,7 @@ impl Move<'_, '_> {
                 A_T2B
             };
         }
-        let quick = matches!(style, Style::Fast | Style::Staff);
+        let quick = matches!(style, Style::Fast | Style::Tavion | Style::Staff);
         if !self.on_ground() {
             NONE
         } else if quick && facing < -creatures.behind && distance < creatures.back_stab_reach {
@@ -1692,12 +1687,13 @@ impl Move<'_, '_> {
         // the speed that holds it `k` times as long is `2 - k * (2 - s)`.
         let stretched = (next.attack() || next.start())
             .then(|| {
-                arms.moves.eval(
+                arms.moves.eval_for_kit(
                     arms.id,
                     style,
                     arms.fighter.stance_set,
                     next,
                     self.cmd.extra,
+                    arms.kit,
                 )
             })
             .flatten();

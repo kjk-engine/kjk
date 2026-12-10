@@ -203,6 +203,9 @@ fn style(id: &str, who: Who, entry: u32) -> ModStyle {
             mod_index: 0,
             entry,
         },
+        unlock_feat_rows: Vec::new(),
+        display_name: None,
+        hud_color: None,
     }
 }
 
@@ -441,15 +444,18 @@ fn damage_of(entries: &[Entry]) -> Option<u32> {
                     set: 3,
                     style: Style::Medium as u8,
                     moves: scaled(permille),
+                    unlock_bit: None,
                 });
                 continue;
             }
         };
         assert_eq!(hooks.insert(key, hook), Ok(()));
     }
+    let unlocks = sim::combat::saber::styles::StyleUnlocks::new();
     let site = MoveSite {
         hooks: &hooks,
         styles: &styles,
+        unlocks: &unlocks,
         input_ranges: &[],
         components: None,
     };

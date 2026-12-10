@@ -1761,7 +1761,12 @@ impl fmt::Display for Mismatch {
             Mismatch::Module { host, here } => write!(f, "module: host {host}, here {here}"),
             Mismatch::ModuleData => f.write_str("the module's data differs"),
             Mismatch::Collision { host, here } => {
-                write!(f, "collision: host {}, here {}", short(host), short(here))
+                write!(
+                    f,
+                    "collision: host {}, here {} (a model mod, area mod, or texture mod whose .txi/.tpc changes `blending additive` can alter level collision)",
+                    short(host),
+                    short(here)
+                )
             }
             Mismatch::Animations => f.write_str("the animation lengths differ"),
             Mismatch::Nav => f.write_str("the navigation meshes differ"),
@@ -1769,9 +1774,9 @@ impl fmt::Display for Mismatch {
                 f,
                 "the voice files of {module}'s conversations are not the same here as on the \
                  host. The game keeps them in its streamwaves folder (streamvoice in KOTOR \
-                 2). Both players need the same voice files. A mod that adds or replaces \
-                 voice files must be installed on both machines or on neither, and \
-                 uninstalling the game can leave a mod's files in that folder"
+                 2). Both players need the same voice files for conversation timing. A voice \
+                 or audio mod that replaces spoken lines must be installed on both machines \
+                 or on neither, and uninstalling the game can leave a mod's files in that folder"
             ),
             Mismatch::Text { module } => write!(
                 f,

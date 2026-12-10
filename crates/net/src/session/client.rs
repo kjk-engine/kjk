@@ -146,6 +146,9 @@ pub struct ClientConfig {
     pub rebuild_beside: bool,
     /// Runtime rulebook used when building prediction and rebase worlds.
     pub rules: Arc<sim::RuleBook>,
+    /// Client-only mod display IDs sent over the reliable stream after join
+    /// so the host's lobby can display them without inflating `Connect`.
+    pub client_mod_names: Vec<String>,
 }
 
 impl Default for ClientConfig {
@@ -162,6 +165,7 @@ impl Default for ClientConfig {
             nonce_key: [0; 32],
             rebuild_beside: false,
             rules: Arc::new(sim::RuleBook::defaults()),
+            client_mod_names: Vec::new(),
         }
     }
 }
@@ -243,6 +247,12 @@ pub enum ClientEvent {
     Starting,
     /// The host closed the lobby, with the reason a player reads.
     Closed(String),
+    /// Batched discrete events emitted by sim mod hooks for one tick in one epoch.
+    ModNotices {
+        tick: u64,
+        epoch: u16,
+        notices: Vec<sim::notice::ModNotice>,
+    },
 }
 
 /// Why this seat's predicted avatar differed from the host's.
@@ -258,14 +268,18 @@ pub enum Cause {
     /// Something only the host runs (creature minds, damage, spawns,
     /// transitions).
     Authority,
+    /// A predicted-written `AllPeers` mod component row for this seat diverged
+    /// from the host's authoritative value.
+    ModComponent,
 }
 
 impl Cause {
-    pub const ALL: [Cause; 4] = [
+    pub const ALL: [Cause; 5] = [
         Cause::OwnMissed,
         Cause::OwnDiffers,
         Cause::OtherSeat,
         Cause::Authority,
+        Cause::ModComponent,
     ];
 
     pub fn name(self) -> &'static str {
@@ -274,6 +288,7 @@ impl Cause {
             Cause::OwnDiffers => "own command differs",
             Cause::OtherSeat => "another seat",
             Cause::Authority => "authority only",
+            Cause::ModComponent => "mod component",
         }
     }
 }
@@ -310,7 +325,7 @@ pub struct ClientStats {
     /// Predicted avatars compared with the host's, and those that differed.
     pub compared: u64,
     pub mismatches: u64,
-    pub by_cause: [u64; 4],
+    pub by_cause: [u64; 5],
     pub mismatch_log: Vec<Mismatch>,
     /// Rewinds, ticks stepped again in them, the deepest.
     pub rewinds: u64,
@@ -347,6 +362,8 @@ pub struct ClientStats {
     /// Mod component sections that failed their per-section BLAKE3 digest on
     /// a failed snapshot frame rebuild (Phase 2B.3).
     pub component_desyncs: Vec<ComponentDesync>,
+    /// Mod notices dropped because their scene epoch did not match the current epoch.
+    pub other_epoch_notices: u64,
 }
 
 /// One mod component section flagged during a client frame check failure.
@@ -461,9 +478,12 @@ struct Play {
     /// The predicted clock's offset when each command was made, by tick
     /// modulo 128 (for the host's slack reports).
     offsets: [(u64, i64); 128],
-    /// This seat's avatar as predicted, and the bolts in flight
-    /// (creatures', players'), by tick.
-    history: VecDeque<(u64, EntityState, Bolts)>,
+    /// This seat's avatar as predicted, the bolts in flight (creatures',
+    /// players'), and the 64-bit hash of its predicted-written `AllPeers` mod
+    /// component rows, by tick.
+    history: VecDeque<(u64, EntityState, Bolts, u64)>,
+    /// Mod IDs that export `kjk_move_tick` and declare `AllPeers` components.
+    predicted_motion_mods: Arc<[String]>,
     /// Other seats' commands as last used by the host.
     others: TickInput,
     predicted: Presented,
@@ -475,6 +495,8 @@ struct Play {
 
 impl Play {
     fn new(world: SimWorld, snapshot: &Snapshot, seat: Seat) -> Play {
+        let predicted_motion_mods: Arc<[String]> =
+            Arc::from(world.hooks().predicted_motion_mod_ids());
         Play {
             world: Some(Box::new(world)),
             stepped: snapshot.tick,
@@ -490,6 +512,7 @@ impl Play {
             own: VecDeque::new(),
             offsets: [(u64::MAX, 0); 128],
             history: VecDeque::new(),
+            predicted_motion_mods,
             others: TickInput::default(),
             predicted: Presented::new(snapshot.clone()),
             remote: Presented::new(snapshot.clone()),
@@ -980,6 +1003,11 @@ impl Client {
         if self.in_process {
             link.set_in_process();
         }
+        if !self.config.client_mod_names.is_empty() {
+            let _ = link.send_reliable(
+                &Message::ClientMods(self.config.client_mod_names.clone()).to_bytes(),
+            );
+        }
         self.rejoin = None;
         self.withheld = None;
         self.state = State::Connected(Box::new(Session {
@@ -1342,6 +1370,7 @@ impl Client {
                 | Message::Screen(_)
                 | Message::Sound(_)
                 | Message::Explosion(_)
+                | Message::ModNotices { .. }
                 | Message::SaveCopy(_)
                 | Message::Lobby { .. }
                 | Message::Start
@@ -1364,6 +1393,7 @@ impl Client {
                 session.clocks = Clocks::new(session.rate, welcome.every, self.config.margins);
                 session.clocks.rtt_us = rtt;
                 session.clocks.rtt_min_us = rtt_min;
+                drop_stale_mod_notices(&mut self.events, &mut session.stats, welcome.epoch);
                 self.events.push_back(ClientEvent::Welcome(welcome));
             }
             Message::Level(request) => {
@@ -1442,7 +1472,10 @@ impl Client {
                 announcement,
             } => {
                 match &mut session.install {
-                    Some(install) => install.announced = Some((epoch, announcement)),
+                    Some(install) => {
+                        install.announced = Some((epoch, announcement));
+                        drop_stale_mod_notices(&mut self.events, &mut session.stats, epoch);
+                    }
                     // Joined while the host was installing: nothing to
                     // commit; the level and a keyframe follow the resume.
                     None => {
@@ -1451,6 +1484,7 @@ impl Client {
                         session.play = None;
                         session.told_loaded = false;
                         self.unsent.clear();
+                        drop_stale_mod_notices(&mut self.events, &mut session.stats, epoch);
                     }
                 }
                 self.try_commit(now);
@@ -1484,6 +1518,26 @@ impl Client {
             Message::Explosion(explosion) => {
                 self.events.push_back(ClientEvent::Explosion(explosion))
             }
+            Message::ModNotices {
+                tick,
+                epoch,
+                notices,
+            } => {
+                let current_epoch = session
+                    .install
+                    .as_ref()
+                    .and_then(|install| install.announced.as_ref().map(|(e, _)| *e))
+                    .unwrap_or(session.epoch);
+                if epoch != current_epoch {
+                    session.stats.other_epoch_notices += notices.len() as u64;
+                } else if !notices.is_empty() {
+                    self.events.push_back(ClientEvent::ModNotices {
+                        tick,
+                        epoch,
+                        notices,
+                    });
+                }
+            }
             Message::SaveCopy(part) => {
                 if let Some(copy) = session.copies.take(&part) {
                     self.events.push_back(ClientEvent::SaveCopy(copy));
@@ -1498,7 +1552,8 @@ impl Client {
             | Message::Resync
             | Message::Action(_)
             | Message::Choose { .. }
-            | Message::Ready(_) => {}
+            | Message::Ready(_)
+            | Message::ClientMods(_) => {}
         }
     }
 
@@ -1706,6 +1761,7 @@ impl Client {
         } else {
             tell_loaded(session, &loaded, &mut self.unsent);
         }
+        drop_stale_mod_notices(&mut self.events, &mut session.stats, epoch);
         self.events
             .push_back(ClientEvent::Installed { epoch, agreed });
         if agreed {
@@ -2285,8 +2341,8 @@ fn observe(session: &mut Session) {
         .history
         .binary_search_by_key(&tick, |(at, ..)| *at)
         .ok()
-        .map(|at| (play.history[at].1, play.history[at].2));
-    if let Some((_, bolts)) = predicted {
+        .map(|at| (play.history[at].1, play.history[at].2, play.history[at].3));
+    if let Some((_, bolts, _)) = predicted {
         let host = Bolts::of(&newest.snapshot);
         let stats = &mut session.stats;
         if host.creatures != bolts.creatures {
@@ -2296,11 +2352,18 @@ fn observe(session: &mut Session) {
         }
         stats.player_bolt_ticks += u64::from(host.players != bolts.players);
     }
-    let predicted = predicted.map(|(own, _)| own);
-    if let (Some(predicted), Some(id)) = (predicted, play.own_id) {
+    let predicted = predicted.map(|(own, _, comp_hash)| (own, comp_hash));
+    if let (Some((predicted, predicted_comp_hash)), Some(id)) = (predicted, play.own_id) {
         let host = newest.snapshot.get(id);
+        let entity_differs = host.is_none_or(|host| !predict_key_eq(host, &predicted));
+        let comp_differs = !play.predicted_motion_mods.is_empty()
+            && sim::components::hash_entity_sections(
+                &newest.snapshot.mod_components,
+                id,
+                &play.predicted_motion_mods,
+            ) != predicted_comp_hash;
         session.stats.compared += 1;
-        if host.is_none_or(|host| !predict_key_eq(host, &predicted)) {
+        if entity_differs || comp_differs {
             session.differs = true;
             let missed = session
                 .misses
@@ -2312,6 +2375,8 @@ fn observe(session: &mut Session) {
                 Cause::OwnDiffers
             } else if others != play.others {
                 Cause::OtherSeat
+            } else if !entity_differs && comp_differs {
+                Cause::ModComponent
             } else {
                 Cause::Authority
             };
@@ -2480,6 +2545,7 @@ fn start_rebase(session: &mut Session, now: NetTime) {
             .copied()
             .collect(),
         to: play.made,
+        predicted_motion_mods: Arc::clone(&play.predicted_motion_mods),
         full_from: session.view_from.min(play.made.saturating_sub(1)),
         worked: play.world.as_deref().map(SimWorld::worked_out),
         spare,
@@ -2593,18 +2659,18 @@ fn apply(session: &mut Session, done: Done, starting: bool) {
     // is, uncorrected.
     let switched = done.own_id != play.own_id;
     // Where the body was predicted at the tick reached, before and now.
-    let at = |history: &VecDeque<(u64, EntityState, Bolts)>| {
+    let at = |history: &VecDeque<(u64, EntityState, Bolts, u64)>| {
         history
             .iter()
             .find(|(at, ..)| *at == reached)
-            .map(|(_, entity, _)| entity.position)
+            .map(|(_, entity, _, _)| entity.position)
     };
     let before = at(&play.history);
     let after = done
         .history
         .iter()
         .find(|(at, ..)| *at == reached)
-        .map(|(_, entity, _)| entity.position)
+        .map(|(_, entity, _, _)| entity.position)
         .or_else(|| {
             (reached == tick)
                 .then(|| done.own_id.and_then(|id| done.base.get(id)))
@@ -2822,7 +2888,13 @@ fn remember(play: &mut Play, snapshot: &Snapshot) {
     while play.history.back().is_some_and(|(at, ..)| *at >= tick) {
         play.history.pop_back();
     }
-    play.history.push_back((tick, *own, Bolts::of(snapshot)));
+    let comp_hash = sim::components::hash_entity_sections(
+        &snapshot.mod_components,
+        id,
+        &play.predicted_motion_mods,
+    );
+    play.history
+        .push_back((tick, *own, Bolts::of(snapshot), comp_hash));
     while play.history.len() > OWN {
         play.history.pop_front();
     }
@@ -3145,4 +3217,20 @@ fn present(session: &mut Session, now: NetTime, elapsed: i64) {
             }
         }
     }
+}
+
+/// Removes queued `ClientEvent::ModNotices` events whose scene epoch does not
+/// match `epoch`, counting every dropped notice in `stats.other_epoch_notices`.
+fn drop_stale_mod_notices(events: &mut VecDeque<ClientEvent>, stats: &mut ClientStats, epoch: u16) {
+    events.retain(|event| match event {
+        ClientEvent::ModNotices {
+            epoch: notice_epoch,
+            notices,
+            ..
+        } if *notice_epoch != epoch => {
+            stats.other_epoch_notices += notices.len() as u64;
+            false
+        }
+        _ => true,
+    });
 }

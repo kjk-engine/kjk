@@ -1493,6 +1493,34 @@ pub struct DialogView {
     pub leave: Option<bool>,
     /// The key that leaves, as the row names it.
     pub leave_key: Vec<u8>,
+    /// The speaker's display name (UTF-8), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    /// Parsed leading `[Tag]` (e.g. `"Persuade"`, `"Dark Side"`) for each
+    /// reply in `replies`. Empty in older captures (`serde(default)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_tags: Vec<Option<String>>,
+    /// Clean reply body text (stripped of leading `"N. "` and `[Tag]`) for
+    /// each reply in `replies`. Empty in older captures (`serde(default)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_bodies: Vec<String>,
+}
+
+/// Strips a leading `[Tag]` prefix (such as `[Persuade]`, `[Awareness]`,
+/// `[Dark Side]`, `[Light Side]`, `[Force Persuade]`) from a dialogue reply,
+/// returning `(Some(tag), clean_body)` or `(None, trimmed_input)`.
+pub fn parse_reply_tag(text: &str) -> (Option<String>, String) {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+    {
+        let tag = rest[..end].trim();
+        if !tag.is_empty() && tag.len() <= 32 {
+            let body = rest[end + 1..].trim_start();
+            return (Some(tag.to_string()), body.to_string());
+        }
+    }
+    (None, trimmed.to_string())
 }
 
 /// The requests to join a guest's conversation (R5) as the host's card
@@ -1863,9 +1891,28 @@ pub struct ViewModel {
     /// (`screens::message::Pages`): a tutorial window's
     /// (`ShowTutorialWindow`), a datapad's words (`DisplayDatapad`).
     pub pages: Vec<Vec<u8>>,
+    /// Declarative UI data bus (`core.*` and `mod:<mod_id>:<key>`).
+    #[serde(default, skip_serializing_if = "crate::bus::UiDataBus::is_empty")]
+    pub bus: crate::bus::UiDataBus,
     /// The pages are a datapad's words (`DisplayDatapad`): they show in
     /// KOTOR 2's datapad box, not its message box.
     pub pages_datapad: bool,
+    /// Projected 3D world-space markers emitted by `[view_wasm]` mods
+    /// (View ABI v2, projected in `PostUpdate` before `ui_view::Floated`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub world_markers: Vec<WorldMarkerView>,
+}
+
+/// One projected screen-space marker emitted by a `[view_wasm]` mod.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WorldMarkerView {
+    pub id: u32,
+    /// Normalized screen coordinates `[x, y]` in `0..1` (top-left origin).
+    pub screen: [f32; 2],
+    pub color: [f32; 4],
+    pub size_px: f32,
+    /// Visual style (`0` = reticle, `1` = diamond, `2` = corner brackets).
+    pub style: u32,
 }
 
 /// A blaster's crosshair as play shows it: the gun's shape, the spread the

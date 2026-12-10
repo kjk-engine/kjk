@@ -107,16 +107,6 @@ pub fn target_dir(id: &str, source: &Path) -> PathBuf {
         .join(format!("{id}-{}", &key[..16]))
 }
 
-/// The manifest of the mod in `dir` and its `[wasm]` section.
-fn wasm_manifest(dir: &Path) -> Result<(ModManifest, WasmSection), String> {
-    let manifest = ModManifest::from_file(&dir.join("mod.toml"))?;
-    let section = manifest
-        .wasm
-        .clone()
-        .ok_or_else(|| format!("{}: mod.toml has no `[wasm]` section", manifest.id))?;
-    Ok((manifest, section))
-}
-
 /// The bytes of the module cargo built at `built`, refused when the file is
 /// larger than `record::MOST_WASM_BYTES`.
 fn built_bytes(built: &Path) -> Result<Vec<u8>, String> {
@@ -260,11 +250,11 @@ pub fn write_module(
 }
 
 /// `kjk mod build <dir>`: builds the module of the mod in `dir` from its
-/// `wasm/` folder, checks it, and writes it to the file `[wasm].module`
-/// names, making the folders on the way. A module that fails the check is
-/// not written. Returns what it did.
+/// `wasm/` folder, checks it, and writes it to the file `[wasm].module` or
+/// `[view_wasm].module` names, making the folders on the way. A module that
+/// fails the check is not written. Returns what it did.
 pub fn build(dir: &Path) -> Result<String, String> {
-    let (manifest, section) = wasm_manifest(dir)?;
+    let manifest = ModManifest::from_file(&dir.join("mod.toml"))?;
     let source = dir.join(SOURCE);
     if !source.join("Cargo.toml").is_file() {
         return Err(format!(
@@ -273,16 +263,34 @@ pub fn build(dir: &Path) -> Result<String, String> {
             source.display()
         ));
     }
-    let built = cargo_build(&source, &target_dir(&manifest.id, &source))?;
-    let bytes = built_bytes(&built)?;
-    let hooks = kjk_game::mod_hooks::checked_module(&manifest.id, &bytes, &section)?;
-    let module = write_module(dir, &manifest.id, &section.module, &bytes)?;
-    Ok(format!(
-        "built {} ({} bytes, BLAKE3 {}), which exports {}",
-        module.display(),
-        bytes.len(),
-        blake3::hash(&bytes).to_hex(),
-        hooks.join(", ")
+    if let Some(section) = manifest.wasm.clone() {
+        let built = cargo_build(&source, &target_dir(&manifest.id, &source))?;
+        let bytes = built_bytes(&built)?;
+        let hooks = kjk_game::mod_hooks::checked_module(&manifest.id, &bytes, &section)?;
+        let module = write_module(dir, &manifest.id, &section.module, &bytes)?;
+        return Ok(format!(
+            "built {} ({} bytes, BLAKE3 {}), which exports {}",
+            module.display(),
+            bytes.len(),
+            blake3::hash(&bytes).to_hex(),
+            hooks.join(", ")
+        ));
+    }
+    if let Some(section) = manifest.view_wasm.clone() {
+        let built = cargo_build(&source, &target_dir(&manifest.id, &source))?;
+        let bytes = built_bytes(&built)?;
+        kjk_game::mod_hooks::checked_view_module(&manifest.id, &bytes)?;
+        let module = write_module(dir, &manifest.id, &section.module, &bytes)?;
+        return Ok(format!(
+            "built view module {} ({} bytes, BLAKE3 {})",
+            module.display(),
+            bytes.len(),
+            blake3::hash(&bytes).to_hex(),
+        ));
+    }
+    Err(format!(
+        "{}: mod.toml has neither a `[wasm]` nor a `[view_wasm]` section",
+        manifest.id
     ))
 }
 
@@ -364,6 +372,69 @@ pub fn mods_checked(
         }
     }
     Ok(hooks)
+}
+
+/// Validates `[view_wasm]` sections across `mods`, checking each module's
+/// bytes against the view WASM sandbox (`wasm_host::validate_view` + ABI v1
+/// initialization) and checking `[view_wasm].notices` subscriptions.
+pub fn view_mods_checked(
+    mods: &[(&ModManifest, &Path)],
+    profile_check: bool,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mut modules = Vec::new();
+    for &(manifest, dir) in mods {
+        let Some(section) = &manifest.view_wasm else {
+            continue;
+        };
+        if !kjk_game::mod_hooks::WASM_MODS {
+            return Err(kjk_game::mod_hooks::unsupported(&manifest.id));
+        }
+        for target_id in &section.notices {
+            if target_id == &manifest.id && manifest.wasm.is_none() {
+                warnings.push(format!(
+                    "{}: `[view_wasm].notices` subscribes to `{target_id}`, which has no `[wasm]` section",
+                    manifest.id
+                ));
+            } else if profile_check {
+                match mods.iter().find(|(other, _)| &other.id == target_id) {
+                    None => warnings.push(format!(
+                        "{}: `[view_wasm].notices` subscribes to `{target_id}`, which is not in this profile",
+                        manifest.id
+                    )),
+                    Some((other, _)) if other.wasm.is_none() => warnings.push(format!(
+                        "{}: `[view_wasm].notices` subscribes to `{target_id}`, which has no `[wasm]` section",
+                        manifest.id
+                    )),
+                    Some(_) => {}
+                }
+            }
+        }
+        let module = dir.join(&section.module);
+        let bytes = if module.is_file() {
+            record::read_view_wasm_module(&manifest.id, dir, section)?
+        } else {
+            let source = dir.join(SOURCE);
+            if !source.join("Cargo.toml").is_file() {
+                return Err(format!(
+                    "{}: the view WASM module {} is not there, and the mod has no `{SOURCE}/` crate to build it from",
+                    manifest.id,
+                    module.display()
+                ));
+            }
+            let built =
+                cargo_build(&source, &target_dir(&manifest.id, &source)).map_err(|why| {
+                    format!(
+                        "{}: the view module is not built, and building it failed: {why}",
+                        manifest.id
+                    )
+                })?;
+            built_bytes(&built)?
+        };
+        kjk_game::mod_hooks::checked_view_module(&manifest.id, &bytes)?;
+        modules.push(format!("{}:{}", manifest.id, section.module));
+    }
+    Ok(modules)
 }
 
 /// The `[wasm]` sections of `mods` that list rows, each with its mod's ID.

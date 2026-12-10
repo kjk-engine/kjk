@@ -811,4 +811,9 @@ pub trait Textures {
     fn scene(&mut self, _view: &crate::vm::SceneView) -> Option<TextureId> {
         None
     }
+    /// Active runtime UI design tokens. Defaults to the embedded
+    /// first-party tokens when the texture store does not own a profiled table.
+    fn tokens(&self) -> &crate::tokens::UiTokens {
+        crate::tokens::UiTokens::embedded()
+    }
 }

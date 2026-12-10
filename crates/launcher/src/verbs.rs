@@ -2863,6 +2863,7 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
                     step_policy: sim_host::StepPolicy::from_env(),
                     rules,
                     mod_inputs: session::mod_hooks::ModInputs::default(),
+                    view_profile: None,
                 })),
             )
         }

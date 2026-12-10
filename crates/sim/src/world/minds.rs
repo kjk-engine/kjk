@@ -955,7 +955,8 @@ pub(super) fn think(
         let attacks_only = scripts.state.party.ai_styles.get(&id.0.0)
             == Some(&crate::script::party::NPC_AISTYLE_MELEE_ATTACK);
         let tag = facts.map_or("", |facts| facts.tag.as_str());
-        let kit_now = crate::combat::saber::Kit::of_with_rules(&me, rulebook);
+        let kit_now =
+            crate::combat::saber::Kit::of_with_styles(&me, rulebook, level.0.style_unlocks());
         // A melee weapon that is not a lightsaber (swords and vibroblades;
         // batons use KOTOR's baton strikes rather than saber pacing), and a
         // second or third rank of a melee feat attack (`pace::elite`).
@@ -1024,10 +1025,7 @@ pub(super) fn think(
             free: ps.ground.is_some() && !fighter.saber.floored() && fighter.saber.lock.is_none(),
             kicking: crate::motion::anim::is_kick(ps.legs.anim)
                 || crate::motion::anim::is_kick(ps.torso.anim),
-            deflects: crate::combat::saber::duel::shots::deflects(
-                &crate::combat::saber::Kit::of_with_rules(&me, rulebook),
-                fighter,
-            ),
+            deflects: crate::combat::saber::duel::shots::deflects(&kit_now, fighter),
             bolt_incoming: gun_target
                 && target.is_some_and(|entry| {
                     pace::bolt_headed_at_with_rules(
@@ -1269,7 +1267,7 @@ pub(super) fn think(
                     0 => f32::MAX,
                     metres => f32::from(metres) / UNIT,
                 });
-                let kit = Kit::of_with_rules(&me, rulebook);
+                let kit = Kit::of_with_styles(&me, rulebook, level.0.style_unlocks());
                 // A creature model strikes by its own clips (`strikes`).
                 let beast = facts.is_some_and(|facts| facts.strike.is_some());
                 let passive = intent.is_some_and(|intent| intent.passive);

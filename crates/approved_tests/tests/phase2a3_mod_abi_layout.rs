@@ -7,13 +7,14 @@
 
 use std::mem::{align_of, offset_of, size_of};
 
+use sim_core::hooks::view::{ViewEntityExt, ViewInputState};
 use sim_core::hooks::wasm::{
     ComponentRowHeader, ComponentStep, IO_BYTES, MOST_STATUS_ENTRIES, StatusStep, output_offset,
 };
 use sim_core::hooks::{
     ActionCtx, AiSeen, AiView, CastCtx, CompHeader, CompWriteHeader, DamageCtx, DamageMod,
-    DeliveryKind, EffectCmd, EffectCmds, LastingView, MoveActor, MoveMod, SourceKind, StatDelta,
-    StatusEntry, StatusRequest, TacticBid, TacticBids,
+    DeliveryKind, EffectCmd, EffectCmds, LastingView, MotionCtx, MotionOut, MoveActor, MoveMod,
+    SourceKind, StatDelta, StatusEntry, StatusRequest, TacticBid, TacticBids,
 };
 
 /// One value type: its name, its size and alignment in bytes, and the
@@ -88,6 +89,27 @@ fn value_types_keep_their_layout() {
         ]),
         layout!(ActionCtx, 32, 8, [
             now_ms: 0, inputs: 8, actor: 16, target: 20, tag: 24, payload_len: 26, reserved: 28,
+        ]),
+        layout!(MotionCtx, 120, 8, [
+            struct_size: 0, comp_offset: 2, cc_flags: 4, motion_flags: 6, now_ms: 8,
+            mod_inputs: 16, feat_mask: 24, origin: 32, velocity: 44, view: 56,
+            ground_normal: 68, takeoff_z: 80, gravity: 84, run_speed: 88, dt_ms: 92,
+            entity: 96, fp: 100, max_fp: 104, buttons: 108, holds: 110, grounded: 111,
+            forward: 112, right: 113, up: 114, comp_count: 115, pad: 116,
+        ]),
+        layout!(MotionOut, 56, 4, [
+            struct_size: 0, writes_offset: 2, notices_offset: 4, claim_priority: 6, pad_hdr: 7,
+            accel: 8, impulse: 20, gravity_permille: 32, air_accel_permille: 36,
+            max_speed_permille: 40, flags: 44, legs_anim: 48, torso_anim: 50, pad: 52,
+        ]),
+        layout!(ViewEntityExt, 40, 4, [
+            id: 0, aim_pos: 4, velocity: 16, saber_style: 28, saber_lit: 29, grounded: 30,
+            pad0: 31, flags_ext: 32, pad1: 36,
+        ]),
+        layout!(ViewInputState, 64, 8, [
+            pressed_mask: 0, held_mask: 8, camera_pos: 16, camera_yaw: 28, camera_pitch: 32,
+            camera_fov: 36, mouse_dx: 40, mouse_dy: 44, stick_rx: 48, stick_ry: 52,
+            viewport_w: 56, viewport_h: 60,
         ]),
     ];
     for row in rows {

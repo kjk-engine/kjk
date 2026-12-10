@@ -227,6 +227,7 @@ fn aim_command() -> Result<String, String> {
             rules: DuelAdvanced,
             blade: matches!(hand, Hand::Lightsaber | Hand::Blade),
             blaster: matches!(hand, Hand::Blaster),
+            off_blaster: false,
             bare: false,
             single_blade: false,
         };
@@ -1428,6 +1429,7 @@ fn shared_button() -> Result<String, String> {
         rules,
         blade,
         blaster: !blade && !bare,
+        off_blaster: false,
         bare,
         single_blade: false,
     };
@@ -1509,6 +1511,7 @@ fn next_feat_style() -> Result<String, String> {
             rules: sim::combat::saber::SaberRules::Ja,
             blade: single_blade,
             blaster: false,
+            off_blaster: false,
             bare: false,
             single_blade,
         };

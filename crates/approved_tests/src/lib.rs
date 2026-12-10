@@ -150,6 +150,117 @@ pub fn sith_bleed_module(scratch: &str) -> Option<Vec<u8>> {
     Some(std::fs::read(dir.join("sith_bleed.wasm")).expect("the built module"))
 }
 
+/// The presentation view WASM module of `samples/mods/sith-bleed-hud`, built
+/// once per test binary into `scratch` (`CARGO_TARGET_TMPDIR`), or `None` when
+/// `wasm32-unknown-unknown` is not installed (`build_wasm`).
+pub fn sith_bleed_hud_module(scratch: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("samples/mods/sith-bleed-hud/wasm"),
+                &PathBuf::from(scratch).join("wasm-view-mods"),
+            )
+        })
+        .as_ref()?;
+    Some(std::fs::read(dir.join("sith_bleed_hud.wasm")).expect("the built view module"))
+}
+
+/// The View ABI v2 module of `samples/mods/target-lock-on`, built once per test
+/// binary into `scratch` (`CARGO_TARGET_TMPDIR`), or `None` when
+/// `wasm32-unknown-unknown` is not installed (`build_wasm`).
+pub fn target_lock_on_module(scratch: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("samples/mods/target-lock-on/wasm"),
+                &PathBuf::from(scratch).join("wasm-view-mods"),
+            )
+        })
+        .as_ref()?;
+    Some(
+        std::fs::read(dir.join("target_lock_on_view.wasm"))
+            .expect("the built target lock-on view module"),
+    )
+}
+
+/// The sim WASM module of `samples/mods/saber-blaster-stance`, built once per
+/// test binary into `scratch` (`CARGO_TARGET_TMPDIR`), or `None` when
+/// `wasm32-unknown-unknown` is not installed (`build_wasm`).
+pub fn saber_blaster_stance_sim_module(scratch: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("samples/mods/saber-blaster-stance/wasm"),
+                &PathBuf::from(scratch).join("wasm-mods"),
+            )
+        })
+        .as_ref()?;
+    Some(
+        std::fs::read(dir.join("saber_blaster_stance.wasm"))
+            .expect("the built saber-blaster-stance sim module"),
+    )
+}
+
+/// The view WASM module of `samples/mods/saber-blaster-stance`, built once per
+/// test binary into `scratch` (`CARGO_TARGET_TMPDIR`), or `None` when
+/// `wasm32-unknown-unknown` is not installed (`build_wasm`).
+pub fn saber_blaster_stance_view_module(scratch: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("samples/mods/saber-blaster-stance/view_wasm"),
+                &PathBuf::from(scratch).join("wasm-view-mods"),
+            )
+        })
+        .as_ref()?;
+    Some(
+        std::fs::read(dir.join("saber_blaster_stance_view.wasm"))
+            .expect("the built saber-blaster-stance view module"),
+    )
+}
+
+/// The Sim ABI v5 (`kjk_move_tick`) WASM module of `samples/mods/mandalorian-jetpack`,
+/// built once per test binary into `scratch` (`CARGO_TARGET_TMPDIR`), or `None` when
+/// `wasm32-unknown-unknown` is not installed (`build_wasm`).
+pub fn mandalorian_jetpack_sim_module(scratch: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("samples/mods/mandalorian-jetpack/wasm"),
+                &PathBuf::from(scratch).join("wasm-mods"),
+            )
+        })
+        .as_ref()?;
+    Some(
+        std::fs::read(dir.join("mandalorian_jetpack.wasm"))
+            .expect("the built mandalorian-jetpack sim module"),
+    )
+}
+
+/// The View WASM module of `samples/mods/mandalorian-jetpack`, built once per
+/// test binary into `scratch` (`CARGO_TARGET_TMPDIR`), or `None` when
+/// `wasm32-unknown-unknown` is not installed (`build_wasm`).
+pub fn mandalorian_jetpack_view_module(scratch: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("samples/mods/mandalorian-jetpack/view_wasm"),
+                &PathBuf::from(scratch).join("wasm-view-mods"),
+            )
+        })
+        .as_ref()?;
+    Some(
+        std::fs::read(dir.join("mandalorian_jetpack_view.wasm"))
+            .expect("the built mandalorian-jetpack view module"),
+    )
+}
+
 /// The native copy of Sith Bleed's damage hook, as the probe group `sith
 /// bleed` registers it: writes `[components.bleed]` on a `SourceKind::Script`
 /// hit with `spell == row`, and scales lightsaber hits by `bonus` percent while
@@ -249,7 +360,28 @@ impl Source for ResolverSource {
     }
 
     fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
-        self.0.saber_style_rows()
+        self.0
+            .saber_styles()
+            .iter()
+            .map(|s| asset_odyssey::module::StyleRow {
+                id: s.id.clone(),
+                base: s.base.clone(),
+                skeleton: s.skeleton.clone(),
+                moves: [
+                    s.damage_permille,
+                    s.swing_time_permille,
+                    s.block_cost_permille,
+                ],
+                player: s.player,
+                templates: s.templates.clone(),
+                tags: s.tags.clone(),
+                unlock_feats: s.unlock_feats.clone(),
+                display_name: s.display_name.clone(),
+                hud_color: s.hud_color,
+                by: s.by.clone(),
+                load_index: s.load_index,
+            })
+            .collect()
     }
 
     fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {

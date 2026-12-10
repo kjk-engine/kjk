@@ -30,7 +30,16 @@ pub struct Install {
     notes: Vec<String>,
     patch_errors: Vec<String>,
     profile_mount: Option<ProfileMount>,
-    profile_digest: Option<[u8; 32]>,
+    /// Sim-only profile digest used for multiplayer join checks and replays.
+    sim_profile_digest: Option<[u8; 32]>,
+    /// Full content digest of every profile layer (including `ModFolder`,
+    /// materialized `TslPatch`, `Override`/`Workshop` toggles, full `RecordDB`,
+    /// rules, powers, styles, WASM, inputs, and components) for local caches.
+    full_profile_digest: OnceLock<Option<[u8; 32]>>,
+    /// Winning `.txi`/`.tpc` additive flags and stock diffs in active mod overlays.
+    mod_txi_impact: vfs::profile::OverlayTxiImpact,
+    /// Client-only mod IDs active in this profile (display metadata / duel policy).
+    client_only_mods: Vec<String>,
     record_db: Option<Arc<record::RecordDB>>,
     /// The power shapes the profile's mods declare (`powers/*.toml`), in
     /// load order.
@@ -199,91 +208,164 @@ fn opened(
     let started = Instant::now();
     let index = Arc::new(DirIndex::of_install(found).map_err(|error| error.to_string())?);
     let index_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let (power_shapes, saber_styles, wasm_mods) = match &profile {
-        Some((_, _, loaded, _)) => {
-            let solved_mods = &loaded.solved_mods;
-            let (mut shapes, mut styles) = (Vec::new(), Vec::new());
-            for (load_index, solved) in (0u32..).zip(solved_mods.iter()) {
+    let (
+        profile_mount,
+        sim_profile_digest,
+        mod_txi_impact,
+        record_db,
+        power_shapes,
+        saber_styles,
+        wasm_mods,
+        client_only_mods,
+        loaded,
+        purity,
+        patch_errors,
+        pre_base,
+    ) = match profile {
+        Some((_, mut mount, loaded, store)) => {
+            let mut materialization =
+                materialize_profile_patches(found.game, &index, &mut mount, store)?;
+            // Prebuild each virtual mod folder's directory index once so stock
+            // classification and sim overlay hashing reuse the same walk.
+            for (_, dir) in mount.overlay_dirs() {
+                if !materialization.built_indices.contains_key(dir) {
+                    let built = DirIndex::build(dir).map_err(|error| error.to_string())?;
+                    materialization
+                        .built_indices
+                        .insert(dir.to_path_buf(), Arc::new(built));
+                }
+            }
+            for solved in &loaded.solved_mods {
+                if !materialization.built_indices.contains_key(&solved.root) && solved.root.is_dir()
+                {
+                    let built = DirIndex::build(&solved.root).map_err(|error| error.to_string())?;
+                    materialization
+                        .built_indices
+                        .insert(solved.root.clone(), Arc::new(built));
+                }
+            }
+            let stock = vfs::resolver::StockTxiLookup::from_index(found.game, &index);
+            let refined =
+                loaded.with_install_classification(&materialization.built_indices, &stock)?;
+            let solved_mods = refined.solved_mods.as_slice();
+            let (mut shapes, mut styles, mut sim_mod_order) = (Vec::new(), Vec::new(), Vec::new());
+            for &(sim_index, pos) in &refined.sim_mod_indices {
+                let solved = &solved_mods[pos];
                 let (root, id) = (&solved.root, &solved.manifest.id);
+                sim_mod_order.push((sim_index, id.clone()));
                 shapes.extend(record::mod_power_shapes(root, id)?);
                 styles.extend(
                     record::mod_saber_styles(root, id)?
                         .into_iter()
                         .map(|style| record::SaberStyle {
-                            load_index,
+                            load_index: sim_index,
                             ..style
                         }),
                 );
             }
-            (shapes, styles, crate::mod_hooks::wasm_mods(solved_mods)?)
-        }
-        None => (Vec::new(), Vec::new(), Vec::new()),
-    };
-    let loaded = profile.as_ref().map(|(_, _, loaded, _)| (*loaded).clone());
-    let (profile_mount, profile_digest, record_db, purity, patch_errors, pre_base) = match profile {
-        Some((_, mut mount, loaded, store)) => {
-            let solved_mods = loaded.solved_mods.as_slice();
-            let materialization =
-                materialize_profile_patches(found.game, &index, &mut mount, store)?;
+            let wasm_mods =
+                crate::mod_hooks::wasm_mods_with_indices(solved_mods, &refined.sim_mod_indices)?;
             let (record_db, pre_base) = materialize_profile_records(
                 found.game,
                 &index,
                 &mount,
                 solved_mods,
+                &refined.sim_mod_indices,
                 materialization.reusable_pre_base,
             )?;
             let purity = mount.purity.clone();
-            let mut profile_digest = mount
-                .content_digest_with(&materialization.built_indices)
+            let (sim_overlay_digest, mod_txi_impact) = mount
+                .sim_content_digest_with_stock(&materialization.built_indices, Some(&stock))
                 .map_err(|error| error.to_string())?;
-            if let Some(ref db) = record_db {
-                let rec_digest = db.digest();
+            let rec_sim_digest = record_db.as_deref().and_then(record::RecordDB::sim_digest);
+            let has_sim_inputs = refined.inputs.has_sim_inputs();
+            let has_components = !refined.components.is_empty();
+            let has_powers = !shapes.is_empty();
+            let has_styles = !styles.is_empty();
+            let has_wasm = !wasm_mods.is_empty();
+            let has_sim_mods = !sim_mod_order.is_empty();
+
+            let sim_profile_digest = if sim_overlay_digest.is_some()
+                || rec_sim_digest.is_some()
+                || has_sim_inputs
+                || has_components
+                || has_powers
+                || has_styles
+                || has_wasm
+                || has_sim_mods
+            {
                 let mut hasher = blake3::Hasher::new();
-                hasher.update(b"kjk-profile-with-records-v1\n");
-                if let Some(base_digest) = profile_digest {
+                hasher.update(b"kjk-profile-sim-v2\n");
+                if let Some(base_digest) = sim_overlay_digest {
+                    hasher.update(b"overlay\n");
                     hasher.update(&base_digest);
                 }
-                hasher.update(b"record_db\n");
-                hasher.update(&rec_digest);
-                profile_digest = Some(*hasher.finalize().as_bytes());
-            }
-            if !loaded.inputs.input_ranges.is_empty() || !loaded.inputs.pause_actions.is_empty() {
-                let mut hasher = blake3::Hasher::new();
-                hasher.update(b"kjk-profile-with-inputs-v1\n");
-                if let Some(base_digest) = profile_digest {
-                    hasher.update(&base_digest);
+                if has_sim_mods {
+                    hasher.update(b"sim_mods\n");
+                    for (sim_idx, mod_id) in &sim_mod_order {
+                        hasher.update(&sim_idx.to_le_bytes());
+                        hasher.update(&(mod_id.len() as u64).to_le_bytes());
+                        hasher.update(mod_id.as_bytes());
+                    }
                 }
-                hasher.update(&loaded.inputs.digest());
-                profile_digest = Some(*hasher.finalize().as_bytes());
-            }
-            if !loaded.components.is_empty() {
-                let mut hasher = blake3::Hasher::new();
-                hasher.update(b"kjk-profile-with-components-v1\n");
-                if let Some(base_digest) = profile_digest {
-                    hasher.update(&base_digest);
+                if has_powers {
+                    hasher.update(b"powers\n");
+                    hasher.update(&record::power_shapes_digest(&shapes));
                 }
-                hasher.update(&crate::mod_hooks::components_digest(&loaded.components));
-                profile_digest = Some(*hasher.finalize().as_bytes());
-            }
-            if profile_digest.is_none() && !wasm_mods.is_empty() {
-                let mut hasher = blake3::Hasher::new();
-                hasher.update(b"kjk-profile-wasm-only-v1\n");
-                for wasm in &wasm_mods {
-                    hasher.update(wasm.id.as_bytes());
-                    hasher.update(&wasm.digest);
+                if has_styles {
+                    hasher.update(b"styles\n");
+                    hasher.update(&record::saber_styles_digest(&styles));
                 }
-                profile_digest = Some(*hasher.finalize().as_bytes());
-            }
+                if has_wasm {
+                    hasher.update(b"wasm_meta\n");
+                    hasher.update(&crate::mod_hooks::wasm_meta_digest(&wasm_mods));
+                }
+                if let Some(rec_digest) = rec_sim_digest {
+                    hasher.update(b"record_db\n");
+                    hasher.update(&rec_digest);
+                }
+                if has_sim_inputs {
+                    hasher.update(b"inputs\n");
+                    hasher.update(&refined.inputs.digest());
+                }
+                if has_components {
+                    hasher.update(b"components\n");
+                    hasher.update(&crate::mod_hooks::components_digest(&refined.components));
+                }
+                Some(*hasher.finalize().as_bytes())
+            } else {
+                None
+            };
+            let client_only_mods = refined.client_only_mods.clone();
             (
                 Some(mount),
-                profile_digest,
+                sim_profile_digest,
+                mod_txi_impact,
                 record_db,
+                shapes,
+                styles,
+                wasm_mods,
+                client_only_mods,
+                Some(refined),
                 purity,
                 materialization.errors,
                 pre_base,
             )
         }
-        None => (None, None, None, InstallPurity::Unknown, Vec::new(), None),
+        None => (
+            None,
+            None,
+            vfs::profile::OverlayTxiImpact::default(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            InstallPurity::Unknown,
+            Vec::new(),
+            None,
+        ),
     };
     let mut notes: Vec<String> = [found.workshop_note(), found.ja_mod_note()]
         .into_iter()
@@ -297,7 +379,10 @@ fn opened(
         notes,
         patch_errors,
         profile_mount,
-        profile_digest,
+        sim_profile_digest,
+        full_profile_digest: OnceLock::new(),
+        mod_txi_impact,
+        client_only_mods,
         record_db,
         power_shapes: power_shapes.into(),
         saber_styles: saber_styles.into(),
@@ -494,6 +579,7 @@ fn materialize_profile_records(
     index: &DirIndex,
     mount: &ProfileMount,
     solved_mods: &[record::SolvedMod],
+    sim_mod_indices: &[(u32, usize)],
     reusable_pre_base: Option<Resolver>,
 ) -> Result<(Option<Arc<record::RecordDB>>, Option<Resolver>), String> {
     if !matches!(game, Game::Kotor1 | Game::Kotor2) || solved_mods.is_empty() {
@@ -513,8 +599,14 @@ fn materialize_profile_records(
         None => Resolver::base_with_profile(game, index, TextureQuality::High, mount)
             .map_err(|error| error.to_string())?,
     };
-    let db = record::RecordDB::build(game, index, &pre_rec, solved_mods)
-        .map_err(|error| error.to_string())?;
+    let db = record::RecordDB::build_with_sim_indices(
+        game,
+        index,
+        &pre_rec,
+        solved_mods,
+        sim_mod_indices,
+    )
+    .map_err(|error| error.to_string())?;
     if db.is_empty() {
         return Ok((None, Some(pre_rec)));
     }
@@ -765,9 +857,9 @@ impl Install {
         Some(self.fingerprint.get_or_init(|| print))
     }
 
-    /// The world data two machines compare (`Fingerprint::world`), with
-    /// what KOTOR 2 lends KOTOR 1's data (`WorldData::with_lent`) and any
-    /// active virtual profile mod layers (`WorldData::with_profile`).
+    /// The world data for local collision/template/patcher caches
+    /// (`Fingerprint::world`), with what KOTOR 2 lends KOTOR 1's data
+    /// (`WorldData::with_lent`) and any active virtual profile mod layers.
     pub fn world(&self, print: &Fingerprint) -> vfs::fingerprint::WorldData {
         let lent = self.base().ok().and_then(Resolver::lent_digest);
         let wasm: Vec<(String, [u8; 32])> = self
@@ -778,8 +870,154 @@ impl Install {
         print
             .world()
             .with_lent(lent)
-            .with_profile(self.profile_digest)
+            .with_profile(self.full_profile_digest())
             .with_wasm_mods(&wasm)
+    }
+
+    /// Simulation-only world data for multiplayer join handshakes
+    /// (`Fingerprint::sim_world`), excluding presentation-only override files
+    /// and client-only mods while still catching additive-TXI overrides and
+    /// all sim-affecting profile layers.
+    pub fn sim_world(&self, print: &Fingerprint) -> vfs::fingerprint::WorldData {
+        let lent = self.base().ok().and_then(Resolver::lent_digest);
+        let wasm: Vec<(String, [u8; 32])> = self
+            .wasm_mods
+            .iter()
+            .map(|wasm| (wasm.id.clone(), wasm.digest))
+            .collect();
+        let combined_diffs = if self.mod_txi_impact.txi_flags.is_empty()
+            && self.mod_txi_impact.tpc_flags.is_empty()
+        {
+            print.additive_txi_diffs.clone()
+        } else {
+            let mut merged_txi = print.override_txi_flags.clone();
+            merged_txi.extend(
+                self.mod_txi_impact
+                    .txi_flags
+                    .iter()
+                    .map(|(k, &v)| (k.clone(), v)),
+            );
+            let mut merged_tpc = print.override_tpc_flags.clone();
+            merged_tpc.extend(
+                self.mod_txi_impact
+                    .tpc_flags
+                    .iter()
+                    .map(|(k, &v)| (k.clone(), v)),
+            );
+            let stock = match self.base.get().and_then(|(res, _)| res.as_ref().ok()) {
+                Some(resolver) => vfs::resolver::StockTxiLookup::from_resolver(resolver),
+                None => vfs::resolver::StockTxiLookup::from_index(self.game, &self.index),
+            };
+            vfs::resolver::diff_additive_txi(&merged_txi, &merged_tpc, Some(&stock))
+        };
+        print
+            .sim_world_with_additive_diffs(&combined_diffs)
+            .with_lent(lent)
+            .with_profile(self.sim_profile_digest)
+            .with_wasm_mods(&wasm)
+    }
+
+    /// Active client-only mod IDs in this profile (lobby metadata / duel policy).
+    pub fn client_only_mods(&self) -> &[String] {
+        &self.client_only_mods
+    }
+
+    /// The active `ProfileMount`, if opened with a profile.
+    pub fn profile_mount(&self) -> Option<&ProfileMount> {
+        self.profile_mount.as_ref()
+    }
+
+    /// The loaded profile this install was opened with, if any.
+    pub fn loaded_profile(&self) -> Option<&crate::profile::LoadedProfile> {
+        self.loaded.as_ref()
+    }
+
+    /// The sim-only profile digest computed for this install, used by
+    /// multiplayer join checks and replay headers.
+    pub fn sim_profile_digest(&self) -> Option<[u8; 32]> {
+        self.sim_profile_digest
+    }
+
+    /// Alias for [`Self::sim_profile_digest`].
+    pub fn profile_digest(&self) -> Option<[u8; 32]> {
+        self.sim_profile_digest
+    }
+
+    /// Full content digest of every active profile layer (`ModFolder`,
+    /// materialized `TslPatch`, `Override`/`Workshop` toggles, full `RecordDB`,
+    /// rules, powers, styles, WASM, inputs, and components), computed lazily
+    /// for local caches (`Install::world` and `Install::fast_world_digest`).
+    pub fn full_profile_digest(&self) -> Option<[u8; 32]> {
+        *self.full_profile_digest.get_or_init(|| {
+            let mount = self.profile_mount.as_ref()?;
+            let overlay_digest = mount.content_digest().ok().flatten();
+            let rec_digest = self.record_db.as_deref().map(record::RecordDB::digest);
+            let has_powers = !self.power_shapes.is_empty();
+            let has_styles = !self.saber_styles.is_empty();
+            let has_wasm = !self.wasm_mods.is_empty();
+            let has_inputs = self
+                .loaded
+                .as_ref()
+                .is_some_and(|loaded| !loaded.inputs.entries.is_empty());
+            let has_components = self
+                .loaded
+                .as_ref()
+                .is_some_and(|loaded| !loaded.components.is_empty());
+            let has_rules = self
+                .loaded
+                .as_ref()
+                .is_some_and(|loaded| loaded.applied_rule_count > 0);
+            if overlay_digest.is_none()
+                && rec_digest.is_none()
+                && !has_powers
+                && !has_styles
+                && !has_wasm
+                && !has_inputs
+                && !has_components
+                && !has_rules
+            {
+                return None;
+            }
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(b"kjk-profile-full-v1\n");
+            hasher.update(&mount.profile.digest());
+            if let Some(base_digest) = overlay_digest {
+                hasher.update(b"overlay\n");
+                hasher.update(&base_digest);
+            }
+            if let Some(loaded) = &self.loaded {
+                hasher.update(b"rules\n");
+                hasher.update(&loaded.rules.edition().to_le_bytes());
+                for (id, key, number) in loaded.rules.mods.iter() {
+                    hasher.update(format!("{id}.{key}={}\n", number.to_bits()).as_bytes());
+                }
+                if has_inputs {
+                    hasher.update(b"inputs\n");
+                    hasher.update(&loaded.inputs.digest());
+                }
+                if has_components {
+                    hasher.update(b"components\n");
+                    hasher.update(&crate::mod_hooks::components_digest(&loaded.components));
+                }
+            }
+            if has_powers {
+                hasher.update(b"powers\n");
+                hasher.update(&record::power_shapes_digest(&self.power_shapes));
+            }
+            if has_styles {
+                hasher.update(b"styles\n");
+                hasher.update(&record::saber_styles_digest(&self.saber_styles));
+            }
+            if has_wasm {
+                hasher.update(b"wasm_meta\n");
+                hasher.update(&crate::mod_hooks::wasm_meta_digest(&self.wasm_mods));
+            }
+            if let Some(rec_digest) = rec_digest {
+                hasher.update(b"record_db\n");
+                hasher.update(&rec_digest);
+            }
+            Some(*hasher.finalize().as_bytes())
+        })
     }
 
     /// The mods of the profile the install was opened with, as its levels
@@ -793,7 +1031,7 @@ impl Install {
         if let Some(mods) = self.mods.get() {
             return Ok(mods.clone());
         }
-        let loaded_mods = match (&self.loaded, self.profile_digest) {
+        let loaded_mods = match (&self.loaded, self.sim_profile_digest) {
             (Some(loaded), Some(digest)) => {
                 let base = match self.wasm_mods.is_empty() {
                     true => None,
@@ -830,8 +1068,11 @@ impl Install {
         self.profile_mount.is_some()
     }
 
-    /// Fast metadata-only world digest for local disk caching when
-    /// `fingerprint()` is unavailable (never imported or files changed).
+    /// World digest for local disk caching (`area_cache`, collision bakes,
+    /// templates) when `fingerprint()` is unavailable or a profile is active.
+    /// Covers base install and `override/` metadata plus the full content
+    /// digest of every active profile layer (including `ModFolder`,
+    /// materialized `TslPatch`, and `Override`/`Workshop` toggles).
     pub fn fast_world_digest(&self) -> Option<[u8; 32]> {
         let mut world = vfs::fingerprint::fast_world_digest(self.game, &self.index).ok()?;
         let lent = self.base().ok().and_then(Resolver::lent_digest);
@@ -842,15 +1083,16 @@ impl Install {
                 hasher.update(&lent);
             }
             if let Some(mount) = &self.profile_mount {
-                hasher.update(b"kjk-profile-v1");
+                hasher.update(b"kjk-profile-v2");
                 hasher.update(&mount.profile.digest());
-                for layer in &mount.active_layers {
-                    if layer.kind != vfs::profile::LayerKind::ModFolder {
-                        continue;
-                    }
-                    let index = DirIndex::build(&layer.path).ok()?;
-                    hasher.update(&(layer.name.len() as u64).to_le_bytes());
-                    hasher.update(layer.name.as_bytes());
+                hasher.update(&[
+                    u8::from(mount.profile.uses_override()),
+                    u8::from(mount.profile.uses_workshop()),
+                ]);
+                for (layer_name, dir) in mount.overlay_dirs() {
+                    let index = DirIndex::build(dir).ok()?;
+                    hasher.update(&(layer_name.len() as u64).to_le_bytes());
+                    hasher.update(layer_name.as_bytes());
                     for (rel, path, size, modified) in index.iter_with_meta() {
                         let (size, modified) = match modified {
                             Some(modified) => (size, modified),
@@ -873,7 +1115,7 @@ impl Install {
             }
             world = *hasher.finalize().as_bytes();
         }
-        if let Some(profile) = self.profile_digest {
+        if let Some(profile) = self.full_profile_digest() {
             let mut hasher = blake3::Hasher::new();
             hasher.update(&world);
             hasher.update(vfs::fingerprint::PROFILE_GROUP.as_bytes());

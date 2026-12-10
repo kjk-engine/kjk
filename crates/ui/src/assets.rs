@@ -22,6 +22,61 @@ use fmt_odyssey::txi::Txi;
 use vfs::resolver::{Location, Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
+type ParsedModLayer = (String, String, layout_files::File);
+type ResolvedModLayoutLayers = (Vec<ParsedModLayer>, Vec<ParsedModLayer>, Option<String>);
+
+/// Built-in UI surfaces that a mod may replace via `[mod].replaces` in
+/// `mod.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Surface {
+    /// Play HUD (`replaces = ["ui.hud"]`, layout `ui/hud.toml`).
+    Hud,
+    /// Cinematic conversation overlay (`replaces = ["ui.dialog"]`, layout `ui/dialog.toml`).
+    Dialog,
+}
+
+impl Surface {
+    /// Every replaceable built-in surface.
+    pub const ALL: [Surface; 2] = [Surface::Hud, Surface::Dialog];
+
+    /// Parses a manifest `replaces` identifier (`"ui.hud"`, `"ui.dialog"`).
+    pub fn parse(raw: &str) -> Option<Surface> {
+        match raw {
+            "ui.hud" => Some(Surface::Hud),
+            "ui.dialog" => Some(Surface::Dialog),
+            _ => None,
+        }
+    }
+
+    /// Canonical manifest identifier for this surface.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Surface::Hud => "ui.hud",
+            Surface::Dialog => "ui.dialog",
+        }
+    }
+
+    /// Standalone mod layout stem (`ui/<layout_name>.toml`).
+    pub const fn layout_name(self) -> &'static str {
+        match self {
+            Surface::Hud => "hud",
+            Surface::Dialog => "dialog",
+        }
+    }
+
+    /// Resolves a standalone layout stem (`"hud"`, `"dialog"`) back to its
+    /// [`Surface`], if any.
+    pub fn from_layout_name(name: &str) -> Option<Surface> {
+        if name.eq_ignore_ascii_case("hud") {
+            Some(Surface::Hud)
+        } else if name.eq_ignore_ascii_case("dialog") {
+            Some(Surface::Dialog)
+        } else {
+            None
+        }
+    }
+}
+
 /// The textures each module has of its own, by these prefixes and its
 /// (or its area's) name: its loading screen and its map. Let go when
 /// another module is entered.
@@ -343,9 +398,71 @@ pub struct GuiAssets {
     /// Whether kjk's overrides of KOTOR's layouts are applied
     /// (`layout_files`).
     overrides: bool,
+    /// Active runtime UI design tokens, layered from enabled mods'
+    /// `ui/tokens.json` over embedded defaults.
+    tokens: Arc<crate::tokens::UiTokens>,
+    /// Last-mod-wins token conflict diagnostics collected when layering tokens.
+    token_diagnostics: Vec<crate::tokens::TokenDiagnostic>,
+    /// Active profile digest used to detect profile switches within the same
+    /// campaign (`set_profile`).
+    profile_digest: Option<[u8; 32]>,
+    /// Overlay paths and file content stamps for `self.base` and `self.skin`.
+    base_overlay_stamp: OverlayStamp,
+    skin_overlay_stamp: Option<OverlayStamp>,
+    /// Monotonically incremented whenever active tokens/profile/overlays change
+    /// so cached screens and HUD layouts rebuild cleanly.
+    layout_generation: u64,
+    /// Layout field conflicts recorded while layering VFS mod `ui/*.toml`.
+    layout_conflicts: std::sync::Mutex<Vec<layout_files::LayoutConflict>>,
+    /// Isolated layout errors recorded while layering VFS mod `ui/*.toml`.
+    layout_errors: std::sync::Mutex<Vec<layout_files::LayoutError>>,
+    /// Errors reported while loading mod `ui/tokens.json` overlays.
+    token_errors: Vec<String>,
+    /// Warnings reported while validating mod tokens (for example missing fonts).
+    token_warnings: Vec<String>,
+    /// Deduplication set so every mod UI error or conflict is logged once per load.
+    logged_warnings: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// Built-in UI surfaces replaced by enabled mods (for example `ui.hud`,
+    /// `ui.dialog`), mapping each replaced [`Surface`] to the mod IDs in load
+    /// order.
+    replaced_surfaces: BTreeMap<Surface, Vec<String>>,
 }
 
 type LoadedFont = (TextureId, Arc<Font>);
+/// Snapshot of overlay names, file paths, sizes, mtimes, and UI file content
+/// hashes so `GuiAssets::set_profile` detects path changes and on-disk edits
+/// even when overlay names and `profile_digest` stay identical.
+type OverlayStamp = Vec<(String, Vec<(std::path::PathBuf, u64, Option<u128>, u64)>)>;
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn overlay_stamp(resolver: &Resolver) -> OverlayStamp {
+    resolver
+        .overlay_dirs
+        .iter()
+        .map(|(name, index)| {
+            let files = index
+                .iter_with_meta()
+                .map(|(rel, path, size, modified)| {
+                    let content_hash = if rel.starts_with("ui/") {
+                        std::fs::read(path).map_or(0, |bytes| hash_bytes(&bytes))
+                    } else {
+                        0
+                    };
+                    (path.to_path_buf(), size, modified, content_hash)
+                })
+                .collect();
+            (name.clone(), files)
+        })
+        .collect()
+}
 /// A font as `font_fault` checks it: where from, its name and the sheets'
 /// letter.
 type FontFaultKey = (Source, String, Option<char>);
@@ -408,7 +525,10 @@ impl GuiAssets {
     /// The assets of an install already open: its files and its resolver
     /// without a module (whose talk table they share).
     pub fn with(game: Game, index: Arc<DirIndex>, base: Resolver) -> GuiAssets {
-        GuiAssets {
+        let tlk = base.talk.get();
+        let code_page = code_page(tlk.as_deref());
+        let base_overlay_stamp = overlay_stamp(&base);
+        let mut assets = GuiAssets {
             game,
             skin: None,
             index,
@@ -423,8 +543,8 @@ impl GuiAssets {
             scenes: Vec::new(),
             tables: asset_odyssey::tables::Tables::default(),
             resolver: base.clone(),
-            tlk: base.talk.get(),
-            code_page: code_page(base.talk.get().as_deref()),
+            tlk,
+            code_page,
             base,
             loaded: Vec::new(),
             released: 0,
@@ -435,19 +555,328 @@ impl GuiAssets {
             sizing: Sizing::default(),
             overrides: false,
             datapad: crate::components::datapad::Cache::default(),
+            tokens: Arc::clone(crate::tokens::UiTokens::embedded()),
+            token_diagnostics: Vec::new(),
+            profile_digest: None,
+            base_overlay_stamp,
+            skin_overlay_stamp: None,
+            layout_generation: 0,
+            layout_conflicts: Default::default(),
+            layout_errors: Default::default(),
+            token_errors: Vec::new(),
+            token_warnings: Vec::new(),
+            logged_warnings: Default::default(),
+            replaced_surfaces: BTreeMap::new(),
+        };
+        assets.load_mod_tokens();
+        assets
+    }
+
+    /// Logs `message` at warning level once per asset/profile load.
+    pub(crate) fn warn_once(&self, message: &str) {
+        let mut seen = self
+            .logged_warnings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if seen.insert(message.to_string()) {
+            tracing::warn!(target: "ui", "{message}");
         }
+    }
+
+    /// Loads mod `ui/tokens.json` overlays, logs every parse error and token
+    /// conflict once, and validates every mod font token against the active
+    /// resolver so a missing mod font falls back to the default font instead
+    /// of blocking Options or `kjk:` screens from opening.
+    fn load_mod_tokens(&mut self) {
+        let overlay_resolver = if !self.base.overlay_dirs.is_empty() {
+            &self.base
+        } else if let Some(skin) = &self.skin {
+            &skin.resolver
+        } else {
+            &self.base
+        };
+        let (tokens, owners, diagnostics, errors) =
+            crate::tokens::UiTokens::layer_from_vfs_with_owners(overlay_resolver);
+        for err in &errors {
+            self.warn_once(&format!("mod UI tokens error: {err}"));
+        }
+        for diag in &diagnostics {
+            self.warn_once(&format!(
+                "mod UI token conflict on `{}`: {}/ui/tokens.json overrides {}/ui/tokens.json",
+                diag.token, diag.winner_mod, diag.earlier_mod
+            ));
+        }
+
+        let embedded = crate::tokens::UiTokens::embedded();
+        let default_font = embedded
+            .fonts
+            .get("font.body")
+            .map(String::as_str)
+            .unwrap_or("dialogfont16x16");
+        let mut updated: Option<crate::tokens::UiTokens> = None;
+        let mut token_warnings = Vec::new();
+        for (token_key, mod_id) in &owners {
+            if !token_key.starts_with("font.") {
+                continue;
+            }
+            let Some(font_name) = tokens.fonts.get(token_key) else {
+                continue;
+            };
+            if let Some(why) = self.font_fault(Source::Skin, font_name) {
+                let fallback = embedded
+                    .fonts
+                    .get(token_key)
+                    .map(String::as_str)
+                    .unwrap_or(default_font);
+                let merged = updated.get_or_insert_with(|| tokens.as_ref().clone());
+                merged.fonts.insert(token_key.clone(), fallback.to_string());
+                match embedded.font_sizes.get(token_key).copied() {
+                    Some(size) => {
+                        merged.font_sizes.insert(token_key.clone(), size);
+                    }
+                    None => {
+                        merged.font_sizes.remove(token_key);
+                    }
+                }
+                let msg = format!(
+                    "{mod_id}/ui/tokens.json: font token `{token_key}` names `{font_name}` ({why}); falling back to `{fallback}`"
+                );
+                self.warn_once(&msg);
+                token_warnings.push(msg);
+            }
+        }
+
+        self.tokens = match updated {
+            Some(fixed) => Arc::new(fixed),
+            None => tokens,
+        };
+        self.token_diagnostics = diagnostics;
+        self.token_errors = errors;
+        self.token_warnings = token_warnings;
+    }
+
+    /// Active runtime UI design tokens for this asset store.
+    pub fn tokens(&self) -> &crate::tokens::UiTokens {
+        &self.tokens
+    }
+
+    /// Replaces the active runtime UI tokens and bumps `layout_generation`.
+    pub fn set_tokens(&mut self, tokens: Arc<crate::tokens::UiTokens>) {
+        self.tokens = tokens;
+        self.layout_generation = self.layout_generation.wrapping_add(1);
+    }
+
+    /// Active token override conflict diagnostics.
+    pub fn token_diagnostics(&self) -> &[crate::tokens::TokenDiagnostic] {
+        &self.token_diagnostics
+    }
+
+    /// Errors encountered while reading or parsing mod `ui/tokens.json` overlays.
+    pub fn token_errors(&self) -> &[String] {
+        &self.token_errors
+    }
+
+    /// Warnings emitted while validating mod UI tokens (such as missing mod fonts).
+    pub fn token_warnings(&self) -> &[String] {
+        &self.token_warnings
+    }
+
+    /// Monotonic generation bumped on profile or token reloads.
+    pub fn layout_generation(&self) -> u64 {
+        self.layout_generation
+    }
+
+    /// Whether an active mod declares `replaces` for `surface`.
+    pub fn replaces(&self, surface: Surface) -> bool {
+        self.replaced_surfaces
+            .get(&surface)
+            .is_some_and(|list| !list.is_empty())
+    }
+
+    /// Sets the list of active mods declaring `replaces` for `surface` in load
+    /// order, recording a layout conflict when more than one mod replaces the
+    /// same surface.
+    pub fn set_surface_replacers(&mut self, surface: Surface, replacers: &[String]) {
+        let was = self.replaces(surface);
+        let now = !replacers.is_empty();
+        if now {
+            self.replaced_surfaces.insert(surface, replacers.to_vec());
+        } else {
+            self.replaced_surfaces.remove(&surface);
+        }
+        if was != now {
+            self.layout_generation = self.layout_generation.wrapping_add(1);
+        }
+        if let Some((winner, earlier)) = replacers.split_last() {
+            for prev in earlier {
+                if prev != winner {
+                    self.record_layout_conflict(layout_files::LayoutConflict {
+                        layout: surface.layout_name().to_string(),
+                        tag: "*".to_string(),
+                        field: "replaces".to_string(),
+                        earlier_mod: prev.clone(),
+                        winner_mod: winner.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Whether an active mod declares `replaces = ["ui.hud"]`.
+    pub fn replaces_hud(&self) -> bool {
+        self.replaces(Surface::Hud)
+    }
+
+    /// Sets whether an active mod replaces the stock HUD with `ui/hud.toml`.
+    pub fn set_replaces_hud(&mut self, replaces: bool) {
+        if replaces {
+            if !self.replaces(Surface::Hud) {
+                self.replaced_surfaces
+                    .insert(Surface::Hud, vec!["<hud>".to_string()]);
+                self.layout_generation = self.layout_generation.wrapping_add(1);
+            }
+        } else if self.replaced_surfaces.remove(&Surface::Hud).is_some() {
+            self.layout_generation = self.layout_generation.wrapping_add(1);
+        }
+    }
+
+    /// Sets the list of active mods declaring `replaces = ["ui.hud"]` in load
+    /// order. Enables replacement HUD mode when non-empty and records a layout
+    /// conflict when more than one mod replaces the HUD.
+    pub fn set_hud_replacers(&mut self, replacers: &[String]) {
+        self.set_surface_replacers(Surface::Hud, replacers);
+    }
+
+    /// Active profile digest, if set via [`Self::set_profile`].
+    pub fn profile_digest(&self) -> Option<[u8; 32]> {
+        self.profile_digest
+    }
+
+    /// True when any sim or client-only profile state (overlays, custom tokens,
+    /// replaced surfaces, or a profile digest) is currently mounted on this asset
+    /// store.
+    pub fn has_active_profile(&self) -> bool {
+        self.profile_digest.is_some()
+            || !self.base.overlay_dirs.is_empty()
+            || self
+                .skin
+                .as_ref()
+                .is_some_and(|skin| !skin.resolver.overlay_dirs.is_empty())
+            || !self.replaced_surfaces.is_empty()
+            || !Arc::ptr_eq(&self.tokens, crate::tokens::UiTokens::embedded())
+    }
+
+    /// Snapshot of field-level mod layout conflicts encountered so far.
+    pub fn layout_conflicts(&self) -> Vec<layout_files::LayoutConflict> {
+        self.layout_conflicts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Snapshot of isolated mod layout errors encountered so far.
+    pub fn layout_errors(&self) -> Vec<layout_files::LayoutError> {
+        self.layout_errors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The screens moved to `game`'s layouts and art (`skin`), read with
     /// its resolver without a module (and its talk table).
     pub fn with_skin(mut self, game: Game, base: Resolver) -> GuiAssets {
+        let skin_resolver = base;
+        self.skin_overlay_stamp = Some(overlay_stamp(&skin_resolver));
         self.skin = Some(Skin {
             game,
-            code_page: code_page(base.talk.get().as_deref()),
-            tlk: base.talk.get(),
-            resolver: base,
+            code_page: code_page(skin_resolver.talk.get().as_deref()),
+            tlk: skin_resolver.talk.get(),
+            resolver: skin_resolver,
         });
+        if let Ok(mut f) = self.font_faults.lock() {
+            f.clear();
+        }
+        self.load_mod_tokens();
         self
+    }
+
+    /// Explicit profile reload entry point: updates campaign and
+    /// skin resolvers, rebuilds runtime `UiTokens`, drops cached textures and
+    /// tables, and bumps `layout_generation` whenever the active profile digest
+    /// or campaign game changes. Returns `true` when anything changed.
+    pub fn set_profile(
+        &mut self,
+        game: Game,
+        index: Arc<DirIndex>,
+        base: Resolver,
+        skin_base: Option<Resolver>,
+        profile_digest: Option<[u8; 32]>,
+    ) -> bool {
+        let new_base_stamp = overlay_stamp(&base);
+        let new_skin_stamp = skin_base.as_ref().map(overlay_stamp);
+        let skin_unchanged = match (&new_skin_stamp, &self.skin_overlay_stamp) {
+            (Some(new_s), Some(old_s)) => new_s == old_s,
+            (None, _) => true,
+            (Some(_), None) => false,
+        };
+        if game == self.game
+            && profile_digest == self.profile_digest
+            && new_base_stamp == self.base_overlay_stamp
+            && skin_unchanged
+        {
+            return false;
+        }
+        self.game = game;
+        self.profile_digest = profile_digest;
+        self.base_overlay_stamp = new_base_stamp;
+        self.index = index;
+        self.tlk = base.talk.get();
+        self.code_page = code_page(self.tlk.as_deref());
+        self.resolver = base.clone();
+        self.base = base;
+        if let Some(skin_resolver) = skin_base {
+            self.skin_overlay_stamp = new_skin_stamp;
+            let skin_game = self
+                .skin
+                .as_ref()
+                .map_or(Game::Kotor2, |existing| existing.game);
+            self.skin = Some(Skin {
+                game: skin_game,
+                code_page: code_page(skin_resolver.talk.get().as_deref()),
+                tlk: skin_resolver.talk.get(),
+                resolver: skin_resolver,
+            });
+        }
+        self.module = None;
+        self.items.clear();
+        self.item_owners = None;
+        self.creature_owners = None;
+        self.template_names.clear();
+        self.searched.clear();
+        self.portraits.clear();
+        self.names.clear();
+        self.fonts.clear();
+        self.scaled_fonts.clear();
+        for slot in &mut self.loaded {
+            *slot = None;
+        }
+        self.released = self.released.wrapping_add(1);
+        if let Ok(mut f) = self.font_faults.lock() {
+            f.clear();
+        }
+        if let Ok(mut c) = self.layout_conflicts.lock() {
+            c.clear();
+        }
+        if let Ok(mut e) = self.layout_errors.lock() {
+            e.clear();
+        }
+        if let Ok(mut w) = self.logged_warnings.lock() {
+            w.clear();
+        }
+        self.tables = asset_odyssey::tables::Tables::default();
+        self.load_mod_tokens();
+        self.layout_generation = self.layout_generation.wrapping_add(1);
+        true
     }
 
     /// The campaign the screens read moved to `game`'s install (its files
@@ -729,24 +1158,200 @@ impl GuiAssets {
         self.overrides
     }
 
-    /// `gui`, KOTOR's layout `name`, with kjk's override of it applied, if
-    /// overrides are on and `data/ui/layouts` has one.
-    fn override_layout(&self, name: &str, gui: &mut Gui) -> Result<(), String> {
-        let path = layout_files::override_path(name);
-        if !self.overrides || !path.is_file() {
-            return Ok(());
-        }
-        let tokens = layout_files::Tokens::read()?;
-        let file = layout_files::read(&path, &tokens)?;
-        let label = format!("{name}.toml");
-        layout_files::apply_override(gui, name, &label, &file, &tokens, &mut |part| {
-            self.skin_layout(part)
-        })?;
-        let layout_files::File::Override { controls, .. } = &file else {
-            return Ok(());
+    /// Collects all enabled mod `ui/<name>.toml` layers from the active
+    /// resolver's virtual overlay directories in ascending precedence.
+    fn mod_layout_layers(&self, name: &str) -> Vec<(String, std::path::PathBuf)> {
+        let rel = format!("ui/{}.toml", name.to_ascii_lowercase());
+        let mut out = Vec::new();
+        let overlays = if !self.base.overlay_dirs.is_empty() {
+            &self.base.overlay_dirs
+        } else if let Some(skin) = &self.skin {
+            &skin.resolver.overlay_dirs
+        } else {
+            return out;
         };
-        let written: Vec<&str> = controls.iter().map(|spec| spec.tag.as_str()).collect();
-        self.check_fonts(&label, gui, &tokens, Some(&written))
+        for (mod_id, index) in overlays {
+            if let Some(path) = index.get(&rel) {
+                out.push((mod_id.clone(), path.to_path_buf()));
+            }
+        }
+        out
+    }
+
+    /// Single load-time resolver that parses every enabled mod's
+    /// `ui/<name>.toml` once and partitions them by parsed file kind
+    /// (`File::Standalone` surface replacements vs. `File::Override` stock
+    /// layout overlays). Both [`Self::mod_standalone_layout`] and
+    /// [`Self::override_layout`] consume this classification so standalone
+    /// replacements never produce spurious override errors and override mods
+    /// never shadow standalone replacements.
+    fn resolve_mod_layout_layers(
+        &self,
+        name: &str,
+        tokens: &layout_files::Tokens,
+    ) -> ResolvedModLayoutLayers {
+        let layout_key = name.to_ascii_lowercase();
+        let layers = self.mod_layout_layers(name);
+        let mut standalone = Vec::new();
+        let mut overrides = Vec::new();
+        let mut last_error = None;
+        for (mod_id, path) in layers {
+            let label = format!("{mod_id}/ui/{layout_key}.toml");
+            match std::fs::read_to_string(&path)
+                .map_err(|err| format!("{label}: {err}"))
+                .and_then(|text| layout_files::parse(&label, &text, tokens))
+            {
+                Ok(file @ layout_files::File::Standalone { .. }) => {
+                    standalone.push((mod_id, label, file));
+                    last_error = None;
+                }
+                Ok(file @ layout_files::File::Override { .. }) => {
+                    overrides.push((mod_id, label, file));
+                }
+                Err(message) => {
+                    self.record_layout_error(layout_files::LayoutError {
+                        mod_id,
+                        file: label,
+                        control: None,
+                        message: message.clone(),
+                    });
+                    last_error = Some(message);
+                }
+            }
+        }
+        (standalone, overrides, last_error)
+    }
+
+    /// Loads a standalone mod layout `ui/<name>.toml` (for example `ui/hud.toml`
+    /// when a mod declares `replaces = ["ui.hud"]`), returning `None` if no
+    /// enabled mod provides a standalone layout for `name`. Any read, parse, or
+    /// build failure is recorded in [`Self::layout_errors`] and logged once
+    /// with the mod ID and file.
+    pub fn mod_standalone_layout(&self, name: &str) -> Result<Option<Gui>, String> {
+        let tokens = self.tokens.as_layout_tokens();
+        let (standalone, _overrides, last_error) = self.resolve_mod_layout_layers(name, &tokens);
+        let Some((mod_id, label, file)) = standalone.last() else {
+            return match last_error {
+                Some(message) => Err(message),
+                None => Ok(None),
+            };
+        };
+        let layout_key = name.to_ascii_lowercase();
+        for (earlier_mod, _, _) in &standalone[..standalone.len() - 1] {
+            if earlier_mod != mod_id {
+                self.record_layout_conflict(layout_files::LayoutConflict {
+                    layout: layout_key.clone(),
+                    tag: "*".to_string(),
+                    field: "standalone".to_string(),
+                    earlier_mod: earlier_mod.clone(),
+                    winner_mod: mod_id.clone(),
+                });
+            }
+        }
+        if let Some(surface) = Surface::from_layout_name(name)
+            && !self
+                .replaced_surfaces
+                .get(&surface)
+                .is_some_and(|mods| mods.iter().any(|m| m == mod_id))
+        {
+            self.warn_once(&format!(
+                "mod `{mod_id}` provides standalone `{label}` without declaring `replaces = [\"{}\"]` in mod.toml",
+                surface.as_str()
+            ));
+        }
+        match layout_files::standalone_gui(label, file, &tokens, &mut |part| self.skin_layout(part))
+        {
+            Ok(gui) => Ok(Some(gui)),
+            Err(message) => {
+                self.record_layout_error(layout_files::LayoutError {
+                    mod_id: mod_id.clone(),
+                    file: label.clone(),
+                    control: None,
+                    message: message.clone(),
+                });
+                Err(message)
+            }
+        }
+    }
+
+    pub(crate) fn record_layout_conflict(&self, conflict: layout_files::LayoutConflict) {
+        self.warn_once(&format!(
+            "mod UI layout conflict on `{}` control `{}` field `{}`: {}/ui/{}.toml overrides {}/ui/{}.toml",
+            conflict.layout,
+            conflict.tag,
+            conflict.field,
+            conflict.winner_mod,
+            conflict.layout,
+            conflict.earlier_mod,
+            conflict.layout
+        ));
+        if let Ok(mut list) = self.layout_conflicts.lock()
+            && !list.contains(&conflict)
+        {
+            list.push(conflict);
+        }
+    }
+
+    pub(crate) fn record_layout_error(&self, error: layout_files::LayoutError) {
+        self.warn_once(&format!(
+            "mod `{}` UI layout `{}` error: {}",
+            error.mod_id, error.file, error.message
+        ));
+        if let Ok(mut list) = self.layout_errors.lock()
+            && !list.contains(&error)
+        {
+            list.push(error);
+        }
+    }
+
+    /// `gui`, KOTOR's layout `name`, with kjk's first-party override (when
+    /// `self.overrides` is on) and any enabled mod `ui/<name>.toml` layers
+    /// applied unconditionally.
+    fn override_layout(&self, name: &str, gui: &mut Gui) -> Result<(), String> {
+        let tokens = self.tokens.as_layout_tokens();
+        if self.overrides {
+            let path = layout_files::override_path(name);
+            let label = format!("{name}.toml");
+            let file = if path.is_file() {
+                Some(layout_files::read(&path, &tokens)?)
+            } else if let Some(src) = layout_files::embedded_layout(name) {
+                Some(layout_files::parse(&label, src, &tokens)?)
+            } else {
+                None
+            };
+            if let Some(file) = file {
+                layout_files::apply_override(gui, name, &label, &file, &tokens, &mut |part| {
+                    self.skin_layout(part)
+                })?;
+                if let layout_files::File::Override { controls, .. } = &file {
+                    let written: Vec<&str> =
+                        controls.iter().map(|spec| spec.tag.as_str()).collect();
+                    self.check_fonts(&label, gui, &tokens, Some(&written))?;
+                }
+            }
+        }
+        // Enabled mod `ui/<name>.toml` override layers apply unconditionally,
+        // regardless of `ui.layout_overrides`, with per-layer error isolation
+        // and field-level conflict diagnostics. Standalone surface replacements
+        // (`layout = "..."`) are skipped cleanly by the shared resolver.
+        let (_standalone, overrides, _last_error) = self.resolve_mod_layout_layers(name, &tokens);
+        if !overrides.is_empty() {
+            let refs: Vec<(&str, &str, &layout_files::File)> = overrides
+                .iter()
+                .map(|(id, label, file)| (id.as_str(), label.as_str(), file))
+                .collect();
+            let (conflicts, errors) =
+                layout_files::apply_parsed_mod_layers(gui, name, &refs, &tokens, &mut |part| {
+                    self.skin_layout(part)
+                });
+            for conflict in conflicts {
+                self.record_layout_conflict(conflict);
+            }
+            for error in errors {
+                self.record_layout_error(error);
+            }
+        }
+        Ok(())
     }
 
     /// Every font that the design tokens and `gui`'s controls name draws
@@ -790,7 +1395,7 @@ impl GuiAssets {
         &self,
         (label, text): (String, String),
     ) -> Result<(Gui, Option<layout_files::Dock>), String> {
-        let tokens = layout_files::Tokens::read()?;
+        let tokens = self.tokens.as_layout_tokens();
         let file = layout_files::parse(&label, &text, &tokens)?;
         let gui = layout_files::standalone_gui(&label, &file, &tokens, &mut |part| {
             self.skin_layout(part)
@@ -1919,6 +2524,10 @@ impl Assets for GuiAssets {
 }
 
 impl Textures for GuiAssets {
+    fn tokens(&self) -> &crate::tokens::UiTokens {
+        &self.tokens
+    }
+
     fn scene(&mut self, view: &SceneView) -> Option<TextureId> {
         let at = match self.scenes.iter().position(|known| known == view) {
             Some(at) => at,

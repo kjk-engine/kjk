@@ -843,6 +843,7 @@ fn host_credentials() -> Credentials {
         }],
         name: "host".to_string(),
         reconnect: None,
+        client_mods: crate::wire::ClientModsSummary::default(),
     }
 }
 
@@ -1528,6 +1529,7 @@ pub fn handshake() -> Probes {
         name: "n".repeat(MAX_TEXT),
         reconnect: Some(u64::MAX),
         games: (0..MAX_GAMES).map(game).collect(),
+        client_mods: crate::wire::ClientModsSummary::default(),
     };
     let trimmed = Credentials {
         games: vec![GameFingerprint {
@@ -1602,6 +1604,7 @@ fn variant(refusal: &Refusal) -> &'static str {
         Refusal::Password { .. } => "password",
         Refusal::InUse => "in use",
         Refusal::Stances { .. } => "stances",
+        Refusal::ClientMods { .. } => "client mods",
     }
 }
 

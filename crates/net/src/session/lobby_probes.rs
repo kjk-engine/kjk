@@ -27,6 +27,7 @@ fn credentials(name: &str, build: &str) -> Credentials {
         games: Vec::new(),
         name: name.to_string(),
         reconnect: None,
+        client_mods: crate::wire::ClientModsSummary::default(),
     }
 }
 

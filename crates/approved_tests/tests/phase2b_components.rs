@@ -455,9 +455,11 @@ fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
         .set(1, e0, b"host-only-secret".to_vec());
 
     // SaberMove evaluation sees synced (0) and never sees authority_only (1).
+    let unlocks = sim::combat::saber::styles::StyleUnlocks::new();
     let site = sim::hooks::MoveSite {
         hooks: &world.hooks().saber_move,
         styles: &[],
+        unlocks: &unlocks,
         input_ranges: &[],
         components: Some(world.mod_components()),
     };

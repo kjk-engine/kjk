@@ -15,6 +15,10 @@
 //! TPC rows are stored bottom to top, like an uncompressed TGA without its
 //! top-left flag, for DXT and raw data alike.
 
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
+
 use crate::txi::Txi;
 use crate::{FormatError, dxt};
 
@@ -97,7 +101,154 @@ pub fn texture_txi(
         return Some(texture.txi.clone());
     }
     let tpc = read(crate::ResType::TPC)?;
-    Some(Texture::parse_tpc(&tpc).ok()?.txi)
+    parse_tpc_txi(&tpc).ok()
+}
+
+struct TpcHeader {
+    format: PixelFormat,
+    width: usize,
+    height: usize,
+    cube: bool,
+    layer_count: usize,
+    mips: usize,
+    first_size: usize,
+    compressed: bool,
+    pixel_bytes: u64,
+    txi_offset: u64,
+    header_key: f32,
+}
+
+fn parse_tpc_header(bytes: &[u8]) -> Result<TpcHeader, FormatError> {
+    if bytes.len() < TPC_HEADER {
+        return Err(FormatError::Truncated {
+            format: TPC,
+            needed: TPC_HEADER,
+            len: bytes.len(),
+        });
+    }
+    let u16_at = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+    let first_size = u32::from_le_bytes(bytes[0..4].try_into().expect("4 bytes")) as usize;
+    let compressed = first_size != 0;
+    let width = u16_at(8);
+    let raw_height = u16_at(10);
+    let encoding = bytes[12];
+    let mips = usize::from(bytes[13]).max(1);
+    let format = match (compressed, encoding) {
+        (false, 1) => PixelFormat::Grey8,
+        (false, 2) => PixelFormat::Rgb8,
+        (false, 4) => PixelFormat::Rgba8,
+        (true, 2) => PixelFormat::Dxt1,
+        (true, 4) => PixelFormat::Dxt5,
+        (false, 0x0c) => return Err(unsupported(TPC, "swizzled BGRA (Xbox) encoding".into())),
+        (compressed, other) => {
+            return Err(unsupported(
+                TPC,
+                format!("encoding {other} (compressed: {compressed})"),
+            ));
+        }
+    };
+    if width == 0 || raw_height == 0 {
+        return Err(unsupported(TPC, format!("{width}x{raw_height} image")));
+    }
+    let cube = raw_height == width * 6;
+    let layer_count = if cube { 6 } else { 1 };
+    let height = if cube { width } else { raw_height };
+
+    let mut chain_bytes = 0u64;
+    for level in 0..mips {
+        let (lw, lh) = ((width >> level).max(1), (height >> level).max(1));
+        let size = if level == 0 && compressed {
+            first_size as u64
+        } else {
+            format.size(lw, lh) as u64
+        };
+        chain_bytes = chain_bytes.saturating_add(size);
+    }
+    let pixel_bytes = chain_bytes.saturating_mul(layer_count as u64);
+    let txi_offset = (TPC_HEADER as u64).saturating_add(pixel_bytes);
+    let header_key = f32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes"));
+
+    Ok(TpcHeader {
+        format,
+        width,
+        height,
+        cube,
+        layer_count,
+        mips,
+        first_size,
+        compressed,
+        pixel_bytes,
+        txi_offset,
+        header_key,
+    })
+}
+
+/// Parses only the trailing TXI metadata from an in-memory TPC byte slice
+/// without copying or allocating pixel mip data.
+pub fn parse_tpc_txi(bytes: &[u8]) -> Result<Txi, FormatError> {
+    let header = parse_tpc_header(bytes)?;
+    let txi_at = header.txi_offset.min(bytes.len() as u64) as usize;
+    Ok(Txi::parse(&bytes[txi_at..]))
+}
+
+/// Reads only the 128-byte TPC header and the trailing TXI text from a seekable
+/// byte range (`base_offset..base_offset + len`), skipping all pixel data.
+/// Returns `Ok(None)` when the header is truncated or invalid.
+pub fn read_tpc_txi_at<R: Read + Seek>(
+    reader: &mut R,
+    base_offset: u64,
+    len: u64,
+) -> io::Result<Option<Txi>> {
+    if len < TPC_HEADER as u64 {
+        return Ok(None);
+    }
+    reader.seek(SeekFrom::Start(base_offset))?;
+    let mut header_bytes = [0u8; TPC_HEADER];
+    reader.read_exact(&mut header_bytes)?;
+    let Ok(header) = parse_tpc_header(&header_bytes) else {
+        return Ok(None);
+    };
+    if header.txi_offset >= len {
+        return Ok(Some(Txi::default()));
+    }
+    let txi_len = (len - header.txi_offset) as usize;
+    reader.seek(SeekFrom::Start(base_offset + header.txi_offset))?;
+    let mut buf = vec![0u8; txi_len];
+    reader.read_exact(&mut buf)?;
+    Ok(Some(Txi::parse(&buf)))
+}
+
+/// Reads only the 128-byte TPC header and trailing TXI text from a seekable
+/// stream of length `len`, skipping all pixel data.
+pub fn read_tpc_txi<R: Read + Seek>(reader: &mut R, len: u64) -> io::Result<Option<Txi>> {
+    read_tpc_txi_at(reader, 0, len)
+}
+
+/// Whether raw file bytes of `restype` set `blending additive` in a loose
+/// `.txi` or a `.tpc`'s trailing TXI header.
+pub fn file_sets_additive_blending(restype: crate::ResType, bytes: &[u8]) -> bool {
+    match restype {
+        crate::ResType::TXI => Txi::parse(bytes).is_additive(),
+        crate::ResType::TPC => parse_tpc_txi(bytes).is_ok_and(|txi| txi.is_additive()),
+        _ => false,
+    }
+}
+
+/// Whether the file at `path` sets `blending additive`, reading only the
+/// 128-byte header and trailing TXI text for `.tpc` files.
+pub fn path_sets_additive_blending(restype: crate::ResType, path: &Path) -> io::Result<bool> {
+    match restype {
+        crate::ResType::TXI => {
+            let bytes = std::fs::read(path)?;
+            Ok(Txi::parse(&bytes).is_additive())
+        }
+        crate::ResType::TPC => {
+            let mut file = File::open(path)?;
+            let len = file.metadata()?.len();
+            Ok(read_tpc_txi(&mut file, len)?.is_some_and(|txi| txi.is_additive()))
+        }
+        _ => Ok(false),
+    }
 }
 
 fn unsupported(format: &'static str, what: String) -> FormatError {
@@ -221,57 +372,17 @@ impl Texture {
     }
 
     fn tpc(bytes: &[u8], flip_book: bool, loose: Option<&Txi>) -> Result<Texture, FormatError> {
-        if bytes.len() < TPC_HEADER {
-            return Err(FormatError::Truncated {
-                format: TPC,
-                needed: TPC_HEADER,
-                len: bytes.len(),
-            });
-        }
-        let u16_at = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
-        let first_size = u32::from_le_bytes(bytes[0..4].try_into().expect("4 bytes")) as usize;
-        let compressed = first_size != 0;
-        let mut width = u16_at(8);
-        let mut height = u16_at(10);
-        let encoding = bytes[12];
-        let mips = usize::from(bytes[13]).max(1);
-        let format = match (compressed, encoding) {
-            (false, 1) => PixelFormat::Grey8,
-            (false, 2) => PixelFormat::Rgb8,
-            (false, 4) => PixelFormat::Rgba8,
-            (true, 2) => PixelFormat::Dxt1,
-            (true, 4) => PixelFormat::Dxt5,
-            (false, 0x0c) => return Err(unsupported(TPC, "swizzled BGRA (Xbox) encoding".into())),
-            (compressed, other) => {
-                return Err(unsupported(
-                    TPC,
-                    format!("encoding {other} (compressed: {compressed})"),
-                ));
-            }
-        };
-        if width == 0 || height == 0 {
-            return Err(unsupported(TPC, format!("{width}x{height} image")));
-        }
-        let cube = height == width * 6;
-        let mut layer_count = if cube { 6 } else { 1 };
-        if cube {
-            height = width;
-        }
-
-        // The TXI starts after the whole claimed pixel data.
-        let chain = |w: usize, h: usize, first: Option<usize>| -> usize {
-            (0..mips)
-                .map(|level| {
-                    let (lw, lh) = ((w >> level).max(1), (h >> level).max(1));
-                    match (level, first) {
-                        (0, Some(size)) => size,
-                        _ => format.size(lw, lh),
-                    }
-                })
-                .sum()
-        };
-        let pixel_bytes = chain(width, height, compressed.then_some(first_size)) * layer_count;
-        let txi_at = (TPC_HEADER + pixel_bytes).min(bytes.len());
+        let header = parse_tpc_header(bytes)?;
+        let format = header.format;
+        let mut width = header.width;
+        let mut height = header.height;
+        let cube = header.cube;
+        let mut layer_count = header.layer_count;
+        let mips = header.mips;
+        let first_size = header.first_size;
+        let compressed = header.compressed;
+        let pixel_bytes = usize::try_from(header.pixel_bytes).unwrap_or(usize::MAX);
+        let txi_at = header.txi_offset.min(bytes.len() as u64) as usize;
         let txi = Txi::parse(&bytes[txi_at..]);
 
         let mut first = compressed.then_some(first_size);
@@ -380,7 +491,7 @@ impl Texture {
             missing_mips,
             declared_size,
             mips_stored: true,
-            header_key: Some(f32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes"))),
+            header_key: Some(header.header_key),
         })
     }
 

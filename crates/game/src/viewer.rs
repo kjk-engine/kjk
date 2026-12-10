@@ -2992,7 +2992,11 @@ impl Source for ResolverSource<'_> {
     }
 
     fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
-        self.0.saber_style_rows()
+        self.0
+            .saber_styles()
+            .iter()
+            .map(crate::modules::saber_style_row)
+            .collect()
     }
 
     fn exists(&self, resref: &str, restype: ResType) -> bool {

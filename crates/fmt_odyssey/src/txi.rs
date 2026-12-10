@@ -77,4 +77,12 @@ impl Txi {
     pub fn cycle_frames(&self) -> Option<(u32, u32)> {
         self.cycle().map(|(x, y, _)| (x, y))
     }
+
+    /// Whether this TXI sets `blending additive` (case-sensitive as xoreos and
+    /// `collision_odyssey` match it). Additive meshes are skipped during solid
+    /// room collision construction, so flipping this flag affects simulation.
+    pub fn is_additive(&self) -> bool {
+        self.get("blending")
+            .is_some_and(|values| values.join(" ") == "additive")
+    }
 }

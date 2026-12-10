@@ -597,10 +597,15 @@ pub fn lunge_or_spin(mv: Move) -> bool {
     )
 }
 
-/// A heavy style's blow (JA's strong; the spec's Desann's too, which KOTOR
-/// has not).
+/// A heavy style's blow for fatigued parries (Strong and Desann; `docs/SABER-RULES.md` 4.3).
 pub fn heavy(style: Style) -> bool {
-    style == Style::Strong
+    style.spec().heavy_parry
+}
+
+/// Whether blocked blows from `style` deal heavy hilt wear (Strong, Desann and
+/// Tavion; `docs/SABER-RULES.md` 7.5).
+pub fn heavy_wear(style: Style) -> bool {
+    style.spec().heavy_wear
 }
 
 /// How long the perfect window stays open at the duel's difficulty, before
@@ -808,11 +813,8 @@ pub fn swing_speed(style: Option<Style>) -> f32 {
 pub fn swing_speed_with_rules(style: Option<Style>, book: &rules::RuleBook) -> f32 {
     let s = &book.duel.speed.styles;
     match style {
-        Some(Style::Fast) => s[0],
-        Some(Style::Medium) | None => s[1],
-        Some(Style::Strong) => s[2],
-        Some(Style::Dual) => s[3],
-        Some(Style::Staff) => s[4],
+        Some(style) => s[style.spec().duel_speed_idx],
+        None => s[1],
     }
 }
 

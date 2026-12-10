@@ -608,7 +608,8 @@ pub fn specials(style: Option<Style>) -> &'static [Special] {
     match style {
         Some(Style::Fast) => &[Special::Lunge, Special::Kata],
         Some(Style::Medium) => &[Special::Kata, Special::FlipSlash, Special::Leap],
-        Some(Style::Strong) => &[Special::Kata, Special::Leap],
+        Some(Style::Strong | Style::Desann) => &[Special::Kata, Special::Leap],
+        Some(Style::Tavion) => &[Special::Spin, Special::Kata],
         Some(Style::Dual) => &[Special::Kata, Special::JumpAttack, Special::Spin],
         Some(Style::Staff) => &[Special::Kata, Special::JumpAttack, Special::Spin],
         None => &[],

@@ -174,7 +174,7 @@ fn inside(rect: [f32; 4], within: [f32; 4]) -> bool {
 /// words is a check box, its mark half the box tall at its left.
 pub(super) fn toggle_pictures() -> Vec<Check> {
     let mut fake = Fake::new();
-    let mut painter = Painter::new(&mut fake, Palette::K1);
+    let mut painter = Painter::new(&mut fake, Palette::k1());
     let picture = |words: &[u8]| Control {
         kind: Kind::CheckBox,
         border: Some(Border {
@@ -206,7 +206,7 @@ pub(super) fn toggle_pictures() -> Vec<Check> {
 
 pub(super) fn all() -> Vec<Check> {
     let mut fake = Fake::new();
-    let mut painter = Painter::new(&mut fake, Palette::K1);
+    let mut painter = Painter::new(&mut fake, Palette::k1());
     let mut nine = DrawList::default();
     painter.border(&frame("c"), [0.0, 0.0, 100.0, 50.0], [1.0; 4], &mut nine);
     let mut aligned = Vec::new();
@@ -401,7 +401,9 @@ pub(super) fn all() -> Vec<Check> {
                 .iter()
                 .find(|quad| quad.texture == TextureId(99));
             match glyph {
-                Some(quad) if quad.color[..3] == Palette::K1.hilight => Ok("hilight colour".into()),
+                Some(quad) if quad.color[..3] == Palette::k1().hilight => {
+                    Ok("hilight colour".into())
+                }
                 other => Err(format!("{other:?}")),
             }
         }),
@@ -486,7 +488,7 @@ pub(super) fn whole_lines() -> Vec<Check> {
         spacing_r: 1.0,
         spacing_b: 2.0,
     });
-    let mut painter = Painter::new(&mut fake, Palette::K1);
+    let mut painter = Painter::new(&mut fake, Palette::k1());
     let mut list = button("LB_DESC", [0, 0, 100, 50], b"");
     list.kind = Kind::ListBox;
     list.proto = Some(Box::new(Control {

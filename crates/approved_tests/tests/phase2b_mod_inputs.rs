@@ -271,6 +271,7 @@ fn mod_action_wire_dispatch_and_pause_rules() {
     // Mod A has bit 16 set (local bit 0 = 1), Mod B has bit 19 set (local bit 1 = 2).
     let extra = (1u64 << 16) | (1u64 << 19);
     let mut state = sim::script::State::default();
+    let mut comps = sim::components::ModComponentTables::default();
     sim::hooks::run_mod_action(
         &hooks,
         0,
@@ -280,6 +281,7 @@ fn mod_action_wire_dispatch_and_pause_rules() {
         None,
         extra,
         &mut state,
+        &mut comps,
         1000,
     );
     assert_eq!(
@@ -297,6 +299,7 @@ fn mod_action_wire_dispatch_and_pause_rules() {
         None,
         extra,
         &mut state,
+        &mut comps,
         1000,
     );
     assert_eq!(
@@ -560,9 +563,11 @@ mod wasm_tests {
             .expect("insert 1");
 
         // Only mod 0's bit (bit 16) held -> only mod 0 fires (1500, not 1500*1.5=2000).
+        let unlocks = sim::combat::saber::styles::StyleUnlocks::new();
         let site = MoveSite {
             hooks: &hooks.saber_move,
             styles: &[],
+            unlocks: &unlocks,
             input_ranges: &hooks.input_ranges,
             components: None,
         };

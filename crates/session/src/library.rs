@@ -623,40 +623,54 @@ pub fn mod_power_shapes(source: &dyn Source) -> sim::combat::force::Shapes {
 /// (`crate::mod_hooks`), then its place among that mod's styles. A style
 /// whose base style the engine does not know is left out, and `kjk mod
 /// check` reports it.
-fn saber_styles(source: &dyn Source) -> sim::combat::saber::styles::ModStyles {
+fn saber_styles(
+    source: &dyn Source,
+    feat_labels: &[(u16, String)],
+) -> sim::combat::saber::styles::ModStyles {
     use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
     let declared = source.saber_styles();
     let mut styles = Vec::new();
-    for (id, base, skeleton, [damage, swing, block], player, templates, tags, (_, mod_index)) in
-        &declared
-    {
-        let mod_index = *mod_index as usize;
+    for row in &declared {
+        let mod_index = row.load_index;
         let entry = styles
             .iter()
-            .filter(|style: &&ModStyle| style.key.mod_index == mod_index as u32)
+            .filter(|style: &&ModStyle| style.key.mod_index == mod_index)
             .count();
-        let Some(base) = sim::combat::saber::Style::named(base) else {
+        let Some(base) = sim::combat::saber::Style::named(&row.base) else {
             continue;
         };
+        let unlock_feat_rows: Vec<u16> = row
+            .unlock_feats
+            .iter()
+            .filter_map(|wanted| {
+                feat_labels
+                    .iter()
+                    .find(|(_, label)| label.eq_ignore_ascii_case(wanted))
+                    .map(|(idx, _)| *idx)
+            })
+            .collect();
         styles.push(ModStyle {
-            id: id.clone(),
+            id: row.id.clone(),
             base,
-            skeleton: skeleton.clone(),
+            skeleton: row.skeleton.clone(),
             moves: sim::hooks::MoveMod {
-                damage_permille: *damage,
-                swing_time_permille: *swing,
-                block_cost_permille: *block,
+                damage_permille: row.moves[0],
+                swing_time_permille: row.moves[1],
+                block_cost_permille: row.moves[2],
             },
             who: Who {
-                player: *player,
-                templates: templates.clone(),
-                tags: tags.clone(),
+                player: row.player,
+                templates: row.templates.clone(),
+                tags: row.tags.clone(),
             },
             key: sim::hooks::HookKey {
                 priority: 0,
-                mod_index: mod_index as u32,
+                mod_index,
                 entry: entry as u32,
             },
+            unlock_feat_rows,
+            display_name: row.display_name.clone(),
+            hud_color: row.hud_color,
         });
     }
     ModStyles::of(styles)
@@ -854,7 +868,7 @@ pub(crate) fn script_library(
         static_lib.feat_labels.clone(),
     )
     .with_shapes(power_shapes(source, &static_lib.spell_labels))
-    .with_styles(saber_styles(source))
+    .with_styles(saber_styles(source, &static_lib.feat_labels))
     .with_lent_icons(static_lib.lent_icons.clone(), lent_scripts)
     .with_dialogues(gathered.dialogues, voices)
     .with_camera_clips(clips)

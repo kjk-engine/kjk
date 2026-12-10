@@ -39,10 +39,10 @@ pub(super) fn all() -> Vec<Check> {
         ],
     );
     let mut marked = DrawList::default();
-    let mut painter = Brush::new(Palette::K1, 1.0, true).painter(&mut fake, Source::Campaign);
+    let mut painter = Brush::new(Palette::k1(), 1.0, true).painter(&mut fake, Source::Campaign);
     painter.layout(&gui, &|_| ControlState::default(), &mut marked);
     let mut plain = DrawList::default();
-    let mut painter = Painter::new(&mut fake, Palette::K1);
+    let mut painter = Painter::new(&mut fake, Palette::k1());
     painter.layout(&gui, &|_| ControlState::default(), &mut plain);
 
     let mut a = button("BTN_A", [0, 0, 50, 30], b"");
@@ -222,6 +222,7 @@ fn raster_threads(marked: &DrawList, gui: &Gui) -> Result<String, String> {
     let render = Render::unstacked(
         &pictures,
         vec![crate::over_play::Shown {
+            role: crate::over_play::LayerRole::Screen,
             screen: "probe".into(),
             layout: "probe".into(),
             list,

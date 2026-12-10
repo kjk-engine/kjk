@@ -336,11 +336,11 @@ pub(super) fn ready_grenades(
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
     (module, clock): (Res<Module>, Res<Clock>),
-    (inputs, grenade_keys, hooks, mod_components): (
+    (inputs, grenade_keys, hooks, mut mod_components): (
         Res<Inputs>,
         Res<GrenadeHolsterKeys>,
         Res<crate::hooks::Hooks>,
-        Res<crate::components::ModComponentTables>,
+        ResMut<crate::components::ModComponentTables>,
     ),
     level: Res<Static>,
     (mut bumped, mut sent, mut move_meter): (
@@ -1060,7 +1060,64 @@ pub(super) fn move_actors(
             && command.forward == 0
             && command.right == 0
             && command.up == 0;
-        let kit = Kit::of_with_rules(&sheet_of(sheet, object), rulebook);
+        let actor_sheet = sheet_of(sheet, object);
+        let kit = Kit::of_with_styles(&actor_sheet, rulebook, level.0.style_unlocks());
+        let motion_out = if !hooks.motion.is_empty() && fighting.0.alive() && kotor.is_none() {
+            use crate::hooks::motion_cc_flags;
+            let mut cc_flags = 0u16;
+            if fighting.0.force.stunned(clock.time_ms) {
+                cc_flags |= motion_cc_flags::STUNNED;
+            }
+            if fighting.0.saber.floored() {
+                cc_flags |= motion_cc_flags::FLOORED;
+            }
+            if fighting.0.force.gripped_by.is_some() {
+                cc_flags |= motion_cc_flags::GRIPPED;
+            }
+            if restricted || held {
+                cc_flags |= motion_cc_flags::RESTRICTED;
+            }
+            let ps_ref = &player.0;
+            let ground_normal = || {
+                if ps_ref.ground.is_none() {
+                    return [0.0; 3];
+                }
+                level.0.with(states.as_deref(), |world| {
+                    let from = scale(ps_ref.origin, UNIT);
+                    let to = [from[0], from[1], from[2] - 0.25 * UNIT];
+                    let half = rulebook.movement.body.half_width * UNIT;
+                    let extents = Extents {
+                        mins: [-half, -half, rulebook.movement.body.sole_z * UNIT],
+                        maxs: [half, half, ps_ref.maxs_z * UNIT],
+                    };
+                    let trace =
+                        world.trace(from, to, &extents, Contents::SOLID | Contents::PLAYER_CLIP);
+                    if trace.fraction < 1.0 && !trace.all_solid {
+                        trace.plane.normal
+                    } else {
+                        [0.0, 0.0, 1.0]
+                    }
+                })
+            };
+            crate::hooks::run_motion_hooks(
+                &hooks,
+                id.0,
+                seat.is_some(),
+                clock.reason == StepReason::Predict,
+                clock.time_ms,
+                clock.msec,
+                ps_ref,
+                &command,
+                &actor_sheet.feats,
+                fighting.0.fp,
+                i32::from(actor_sheet.max_fp) * 100,
+                cc_flags,
+                ground_normal,
+                &mut mod_components,
+            )
+        } else {
+            None
+        };
         let mut rolls = SimRng::new(clock.tick, u64::from(id.0.0));
         let enemy = fighting
             .0
@@ -1093,9 +1150,11 @@ pub(super) fn move_actors(
             moves: crate::hooks::MoveSite {
                 hooks: &hooks.saber_move,
                 styles: level.0.styles(),
+                unlocks: level.0.style_unlocks(),
                 input_ranges: &hooks.input_ranges,
                 components: Some(&mod_components),
             },
+            motion_out,
         };
         // A made box it stands in (made where it stood) holds it not: it
         // walks out of it.

@@ -1,0 +1,26 @@
+override = "mipc28x6"
+
+[[control]]
+tag = "PB_SITH_BLEED"
+kind = "progress"
+left = 300
+top = 48
+width = 200
+height = 14
+color = "color.sith-bleed.crimson"
+bind_progress = "mod:sith-bleed-hud:ratio"
+bind_visible = "mod:sith-bleed-hud:active"
+bind_color = "mod:sith-bleed-hud:color"
+
+[[control]]
+tag = "LBL_SITH_BLEED"
+kind = "label"
+left = 300
+top = 28
+width = 200
+height = 18
+font = "font.small"
+align = "centre middle"
+text_color = "color.sith-bleed.crimson-glow"
+bind_text = "mod:sith-bleed-hud:label"
+bind_visible = "mod:sith-bleed-hud:active"

@@ -38,7 +38,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use net::handshake::{Credentials, GameFingerprint, JoinKey};
+use net::handshake::{ClientModsSummary, Credentials, GameFingerprint, JoinKey};
 use net::io::{Loopback, Socket};
 use net::link::Config;
 use net::netem::Netem;
@@ -210,17 +210,20 @@ pub struct Solo {
     screens: Vec<sim::notice::Screen>,
     sounds: Vec<sim::notice::Sound>,
     explosions: Vec<sim::notice::Explosion>,
+    mod_notices: Vec<crate::view_mods::ModNoticeBatch>,
     /// The socket's receive buffer, as the OS gave it.
     recv_buffer: Option<usize>,
 }
 
 /// What a host listens with: its socket (or the co-op lobby already
-/// listening on one), the build and data every player must match, and the
-/// join password's key, if it has one.
+/// listening on one), the build and data every player must match, the
+/// join password's key if it has one, and whether client-only mods are
+/// allowed.
 pub struct Listen {
     pub socket: Listening,
     pub credentials: Credentials,
     pub join_key: Option<JoinKey>,
+    pub allow_client_mods: bool,
 }
 
 /// Where a host's players come in: a socket nobody listens on yet, or the
@@ -260,9 +263,20 @@ impl OpenNet {
         credentials: Credentials,
         join_key: Option<JoinKey>,
     ) -> Result<OpenNet, String> {
+        Self::open_with_policy(socket, seats, credentials, join_key, true)
+    }
+
+    /// Like [`Self::open`], enforcing `allow_client_mods` during lobby handshakes.
+    pub fn open_with_policy(
+        socket: Netem<Socket>,
+        seats: u8,
+        credentials: Credentials,
+        join_key: Option<JoinKey>,
+        allow_client_mods: bool,
+    ) -> Result<OpenNet, String> {
         let (host_end, client_end) = Loopback::pair(clock());
         let config = server_config(seats, TickRate::default(), true, join_key, credentials);
-        let mut server = Server::lobby(config);
+        let mut server = Server::lobby(config).with_allow_client_mods(allow_client_mods);
         server.in_process(host_end.remote());
         let address = socket.inner().udp_end().and_then(|udp| udp.address());
         let recv_buffer = socket.inner().recv_buffer();
@@ -378,6 +392,17 @@ pub fn credentials_with_rules(
     games: Vec<GameFingerprint>,
     book: &rules::RuleBook,
 ) -> Credentials {
+    credentials_with_rules_and_client_mods(name, games, book, &[])
+}
+
+/// [`credentials_with_rules`] summarizing the active client-only mod IDs as a
+/// fixed-size count and digest for handshake policy enforcement.
+pub fn credentials_with_rules_and_client_mods(
+    name: &str,
+    games: Vec<GameFingerprint>,
+    book: &rules::RuleBook,
+    client_mods: &[String],
+) -> Credentials {
     Credentials {
         build: format!(
             "{} rules {:016x}",
@@ -387,6 +412,7 @@ pub fn credentials_with_rules(
         games,
         name: name.to_string(),
         reconnect: None,
+        client_mods: ClientModsSummary::from_ids(client_mods),
     }
 }
 
@@ -462,12 +488,18 @@ impl Solo {
         folder: &Path,
         rules: Arc<rules::RuleBook>,
     ) -> Result<Solo, String> {
-        let (socket, credentials, join_key) = match listen {
-            Some(listen) => (Some(listen.socket), listen.credentials, listen.join_key),
+        let (socket, credentials, join_key, allow_client_mods) = match listen {
+            Some(listen) => (
+                Some(listen.socket),
+                listen.credentials,
+                listen.join_key,
+                listen.allow_client_mods,
+            ),
             None => (
                 None,
                 credentials_with_rules("local", Vec::new(), &rules),
                 None,
+                true,
             ),
         };
         let hosting = socket.is_some();
@@ -500,6 +532,7 @@ impl Solo {
                 {
                     let mut locked = lock(&open.hosted);
                     locked.pause_actions = pause_actions;
+                    locked.server.set_allow_client_mods(allow_client_mods);
                     locked.server.begin(now(), config, request, &open.seats);
                 }
                 let OpenNet {
@@ -518,7 +551,8 @@ impl Solo {
                     _ => None,
                 };
                 let (host_end, client_end) = Loopback::pair(clock());
-                let mut server = Server::new(config, request);
+                let mut server =
+                    Server::new(config, request).with_allow_client_mods(allow_client_mods);
                 // The host's own player is in this process: a long frame (a
                 // pipeline warm-up) stalls both sides, so neither times the
                 // other out.
@@ -596,6 +630,7 @@ impl Solo {
             screens: Vec::new(),
             sounds: Vec::new(),
             explosions: Vec::new(),
+            mod_notices: Vec::new(),
             recv_buffer,
         })
     }
@@ -688,7 +723,18 @@ impl Solo {
                         } => {
                             bevy::log::warn!(
                                 target: "net",
-                                "mod {mod_id:?} component sections added {bytes} bytes to a snapshot frame (budget {limit} bytes; occurrence {count})"
+                                "mod {mod_id:?} component sections added {bytes} bytes to a snapshot frame (limit {limit} bytes; occurrence {count})"
+                            );
+                        }
+                        ServerEvent::ModNoticesDropped {
+                            peer,
+                            seat,
+                            dropped,
+                        } => {
+                            bevy::log::warn!(
+                                target: "net",
+                                "dropped {dropped} mod notices for seat {} ({peer}) because its reliable window reached half capacity",
+                                seat.0
                             );
                         }
                         event => bevy::log::info!(target: "net", "{event:?}"),
@@ -712,10 +758,26 @@ impl Solo {
                     ClientEvent::Ended(why) => {
                         bevy::log::error!(target: "net", "the local client left: {why}");
                     }
+                    ClientEvent::Welcome(welcome) => {
+                        self.mod_notices
+                            .retain(|batch| batch.epoch == welcome.epoch);
+                    }
+                    ClientEvent::Installed { epoch, .. } => {
+                        self.mod_notices.retain(|batch| batch.epoch == epoch);
+                    }
                     ClientEvent::Notice(text) => self.notices.push(text),
                     ClientEvent::Screen(screen) => self.screens.push(screen),
                     ClientEvent::Sound(sound) => self.sounds.push(sound),
                     ClientEvent::Explosion(explosion) => self.explosions.push(explosion),
+                    ClientEvent::ModNotices {
+                        tick,
+                        epoch,
+                        notices,
+                    } => self.mod_notices.push(crate::view_mods::ModNoticeBatch {
+                        tick,
+                        epoch,
+                        notices,
+                    }),
                     _ => {}
                 }
             }
@@ -863,6 +925,17 @@ impl Solo {
         self.flush();
     }
 
+    /// Sends a discrete mod notice to `seat` without pumping.
+    pub(crate) fn record_mod_notice(&mut self, seat: Seat, notice: sim::notice::ModNotice) {
+        lock(&self.hosted).server.mod_notice(seat, notice);
+    }
+
+    /// Sends a discrete mod notice to `seat`.
+    pub fn mod_notice(&mut self, seat: Seat, notice: sim::notice::ModNotice) {
+        self.record_mod_notice(seat, notice);
+        self.flush();
+    }
+
     /// Pumps the session and wakes `net_thread` once after a batch of landed ticks.
     pub(crate) fn flush(&mut self) {
         self.pump();
@@ -908,6 +981,16 @@ impl Solo {
     /// The mines that went off for this player since the last call.
     pub fn take_explosions(&mut self) -> Vec<sim::notice::Explosion> {
         std::mem::take(&mut self.explosions)
+    }
+
+    /// Discrete mod notice batches delivered for this player since the last call.
+    pub fn take_mod_notices(&mut self) -> Vec<crate::view_mods::ModNoticeBatch> {
+        std::mem::take(&mut self.mod_notices)
+    }
+
+    /// The host server's current install epoch.
+    pub fn epoch(&self) -> u16 {
+        lock(&self.hosted).server.epoch()
     }
 
     /// The seat this machine's own player sits in, once welcomed.
