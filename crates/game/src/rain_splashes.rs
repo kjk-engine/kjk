@@ -1,0 +1,539 @@
+//! Rain splashes where the drops land (`rain_splashes.wesl`).
+//!
+//! The splashes are placed and drawn on the GPU, right after the opaque pass
+//! and before the screen-space reflections, from what that pass left: the
+//! depth prepass says where the surfaces are, the normal prepass which way
+//! they face, and the drawn frame how much light falls there and whether a
+//! spot is a puddle (its alpha tag). Nothing on the CPU knows where the
+//! Hawk's hull or a crate's top is, and the area's lights are baked into the
+//! frame rather than kept as a list, so the frame is the one place that
+//! knows both. A splash out of the camera's sight is not needed, so placing
+//! them from the screen loses nothing.
+//!
+//! A slot of `SLOT_BYTES` holds one splash. Each slot lands a drop at a
+//! world-fixed point of a square window around the camera once per cycle, so
+//! a splash stays where it fell while the camera moves.
+//!
+//! Splashes appear only in an area whose look file has a `[rain]` table, and
+//! only inside its `[[rain_zone]]` boxes. The `[rain_splashes]` table sets how
+//! many fall, how big and how bright they are.
+
+use std::collections::HashMap;
+use std::num::NonZeroU64;
+
+use bevy::asset::{load_internal_asset, uuid_handle};
+use bevy::camera::Hdr;
+use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
+use bevy::core_pipeline::prepass::ViewPrepassTextures;
+use bevy::core_pipeline::{Core3d, Core3dSystems};
+use bevy::prelude::*;
+use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::render_resource::binding_types::{
+    storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_depth_2d,
+    uniform_buffer, uniform_buffer_sized,
+};
+use bevy::render::render_resource::{
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+    BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer, BufferDescriptor,
+    BufferUsages, CachedComputePipelineId, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    ComputePassDescriptor, ComputePipelineDescriptor, FragmentState, LoadOp, Operations, PipelineCache,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, ShaderStages,
+    StoreOp, TextureFormat, TextureSampleType, TextureViewId, VertexState,
+};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
+use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::ShaderDefVal;
+
+use crate::lifecycle_view::SceneCamera;
+use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds};
+use crate::scene::{SceneContent, game_to_bevy};
+use crate::ssr::SsrPass;
+
+const SHADER: Handle<Shader> = uuid_handle!("c4d1e8a2-5b7f-4e39-9a06-2f8b1d7c3e54");
+
+/// One splash on the GPU: where, its age, the surface's normal, the puddle
+/// share, its light and its random number (`Splash` in the shader).
+const SLOT_BYTES: u64 = 48;
+const MAX_SLOTS: u32 = 65_536;
+const MAX_ZONES: usize = 8;
+const PARAMS_BYTES: usize = 16 * (5 + 2 * MAX_ZONES);
+/// The share of a slot's cycle a splash lives at the most.
+const DUTY: f32 = 0.6;
+
+/// The area's splashes, from its look file. `on` is false where it does not
+/// rain.
+#[derive(Resource, Clone, Default, ExtractResource)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct SplashLook {
+    pub on: bool,
+    /// Splashes per square metre per second on open ground.
+    pub rate: f32,
+    /// Splashes fall within this many metres of the camera.
+    pub radius: f32,
+    /// How long a splash lasts, in seconds.
+    pub life: f32,
+    /// The crown's height on a floor and in a puddle, in metres.
+    pub height: [f32; 2],
+    /// The widest a puddle's ring spreads, in metres.
+    pub ring: f32,
+    /// How bright a splash is against the light of the floor around it.
+    pub brightness: f32,
+    /// The least light a splash keeps where the floor is black.
+    pub least_light: f32,
+    pub tint: Vec3,
+    /// The rain zones (Bevy world space, min and max). None means rain
+    /// everywhere.
+    pub zones: Vec<(Vec3, Vec3)>,
+}
+
+impl SplashLook {
+    fn slots(&self) -> u32 {
+        let span = self.radius * 2.0;
+        let wanted = self.rate * span * span * self.life / DUTY;
+        (wanted.ceil() as u32).clamp(64, MAX_SLOTS)
+    }
+}
+
+fn get_f32(table: &toml_edit::Table, key: &str) -> Option<f32> {
+    let item = table.get(key)?;
+    item.as_float()
+        .map(|v| v as f32)
+        .or_else(|| item.as_integer().map(|v| v as f32))
+}
+
+fn get_vec3(table: &toml_edit::Table, key: &str) -> Option<Vec3> {
+    let arr = table.get(key)?.as_array()?;
+    let val = |i: usize| {
+        let v = arr.get(i)?;
+        v.as_float()
+            .map(|f| f as f32)
+            .or_else(|| v.as_integer().map(|i| i as f32))
+    };
+    Some(Vec3::new(val(0)?, val(1)?, val(2)?))
+}
+
+/// The splashes of `<KJK_REMASTER>/looks/<module>.toml`.
+fn read_look(module: &str) -> Option<SplashLook> {
+    let path = crate::remaster::root()?
+        .join("looks")
+        .join(format!("{}.toml", module.trim().to_ascii_lowercase()));
+    let doc: toml_edit::DocumentMut = std::fs::read_to_string(path).ok()?.parse().ok()?;
+    let table = doc.as_table();
+    table.get("rain")?.as_table()?;
+    let empty = toml_edit::Table::new();
+    let own = table
+        .get("rain_splashes")
+        .and_then(|v| v.as_table())
+        .unwrap_or(&empty);
+    let to_bevy = game_to_bevy();
+    let zones = table
+        .get("rain_zone")
+        .and_then(|v| v.as_array_of_tables())
+        .map(|zones| {
+            zones
+                .iter()
+                .filter_map(|z| {
+                    let a = to_bevy * get_vec3(z, "min")?;
+                    let b = to_bevy * get_vec3(z, "max")?;
+                    Some((a.min(b), a.max(b)))
+                })
+                .take(MAX_ZONES)
+                .collect()
+        })
+        .unwrap_or_default();
+    let look = SplashLook {
+        on: true,
+        rate: get_f32(own, "rate").unwrap_or(14.0).clamp(0.0, 200.0),
+        radius: get_f32(own, "radius").unwrap_or(14.0).clamp(4.0, 40.0),
+        life: get_f32(own, "life").unwrap_or(0.24).clamp(0.05, 1.0),
+        height: [
+            get_f32(own, "height").unwrap_or(0.07).clamp(0.01, 0.5),
+            get_f32(own, "puddle_height").unwrap_or(0.10).clamp(0.01, 0.5),
+        ],
+        ring: get_f32(own, "puddle_ring").unwrap_or(0.16).clamp(0.02, 1.0),
+        brightness: get_f32(own, "brightness").unwrap_or(2.5).clamp(0.0, 40.0),
+        least_light: get_f32(own, "least_light").unwrap_or(0.002).clamp(0.0, 1.0),
+        tint: get_vec3(own, "tint").unwrap_or(Vec3::new(0.85, 0.92, 1.0)),
+        zones,
+    };
+    (look.rate > 0.0).then_some(look)
+}
+
+fn load_on_scene(scene: Option<Res<SceneContent>>, mut look: ResMut<SplashLook>) {
+    let Some(scene) = scene else { return };
+    if !scene.is_changed() {
+        return;
+    }
+    let module = crate::warmup::module_of(&scene.0.name);
+    *look = read_look(&module).unwrap_or_default();
+    if look.on {
+        info!(
+            "rain splashes: {} slots, {:.1} per m² per second within {:.0} m",
+            look.slots(),
+            look.rate,
+            look.radius
+        );
+    }
+}
+
+/// Marks a single-sample HDR scene camera that draws rain splashes.
+#[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct SplashesEnabled;
+
+#[allow(clippy::type_complexity)]
+fn mark(
+    look: Res<SplashLook>,
+    mut needs: ResMut<PrepassNeeds>,
+    cameras: Query<
+        (Entity, Has<Hdr>, &Msaa, Has<SplashesEnabled>),
+        (SceneCamera, With<DerivedPrepasses>),
+    >,
+    mut commands: Commands,
+) {
+    for (camera, hdr, msaa, has) in &cameras {
+        let on = look.on && hdr && *msaa == Msaa::Off;
+        if on {
+            needs.declare(
+                "rain_splashes",
+                Need {
+                    depth: DepthCoverage::Full,
+                    normals: true,
+                    motion: false,
+                },
+            );
+        }
+        if on && !has {
+            commands.entity(camera).try_insert(SplashesEnabled);
+        }
+        if !on && has {
+            commands.entity(camera).try_remove::<SplashesEnabled>();
+        }
+    }
+}
+
+pub struct RainSplashesPlugin;
+
+impl Plugin for RainSplashesPlugin {
+    fn build(&self, app: &mut App) {
+        load_internal_asset!(app, SHADER, "rain_splashes.wesl", crate::shader_checks::wesl);
+        app.init_resource::<SplashLook>()
+            .add_plugins((
+                ExtractComponentPlugin::<SplashesEnabled>::default(),
+                ExtractResourcePlugin::<SplashLook>::default(),
+            ))
+            .add_systems(Update, load_on_scene)
+            .add_systems(Last, mark.in_set(DeclarePrepassNeeds));
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            .add_systems(RenderStartup, init)
+            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
+            .add_systems(
+                Core3d,
+                pass.in_set(Core3dSystems::MainPass)
+                    .after(main_opaque_pass_3d)
+                    .before(SsrPass),
+            );
+    }
+}
+
+#[derive(Resource)]
+struct Pipeline {
+    place_layout: BindGroupLayoutDescriptor,
+    draw_layout: BindGroupLayoutDescriptor,
+    place: CachedComputePipelineId,
+    draws: HashMap<TextureFormat, CachedRenderPipelineId>,
+}
+
+#[derive(Component)]
+struct DrawPipeline(CachedRenderPipelineId);
+
+fn init(mut commands: Commands, cache: Res<PipelineCache>) {
+    let place_layout = BindGroupLayoutDescriptor::new(
+        "rain_splashes_place",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::COMPUTE,
+            (
+                uniform_buffer::<ViewUniform>(true),
+                uniform_buffer_sized(false, NonZeroU64::new(PARAMS_BYTES as u64)),
+                texture_depth_2d(),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                storage_buffer_sized(false, NonZeroU64::new(SLOT_BYTES)),
+            ),
+        ),
+    );
+    let draw_layout = BindGroupLayoutDescriptor::new(
+        "rain_splashes_draw",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::VERTEX_FRAGMENT,
+            (
+                uniform_buffer::<ViewUniform>(true),
+                uniform_buffer_sized(false, NonZeroU64::new(PARAMS_BYTES as u64)),
+                texture_depth_2d(),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                storage_buffer_read_only_sized(false, NonZeroU64::new(SLOT_BYTES)),
+            ),
+        ),
+    );
+    let place = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("rain_splashes_place".into()),
+        layout: vec![place_layout.clone()],
+        shader: SHADER,
+        shader_defs: vec![ShaderDefVal::from("SPLASH_PLACE")],
+        entry_point: Some("place".into()),
+        ..default()
+    });
+    commands.insert_resource(Pipeline {
+        place_layout,
+        draw_layout,
+        place,
+        draws: HashMap::new(),
+    });
+}
+
+fn prepare(
+    mut commands: Commands,
+    cache: Res<PipelineCache>,
+    mut pipeline: ResMut<Pipeline>,
+    views: Query<(Entity, &ExtractedView), With<SplashesEnabled>>,
+) {
+    let pipeline = &mut *pipeline;
+    for (entity, view) in &views {
+        let layout = pipeline.draw_layout.clone();
+        let id = *pipeline.draws.entry(view.target_format).or_insert_with(|| {
+            cache.queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some("rain_splashes_draw".into()),
+                layout: vec![layout],
+                vertex: VertexState {
+                    shader: SHADER,
+                    entry_point: Some("vertex".into()),
+                    ..default()
+                },
+                fragment: Some(FragmentState {
+                    shader: SHADER,
+                    entry_point: Some("fragment".into()),
+                    targets: vec![Some(ColorTargetState {
+                        format: view.target_format,
+                        blend: Some(BlendState {
+                            color: BlendComponent {
+                                src_factor: BlendFactor::One,
+                                dst_factor: BlendFactor::One,
+                                operation: BlendOperation::Add,
+                            },
+                            alpha: BlendComponent {
+                                src_factor: BlendFactor::Zero,
+                                dst_factor: BlendFactor::One,
+                                operation: BlendOperation::Add,
+                            },
+                        }),
+                        // The alpha keeps the tag the reflections read.
+                        write_mask: ColorWrites::COLOR,
+                    })],
+                    ..default()
+                }),
+                ..default()
+            })
+        });
+        commands.entity(entity).insert(DrawPipeline(id));
+    }
+}
+
+type BindKey = [TextureViewId; 3];
+
+struct ViewCache {
+    params: Buffer,
+    slots: Buffer,
+    slot_count: u32,
+    place: Vec<(BindKey, BindGroup)>,
+    draw: Vec<(BindKey, BindGroup)>,
+}
+
+fn cached<'a>(
+    list: &'a mut Vec<(BindKey, BindGroup)>,
+    key: BindKey,
+    make: impl FnOnce() -> BindGroup,
+) -> &'a BindGroup {
+    if let Some(pos) = list.iter().position(|(k, _)| *k == key) {
+        return &list[pos].1;
+    }
+    if list.len() >= 4 {
+        list.remove(0);
+    }
+    list.push((key, make()));
+    &list[list.len() - 1].1
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pass(
+    view: ViewQuery<
+        (
+            &ExtractedView,
+            &ViewTarget,
+            &ViewUniformOffset,
+            &ViewPrepassTextures,
+            &DrawPipeline,
+        ),
+        With<SplashesEnabled>,
+    >,
+    pipeline: Option<Res<Pipeline>>,
+    look: Res<SplashLook>,
+    view_uniforms: Res<ViewUniforms>,
+    time: Res<Time>,
+    compiled: Res<crate::warmup::Compiled>,
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut view_cache: Local<HashMap<RetainedViewEntity, ViewCache>>,
+    mut ctx: RenderContext,
+) {
+    let (extracted, target, view_offset, prepass, draw_id) = view.into_inner();
+    if !look.on {
+        return;
+    }
+    let (Some(pipeline), Some(view_binding), Some(depth), Some(normal)) = (
+        pipeline,
+        view_uniforms.uniforms.binding(),
+        &prepass.depth,
+        &prepass.normal,
+    ) else {
+        return;
+    };
+    let (Some(place), Some(draw)) = (
+        compiled.compute(&cache, pipeline.place),
+        compiled.render(&cache, draw_id.0),
+    ) else {
+        return;
+    };
+    let slot_count = look.slots();
+    let entry = view_cache
+        .entry(extracted.retained_view_entity)
+        .or_insert_with(|| ViewCache {
+            params: device.create_buffer(&BufferDescriptor {
+                label: Some("rain_splashes_params"),
+                size: PARAMS_BYTES as u64,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            slots: device.create_buffer(&BufferDescriptor {
+                label: Some("rain_splashes_slots"),
+                size: SLOT_BYTES,
+                usage: BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
+            slot_count: 0,
+            place: Vec::new(),
+            draw: Vec::new(),
+        });
+    if entry.slot_count != slot_count {
+        entry.slots = device.create_buffer(&BufferDescriptor {
+            label: Some("rain_splashes_slots"),
+            size: SLOT_BYTES * u64::from(slot_count),
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        entry.slot_count = slot_count;
+        entry.place.clear();
+        entry.draw.clear();
+    }
+
+    let camera = extracted.world_from_view.translation();
+    let mut words = [0f32; PARAMS_BYTES / 4];
+    words[0..4].copy_from_slice(&[camera.x, camera.y, camera.z, time.elapsed_secs()]);
+    words[4..8].copy_from_slice(&[look.rate, look.radius, look.life, slot_count as f32]);
+    words[8..12].copy_from_slice(&[look.height[0], look.brightness, look.height[1], look.ring]);
+    words[12..16].copy_from_slice(&[look.tint.x, look.tint.y, look.tint.z, look.least_light]);
+    for (i, (lo, hi)) in look.zones.iter().take(MAX_ZONES).enumerate() {
+        let at = 20 + i * 8;
+        words[at..at + 3].copy_from_slice(&lo.to_array());
+        words[at + 4..at + 7].copy_from_slice(&hi.to_array());
+    }
+    let mut bytes = [0u8; PARAMS_BYTES];
+    for (i, word) in words.iter().enumerate() {
+        bytes[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    let zone_count = look.zones.len().min(MAX_ZONES) as u32;
+    bytes[64..68].copy_from_slice(&zone_count.to_le_bytes());
+    bytes[68..80].fill(0);
+    queue.write_buffer(&entry.params, 0, &bytes);
+
+    let scene = target.main_texture_view();
+    let key = [
+        scene.id(),
+        depth.texture.default_view.id(),
+        normal.texture.default_view.id(),
+    ];
+    let place_group = cached(&mut entry.place, key, || {
+        device.create_bind_group(
+            "rain_splashes_place",
+            &cache.get_bind_group_layout(&pipeline.place_layout),
+            &BindGroupEntries::sequential((
+                view_binding.clone(),
+                entry.params.as_entire_binding(),
+                &depth.texture.default_view,
+                &normal.texture.default_view,
+                scene,
+                entry.slots.as_entire_binding(),
+            )),
+        )
+    })
+    .clone();
+    let draw_group = cached(&mut entry.draw, key, || {
+        device.create_bind_group(
+            "rain_splashes_draw",
+            &cache.get_bind_group_layout(&pipeline.draw_layout),
+            &BindGroupEntries::sequential((
+                view_binding.clone(),
+                entry.params.as_entire_binding(),
+                &depth.texture.default_view,
+                &normal.texture.default_view,
+                entry.slots.as_entire_binding(),
+            )),
+        )
+    })
+    .clone();
+
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let time_span = diagnostics.time_span(ctx.command_encoder(), "rain_splashes");
+    {
+        let mut cpass = ctx
+            .command_encoder()
+            .begin_compute_pass(&ComputePassDescriptor {
+                label: Some("rain_splashes_place"),
+                timestamp_writes: None,
+            });
+        cpass.set_pipeline(place);
+        cpass.set_bind_group(0, &place_group, &[view_offset.offset]);
+        cpass.dispatch_workgroups(slot_count.div_ceil(64), 1, 1);
+    }
+    {
+        let mut rpass = ctx
+            .command_encoder()
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("rain_splashes_draw"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: target.main_texture_view(),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        rpass.set_pipeline(draw);
+        rpass.set_bind_group(0, &draw_group, &[view_offset.offset]);
+        rpass.draw(0..12, 0..slot_count);
+    }
+    time_span.end(ctx.command_encoder());
+}
