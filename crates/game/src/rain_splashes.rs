@@ -154,7 +154,7 @@ fn read_look(module: &str) -> Option<SplashLook> {
             get_f32(own, "puddle_height").unwrap_or(0.10).clamp(0.01, 0.5),
         ],
         ring: get_f32(own, "puddle_ring").unwrap_or(0.16).clamp(0.02, 1.0),
-        brightness: get_f32(own, "brightness").unwrap_or(2.5).clamp(0.0, 40.0),
+        brightness: get_f32(own, "brightness").unwrap_or(6.0).clamp(0.0, 40.0),
         least_light: get_f32(own, "least_light").unwrap_or(0.002).clamp(0.0, 1.0),
         tint: get_vec3(own, "tint").unwrap_or(Vec3::new(0.85, 0.92, 1.0)),
         zones,

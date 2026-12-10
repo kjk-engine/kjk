@@ -159,25 +159,36 @@ fn place(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
 
-    // Find the surface straight under (x, z) that the camera sees.
-    var y = camera.y - 1.6;
+    // Find the surface straight under (x, z) that the camera sees. A first
+    // guess can fall off the screen while the surface is on it, so several
+    // heights below the camera are tried.
+    var starts = array<f32, 4>(1.6, 4.0, 10.0, 25.0);
     var hit = vec4<f32>(0.0);
     var texel = vec2<i32>(-1);
-    for (var i = 0; i < 6; i += 1) {
-        texel = texel_of(vec3<f32>(x, y, z));
-        if texel.x < 0 {
-            return;
+    var found = false;
+    for (var s = 0; s < 4 && !found; s += 1) {
+        var y = camera.y - starts[s];
+        var ok = true;
+        for (var i = 0; i < 6; i += 1) {
+            texel = texel_of(vec3<f32>(x, y, z));
+            if texel.x < 0 {
+                ok = false;
+                break;
+            }
+            hit = surface_at(texel);
+            if hit.w < 0.5 {
+                ok = false;
+                break;
+            }
+            y = hit.y;
         }
-        hit = surface_at(texel);
-        if hit.w < 0.5 {
-            return;
-        }
-        y = hit.y;
+        let tolerance = 0.03 + 0.004 * length(hit.xyz - camera);
+        found = ok && length(hit.xz - vec2<f32>(x, z)) <= tolerance;
     }
-    let dist = length(hit.xyz - camera);
-    if length(hit.xz - vec2<f32>(x, z)) > 0.03 + 0.004 * dist {
+    if !found {
         return;
     }
+    let dist = length(hit.xyz - camera);
     let at = vec3<f32>(x, hit.y, z);
     if !in_rain_zone(at) {
         return;
@@ -226,8 +237,10 @@ struct VertexOut {
     @location(0) local: vec4<f32>,
     // rgb: the splash's colour, a: its random number.
     @location(1) colour: vec4<f32>,
-    // x: the puddle share, y: the camera's distance.
-    @location(2) extra: vec2<f32>,
+    // x: the puddle share, y: the camera's distance, z: how squarely the
+    // camera looks down on the surface, w: the crown's height over the flat
+    // quad's radius.
+    @location(2) extra: vec4<f32>,
 }
 
 @if(!SPLASH_PLACE)
@@ -237,7 +250,7 @@ fn vertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.local = vec4<f32>(0.0);
     out.colour = vec4<f32>(0.0);
-    out.extra = vec2<f32>(0.0);
+    out.extra = vec4<f32>(0.0);
     let s = splashes[min(ii, arrayLength(&splashes) - 1u)];
     let age = s.at.w;
     if age < 0.0 {
@@ -254,6 +267,7 @@ fn vertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     // A splash is at least about two pixels wide, so far ones still read.
     let pixel = dist * 2.0 / (view.clip_from_view[1][1] * view.main_pass_viewport.w);
     let height = max(mix(params.look.x, params.look.z, puddle) * mix(0.7, 1.3, s.light.w), pixel * 4.0);
+    let radius = max(mix(height * 1.1, max(params.look.w, height * 1.1), puddle), pixel * 3.0);
     var world: vec3<f32>;
     if crown {
         let to_camera = normalize(camera - s.at.xyz);
@@ -273,14 +287,14 @@ fn vertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
         }
         a = normalize(a);
         let b = cross(n, a);
-        let radius = max(mix(height * 0.6, params.look.w, puddle), pixel * 3.0);
         world = s.at.xyz + (a * q.x + b * q.y) * radius + n * 0.004;
         out.local = vec4<f32>(q, age, 0.0);
     }
     out.position = view.clip_from_world * vec4<f32>(world, 1.0);
     let light = max(s.light.rgb, vec3<f32>(params.tint.w));
     out.colour = vec4<f32>(light * params.tint.rgb * params.look.y, s.light.w);
-    out.extra = vec2<f32>(puddle, dist);
+    let top = abs(dot(n, normalize(camera - s.at.xyz)));
+    out.extra = vec4<f32>(puddle, dist, top, height / radius);
     return out;
 }
 
@@ -314,7 +328,24 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         let hit = exp(-r * r / (hit_r * hit_r) * 3.0) * exp(-age * 10.0) * 0.9;
         let ring_r = mix(0.15, 0.95, sqrt(age));
         let ring = soft_band(r, ring_r, mix(0.07, 0.035, age)) * (1.0 - age) * (1.0 - age);
-        shape = hit + ring * puddle * 0.8;
+        // The crown seen from above: its rim as a beaded ring and its
+        // droplets flying out, in this quad's units.
+        let to_quad = 1.3 * in.extra.w;
+        let rise = sin(3.14159 * min(age * 1.7, 1.0));
+        let rim_r = mix(0.14, 0.42, sqrt(age)) * 1.15 * to_quad;
+        let angle = atan2(in.local.y, in.local.x);
+        let beads = pow(max(cos(angle * 7.0 + rnd * 6.28), 0.0), 3.0);
+        let fade = 1.0 - smoothstep(0.5, 1.0, age);
+        let rim = soft_band(r, rim_r, 0.07 * to_quad) * (0.3 + 0.9 * beads) * fade * mix(0.4, 1.0, rise);
+        var flying = 0.0;
+        let fly = clamp((age - 0.15) / 0.85, 0.0, 1.0);
+        for (var k = 0u; k < 6u; k += 1u) {
+            let a = hash11(u32(rnd * 65536.0) * 7u + k) * 6.28318;
+            let out_r = (0.3 + 0.6 * fly) * to_quad;
+            let d = in.local.xy - vec2<f32>(cos(a), sin(a)) * out_r;
+            flying += exp(-dot(d, d) / (to_quad * to_quad) * 800.0) * step(0.15, age);
+        }
+        shape = hit + ring * puddle * 0.8 + in.extra.z * in.extra.z * (rim + flying * (1.0 - fly * 0.6));
     } else {
         // The crown: a thin sheet of water that rises and flares out, seen
         // mostly as its two edges, where the camera looks along it, and the
@@ -352,7 +383,8 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
             drops += exp(-dot(d, d) * 800.0) * (0.4 + 0.6 * w) * step(0.15, age) * step(0.0, p.y);
         }
         let fade = 1.0 - smoothstep(0.5, 1.0, age);
-        shape = (sides + sheet + beads * 0.9) * fade + drops * (1.0 - fly * 0.6);
+        let side_on = sqrt(max(1.0 - in.extra.z * in.extra.z, 0.0));
+        shape = ((sides + sheet + beads * 0.9) * fade + drops * (1.0 - fly * 0.6)) * side_on;
     }
     // Far splashes fade out before the window's edge.
     let far = 1.0 - smoothstep(params.rate.y * 0.7, params.rate.y, in.extra.y);
