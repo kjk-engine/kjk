@@ -761,3 +761,143 @@ fn folder_and_archive_count_the_same_sim_files() {
         assert_eq!(digests[0], digests[1], "{name}: the folder and the archive");
     }
 }
+
+/// A small seeded number generator (xorshift) for the fuzz tests, so every
+/// run tries the same damaged files.
+struct Noise(u64);
+
+impl Noise {
+    /// A number from 0 up to but not including `n`, or 0 when `n` is 0.
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        if n == 0 {
+            0
+        } else {
+            (self.0 % n as u64) as usize
+        }
+    }
+}
+
+/// One seeded change to `bytes`. It flips one to four bits, cuts the file
+/// short, splices in up to 16 random bytes, or sets one of the header's
+/// counts or offsets to a number far past the end of the file.
+fn damage(noise: &mut Noise, bytes: &mut Vec<u8>) {
+    match noise.below(4) {
+        0 => {
+            for _ in 0..1 + noise.below(4) {
+                let at = noise.below(bytes.len());
+                if let Some(byte) = bytes.get_mut(at) {
+                    *byte ^= 1 << noise.below(8);
+                }
+            }
+        }
+        1 => bytes.truncate(noise.below(bytes.len() + 1)),
+        2 => {
+            let at = noise.below(bytes.len() + 1);
+            let junk: Vec<u8> = (0..1 + noise.below(16))
+                .map(|_| noise.below(256) as u8)
+                .collect();
+            bytes.splice(at..at, junk);
+        }
+        _ => {
+            let field = 8 + 4 * noise.below(8);
+            let huge = [0xF0, 0xFF, 0xFF, 0x7F];
+            if let Some(slot) = bytes.get_mut(field..field + 4) {
+                slot.copy_from_slice(&huge);
+            }
+        }
+    }
+}
+
+/// The module `001ebo` as an ERF and as a RIM, each with three resources.
+fn sample_modules() -> [(&'static str, Vec<u8>); 2] {
+    let resources: Vec<(String, ResType, Vec<u8>)> = [
+        ("conv_a", ResType::DLG, b"conversation".to_vec()),
+        ("table", ResType::TWO_DA, b"2DA V2.0\n".to_vec()),
+        ("line01", ResType::LIP, b"LIP V1.0".to_vec()),
+    ]
+    .into_iter()
+    .map(|(resref, restype, bytes)| (resref.to_string(), restype, bytes))
+    .collect();
+    [
+        (
+            "modules/001ebo.mod",
+            write_erf(ErfKind::Mod, &resources).unwrap(),
+        ),
+        (
+            "modules/001ebo.rim",
+            fmt_odyssey::rim::write(&resources).unwrap(),
+        ),
+    ]
+}
+
+/// A module read out of a packed mod that is damaged in any of 4,000 seeded
+/// ways is either refused or read with every resource inside its bytes. It
+/// never makes the reader panic or read past the end.
+#[test]
+fn damaged_modules_from_archives_are_refused() {
+    let mut noise = Noise(0x9E37_79B9_7F4A_7C15);
+    for (path, module) in sample_modules() {
+        let (mut refused, mut read) = (0, 0);
+        for seed in 0..2_000 {
+            let mut bytes = module.clone();
+            for _ in 0..1 + noise.below(3) {
+                damage(&mut noise, &mut bytes);
+            }
+            match vfs::archive::Archive::from_bytes(Path::new(path), &bytes) {
+                Ok(archive) => {
+                    read += 1;
+                    assert_eq!(
+                        archive.out_of_bounds().count(),
+                        0,
+                        "{path}, seed {seed}: an entry runs past the end"
+                    );
+                }
+                Err(_) => refused += 1,
+            }
+        }
+        // The damage reaches both outcomes, so the test checks something.
+        assert!(
+            refused > 0 && read > 0,
+            "{path}: {refused} refused, {read} read"
+        );
+    }
+}
+
+/// A packed mod whose module and lips file are damaged still mounts. The
+/// resolver either refuses the damaged file or reads each of its resources
+/// without a panic. 64 seeded damaged copies of each are tried.
+#[test]
+fn damaged_modules_in_a_packed_mod_mount() {
+    let scratch = Scratch::new("damaged-modules");
+    let game_root = install(&scratch);
+    let mut noise = Noise(0xD1B5_4A32_D192_ED03);
+    let reads = [
+        Read::Module("conv_a", ResType::DLG),
+        Read::Module("table", ResType::TWO_DA),
+        Read::Module("line01", ResType::LIP),
+    ];
+    for (path, module) in sample_modules() {
+        for seed in 0..64 {
+            let mut bytes = module.clone();
+            damage(&mut noise, &mut bytes);
+            let files = [
+                ("mod.toml", STUDIO_MOD),
+                (path, bytes.as_slice()),
+                ("lips/001ebo_loc.mod", bytes.as_slice()),
+            ];
+            let name = format!("{}-{seed}", path.replace('/', "-"));
+            let packed = scratch.archive(&name, &files);
+            let (index, resolver) = resolver_for(
+                &scratch,
+                &game_root,
+                &[("studio-files", LayerKind::KjkMod, &packed)],
+            );
+            for read in reads {
+                let _ = read.from(&index, &resolver);
+            }
+        }
+    }
+}

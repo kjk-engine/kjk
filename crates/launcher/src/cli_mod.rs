@@ -1322,17 +1322,13 @@ fn inputs_checked(
     Ok(())
 }
 
-/// Every record patch of `mods` (each a manifest and its folder), with the
-/// ID of its mod, in load order.
+/// Every record patch of `mods` (each a manifest and its folder or packed
+/// archive), with the ID of its mod, in load order.
 fn mods_patches(mods: &[(&ModManifest, &Path)]) -> Result<Vec<(String, RecordPatch)>, String> {
     let mut patches = Vec::new();
-    for (manifest, dir) in mods {
-        let records = dir.join("records");
-        if !records.is_dir() {
-            continue;
-        }
-        for (rel, full) in collect_rec_files(&records, &records).map_err(|err| err.to_string())? {
-            let parsed = parse_record_file(&full, &format!("{}/records/{rel}", manifest.id))?;
+    for (manifest, root) in mods {
+        for (rel, text) in record::mod_record_files(root)? {
+            let parsed = record::parse_record_toml(&text, &format!("{}/{rel}", manifest.id))?;
             patches.extend(parsed.into_iter().map(|p| (manifest.id.clone(), p)));
         }
     }

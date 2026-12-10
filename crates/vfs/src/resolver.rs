@@ -307,7 +307,7 @@ impl Location {
         }
         if let Some((archive, entry_path)) = &self.kjkm {
             return archive
-                .read_entry(entry_path)
+                .read_entry_bounded(entry_path, crate::kjkm::MAX_ENTRY_UNCOMPRESSED as u64)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()));
         }
         if (self.offset > 0 || is_archive_path(&self.path)) && cfg!(any(unix, windows)) {

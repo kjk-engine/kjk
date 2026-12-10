@@ -55,7 +55,7 @@ impl ModScript {
                 std::fs::read(path).map_err(|err| format!("reading {}: {err}", path.display()))
             }
             ScriptFile::Entry(archive) => archive
-                .read_entry(&self.rel)
+                .read_entry_bounded(&self.rel, vfs::kjkm::MAX_ENTRY_UNCOMPRESSED as u64)
                 .map_err(|err| format!("reading {}: {err}", self.rel)),
         }
     }
