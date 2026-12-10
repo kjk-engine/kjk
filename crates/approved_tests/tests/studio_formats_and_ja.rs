@@ -1129,3 +1129,84 @@ fn ja_level_collision_parts() {
     assert_eq!((made.tally.solid, made.tally.many_sides), (1, 1));
     assert!(made.tally.curve_triangles > 0, "{:?}", made.tally);
 }
+
+/// The doors and lifts of a Jedi Academy level by team, and a level drawn
+/// by its rooms (`asset_ja::movers` and `asset_ja::level`, finding 81 of
+/// the PR #767 review, proposed 2026-12-10, awaiting approval), on a level
+/// the test makes. No installs.
+///
+/// A lift of the team `gate` comes first, then two doors of the teams
+/// `gate` and `GATE`. The two doors are one door of two parts, beside the
+/// lift. Each door used to look at the first mover of its team only, the
+/// lift, and to start a door of its own, and teams were compared with
+/// their case.
+///
+/// The level drawn as it is has one door model for its door. Drawn by its
+/// rooms, it keeps its doors in its rooms and has no door models. It used
+/// to give a door model with no meshes.
+#[test]
+fn ja_door_teams_and_rooms() {
+    use asset_ja::level::{Paint, Palette, level};
+    use asset_ja::level_rooms::{Cut, REST, RoomCuts, Shape};
+    use asset_ja::movers::{Kind, doors, movers};
+    use fmt_ja::bsp::{Bsp, Entity, Model};
+    let model = |min: [f32; 3], max: [f32; 3]| Model {
+        min,
+        max,
+        surfaces: (0, 0),
+        brushes: (0, 0),
+    };
+    let mover = |class: &str, model: &str, team: &str| {
+        Entity(
+            [("classname", class), ("model", model), ("team", team)]
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+        )
+    };
+    let bsp = Bsp {
+        models: vec![
+            model([-4096.0; 3], [4096.0; 3]),
+            model([0.0, 0.0, 0.0], [64.0, 64.0, 8.0]),
+            model([100.0, 0.0, 0.0], [116.0, 64.0, 96.0]),
+            model([100.0, 64.0, 0.0], [116.0, 128.0, 96.0]),
+        ],
+        entities: vec![
+            Entity(vec![("classname".into(), "worldspawn".into())]),
+            mover("func_plat", "*1", "gate"),
+            mover("func_door", "*2", "gate"),
+            mover("func_door", "*3", "GATE"),
+        ],
+        ..Bsp::default()
+    };
+    let found = movers(&bsp);
+    let kinds: Vec<(Kind, usize)> = (found.iter())
+        .map(|mover| (mover.kind, mover.parts.len()))
+        .collect();
+    assert_eq!(kinds, [(Kind::Lift, 1), (Kind::Door, 2)]);
+    assert_eq!(doors(&found).len(), 1);
+
+    let no_static = |_: &str| None;
+    assert_eq!(
+        level("probe", &bsp, &no_static, &Paint::Shaders)
+            .doors
+            .len(),
+        1
+    );
+    let cutter = RoomCuts {
+        names: vec![REST.to_string(), "room".to_string()],
+        cuts: vec![Cut {
+            room: 1,
+            shape: Shape {
+                points: vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0]],
+                up: 2.0,
+                down: 0.0,
+                margin: 0.1,
+            },
+        }],
+    }
+    .cutter();
+    let palette = Palette::of("probe");
+    let by_rooms = level("probe", &bsp, &no_static, &Paint::Rooms(&cutter, &palette));
+    assert!(by_rooms.doors.is_empty());
+}

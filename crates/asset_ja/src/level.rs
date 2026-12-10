@@ -920,13 +920,16 @@ fn draw(
         None => BTreeMap::from([(0, fresh())]),
     };
     // The doors, and the door and part of each of the level's models that
-    // is part of one. A level drawn by its rooms keeps them in its own
-    // model.
+    // is part of one. A level drawn by its rooms keeps them in its rooms,
+    // and has no doors of their own. It used to give a door model with no
+    // meshes for each of them.
     let movers = crate::movers::movers(bsp);
-    let doors = crate::movers::doors(&movers);
-    let parts = match cutter {
-        Some(_) => BTreeMap::new(),
-        None => crate::movers::door_parts(&movers),
+    let (doors, parts) = match cutter {
+        Some(_) => (Vec::new(), BTreeMap::new()),
+        None => (
+            crate::movers::doors(&movers),
+            crate::movers::door_parts(&movers),
+        ),
     };
     let mut sky = std::collections::BTreeSet::new();
     let rests = rests(bsp);
