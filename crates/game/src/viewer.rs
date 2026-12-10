@@ -224,6 +224,9 @@ impl Plays {
 #[derive(Default)]
 pub struct LoadedScene {
     pub name: String,
+    /// The game the scene's module is of. `None` for a scene that is no module
+    /// of KOTOR or The Sith Lords.
+    pub game: Option<Game>,
     pub models: Vec<Placed>,
     pub textures: BTreeMap<String, TextureIr>,
     /// The images `textures` were uploaded as, which the characters and
@@ -286,6 +289,13 @@ pub struct LoadedScene {
     /// Each placed door and placeable's model index, by its object (its
     /// index in the area's instances): a cutscene moves the ones it names.
     pub instance_models: BTreeMap<u32, usize>,
+    /// The lamps placed by hand (`lamps`), in the order the area lists them:
+    /// each one's model index (`None` for one whose model did not read), and
+    /// whether its glowing texture is a placeable's kind.
+    pub lamps: Vec<(Option<usize>, bool)>,
+    /// The area's sun as a mod sets it (`sun`), in place of the game's; `None`
+    /// keeps the game's.
+    pub sun: Option<level_data::area::Sun>,
     /// A module's creatures, to move and animate as the sim has them.
     pub creature_views: Vec<CreatureView>,
     /// In a play scene, every character's weapon models (`weapons::arm`).
@@ -294,6 +304,9 @@ pub struct LoadedScene {
     pub grass: Option<SceneGrass>,
     /// What the area's weather goes by (none outside a module).
     pub weather: SceneWeather,
+    /// The Jedi Academy ambient effects a mod places in the area, which play
+    /// plays again and again (`ambient_fx`).
+    pub ambient_effects: Vec<level_data::area::Effect>,
     /// A module's sound, read with it for the world's first frame
     /// (`ambience`); `None` where nothing plays it.
     pub sound: Option<crate::ambience::Preread>,
@@ -313,6 +326,11 @@ pub struct LoadedScene {
     /// (`fitted_lights::baked_area` as it loaded). Under the options' Enhanced
     /// Lightmaps this is only an area with a bake the game accepted.
     pub baked: bool,
+    /// The resolved fitted-lights mode for this scene (`fitted_lights::Mode`),
+    /// stored per scene so background loads never mutate a global (finding 9).
+    pub lighting_mode: crate::fitted_lights::Mode,
+    /// Merged Studio level data of the install that built this scene.
+    pub level_data: Arc<crate::level_data::LevelData>,
     /// Whether a used bake of the area asks for its rooms' surfaces with no
     /// lightmap to be dark (`dark_unlit`).
     pub dark_unlit: bool,
@@ -932,7 +950,7 @@ fn texture_byte_size(tex: &TextureIr) -> usize {
 /// The session crate's parallel map, which keeps the results in order.
 pub(crate) use session::par_map;
 
-pub(crate) fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
+pub fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
     let key = resolver.texture_cache_key(name);
     if let Some(key) = key.as_ref()
         && let Ok(mut cache) = TEXTURES.lock()
@@ -3735,10 +3753,13 @@ pub fn module_scene(
     laps.lap("light probes");
     missing.extend(creatures.missing_body_textures.iter().cloned());
     let mut scene = LoadedScene {
+        game: Some(game),
         loose: None,
         probes: Arc::new(probes),
         lightmaps,
         baked: area_baked,
+        lighting_mode: crate::fitted_lights::mode_of_area(area_baked),
+        level_data: Arc::new(crate::level_data::LevelData::default()),
         dark_unlit: dark,
         stored_lightmaps,
         fitted_lights: None,
@@ -3775,6 +3796,8 @@ pub fn module_scene(
         effects: Effects::default(),
         doors,
         instance_models,
+        lamps: Vec::new(),
+        sun: None,
         creature_views,
         arms: BTreeMap::new(),
         sound: None,
@@ -3805,6 +3828,7 @@ pub fn module_scene(
                 .map(Arc::new),
             lightning: weather_lightning(resolver, game, &area.weather).map(Arc::new),
         },
+        ambient_effects: Vec::new(),
     };
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");

@@ -376,6 +376,12 @@ pub fn compose(
     );
     let (mut fog, mut cameras, mut cutscene_models) = (None, Vec::new(), BTreeMap::new());
     let mut instance_models = BTreeMap::new();
+    let mut lamps = Vec::new();
+    let mut sun = None;
+    let mut game = None;
+    let mut ambient_effects = Vec::new();
+    let mut lighting_mode = crate::fitted_lights::Mode::Off;
+    let mut level_data = Arc::new(crate::level_data::LevelData::default());
     let mut pull_backs = Vec::new();
     let mut map = None;
     let mut own_fx = Vec::new();
@@ -402,8 +408,14 @@ pub fn compose(
         own_fx = module.own_fx;
         grass = module.grass;
         weather = module.weather;
+        ambient_effects = module.ambient_effects;
+        sun = module.sun;
+        game = module.game;
         doors = module.doors;
         instance_models = module.instance_models;
+        lamps = module.lamps;
+        lighting_mode = module.lighting_mode;
+        level_data = module.level_data;
         pull_backs = module.pull_backs;
         map = module.map;
         creature_views = module.creature_views;
@@ -463,6 +475,7 @@ pub fn compose(
     let scene = LoadedScene {
         loose: None,
         name,
+        game,
         models,
         textures,
         images: Default::default(),
@@ -473,6 +486,8 @@ pub fn compose(
         probes,
         lightmaps,
         baked,
+        lighting_mode,
+        level_data,
         dark_unlit,
         stored_lightmaps,
         fitted_lights,
@@ -499,10 +514,13 @@ pub fn compose(
         effects: viewer::Effects::default(),
         doors,
         instance_models,
+        lamps,
+        sun,
         creature_views,
         arms,
         grass,
         weather,
+        ambient_effects,
         sound,
     };
     (scene, bodies)

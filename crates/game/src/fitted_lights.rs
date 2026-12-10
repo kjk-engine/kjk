@@ -36,9 +36,10 @@ use crate::viewer::LoadedScene;
 
 /// How the rooms are lit, where `KJK_FITTED_LIGHTS` chose it (`chosen`). Without a choice, each area is lit
 /// as the options' Lighting setting says (`baked_area`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
     /// The game's stored lightmaps alone.
+    #[default]
     Off,
     /// The trial: the rooms keep half of their stored light, and the
     /// fitted lights give the rest.
@@ -199,6 +200,8 @@ pub fn note_grid(filled: bool) -> bool {
 pub(crate) struct Fittings {
     /// The `[[placed]]` lights, by their area's name in lower case.
     placed: BTreeMap<String, Vec<Light>>,
+    /// The `[[lamp]]` tables built into `fittings.toml`.
+    pub(crate) lamps: crate::lamps::BuiltInLamps,
 }
 
 impl Fittings {
@@ -225,7 +228,8 @@ impl Fittings {
             })();
             (placed.entry(area.to_ascii_lowercase()).or_default()).extend(light);
         }
-        Fittings { placed }
+        let lamps = crate::lamps::BuiltInLamps::read(text);
+        Fittings { placed, lamps }
     }
 }
 
