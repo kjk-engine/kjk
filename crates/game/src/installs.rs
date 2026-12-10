@@ -318,11 +318,33 @@ fn opened(
         pre_base,
     ) = match profile {
         Some((_, mut mount, loaded, store)) => {
-            let level_data = Arc::new(crate::level_data::LevelData::from_profile(
+            let mut level_data = crate::level_data::LevelData::from_profile(
                 &loaded.solved_mods,
                 &loaded.sources,
                 ja,
-            )?);
+            )?;
+            let map_provider = if !level_data.maps.is_empty()
+                && matches!(found.game, Game::Kotor1 | Game::Kotor2)
+            {
+                let ja_source = level_data
+                    .ja_stack_if_loaded()
+                    .map(map_build::JaInstall::Stack)
+                    .or_else(|| ja.cloned().map(map_build::JaInstall::Install));
+                let provider = Arc::new(map_build::MapProvider::new(
+                    found.game,
+                    &index,
+                    TextureQuality::High,
+                    level_data.maps.clone(),
+                    level_data.cuts.clone(),
+                    ja_source,
+                    Some(store.clone()),
+                ));
+                level_data.set_map_provider(Arc::clone(&provider));
+                Some(provider)
+            } else {
+                None
+            };
+            let level_data = Arc::new(level_data);
             let mut materialization =
                 materialize_profile_patches(found.game, &index, &mut mount, store)?;
             // Prebuild each virtual mod folder's directory index once so stock
@@ -375,6 +397,7 @@ fn opened(
                 &refined.sim_mod_indices,
                 &refined.sources,
                 materialization.reusable_pre_base,
+                map_provider.as_ref(),
             )?;
             let purity = mount.purity.clone();
             let (sim_overlay_digest, mod_txi_impact) = mount
@@ -394,6 +417,7 @@ fn opened(
             // digest it had before this section existed.
             let has_mod_rules = loaded.mod_rule_count > 0;
             let areas_sim_digest = level_data.areas_sim_digest();
+            let maps_sim_digest = level_data.maps_sim_digest();
 
             let sim_profile_digest = if sim_overlay_digest.is_some()
                 || rec_sim_digest.is_some()
@@ -406,6 +430,7 @@ fn opened(
                 || settings_digest.is_some()
                 || has_mod_rules
                 || areas_sim_digest.is_some()
+                || maps_sim_digest.is_some()
             {
                 let mut hasher = blake3::Hasher::new();
                 hasher.update(b"kjk-profile-sim-v2\n");
@@ -456,6 +481,10 @@ fn opened(
                 if let Some(areas_sim) = areas_sim_digest {
                     hasher.update(b"areas_sim\n");
                     hasher.update(&areas_sim);
+                }
+                if let Some(maps_sim) = maps_sim_digest {
+                    hasher.update(b"maps_sim\n");
+                    hasher.update(&maps_sim);
                 }
                 Some(*hasher.finalize().as_bytes())
             } else {
@@ -777,6 +806,7 @@ fn materialize_profile_records(
     sim_mod_indices: &[(u32, usize)],
     sources: &record::ModSources,
     reusable_pre_base: Option<Resolver>,
+    map_provider: Option<&Arc<map_build::MapProvider>>,
 ) -> Result<(Option<Arc<record::RecordDB>>, Option<Resolver>), String> {
     if !matches!(game, Game::Kotor1 | Game::Kotor2) || solved_mods.is_empty() {
         return Ok((None, reusable_pre_base));
@@ -791,11 +821,14 @@ fn materialize_profile_records(
     if !has_content {
         return Ok((None, reusable_pre_base));
     }
-    let pre_rec = match reusable_pre_base {
+    let mut pre_rec = match reusable_pre_base {
         Some(pre) => pre,
         None => Resolver::base_with_profile(game, index, TextureQuality::High, mount)
             .map_err(|error| error.to_string())?,
     };
+    if let Some(provider) = map_provider {
+        pre_rec = pre_rec.with_provider(Arc::clone(provider) as Arc<dyn vfs::ResourceProvider>);
+    }
     let db = record::RecordDB::build_with_sim_indices(
         game,
         index,
@@ -1166,6 +1199,8 @@ impl Install {
                 .loaded
                 .as_ref()
                 .is_some_and(|loaded| loaded.applied_rule_count > 0);
+            let maps_sim = self.level_data.maps_sim_digest();
+            let maps_visual = self.level_data.maps_visual_digest();
             if overlay_digest.is_none()
                 && rec_digest.is_none()
                 && !has_powers
@@ -1175,6 +1210,8 @@ impl Install {
                 && !has_components
                 && !has_rules
                 && self.level_data.areas_sim_digest().is_none()
+                && maps_sim.is_none()
+                && maps_visual.is_none()
             {
                 return None;
             }
@@ -1223,6 +1260,14 @@ impl Install {
             if let Some(areas_sim) = self.level_data.areas_sim_digest() {
                 hasher.update(b"areas_sim\n");
                 hasher.update(&areas_sim);
+            }
+            if let Some(maps_sim) = maps_sim {
+                hasher.update(b"maps_sim\n");
+                hasher.update(&maps_sim);
+            }
+            if let Some(maps_visual) = maps_visual {
+                hasher.update(b"maps_visual\n");
+                hasher.update(&maps_visual);
             }
             Some(*hasher.finalize().as_bytes())
         })
@@ -1274,10 +1319,16 @@ impl Install {
         &self.wasm_mods
     }
 
-    /// Merged Studio level data (`areas/`, `lighting/`, `bakes/`) loaded for
-    /// this install.
+    /// Merged Studio level data (`areas/`, `maps/`, `lighting/`, `bakes/`,
+    /// `ja/cuts/`) loaded for this install.
     pub fn level_data(&self) -> &Arc<crate::level_data::LevelData> {
         &self.level_data
+    }
+
+    /// Lazy [`map_build::MapProvider`] serving this install's recipe maps, if
+    /// the profile defines any `maps/<module>.toml`.
+    pub fn map_provider(&self) -> Option<&Arc<map_build::MapProvider>> {
+        self.level_data.map_provider()
     }
 
     /// Whether this install was opened with a virtual profile mount.
@@ -1370,6 +1421,10 @@ impl Install {
                 .map_err(|error| error.to_string()),
             };
             if let Ok(base) = &mut base {
+                if let Some(provider) = self.level_data.map_provider() {
+                    *base =
+                        base.with_provider(Arc::clone(provider) as Arc<dyn vfs::ResourceProvider>);
+                }
                 if let Some(layer) = self
                     .record_db
                     .as_deref()

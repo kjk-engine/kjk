@@ -1,5 +1,6 @@
-//! Per-install level data loaded from a profile's mods (`areas/`, `lighting/`
-//! and `bakes/`), keyed by lowercase module name (plan sections 5.6 and 5.8).
+//! Per-install level data loaded from a profile's mods (`areas/`, `maps/`,
+//! `lighting/`, `bakes/` and `ja/cuts/`), keyed by lowercase module or cut
+//! name (plan sections 5.6, 5.8, 5.9 and 5.10).
 //!
 //! Nothing here lives in a global. `installs::open_with_profile_in_store`
 //! builds one [`LevelData`] value per opened install from the profile's
@@ -11,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use level_data::area::{AreaFile, Prop};
+use level_data::cut::CutFile;
 use level_data::kinds::{KindsFile, LightKind};
+use level_data::map::MapFile;
 use level_data::{Change, LevelPath};
 use record::{ModSource, ModSources, SolvedMod};
 use vfs::kjkm::{KjkmArchive, MAX_ENTRY_UNCOMPRESSED};
@@ -209,12 +212,17 @@ impl BakeSource {
 pub struct LevelData {
     /// Merged `areas/<module>.toml` files, keyed by lowercase module name.
     pub areas: BTreeMap<String, AreaFile>,
+    /// Merged `maps/<module>.toml` recipes, keyed by lowercase module name.
+    pub maps: BTreeMap<String, MapFile>,
+    /// Merged `ja/cuts/<stem>.toml` cut files, keyed by lowercase cut stem.
+    pub cuts: BTreeMap<String, CutFile>,
     /// Merged `lighting/kinds.toml` entries in load order.
     pub kinds: Vec<LightKind>,
     /// Latest mod's kept bake for each module (`bakes/<module>/`), keyed by
     /// lowercase module name.
     pub bakes: BTreeMap<String, BakeSource>,
-    /// Entries or bakes replaced or removed across mods during merging.
+    /// Entries, maps, cuts or bakes replaced or removed across mods during
+    /// merging.
     pub changes: Vec<Change>,
     /// World-space collision triangles of solid Jedi Academy props per module
     /// (lowercase), built once from the explicit Jedi Academy install.
@@ -222,6 +230,12 @@ pub struct LevelData {
     /// Per-module digest of solid Jedi Academy prop collision meshes, hashed
     /// into `areas_sim`.
     ja_prop_mesh_digests: BTreeMap<String, [u8; 32]>,
+    /// Verified installed BLAKE3 digests of Jedi Academy `.bsp` levels
+    /// referenced by `maps` (keyed by normalized level path).
+    ja_level_digests: BTreeMap<String, String>,
+    /// Lazy resource provider serving `maps` and `cuts` for this install,
+    /// attached by `game::installs` when `maps` is non-empty.
+    map_provider: Option<Arc<map_build::MapProvider>>,
     /// Diagnostics noted while reading solid Jedi Academy prop meshes.
     pub notes: Vec<String>,
     /// Explicit Jedi Academy install supplied when opening this install.
@@ -249,6 +263,8 @@ impl LevelData {
         crate::installs::check_ja_assets_requirement(solved_mods, ja.is_some())?;
 
         let mut area_layers: BTreeMap<String, Vec<(String, AreaFile)>> = BTreeMap::new();
+        let mut map_layers: BTreeMap<String, Vec<(String, MapFile)>> = BTreeMap::new();
+        let mut cut_layers: BTreeMap<String, Vec<(String, CutFile)>> = BTreeMap::new();
         let mut kind_layers: Vec<(String, KindsFile)> = Vec::new();
         let mut bake_layers: BTreeMap<String, Vec<(String, BakeSource)>> = BTreeMap::new();
 
@@ -276,6 +292,51 @@ impl LevelData {
                     .entry(module)
                     .or_default()
                     .push((mod_id.clone(), area));
+            }
+
+            // `maps/<module>.toml`
+            for (rel, text) in source.texts("maps", ".toml", false)? {
+                let Some(path) = LevelPath::of(&rel) else {
+                    continue;
+                };
+                let LevelPath::Map(module) = path? else {
+                    continue;
+                };
+                let map =
+                    MapFile::parse(&text).map_err(|err| format!("mod {mod_id:?}: {rel}: {err}"))?;
+                if map.module != module {
+                    return Err(format!(
+                        "mod {mod_id:?}: {rel}: the file names {:?}, and its file name must then be {}.toml",
+                        map.module, map.module
+                    ));
+                }
+                map_layers
+                    .entry(module)
+                    .or_default()
+                    .push((mod_id.clone(), map));
+            }
+
+            // `ja/cuts/<stem>.toml`
+            for (rel, text) in source.texts("ja/cuts", ".toml", false)? {
+                let Some(path) = LevelPath::of(&rel) else {
+                    continue;
+                };
+                let LevelPath::Cut(stem) = path? else {
+                    continue;
+                };
+                let cut =
+                    CutFile::parse(&text).map_err(|err| format!("mod {mod_id:?}: {rel}: {err}"))?;
+                let expected_stem = level_data::cut::file_stem(&cut.level);
+                if expected_stem != stem {
+                    return Err(format!(
+                        "mod {mod_id:?}: {rel}: the file names {:?}, and its file name must then be {}.toml",
+                        cut.level, expected_stem
+                    ));
+                }
+                cut_layers
+                    .entry(stem)
+                    .or_default()
+                    .push((mod_id.clone(), cut));
             }
 
             // `lighting/kinds.toml`
@@ -317,6 +378,54 @@ impl LevelData {
             }
         }
 
+        let mut maps = BTreeMap::new();
+        let mut map_owners: BTreeMap<String, String> = BTreeMap::new();
+        for (module, layers) in &map_layers {
+            let file = format!("maps/{module}.toml");
+            if let Some(merged) =
+                level_data::merge_unit(&file, layers.iter().map(|(id, map)| (id.as_str(), map)))
+            {
+                changes.extend(merged.changes);
+                if let Some((owner, _)) = layers.last() {
+                    map_owners.insert(module.clone(), owner.clone());
+                }
+                maps.insert(module.clone(), merged.value);
+            }
+        }
+
+        let mut cuts = BTreeMap::new();
+        for (stem, layers) in &cut_layers {
+            let file = format!("ja/cuts/{stem}.toml");
+            if let Some(merged) =
+                level_data::merge_unit(&file, layers.iter().map(|(id, cut)| (id.as_str(), cut)))
+            {
+                changes.extend(merged.changes);
+                cuts.insert(stem.clone(), merged.value);
+            }
+        }
+
+        // Decision D25: if any merged map references a Jedi Academy room or sky
+        // and Jedi Academy is missing, refuse with a message naming the mod.
+        if ja.is_none() {
+            for (module, map) in &maps {
+                let uses_ja = map.ja_sky.is_some()
+                    || map
+                        .rooms
+                        .iter()
+                        .any(|room| matches!(room.source, level_data::map::RoomSource::Ja { .. }));
+                if uses_ja {
+                    let owner = map_owners
+                        .get(module)
+                        .map(String::as_str)
+                        .unwrap_or("unknown");
+                    return Err(format!(
+                        "Mod {owner:?} (map {module:?}) requires Jedi Academy, but Jedi Academy is not installed (set {}).",
+                        Game::JediAcademy.env_var()
+                    ));
+                }
+            }
+        }
+
         let merged_kinds =
             level_data::merge_kinds(kind_layers.iter().map(|(id, kinds)| (id.as_str(), kinds)));
         changes.extend(merged_kinds.changes);
@@ -344,15 +453,29 @@ impl LevelData {
 
         let mut data = LevelData {
             areas,
+            maps,
+            cuts,
             kinds,
             bakes,
             changes,
             ja_prop_triangles: BTreeMap::new(),
             ja_prop_mesh_digests: BTreeMap::new(),
+            ja_level_digests: BTreeMap::new(),
+            map_provider: None,
             notes: Vec::new(),
             ja_install: ja.cloned(),
             ja_stack: Arc::new(OnceLock::new()),
         };
+
+        // Decision D25 & M2c task 7: verify every Jedi Academy `.bsp` level
+        // referenced by merged maps against its cut digest at install open
+        // time, refusing mismatches with a message naming the level.
+        if !map_build::referenced_ja_levels(&data.maps).is_empty() {
+            let stack = data.ja_stack()?;
+            let files = map_build::ja_files::Files::with_store(&stack, None);
+            data.ja_level_digests =
+                map_build::collect_ja_level_digests(&files, &data.maps, &data.cuts)?;
+        }
 
         // Finding 61: only open `JaStack` when at least one area actually has
         // a solid Jedi Academy prop, and deduplicate parsed MD3s by path.
@@ -448,9 +571,39 @@ impl LevelData {
             .clone()
     }
 
+    /// Returns the cached Jedi Academy [`vfs::ja::JaStack`] if it was already
+    /// opened, without triggering a new scan of the Jedi Academy install.
+    pub fn ja_stack_if_loaded(&self) -> Option<Arc<vfs::ja::JaStack>> {
+        self.ja_stack
+            .get()
+            .and_then(|res| res.as_ref().ok().cloned())
+    }
+
+    /// Attaches the lazy [`map_build::MapProvider`] created for this install's
+    /// map recipes and cuts.
+    pub fn set_map_provider(&mut self, provider: Arc<map_build::MapProvider>) {
+        self.map_provider = Some(provider);
+    }
+
+    /// The lazy [`map_build::MapProvider`] serving this install's recipe maps,
+    /// if the profile defines any `maps/<module>.toml`.
+    pub fn map_provider(&self) -> Option<&Arc<map_build::MapProvider>> {
+        self.map_provider.as_ref()
+    }
+
     /// Merged area additions for `module` (looked up by lowercase module name).
     pub fn area(&self, module: &str) -> Option<&AreaFile> {
         self.areas.get(&module.to_ascii_lowercase())
+    }
+
+    /// Merged map recipe for `module` (looked up by lowercase module name).
+    pub fn map(&self, module: &str) -> Option<&MapFile> {
+        self.maps.get(&module.to_ascii_lowercase())
+    }
+
+    /// Merged Jedi Academy cut file for `stem` (looked up by lowercase file stem).
+    pub fn cut(&self, stem: &str) -> Option<&CutFile> {
+        self.cuts.get(&stem.to_ascii_lowercase())
     }
 
     /// Latest mod's kept bake for `module` (looked up by lowercase module name).
@@ -463,6 +616,48 @@ impl LevelData {
         self.ja_prop_triangles
             .get(&module.to_ascii_lowercase())
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// Digest of the simulation part of all merged maps (`maps_sim`, domain
+    /// tag `kjk-maps-sim-v1`), covering every map recipe without its sky,
+    /// every referenced Jedi Academy cut, and every installed Jedi Academy
+    /// `.bsp` digest. Returns `None` when the profile defines no maps.
+    pub fn maps_sim_digest(&self) -> Option<[u8; 32]> {
+        map_build::maps_sim_digest(&self.maps, &self.cuts, &self.ja_level_digests)
+    }
+
+    /// Digest of visual map data (`ja_sky` and cut files) for
+    /// `full_profile_digest`, so changing a map's sky invalidates local visual
+    /// caches without affecting `sim_profile_digest`. Returns `None` when the
+    /// profile has neither maps nor cuts.
+    pub fn maps_visual_digest(&self) -> Option<[u8; 32]> {
+        if self.maps.is_empty() && self.cuts.is_empty() {
+            return None;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-maps-visual-v1\n");
+        hasher.update(&(self.maps.len() as u64).to_le_bytes());
+        for (module, map) in &self.maps {
+            hasher.update(&(module.len() as u64).to_le_bytes());
+            hasher.update(module.as_bytes());
+            match &map.ja_sky {
+                Some(sky) => {
+                    hasher.update(&[1]);
+                    hasher.update(&(sky.len() as u64).to_le_bytes());
+                    hasher.update(sky.as_bytes());
+                }
+                None => {
+                    hasher.update(&[0]);
+                }
+            }
+        }
+        hasher.update(&(self.cuts.len() as u64).to_le_bytes());
+        for (stem, cut) in &self.cuts {
+            hasher.update(&(stem.len() as u64).to_le_bytes());
+            hasher.update(stem.as_bytes());
+            hasher.update(&cut.sim_digest());
+        }
+        Some(*hasher.finalize().as_bytes())
     }
 
     /// Digest of the simulation part of all merged area files (`areas_sim`),

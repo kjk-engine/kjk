@@ -237,6 +237,31 @@ impl FloorIndex {
 /// The side of a triangle's block in a prop's grid lightmap, in texels.
 const GRID_BLOCK: usize = 2;
 
+/// Lights the prop `made` (placed as `prop`) with the Jedi Academy light
+/// `light` of the room it stands in, whose yaw is `room_yaw` (degrees), as
+/// Jedi Academy lights a model: each corner takes the ambient light and
+/// the directed light by how much its normal faces it
+/// (`ModelLight::shade`). The light is stored as a lightmap of its own,
+/// named `name`, a block of 2 by 2 texels for each triangle with its
+/// corners' light, as the level's converter stores a model's light in a
+/// room. Each mesh's corners are made its triangles' own, so each has its
+/// place in the lightmap. The prop then glows not at all: its lightmap is
+/// its light, as a room's is.
+fn lit_by_grid(
+    made: &mut Placed,
+    prop: SceneProp<'_>,
+    (light, room_yaw): (&asset_ja::light_grid::ModelLight, f32),
+    name: &str,
+) -> TextureIr {
+    let (sin, cos) = collision::trig::sin_cos_deg(-room_yaw);
+    let to_level = |n: [f32; 3]| [cos * n[0] - sin * n[1], sin * n[0] + cos * n[1], n[2]];
+    let scale = prop.scale();
+    let shade = |normal: [f32; 3], _: bevy::math::Vec3| {
+        light.shade(to_level(normal).map(|part| part * scale))
+    };
+    lit_per_corner(made, name, &shade)
+}
+
 /// A corner whose light from above is less than this share of the middle
 /// value of its prop's corners read a pocket the rest of the prop is not in
 /// (`lit_by_probes`).
@@ -854,13 +879,16 @@ pub fn placed(model: &PropModel, prop: SceneProp<'_>) -> Placed {
     }
 }
 
-/// Adds `props` to `scene`, reading each model once into `cache`. Returns
-/// each prop's model index in the scene (`None` for one that does not read)
-/// and why each that does not read.
+/// Adds `props` to `scene`, reading each model once into `cache`. When
+/// `grid_light` is given, props standing in a Jedi Academy room (outside a
+/// bake) are lit by that room's Jedi Academy light grid (`lit_by_grid`).
+/// Returns each prop's model index in the scene (`None` for one that does not
+/// read) and why each that does not read.
 pub fn add(
     scene: &mut LoadedScene,
     sources: Sources,
     bake_sources: &[BakeSource],
+    grid_light: Option<(&map_build::MapProvider, &str)>,
     cache: &mut BTreeMap<String, Result<PropModel, String>>,
     props: &[SceneProp<'_>],
 ) -> (Vec<Option<usize>>, Vec<String>) {
@@ -900,6 +928,18 @@ pub fn add(
                 let floor = floor_index
                     .as_ref()
                     .and_then(|idx| idx.floor_for(scene, prop.position()));
+                // A prop in a room cut from a Jedi Academy level is lit by
+                // that level's light grid while rooms show their stored light.
+                // Under a bake, the bake's probes replace the grid.
+                let grid =
+                    (!under_bake)
+                        .then_some(grid_light)
+                        .flatten()
+                        .and_then(|(provider, module)| {
+                            let (room_idx, _) = floor?;
+                            let room = scene.rooms.get(room_idx)?;
+                            provider.grid_light(module, &room.name, prop.position())
+                        });
                 let baked = if under_bake {
                     floor.and_then(|(room, sample)| {
                         scene
@@ -912,8 +952,14 @@ pub fn add(
                 } else {
                     None
                 };
-                match baked {
-                    Some(light) => {
+                match (grid, baked) {
+                    (Some((light, room_yaw)), _) => {
+                        let name = format!("{}#grid", prop.name());
+                        let lightmap = lit_by_grid(&mut made, prop, (&light, room_yaw), &name);
+                        scene.textures.insert(name, lightmap);
+                        made.room_glow = true;
+                    }
+                    (None, Some(light)) => {
                         let name = format!("{}#baked", prop.name());
                         let light_near = |at: bevy::math::Vec3| {
                             let (room, sample) = floor?;
@@ -929,7 +975,7 @@ pub fn add(
                         scene.textures.insert(name, lightmap);
                         made.room_glow = true;
                     }
-                    None => {
+                    (None, None) => {
                         let glow = room_glow(scene, floor).unwrap_or([PROP_GLOW; 3]);
                         for mesh in &mut made.ir.meshes {
                             mesh.self_illum = glow;
@@ -985,8 +1031,11 @@ pub fn add_from_level_data(
         ja: files.as_ref(),
         game: Some(resolver),
     };
+    let grid_light = level_data
+        .map_provider()
+        .map(|provider| (provider.as_ref(), module));
     let mut cache = BTreeMap::new();
-    let (_, notes) = add(scene, sources, bake_sources, &mut cache, &props);
+    let (_, notes) = add(scene, sources, bake_sources, grid_light, &mut cache, &props);
     for note in notes {
         bevy::log::warn!("{note}");
     }

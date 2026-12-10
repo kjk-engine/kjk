@@ -696,7 +696,7 @@ impl Pixels {
 
     /// `texture`'s first level no larger than `MIP_SIDE`, decoded. `None`
     /// when that level does not decode.
-    fn of(texture: &TextureIr) -> Option<Pixels> {
+    fn of(texture: &TextureIr, most: usize) -> Option<Pixels> {
         let size = |level: usize| {
             (
                 (texture.width as usize >> level).max(1),
@@ -706,7 +706,7 @@ impl Pixels {
         let level = (0..texture.mips.len())
             .find(|&level| {
                 let (w, h) = size(level);
-                w.max(h) <= MIP_SIDE
+                w.max(h) <= most
             })
             .or(texture.mips.len().checked_sub(1))?;
         let (width, height) = size(level);
@@ -1551,13 +1551,21 @@ pub fn bake_cached(
 }
 
 /// `texture`'s place among the bake's `maps`, decoded the first time it is
-/// asked for (`Pixels::of`). `None` when it does not decode.
+/// asked for (`Pixels::of`), at most `MIP_SIDE` texels on a side. A room cut
+/// from a Jedi Academy level is read whole (`map_build::whole_lightmap`) so
+/// its 2x2 triangle blocks do not blur into their neighbours. `None` when it
+/// does not decode.
 fn pixels_of<'t>(
     (name, texture): (&'t String, &'t TextureIr),
     (map_of, maps): (&mut HashMap<&'t str, Option<usize>>, &mut Vec<Pixels>),
 ) -> Option<usize> {
     *map_of.entry(name.as_str()).or_insert_with(|| {
-        Pixels::of(texture).map(|pixels| {
+        let most = if map_build::whole_lightmap(name) {
+            usize::MAX
+        } else {
+            MIP_SIDE
+        };
+        Pixels::of(texture, most).map(|pixels| {
             maps.push(pixels);
             maps.len() - 1
         })
