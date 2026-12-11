@@ -11,9 +11,11 @@
 // frame's alpha tag (`odyssey.wesl`, smooth and reflective surfaces) tells a
 // puddle from a floor.
 //
-// `vertex` and `fragment` draw each placed splash as two quads: a ring flat
-// on the surface and a crown standing up from it, facing the camera, with
-// droplets thrown off its rim.
+// `vertex` and `fragment` draw each placed splash from the splash sheet as two
+// quads: the crown seen from the side, standing up from the surface and turned
+// toward the camera, and the crown seen from above, flat on the surface with
+// the puddle ring. The camera's angle to the surface shares the splash between
+// them.
 
 import bevy_render::view::View;
 import kjk::rain_map;
@@ -54,6 +56,8 @@ struct Splash {
 @if(SPLASH_PLACE) @group(0) @binding(4) var scene_tex: texture_2d<f32>;
 @if(SPLASH_PLACE) @group(0) @binding(5) var<storage, read_write> splashes: array<Splash>;
 @if(!SPLASH_PLACE) @group(0) @binding(4) var<storage, read> splashes: array<Splash>;
+@if(!SPLASH_PLACE) @group(0) @binding(5) var sheet_tex: texture_2d<f32>;
+@if(!SPLASH_PLACE) @group(0) @binding(6) var sheet_sampler: sampler;
 
 @if(SPLASH_PLACE) @group(0) @binding(6) var rain_map_texture: texture_2d<f32>;
 @if(SPLASH_PLACE) @group(0) @binding(7) var<storage, read> rain_map_params: rain_map::RainMapParams;
@@ -279,17 +283,35 @@ fn dressed(at: vec3<f32>, texel: vec2<i32>, n: vec3<f32>, age: f32, seed: u32, d
     return out;
 }
 
+// The splash sheet (`rain_splash_sheet.png`, simulated and rendered in
+// Blender). Each texel holds the water's brightness in red, its normal's x
+// and y in green and blue (x to the right, y up, z toward the camera) and
+// its coverage in alpha. Two kinds of splash: 0 on a wet floor, 1 in a
+// puddle. Side tiles show a splash from four sides, 12 degrees above the
+// floor, with the floor 25% up from the tile's foot; top tiles show it
+// from straight above. Both cover the same width.
+const SHEET_SIZE: vec2<f32> = vec2<f32>(2048.0, 768.0);
+const FRAMES: f32 = 16.0;
+const SIDE_TILE: vec2<f32> = vec2<f32>(128.0, 64.0);
+const TOP_TILE: vec2<f32> = vec2<f32>(128.0, 128.0);
+const SIDE_FOOT: f32 = 0.25;
+// The crown fills about a third of a side tile's height at its tallest, so a
+// tile is drawn this many times the look's splash height.
+const SHEET_SCALE: f32 = 2.0;
+
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
-    // xy: where on the quad (-1 to 1 across, 0 to 1 up for the crown), z: age,
-    // w: 0 for the ring, 1 for the crown.
+    // xy: the ground quad's point in metres from the splash, z: age, w: 0
+    // for the ground quad, 1 for the crown.
     @location(0) local: vec4<f32>,
-    // rgb: the splash's colour, a: its random number.
+    // rgb: the light around the splash, a: its random number.
     @location(1) colour: vec4<f32>,
     // x: the puddle share, y: the camera's distance, z: how squarely the
-    // camera looks down on the surface, w: the crown's height over the flat
-    // quad's radius.
-    @location(2) extra: vec4<f32>,
+    // camera looks down on the surface.
+    @location(2) extra: vec3<f32>,
+    // xy: where in the tile, 0 to 1 (y up), zw: the tile's first frame in
+    // texels.
+    @location(3) tile: vec4<f32>,
 }
 
 @if(!SPLASH_PLACE)
@@ -299,7 +321,8 @@ fn vertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.local = vec4<f32>(0.0);
     out.colour = vec4<f32>(0.0);
-    out.extra = vec4<f32>(0.0);
+    out.extra = vec3<f32>(0.0);
+    out.tile = vec4<f32>(0.0);
     let s = splashes[min(ii, arrayLength(&splashes) - 1u)];
     let age = s.at.w;
     if age < 0.0 {
@@ -311,12 +334,16 @@ fn vertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     let q = vec2<f32>(select(-1.0, 1.0, corner == 1u || corner == 2u), select(-1.0, 1.0, corner >= 2u));
     let n = s.normal.xyz;
     let puddle = s.normal.w;
+    let rnd = s.light.w;
+    let seed = u32(rnd * 65536.0);
+    let kind = select(0.0, 1.0, hash11(seed * 5u + 1u) < puddle);
     let camera = params.camera_time.xyz;
     let dist = length(camera - s.at.xyz);
     // A splash is at least about two pixels wide, so far ones still read.
     let pixel = dist * 2.0 / (view.clip_from_view[1][1] * view.main_pass_viewport.w);
-    let height = max(mix(params.look.x, params.look.z, puddle) * mix(0.7, 1.3, s.light.w), pixel * 4.0);
-    let radius = max(mix(height * 1.1, max(params.look.w, height * 1.1), puddle), pixel * 3.0);
+    let height = max(mix(params.look.x, params.look.z, puddle) * mix(0.7, 1.3, hash11(seed * 3u + 2u)) * SHEET_SCALE, pixel * 8.0);
+    let half_width = height;
+    let mirrored = hash11(seed * 7u + 3u) < 0.5;
     var world: vec3<f32>;
     if crown {
         let to_camera = normalize(camera - s.at.xyz);
@@ -325,10 +352,11 @@ fn vertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
             side = cross(n, vec3<f32>(1.0, 0.0, 0.0));
         }
         side = normalize(side);
-        let width = height * 1.3;
         let up = q.y * 0.5 + 0.5;
-        world = s.at.xyz + side * q.x * width + n * (up * height * 1.25 - height * 0.08);
-        out.local = vec4<f32>(q.x, up, age, 1.0);
+        world = s.at.xyz + side * q.x * half_width + n * (up - SIDE_FOOT) * height;
+        let view_side = floor(hash11(seed * 11u + 4u) * 3.999);
+        out.tile = vec4<f32>(select(q.x, -q.x, mirrored) * 0.5 + 0.5, up, 0.0, (kind * 4.0 + view_side) * SIDE_TILE.y);
+        out.local = vec4<f32>(0.0, 0.0, age, 1.0);
     } else {
         var a = cross(n, vec3<f32>(0.0, 0.0, 1.0));
         if dot(a, a) < 1e-6 {
@@ -336,14 +364,19 @@ fn vertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
         }
         a = normalize(a);
         let b = cross(n, a);
+        let radius = max(half_width, params.look.w * puddle);
         world = s.at.xyz + (a * q.x + b * q.y) * radius + n * 0.004;
-        out.local = vec4<f32>(q, age, 0.0);
+        let turn = hash11(seed * 13u + 5u) * 6.28318;
+        let p = q * radius / half_width;
+        let turned = vec2<f32>(p.x * cos(turn) - p.y * sin(turn), p.x * sin(turn) + p.y * cos(turn));
+        out.tile = vec4<f32>(turned * 0.5 + 0.5, 0.0, 8.0 * SIDE_TILE.y + kind * TOP_TILE.y);
+        out.local = vec4<f32>(q * radius, age, 0.0);
     }
     out.position = view.clip_from_world * vec4<f32>(world, 1.0);
     let light = max(s.light.rgb, vec3<f32>(params.tint.w));
-    out.colour = vec4<f32>(light * params.tint.rgb * params.look.y, s.light.w);
+    out.colour = vec4<f32>(light * params.tint.rgb, rnd);
     let top = abs(dot(n, normalize(camera - s.at.xyz)));
-    out.extra = vec4<f32>(puddle, dist, top, height / radius);
+    out.extra = vec3<f32>(puddle, dist, top);
     return out;
 }
 
@@ -353,9 +386,40 @@ fn soft_band(x: f32, r: f32, w: f32) -> f32 {
     return exp(-d * d * 2.0);
 }
 
+// The sheet at `uv` in a tile of `size` texels, blended between the two
+// frames around `age`.
+@if(!SPLASH_PLACE)
+fn sheet(uv: vec2<f32>, origin: vec2<f32>, size: vec2<f32>, age: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    let inside = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    let at = clamp(age * FRAMES - 0.5, 0.0, FRAMES - 1.0);
+    let f0 = floor(at);
+    let f1 = min(f0 + 1.0, FRAMES - 1.0);
+    let texel = vec2<f32>(inside.x, 1.0 - inside.y) * size;
+    let gx = dx * size / SHEET_SIZE;
+    let gy = dy * size / SHEET_SIZE;
+    let a = textureSampleGrad(sheet_tex, sheet_sampler, (origin + vec2<f32>(f0 * size.x, 0.0) + texel) / SHEET_SIZE, gx, gy);
+    let b = textureSampleGrad(sheet_tex, sheet_sampler, (origin + vec2<f32>(f1 * size.x, 0.0) + texel) / SHEET_SIZE, gx, gy);
+    let edge = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
+    return mix(a, b, at - f0) * edge;
+}
+
+// How much light the water sends toward the camera: its own brightness
+// from the render plus a Fresnel reflection, strongest where the sheet
+// turns away from the camera. `facing` is the normal's part toward it.
+@if(!SPLASH_PLACE)
+fn water_light(texel: vec4<f32>, facing: f32) -> vec2<f32> {
+    let cover = texel.a;
+    let fresnel = 0.02 + 0.98 * pow(1.0 - clamp(facing, 0.0, 1.0), 5.0);
+    let light = (texel.r * 3.0 + fresnel * cover * 1.2) * params.look.y;
+    // Water lets most of the floor through and bends some of it away.
+    return vec2<f32>(light, cover * 0.4);
+}
+
 @if(!SPLASH_PLACE)
 @fragment
 fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
+    let dx = dpdx(in.tile.xy);
+    let dy = dpdy(in.tile.xy);
     // The splash hides behind what stands in front of it.
     let texel = vec2<i32>(in.position.xy);
     let scene_d = view_distance(textureLoad(depth_tex, texel, 0));
@@ -366,77 +430,33 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         discard;
     }
     let age = in.local.z;
-    let rnd = in.colour.a;
     let puddle = in.extra.x;
-    var shape = 0.0;
+    let top = in.extra.z;
+    var light = 0.0;
+    var cover = 0.0;
     if in.local.w < 0.5 {
-        // On the surface: a small flash where the drop hits and, in a
-        // puddle, a ring that spreads to the quad's edge and fades.
+        // Seen from above: the top tile, and in a puddle a ring that
+        // spreads and fades.
+        let t = sheet(in.tile.xy, in.tile.zw, TOP_TILE, age, dx, dy);
+        let normal = vec3<f32>(t.g, t.b, 0.0) * 2.0 - vec3<f32>(1.0, 1.0, 0.0);
+        let up = sqrt(max(1.0 - dot(normal.xy, normal.xy), 0.0));
+        let facing = up * top + length(normal.xy) * sqrt(max(1.0 - top * top, 0.0)) * 0.5;
+        let w = water_light(t, facing) * smoothstep(0.35, 0.8, top);
         let r = length(in.local.xy);
-        let hit_r = mix(0.35, 0.18, puddle);
-        let hit = exp(-r * r / (hit_r * hit_r) * 3.0) * exp(-age * 10.0) * 0.9;
-        let ring_r = mix(0.15, 0.95, sqrt(age));
-        let ring = soft_band(r, ring_r, mix(0.07, 0.035, age)) * (1.0 - age) * (1.0 - age);
-        // The crown seen from above: its rim as a beaded ring and its
-        // droplets flying out, in this quad's units.
-        let to_quad = 1.3 * in.extra.w;
-        let rise = sin(3.14159 * min(age * 1.7, 1.0));
-        let rim_r = mix(0.14, 0.42, sqrt(age)) * 1.15 * to_quad;
-        let angle = atan2(in.local.y, in.local.x);
-        let beads = pow(max(cos(angle * 7.0 + rnd * 6.28), 0.0), 3.0);
-        let fade = 1.0 - smoothstep(0.5, 1.0, age);
-        let rim = soft_band(r, rim_r, 0.07 * to_quad) * (0.3 + 0.9 * beads) * fade * mix(0.4, 1.0, rise);
-        var flying = 0.0;
-        let fly = clamp((age - 0.15) / 0.85, 0.0, 1.0);
-        for (var k = 0u; k < 6u; k += 1u) {
-            let a = hash11(u32(rnd * 65536.0) * 7u + k) * 6.28318;
-            let out_r = (0.3 + 0.6 * fly) * to_quad;
-            let d = in.local.xy - vec2<f32>(cos(a), sin(a)) * out_r;
-            flying += exp(-dot(d, d) / (to_quad * to_quad) * 800.0) * step(0.15, age);
-        }
-        shape = hit + ring * puddle * 0.8 + in.extra.z * in.extra.z * (rim + flying * (1.0 - fly * 0.6));
+        let ring_r = mix(0.15, 0.95, sqrt(age)) * params.look.w;
+        let ring = soft_band(r, ring_r, mix(0.07, 0.035, age) * params.look.w) * (1.0 - age) * (1.0 - age) * puddle * 0.8;
+        light = w.x + ring * params.look.y * 0.25;
+        cover = w.y;
     } else {
-        // The crown: a thin sheet of water that rises and flares out, seen
-        // mostly as its two edges, where the camera looks along it, and the
-        // beads on its rim; then the droplets it threw, as short streaks.
-        let u = in.local.x;
-        let v = in.local.y;
-        let rise = sin(3.14159 * min(age * 1.7, 1.0));
-        let top = mix(0.28, 0.5, rnd) * rise * mix(0.55, 1.0, puddle);
-        let h = clamp(v / max(top, 1e-3), 0.0, 1.0);
-        let spread = mix(0.14, 0.42, sqrt(age)) * (0.55 + 0.6 * h * h);
-        let below = 1.0 - smoothstep(top * 0.9, top * 1.05, v);
-        let sides = soft_band(abs(u), spread, 0.05 + 0.04 * h) * below * h * 0.7;
-        let sheet = (1.0 - smoothstep(spread * 0.6, spread, abs(u))) * below * h * 0.06;
-        var beads = 0.0;
-        for (var k = 0u; k < 7u; k += 1u) {
-            let bu = (f32(k) / 6.0 * 2.0 - 1.0) * spread * (0.92 + 0.1 * hash11(u32(rnd * 65536.0) + k));
-            let bv = top * (1.0 + 0.12 * hash11(u32(rnd * 65536.0) * 3u + k));
-            let d = vec2<f32>(u - bu, (v - bv) * 0.8);
-            beads += exp(-dot(d, d) * 600.0);
-        }
-        var drops = 0.0;
-        let fly = clamp((age - 0.15) / 0.85, 0.0, 1.0);
-        for (var k = 0u; k < 6u; k += 1u) {
-            let hk = hash11(u32(rnd * 65536.0) * 7u + k);
-            let dir = (hk * 2.0 - 1.0);
-            let speed = 0.6 + 0.6 * hash11(u32(rnd * 65536.0) * 13u + k);
-            let start = vec2<f32>(dir * 0.3, 0.3);
-            let p = start + vec2<f32>(dir * 0.55 * fly, speed * fly * 1.1 - 1.5 * fly * fly);
-            let vel = vec2<f32>(dir * 0.55, speed * 1.1 - 3.0 * fly);
-            // The droplet smeared along its path over a short exposure.
-            let tail = p - vel * 0.06;
-            let seg = p - tail;
-            let w = clamp(dot(vec2<f32>(u, v) - tail, seg) / max(dot(seg, seg), 1e-6), 0.0, 1.0);
-            let d = vec2<f32>(u, v) - (tail + seg * w);
-            drops += exp(-dot(d, d) * 800.0) * (0.4 + 0.6 * w) * step(0.15, age) * step(0.0, p.y);
-        }
-        let fade = 1.0 - smoothstep(0.5, 1.0, age);
-        let side_on = sqrt(max(1.0 - in.extra.z * in.extra.z, 0.0));
-        shape = ((sides + sheet + beads * 0.9) * fade + drops * (1.0 - fly * 0.6)) * side_on;
+        let t = sheet(in.tile.xy, in.tile.zw, SIDE_TILE, age, dx, dy);
+        let normal = vec2<f32>(t.g, t.b) * 2.0 - vec2<f32>(1.0);
+        let facing = sqrt(max(1.0 - dot(normal, normal), 0.0));
+        let w = water_light(t, facing) * (1.0 - smoothstep(0.75, 0.97, top));
+        light = w.x;
+        cover = w.y;
     }
     // Far splashes fade out before the window's edge.
     let far = 1.0 - smoothstep(params.rate.y * 0.7, params.rate.y, in.extra.y);
-    let colour = in.colour.rgb * shape * shown * far;
-    return vec4<f32>(colour, 0.0);
+    let fade = shown * far;
+    return vec4<f32>(in.colour.rgb * light * fade, cover * fade);
 }
