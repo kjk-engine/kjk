@@ -14,6 +14,10 @@
 //! world-fixed point of a square window around the camera once per cycle, so
 //! a splash stays where it fell while the camera moves.
 //!
+//! A splash is drawn from a sheet of frames (`rain_splash_sheet.png`): a drop
+//! hitting a thin film of water and a drop hitting a puddle, simulated and
+//! rendered in Blender, seen from four sides and from above.
+//!
 //! Splashes appear only in an area whose look file has a `[rain]` table, and
 //! only inside its `[[rain_zone]]` boxes. The `[rain_splashes]` table sets how
 //! many fall, how big and how bright they are.
@@ -21,7 +25,8 @@
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::camera::Hdr;
 use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
@@ -31,16 +36,16 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::binding_types::{
-    storage_buffer_read_only, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, texture_depth_2d,
-    uniform_buffer, uniform_buffer_sized,
+    sampler, storage_buffer_read_only, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d,
+    texture_depth_2d, uniform_buffer, uniform_buffer_sized,
 };
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
     BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer, BufferDescriptor,
     BufferUsages, CachedComputePipelineId, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     ComputePassDescriptor, ComputePipelineDescriptor, FragmentState, LoadOp, Operations, PipelineCache,
-    RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, ShaderStages,
-    StoreOp, TextureFormat, TextureSampleType, TextureViewId, VertexState,
+    Extent3d, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType,
+    ShaderStages, StoreOp, TextureDimension, TextureFormat, TextureSampleType, TextureViewId, VertexState,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
@@ -56,6 +61,10 @@ use crate::scene::{SceneContent, game_to_bevy};
 use crate::ssr::SsrPass;
 
 const SHADER: Handle<Shader> = uuid_handle!("c4d1e8a2-5b7f-4e39-9a06-2f8b1d7c3e54");
+const SHEET: Handle<Image> = uuid_handle!("7a3f5c19-2e84-4b6d-9f01-c8d2e4a6b730");
+const SHEET_PNG: &[u8] = include_bytes!("../textures/rain_splash_sheet.png");
+/// Halvings of the sheet. Its smallest tiles are 4 by 2 texels.
+const SHEET_MIPS: u32 = 6;
 
 /// One splash on the GPU: where, its age, the surface's normal, the puddle
 /// share, its light and its random number (`Splash` in the shader).
@@ -78,7 +87,8 @@ pub struct SplashLook {
     pub radius: f32,
     /// How long a splash lasts, in seconds.
     pub life: f32,
-    /// The crown's height on a floor and in a puddle, in metres.
+    /// The size of a splash on a floor and in a puddle, in metres. The crown
+    /// stands about two thirds of it tall at its tallest.
     pub height: [f32; 2],
     /// The widest a puddle's ring spreads, in metres.
     pub ring: f32,
@@ -183,6 +193,72 @@ fn load_on_scene(scene: Option<Res<SceneContent>>, mut look: ResMut<SplashLook>)
     }
 }
 
+fn load_sheet(mut images: ResMut<Assets<Image>>) {
+    match sheet_image() {
+        Ok(image) => {
+            let _ = images.insert(&SHEET, image);
+        }
+        Err(error) => error!("rain splashes: the splash sheet does not decode: {error}"),
+    }
+}
+
+/// The sheet with its mip chain. Each smaller level averages the colour by
+/// coverage, so the clear texels around the water do not darken its edge or
+/// pull its normals flat.
+fn sheet_image() -> Result<Image, image::ImageError> {
+    let level0 = image::load_from_memory_with_format(SHEET_PNG, image::ImageFormat::Png)?.into_rgba8();
+    let (width, height) = level0.dimensions();
+    let mut data = level0.as_raw().clone();
+    let mut level = level0.into_raw();
+    let (mut w, mut h) = (width as usize, height as usize);
+    for _ in 1..SHEET_MIPS {
+        let (nw, nh) = (w / 2, h / 2);
+        let mut next = vec![0u8; nw * nh * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut sum = [0f32; 4];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let at = ((y * 2 + dy) * w + x * 2 + dx) * 4;
+                    let alpha = f32::from(level[at + 3]);
+                    for c in 0..3 {
+                        sum[c] += f32::from(level[at + c]) * alpha;
+                    }
+                    sum[3] += alpha;
+                }
+                let at = (y * nw + x) * 4;
+                for c in 0..3 {
+                    next[at + c] = if sum[3] > 0.0 { (sum[c] / sum[3]).round() as u8 } else { 0 };
+                }
+                next[at + 3] = (sum[3] / 4.0).round() as u8;
+            }
+        }
+        data.extend_from_slice(&next);
+        level = next;
+        (w, h) = (nw, nh);
+    }
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = SHEET_MIPS;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    Ok(image)
+}
+
 /// Marks a single-sample HDR scene camera that draws rain splashes.
 #[derive(Component, ExtractComponent, Clone, Copy)]
 #[extract_app(bevy::render::RenderApp)]
@@ -229,6 +305,7 @@ impl Plugin for RainSplashesPlugin {
                 ExtractComponentPlugin::<SplashesEnabled>::default(),
                 ExtractResourcePlugin::<SplashLook>::default(),
             ))
+            .add_systems(Startup, load_sheet)
             .add_systems(Update, load_on_scene)
             .add_systems(Last, mark.in_set(DeclarePrepassNeeds));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -284,6 +361,8 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>) {
                 texture_depth_2d(),
                 texture_2d(TextureSampleType::Float { filterable: false }),
                 storage_buffer_read_only_sized(false, NonZeroU64::new(SLOT_BYTES)),
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
             ),
         ),
     );
@@ -326,10 +405,12 @@ fn prepare(
                     entry_point: Some("fragment".into()),
                     targets: vec![Some(ColorTargetState {
                         format: view.target_format,
+                        // Premultiplied: the water adds its light and
+                        // hides a little of the floor behind it.
                         blend: Some(BlendState {
                             color: BlendComponent {
                                 src_factor: BlendFactor::One,
-                                dst_factor: BlendFactor::One,
+                                dst_factor: BlendFactor::OneMinusSrcAlpha,
                                 operation: BlendOperation::Add,
                             },
                             alpha: BlendComponent {
@@ -350,7 +431,7 @@ fn prepare(
     }
 }
 
-type BindKey = [TextureViewId; 4];
+type BindKey = [TextureViewId; 5];
 
 struct ViewCache {
     params: Buffer,
@@ -413,9 +494,10 @@ fn pass(
     ) else {
         return;
     };
-    let (Some(rain_map), Some(rain_map_params)) = (
+    let (Some(rain_map), Some(rain_map_params), Some(sheet)) = (
         images.get(&crate::rain::RAIN_MAP),
         shader_buffers.get(&crate::rain::RAIN_MAP_PARAMS),
+        images.get(&SHEET),
     ) else {
         return;
     };
@@ -483,6 +565,7 @@ fn pass(
         depth.texture.default_view.id(),
         normal.texture.default_view.id(),
         rain_map.texture_view.id(),
+        sheet.texture_view.id(),
     ];
     let place_group = cached(&mut entry.place, key, || {
         device.create_bind_group(
@@ -511,6 +594,8 @@ fn pass(
                 &depth.texture.default_view,
                 &normal.texture.default_view,
                 entry.slots.as_entire_binding(),
+                &sheet.texture_view,
+                &sheet.sampler,
             )),
         )
     })
