@@ -346,10 +346,10 @@ impl FogGridFrame {
                 cone = t * t * (3.0 - 2.0 * t);
             }
             let core = light.colour_core.w;
-            // A light with a wider core, such as a floodlight's beam, keeps
-            // it, as in `fog_grid.wesl`'s `drop_light`.
+            // The lamp's own strength, as in `fog_grid.wesl`'s `drop_light`.
+            let strength = core * core.min(tuning.core);
             let mut lit =
-                light.colour_core.truncate() * (window * window * cone * core * core / (core2.max(core * core) + d2));
+                light.colour_core.truncate() * (window * window * cone * strength / (core2 + d2));
             if k < self.beam_lights && lit.max_element() > 0.0 {
                 lit *= beams.lit(k, p, along, light.way.w);
             }
