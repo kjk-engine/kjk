@@ -3227,6 +3227,7 @@ const PAD_PRESETS: [(&str, &[(&str, &str)]); 4] = [
 ];
 
 /// Whether the game has bindings for the controller preset `name`.
+#[cfg(feature = "probes")]
 pub(crate) fn pad_preset_known(name: &str) -> bool {
     pad_preset_bindings(name).is_some()
 }
