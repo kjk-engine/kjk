@@ -11,6 +11,7 @@
 //! Academy level digest and [`BUILDER_VERSION`] (finding 79).
 
 pub mod cache;
+pub mod copied;
 pub mod ja;
 pub mod ja_files;
 pub mod kotor;
