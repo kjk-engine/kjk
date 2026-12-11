@@ -3578,6 +3578,7 @@ fn studio_rig_cli_import_and_proving_ground_headless() {
     let cmds =
         "edit box 0 4 0.5 2 2 1; edit add light point 0 4 2; edit save; dump studio_dump; quit";
     let run_out = Command::new(&studio_bin)
+        .current_dir(&root)
         .env("KJK_HOME", &kjk_home)
         .args(["k1", "course", "--project"])
         .arg(&demo_mod)
@@ -3601,13 +3602,24 @@ fn studio_rig_cli_import_and_proving_ground_headless() {
         area_text.contains("[[light]]"),
         "expected [[light]] in areas/course.toml"
     );
-    let logs_dir = kjk_home.join("logs");
-    let dump_path = std::fs::read_dir(&logs_dir)
-        .expect("read logs dir")
+    let candidate_roots = [
+        kjk_home.join("logs"),
+        root.join("kjk-artifacts").join("runs"),
+    ];
+    let dump_path = candidate_roots
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
         .filter_map(Result::ok)
         .map(|entry| entry.path().join("studio_dump.json"))
         .find(|path| path.is_file())
-        .unwrap_or_else(|| panic!("expected studio_dump.json under {}", logs_dir.display()));
+        .unwrap_or_else(|| {
+            panic!(
+                "expected studio_dump.json under {} or {}",
+                candidate_roots[0].display(),
+                candidate_roots[1].display()
+            )
+        });
     let dump_text = std::fs::read_to_string(&dump_path).expect("read studio dump JSON");
     let dump: serde_json::Value = serde_json::from_str(&dump_text).expect("parse studio dump JSON");
     assert_eq!(

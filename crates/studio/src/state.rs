@@ -3836,7 +3836,7 @@ fn command_words(
             let mut pack = std::process::Command::new(&state.setup.program);
             pack.args(["mod", "pack"])
                 .arg(&project_folder)
-                .arg("-o")
+                .arg("--out")
                 .arg(&out_path);
             let output = crate::child::output(pack)
                 .map_err(|err| format!("kjk mod pack did not start: {err}"))?;

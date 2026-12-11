@@ -31,7 +31,7 @@ Verify the saved mod folder contains `mod.toml` and `areas/course.toml`, validat
 
 ```bash
 ./target/release/kjk mod check "$MOD"
-./target/release/kjk mod pack "$MOD" -o "$WORK/demo-course.kjkmod"
+./target/release/kjk mod pack "$MOD" --out "$WORK/demo-course.kjkmod"
 ./target/release/kjk mod verify "$WORK/demo-course.kjkmod"
 ```
 
@@ -71,7 +71,7 @@ MOD="$WORK/ebon-hawk-demo"
   --cmds "edit box 0 0 0.5 1.5 1.5 1.0; edit add light point 0 0 2.2; edit save; dump studio_dump; quit"
 ```
 
-`$KJK_HOME/logs/<run>/studio_dump.json` records the saved project, box, and light under `facts.editor`.
+`$KJK_HOME/logs/<run>/studio_dump.json` (or `kjk-artifacts/runs/<run>/studio_dump.json` in `probes` builds) records the saved project, box, and light under `facts.editor`.
 
 2. **Test-play headless** through an ephemeral `--profile` with isolated test saves (`KJK_SAVES`), never writing into the KOTOR 1 install:
 
@@ -97,7 +97,7 @@ KJK_SAVES="$KJK_HOME/studio/test-saves/ebon-hawk-demo" \
 
 ```bash
 ./target/release/kjk mod check "$MOD"
-./target/release/kjk mod pack "$MOD" -o "$WORK/ebon-hawk-demo.kjkmod"
+./target/release/kjk mod pack "$MOD" --out "$WORK/ebon-hawk-demo.kjkmod"
 ./target/release/kjk mod verify "$WORK/ebon-hawk-demo.kjkmod"
 ```
 

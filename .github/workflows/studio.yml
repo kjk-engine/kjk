@@ -106,7 +106,7 @@ jobs:
           grep -q 'box_1' "$MOD/areas/course.toml"
           grep -q '\[\[light\]\]' "$MOD/areas/course.toml"
           ./target/release/kjk mod check "$MOD"
-          ./target/release/kjk mod pack "$MOD" -o "$WORK/demo-course.kjkmod"
+          ./target/release/kjk mod pack "$MOD" --out "$WORK/demo-course.kjkmod"
           ./target/release/kjk mod verify "$WORK/demo-course.kjkmod"
           PROFILE="$WORK/demo-profile.toml"
           cat > "$PROFILE" <<EOF
@@ -147,7 +147,7 @@ jobs:
           & .\target\release\kjk.exe mod check $mod
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $archive = Join-Path $work "demo-course.kjkmod"
-          & .\target\release\kjk.exe mod pack $mod -o $archive
+          & .\target\release\kjk.exe mod pack $mod --out $archive
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\target\release\kjk.exe mod verify $archive
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
