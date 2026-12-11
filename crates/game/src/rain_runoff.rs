@@ -127,6 +127,7 @@ struct RunoffLook {
     ambient: Vec3,
     tint: Vec3,
     light_gain: f32,
+    grid_gain: f32,
     cone_gain: f32,
     streak_s: f32,
     /// Light cones: apex, unit way, length, the cosine of the half angle,
@@ -220,6 +221,7 @@ fn read_look(module: &str) -> Option<RunoffLook> {
         ambient: Vec3::from_array(rain.ambient),
         tint: Vec3::from_array(rain.tint),
         light_gain: rain.light_gain,
+        grid_gain: rain.lit.grid_gain,
         cone_gain: rain.cone_gain,
         streak_s: rain.streak,
         cones,
@@ -933,6 +935,8 @@ pub struct RunoffParams {
     /// splashes by.
     clock: Vec4,
     cones: [RunoffCone; MAX_CONES],
+    /// x 1 when the water takes the fog grid's light (`air_light.rs`), y its gain.
+    grid: Vec4,
 }
 
 impl RunoffMaterial {
@@ -952,6 +956,11 @@ pub struct RunoffMaterial {
     lights: Handle<ShaderBuffer>,
     #[storage(2, read_only, visibility(vertex))]
     points: Handle<ShaderBuffer>,
+    #[texture(3, dimension = "3d", visibility(vertex))]
+    #[sampler(4, visibility(vertex))]
+    air: Handle<Image>,
+    #[storage(5, read_only, visibility(vertex))]
+    air_params: Handle<ShaderBuffer>,
 }
 
 impl Material for RunoffMaterial {
@@ -1018,6 +1027,11 @@ pub struct SheetMaterial {
     lights: Handle<ShaderBuffer>,
     #[storage(2, read_only, visibility(vertex))]
     points: Handle<ShaderBuffer>,
+    #[texture(3, dimension = "3d", visibility(vertex))]
+    #[sampler(4, visibility(vertex))]
+    air: Handle<Image>,
+    #[storage(5, read_only, visibility(vertex))]
+    air_params: Handle<ShaderBuffer>,
 }
 
 impl Material for SheetMaterial {
@@ -1244,6 +1258,14 @@ fn spawn_runoff(
         tint: look.tint.extend(1.0),
         clock: Vec4::new(0.0, 1.0, 0.0, 0.0),
         cones: [RunoffCone::default(); MAX_CONES],
+        grid: Vec4::new(
+            f32::from(u8::from(
+                crate::air_light::rain_light() == crate::air_light::RainLight::Grid,
+            )),
+            look.grid_gain,
+            0.0,
+            0.0,
+        ),
     };
     for (i, (at, way, length, cos, colour)) in look.cones.iter().take(MAX_CONES).enumerate() {
         params.cones[i] = RunoffCone {
@@ -1263,6 +1285,8 @@ fn spawn_runoff(
                 params: params.clone(),
                 lights: AREA_LIGHTS,
                 points: points_buffer.clone(),
+                air: crate::air_light::AIR_LIGHT,
+                air_params: crate::air_light::AIR_LIGHT_PARAMS,
             })),
             Transform::IDENTITY,
             Aabb::from_min_max(Vec3::splat(-1.0e4), Vec3::splat(1.0e4)),
@@ -1275,6 +1299,8 @@ fn spawn_runoff(
         params,
         lights: AREA_LIGHTS,
         points: points_buffer,
+        air: crate::air_light::AIR_LIGHT,
+        air_params: crate::air_light::AIR_LIGHT_PARAMS,
     });
     commands.spawn((
         Mesh3d(meshes.add(quads_mesh(points.len() as u32))),

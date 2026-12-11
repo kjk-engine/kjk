@@ -27,7 +27,8 @@ struct FogGrid {
     // The projection's x scale, y scale, x offset and y offset.
     proj: vec4<f32>,
     prev_proj: vec4<f32>,
-    // clip_from_view[3][2], [2][2] and [3][3], to turn depth into distance.
+    // clip_from_view[3][2], [2][2] and [3][3], to turn depth into distance;
+    // w: the core of a lamp's light on a drop (`air_light.rs`), in metres.
     depth_proj: vec4<f32>,
     // xyz: the camera, w: 1 when the previous frame's grid can be used.
     cam_pos: vec4<f32>,
@@ -80,6 +81,7 @@ struct FogLight {
 @group(0) @binding(4) var out_tex: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(5) var rain_heights: texture_2d<f32>;
 @group(0) @binding(6) var<storage, read> rain_params: rain_map::RainMapParams;
+@group(0) @binding(7) var air_out: texture_storage_3d<rgba16float, write>;
 }
 @if(FOG_INTEGRATE) {
 @group(0) @binding(0) var<uniform> fog: FogGrid;
@@ -235,8 +237,12 @@ fn inject(
     let world = (fog.world_from_view * vec4<f32>(ray * z, 1.0)).xyz;
     let to_cam = normalize(fog.cam_pos.xyz - world);
     let g = fog.fog.z;
+    let middle_uv = (vec2<f32>(cell.xy) + vec2<f32>(0.5)) / vec2<f32>(f32(GRID_X), f32(GRID_Y));
+    let middle = (fog.world_from_view * vec4<f32>(view_ray(middle_uv, fog.proj) * slice_depth(f32(cell.z) + 0.5), 1.0)).xyz;
+    let drop_core2 = fog.depth_proj.w * fog.depth_proj.w;
 
     var light_in = vec3<f32>(0.0);
+    var on_drop = vec3<f32>(0.0);
     for (var k = 0u; k < listed; k++) {
         let light = lights[block_lights[k]];
         let rel = world - light.pos_radius.xyz;
@@ -244,6 +250,7 @@ fn inject(
         let d = rel - light.way.xyz * along;
         let d2 = dot(d, d);
         let r2 = light.pos_radius.w * light.pos_radius.w;
+        on_drop += drop_light(light, middle, r2, drop_core2);
         if d2 >= r2 {
             continue;
         }
@@ -290,6 +297,30 @@ fn inject(
         }
     }
     textureStore(out_tex, cell, vec4<f32>(scatter, here));
+    textureStore(air_out, cell, vec4<f32>(sanitize(on_drop), 1.0));
+}
+
+// The light `light` shines on a drop at `p`: the light's own strength in
+// the air (its colour times its core squared) spread over a core of
+// `drop_core2` square metres instead, so it is the same as the air's away
+// from the lamp.
+fn drop_light(light: FogLight, p: vec3<f32>, r2: f32, drop_core2: f32) -> vec3<f32> {
+    let rel = p - light.pos_radius.xyz;
+    let along = clamp(dot(rel, light.way.xyz), -light.way.w, light.way.w);
+    let d = rel - light.way.xyz * along;
+    let d2 = dot(d, d);
+    if d2 >= r2 {
+        return vec3<f32>(0.0);
+    }
+    let edge2 = d2 / r2;
+    let window = saturate(1.0 - edge2 * edge2);
+    let core = light.colour_core.w;
+    var cone = 1.0;
+    if light.aim.w > 0.0 {
+        let out_cos = dot(light.aim.xyz, d * inverseSqrt(max(d2, 1e-6)));
+        cone = smoothstep(light.aim.w - 0.2, light.aim.w + 0.08, out_cos);
+    }
+    return light.colour_core.rgb * (window * window * cone * core * core / (drop_core2 + d2));
 }
 }
 

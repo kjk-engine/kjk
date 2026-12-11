@@ -119,6 +119,10 @@ pub struct RainSetup {
     /// Light cones: apex, unit way, length, the cone's half angle's
     /// cosine, colour.
     pub cones: Vec<(Vec3, Vec3, f32, f32, Vec3)>,
+    /// The area's distance fog: where it starts and where it is whole, in
+    /// metres. A far drop lit by the fog grid fades as much as a surface
+    /// there. None leaves the drops unfogged.
+    pub fog: Option<Vec2>,
 }
 
 /// How the drops take their light from what is round them (the look file's
@@ -150,6 +154,12 @@ pub struct RainLit {
     /// layer's.
     pub near_gain: f32,
     pub near_width: f32,
+    /// How bright the fog grid's light in the air makes a drop
+    /// (`air_light.rs`), against the area's lights' `light_gain`.
+    pub grid_gain: f32,
+    /// The share of the frame's light (`surround`) a drop keeps when the fog
+    /// grid lights it.
+    pub grid_surround: f32,
 }
 
 impl Default for RainLit {
@@ -165,6 +175,8 @@ impl Default for RainLit {
             light_falloff: 1.5,
             near_gain: 0.6,
             near_width: 1.2,
+            grid_gain: 1.0,
+            grid_surround: 0.0,
         }
     }
 }
@@ -210,8 +222,12 @@ pub struct RainParams {
     /// `RainLit`: x the metres behind, y the cap, z and w the near and far
     /// layers' shares.
     near_light: Vec4,
-    /// `RainLit`: x the floors' share.
+    /// `RainLit`: x the floors' share, y the share of the frame's light a
+    /// drop lit by the fog grid keeps.
     floors: Vec4,
+    /// x 1 when the drops take the fog grid's light (`air_light.rs`), y its
+    /// gain, z and w the distance fog's near and far (none when far <= near).
+    grid: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -223,6 +239,13 @@ pub struct RainMaterial {
     #[texture(2, dimension = "3d", visibility(vertex))]
     #[sampler(3, visibility(vertex))]
     cover: Handle<Image>,
+    #[texture(4, dimension = "3d", visibility(vertex))]
+    #[sampler(5, visibility(vertex))]
+    air: Handle<Image>,
+    #[storage(6, read_only, visibility(vertex))]
+    air_params: Handle<ShaderBuffer>,
+    #[storage(7, read_only, visibility(vertex))]
+    rain_map_params: Handle<ShaderBuffer>,
 }
 
 impl RainMaterial {
@@ -443,7 +466,18 @@ pub fn spawn(
             setup.lit.near_share,
             setup.lit.far_share,
         ),
-        floors: Vec4::new(setup.lit.floor_share, 0.0, 0.0, 0.0),
+        floors: Vec4::new(setup.lit.floor_share, setup.lit.grid_surround, 0.0, 0.0),
+        grid: {
+            let fog = setup.fog.unwrap_or(Vec2::ZERO);
+            Vec4::new(
+                f32::from(u8::from(
+                    crate::air_light::rain_light() == crate::air_light::RainLight::Grid,
+                )),
+                setup.lit.grid_gain,
+                fog.x,
+                fog.y,
+            )
+        },
     };
     for (i, layer) in layers.iter().enumerate() {
         params.layers[i * 3..i * 3 + 3].copy_from_slice(&layer.params());
@@ -473,6 +507,9 @@ pub fn spawn(
         params,
         lights: AREA_LIGHTS,
         cover: images.add(open_sky()),
+        air: crate::air_light::AIR_LIGHT,
+        air_params: crate::air_light::AIR_LIGHT_PARAMS,
+        rain_map_params: crate::rain::RAIN_MAP_PARAMS,
     });
     (
         Mesh3d(meshes.add(drops_mesh(drops))),

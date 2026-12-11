@@ -12,6 +12,8 @@ import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(DEPTH_PREPASS && !MULTISAMPLED) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 @if(NORMAL_PREPASS && !MULTISAMPLED) import bevy_pbr::render::mesh_view_bindings::normal_prepass_texture;
 import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
+import kjk::air_light;
+import kjk::rain_map;
 
 struct GpuLight {
     position_radius: vec4<f32>,
@@ -58,12 +60,19 @@ struct Rain {
     lit: vec4<f32>,
     near_light: vec4<f32>,
     floors: vec4<f32>,
+    // x 1 when the drops take the fog grid's light, y its gain, z and w
+    // the distance fog's near and far.
+    grid: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> rain: Rain;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<storage, read> lights: LightList;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var cover_texture: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var cover_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var air_texture: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var air_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var<storage, read> air_params: air_light::AirLightParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var<storage, read> rain_map_params: rain_map::RainMapParams;
 
 const SUN_RADIUS: f32 = 100.0;
 const MAX_LIGHTS: u32 = 32u;
@@ -125,13 +134,32 @@ fn decoded(colour: vec3<f32>) -> vec3<f32> {
     return pow(max(colour, vec3<f32>(0.0)), vec3<f32>(2.2));
 }
 
+// Whether the drops take the fog grid's light in the air this frame.
+fn grid_lit() -> bool {
+    return rain.grid.x > 0.5 && air_light::ready(air_params);
+}
+
+// How much of a drop `distance` metres away the distance fog leaves.
+fn unfogged(distance: f32) -> f32 {
+    let range = rain_map::fog_range_now(rain_map_params, rain.grid.zw);
+    if range.y <= range.x {
+        return 1.0;
+    }
+    return clamp((range.y - distance) / (range.y - range.x), 0.0, 1.0);
+}
+
 // The light a drop at `at` sends toward the eye along `to_eye`.
-fn drop_light(at: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
+fn drop_light(at: vec3<f32>, to_eye: vec3<f32>, grid: bool) -> vec3<f32> {
     let debug = u32(rain.lit.w);
     var sum = rain.ambient.rgb * f32(debug == 0u || debug == 1u);
     let lights_on = f32(debug == 0u || debug == 2u);
     let cones_on = f32(debug == 0u || debug == 3u);
-    let count = min(lights.count, MAX_LIGHTS);
+    var count = min(lights.count, MAX_LIGHTS);
+    if grid {
+        // The grid holds the light of every lamp, the 32 below among them.
+        sum += lights_on * rain.grid.y * air_light::at(air_texture, air_sampler, air_params, at);
+        count = 0u;
+    }
     for (var i = 0u; i < count; i++) {
         let light = lights.lights[min(i, MAX_LIGHTS - 1u)];
         let radius = light.position_radius.w;
@@ -311,8 +339,12 @@ fn vertex(vertex: Vertex) -> Out {
     let world = at + axis * (corner.y * streak) + side * (corner.x * width);
     out.clip = position_world_to_clip(world);
     out.at = vec2<f32>(corner.x * 2.0, corner.y + 0.5);
-    let gain = rain.look.y * shape.w * strength;
-    out.light = drop_light(at, to_eye) * rain.tint.rgb * gain;
+    let grid = grid_lit();
+    var gain = rain.look.y * shape.w * strength;
+    if grid {
+        gain *= unfogged(distance);
+    }
+    out.light = drop_light(at, to_eye, grid) * rain.tint.rgb * gain;
     let debug = u32(rain.lit.w);
     var share = 1.0;
     if layer == 0u {
@@ -320,7 +352,7 @@ fn vertex(vertex: Vertex) -> Out {
     } else if layer == 2u {
         share = rain.near_light.w;
     }
-    out.surround = rain.tint.rgb * (gain * rain.lit.x * share * f32(debug == 0u || debug == 4u));
+    out.surround = rain.tint.rgb * (gain * rain.lit.x * share * f32(debug == 0u || debug == 4u) * select(1.0, rain.floors.y, grid));
     let centre = position_world_to_clip(at);
     let ndc = centre.xy / max(centre.w, 1e-4);
     out.frame = vec3<f32>(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y, r.y * 6.2831853);
