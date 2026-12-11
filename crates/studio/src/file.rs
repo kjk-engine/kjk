@@ -585,7 +585,7 @@ fn apply_switch(
             fov: None,
         });
     }
-    content.0 = Box::new(scene);
+    *content.0 = scene;
 }
 
 /// Whether the run has no window (`--headless`).

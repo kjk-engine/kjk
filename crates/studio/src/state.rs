@@ -52,7 +52,7 @@ pub struct EditSetup {
     pub project: studio_core::Project,
     pub game: Game,
     /// The install's resolver with the module's archives and the project's
-    /// folder (`vfs::project`) in it.
+    /// mod-folder layer mounted through its ephemeral profile.
     pub resolver: Resolver,
     /// Opened install through the project's profile (re-opened after save so
     /// caches refresh, plan section 5.6); `None` in proving-ground mode.
@@ -507,9 +507,9 @@ impl EditorState {
             };
             shipped_lights = (
                 studio_core::area::read_shipped_lights(&text, &project.game, &project.module)
-                    .unwrap_or_default(),
+                    .unwrap_or_else(|_| Vec::new()),
                 studio_core::area::read_shipped_lamps(&text, &project.game, &project.module)
-                    .unwrap_or_default(),
+                    .unwrap_or_else(|_| Vec::new()),
             );
         }
         // The module's bake, and the levels its rooms aim at.
@@ -651,7 +651,7 @@ impl EditorState {
     /// recovery (finding 48).
     pub(crate) fn sync_drafts_from_editor(&mut self) {
         for (name, source) in &self.editor.drafts {
-            let saved = script_text_on_disk(self, name).unwrap_or_default();
+            let saved = script_text_on_disk(self, name).unwrap_or_else(String::new);
             self.drafts.insert(
                 name.clone(),
                 crate::script_edit::Draft {
@@ -1310,9 +1310,7 @@ fn shipped_kinds(game: &str) -> &'static [LightKind] {
     };
     cell.get_or_init(|| {
         let with_header = format!("schema_version = 1\n{raw}");
-        level_data::kinds::KindsFile::parse(&with_header)
-            .map(|kf| kf.kinds)
-            .unwrap_or_default()
+        level_data::kinds::KindsFile::parse(&with_header).map_or_else(|_| Vec::new(), |kf| kf.kinds)
     })
 }
 
@@ -1407,8 +1405,9 @@ fn live_level_data(
         .setup
         .install
         .as_ref()
-        .map(|inst| (**inst.level_data()).clone())
-        .unwrap_or_default();
+        .map_or_else(kjk_game::level_data::LevelData::default, |inst| {
+            (**inst.level_data()).clone()
+        });
     let mut area = state.editor.project.effective_area();
     // Remember how many lower-mod lamps precede the project's own lamps in the
     // merged `area.lamps` so `Target::Lamp(i)` maps to the right `scene.lamps`
@@ -1483,11 +1482,10 @@ fn proving_ground_scene(
 ) -> LoadedScene {
     let world = kjk_game::course::course();
     let (ir, course_textures) = kjk_game::course::model(&world);
-    let mut models = Vec::new();
-    models.push(Placed {
+    let models = vec![Placed {
         is_static: true,
         ..Placed::at(ir, [0.0; 3])
-    });
+    }];
     LoadedScene {
         loose: None,
         name: module.to_string(),
@@ -8000,7 +7998,7 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
                     "meshes": model.ir.meshes.iter().map(|mesh| mesh.texture.clone()).collect::<Vec<_>>(),
                     "textures": model.textures.iter().map(|(name, texture)| {
                         let texels = texture.mips.first().map_or(&[][..], Vec::as_slice);
-                        let mean = texels.chunks_exact(4).fold([0u64; 3], |sum, t| [sum[0] + u64::from(t[0]), sum[1] + u64::from(t[1]), sum[2] + u64::from(t[2])]);
+                        let mean = texels.as_chunks::<4>().0.iter().fold([0u64; 3], |sum, t| [sum[0] + u64::from(t[0]), sum[1] + u64::from(t[1]), sum[2] + u64::from(t[2])]);
                         let count = (texels.len() / 4).max(1) as u64;
                         serde_json::json!({"name": name, "size": [texture.width, texture.height], "mean": mean.map(|c| c / count)})
                     }).collect::<Vec<_>>(),

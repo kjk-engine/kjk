@@ -222,11 +222,11 @@ fn tokens(source: &str) -> Vec<(Token, &str)> {
         let rest = &source[at..];
         let (token, len) = if rest.starts_with("//") {
             (Token::Comment, rest.find('\n').unwrap_or(rest.len()))
-        } else if rest.starts_with("/*") {
+        } else if let Some(after_open) = rest.strip_prefix("/*") {
             // Finding 88: search after the opening `/*` so `/*/` does not close itself.
             (
                 Token::Comment,
-                rest[2..].find("*/").map_or(rest.len(), |end| end + 4),
+                after_open.find("*/").map_or(rest.len(), |end| end + 4),
             )
         } else if bytes[at] == b'"' {
             let mut end = 1;

@@ -166,7 +166,7 @@ fn main() -> ExitCode {
         }
     }
     let size = cli.size.unwrap_or(kjk_game::scene::HEADLESS_SIZE);
-    let script = cli.cmds.clone().unwrap_or_default();
+    let script = cli.cmds.clone().unwrap_or_else(String::new);
     let (game, module) = match (&cli.game, &cli.module) {
         (Some(game), Some(module)) => (game.clone(), module.clone()),
         (None, None) => {
@@ -633,20 +633,20 @@ pub(crate) fn open_project_install(
 /// `<kjk>/studio/profiles/<mod-id>-test-play.toml` (section 5.13, D8).
 pub(crate) fn write_project_profile(project: &Project) -> Result<PathBuf, String> {
     let var = |name: &str| std::env::var(name).ok();
-    let profile_path = studio_core::launch::temp_profile_path(&project.id, &var)?;
+    let profile_path = studio_core::launch::temp_profile_path(&project.id, var)?;
     let mut search_roots = Vec::new();
-    if let Some(kjk_dir) = store::kjk_folder(&var) {
+    if let Some(kjk_dir) = store::kjk_folder(var) {
         search_roots.push(kjk_dir.join("mods"));
         search_roots.push(kjk_dir.join("profiles"));
     }
-    if let Some(projects_dir) = studio_core::projects_folder(&var) {
+    if let Some(projects_dir) = studio_core::projects_folder(var) {
         search_roots.push(projects_dir);
     }
     let required_paths =
         studio_core::launch::find_required_mods(&project.requires_mods, &search_roots);
     let base_profile = match &project.test_play {
         studio_core::TestPlayMode::BaseProfile(name) => {
-            let kjk_dir = store::kjk_folder(&var)
+            let kjk_dir = store::kjk_folder(var)
                 .ok_or_else(|| format!("Base profile {name:?} requires KJK_HOME."))?;
             let candidate = kjk_dir.join("profiles").join(format!("{name}.toml"));
             let text = std::fs::read_to_string(&candidate)
@@ -840,8 +840,7 @@ pub(crate) fn setup(
     });
     let mut modules = install
         .base()
-        .map(|base| base.all_modules())
-        .unwrap_or_default();
+        .map_or_else(|_| Vec::new(), |base| base.all_modules());
     modules
         .iter_mut()
         .for_each(|name| *name = name.to_ascii_lowercase());
@@ -939,7 +938,7 @@ fn load_lower_mod_layers(discovery: &vfs::Discovery, game: Game, project: &mut P
     profile
         .layers
         .retain(|layer| layer.path.as_deref() != Some(project.folder.as_path()));
-    let Some(studio_dir) = studio_core::studio_folder(&var) else {
+    let Some(studio_dir) = studio_core::studio_folder(var) else {
         return;
     };
     let lower_path = studio_dir

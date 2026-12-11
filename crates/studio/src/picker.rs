@@ -106,12 +106,11 @@ fn load_recent_paths() -> Vec<PathBuf> {
     };
     doc.get("folders")
         .and_then(toml_edit::Item::as_array)
-        .map(|arr| {
+        .map_or_else(Vec::new, |arr| {
             arr.iter()
                 .filter_map(|v| v.as_str().map(PathBuf::from))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn read_project_found(path: &Path) -> Option<Found> {
@@ -441,7 +440,7 @@ fn open(
                 if let (Some(commands), Some(content)) =
                     (commands.as_deref_mut(), content.as_deref_mut())
                 {
-                    content.0 = Box::new(scene);
+                    *content.0 = scene;
                     commands.insert_resource(rooms);
                     picker.message = Some(format!("Opened Jedi Academy level {module}."));
                 } else {
@@ -459,10 +458,8 @@ fn open(
     {
         Ok((state, scene)) => {
             record_recent(&resolved_folder);
-            if let (Some(commands), Some(content)) =
-                (commands.as_deref_mut(), content.as_deref_mut())
-            {
-                content.0 = Box::new(scene);
+            if let (Some(commands), Some(content)) = (commands, content) {
+                *content.0 = scene;
                 commands.insert_resource(state);
                 commands.insert_resource(crate::ui::UiState::default());
                 commands.remove_resource::<Picker>();
