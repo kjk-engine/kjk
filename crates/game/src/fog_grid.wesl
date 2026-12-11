@@ -9,9 +9,15 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import kjk::rain_map;
 
-const GRID_X: u32 = 160u;
-const GRID_Y: u32 = 90u;
-const GRID_Z: u32 = 64u;
+@if(FOG_RAYS) enable wgpu_ray_query;
+
+// Volumetrics at Low (`FOG_LOW`) draws a grid of half the cells each way.
+@if(!FOG_LOW) const GRID_X: u32 = 160u;
+@if(!FOG_LOW) const GRID_Y: u32 = 90u;
+@if(!FOG_LOW) const GRID_Z: u32 = 64u;
+@if(FOG_LOW) const GRID_X: u32 = 80u;
+@if(FOG_LOW) const GRID_Y: u32 = 45u;
+@if(FOG_LOW) const GRID_Z: u32 = 32u;
 const BLOCK_X: u32 = 5u;
 const BLOCK_Y: u32 = 5u;
 const BLOCK_Z: u32 = 4u;
@@ -72,6 +78,24 @@ struct FogLight {
     way: vec4<f32>,
 }
 
+// A face of a light's shadow map (`fog_beams.rs`).
+struct BeamFace {
+    // From the world to the face's frame: x right, y up, z along its look.
+    from_world: mat4x4<f32>,
+    // x: the scale to the map's -1 to 1, y: 1 for the sun's flat map,
+    // z: the nearest depth it holds, w: the farthest.
+    info: vec4<f32>,
+}
+
+struct FogBeams {
+    // x: how many of the first lights have maps, y: 1 to trace rays toward
+    // every lamp, z: the sun's face plus 1 (0: none), w: a map's size.
+    counts: vec4<u32>,
+    // For each light with maps: x its first face, y how many.
+    slots: array<vec4<u32>, 16>,
+    faces: array<BeamFace, 24>,
+}
+
 @if(FOG_INJECT) {
 @group(0) @binding(0) var<uniform> fog: FogGrid;
 @group(0) @binding(1) var<storage, read> lights: array<FogLight>;
@@ -80,6 +104,11 @@ struct FogLight {
 @group(0) @binding(4) var out_tex: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(5) var rain_heights: texture_2d<f32>;
 @group(0) @binding(6) var<storage, read> rain_params: rain_map::RainMapParams;
+@group(1) @binding(0) var<uniform> beams: FogBeams;
+@group(1) @binding(1) var beam_maps: texture_2d_array<f32>;
+}
+@if(FOG_INJECT && FOG_RAYS) {
+@group(1) @binding(2) var scene_rays: acceleration_structure;
 }
 @if(FOG_INTEGRATE) {
 @group(0) @binding(0) var<uniform> fog: FogGrid;
@@ -177,6 +206,88 @@ fn density_at(p: vec3<f32>) -> f32 {
     return d;
 }
 
+// How much of a face's light reaches `world`: 1 where nothing in its map
+// stands nearer, 0 behind a surface, softened over a texel.
+fn face_lit(f: u32, world: vec3<f32>) -> f32 {
+    let face = beams.faces[f];
+    let local = (face.from_world * vec4<f32>(world, 1.0)).xyz;
+    let size = f32(beams.counts.w);
+    var uv = local.xy * face.info.x;
+    // A texel's width at this depth.
+    var texel = 2.0 / (face.info.x * size);
+    if face.info.y < 0.5 {
+        if local.z <= face.info.z {
+            return 1.0;
+        }
+        uv /= local.z;
+        texel *= local.z;
+    }
+    if any(abs(uv) >= vec2<f32>(1.0)) || local.z >= face.info.w {
+        return 1.0;
+    }
+    let st = vec2<f32>(uv.x * 0.5 + 0.5, 0.5 - uv.y * 0.5) * size - 0.5;
+    let base = floor(st);
+    let frac = st - base;
+    let z = local.z - (0.1 + texel * 2.0);
+    let top = i32(beams.counts.w) - 1;
+    var lit = vec4<f32>(0.0);
+    for (var k = 0u; k < 4u; k++) {
+        let t = clamp(vec2<i32>(base) + vec2<i32>(i32(k & 1u), i32(k >> 1u)), vec2<i32>(0), vec2<i32>(top));
+        lit[k] = select(0.0, 1.0, textureLoad(beam_maps, t, i32(f), 0).r >= z);
+    }
+    return mix(mix(lit.x, lit.y, frac.x), mix(lit.z, lit.w, frac.x), frac.y);
+}
+
+// How much of light `i`'s light reaches `world`, from its maps. A light
+// with six faces looks down each axis of the world.
+fn beam_lit(i: u32, at: vec3<f32>, world: vec3<f32>) -> f32 {
+    let slot = beams.slots[i];
+    if slot.y == 0u {
+        return 1.0;
+    }
+    var f = slot.x;
+    if slot.y == 6u {
+        let d = world - at;
+        let a = abs(d);
+        if a.x >= a.y && a.x >= a.z {
+            f += select(1u, 0u, d.x > 0.0);
+        } else if a.y >= a.z {
+            f += select(3u, 2u, d.y > 0.0);
+        } else {
+            f += select(5u, 4u, d.z > 0.0);
+        }
+    }
+    return face_lit(f, world);
+}
+
+@if(FOG_RAYS) {
+// Whether `to` is seen from `start`: a ray against the scene's structures
+// (`ray_structures.rs`) that stops short of the lamp's own housing.
+fn ray_lit(start: vec3<f32>, to: vec3<f32>, stop_short: f32) -> f32 {
+    let d = to - start;
+    let len = length(d);
+    if len <= stop_short + 0.1 {
+        return 1.0;
+    }
+    var q: ray_query;
+    rayQueryInitialize(
+        &q,
+        scene_rays,
+        RayDesc(
+            RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT,
+            3u,
+            0.05,
+            len - stop_short,
+            start,
+            d / len,
+        ),
+    );
+    _ = rayQueryProceed(&q);
+    let hit = rayQueryGetCommittedIntersection(&q);
+    return select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
+}
+}
+
 // Henyey-Greenstein, times 4 pi so that air scattering the same every way gives 1.
 fn phase(cos_theta: f32, g: f32) -> f32 {
     let g2 = g * g;
@@ -255,14 +366,47 @@ fn inject(
         var cone = 1.0;
         if light.aim.w > 0.0 {
             let out_cos = dot(light.aim.xyz, d * inv_d);
-            cone = smoothstep(light.aim.w - 0.2, light.aim.w + 0.08, out_cos);
+            // A light with maps throws a beam with a firmer edge (`fog_beams.rs`).
+            let soft = select(0.2, 0.04, block_lights[k] < beams.counts.x);
+            cone = smoothstep(light.aim.w - soft, light.aim.w + soft * 0.4, out_cos);
         }
-        light_in += light.colour_core.rgb * (atten * cone * phase(dot(d * inv_d, to_cam), g));
+        var seen = atten * cone;
+        if seen <= 0.0 {
+            continue;
+        }
+        // What stands between the lamp and the cell (`fog_beams.rs`).
+        let at = light.pos_radius.xyz + light.way.xyz * along;
+        var traced = false;
+@if(FOG_RAYS) {
+        if beams.counts.y != 0u && seen > 0.002 {
+            seen *= ray_lit(world, at, 0.5);
+            traced = true;
+        }
+}
+        if !traced && block_lights[k] < beams.counts.x {
+            seen *= beam_lit(block_lights[k], at, world);
+        }
+        light_in += light.colour_core.rgb * (seen * phase(dot(d * inv_d, to_cam), g));
     }
-    // The sky's and the sun's light, where the sky is open.
-    let open_light = fog.air_ambient.rgb + fog.air_sun.rgb * phase(dot(-fog.air_sun_way.xyz, to_cam), g);
-    if any(open_light > vec3<f32>(0.0)) {
-        light_in += open_light * sky_open(world);
+    // The sky's light where the sky is open, and the sun's where nothing
+    // stands between it and the cell.
+    let sun_light = fog.air_sun.rgb * phase(dot(-fog.air_sun_way.xyz, to_cam), g);
+    let lit_by_sun = any(sun_light > vec3<f32>(0.0));
+    if any(fog.air_ambient.rgb > vec3<f32>(0.0)) || lit_by_sun {
+        let open = sky_open(world);
+        light_in += fog.air_ambient.rgb * open;
+        if lit_by_sun {
+            var sun_seen = open;
+            if beams.counts.z > 0u {
+                sun_seen = face_lit(beams.counts.z - 1u, world);
+            }
+@if(FOG_RAYS) {
+            if beams.counts.y != 0u {
+                sun_seen = ray_lit(world, world + fog.air_sun_way.xyz * 160.0, 0.0);
+            }
+}
+            light_in += sun_light * sun_seen;
+        }
     }
     // The air here against the area's own density. Where they are the
     // same the grid scatters as it always has.

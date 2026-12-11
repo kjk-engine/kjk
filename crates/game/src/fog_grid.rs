@@ -39,8 +39,8 @@ use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::binding_types::{
-    sampler, storage_buffer_read_only_sized, texture_3d, texture_depth_2d, texture_storage_3d,
-    uniform_buffer_sized,
+    acceleration_structure, sampler, storage_buffer_read_only_sized, texture_2d_array, texture_3d,
+    texture_depth_2d, texture_storage_3d, uniform_buffer_sized,
 };
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
@@ -67,6 +67,17 @@ const SHADER: Handle<Shader> = uuid_handle!("5d0b7c1e-93a4-4f62-b8e1-2c7a9f40d61
 const GRID_X: u32 = 160;
 const GRID_Y: u32 = 90;
 const GRID_Z: u32 = 64;
+/// The grid's cells at Volumetrics Low (`fog_grid.wesl`'s `FOG_LOW`).
+const LOW_GRID: UVec3 = UVec3::new(80, 45, 32);
+
+/// The grid's cells across, down and in depth.
+fn grid_dims(low: bool) -> UVec3 {
+    if low {
+        LOW_GRID
+    } else {
+        UVec3::new(GRID_X, GRID_Y, GRID_Z)
+    }
+}
 /// A block of cells shares one list of lights (`fog_grid.wesl`'s `BLOCK_*`).
 const BLOCK: UVec3 = UVec3::new(5, 5, 4);
 /// The most lights the grid takes in one frame. The ones that matter least
@@ -273,6 +284,8 @@ pub(crate) struct FogGridFrame {
     strength: f32,
     generation: u32,
     lights: Vec<FogLight>,
+    /// Volumetrics at Low: a coarser grid (`LOW_GRID`).
+    low: bool,
 }
 
 impl FogGridFrame {
@@ -286,7 +299,8 @@ pub struct FogGridPlugin;
 impl Plugin for FogGridPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "fog_grid.wesl", crate::shader_checks::wesl);
-        app.init_resource::<FogGridArea>()
+        app.add_plugins(crate::fog_beams::FogBeamsPlugin)
+            .init_resource::<FogGridArea>()
             .init_resource::<FogGridFrame>()
             .add_plugins(ExtractResourcePlugin::<FogGridFrame>::default())
             .add_systems(Last, gather.after(crate::prepasses::DeclarePrepassNeeds));
@@ -315,9 +329,12 @@ fn gather(
     air: Option<Res<crate::weather_air::AirNow>>,
     time: Res<Time>,
     cameras: Query<(&GlobalTransform, Has<VolumetricsEnabled>), SceneCamera>,
+    beam_maps: Res<crate::fog_beams::BeamMaps>,
+    rays: Option<Res<crate::ray_structures::RayQueries>>,
     mut scored: Local<Vec<(f32, FogLight)>>,
     mut logged: Local<Option<(u32, usize)>>,
     mut frame: ResMut<FogGridFrame>,
+    mut beams: ResMut<crate::fog_beams::FogBeamFrame>,
 ) {
     let visual = crate::visual_settings::active(visual.as_deref());
     let air = air.and_then(|air| air.air.clone());
@@ -343,18 +360,24 @@ fn gather(
     let cam_pos = cam.translation();
     let cam_fwd = cam.forward().as_vec3();
     let keep_cones = !tuning.replace_cones;
+    *beams = crate::fog_beams::frame(
+        &beam_maps,
+        visual.volumetrics_quality,
+        rays.as_deref().is_some_and(|rays| rays.traced),
+    );
+    let beam_lights = &beam_maps.lights[..beams.lights];
     scored.clear();
-    let mut push = |pos: Vec3, radius: f32, colour: Vec3, aim: Vec4, way: Vec4| {
+    let make = |pos: Vec3, radius: f32, colour: Vec3, aim: Vec4, way: Vec4| {
         let luma = colour.dot(Vec3::new(0.299, 0.587, 0.114));
         let reach = radius * tuning.reach;
         if luma <= 1e-3 || reach <= 0.2 {
-            return;
+            return None;
         }
         let to_light = pos - cam_pos;
         let dist = to_light.length();
         let bound = reach + way.w.max(0.0);
         if dist - bound > tuning.far || to_light.dot(cam_fwd) < -bound {
-            return;
+            return None;
         }
         // An aimed lamp's core is wider, so its beam carries out into the air.
         // It is dimmer by as much, so a line through the middle of its beam
@@ -375,7 +398,7 @@ fn gather(
             (colour, aim)
         };
         let score = luma * reach / (1.0 + (dist - reach).max(0.0) * 0.05);
-        scored.push((
+        Some((
             score,
             FogLight {
                 pos_radius: pos.extend(reach),
@@ -383,10 +406,10 @@ fn gather(
                 aim,
                 way,
             },
-        ));
+        ))
     };
-    for light in &fitted.0 {
-        if light.air <= 0.0 {
+    for (i, light) in fitted.0.iter().enumerate() {
+        if light.air <= 0.0 || beam_lights.contains(&i) {
             continue;
         }
         let pos = light.position_radius.truncate();
@@ -398,13 +421,13 @@ fn gather(
         {
             continue;
         }
-        push(
+        scored.extend(make(
             pos,
             light.position_radius.w,
             light.colour * light.air,
             light.aim,
             light.way,
-        );
+        ));
     }
     if let Some(blades) = blades.as_ref() {
         for light in &blades.0 {
@@ -414,19 +437,35 @@ fn gather(
                 light.color_multiplier.y.max(0.0).powf(2.2),
                 light.color_multiplier.z.max(0.0).powf(2.2),
             ) * mult;
-            push(
+            scored.extend(make(
                 light.position_radius.truncate(),
                 light.position_radius.w,
                 colour,
                 Vec4::ZERO,
                 light.way,
-            );
+            ));
         }
     }
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    scored.truncate(MAX_GRID_LIGHTS);
+    scored.truncate(MAX_GRID_LIGHTS - beam_lights.len());
     frame.lights.clear();
+    // The lights with shadow maps come first, in the maps' order
+    // (`fog_beams.rs`). One out of sight keeps its place, with no light.
+    for light in &beam_maps.air[..beam_lights.len()] {
+        let made = make(
+            light.pos,
+            light.reach / tuning.reach,
+            light.colour,
+            light.aim,
+            light.way,
+        );
+        frame.lights.push(made.map_or_else(FogLight::default, |(_, mut made)| {
+            made.aim.w = light.aim.w;
+            made
+        }));
+    }
     frame.lights.extend(scored.iter().map(|(_, light)| *light));
+    frame.low = visual.volumetrics_quality == crate::visual_settings::VolumetricsQuality::Low;
     frame.strength = visual.volumetrics_strength;
     frame.generation = area.generation;
     frame.tuning = Some(tuning);
@@ -449,10 +488,17 @@ struct Pipeline {
     empty_map: (bevy::render::render_resource::Texture, TextureView),
     integrate_layout: BindGroupLayoutDescriptor,
     composite_layout: BindGroupLayoutDescriptor,
+    /// The beams' maps (`fog_beams.rs`), and with the scene's rays.
+    beams_layout: BindGroupLayoutDescriptor,
+    beams_rays_layout: Option<BindGroupLayoutDescriptor>,
+    no_beam_maps: (bevy::render::render_resource::Texture, TextureView),
     fullscreen: FullscreenShader,
-    inject: CachedComputePipelineId,
-    integrate: CachedComputePipelineId,
-    composites: HashMap<(TextureFormat, bool), CachedRenderPipelineId>,
+    /// At High and at Low (`FOG_LOW`).
+    inject: [CachedComputePipelineId; 2],
+    /// At Ultra, made once the card is known to trace rays.
+    inject_rays: Option<CachedComputePipelineId>,
+    integrate: [CachedComputePipelineId; 2],
+    composites: HashMap<(TextureFormat, bool, bool), CachedRenderPipelineId>,
     sampler: Sampler,
 }
 
@@ -461,6 +507,10 @@ struct CompositeId(CachedRenderPipelineId);
 
 fn uniform_size() -> std::num::NonZeroU64 {
     std::num::NonZeroU64::new(UNIFORM_BYTES as u64).unwrap()
+}
+
+fn beams_uniform_size() -> std::num::NonZeroU64 {
+    std::num::NonZeroU64::new(crate::fog_beams::UNIFORM_BYTES as u64).unwrap()
 }
 
 fn init(
@@ -511,20 +561,59 @@ fn init(
             ),
         ),
     );
-    let inject = cache.queue_compute_pipeline(ComputePipelineDescriptor {
-        label: Some("fog_grid_inject".into()),
-        layout: vec![inject_layout.clone()],
-        shader: SHADER,
-        shader_defs: vec!["FOG_INJECT".into()],
-        entry_point: Some("inject".into()),
-        ..default()
+    let beams_layout = BindGroupLayoutDescriptor::new(
+        "fog_grid_beams",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::COMPUTE,
+            (
+                uniform_buffer_sized(false, Some(beams_uniform_size())),
+                texture_2d_array(TextureSampleType::Float { filterable: false }),
+            ),
+        ),
+    );
+    let low_def = |low: bool, def: &'static str| {
+        let mut defs: Vec<bevy::shader::ShaderDefVal> = vec![def.into()];
+        if low {
+            defs.push("FOG_LOW".into());
+        }
+        defs
+    };
+    let inject = [false, true].map(|low| {
+        cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some("fog_grid_inject".into()),
+            layout: vec![inject_layout.clone(), beams_layout.clone()],
+            shader: SHADER,
+            shader_defs: low_def(low, "FOG_INJECT"),
+            entry_point: Some("inject".into()),
+            ..default()
+        })
     });
-    let integrate = cache.queue_compute_pipeline(ComputePipelineDescriptor {
-        label: Some("fog_grid_integrate".into()),
-        layout: vec![integrate_layout.clone()],
-        shader: SHADER,
-        shader_defs: vec!["FOG_INTEGRATE".into()],
-        entry_point: Some("integrate".into()),
+    let integrate = [false, true].map(|low| {
+        cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some("fog_grid_integrate".into()),
+            layout: vec![integrate_layout.clone()],
+            shader: SHADER,
+            shader_defs: low_def(low, "FOG_INTEGRATE"),
+            entry_point: Some("integrate".into()),
+            ..default()
+        })
+    });
+    let no_beam_maps = device.create_texture(&TextureDescriptor {
+        label: Some("fog_grid_no_beam_maps"),
+        size: Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::R32Float,
+        usage: TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let no_beam_view = no_beam_maps.create_view(&TextureViewDescriptor {
+        dimension: Some(bevy::render::render_resource::TextureViewDimension::D2Array),
         ..default()
     });
     let sampler = device.create_sampler(&SamplerDescriptor {
@@ -553,8 +642,12 @@ fn init(
         inject_layout,
         integrate_layout,
         composite_layout,
+        beams_layout,
+        beams_rays_layout: None,
+        no_beam_maps: (no_beam_maps, no_beam_view),
         fullscreen: fullscreen.clone(),
         inject,
+        inject_rays: None,
         integrate,
         composites: HashMap::new(),
         sampler,
@@ -573,11 +666,37 @@ fn prepare(
     }
     let pipeline = &mut *pipeline;
     let debug = debug_mode() != 0;
+    let low = frame.low;
+    if pipeline.inject_rays.is_none()
+        && crate::ray_structures::available()
+        && crate::rolloff::enhanced_in_shaders()
+    {
+        let layout = BindGroupLayoutDescriptor::new(
+            "fog_grid_beams_rays",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::COMPUTE,
+                (
+                    uniform_buffer_sized(false, Some(beams_uniform_size())),
+                    texture_2d_array(TextureSampleType::Float { filterable: false }),
+                    acceleration_structure(),
+                ),
+            ),
+        );
+        pipeline.inject_rays = Some(cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: Some("fog_grid_inject_rays".into()),
+            layout: vec![pipeline.inject_layout.clone(), layout.clone()],
+            shader: SHADER,
+            shader_defs: vec!["FOG_INJECT".into(), "FOG_RAYS".into()],
+            entry_point: Some("inject".into()),
+            ..default()
+        }));
+        pipeline.beams_rays_layout = Some(layout);
+    }
     for (entity, view) in &views {
         let format = view.target_format;
         let id = *pipeline
             .composites
-            .entry((format, debug))
+            .entry((format, debug, low))
             .or_insert_with(|| {
                 let blend = (!debug).then_some(BlendState {
                     color: BlendComponent {
@@ -597,7 +716,11 @@ fn prepare(
                     vertex: pipeline.fullscreen.to_vertex_state(),
                     fragment: Some(FragmentState {
                         shader: SHADER,
-                        shader_defs: vec!["FOG_COMPOSITE".into()],
+                        shader_defs: if low {
+                            vec!["FOG_COMPOSITE".into(), "FOG_LOW".into()]
+                        } else {
+                            vec!["FOG_COMPOSITE".into()]
+                        },
                         entry_point: Some("composite".into()),
                         targets: vec![Some(ColorTargetState {
                             format,
@@ -617,13 +740,13 @@ struct GridTexture {
     view: TextureView,
 }
 
-fn grid_texture(device: &RenderDevice, label: &'static str) -> GridTexture {
+fn grid_texture(device: &RenderDevice, label: &'static str, dims: UVec3) -> GridTexture {
     let texture = device.create_texture(&TextureDescriptor {
         label: Some(label),
         size: Extent3d {
-            width: GRID_X,
-            height: GRID_Y,
-            depth_or_array_layers: GRID_Z,
+            width: dims.x,
+            height: dims.y,
+            depth_or_array_layers: dims.z,
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -639,6 +762,8 @@ fn grid_texture(device: &RenderDevice, label: &'static str) -> GridTexture {
 
 struct ViewGrid {
     uniform: Buffer,
+    beams: Buffer,
+    dims: UVec3,
     lights: Buffer,
     injected: [GridTexture; 2],
     integrated: GridTexture,
@@ -756,6 +881,9 @@ fn pass(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     pass_times: Option<Res<crate::pass_times::PassTimes>>,
+    beam_frame: Res<crate::fog_beams::FogBeamFrame>,
+    queries: Option<Res<crate::ray_structures::RayQueries>>,
+    structures: Option<Res<crate::ray_structures::RayStructures>>,
     images: Res<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>,
     shader_buffers: Res<
         bevy::render::render_asset::RenderAssets<bevy::render::storage::GpuShaderBuffer>,
@@ -771,8 +899,26 @@ fn pass(
         return;
     }
     let Some(pipeline) = pipeline else { return };
-    let inject = compiled.compute(&cache, pipeline.inject);
-    let integrate = compiled.compute(&cache, pipeline.integrate);
+    let low = usize::from(frame_data.low);
+    let dims = grid_dims(frame_data.low);
+    // Rays at Ultra, while the scene's structures are traced (`fog_beams.rs`).
+    let traced = beam_frame.rays
+        && !frame_data.low
+        && queries.as_deref().is_some_and(|q| q.traced && !q.held);
+    let rays = match (
+        traced,
+        structures.as_deref(),
+        pipeline.beams_rays_layout.as_ref(),
+        pipeline.inject_rays.and_then(|id| compiled.compute(&cache, id)),
+    ) {
+        (true, Some(structures), Some(layout), Some(inject)) => Some((structures, layout, inject)),
+        _ => None,
+    };
+    let inject = match &rays {
+        Some((_, _, inject)) => Some(*inject),
+        None => compiled.compute(&cache, pipeline.inject[low]),
+    };
+    let integrate = compiled.compute(&cache, pipeline.integrate[low]);
     let composite = compiled.render(&cache, composite_id.0);
     let (Some(inject), Some(integrate), Some(composite), Some(depth)) =
         (inject, integrate, composite, &prepass.depth)
@@ -800,6 +946,13 @@ fn pass(
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            beams: device.create_buffer(&BufferDescriptor {
+                label: Some("fog_grid_beams"),
+                size: crate::fog_beams::UNIFORM_BYTES as u64,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            dims,
             lights: device.create_buffer(&BufferDescriptor {
                 label: Some("fog_grid_lights"),
                 size: (MAX_GRID_LIGHTS * LIGHT_BYTES) as u64,
@@ -807,10 +960,10 @@ fn pass(
                 mapped_at_creation: false,
             }),
             injected: [
-                grid_texture(&device, "fog_grid_injected_a"),
-                grid_texture(&device, "fog_grid_injected_b"),
+                grid_texture(&device, "fog_grid_injected_a", dims),
+                grid_texture(&device, "fog_grid_injected_b", dims),
             ],
-            integrated: grid_texture(&device, "fog_grid_integrated"),
+            integrated: grid_texture(&device, "fog_grid_integrated", dims),
             parity: 0,
             previous: None,
             generation: frame_data.generation,
@@ -818,6 +971,18 @@ fn pass(
     if grid.generation != frame_data.generation {
         grid.generation = frame_data.generation;
         grid.previous = None;
+    }
+    if grid.dims != dims {
+        grid.dims = dims;
+        grid.injected = [
+            grid_texture(&device, "fog_grid_injected_a", dims),
+            grid_texture(&device, "fog_grid_injected_b", dims),
+        ];
+        grid.integrated = grid_texture(&device, "fog_grid_integrated", dims);
+        grid.previous = None;
+    }
+    if beam_frame.uniform.len() == crate::fog_beams::UNIFORM_BYTES {
+        queue.write_buffer(&grid.beams, 0, &beam_frame.uniform);
     }
 
     let lights = &frame_data.lights[..frame_data.lights.len().min(MAX_GRID_LIGHTS)];
@@ -890,6 +1055,26 @@ fn pass(
             &grid.integrated.view,
         )),
     );
+    let beam_maps = images
+        .get(&crate::fog_beams::BEAM_MAPS)
+        .filter(|image| image.texture_descriptor.format == TextureFormat::R32Float)
+        .map_or(&pipeline.no_beam_maps.1, |image| &image.texture_view);
+    let beams_bg = match &rays {
+        Some((structures, layout, _)) => device.create_bind_group(
+            "fog_grid_beams_rays",
+            &cache.get_bind_group_layout(layout),
+            &BindGroupEntries::sequential((
+                grid.beams.as_entire_binding(),
+                beam_maps,
+                structures.tlas().as_binding(),
+            )),
+        ),
+        None => device.create_bind_group(
+            "fog_grid_beams",
+            &cache.get_bind_group_layout(&pipeline.beams_layout),
+            &BindGroupEntries::sequential((grid.beams.as_entire_binding(), beam_maps)),
+        ),
+    };
     let composite_bg = device.create_bind_group(
         "fog_grid_composite",
         &cache.get_bind_group_layout(&pipeline.composite_layout),
@@ -928,7 +1113,8 @@ fn pass(
             });
         cpass.set_pipeline(inject);
         cpass.set_bind_group(0, &inject_bg, &[]);
-        cpass.dispatch_workgroups(GRID_X / BLOCK.x, GRID_Y / BLOCK.y, GRID_Z / BLOCK.z);
+        cpass.set_bind_group(1, &beams_bg, &[]);
+        cpass.dispatch_workgroups(dims.x / BLOCK.x, dims.y / BLOCK.y, dims.z / BLOCK.z);
     }
     {
         let mut cpass = ctx
@@ -939,7 +1125,7 @@ fn pass(
             });
         cpass.set_pipeline(integrate);
         cpass.set_bind_group(0, &integrate_bg, &[]);
-        cpass.dispatch_workgroups(GRID_X.div_ceil(8), GRID_Y.div_ceil(8), 1);
+        cpass.dispatch_workgroups(dims.x.div_ceil(8), dims.y.div_ceil(8), 1);
     }
     {
         let mut rpass = ctx

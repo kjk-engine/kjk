@@ -96,12 +96,16 @@ impl SsrQuality {
 }
 
 /// Volumetric light shaft quality tier (`display.volumetrics`, `volumetrics.rs`).
+/// The fog grid (`fog_grid.rs`) is coarser at Low and has no beams. At High
+/// the chosen lights' beams are cut by shadow maps, and at Ultra every
+/// lamp's light in the air is cut by rays (`fog_beams.rs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VolumetricsQuality {
     Off,
     Low,
     #[default]
     High,
+    Ultra,
 }
 
 impl VolumetricsQuality {
@@ -109,6 +113,7 @@ impl VolumetricsQuality {
         match value.trim().to_ascii_lowercase().as_str() {
             "off" | "0" | "false" => Self::Off,
             "low" | "1" => Self::Low,
+            "ultra" | "rt" | "3" => Self::Ultra,
             _ => Self::High,
         }
     }
@@ -118,6 +123,7 @@ impl VolumetricsQuality {
             Self::Off => "off",
             Self::Low => "low",
             Self::High => "high",
+            Self::Ultra => "ultra",
         }
     }
 
@@ -125,7 +131,7 @@ impl VolumetricsQuality {
         match self {
             Self::Off => 0,
             Self::Low => 1,
-            Self::High => 2,
+            Self::High | Self::Ultra => 2,
         }
     }
 }
