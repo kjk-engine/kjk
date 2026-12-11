@@ -264,7 +264,30 @@ pub struct Row {
     /// A chain's feats, left to right (KOTOR's feat flow), in place of the
     /// rest.
     pub cells: Vec<Cell>,
+    /// Images drawn inside the row's words (a pad's buttons), in order: one
+    /// at each `BUTTON_MARK` byte of `text`, which leaves room for it.
+    pub buttons: Vec<String>,
+    /// A line under its words, as wide as they are (a heading's).
+    pub underline: bool,
+    /// Its words at the left, `LEFT_ROW_INDENT` in, though its list centres
+    /// its rows (a message box's points).
+    pub left: bool,
 }
+
+/// How far in from its list's left a row set to the left starts (layout
+/// pixels).
+const LEFT_ROW_INDENT: i32 = 24;
+
+/// The byte of a row's words where its next image of `Row::buttons` goes.
+pub const BUTTON_MARK: u8 = 0x01;
+/// An image inside a row's words: its height, of the row's, and the room
+/// beside it on each side (layout pixels).
+const INLINE_TALL: f32 = 1.0;
+const INLINE_GAP: f32 = 4.0;
+/// A row's underline: how far down the row it lies, of the row's height,
+/// and how thick it is (layout pixels).
+const UNDERLINE_AT: f32 = 0.8;
+const UNDERLINE_THICK: f32 = 1.5;
 
 /// The parts of a row with arrows that a pointer can be on
 /// (`arrow_at`): its minus arrow and its plus arrow. Anywhere else on the
@@ -1712,7 +1735,44 @@ impl<'a> Painter<'a> {
     /// at its left; a KOTOR 2 row with an icon the icon in a square of the
     /// row's own border, beside it; any other the prototype.
     fn row(&mut self, proto: &Control, row: &Row, state: &ControlState, out: &mut DrawList) {
-        self.row_body(proto, row, state, out);
+        // A row set to the left takes its words there, a little in, whatever
+        // its list's alignment.
+        let mut leftward;
+        let proto = if row.left {
+            leftward = proto.clone();
+            leftward.extent.left += LEFT_ROW_INDENT;
+            leftward.extent.width -= LEFT_ROW_INDENT;
+            if let Some(text) = leftward.text.as_mut() {
+                text.alignment = (text.alignment & align::DOWN) | align::LEFT;
+            }
+            &leftward
+        } else {
+            proto
+        };
+        if row.buttons.is_empty() {
+            self.row_body(proto, row, state, out);
+        } else {
+            self.row_with_buttons(proto, row, state, out);
+        }
+        if row.underline
+            && let Some(font) = proto.text.as_ref().map(|text| text.font.clone())
+            && let Some((_, font)) = self.font_at(&font, proto.own.text_size.unwrap_or(1.0))
+        {
+            let [_, t, _, h] = rect_of(proto);
+            let wide = font.measure(&row.text).ceil();
+            let left = self.line_start(proto, wide);
+            let color = self.text_color(
+                proto,
+                state,
+                proto.text.as_ref().and_then(|text| text.color),
+            );
+            out.quads.push(Quad::solid(
+                [left, t + h * UNDERLINE_AT, wide, UNDERLINE_THICK],
+                color,
+            ));
+        }
+        // How far in from the row's right end the badge reaches.
+        let mut badged = 0.0;
         if let Some(badge) = &row.badge
             && let Some(id) = self.texture(Source::Campaign, badge)
         {
@@ -1722,15 +1782,17 @@ impl<'a> Painter<'a> {
             let wide = tall * width as f32 / height.max(1) as f32;
             let rect = [l + w - wide - ROW_END, t + (h - tall) / 2.0, wide, tall];
             out.quads.push(Quad::image(rect, id, [1.0; 4]));
+            badged = wide + ROW_END;
         }
         if let Some(value) = &row.value {
             // The row's own words and colours, at its other end, unframed.
+            // With a badge too, the words end just left of the badge.
             let mut right = proto.clone();
             right.border = None;
             right.hilight = None;
             right.selected = None;
             right.hilight_selected = None;
-            right.extent.width -= ROW_END as i32;
+            right.extent.width -= (ROW_END + badged) as i32;
             if let Some(text) = right.text.as_mut() {
                 text.alignment = (text.alignment & align::DOWN) | align::RIGHT;
             }
@@ -1739,6 +1801,97 @@ impl<'a> Painter<'a> {
                 ..state.clone()
             };
             self.control(&right, &words, out);
+        }
+    }
+
+    /// Where a line `wide` across starts in `proto`'s words, as they are
+    /// aligned across it: at its left, centred or at its right.
+    fn line_start(&self, proto: &Control, wide: f32) -> f32 {
+        let [left, _, room, _] = self.inside_frame(proto);
+        let across = proto
+            .text
+            .as_ref()
+            .map_or(align::LEFT, |text| text.alignment & align::ACROSS);
+        if across & align::CENTRE != 0 {
+            left + (room - wide) / 2.0
+        } else if across & align::RIGHT != 0 {
+            left + room - wide
+        } else {
+            left
+        }
+    }
+
+    /// A row whose words hold images (`Row::buttons`): its words drawn with
+    /// spaces as wide as each image at its `BUTTON_MARK`, and the images in
+    /// those spaces. The words are taken to be on one line.
+    fn row_with_buttons(
+        &mut self,
+        proto: &Control,
+        row: &Row,
+        state: &ControlState,
+        out: &mut DrawList,
+    ) {
+        let [_, t, _, h] = rect_of(proto);
+        let tall = h * INLINE_TALL;
+        let font = proto.text.as_ref().map(|text| text.font.clone());
+        let size = proto.own.text_size.unwrap_or(1.0);
+        let measured = font.and_then(|font| self.font_at(&font, size));
+        let left = self.inside_frame(proto)[0];
+        let mut words = Vec::new();
+        let mut placed = Vec::new();
+        let mut buttons = row.buttons.iter();
+        for (index, part) in row.text.split(|byte| *byte == BUTTON_MARK).enumerate() {
+            if index > 0
+                && let Some(name) = buttons.next()
+                && let Some(id) = self.texture(Source::Campaign, name)
+                && let Some((_, font)) = measured.as_ref()
+            {
+                // The image's own room spaces it from the words, in place of
+                // a space each side of it in the words.
+                if words.last() == Some(&b' ') {
+                    words.pop();
+                }
+                let (iw, ih) = self.textures.size(id);
+                let wide = tall * iw as f32 / ih.max(1) as f32;
+                let x = left + font.measure(&words) + INLINE_GAP;
+                placed.push(([x, t + (h - tall) / 2.0, wide, tall], id));
+                let space = font.measure(b" ").max(1.0);
+                let room = ((wide + 2.0 * INLINE_GAP) / space).ceil() as usize;
+                words.extend(std::iter::repeat_n(b' ', room));
+            }
+            let part = match part.first() {
+                Some(b' ') if index > 0 => &part[1..],
+                _ => part,
+            };
+            words.extend_from_slice(part);
+        }
+        // Centred or right-aligned words start further in, and so do their
+        // images.
+        if let Some((_, font)) = measured.as_ref() {
+            let offset = self.line_start(proto, font.measure(&words)) - left;
+            for (rect, _) in &mut placed {
+                rect[0] += offset;
+            }
+        }
+        // Words drawn leave out the spaces they start with, so words that
+        // start with an image start that much further in instead.
+        let leading = words.iter().take_while(|byte| **byte == b' ').count();
+        let mut shifted = proto.clone();
+        if leading > 0
+            && let Some((_, font)) = measured.as_ref()
+        {
+            let room = font.measure(&words[..leading]).round() as i32;
+            shifted.extent.left += room;
+            shifted.extent.width -= room;
+            words.drain(..leading);
+        }
+        let spaced = ControlState {
+            text: Some(words),
+            ..state.clone()
+        };
+        self.row_body(&shifted, row, &spaced, out);
+        for (rect, id) in placed {
+            out.quads.push(Quad::image(rect, id, [1.0; 4]));
         }
     }
 

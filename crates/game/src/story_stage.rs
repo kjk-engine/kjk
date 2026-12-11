@@ -586,6 +586,10 @@ fn stand_ins(
     };
     vm.session.error = scene.error.clone();
     (vm.keys, vm.pad_keys) = crate::key_rows();
+    vm.pad_preset = crate::settings::Settings::defaults()
+        .pad_preset()
+        .unwrap_or("")
+        .to_string();
     padded(&mut vm, crate::pad::PadKind::Xbox);
     let mut source = Known { discovery, assets };
     ui::screens::stand_in(&scene.screen, &mut source, &mut vm)?;

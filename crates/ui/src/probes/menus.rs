@@ -1390,11 +1390,11 @@ pub(super) fn key_rebinding() -> Vec<Check> {
         ],
         pad_keys: vec![
             row("modifier", "Chord modifier", "LeftTrigger", &[]),
-            row("report", "Report a bug", "", &[]),
             row("jump", "Jump", "South", &[]),
             row("crouch", "Crouch", "East", &["leave_talk"]),
             row("use", "Use", "West", &[]),
             row("leave_talk", "Leave", "North", &["crouch"]),
+            row("report", "Report a bug", "", &[]),
         ],
         pad_names: [
             ("South", "A"),
@@ -1423,7 +1423,20 @@ pub(super) fn key_rebinding() -> Vec<Check> {
         )],
         ..keys(&[])
     };
+    // A button clicked: pressed on one frame and let go on the next. A pad
+    // button binds as it is let go.
+    let click = |page: &mut Stack, assets: &mut Fake, button: &str| {
+        let mut intents = page.step(assets, &vm, &pad(button)).intents;
+        intents.extend(page.step(assets, &vm, &released(button)).intents);
+        intents
+    };
     let on = |stack: &Stack, screen: &str| stack.top().map(|id| id.0) == Some(screen);
+    // A preset's label as its row's words have it, its buttons marked.
+    let preset_shown = |index: usize| -> String {
+        let label = crate::screens::key_mapping::PAD_PRESETS[index].1;
+        let (words, _) = crate::screens::key_mapping::button_words(label, &vm);
+        String::from_utf8_lossy(&words).into_owned()
+    };
     let mut page = opened("options_keymap", &mut assets, &vm);
     press(&mut page, &mut assets, &vm, "BTN_Filter_Mini");
     let rows: Vec<(String, Option<String>)> = page
@@ -1444,31 +1457,54 @@ pub(super) fn key_rebinding() -> Vec<Check> {
                 .collect()
         })
         .unwrap_or_else(Vec::new);
-    // The tab's button keeps the focus; row 0 is the chord modifier.
-    press(&mut page, &mut assets, &vm, "LST_EventList");
+    // The presets' lines come first. The list's press lands on the
+    // first preset, as the headings are passed over, and chooses it; a
+    // click on the second chooses that one.
+    let preset_first = press(&mut page, &mut assets, &vm, "LST_EventList");
+    page.click_row("LST_EventList", 2);
+    let preset_second = page.step(&mut assets, &vm, &keys(&[])).intents;
+    let in_use: Vec<bool> = page
+        .state_of(
+            "LST_EventList",
+            &ViewModel {
+                pad_preset: "souls_like".into(),
+                ..vm.clone()
+            },
+        )
+        .and_then(|state| state.list)
+        .map(|list| {
+            list.rows
+                .iter()
+                .take(7)
+                .map(|row| row.value.is_some())
+                .collect()
+        })
+        .unwrap_or_else(Vec::new);
+    // Row 4 is the chord modifier.
+    page.click_row(
+        "LST_EventList",
+        crate::screens::key_mapping::PAD_BINDINGS_FROM,
+    );
+    page.step(&mut assets, &vm, &keys(&[]));
     let mod_set = page.step(&mut assets, &vm, &pad("LeftTrigger2")).intents;
     let mod_closed = on(&page, "options_keymap");
-    // Step down to Jump (row 1).
+    // Step down to Jump (row 5).
     page.step(&mut assets, &vm, &keys(&[Key::Down, Key::Activate]));
     let chorded = page.step(&mut assets, &vm, &pad("LB+South")).intents;
     let chord_closed = on(&page, "options_keymap");
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
-    let first = page.step(&mut assets, &vm, &pad("West")).intents;
-    let named = page
-        .state_of("LB_MESSAGE", &vm)
-        .and_then(|state| state.list?.rows.pop())
-        .map(|row| String::from_utf8_lossy(&row.text).into_owned())
-        .unwrap_or_else(String::new);
-    let swapped = page.step(&mut assets, &vm, &pad("West")).intents;
+    let first = click(&mut page, &mut assets, "West");
+    let named = entry_says(&page, &vm);
+    let swapped = click(&mut page, &mut assets, "West");
     page.step(&mut assets, &vm, &keys(&[Key::Down, Key::Activate]));
-    let shared = page.step(&mut assets, &vm, &pad("North")).intents;
-    // The modifier (LB here) waits. Holding it and pressing A binds LB+A
-    // across two frames. Holding it and pressing Menu binds LB+Menu instead
-    // of cancelling. Letting it go alone binds LB alone. Any other button,
-    // LT among them, binds alone as soon as it is pressed.
+    let shared = click(&mut page, &mut assets, "North");
+    // The modifier (LB here) waits. Holding it and clicking A binds LB+A.
+    // Holding it and clicking Menu binds LB+Menu instead of cancelling.
+    // Letting it go alone binds LB alone. Any other button, LT among them,
+    // binds alone as it is let go.
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
     let lb_wait = page.step(&mut assets, &vm, &pad("LeftTrigger")).intents;
-    let lb_chord = page.step(&mut assets, &vm, &pad("South")).intents;
+    let lb_chord = click(&mut page, &mut assets, "South");
     let lb_chord_closed = on(&page, "options_keymap");
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
     page.step(&mut assets, &vm, &pad("LeftTrigger"));
@@ -1477,11 +1513,11 @@ pub(super) fn key_rebinding() -> Vec<Check> {
         .intents;
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
     page.step(&mut assets, &vm, &pad("LeftTrigger"));
-    let lb_start = page.step(&mut assets, &vm, &pad("Start")).intents;
+    let lb_start = click(&mut page, &mut assets, "Start");
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
-    let lt_alone = page.step(&mut assets, &vm, &pad("LeftTrigger2")).intents;
+    let lt_alone = click(&mut page, &mut assets, "LeftTrigger2");
     page.step(&mut assets, &vm, &keys(&[Key::Activate]));
-    let cancelled = page.step(&mut assets, &vm, &pad("Start")).intents;
+    let cancelled = click(&mut page, &mut assets, "Start");
     let cancel_closed = on(&page, "options_keymap");
     let reset = press(&mut page, &mut assets, &vm, "BTN_Default");
     press(&mut page, &mut assets, &vm, "BTN_Filter_Move");
@@ -1492,8 +1528,15 @@ pub(super) fn key_rebinding() -> Vec<Check> {
     let setting = |key: &str, value: &str| Intent::Setting(key.into(), value.into());
     vec![check("key_rebinding", {
         expect(
-            &format!("the pad's tab as its own buttons, the unbound last: {rows:?}"),
+            &format!("the pad's tab as its own buttons, in its own order: {rows:?}"),
             rows == [
+                ("Presets".into(), None),
+                (preset_shown(0), None),
+                (preset_shown(1), None),
+                (preset_shown(2), None),
+                (preset_shown(3), None),
+                ("Custom".into(), Some("In use".into())),
+                ("Bindings".into(), None),
                 ("Chord modifier".into(), Some("kjkpad_xbox_lefttrigger".into())),
                 ("Jump".into(), Some("kjkpad_xbox_south".into())),
                 ("Crouch".into(), Some("kjkpad_xbox_east".into())),
@@ -1502,6 +1545,16 @@ pub(super) fn key_rebinding() -> Vec<Check> {
                 ("Report a bug".into(), Some("-".into())),
             ],
         )
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "presets: the list's press {preset_first:?}, the second clicked {preset_second:?}, in use {in_use:?}"
+                ),
+                preset_first == vec![setting("pad.preset", "default")]
+                    && preset_second == vec![setting("pad.preset", "souls_like")]
+                    && in_use == [false, false, true, false, false, false, false],
+            )
+        })
         .and_then(|()| {
             expect(
                 &format!("modifier changed to LT: {mod_set:?} {mod_closed}"),
@@ -1520,7 +1573,7 @@ pub(super) fn key_rebinding() -> Vec<Check> {
                 first
                     .iter()
                     .all(|intent| !matches!(intent, Intent::Setting(..)))
-                    && named == "X is Use's. Press X again to swap them.",
+                    && named == "[west] is Use's. Press [west] again to swap them.",
             )
         })
         .and_then(|()| {
@@ -7190,4 +7243,851 @@ pub(super) fn graphics_staged_display() -> Vec<Check> {
         )
         .map(|()| "1920x1080 chosen, 1600x900 put first, Apply sends 1920x1080".into()),
     )]
+}
+
+/// Binding a held chord on the pad's tab (`KeyEntry`). Each binding is
+/// asked for on Crouch's row, with Jump on A, Use held on X and the
+/// modifier on LB:
+/// - The A whose press opened the entry, let go in it, binds nothing, and
+///   the entry stays open.
+/// - B pressed waits, and the entry says a click or a hold can be bound.
+///   Held for the hold time (`Held:Pad:`), it says the hold will be bound,
+///   and let go it binds `East:Hold`.
+/// - A held binds `South:Hold` at once: Jump's click on A is no clash.
+/// - LB held for the hold time and let go alone binds `LeftTrigger`: the
+///   modifier has no hold, and the entry never offers one.
+///   LB held as long and then clicked with A binds the click `LB+South`.
+///   LB with A held binds `LB+South:Hold`.
+/// - Menu cancels as it goes down. LS and RS held together for the hold
+///   time unbind. Let go before then, they bind nothing, and LS clicked
+///   after binds it.
+/// - X held is Use's hold: named first, and held again the two swap.
+/// - The keyboard's entry lets a pad's hold be.
+/// - Held chords show with "(hold)": `RightTrigger:Hold` as `RB (hold)`,
+///   `LB+South:Hold` as `LB+A (hold)`.
+pub(super) fn key_holds() -> Vec<Check> {
+    use crate::screens::key_mapping::{HELD_RAW, PAD_RAW, RELEASED_RAW, chord_name};
+    use crate::vm::KeyRow;
+    let mut assets = Fake::new();
+    keymap_layouts(&mut assets);
+    let row = |action: &str, label: &str, key: &str| KeyRow {
+        action: action.into(),
+        label: label.into(),
+        key: key.into(),
+        movement: false,
+        shares: Vec::new(),
+    };
+    let vm = ViewModel {
+        // Both on the Movement tab, which the keyboard's tab opens on.
+        keys: [row("jump", "Jump", "Space"), row("use", "Use", "KeyE")]
+            .map(|row| KeyRow {
+                movement: true,
+                ..row
+            })
+            .to_vec(),
+        pad_keys: vec![
+            row("modifier", "Chord modifier", "LeftTrigger"),
+            row("crouch", "Crouch", "East"),
+            row("jump", "Jump", "South"),
+            row("use", "Use", "West:Hold"),
+        ],
+        pad_names: [
+            ("South", "A"),
+            ("East", "B"),
+            ("West", "X"),
+            ("LeftTrigger", "LB"),
+            ("RightTrigger", "RB"),
+            ("Start", "Menu"),
+            ("LeftThumb", "LS"),
+            ("RightThumb", "RS"),
+        ]
+        .map(|(button, name)| (button.to_string(), name.to_string()))
+        .to_vec(),
+        pad_kind: "xbox".into(),
+        ..ViewModel::default()
+    };
+    let input = |prefix: &str, button: &str| UiInput {
+        raw: vec![format!("{prefix}{PAD_RAW}{button}")],
+        ..keys(&[])
+    };
+    let message = |page: &mut Stack, vm: &ViewModel| entry_says(page, vm);
+    let on = |stack: &Stack, screen: &str| stack.top().map(|id| id.0) == Some(screen);
+    let mut page = opened("options_keymap", &mut assets, &vm);
+    press(&mut page, &mut assets, &vm, "BTN_Filter_Mini");
+    // Crouch's row, after the presets' four lines and the modifier: a
+    // click opens it, and Menu cancels it. It keeps the focus from now on.
+    page.click_row(
+        "LST_EventList",
+        crate::screens::key_mapping::PAD_BINDINGS_FROM + 1,
+    );
+    page.step(&mut assets, &vm, &keys(&[]));
+    page.step(&mut assets, &vm, &input("", "Start"));
+    let open = |page: &mut Stack, assets: &mut Fake| {
+        page.step(assets, &vm, &keys(&[Key::Activate]));
+    };
+    // A hold of `button`: pressed, held for the hold time, let go. The
+    // messages after the press and after the hold, and the intents.
+    let hold = |page: &mut Stack, assets: &mut Fake, button: &str| {
+        let mut intents = page.step(assets, &vm, &input("", button)).intents;
+        let waiting = message(page, &vm);
+        intents.extend(page.step(assets, &vm, &input(HELD_RAW, button)).intents);
+        let held = message(page, &vm);
+        intents.extend(page.step(assets, &vm, &input(RELEASED_RAW, button)).intents);
+        (waiting, held, intents)
+    };
+    open(&mut page, &mut assets);
+    let stray = page
+        .step(&mut assets, &vm, &input(RELEASED_RAW, "South"))
+        .intents;
+    let stray_open = on(&page, "key_entry");
+    let (waiting, held, east) = hold(&mut page, &mut assets, "East");
+    open(&mut page, &mut assets);
+    let (.., south) = hold(&mut page, &mut assets, "South");
+    open(&mut page, &mut assets);
+    let (lb_waiting, lb_long, lb_alone) = hold(&mut page, &mut assets, "LeftTrigger");
+    open(&mut page, &mut assets);
+    page.step(&mut assets, &vm, &input("", "LeftTrigger"));
+    page.step(&mut assets, &vm, &input(HELD_RAW, "LeftTrigger"));
+    let mut lb_click = page.step(&mut assets, &vm, &input("", "South")).intents;
+    lb_click.extend(
+        page.step(&mut assets, &vm, &input(RELEASED_RAW, "South"))
+            .intents,
+    );
+    page.step(&mut assets, &vm, &input(RELEASED_RAW, "LeftTrigger"));
+    open(&mut page, &mut assets);
+    page.step(&mut assets, &vm, &input("", "LeftTrigger"));
+    let (.., lb_held) = hold(&mut page, &mut assets, "South");
+    page.step(&mut assets, &vm, &input(RELEASED_RAW, "LeftTrigger"));
+    // Menu cancels as it goes down.
+    open(&mut page, &mut assets);
+    let menu = page.step(&mut assets, &vm, &input("", "Start")).intents;
+    let menu_cancelled = on(&page, "options_keymap");
+    // Both sticks' clicks held together for the hold time unbind.
+    open(&mut page, &mut assets);
+    let mut sticks = page.step(&mut assets, &vm, &input("", "LeftThumb")).intents;
+    sticks.extend(
+        page.step(&mut assets, &vm, &input("", "RightThumb"))
+            .intents,
+    );
+    let sticks_told = message(&mut page, &vm);
+    sticks.extend(
+        page.step(&mut assets, &vm, &input(HELD_RAW, "LeftThumb"))
+            .intents,
+    );
+    let sticks_unbound = on(&page, "options_keymap");
+    // Let go before the hold time, they bind nothing, and the entry waits
+    // on: LS clicked alone after binds it.
+    open(&mut page, &mut assets);
+    let mut short = Vec::new();
+    for raw in [
+        input("", "LeftThumb"),
+        input("", "RightThumb"),
+        input(RELEASED_RAW, "RightThumb"),
+        input(RELEASED_RAW, "LeftThumb"),
+    ] {
+        short.extend(page.step(&mut assets, &vm, &raw).intents);
+    }
+    let short_open = on(&page, "key_entry");
+    let mut ls = page.step(&mut assets, &vm, &input("", "LeftThumb")).intents;
+    ls.extend(
+        page.step(&mut assets, &vm, &input(RELEASED_RAW, "LeftThumb"))
+            .intents,
+    );
+    open(&mut page, &mut assets);
+    let (.., first) = hold(&mut page, &mut assets, "West");
+    let named = message(&mut page, &vm);
+    let (.., swapped) = hold(&mut page, &mut assets, "West");
+    // The keyboard's tab: Use's entry, on the row the list keeps.
+    press(&mut page, &mut assets, &vm, "BTN_Filter_Move");
+    press(&mut page, &mut assets, &vm, "LST_EventList");
+    let ignored = page
+        .step(&mut assets, &vm, &input(HELD_RAW, "South"))
+        .intents;
+    let still_open = on(&page, "key_entry");
+    let shown = [
+        chord_name("RightTrigger:Hold", &vm),
+        chord_name("LB+South:Hold", &vm),
+    ];
+    let setting = |value: &str| vec![Intent::Setting("pad.crouch".into(), value.into())];
+    vec![check("key_holds", {
+        expect(
+            &format!("the opening press let go binds nothing: {stray:?} {stray_open}"),
+            stray.is_empty() && stray_open,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("B held: {waiting:?} then {held:?}, {east:?}"),
+                waiting
+                    == "Let go now to bind [east]. Keep holding to bind [east] (hold)."
+                    && held == "Let go to bind [east] (hold)."
+                    && east == setting("East:Hold"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("A held beside Jump's click: {south:?}"),
+                south == setting("South:Hold"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "LB held alone {lb_alone:?} ({lb_waiting:?} then {lb_long:?}), LB held then A clicked {lb_click:?}, LB with A held {lb_held:?}"
+                ),
+                lb_alone == setting("LeftTrigger")
+                    && lb_waiting == lb_long
+                    && !lb_long.contains("(hold)")
+                    && lb_click == setting("LB+South")
+                    && lb_held == setting("LB+South:Hold"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "Menu {menu:?} {menu_cancelled}; sticks held {sticks:?} {sticks_told:?} {sticks_unbound}; \
+                     let go early {short:?} {short_open}, then LS {ls:?}"
+                ),
+                menu.is_empty()
+                    && menu_cancelled
+                    && sticks == setting("none")
+                    && sticks_told == "Keep holding [leftthumb] and [rightthumb] clicks to unbind."
+                    && sticks_unbound
+                    && short.is_empty()
+                    && short_open
+                    && ls == setting("LeftThumb"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Use's hold named, then swapped: {first:?} {named:?} {swapped:?}"),
+                first
+                    .iter()
+                    .all(|intent| !matches!(intent, Intent::Setting(..)))
+                    && named == "[west] (hold) is Use's. Press [west] (hold) again to swap them."
+                    && swapped
+                        == vec![
+                            Intent::Setting("pad.use".into(), "East".into()),
+                            Intent::Setting("pad.crouch".into(), "West:Hold".into()),
+                        ],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the keyboard's entry lets a pad's hold be: {ignored:?} {still_open}"),
+                ignored.is_empty() && still_open,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("held chords shown: {shown:?}"),
+                shown == ["RB (hold)".to_string(), "LB+A (hold)".to_string()],
+            )
+        })
+        .map(|()| "stray release, B held, A held, LB held, LB chords, Menu, sticks unbind, Use's hold, keyboard, names".into())
+    })]
+}
+
+/// With LT as the chord modifier, the entry speaks of LT and treats LB as
+/// any other button, on Crouch's row:
+/// - The instructions name LT for chords, and both sticks held to unbind.
+/// - LB held binds `LeftTrigger:Hold`, a hold like any button's.
+/// - LT with A held binds `LeftTrigger2+South:Hold`.
+/// - LT held for the hold time and let go alone binds `LeftTrigger2`.
+pub(super) fn key_modifier_moved() -> Vec<Check> {
+    use crate::screens::key_mapping::{HELD_RAW, PAD_RAW, RELEASED_RAW};
+    use crate::vm::KeyRow;
+    let mut assets = Fake::new();
+    keymap_layouts(&mut assets);
+    let row = |action: &str, label: &str, key: &str| KeyRow {
+        action: action.into(),
+        label: label.into(),
+        key: key.into(),
+        movement: false,
+        shares: Vec::new(),
+    };
+    let vm = ViewModel {
+        pad_keys: vec![
+            row("modifier", "Chord modifier", "LeftTrigger2"),
+            row("crouch", "Crouch", "East"),
+        ],
+        pad_names: [
+            ("South", "A"),
+            ("East", "B"),
+            ("LeftTrigger", "LB"),
+            ("LeftTrigger2", "LT"),
+            ("Start", "Menu"),
+            ("LeftThumb", "LS"),
+            ("RightThumb", "RS"),
+        ]
+        .map(|(button, name)| (button.to_string(), name.to_string()))
+        .to_vec(),
+        pad_kind: "xbox".into(),
+        ..ViewModel::default()
+    };
+    let input = |prefix: &str, button: &str| UiInput {
+        raw: vec![format!("{prefix}{PAD_RAW}{button}")],
+        ..keys(&[])
+    };
+    let lines = |page: &mut Stack| entry_lines(page, &vm);
+    let mut page = opened("options_keymap", &mut assets, &vm);
+    press(&mut page, &mut assets, &vm, "BTN_Filter_Mini");
+    // Crouch's row, after the presets' four lines and the modifier: a
+    // click opens it, and Menu cancels it. It keeps the focus from now on.
+    page.click_row(
+        "LST_EventList",
+        crate::screens::key_mapping::PAD_BINDINGS_FROM + 1,
+    );
+    page.step(&mut assets, &vm, &keys(&[]));
+    page.step(&mut assets, &vm, &input("", "Start"));
+    let open = |page: &mut Stack, assets: &mut Fake| {
+        page.step(assets, &vm, &keys(&[Key::Activate]));
+    };
+    let hold = |page: &mut Stack, assets: &mut Fake, button: &str| {
+        let mut intents = page.step(assets, &vm, &input("", button)).intents;
+        intents.extend(page.step(assets, &vm, &input(HELD_RAW, button)).intents);
+        intents.extend(page.step(assets, &vm, &input(RELEASED_RAW, button)).intents);
+        intents
+    };
+    open(&mut page, &mut assets);
+    let told = lines(&mut page);
+    let lb = hold(&mut page, &mut assets, "LeftTrigger");
+    open(&mut page, &mut assets);
+    page.step(&mut assets, &vm, &input("", "LeftTrigger2"));
+    let chord = hold(&mut page, &mut assets, "South");
+    page.step(&mut assets, &vm, &input(RELEASED_RAW, "LeftTrigger2"));
+    open(&mut page, &mut assets);
+    let alone = hold(&mut page, &mut assets, "LeftTrigger2");
+    // The chord modifier's own entry: its points say what sets it apart,
+    // and a button binds as it goes down.
+    page.click_row(
+        "LST_EventList",
+        crate::screens::key_mapping::PAD_BINDINGS_FROM,
+    );
+    page.step(&mut assets, &vm, &keys(&[]));
+    let modifier_told = lines(&mut page);
+    let modifier_set = page
+        .step(&mut assets, &vm, &input("", "RightTrigger"))
+        .intents;
+    let modifier_wanted = [
+        "Chord modifier",
+        "- Press a button to make it the chord modifier.",
+        "- Hold it with another button for a chord.",
+        "- It can only be held.",
+        "- It trades bindings with [lefttrigger2].",
+        "- Hold [leftthumb] and [rightthumb] clicks together to unbind.",
+        "- [start] cancels.",
+        "Now: [lefttrigger2]",
+    ];
+    let setting = |value: &str| vec![Intent::Setting("pad.crouch".into(), value.into())];
+    vec![check("key_modifier_moved", {
+        expect(
+            &format!("the instructions name LT: {told:?}"),
+            told.iter()
+                .any(|line| line == "- Hold [lefttrigger2] with a button for a chord.")
+                && told.iter().any(|line| {
+                    line == "- Hold [leftthumb] and [rightthumb] clicks together to unbind."
+                })
+                && !told.iter().any(|line| line.contains("[lefttrigger]")),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("LB held {lb:?}, LT with A held {chord:?}, LT held alone {alone:?}"),
+                lb == setting("LeftTrigger:Hold")
+                    && chord == setting("LeftTrigger2+South:Hold")
+                    && alone == setting("LeftTrigger2"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the modifier's entry: {modifier_told:?}, a press {modifier_set:?}"),
+                modifier_told
+                    .iter()
+                    .skip(1)
+                    .map(String::as_str)
+                    .eq(modifier_wanted.iter().skip(1).copied())
+                    && modifier_set
+                        == vec![Intent::Setting(
+                            "pad.modifier".into(),
+                            "RightTrigger".into(),
+                        )],
+            )
+        })
+        .map(|()| {
+            "LT named, LB an ordinary button, LT chords, LT alone, the modifier's entry".into()
+        })
+    })]
+}
+
+/// The chord modifier unbound:
+/// - Both sticks held on its entry unbind it (`pad.modifier` `none`), and a
+///   stick's click alone binds as it is let go.
+/// - Its row shows a dash, and a chord waiting on it shows
+///   "(chord modifier unbound) +" left of its button.
+/// - Another action's entry says no chords can be made, and the modifier's
+///   says its waiting chords move onto the button chosen.
+pub(super) fn key_modifier_unbound() -> Vec<Check> {
+    use crate::screens::key_mapping::{
+        HELD_RAW, PAD_BINDINGS_FROM, PAD_RAW, RELEASED_RAW, UNBOUND_MODIFIER_WORDS,
+    };
+    use crate::vm::KeyRow;
+    let mut assets = Fake::new();
+    keymap_layouts(&mut assets);
+    let row = |action: &str, label: &str, key: &str| KeyRow {
+        action: action.into(),
+        label: label.into(),
+        key: key.into(),
+        movement: false,
+        shares: Vec::new(),
+    };
+    let names = [
+        ("South", "A"),
+        ("East", "B"),
+        ("LeftTrigger", "LB"),
+        ("Start", "Menu"),
+        ("LeftThumb", "LS"),
+        ("RightThumb", "RS"),
+    ]
+    .map(|(button, name)| (button.to_string(), name.to_string()))
+    .to_vec();
+    let bound = ViewModel {
+        pad_keys: vec![
+            row("modifier", "Chord modifier", "LeftTrigger"),
+            row("crouch", "Crouch", "East"),
+        ],
+        pad_names: names.clone(),
+        pad_kind: "xbox".into(),
+        ..ViewModel::default()
+    };
+    let input = |prefix: &str, button: &str| UiInput {
+        raw: vec![format!("{prefix}{PAD_RAW}{button}")],
+        ..keys(&[])
+    };
+    // On the modifier's entry, both sticks held unbind it; one let go
+    // first binds nothing, and LS clicked alone binds LS.
+    let mut page = opened("options_keymap", &mut assets, &bound);
+    press(&mut page, &mut assets, &bound, "BTN_Filter_Mini");
+    page.click_row("LST_EventList", PAD_BINDINGS_FROM);
+    page.step(&mut assets, &bound, &keys(&[]));
+    let mut unbind = Vec::new();
+    for raw in [
+        input("", "LeftThumb"),
+        input("", "RightThumb"),
+        input(HELD_RAW, "RightThumb"),
+    ] {
+        unbind.extend(page.step(&mut assets, &bound, &raw).intents);
+    }
+    let mut page = opened("options_keymap", &mut assets, &bound);
+    press(&mut page, &mut assets, &bound, "BTN_Filter_Mini");
+    page.click_row("LST_EventList", PAD_BINDINGS_FROM);
+    page.step(&mut assets, &bound, &keys(&[]));
+    let mut ls = page
+        .step(&mut assets, &bound, &input("", "LeftThumb"))
+        .intents;
+    let ls_down = ls.clone();
+    ls.extend(
+        page.step(&mut assets, &bound, &input(RELEASED_RAW, "LeftThumb"))
+            .intents,
+    );
+    // Unbound: the modifier's row empty, Crouch waiting on it.
+    let unbound = ViewModel {
+        pad_keys: vec![
+            row("modifier", "Chord modifier", "none+LeftTrigger"),
+            row("crouch", "Crouch", "none+South:Hold"),
+        ],
+        pad_names: names,
+        pad_kind: "xbox".into(),
+        ..ViewModel::default()
+    };
+    // Cancel puts the modifier back unbound on the button it was, first.
+    let mut page = opened("options_keymap", &mut assets, &unbound);
+    let cancelled = page
+        .step(&mut assets, &unbound, &keys(&[Key::Back]))
+        .intents;
+    let mut page = opened("options_keymap", &mut assets, &unbound);
+    press(&mut page, &mut assets, &unbound, "BTN_Filter_Mini");
+    let shown: Vec<(String, Option<String>, Option<String>)> = page
+        .state_of("LST_EventList", &unbound)
+        .and_then(|state| state.list)
+        .map(|list| {
+            list.rows
+                .iter()
+                .skip(PAD_BINDINGS_FROM)
+                .map(|row| {
+                    (
+                        String::from_utf8_lossy(&row.text).into_owned(),
+                        row.value
+                            .as_deref()
+                            .map(|value| String::from_utf8_lossy(value).into_owned()),
+                        row.badge.clone(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_else(Vec::new);
+    let waiting_words = format!("{UNBOUND_MODIFIER_WORDS} Hold");
+    let rows_right = shown.len() == 2
+        && shown[0].1.as_deref() == Some(crate::strings::UNBOUND)
+        && shown[0].2.is_none()
+        && shown[1].1.as_deref() == Some(waiting_words.as_str())
+        && shown[1]
+            .2
+            .as_deref()
+            .is_some_and(|badge| badge.ends_with("_south"));
+    page.click_row("LST_EventList", PAD_BINDINGS_FROM + 1);
+    page.step(&mut assets, &unbound, &keys(&[]));
+    let crouch_told = entry_lines(&page, &unbound);
+    let mut page = opened("options_keymap", &mut assets, &unbound);
+    press(&mut page, &mut assets, &unbound, "BTN_Filter_Mini");
+    page.click_row("LST_EventList", PAD_BINDINGS_FROM);
+    page.step(&mut assets, &unbound, &keys(&[]));
+    let modifier_told = entry_lines(&page, &unbound);
+    let modifier = |value: &str| vec![Intent::Setting("pad.modifier".into(), value.into())];
+    vec![check("key_modifier_unbound", {
+        expect(
+            &format!("both sticks {unbind:?}, LS down {ls_down:?} then let go {ls:?}"),
+            unbind.starts_with(&modifier("none"))
+                && ls_down.is_empty()
+                && ls.starts_with(&modifier("LeftThumb")),
+        )
+        .and_then(|()| expect(&format!("rows {shown:?}"), rows_right))
+        .and_then(|()| {
+            expect(
+                &format!("Cancel {cancelled:?}"),
+                cancelled.first() == Some(&modifier("none+LeftTrigger")[0])
+                    && cancelled.contains(&Intent::Setting(
+                        "pad.crouch".into(),
+                        "none+South:Hold".into(),
+                    )),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Crouch's entry {crouch_told:?}, the modifier's {modifier_told:?}"),
+                crouch_told
+                    .iter()
+                    .any(|line| line == "- The chord modifier is unbound, so no chords.")
+                    && crouch_told
+                        .iter()
+                        .any(|line| line == "Now: (chord modifier unbound) + [south] (hold)")
+                    && modifier_told
+                        .iter()
+                        .any(|line| line == "- Its waiting chords move onto it.")
+                    && modifier_told.iter().any(|line| line == "Now: -"),
+            )
+        })
+        .map(|()| "sticks unbind it, rows and entries say it is unbound".into())
+    })]
+}
+
+/// Rows keep their places, and the keyboard's entry is laid out as the
+/// pad's is:
+/// - On the Game tab and on the controller's, an action rebound or unbound
+///   stays where it was in the list.
+/// - The keyboard's entry has its action underlined, its points at the left,
+///   a blank line, then what the action is on now.
+/// - A mouse button pressed on it binds the mouse button, and Backspace
+///   unbinds.
+pub(super) fn key_rows_stay() -> Vec<Check> {
+    use crate::vm::KeyRow;
+    let mut assets = Fake::new();
+    keymap_layouts(&mut assets);
+    let row = |action: &str, label: &str, key: &str| KeyRow {
+        action: action.into(),
+        label: label.into(),
+        key: key.into(),
+        movement: false,
+        shares: Vec::new(),
+    };
+    let with = |jump: &str, crouch: &str, used: &str| ViewModel {
+        keys: vec![
+            row("jump", "Jump", jump),
+            row("crouch", "Crouch", crouch),
+            row("use", "Use", used),
+        ],
+        pad_keys: vec![
+            row("modifier", "Chord modifier", "LeftTrigger"),
+            row("jump", "Jump", jump),
+            row("crouch", "Crouch", crouch),
+            row("use", "Use", used),
+        ],
+        pad_kind: "xbox".into(),
+        ..ViewModel::default()
+    };
+    let before = with("Space", "KeyC", "KeyE");
+    // Jump unbound, Crouch moved: neither moves in the list.
+    let after = with("", "MouseRight", "KeyE");
+    let labels = |page: &Stack, vm: &ViewModel| -> Vec<String> {
+        page.state_of("LST_EventList", vm)
+            .and_then(|state| state.list)
+            .map(|list| {
+                list.rows
+                    .iter()
+                    .map(|row| String::from_utf8_lossy(&row.text).into_owned())
+                    .collect()
+            })
+            .unwrap_or_else(Vec::new)
+    };
+    let mut page = opened("options_keymap", &mut assets, &before);
+    press(&mut page, &mut assets, &before, "BTN_Filter_Game");
+    let keys_before = labels(&page, &before);
+    let keys_after = labels(&page, &after);
+    // The keyboard's entry on Jump, its first row.
+    press(&mut page, &mut assets, &before, "LST_EventList");
+    let message: Vec<(String, bool, bool)> = page
+        .state_of("LB_MESSAGE", &before)
+        .and_then(|state| state.list)
+        .map(|list| {
+            list.rows
+                .iter()
+                .map(|row| {
+                    (
+                        String::from_utf8_lossy(&row.text).into_owned(),
+                        row.underline,
+                        row.left,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_else(Vec::new);
+    let raw = |names: &[&str]| UiInput {
+        raw: names.iter().map(|name| name.to_string()).collect(),
+        ..keys(&[])
+    };
+    let mouse = page
+        .step(&mut assets, &before, &raw(&["MouseRight"]))
+        .intents;
+    page.step(&mut assets, &before, &keys(&[Key::Activate]));
+    let backspace = page
+        .step(&mut assets, &before, &raw(&["Backspace"]))
+        .intents;
+    press(&mut page, &mut assets, &before, "BTN_Filter_Mini");
+    let pad_before = labels(&page, &before);
+    let pad_after = labels(&page, &after);
+    let shape_right = message
+        .first()
+        .is_some_and(|(text, underline, left)| text == "Jump" && *underline && !*left)
+        && message
+            .iter()
+            .filter(|(text, ..)| text.starts_with("- "))
+            .all(|(_, underline, left)| *left && !*underline)
+        && message
+            .iter()
+            .filter(|(text, ..)| text.starts_with("- "))
+            .count()
+            == 3
+        && message.iter().any(|(text, ..)| text.is_empty())
+        && message.last().is_some_and(|(text, underline, left)| {
+            text.starts_with("Now:") && !*underline && !*left
+        });
+    let setting = |value: &str| Intent::Setting("key.jump".into(), value.into());
+    vec![check("key_rows_stay", {
+        expect(
+            &format!(
+                "the Game tab {keys_before:?} then {keys_after:?}, the pad's {pad_before:?} \
+                 then {pad_after:?}"
+            ),
+            !keys_before.is_empty()
+                && keys_before == keys_after
+                && pad_before.len() > 3
+                && pad_before == pad_after,
+        )
+        .and_then(|()| expect(&format!("the keyboard's entry {message:?}"), shape_right))
+        .and_then(|()| {
+            expect(
+                &format!("Right mouse {mouse:?}, Backspace {backspace:?}"),
+                mouse.first() == Some(&setting("MouseRight"))
+                    && backspace.first() == Some(&setting("none")),
+            )
+        })
+        .map(|()| {
+            "rows stay put; the keyboard's entry laid out, mouse binds, Backspace unbinds".into()
+        })
+    })]
+}
+
+/// On the controller, an action moved off a button it shares goes back onto
+/// it beside the action that stayed: Alt attack moved to X, then bound to LT
+/// again, binds LT with no clash to confirm, and Aim keeps LT. An action that
+/// shares nothing with LT's (Use) is asked to swap instead.
+pub(super) fn key_shared_pad() -> Vec<Check> {
+    use crate::screens::key_mapping::{PAD_BINDINGS_FROM, PAD_RAW, RELEASED_RAW};
+    use crate::vm::KeyRow;
+    let row = |action: &str, label: &str, key: &str, shares: &[&str]| KeyRow {
+        action: action.into(),
+        label: label.into(),
+        key: key.into(),
+        movement: false,
+        shares: shares.iter().map(|share| share.to_string()).collect(),
+    };
+    let vm = ViewModel {
+        pad_keys: vec![
+            row("modifier", "Chord modifier", "LeftTrigger", &[]),
+            row("alt_attack", "Alt attack", "West", &["block", "aim"]),
+            row("aim", "Aim", "LeftTrigger2", &["block", "alt_attack"]),
+            row("use", "Use", "North", &[]),
+        ],
+        pad_kind: "xbox".into(),
+        ..ViewModel::default()
+    };
+    let input = |prefix: &str, button: &str| UiInput {
+        raw: vec![format!("{prefix}{PAD_RAW}{button}")],
+        ..keys(&[])
+    };
+    let click = |page: &mut Stack, assets: &mut Fake, button: &str| {
+        let mut intents = page.step(assets, &vm, &input("", button)).intents;
+        intents.extend(page.step(assets, &vm, &input(RELEASED_RAW, button)).intents);
+        intents
+    };
+    let open = |index: usize| {
+        let mut assets = Fake::new();
+        keymap_layouts(&mut assets);
+        let mut page = opened("options_keymap", &mut assets, &vm);
+        press(&mut page, &mut assets, &vm, "BTN_Filter_Mini");
+        page.click_row("LST_EventList", PAD_BINDINGS_FROM + index);
+        page.step(&mut assets, &vm, &keys(&[]));
+        (page, assets)
+    };
+    let (mut page, mut assets_alt) = open(1);
+    let alt = click(&mut page, &mut assets_alt, "LeftTrigger2");
+    let alt_closed = page.top().map(|id| id.0) == Some("options_keymap");
+    let (mut page, mut assets_use) = open(3);
+    let used = click(&mut page, &mut assets_use, "LeftTrigger2");
+    let use_asks = entry_lines(&page, &vm)
+        .iter()
+        .any(|line| line.contains("again to swap"));
+    // A different, free button after the question is asked about too, and
+    // binds only when it is pressed again.
+    let other_first = click(&mut page, &mut assets_use, "South");
+    let other_asks = entry_lines(&page, &vm)
+        .iter()
+        .any(|line| line.contains("is free"));
+    let other_again = click(&mut page, &mut assets_use, "South");
+    vec![check("key_shared_pad", {
+        expect(
+            &format!("Alt attack back on LT: {alt:?}, closed {alt_closed}"),
+            alt == [Intent::Setting(
+                "pad.alt_attack".into(),
+                "LeftTrigger2".into(),
+            )] && alt_closed,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("Use onto LT: {used:?}, asks to swap {use_asks}"),
+                used.is_empty() && use_asks,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("A then: first {other_first:?}, asks {other_asks}, again {other_again:?}"),
+                other_first.is_empty()
+                    && other_asks
+                    && other_again == [Intent::Setting("pad.use".into(), "South".into())],
+            )
+        })
+        .map(|()| {
+            "Alt attack goes back beside Aim; Use is asked to swap, and a different button after \
+             is asked about too"
+                .into()
+        })
+    })]
+}
+
+/// On the keyboard, a key other actions have is asked about, and once the
+/// entry is asking, a different key is asked about too, even a free one:
+/// only the same key pressed twice binds.
+pub(super) fn key_confirm_twice() -> Vec<Check> {
+    use crate::vm::KeyRow;
+    let row = |action: &str, label: &str, key: &str| KeyRow {
+        action: action.into(),
+        label: label.into(),
+        key: key.into(),
+        movement: false,
+        shares: Vec::new(),
+    };
+    let vm = ViewModel {
+        keys: vec![
+            row("jump", "Jump", "Space"),
+            row("crouch", "Crouch", "KeyC"),
+            row("use", "Use", "KeyE"),
+        ],
+        ..ViewModel::default()
+    };
+    let mut assets = Fake::new();
+    keymap_layouts(&mut assets);
+    let mut page = opened("options_keymap", &mut assets, &vm);
+    press(&mut page, &mut assets, &vm, "BTN_Filter_Game");
+    // The entry on Jump, the first row.
+    press(&mut page, &mut assets, &vm, "LST_EventList");
+    let lines = |page: &Stack| -> String {
+        page.state_of("LB_MESSAGE", &vm)
+            .and_then(|state| state.list)
+            .map(|list| {
+                list.rows
+                    .iter()
+                    .map(|row| String::from_utf8_lossy(&row.text).into_owned())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_else(String::new)
+    };
+    let mut steps = Vec::new();
+    for key in ["KeyC", "KeyQ", "KeyE", "KeyQ", "KeyQ"] {
+        let input = UiInput {
+            raw: vec![key.to_string()],
+            ..keys(&[])
+        };
+        let intents = page.step(&mut assets, &vm, &input).intents;
+        steps.push((key, intents, lines(&page)));
+    }
+    let asked = |at: usize, words: &str| steps[at].1.is_empty() && steps[at].2.contains(words);
+    let bound = steps[4].1 == [Intent::Setting("key.jump".into(), "KeyQ".into())];
+    vec![check("key_confirm_twice", {
+        expect(
+            &format!("C, Q, E, Q, Q on Jump: {steps:?}"),
+            asked(0, "again to swap")
+                && asked(1, "is free")
+                && asked(2, "again to swap")
+                && asked(3, "is free")
+                && bound,
+        )
+        .map(|()| "only the same key twice binds once the entry is asking".into())
+    })]
+}
+
+/// The key entry's lines as words, each button's picture as its name in
+/// brackets (`[east]`, `[lb+south]`) after its picture's. The blank line
+/// between the instructions and what the entry says is left out.
+fn entry_lines(page: &Stack, vm: &ViewModel) -> Vec<String> {
+    page.state_of("LB_MESSAGE", vm)
+        .and_then(|state| state.list)
+        .map(|list| {
+            list.rows
+                .iter()
+                .map(|row| {
+                    let mut buttons = row
+                        .buttons
+                        .iter()
+                        .map(|name| name.rsplit_once('_').map_or(name.as_str(), |(_, b)| b));
+                    let mut line = String::new();
+                    for letter in String::from_utf8_lossy(&row.text).chars() {
+                        if letter == char::from(crate::paint::BUTTON_MARK) {
+                            line += &format!("[{}]", buttons.next().unwrap_or("?"));
+                        } else {
+                            line.push(letter);
+                        }
+                    }
+                    line
+                })
+                .filter(|line| !line.is_empty())
+                .collect()
+        })
+        .unwrap_or_else(Vec::new)
+}
+
+/// What a pad's key entry says after its title and its five points.
+fn entry_says(page: &Stack, vm: &ViewModel) -> String {
+    entry_lines(page, vm)
+        .get(6..)
+        .map(|lines| lines.join(" "))
+        .unwrap_or_else(String::new)
 }

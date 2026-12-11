@@ -288,8 +288,10 @@ walker going round a body it overlapped stopped and started step by step). `moti
   about a sixth of a second (Movie Duels' meditation orbit). Where a
   player binds Saber style to the orbit's chord, that chord tapped
   without turning is Saber style, on its release. Saber style and the
-  orbit lost the right stick's click to Lock-On in key layout 10.
-- Lock-On (the middle mouse button; a pad's right stick click;
+  orbit lost the right stick's click to Lock-On in key layout 10, and
+  Saber style took it back in layout 16.
+- Lock-On (the middle mouse button; a click of a pad's RB, whose hold
+  opens the power wheel; layout 16 moved it off the right stick's click;
   `lock_on`): the camera locks onto the enemy nearest the middle of the
   screen, up to 25 metres away and in sight, and follows it with some
   give. The mouse and the right stick do not turn the camera while

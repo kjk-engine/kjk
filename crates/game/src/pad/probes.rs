@@ -38,6 +38,16 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("target cycle", target_cycle()),
         ("item step", item_step()),
         ("wheel bumpers", wheel_bumpers()),
+        ("RB click and hold", rb_click_and_hold()),
+        ("hold edges", hold_edges()),
+        ("hold-only chord", hold_only_chord()),
+        ("click and hold on an LB chord", lb_chord_click_and_hold()),
+        ("clicks not delayed", clicks_not_delayed()),
+        ("menu hold sent once", menu_hold_sent_once()),
+        ("modifier only held", modifier_only_held()),
+        ("souls-like RB and RS", souls_like()),
+        ("wheel-first preset acts as before layout 16", wheel_first()),
+        ("wheel-first (alt) preset", wheel_first_alt()),
         ("block on LB", block_on_lb()),
         ("feat attack chord", feat_chord()),
         ("remapped modifier", remapped_modifier()),
@@ -147,6 +157,7 @@ fn wheel_bumpers() -> Result<String, String> {
     use GamepadButton::South;
     let (mut world, pad) = PadWorld::sampling();
     world.button(pad, RB, true);
+    world.wait(HOLD_MS);
     world.0.insert_resource(crate::wheel_view::Wheel::opened());
     world.button(pad, SHIFT, true);
     let stepped = world.actions();
@@ -366,6 +377,15 @@ impl PadWorld {
         let pad = world.0.world_mut().spawn_empty().id();
         world.plug(pad, true);
         (world, pad)
+    }
+
+    /// Lets `ms` of `Time` pass, and runs one frame.
+    pub(crate) fn wait(&mut self, ms: f32) {
+        self.0
+            .world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(ms / 1000.0));
+        self.0.update();
     }
 
     /// Play's actions as the last frame read them.
@@ -657,10 +677,12 @@ fn chord_names() -> Result<String, String> {
     let lt_south = Chord {
         modifier: Some(Lt),
         button: South,
+        held: false,
     };
     let lt_lb = Chord {
         modifier: Some(Lt),
         button: Lb,
+        held: false,
     };
     let read = [
         ("LeftTrigger", Some(alone(SHIFT))),
@@ -701,10 +723,10 @@ fn chords_apart() -> Result<String, String> {
             }
         }
     }
-    if let Some(attack) = map
-        .chord(UNDER_BLOCK)
-        .filter(|attack| map.on_modifier(map.modifier(), attack.button))
-    {
+    if let Some(attack) = map.chord(UNDER_BLOCK).filter(|attack| {
+        map.modifier()
+            .is_some_and(|modifier| map.on_modifier(modifier, attack.button))
+    }) {
         clashes.push(format!("an LB chord on the attack's {}", attack.name()));
     }
     check(
@@ -719,6 +741,7 @@ fn pad_names() -> Result<String, String> {
     let lt_chord = Chord {
         modifier: Some(GamepadButton::LeftTrigger2),
         button: GamepadButton::South,
+        held: false,
     };
     let kinds = [
         PadKind::Xbox,
@@ -1009,11 +1032,11 @@ fn ads_default() -> Result<String, String> {
 }
 
 /// Through play's reading of the pad and the keys (`sample`), with the
-/// default bindings (key layout 15): LB with the D-pad's left holds the
-/// camera's orbit, and let go after a tap changes the saber style, which
-/// shares it; LB with its right kicks; and none of them steps the target's
-/// interaction. The D-pad's left alone steps it
-/// back and orbits nothing. On the keys, the left Ctrl swaps the camera's
+/// default bindings (key layout 16): LB with the D-pad's left holds the
+/// camera's orbit, and let go it changes no saber style, which is on the
+/// right stick's click now; LB with its right kicks; and none of them steps
+/// the target's interaction. The D-pad's left alone steps it back and
+/// orbits nothing. The right stick's click changes the style at once. On the keys, the left Ctrl swaps the camera's
 /// shoulder and does not crouch, and the right Shift does not walk: no key
 /// does what it is not bound to.
 fn camera_chords() -> Result<String, String> {
@@ -1039,6 +1062,9 @@ fn camera_chords() -> Result<String, String> {
     world.button(pad, DPadLeft, true);
     let step = read(&world.actions());
     world.button(pad, DPadLeft, false);
+    world.button(pad, GamepadButton::RightThumb, true);
+    let stick = read(&world.actions());
+    world.button(pad, GamepadButton::RightThumb, false);
     // Keys as the window sends them (`KeyboardInput`), so a press is fresh
     // on its frame, as a toggle needs.
     let key = |world: &mut PadWorld, key: KeyCode, down: bool| {
@@ -1085,17 +1111,18 @@ fn camera_chords() -> Result<String, String> {
     let toggle = [toggled_on, kept, toggled_off, jumped, held_tap];
     check(
         orbit == (true, false, false, 0)
-            && style == (false, true, false, 0)
+            && style == (false, false, false, 0)
             && kick == (false, false, true, 0)
             && step == (false, false, false, -1)
+            && stick == (false, true, false, 0)
             && ctrl == [false, true, false]
             && caps == [true, false, false]
             && shift == [false, false, false]
             && walk == [false, false, true]
             && toggle == [true, true, false, false, false],
         format!(
-            "LB+left {orbit:?}, let go {style:?}, LB+right {kick:?}, left alone {step:?} \
-             (orbit, style, kick, step); \
+            "LB+left {orbit:?}, let go {style:?}, LB+right {kick:?}, left alone {step:?}, \
+             right stick's click {stick:?} (orbit, style, kick, step); \
              left Ctrl {ctrl:?}, Caps Lock {caps:?}, right Shift {shift:?}, left Shift {walk:?} \
              (shoulder, crouch, walk); C on, kept, C off, jump ends, Ctrl tap ends {toggle:?}"
         ),
@@ -2552,6 +2579,24 @@ fn classic_mode_gamepad_routing() -> Result<String, String> {
     }
     press(&mut app, GamepadButton::LeftTrigger, false);
 
+    // RB held past `HOLD_MS` in Classic mode opens no power wheel, and
+    // letting it go locks on to nothing: the mode has RB.
+    press(&mut app, GamepadButton::RightTrigger, true);
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(std::time::Duration::from_secs_f32(
+            (HOLD_MS + 50.0) / 1000.0,
+        ));
+    app.update();
+    let wheel_held = app.world().resource::<Actions>().held(Action::Wheel);
+    press(&mut app, GamepadButton::RightTrigger, false);
+    let locked_on = app.world().resource::<Actions>().pressed(Action::LockOn);
+    if wheel_held || locked_on {
+        return Err(format!(
+            "RB held in Classic mode: wheel held {wheel_held}, lock-on on release {locked_on}"
+        ));
+    }
+
     press(&mut app, GamepadButton::DPadLeft, true);
     if app
         .world()
@@ -2577,6 +2622,24 @@ fn classic_mode_gamepad_routing() -> Result<String, String> {
         .clear();
     *app.world_mut().resource_mut::<ActiveModeCapabilities>() = ActiveModeCapabilities::default();
     for (btn, _, restored_ja) in classic_checks {
+        // RB's own actions are a click (Lock-On, as it is let go) and a hold
+        // (the power wheel, after `HOLD_MS`), so a tap brings back Lock-On.
+        if btn == GamepadButton::RightTrigger {
+            press(&mut app, btn, true);
+            let fired = {
+                let mod_acts = app.world().resource::<ModActions>();
+                !mod_acts.pressed.is_empty() || !mod_acts.held.is_empty()
+            };
+            press(&mut app, btn, false);
+            let lock_on = app.world().resource::<Actions>().pressed(Action::LockOn);
+            if fired || !lock_on {
+                return Err(format!(
+                    "RB tapped did not restore JA Lock-On when switched back to JA (mod input \
+                     {fired}, lock-on {lock_on})"
+                ));
+            }
+            continue;
+        }
         press(&mut app, btn, true);
         let acts = *app.world().resource::<Actions>();
         let mod_acts = app.world().resource::<ModActions>();
@@ -2607,5 +2670,488 @@ fn classic_mode_gamepad_routing() -> Result<String, String> {
     check(
         lb_restored && dpad_restored,
         format!("classic mod routing OK; lb_restored={lb_restored}, dpad_restored={dpad_restored}"),
+    )
+}
+
+/// Lock-On pressed, and the power wheel held, as play reads them.
+fn lock_and_wheel(world: &PadWorld) -> (bool, bool) {
+    let actions = world.actions();
+    (actions.pressed(Action::LockOn), actions.held(Action::Wheel))
+}
+
+/// With the default chords, RB clicked locks on and RB held opens the power
+/// wheel, and neither does the other's job:
+/// - Clicked (down for 100 ms): no frame holds the wheel, and Lock-On is
+///   pressed only on the frame RB is let go, once.
+/// - Held for `HOLD_MS` (200 ms): the wheel is held from then on, through
+///   a long hold, and Lock-On is never pressed, not even as RB is let go.
+///   The wheel lets go with RB.
+fn rb_click_and_hold() -> Result<String, String> {
+    let (mut world, pad) = PadWorld::sampling();
+    let mut click = Vec::new();
+    world.button(pad, RB, true);
+    click.push(lock_and_wheel(&world));
+    world.wait(100.0);
+    click.push(lock_and_wheel(&world));
+    world.button(pad, RB, false);
+    click.push(lock_and_wheel(&world));
+    world.wait(16.0);
+    click.push(lock_and_wheel(&world));
+    let mut hold = Vec::new();
+    world.button(pad, RB, true);
+    hold.push(lock_and_wheel(&world));
+    world.wait(150.0);
+    hold.push(lock_and_wheel(&world));
+    world.wait(150.0);
+    hold.push(lock_and_wheel(&world));
+    for _ in 0..5 {
+        world.wait(200.0);
+        hold.push(lock_and_wheel(&world));
+    }
+    world.button(pad, RB, false);
+    hold.push(lock_and_wheel(&world));
+    world.wait(16.0);
+    hold.push(lock_and_wheel(&world));
+    let wanted_click = [
+        (false, false),
+        (false, false),
+        (true, false),
+        (false, false),
+    ];
+    let wanted_hold: Vec<(bool, bool)> = [(false, false), (false, false)]
+        .into_iter()
+        .chain([(false, true); 6])
+        .chain([(false, false); 2])
+        .collect();
+    check(
+        click == wanted_click && hold == wanted_hold,
+        format!("(lock-on pressed, wheel held) clicked {click:?}; held {hold:?}"),
+    )
+}
+
+/// RB let go 10 ms before `HOLD_MS` is a click (Lock-On, no wheel), and RB
+/// held 10 ms past it is a hold (the wheel, no Lock-On).
+fn hold_edges() -> Result<String, String> {
+    let (mut world, pad) = PadWorld::sampling();
+    let mut seen = |down_ms: f32| {
+        world.button(pad, RB, true);
+        let mut frames = vec![lock_and_wheel(&world)];
+        world.wait(down_ms);
+        frames.push(lock_and_wheel(&world));
+        world.button(pad, RB, false);
+        frames.push(lock_and_wheel(&world));
+        world.wait(16.0);
+        frames
+    };
+    let short = seen(HOLD_MS - 10.0);
+    let long = seen(HOLD_MS + 10.0);
+    check(
+        short == [(false, false), (false, false), (true, false)]
+            && long == [(false, false), (false, true), (false, false)],
+        format!("(lock-on pressed, wheel held) down 290 ms {short:?}, down 310 ms {long:?}"),
+    )
+}
+
+/// A chord a player made held with no click beside it (Jump on A held):
+/// A does nothing until it has been down for `HOLD_MS`, then Jump is
+/// pressed on that one frame and held until A is let go. A clicked does
+/// nothing at all. B, a click with no hold beside it, crouches on the
+/// frame it goes down, as before.
+fn hold_only_chord() -> Result<String, String> {
+    use GamepadButton::{East, South};
+    let (mut world, pad) = PadWorld::sampling();
+    world
+        .0
+        .insert_resource(PadMap::with([(Action::Jump, Chord::named("South:Hold"))]));
+    let jump = |world: &PadWorld| {
+        let actions = world.actions();
+        (actions.pressed(Action::Jump), actions.held(Action::Jump))
+    };
+    let mut held = Vec::new();
+    world.button(pad, South, true);
+    held.push(jump(&world));
+    world.wait(HOLD_MS);
+    held.push(jump(&world));
+    world.wait(16.0);
+    held.push(jump(&world));
+    world.button(pad, South, false);
+    held.push(jump(&world));
+    let mut clicked = Vec::new();
+    world.button(pad, South, true);
+    clicked.push(jump(&world));
+    world.wait(100.0);
+    clicked.push(jump(&world));
+    world.button(pad, South, false);
+    clicked.push(jump(&world));
+    world.button(pad, East, true);
+    let crouch = world.actions().held(Action::Crouch);
+    world.button(pad, East, false);
+    check(
+        held == [(false, false), (true, true), (false, true), (false, false)]
+            && clicked == [(false, false); 3]
+            && crouch,
+        format!(
+            "(jump pressed, held) A held {held:?}, A clicked {clicked:?}; B crouches at once {crouch}"
+        ),
+    )
+}
+
+/// LB with A clicked uses the first bar slot, and LB with A held (a chord a
+/// player made, on the second slot) uses the second. The click acts as A is
+/// let go, the hold once A has been down for `HOLD_MS`, and neither acts
+/// for the other. Block, on LB alone, lets go as soon as A makes a chord
+/// with it, in both.
+fn lb_chord_click_and_hold() -> Result<String, String> {
+    use GamepadButton::South;
+    let (mut world, pad) = PadWorld::sampling();
+    world.0.insert_resource(PadMap::with([(
+        Action::Bar2,
+        Chord::named("LB+South:Hold"),
+    )]));
+    let read = |world: &PadWorld| {
+        let actions = world.actions();
+        (
+            actions.pressed(BAR[0]),
+            actions.held(BAR[1]),
+            actions.held(Action::Block),
+        )
+    };
+    let mut click = Vec::new();
+    world.button(pad, SHIFT, true);
+    world.button(pad, South, true);
+    click.push(read(&world));
+    world.wait(100.0);
+    click.push(read(&world));
+    world.button(pad, South, false);
+    click.push(read(&world));
+    world.button(pad, SHIFT, false);
+    let mut hold = Vec::new();
+    world.button(pad, SHIFT, true);
+    world.button(pad, South, true);
+    hold.push(read(&world));
+    world.wait(HOLD_MS);
+    hold.push(read(&world));
+    world.button(pad, South, false);
+    hold.push(read(&world));
+    world.button(pad, SHIFT, false);
+    check(
+        click
+            == [
+                (false, false, false),
+                (false, false, false),
+                (true, false, false),
+            ]
+            && hold
+                == [
+                    (false, false, false),
+                    (false, true, false),
+                    (false, false, false),
+                ],
+        format!("(slot 1 pressed, slot 2 held, block held) clicked {click:?}; held {hold:?}"),
+    )
+}
+
+/// The default clicks with no hold on their buttons act on the frame their
+/// button goes down, with no wait: A jumps, the right stick's click changes
+/// the saber style, and the right trigger attacks. Holding RB for the wheel
+/// meanwhile does not hold them back, and they do not stop the wheel.
+fn clicks_not_delayed() -> Result<String, String> {
+    use GamepadButton::{RightThumb, RightTrigger2, South};
+    let (mut world, pad) = PadWorld::sampling();
+    let mut seen = Vec::new();
+    for button in [South, RightThumb, RightTrigger2] {
+        world.button(pad, button, true);
+        let actions = world.actions();
+        seen.push([
+            actions.pressed(Action::Jump),
+            actions.pressed(Action::SaberStyle),
+            actions.held(Action::Attack),
+        ]);
+        world.button(pad, button, false);
+    }
+    world.button(pad, RB, true);
+    world.wait(HOLD_MS);
+    world.button(pad, South, true);
+    let both = (
+        world.actions().pressed(Action::Jump),
+        lock_and_wheel(&world),
+    );
+    world.button(pad, South, false);
+    world.button(pad, RB, false);
+    check(
+        seen == [
+            [true, false, false],
+            [false, true, false],
+            [false, false, true],
+        ] && both == (true, (false, true)),
+        format!(
+            "(jump, style, attack) on A, the stick's click, RT {seen:?}; A with RB held: \
+             (jump, (lock-on, wheel)) {both:?}"
+        ),
+    )
+}
+
+/// The screens hear a pad button held for `HOLD_MS` once as held
+/// (`Held:Pad:`), and not again however long it stays down. A click is
+/// never heard as held, and a second hold is heard again.
+fn menu_hold_sent_once() -> Result<String, String> {
+    use ui::screens::key_mapping::HELD_RAW;
+    let (mut world, pad) = PadWorld::screens();
+    let held = |raw: &[String]| raw.iter().filter(|key| key.starts_with(HELD_RAW)).count();
+    world.button(pad, RB, true);
+    let frames = (HOLD_MS / 1000.0 / SCREEN_FRAME) as usize + 2;
+    let first = world.screen_raw(frames);
+    let later = world.screen_raw(60);
+    world.button(pad, RB, false);
+    world.screen_raw(1);
+    world.button(pad, RB, true);
+    let click = world.screen_raw(5);
+    world.button(pad, RB, false);
+    world.screen_raw(1);
+    world.button(pad, RB, true);
+    let again = world.screen_raw(frames);
+    world.button(pad, RB, false);
+    check(
+        held(&first) == 1
+            && first.contains(&format!("{HELD_RAW}Pad:RightTrigger"))
+            && held(&later) == 0
+            && held(&click) == 0
+            && held(&again) == 1,
+        format!(
+            "held sent: first hold {first:?}, later {later:?}, click {click:?}, again {again:?}"
+        ),
+    )
+}
+
+/// The chord modifier (LB) is only ever a held button, with no click or
+/// hold timing of its own. Block, on LB alone, is held from the frame LB
+/// goes down, stays held through a long hold, and lets go with LB. No other
+/// action acts meanwhile, and nothing acts as LB is let go. A file that
+/// asks for LB held for Block (`LeftTrigger:Hold`) behaves just the same:
+/// the hold is dropped from the modifier.
+fn modifier_only_held() -> Result<String, String> {
+    let watch = |map: Option<PadMap>| {
+        let (mut world, pad) = PadWorld::sampling();
+        if let Some(map) = map {
+            world.0.insert_resource(map);
+        }
+        let read = |world: &PadWorld| {
+            let actions = world.actions();
+            let others = ACTIONS_WATCHED
+                .iter()
+                .any(|action| actions.pressed(*action) || actions.held(*action));
+            (actions.held(Action::Block), others)
+        };
+        let mut frames = Vec::new();
+        world.button(pad, SHIFT, true);
+        frames.push(read(&world));
+        for _ in 0..5 {
+            world.wait(200.0);
+            frames.push(read(&world));
+        }
+        world.button(pad, SHIFT, false);
+        frames.push(read(&world));
+        world.wait(16.0);
+        frames.push(read(&world));
+        frames
+    };
+    let plain = watch(None);
+    let asked_held = watch(Some(PadMap::with([(
+        Action::Block,
+        Chord::named("LeftTrigger:Hold"),
+    )])));
+    let wanted: Vec<(bool, bool)> = [(true, false); 6]
+        .into_iter()
+        .chain([(false, false); 2])
+        .collect();
+    check(
+        plain == wanted && asked_held == wanted,
+        format!(
+            "(block held, another acted) default {plain:?}; Block saved as LB held {asked_held:?}"
+        ),
+    )
+}
+
+/// The actions that a press of LB alone must not set off.
+const ACTIONS_WATCHED: [Action; 6] = [
+    Action::LockOn,
+    Action::Wheel,
+    Action::SaberStyle,
+    Action::Kick,
+    Action::Orbit,
+    Action::Attack,
+];
+
+/// The Souls-like preset's chords (Lock-On on the right stick's click,
+/// Saber style on RB clicked, the power wheel on RB held). RB clicked
+/// changes the style once, as it is let go, and opens no wheel. RB held
+/// opens the wheel and changes no style. The right stick's click locks on
+/// as it goes down.
+fn souls_like() -> Result<String, String> {
+    let (mut world, pad) = PadWorld::sampling();
+    world.0.insert_resource(PadMap::with([
+        (Action::LockOn, Chord::named("RightThumb")),
+        (Action::SaberStyle, Chord::named("RightTrigger")),
+    ]));
+    let read = |world: &PadWorld| {
+        let actions = world.actions();
+        (
+            actions.pressed(Action::SaberStyle),
+            actions.held(Action::Wheel),
+            actions.pressed(Action::LockOn),
+        )
+    };
+    let mut click = Vec::new();
+    world.button(pad, RB, true);
+    click.push(read(&world));
+    world.wait(100.0);
+    world.button(pad, RB, false);
+    click.push(read(&world));
+    let mut hold = Vec::new();
+    world.button(pad, RB, true);
+    world.wait(HOLD_MS);
+    hold.push(read(&world));
+    world.button(pad, RB, false);
+    hold.push(read(&world));
+    world.button(pad, GamepadButton::RightThumb, true);
+    let stick = read(&world);
+    world.button(pad, GamepadButton::RightThumb, false);
+    check(
+        click == [(false, false, false), (true, false, false)]
+            && hold == [(false, true, false), (false, false, false)]
+            && stick == (false, false, true),
+        format!(
+            "(style pressed, wheel held, lock-on pressed) RB clicked {click:?}, RB held {hold:?}, RS {stick:?}"
+        ),
+    )
+}
+
+/// The Wheel-first preset's chords, the defaults before key layout 16, act as
+/// they did then. RB opens the power wheel as it goes down, with no wait for
+/// a hold, and keeps it open while held. The right stick's click locks on
+/// as it goes down. LB with the D-pad's left is a click and a hold
+/// (`Chord::held`): held for `HOLD_MS` it orbits until let go, and changes
+/// no style; clicked it changes the style as it is let go, and orbits
+/// nothing.
+fn wheel_first() -> Result<String, String> {
+    use GamepadButton::{DPadLeft, RightThumb};
+    let (mut world, pad) = PadWorld::sampling();
+    world.0.insert_resource(PadMap::with([
+        (Action::LockOn, Chord::named("RightThumb")),
+        (Action::Wheel, Chord::named("RightTrigger")),
+        (Action::SaberStyle, Chord::named("LB+DPadLeft")),
+        (Action::Orbit, Chord::named("LB+DPadLeft:Hold")),
+    ]));
+    let read = |world: &PadWorld| {
+        let actions = world.actions();
+        (
+            actions.held(Action::Wheel),
+            actions.pressed(Action::LockOn),
+            actions.held(Action::Orbit),
+            actions.pressed(Action::SaberStyle),
+        )
+    };
+    let mut wheel = Vec::new();
+    world.button(pad, RB, true);
+    wheel.push(read(&world));
+    world.wait(HOLD_MS + 100.0);
+    wheel.push(read(&world));
+    world.button(pad, RB, false);
+    wheel.push(read(&world));
+    world.button(pad, RightThumb, true);
+    let lock = read(&world);
+    world.button(pad, RightThumb, false);
+    world.button(pad, SHIFT, true);
+    let mut held = Vec::new();
+    world.button(pad, DPadLeft, true);
+    held.push(read(&world));
+    world.wait(HOLD_MS + 50.0);
+    held.push(read(&world));
+    world.wait(200.0);
+    held.push(read(&world));
+    world.button(pad, DPadLeft, false);
+    held.push(read(&world));
+    let mut clicked = Vec::new();
+    world.button(pad, DPadLeft, true);
+    clicked.push(read(&world));
+    world.wait(100.0);
+    world.button(pad, DPadLeft, false);
+    clicked.push(read(&world));
+    world.button(pad, SHIFT, false);
+    check(
+        wheel
+            == [
+                (true, false, false, false),
+                (true, false, false, false),
+                (false, false, false, false),
+            ]
+            && lock == (false, true, false, false)
+            && held
+                == [
+                    (false, false, false, false),
+                    (false, false, true, false),
+                    (false, false, true, false),
+                    (false, false, false, false),
+                ]
+            && clicked == [(false, false, false, false), (false, false, false, true)],
+        format!(
+            "(wheel held, lock-on pressed, orbit held, style pressed) RB {wheel:?}, RS \
+             {lock:?}, LB with the D-pad's left held {held:?}, clicked {clicked:?}"
+        ),
+    )
+}
+
+/// The Wheel-first (alt) preset's chords: Wheel-first with Saber style and
+/// Lock-On swapped. RB opens the power wheel as it goes down. The right
+/// stick's click changes the saber style as it goes down. LB with the
+/// D-pad's left clicked locks on as it is let go, and held for `HOLD_MS` it
+/// orbits until let go and locks nothing on.
+fn wheel_first_alt() -> Result<String, String> {
+    use GamepadButton::{DPadLeft, RightThumb};
+    let (mut world, pad) = PadWorld::sampling();
+    world.0.insert_resource(PadMap::with([
+        (Action::LockOn, Chord::named("LB+DPadLeft")),
+        (Action::Wheel, Chord::named("RightTrigger")),
+        (Action::Orbit, Chord::named("LB+DPadLeft:Hold")),
+    ]));
+    let read = |world: &PadWorld| {
+        let actions = world.actions();
+        (
+            actions.held(Action::Wheel),
+            actions.pressed(Action::LockOn),
+            actions.held(Action::Orbit),
+            actions.pressed(Action::SaberStyle),
+        )
+    };
+    world.button(pad, RB, true);
+    let wheel = read(&world);
+    world.button(pad, RB, false);
+    world.button(pad, RightThumb, true);
+    let style = read(&world);
+    world.button(pad, RightThumb, false);
+    world.button(pad, SHIFT, true);
+    let mut clicked = Vec::new();
+    world.button(pad, DPadLeft, true);
+    clicked.push(read(&world));
+    world.wait(100.0);
+    world.button(pad, DPadLeft, false);
+    clicked.push(read(&world));
+    let mut held = Vec::new();
+    world.button(pad, DPadLeft, true);
+    world.wait(HOLD_MS + 50.0);
+    held.push(read(&world));
+    world.button(pad, DPadLeft, false);
+    held.push(read(&world));
+    world.button(pad, SHIFT, false);
+    let none = (false, false, false, false);
+    check(
+        wheel == (true, false, false, false)
+            && style == (false, false, false, true)
+            && clicked == [none, (false, true, false, false)]
+            && held == [(false, false, true, false), none],
+        format!(
+            "(wheel held, lock-on pressed, orbit held, style pressed) RB {wheel:?}, RS \
+             {style:?}, LB with the D-pad's left clicked {clicked:?}, held {held:?}"
+        ),
     )
 }

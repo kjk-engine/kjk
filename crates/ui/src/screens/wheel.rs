@@ -393,7 +393,7 @@ impl Slot<'_> {
 /// with its top at `below`, both centred on `x`. While a controller plays,
 /// its bumper that turns the ring on (LB) stands left of the lower arrow.
 /// The upper arrow has no bumper, because no bumper turns the ring back.
-/// RB is the wheel's own key on a controller.
+/// RB held is the wheel's own key on a controller.
 fn arrows(
     gui: &Gui,
     wheel: &WheelView,

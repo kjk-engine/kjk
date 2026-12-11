@@ -1363,7 +1363,7 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   leader, the character draws the weapon again if readying holstered it
   (`Pack::redraw`).
 - The power wheel (`game::wheel_view`, `ui::screens::wheel`). Holding
-  `Power wheel` (F, RB on a pad) opens one ring of everything
+  `Power wheel` (F, RB held on a pad: a click of RB locks on) opens one ring of everything
   the character can use that is not on its bar and not hidden
   (`bar::wheel`). An item kind stays on the wheel while the
   character carries any item of that kind, even when the kind is on the
