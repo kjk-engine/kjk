@@ -1331,13 +1331,14 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 89] = [
+const DEFAULTS: [(&str, &str); 90] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
     (ui::screens::options::LOOK_CURVE, "nonlinear"),
     ("pad.invert", "false"),
     ("pad.deadzone", "0.13"),
+    (ui::screens::options::HOLD_TIME, "200"),
     ("pad.rumble", "true"),
     (ui::screens::options::CROUCH_TOGGLE, "false"),
     ("camera.invert", "false"),
@@ -1785,6 +1786,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::screens::options::LOOK_CURVE,
             "pad.invert",
             "pad.deadzone",
+            ui::screens::options::HOLD_TIME,
             "pad.rumble",
             ui::screens::options::CROUCH_TOGGLE,
             crate::aim_assist::ON,
@@ -2015,7 +2017,10 @@ impl Settings {
         {
             match serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
                 Ok(mut read) => {
-                    changed = undo_unkept(&mut read)
+                    // First, so that moving bindings onto the current layout
+                    // never sees them and moves no other binding off them.
+                    changed = pad_unshown(&mut read);
+                    changed |= undo_unkept(&mut read)
                         | relayout(&mut read)
                         | retire_mda(&mut read, movie_duels_found() != vfs::MovieDuels::Absent)
                         | block_on_alt(&mut read);
@@ -2273,6 +2278,11 @@ impl Settings {
     /// the pad's chords, `pad`) back. Keys must name a key a binding may
     /// use, chords a chord (or `none`).
     pub fn apply(&mut self, key: &str, value: &str) {
+        // The controller binds no Crouch (toggle) (`PAD_UNSHOWN`).
+        if pad_action(key).is_some_and(|action| PAD_UNSHOWN.contains(&action)) {
+            warn!("{key}: the controller has one Crouch, which Toggle crouch makes toggle");
+            return;
+        }
         // A chord on an unbound chord modifier (`none+South`, as a swap in
         // the key mapping moves one) is kept on the button the modifier was.
         let kept;
@@ -2625,17 +2635,27 @@ impl Settings {
                     Some((action, crate::pad::Chord::named(chord)))
                 }),
             );
-            (preset == pads).then_some(*name)
+            preset.same_bindings(&pads).then_some(*name)
         })
     }
 
     pub fn pads(&self) -> crate::pad::PadMap {
-        let pads = self.pads_kept();
+        let pads = self.pads_kept().with_hold_ms(self.hold_ms());
         if self.modifier_unbound() {
             pads.without_modifier()
         } else {
             pads
         }
+    }
+
+    /// How long (ms) a controller button must be held for a held chord to
+    /// act, as the controller options set it (`HOLD_TIME`).
+    fn hold_ms(&self) -> f32 {
+        self.values
+            .get(ui::screens::options::HOLD_TIME)
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|ms| ms.is_finite())
+            .unwrap_or(crate::pad::HOLD_MS)
     }
 
     /// `pads` as the settings keep them: a chord on the chord modifier
@@ -2645,6 +2665,12 @@ impl Settings {
             self.modifier_button(),
             !self.modifier_unbound(),
             ACTIONS.iter().filter_map(|(action, name, ..)| {
+                // The controller has one Crouch, which the controller
+                // options' "Toggle crouch" makes hold or toggle, so a Crouch
+                // (toggle) an older file binds on it is left unbound.
+                if PAD_UNSHOWN.contains(action) {
+                    return None;
+                }
                 let value = self.values.get(&format!("pad.{name}"))?;
                 let chord = crate::pad::Chord::named(value);
                 if chord.is_none() && value != UNBOUND {
@@ -3114,10 +3140,16 @@ impl Settings {
         .chain(
             ACTIONS
                 .iter()
-                .filter(|(action, ..)| !STICK.contains(action))
+                .filter(|(action, ..)| !STICK.contains(action) && !PAD_UNSHOWN.contains(action))
                 .map(|(action, name, label, _, movement)| KeyRow {
                     action: name.to_string(),
-                    label: label.to_string(),
+                    // One Crouch, held or toggled as the controller options
+                    // say (`PAD_UNSHOWN`).
+                    label: if *action == Action::Crouch {
+                        "Crouch".to_string()
+                    } else {
+                        label.to_string()
+                    },
                     key: map.chord(*action).map_or_else(String::new, named),
                     movement: *movement,
                     shares: shares(*action),
@@ -3126,6 +3158,11 @@ impl Settings {
         .collect()
     }
 }
+
+/// The actions the controller binds none of, besides the stick's: Crouch
+/// (toggle), since the controller's one Crouch holds or toggles as the
+/// controller options' "Toggle crouch" says.
+const PAD_UNSHOWN: [Action; 1] = [Action::CrouchToggle];
 
 /// The actions the left stick does, which no pad chord binds.
 const STICK: [Action; 5] = [
@@ -3321,6 +3358,21 @@ fn retire_v0_24_0_effects(read: &mut BTreeMap<String, String>) -> bool {
         }
     }
     true
+}
+
+/// Drops the controller bindings of the actions the controller binds none
+/// of (`PAD_UNSHOWN`: Crouch (toggle), which "Toggle crouch" replaces)
+/// from an older file. A binding left there would hold a button no row
+/// shows, and moving bindings onto the current layout would move a shown
+/// binding off it.
+fn pad_unshown(read: &mut BTreeMap<String, String>) -> bool {
+    let mut dropped = false;
+    for (action, name, ..) in ACTIONS {
+        if PAD_UNSHOWN.contains(&action) {
+            dropped |= read.remove(&format!("pad.{name}")).is_some();
+        }
+    }
+    dropped
 }
 
 /// Drops the retired `game.coop_unpause` key from older settings files.

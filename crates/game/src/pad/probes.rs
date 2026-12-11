@@ -18,6 +18,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("rumble shields", rumble_shields()),
         ("camera chords", camera_chords()),
         ("pad crouch toggle", pad_crouch_toggle()),
+        ("pad crouch toggle rebound", pad_crouch_toggle_rebound()),
         ("crouch press while running", crouch_press_while_running()),
         ("dead zone none", dead_zone_none()),
         ("dead zone edges", dead_zone_edges()),
@@ -40,6 +41,8 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("wheel bumpers", wheel_bumpers()),
         ("RB click and hold", rb_click_and_hold()),
         ("hold edges", hold_edges()),
+        ("hold time setting", hold_time_setting()),
+        ("menu hold time setting", menu_hold_time_setting()),
         ("hold-only chord", hold_only_chord()),
         ("click and hold on an LB chord", lb_chord_click_and_hold()),
         ("clicks not delayed", clicks_not_delayed()),
@@ -435,6 +438,7 @@ impl PadWorld {
             pads: Pads,
             mut held: Local<crate::ui_input::Held>,
             mut seen: ResMut<ScreenKeys>,
+            pad_map: Option<Res<PadMap>>,
         ) {
             let input = crate::ui_input::gather(
                 None,
@@ -442,7 +446,7 @@ impl PadWorld {
                 &mut typed,
                 &mut wheel,
                 Some((&pads, true)),
-                None,
+                pad_map.as_deref(),
                 None,
                 Vec2::ZERO,
                 SCREEN_FRAME,
@@ -1125,6 +1129,127 @@ fn camera_chords() -> Result<String, String> {
              right stick's click {stick:?} (orbit, style, kick, step); \
              left Ctrl {ctrl:?}, Caps Lock {caps:?}, right Shift {shift:?}, left Shift {walk:?} \
              (shoulder, crouch, walk); C on, kept, C off, jump ends, Ctrl tap ends {toggle:?}"
+        ),
+    )
+}
+
+/// "Toggle crouch" on, with Crouch rebound, toggles the same way:
+/// - On Y (`North`): Y crouches and stays crouched, Y again stands.
+/// - On B held (`East:Hold`): a click of B does nothing, B held past the hold
+///   time crouches and stays crouched once let go, and B held again stands.
+/// - On B clicked with Leader on B held: a click crouches as B is let go,
+///   and B held opens no crouch.
+/// - On LB+Y: the chord crouches and stays crouched, and LB+Y again stands.
+/// - A jump (A) stands the character up.
+///
+/// The settings' "Toggle crouch" (`pad.toggle_crouch`) reads into the
+/// pad's feel, off by default.
+fn pad_crouch_toggle_rebound() -> Result<String, String> {
+    use GamepadButton::{East, North, South};
+    let world_with = |bound: &[(Action, &str)]| {
+        let (mut world, pad) = PadWorld::sampling();
+        world.0.insert_resource(PadFeel {
+            crouch_toggle: true,
+            ..PadFeel::default()
+        });
+        world.0.insert_resource(PadMap::with(
+            bound
+                .iter()
+                .map(|(action, chord)| (*action, Chord::named(chord))),
+        ));
+        (world, pad)
+    };
+    let crouched = |world: &PadWorld| world.actions().held(Action::Crouch);
+    let click = |world: &mut PadWorld, pad, button| {
+        world.button(pad, button, true);
+        world.wait(16.0);
+        world.button(pad, button, false);
+        world.wait(16.0);
+    };
+    let hold = |world: &mut PadWorld, pad, button| {
+        world.button(pad, button, true);
+        world.wait(HOLD_MS + 50.0);
+        world.button(pad, button, false);
+        world.wait(16.0);
+    };
+
+    // Crouch on Y.
+    let (mut world, pad) = world_with(&[(Action::Crouch, "North"), (Action::Leader, "none")]);
+    click(&mut world, pad, North);
+    let y_on = crouched(&world);
+    world.wait(500.0);
+    let y_kept = crouched(&world);
+    click(&mut world, pad, North);
+    let y_off = crouched(&world);
+    click(&mut world, pad, East);
+    let b_free = crouched(&world);
+
+    // Crouch on B held.
+    let (mut world, pad) = world_with(&[(Action::Crouch, "East:Hold")]);
+    click(&mut world, pad, East);
+    let held_click = crouched(&world);
+    hold(&mut world, pad, East);
+    let held_on = crouched(&world);
+    hold(&mut world, pad, East);
+    let held_off = crouched(&world);
+
+    // Crouch on B clicked, Leader on B held.
+    let (mut world, pad) = world_with(&[(Action::Crouch, "East"), (Action::Leader, "East:Hold")]);
+    hold(&mut world, pad, East);
+    let shared_hold = crouched(&world);
+    click(&mut world, pad, East);
+    let shared_click = crouched(&world);
+
+    // Crouch on LB+Y.
+    let (mut world, pad) = world_with(&[(Action::Crouch, "LeftTrigger+North")]);
+    world.button(pad, GamepadButton::LeftTrigger, true);
+    click(&mut world, pad, North);
+    let chord_on = crouched(&world);
+    click(&mut world, pad, North);
+    let chord_off = crouched(&world);
+    world.button(pad, GamepadButton::LeftTrigger, false);
+
+    // A jump stands up.
+    let (mut world, pad) = world_with(&[]);
+    click(&mut world, pad, East);
+    let before_jump = crouched(&world);
+    click(&mut world, pad, South);
+    world.wait(16.0);
+    let after_jump = crouched(&world);
+
+    // The settings' option.
+    let mut settings = crate::settings::Settings::load_from(None);
+    let off = settings.pad().crouch_toggle;
+    settings.apply(ui::screens::options::CROUCH_TOGGLE, "true");
+    let on = settings.pad().crouch_toggle;
+
+    let seen = [
+        y_on,
+        y_kept,
+        y_off,
+        b_free,
+        held_click,
+        held_on,
+        held_off,
+        shared_hold,
+        shared_click,
+        chord_on,
+        chord_off,
+        before_jump,
+        after_jump,
+        off,
+        on,
+    ];
+    check(
+        seen == [
+            true, true, false, false, false, true, false, false, true, true, false, true, false,
+            false, true,
+        ],
+        format!(
+            "Y: on {y_on}, kept {y_kept}, off {y_off}, B then {b_free}; B held: click \
+             {held_click}, held {held_on}, held again {held_off}; B click beside a hold: held \
+             {shared_hold}, clicked {shared_click}; LB+Y: on {chord_on}, off {chord_off}; jump: \
+             before {before_jump}, after {after_jump}; setting off {off}, on {on}"
         ),
     )
 }
@@ -2732,7 +2857,20 @@ fn rb_click_and_hold() -> Result<String, String> {
 /// RB let go 10 ms before `HOLD_MS` is a click (Lock-On, no wheel), and RB
 /// held 10 ms past it is a hold (the wheel, no Lock-On).
 fn hold_edges() -> Result<String, String> {
+    edges_at(None)
+}
+
+/// RB down for a moment short of the hold time, or past it, with the hold
+/// time `hold_ms` (the default's when none), as the frames of
+/// `lock_and_wheel` in turn: pressed, after the wait, and let go. The
+/// moment is 10 ms, or a third of the hold time when that is shorter.
+fn rb_down_around(hold_ms: Option<f32>) -> [Vec<(bool, bool)>; 2] {
     let (mut world, pad) = PadWorld::sampling();
+    if let Some(ms) = hold_ms {
+        world.0.insert_resource(PadMap::default().with_hold_ms(ms));
+    }
+    let hold = hold_ms.unwrap_or(HOLD_MS);
+    let margin = (hold / 3.0).min(10.0);
     let mut seen = |down_ms: f32| {
         world.button(pad, RB, true);
         let mut frames = vec![lock_and_wheel(&world)];
@@ -2743,12 +2881,58 @@ fn hold_edges() -> Result<String, String> {
         world.wait(16.0);
         frames
     };
-    let short = seen(HOLD_MS - 10.0);
-    let long = seen(HOLD_MS + 10.0);
+    [seen(hold - margin), seen(hold + margin)]
+}
+
+/// `hold_edges` with the hold time `hold_ms` (the default's when none).
+fn edges_at(hold_ms: Option<f32>) -> Result<String, String> {
+    let hold = hold_ms.unwrap_or(HOLD_MS);
+    let [short, long] = rb_down_around(hold_ms);
     check(
         short == [(false, false), (false, false), (true, false)]
             && long == [(false, false), (false, true), (false, false)],
-        format!("(lock-on pressed, wheel held) down 290 ms {short:?}, down 310 ms {long:?}"),
+        format!(
+            "hold time {hold} ms: (lock-on pressed, wheel held) down just short {short:?}, \
+             just past {long:?}"
+        ),
+    )
+}
+
+/// The controller options' hold time (`PadMap::hold_ms`) moves where a
+/// click ends and a hold starts, at the shortest (25 ms), a long (400 ms)
+/// and the longest (500 ms) it offers. Times outside them are clamped to
+/// them.
+fn hold_time_setting() -> Result<String, String> {
+    let mut seen = Vec::new();
+    for ms in [HOLD_MS_LEAST, 400.0, HOLD_MS_MOST] {
+        seen.push(edges_at(Some(ms))?);
+    }
+    let clamped = (
+        PadMap::default().with_hold_ms(1.0).hold_ms(),
+        PadMap::default().with_hold_ms(9000.0).hold_ms(),
+    );
+    check(
+        clamped == (HOLD_MS_LEAST, HOLD_MS_MOST),
+        format!("{}; 1 ms and 9000 ms clamp to {clamped:?}", seen.join("; ")),
+    )
+}
+
+/// In the rebind popup, a button held for the controller options' hold time
+/// (400 ms here) is sent as held then, not at the default's 200 ms.
+fn menu_hold_time_setting() -> Result<String, String> {
+    use ui::screens::key_mapping::HELD_RAW;
+    let (mut world, pad) = PadWorld::screens();
+    world
+        .0
+        .insert_resource(PadMap::default().with_hold_ms(400.0));
+    let held = |raw: &[String]| raw.iter().filter(|key| key.starts_with(HELD_RAW)).count();
+    world.button(pad, RB, true);
+    let at_300 = world.screen_raw((0.3 / SCREEN_FRAME) as usize);
+    let by_420 = world.screen_raw((0.12 / SCREEN_FRAME) as usize + 1);
+    world.button(pad, RB, false);
+    check(
+        held(&at_300) == 0 && held(&by_420) == 1,
+        format!("held sent by 300 ms {at_300:?}, by 420 ms {by_420:?}"),
     )
 }
 

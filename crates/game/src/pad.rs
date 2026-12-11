@@ -49,9 +49,10 @@ pub(crate) const RB: GamepadButton = GamepadButton::RightTrigger;
 /// A pad binding: a button, alone or with a modifier button held
 /// (`modifier`), clicked or held (`held`). A clicked chord acts as its
 /// button goes down. A held chord acts once its button has been down for
-/// `HOLD_MS`, and stays on until the button is let go. A click and a hold
-/// may share one button: the click then acts as the button is let go
-/// before `HOLD_MS`, and the hold once it is held that long.
+/// the hold time (`PadMap::hold_ms`), and stays on until the button is let
+/// go. A click and a hold may share one button: the click then acts as the
+/// button is let go before the hold time, and the hold once it is held that
+/// long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chord {
     pub modifier: Option<GamepadButton>,
@@ -60,11 +61,17 @@ pub struct Chord {
 }
 
 /// How long (ms) a button must be held down for a held chord to act
-/// (`Chord::held`). A deliberate click of a controller button lasts about
-/// 80 to 150 ms, so 200 ms leaves room for a deliberate click while the
-/// power wheel opens with little wait. A relaxed click can reach 200 ms,
-/// so a slow tap may now and then count as a hold.
+/// (`Chord::held`) by default. The controller options set it from
+/// `HOLD_MS_LEAST` to `HOLD_MS_MOST` (`PadMap::hold_ms`). A deliberate
+/// click of a controller button lasts about 80 to 150 ms, so 200 ms leaves
+/// room for a deliberate click while the power wheel opens with little
+/// wait. A relaxed click can reach 200 ms, so a slow tap may now and then
+/// count as a hold.
 pub const HOLD_MS: f32 = 200.0;
+
+/// The shortest and longest hold times the controller options offer (ms).
+pub const HOLD_MS_LEAST: f32 = 25.0;
+pub const HOLD_MS_MOST: f32 = 500.0;
 
 /// What the settings file adds to a held chord's name (`RB:Hold`,
 /// `LB+South:Hold`).
@@ -78,7 +85,7 @@ const fn alone(button: GamepadButton) -> Chord {
     }
 }
 
-/// `button` alone, held for `HOLD_MS`.
+/// `button` alone, held for the hold time.
 const fn held(button: GamepadButton) -> Chord {
     Chord {
         modifier: None,
@@ -118,7 +125,7 @@ pub(crate) fn names_rb(chord: &str) -> bool {
 /// the view, a break (the menu's too) and the bug report stay the
 /// keyboard's.
 ///
-/// RB held for `HOLD_MS` opens the power wheel and keeps it open, and RB
+/// RB held for the hold time opens the power wheel and keeps it open, and RB
 /// clicked locks the camera onto an enemy, or lets go of it (`lock_on`).
 /// LB held alone blocks. A player
 /// may rebind both, as every other action. LB is also the layer's button,
@@ -359,12 +366,15 @@ impl Chord {
     }
 }
 
-/// Which chords do what, and which button is the configured chord modifier
-/// (none when the player unbinds it, `without_modifier`).
+/// Which chords do what, which button is the configured chord modifier
+/// (none when the player unbinds it, `without_modifier`), and how long a
+/// held chord must be held (`hold_ms`).
 #[derive(Resource, Debug, Clone, PartialEq)]
 pub struct PadMap {
     pub(crate) bindings: BTreeMap<Action, Chord>,
     modifier: Option<GamepadButton>,
+    /// How long (ms) a button must be held for a held chord to act.
+    hold_ms: f32,
 }
 
 impl Default for PadMap {
@@ -372,6 +382,7 @@ impl Default for PadMap {
         PadMap {
             bindings: PAD.iter().chain(&SHARED).copied().collect(),
             modifier: Some(DEFAULT_MODIFIER),
+            hold_ms: HOLD_MS,
         }
     }
 }
@@ -447,6 +458,25 @@ impl PadMap {
                 .retain(|_, chord| chord.modifier != Some(modifier));
         }
         self
+    }
+
+    /// The same map with held chords acting after `ms` (clamped to
+    /// `HOLD_MS_LEAST` to `HOLD_MS_MOST`).
+    pub fn with_hold_ms(mut self, ms: f32) -> PadMap {
+        self.hold_ms = ms.clamp(HOLD_MS_LEAST, HOLD_MS_MOST);
+        self
+    }
+
+    /// How long (ms) a button must be held for a held chord to act
+    /// (`HOLD_MS` by default).
+    pub fn hold_ms(&self) -> f32 {
+        self.hold_ms
+    }
+
+    /// Whether `other` binds the same chords to the same actions with the
+    /// same chord modifier, whatever its hold time.
+    pub fn same_bindings(&self, other: &PadMap) -> bool {
+        self.bindings == other.bindings && self.modifier == other.modifier
     }
 
     /// The configured chord modifier button (`LeftTrigger` / LB by default),
@@ -1604,12 +1634,14 @@ pub(crate) struct Pressed {
     /// go.
     chorded: std::collections::HashSet<(Entity, GamepadButton)>,
     /// For each held `(entity, button)`, when it went down and whether it
-    /// has been held for `HOLD_MS` (`Down`). Kept on the frame it is let go.
+    /// has been held for the hold time (`Down`). Kept on the frame it is let
+    /// go.
     down: std::collections::HashMap<(Entity, GamepadButton), Down>,
 }
 
 /// A button held down: when it went down (ms of `Time`), whether it has
-/// been held for `HOLD_MS`, and whether it got there this frame.
+/// been held for the hold time (`PadMap::hold_ms`), and whether it got
+/// there this frame.
 #[derive(Debug, Clone, Copy, Default)]
 struct Down {
     at: f64,
@@ -1654,7 +1686,7 @@ impl Pressed {
             .iter_mut()
             .filter(|((owner, _), _)| *owner == entity)
         {
-            let long = now - down.at >= f64::from(HOLD_MS);
+            let long = now - down.at >= f64::from(pad_map.hold_ms());
             down.crossed = long && !down.long;
             down.long = long;
         }
@@ -2025,8 +2057,8 @@ pub(crate) fn sample(
             } else {
                 *action
             };
-            // A held chord acts once its button has been down for
-            // `HOLD_MS`. A clicked chord that shares its buttons with a held
+            // A held chord acts once its button has been down for the hold
+            // time. A clicked chord that shares its buttons with a held
             // one acts for the frame its button is let go before then.
             let down = pressed.down(entity, chord.button);
             let long = down.is_some_and(|down| down.long);

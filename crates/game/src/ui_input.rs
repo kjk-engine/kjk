@@ -65,7 +65,8 @@ pub(crate) struct Held {
     /// The direction last let go, and the seconds since.
     let_go: Option<(Key, f32)>,
     /// Each bindable pad button held down, and the seconds since it went
-    /// down, so that a hold of `pad::HOLD_MS` is sent once (`HELD_RAW`).
+    /// down, so that a hold of the hold time (`PadMap::hold_ms`) is sent
+    /// once (`HELD_RAW`).
     pad_down: std::collections::HashMap<GamepadButton, f32>,
 }
 
@@ -268,7 +269,8 @@ pub(crate) fn gather(
                 .filter(|button| crate::pad::is_bindable(**button))
                 .map(|button| format!("{RELEASED_RAW}{}", named(*button))),
         );
-        // A button held for `pad::HOLD_MS` is sent once more, as held
+        // A button held for the hold time (`PadMap::hold_ms`) is sent once
+        // more, as held
         // (`Held:Pad:RightTrigger`), so that `KeyEntry` can bind its hold.
         for button in gamepad.digital().get_just_released() {
             held.pad_down.remove(button);
@@ -286,7 +288,7 @@ pub(crate) fn gather(
             if !gamepad.just_pressed(*button) {
                 *since += dt;
             }
-            let hold = crate::pad::HOLD_MS / 1000.0;
+            let hold = pad_map.hold_ms() / 1000.0;
             if before < hold && *since >= hold {
                 input.raw.push(format!(
                     "{}{}",

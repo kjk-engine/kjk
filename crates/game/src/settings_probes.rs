@@ -14,6 +14,9 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("layout 15 kick and saber style", layout_15()),
         ("layout 16 held chords", layout_16()),
         ("controller presets", pad_presets()),
+        ("controller hold time", hold_time()),
+        ("presets set every binding", presets_set_every_binding()),
+        ("one crouch on the controller", pad_one_crouch()),
         ("bindings refused", refused()),
         ("pad reset", pad_reset()),
         ("feedback defaults", feedback_reset()),
@@ -1300,7 +1303,7 @@ fn pad_rows() -> Result<String, String> {
         .map(|row| (row.action.as_str(), row.key.as_str()));
     check(
         stick.is_empty()
-            && rows.len() == ACTIONS.len() - STICK.len() + 1
+            && rows.len() == ACTIONS.len() - STICK.len() - PAD_UNSHOWN.len() + 1
             && first == Some(("modifier", "LeftTrigger")),
         format!(
             "{} rows, first {first:?}, the stick's among them: {stick:?}",
@@ -1613,6 +1616,212 @@ fn layout_16() -> Result<String, String> {
             named(Action::LockOn),
             named(Action::SaberStyle),
             named(Action::Orbit),
+        ),
+    )
+}
+
+/// The controller tab has one Crouch row, named "Crouch", and no Crouch
+/// (toggle): the controller options' "Toggle crouch" makes it hold or
+/// toggle. A Crouch (toggle) an older file binds on the controller is left
+/// unbound, so no row the player cannot see acts. The keyboard keeps both
+/// of its rows.
+///
+/// An older file (with no layout) with Crouch (toggle) on the controller's
+/// Y loses that binding as it loads, before its bindings move onto the
+/// current layout: Leader keeps Y, the bindings still match Default, and
+/// the file no longer has it. A Crouch (toggle) chosen for the controller
+/// later is refused.
+fn pad_one_crouch() -> Result<String, String> {
+    let folder = std::env::temp_dir().join(format!("kjk-one-crouch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let path = folder.join("settings.json");
+    std::fs::write(
+        &path,
+        r#"{ "pad.crouch": "East", "pad.crouch_toggle": "North" }"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let mut loaded = Settings::load_from(Some(path.clone()));
+    let leader = loaded
+        .pads()
+        .chord(Action::Leader)
+        .map(crate::pad::Chord::name);
+    let loaded_preset = loaded.pad_preset();
+    let kept = loaded.value("pad.crouch_toggle").map(str::to_string);
+    let file = std::fs::read_to_string(&path).unwrap_or_else(|_| String::new());
+    loaded.apply("pad.crouch_toggle", "South");
+    let refused = loaded.value("pad.crouch_toggle").is_none()
+        && loaded
+            .pads()
+            .chord(Action::Jump)
+            .map(crate::pad::Chord::name)
+            == Some("South".to_string());
+    let _ = std::fs::remove_dir_all(&folder);
+    if leader.as_deref() != Some("North")
+        || loaded_preset != Some("default")
+        || kept.is_some()
+        || file.contains("pad.crouch_toggle")
+        || !refused
+    {
+        return Err(format!(
+            "older file: leader {leader:?}, preset {loaded_preset:?}, crouch (toggle) kept \
+             {kept:?}, in the file {}, a new one refused {refused}",
+            file.contains("pad.crouch_toggle")
+        ));
+    }
+
+    let mut settings = Settings::load_from(None);
+    settings
+        .values
+        .insert("pad.crouch_toggle".into(), "North".into());
+    let rows = settings.pad_rows();
+    let crouch_rows: Vec<(String, String)> = rows
+        .iter()
+        .filter(|row| row.action.starts_with("crouch"))
+        .map(|row| (row.action.clone(), row.label.clone()))
+        .collect();
+    let toggle = settings.pads().chord(Action::CrouchToggle);
+    let (keys, _) = key_rows();
+    let key_crouch = keys
+        .iter()
+        .filter(|row| row.action.starts_with("crouch"))
+        .count();
+    check(
+        crouch_rows == [("crouch".to_string(), "Crouch".to_string())]
+            && toggle.is_none()
+            && key_crouch == 2,
+        format!(
+            "controller crouch rows {crouch_rows:?}, crouch (toggle) on the pad {toggle:?}, \
+             keyboard crouch rows {key_crouch}"
+        ),
+    )
+}
+
+/// Each controller preset sets every controller binding, not only the ones
+/// its description names. From a file with every pad action moved to
+/// another button or unbound, the chord modifier moved to RB and then
+/// unbound, and a mod's button binding, each preset leaves exactly what it
+/// leaves in a fresh file: the same stored `pad.` and `modpad.` values,
+/// the same chords for every action, and LB as the chord modifier.
+fn presets_set_every_binding() -> Result<String, String> {
+    let buttons = ["North", "LB+East", "DPadDown:Hold", "none"];
+    let mut wrong = Vec::new();
+    for (preset, _) in PAD_PRESETS {
+        let mut fresh = Settings::load_from(None);
+        fresh.apply(PAD_PRESET, preset);
+        let mut messy = Settings::load_from(None);
+        for (index, (_, name, ..)) in ACTIONS.iter().enumerate() {
+            messy
+                .values
+                .insert(format!("pad.{name}"), buttons[index % buttons.len()].into());
+        }
+        messy
+            .values
+            .insert(PAD_MODIFIER.into(), "RightTrigger".into());
+        messy
+            .values
+            .insert(PAD_MODIFIER_UNBOUND.into(), "true".into());
+        messy
+            .values
+            .insert(format!("{MODPAD_PREFIX}some_mod.pause"), "Start".into());
+        let scrambled = messy.pads();
+        messy.apply(PAD_PRESET, preset);
+        let pad_values = |settings: &Settings| -> Vec<(String, String)> {
+            settings
+                .values
+                .iter()
+                .filter(|(key, _)| {
+                    (key.starts_with("pad.") && pad_action(key).is_some())
+                        || key.starts_with(MODPAD_PREFIX)
+                        || *key == PAD_MODIFIER
+                        || *key == PAD_MODIFIER_UNBOUND
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        };
+        let differs = ACTIONS
+            .iter()
+            .filter(|(action, ..)| messy.pads().chord(*action) != fresh.pads().chord(*action))
+            .count();
+        let moved = ACTIONS
+            .iter()
+            .filter(|(action, ..)| scrambled.chord(*action) != fresh.pads().chord(*action))
+            .count();
+        if pad_values(&messy) != pad_values(&fresh)
+            || differs != 0
+            || messy.pads().modifier() != Some(crate::pad::DEFAULT_MODIFIER)
+            || messy.pad_preset() != Some(preset)
+            || moved < ACTIONS.len() / 2
+        {
+            wrong.push(format!(
+                "{preset}: stored {:?} not {:?}, {differs} actions differ, modifier {:?}, \
+                 preset {:?}, {moved} moved before",
+                pad_values(&messy),
+                pad_values(&fresh),
+                messy.pads().modifier(),
+                messy.pad_preset()
+            ));
+        }
+    }
+    check(
+        wrong.is_empty(),
+        if wrong.is_empty() {
+            format!(
+                "{} presets each reset all {} pad actions, the chord modifier and mod buttons",
+                PAD_PRESETS.len(),
+                ACTIONS.len()
+            )
+        } else {
+            wrong.join("; ")
+        },
+    )
+}
+
+/// The controller options' hold time (`pad.hold_ms`): 200 ms in a fresh
+/// file, a chosen time kept across a save and a load, and one outside 25 to
+/// 500 ms or not a number read as the nearest end or the default. A
+/// preset chosen leaves the hold time, and a hold time chosen leaves the
+/// preset: the bindings still match Default, not Custom.
+fn hold_time() -> Result<String, String> {
+    use ui::screens::options::HOLD_TIME;
+    let folder = std::env::temp_dir().join(format!("kjk-hold-time-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let path = folder.join("settings.json");
+    let mut settings = Settings::load_from(Some(path.clone()));
+    let fresh = settings.pads().hold_ms();
+    settings.apply(HOLD_TIME, "350");
+    let chosen = settings.pads().hold_ms();
+    let preset = settings.pad_preset();
+    settings.apply("pad.preset", "souls_like");
+    let after_preset = settings.pads().hold_ms();
+    let reloaded = Settings::load_from(Some(path)).pads().hold_ms();
+    let mut read = |value: &str| {
+        settings.apply(HOLD_TIME, value);
+        settings.pads().hold_ms()
+    };
+    let odd = [
+        read("5"),
+        read("9000"),
+        read("soon"),
+        read("NaN"),
+        read("inf"),
+        read("-50"),
+        read(""),
+        read("212.5"),
+    ];
+    let _ = std::fs::remove_dir_all(&folder);
+    check(
+        fresh == 200.0
+            && chosen == 350.0
+            && preset == Some("default")
+            && after_preset == 350.0
+            && reloaded == 350.0
+            && odd == [25.0, 500.0, 200.0, 200.0, 200.0, 25.0, 200.0, 212.5],
+        format!(
+            "fresh {fresh}, chosen {chosen} (preset {preset:?}), after Souls-like \
+             {after_preset}, reloaded {reloaded}; 5, 9000, soon, NaN, inf, -50, empty \
+             and 212.5 read {odd:?}"
         ),
     )
 }
