@@ -4812,12 +4812,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(HAS_LIGHTMAP_TEX) {
     var dlm_x = vec2<f32>(0.0);
     var dlm_y = vec2<f32>(0.0);
-    var lm_grad_max = 0.0;
     if enhanced && (params.flags & HAS_LIGHTMAP) != 0u {
         dlm_x = dpdx(uv2);
         dlm_y = dpdy(uv2);
-        let lm_grad = abs(dpdx(lightmap_texel.rgb)) + abs(dpdy(lightmap_texel.rgb));
-        lm_grad_max = max3(lm_grad);
     }
 }
 }
@@ -4872,7 +4869,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 @if(ENHANCED_LIGHTING) {
 @if(HAS_LIGHTMAP_TEX) {
-    if lm_grad_max > 5e-4 {
+    if enhanced && (params.flags & HAS_LIGHTMAP) != 0u {
         lightmap_texel = sample_lightmap_bicubic(uv2, dlm_x, dlm_y, lightmap_texel);
     }
 }
