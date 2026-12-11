@@ -39,6 +39,7 @@ mod brushes;
 pub mod clip_file;
 mod digester;
 mod island;
+pub mod jumps;
 mod level;
 pub mod libm;
 pub mod nav;
