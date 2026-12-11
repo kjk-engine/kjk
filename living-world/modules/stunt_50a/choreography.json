@@ -1,0 +1,77 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "stunt_50a",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_dodonna",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Dodonna is the Republic commander directing the battle from the bridge, so she keeps a tense overseer\u0027s watch over the fight."
+                        },
+                        {
+                            "npc_id":  "c01_yoda",
+                            "preset":  "inspect_prop",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  "p002_battlescreen1",
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "The Jedi Vandar stands at the battle screen and examines the fight with a focused, contemplative air."
+                        },
+                        {
+                            "npc_id":  "c02_repsold1",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "This Republic soldier stands watch on the bridge with a focused, steady posture."
+                        },
+                        {
+                            "npc_id":  "c03_repsold2",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "This Republic soldier keeps a tense watch while defending the bridge during the battle."
+                        },
+                        {
+                            "npc_id":  "c04_repsold3",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "This Republic soldier stands a focused watch at his post on the Republic bridge."
+                        }
+                    ]
+}
