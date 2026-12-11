@@ -1,0 +1,118 @@
+# Volumetric fog and weather plan
+
+Status: proposed on 2026-12-11. Nothing in it is built yet.
+
+This plan grew out of the Nar Shaddaa slice, but it is for every area of both games. Nar Shaddaa is the first area it is tuned on.
+
+## What the player should see
+
+- Every lamp, sign and floodlight lights the air around it. In rain, mist or dust, a lamp gets a glowing halo, and a floodlight shows its beam.
+- The distant city fades into a haze coloured by its own lights. Near and far buildings no longer look equally sharp and dark.
+- The air depends on the area and its weather. Rain at night on Nar Shaddaa gives grey-blue mist. Tatooine's air is dusty and turns light warm and brown. Heavier weather makes all of it stronger.
+- Rain, steam and dust take the same light as the air around them, so they never look pasted onto the scene.
+- A beam is cut by what stands in its way. For example, the Ebon Hawk's hull blocks a floodlight's beam. This works without ray tracing for a few chosen lights, and for every light with ray tracing.
+
+## Where we are
+
+These facts were checked in the code and in two root cause analyses on 2026-12-11.
+
+**The volumetrics pass** (`crates/game/src/volumetrics.rs`) marches light through the air at half resolution. It takes at most 32 lights (`MAX_LIGHTS`), and only those within about 36 m of the camera (`MAX_DIST`). It picks them from the fitted lights and the lightsabers. It also draws the sun's shafts and the cones placed by hand in a look file. Nar Shaddaa has 7 such cones. In a render of the slice's Front, deck and skyline views, only the hand-placed cones and the two nearest deck lamps put any light in the air. The skyline puts none.
+
+**The fog** comes from the look file: a fog colour, a near and far distance, and height fog. Its density is a fixed number per area.
+
+**There are two weather systems.**
+- `crates/game/src/weather.rs` replays TSL's own weather. It reads each area's chances of rain, snow and lightning and its wind from the area file (`crates/asset_odyssey/src/module.rs`). Every 300 s it rolls whether it rains or snows. It keeps the rooms the area marks as dry free of weather. It draws the game's own rain and snow particles, and the lightning's flash.
+- The slice's look file draws its own rain: GPU streaks, splashes, puddle rings, runoff and wet surfaces, all driven by one rain intensity, inside boxes the look file lists.
+
+**The lights.** kjk makes its lights from the glowing textures of each area's lamps (`crates/game/src/fitted_lights.rs`, with the kinds in `data/lights/`). The same lights feed the live lighting, the ray-traced lighting and every Enhanced Lightmaps bake. Two faults were found:
+- **A system fault.** A glowing mesh keeps at most its 48 largest pieces (`PARTS`). The smaller pieces get no light. On Nar Shaddaa's deck, all 20 lamp posts are dropped this way. A census found 128 meshes over the cap, in 23 KOTOR 2 areas and 15 KOTOR 1 areas, all of them in the lighting download players have today.
+- **A data fault.** The slice's bake adds and changes lights by hand. It widens the 6 floodlight banks around the landing pad from 5 m to 26 m and adds 5 lights around the Ebon Hawk. That is why the Hawk's underside is lit as brightly as the floor. These hand-made lights exist only in a text file the bake reads on the Windows PC. The running engine never sees them, so the fog, the lit rain and the ray-traced lighting cannot use them.
+
+**The neon on Nar Shaddaa's towers** is painted on the skybox, 280 to 900 m away. By design it gives no light.
+
+## Decisions
+
+These were decided by David on 2026-12-11.
+
+1. The fog grid is built for every area, under the existing Volumetrics option of Enhanced lighting.
+2. A weather system sets each area's air: how dense it is, what is in it and what colour it gives to light. It also sets the wind.
+3. Light data that is wrong is fixed in any case. Every part of the engine uses one light list per area.
+4. Beams can be cut by what blocks them both without and with ray tracing. Each of the two has its own setting.
+
+## The steps
+
+Each step ends with renders and clips of the same views before and after. David checks them before the next step starts.
+
+### 1. Right lights in one list
+
+This step comes first, because the fog can only glow where a light exists.
+
+- **Fix the 48-piece cap.** Keep every piece of a glowing mesh that passes the existing tests. A mesh with 48 pieces or fewer keeps exactly the lights it has today. Check each of the 38 areas in four ways:
+  1. A census of dropped pieces must find none.
+  2. In a diff of the light list, new lights may appear only at pieces that were dropped.
+  3. The rooms' brightness scales must be compared, because more lights in a room dim its other lamps.
+  4. The areas are rebaked and compared in pictures. The Endar Spire, Peragus and the Harbinger, where David walked the lighting before, are walked again.
+- **Fix the slice's floodlights.** The 6 banks go back to about 6 to 8 m. If the pad gets too dark, lights aimed down at the floor are added. A good bake leaves the Hawk's underside no brighter than the floor under it.
+- **One light list.** The slice's hand-made lights move out of the PC's text file into a file in the remaster folder. Both the bake and the running engine read it. It also holds the coloured lights the chevron gate depends on. A light fixed once is then fixed in the bake, the live lighting, the ray-traced lighting, the fog and the lit rain.
+
+### 2. The fog grid
+
+The view is divided into a grid of small 3D cells, about 160 by 90 by 64. Each frame, every light adds its light to the cells it reaches, and the fog is then summed along each view ray. Unlike today's pass, the cost depends on the grid's size, not on the number of lights. That is what lets hundreds of lamps, near and far, light the air.
+
+- The grid reuses the lights' screen tiles (`KJK_TILED_LIGHTS`) to find which lights reach which cells.
+- The grid also reuses the previous frame's result, which keeps it smooth and cheap.
+- In this step the density is still one number per area, from today's look file or the area's fog. The hand-placed cones are kept until the grid matches them.
+- **What David sees:** a halo round every lamp in the fog, and a haze lit by the city's lights in the distance.
+
+### 3. Weather that sets the air
+
+Each area gets a weather profile. Its defaults come from the area file: the fog's distances and colour, the chances of rain and snow, and the wind. A look file or a weather file can override any of it.
+
+A profile sets:
+- **how dense the air is**, with height fog and pockets of fog in given places;
+- **what is in the air:** rain, mist, dust, sand, snow or ash;
+- **the colour the air gives to light.** Dust and sand are warm, and rain and mist are grey-blue;
+- **the wind,** shared by the particles, the fog, the rain and the cloth.
+
+The rain intensity joins the two weather systems. When the game's own roll makes it rain, the intensity rises. The streaks, splashes, puddles, wet surfaces and the fog's density all follow it. The dry rooms stay dry for every effect. Steam plumes add density where they stand.
+
+- **What David sees:** the same area clear, in light rain and in a downpour. Then a Tatooine area with dusty air.
+
+### 4. Rain, steam and particles lit by the air
+
+The rain streaks, the steam and the game's particles read their light from the fog grid, and are fogged like the rest of the scene. This may replace the lit rain's screen-space light, which misses lights just off screen. It replaces it only if David prefers the result in clips.
+
+### 5. The sky's light in the far haze
+
+The bright parts of the skybox, such as the painted neon and the windows of the far towers, feed the far haze. The haze over the city then takes their colours, even though nothing near them can be lit.
+
+### 6. Beams cut by what blocks them
+
+- **Without ray tracing.** A few chosen lights get a shadow map that the fog grid reads. These are the sun and lights a look file marks, such as the landing pad's floodlights. The other lights keep their halos, without beams.
+- **With ray tracing.** Each cell checks with a ray whether it sees each light near it, so every light's beam can be cut. Since 2026-12-11 this also works on a Mac.
+
+## Settings
+
+The Volumetrics option gets the same levels as Shadows:
+
+| Level | What it draws |
+|---|---|
+| Off | No light in the air. The weather's particles still fall. |
+| Low | The fog grid at a coarser size, with halos and haze, and no beams. |
+| High | The full grid, with beams for the chosen lights. |
+| Ultra (RT) | The full grid, with ray-traced beams for every light. It needs a card with ray tracing, as Shadows at Ultra does. |
+
+The Volumetric Strength slider stays.
+
+## Checks
+
+- **The views.** The slice's views (Front, From above, Underside, chevron, plaza, deck, skyline) and the matching views of a Tatooine area are rendered before and after each step. They are filmed in clear weather, at rain 0.8, and in a downpour.
+- **Other areas.** The Endar Spire, Peragus, the Harbinger and Telos are rendered with Volumetrics off and at each level, to catch areas that get too foggy or too bright.
+- **Cost.** It is measured on the Mac, on the Windows PC and on the weak rented GPU tier, with mean and 1% low frame rates, at each level.
+
+## Open questions
+
+- How coarse can the grid be at Low on the weakest GPU tier and still look good?
+- Should a weather profile live in the look file or in its own file per area?
+- When can the hand-placed cones go? It depends on whether the grid's floodlight beams match them.
+- Which area files carry fog and weather in KOTOR 1 and in KOTOR 2? A census of both games would answer it.
