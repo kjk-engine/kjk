@@ -103,6 +103,16 @@ The bright parts of the skybox, such as the painted neon and the windows of the 
 - **Without ray tracing.** A few chosen lights get a shadow map that the fog grid reads. These are the sun and lights a look file marks, such as the landing pad's floodlights. The other lights keep their halos, without beams.
 - **With ray tracing.** Each cell checks with a ray whether it sees each light near it, so every light's beam can be cut. Since 2026-12-11 this also works on a Mac.
 
+Built on 2026-12-11 (`crates/game/src/fog_beams.rs`).
+
+- At High, the sun and the lamps a look file marks with `[[beam]]` get shadow maps. The maps are drawn on the CPU from the area's rooms', doors' and placeables' meshes as the area loads, as the rain map is. On the slice the 6 floodlight banks take 11 ms. An aimed lamp gets one map of 512 by 512 texels along its aim. A lamp that shines every way gets six, one for each side of a cube. The sun gets one map over the whole area. The maps hold only what stands still, so a character does not cut a beam at High.
+- The fog grid lists the marked lamps first. For each of them, each cell reads the map and keeps only the light that reaches it.
+- A `[[beam]]` entry also sets the lamp's beam in the air, without changing its light on surfaces. It sets how far the beam reaches, the cosine of its half angle, how bright it is, and how wide its source is. The slice's floodlight banks are 8 m long panels of light in the light data. Their beams are drawn from a point, 22 m long, with a half angle of 18 degrees, at 5 times the brightness of the grid's other aimed lamps. A lamp with maps also gets a firmer edge to its beam.
+- At Ultra, each cell sends a ray toward each lamp that lights it noticeably, and toward the sun. The rays stop half a metre short of the lamp, so they do not hit its own housing. Characters cut the beams too. The rays need the scene's ray-traced structures, which run while Shadows is at Ultra. Otherwise Ultra draws as High.
+- At Low the grid has half the cells each way (80 by 45 by 32) and draws no beams.
+- `KJK_FOG_BEAMS=off` turns the maps and the rays off, and `KJK_FOG_BEAMS_DUMP` writes each map as a picture.
+- Not done: the sun's map is built but not judged, because the slice's night has no sun.
+
 ## Settings
 
 The Volumetrics option gets the same levels as Shadows:
