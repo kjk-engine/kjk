@@ -162,8 +162,9 @@ impl LinkCrossing {
         }
     }
 
-    /// Starts an [`LinkPhase::InTransit`] crossing immediately for `GroundNav`
+    /// Starts a [`LinkPhase::InTransit`] crossing immediately for `GroundNav`
     /// ballistic arc execution.
+    #[allow(clippy::too_many_arguments)]
     pub fn in_transit_arc(
         link_index: u32,
         reverse: bool,

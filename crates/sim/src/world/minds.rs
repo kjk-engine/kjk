@@ -807,7 +807,7 @@ pub(super) fn think(
         let disguise = fighter
             .effects
             .disguise(now)
-            .or_else(|| actor_sheet.gear.disguise)
+            .or(actor_sheet.gear.disguise)
             .and_then(|app| super::disguise_rates(&level.0, app, fighter.covert.stealth));
         let rates = if disguise.is_some() {
             disguise

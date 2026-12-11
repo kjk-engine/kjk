@@ -1063,8 +1063,8 @@ fn build_link_level(
         tris.extend(tiled_floor_tris(x0, y0, x1, y1, z));
         world = world.with(floor_solid(x0, y0, x1, y1, z));
     }
-    for solid in extra_solids {
-        world = world.with(solid.clone());
+    for &solid in extra_solids {
+        world = world.with(solid);
     }
     let mut nav = NavMesh::build(&tris, 0.38);
     if !links.is_empty() {
@@ -1266,7 +1266,7 @@ fn lib_with_rates(walk_mps: f32, run_mps: f32) -> Library {
     })
 }
 
-/// 1. `GroundNav` crosses jump and drop links via `SimCmd::SetNavGoal`,
+/// `GroundNav` crosses jump and drop links via `SimCmd::SetNavGoal`,
 /// scripted `ActionMoveToPoint`, and `Task::Follow`, while manual WASD
 /// walking into a link does nothing (D7). No installs.
 #[test]
@@ -1425,7 +1425,7 @@ fn ground_nav_crosses_jump_and_drop_links() {
     );
 }
 
-/// 2. `JaDefault` crosses flat gaps, elevated ledges, and one-way drops for
+/// `JaDefault` crosses flat gaps, elevated ledges, and one-way drops for
 /// walking & running scripted moves, followers, and combat AI. No installs.
 #[test]
 fn ja_default_crosses_jump_and_drop_links() {
@@ -1527,7 +1527,7 @@ fn ja_default_crosses_jump_and_drop_links() {
     );
 }
 
-/// 3. Finding 16: pre-escalated `Walker` (`stage = 1` and `stage = 2`) resets
+/// Finding 16: pre-escalated `Walker` (`stage = 1` and `stage = 2`) resets
 /// escalation cleanly upon crossing a link; dedicated `align_timeout_ms` and
 /// pit-fall abort cleanly clear the crossing and replan without deadlock.
 #[test]
@@ -1654,7 +1654,7 @@ fn nav_links_escalated_walker_no_deadlock() {
     );
 }
 
-/// 4. Finding 17 & D6: a 4.0 m/s character is refused a 3.0 m (~5.30 m/s) jump
+/// Finding 17 & D6: a 4.0 m/s character is refused a 3.0 m (~5.30 m/s) jump
 /// that a 6.35 m/s character clears; a 4.0 m/s scripted mover hits `run_up`
 /// against its real 4.0 m/s speed and never bursts to 6.35 m/s; `VSLOW`,
 /// `WALK_ONLY`, and `NOMOVE` caps behave accurately. No installs.
@@ -1842,7 +1842,7 @@ fn nav_links_paced_and_capped_speeds() {
     );
 }
 
-/// 5. Finding 18: two links converging on a shared landing `[0, 0, 0.6]` from
+/// Finding 18: two links converging on a shared landing `[0, 0, 0.6]` from
 /// `[0, 3, 0]` and `[3, 0, 0]` never hijack each other's take-off or link index.
 #[test]
 fn nav_links_shared_landing_no_hijack() {
@@ -1932,7 +1932,7 @@ fn nav_links_shared_landing_no_hijack() {
     }
 }
 
-/// 6. Finding 19, D3, D27: `target::Walk` routes across links (`direct == false`);
+/// Finding 19, D3, D27: `target::Walk` routes across links (`direct == false`);
 /// legless droid (`Library::with_grounded`) drops yes / jumps no / zero `command.up`;
 /// `GroundNav` click/use across a link emits `Action::CrossLink` and crosses via
 /// `step_link_arc`. No installs.
@@ -2140,7 +2140,7 @@ fn nav_links_click_walk_and_legless_droid() {
     );
 }
 
-/// 7. Finding 20: combat AI (`minds::fight`) on a narrow bridge forces
+/// Finding 20: combat AI (`minds::fight`) on a narrow bridge forces
 /// `hunting = true` during active crossings with zero sideways rolls off the
 /// cliff, and refuses any link whose landing exits a duel ring trigger.
 #[test]
@@ -2282,7 +2282,7 @@ fn nav_links_combat_ledge_and_ring_guard() {
     }
 }
 
-/// 8. Finding 21: a walker stalled/bumped 0.5 m back from `leave` keeps `leave`
+/// Finding 21: a walker stalled/bumped 0.5 m back from `leave` keeps `leave`
 /// as its terminal corner and recovers immediately without skipping `leave` or
 /// waiting through a 2–4 s `pathfind_wait_ms` freeze. No installs.
 #[test]
@@ -2347,7 +2347,7 @@ fn nav_links_stall_near_takeoff_no_freeze() {
     );
 }
 
-/// 9. Finding 22: 3D arrival on stacked storeys does not report arrival when
+/// Finding 22: 3D arrival on stacked storeys does not report arrival when
 /// standing directly above or below the goal; the actor routes down the drop
 /// link and arrives only on the matching storey. No installs.
 #[test]
@@ -2406,7 +2406,7 @@ fn nav_links_3d_arrival_stacked_storeys() {
     );
 }
 
-/// 10. Save/load mid-jump & mid-drop, guest rollback, reversed seat order,
+/// Save/load mid-jump & mid-drop, guest rollback, reversed seat order,
 /// replay, `sim_world` mismatch vs visual-only match, older `rules::EDITION`
 /// refused on co-op handshake, and base replay decoding via
 /// `Recording::decode_converting`. No installs.
@@ -2809,7 +2809,7 @@ fn nav_links_coop_rollback_save_and_replay() {
     }
 }
 
-/// 11. Live F7 mode switch (`GroundNav <-> JaDefault`) mid-jump and mid-drop
+/// Live F7 mode switch (`GroundNav <-> JaDefault`) mid-jump and mid-drop
 /// clears `ActiveLinkCrossings` and recovers cleanly onto walkable floor with
 /// zero stuck flags. No installs.
 #[test]
@@ -2979,7 +2979,7 @@ fn nav_links_live_mode_switch_mid_crossing() {
     assert!(p_switched, "player must enter InTransit before F7 switch");
 }
 
-/// 12. `ActionRandomWalk` (`mind.wandering == true`) never leaves its starting
+/// `ActionRandomWalk` (`mind.wandering == true`) never leaves its starting
 /// island across jump or drop links in either `GroundNav` or `JaDefault`.
 #[test]
 fn nav_links_wander_stays_on_island() {
@@ -3050,7 +3050,7 @@ fn nav_links_wander_stays_on_island() {
     }
 }
 
-/// 13. MASTER-PLAN section 0 item 5: an active link crossing runs BEFORE
+/// MASTER-PLAN section 0 item 5: an active link crossing runs BEFORE
 /// KOTOR's walkmesh walker (`kotor_step_at_with_rules`), so a scripted NPC out
 /// of combat (where KOTOR's walker normally runs on every tick) crosses cleanly
 /// in both `GroundNav` and `JaDefault` without being stopped at the island edge.

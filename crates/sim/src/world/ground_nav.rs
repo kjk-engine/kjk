@@ -2089,8 +2089,9 @@ pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: 
     // floor with zero stuck flags.
     let had_link: BTreeMap<u32, walk::LinkCrossing> = world
         .get_resource_mut::<ActiveLinkCrossings>()
-        .map(|mut crossings| std::mem::take(&mut crossings.0))
-        .unwrap_or_default();
+        .map_or_else(BTreeMap::new, |mut crossings| {
+            std::mem::take(&mut crossings.0)
+        });
 
     let mut q = world.query::<(&super::Id, &mut Player, &mut Fighting)>();
     for (id, mut player, mut fighting) in q.iter_mut(world) {
