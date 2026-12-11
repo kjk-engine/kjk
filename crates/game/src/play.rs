@@ -703,14 +703,29 @@ pub fn load_for(
     if let Some(loaded) = options.profile.as_deref() {
         crate::installs::check_ja_assets_requirement(&loaded.solved_mods, ja_installed)?;
     }
+    let proving_ground_stand_in = !ja_installed
+        && options.replay.is_none()
+        && options.save.is_none()
+        && options.story.is_none()
+        && options.stage == "course";
     let odyssey_profile = !crate::installs::ja_required_for_profile(options.profile.as_deref());
-    let ja_assets = session::odyssey_anim::JaAssets::plan(ja_installed, odyssey_profile);
+    let ja_assets = session::odyssey_anim::JaAssets::plan(
+        ja_installed,
+        odyssey_profile || proving_ground_stand_in,
+    );
     let stand_in = ja_assets == session::odyssey_anim::JaAssets::StandIn;
     let stack = &if stand_in {
-        bevy::log::info!(
-            target: "installs",
-            "Jedi Academy is not installed: the Odyssey-native profile runs on stand-ins"
-        );
+        if proving_ground_stand_in && !odyssey_profile {
+            bevy::log::info!(
+                target: "installs",
+                "Jedi Academy is not installed: proving ground runs on stand-ins"
+            );
+        } else {
+            bevy::log::info!(
+                target: "installs",
+                "Jedi Academy is not installed: the Odyssey-native profile runs on stand-ins"
+            );
+        }
         vfs::ja::JaStack {
             pk3s: Vec::new(),
             folders: Vec::new(),
@@ -1035,9 +1050,10 @@ pub fn load_for(
     let (mut seat_models, mut body_rigs) = (Vec::new(), Vec::new());
     let weapon_sabers = crate::weapons::sheet_lightsabers(&options.sheet);
     let mut made = crate::loose_parts::Wearables::new();
+    let stand_in_body = stage.name == "course" && resolver.is_err() && options.bodies.is_empty();
     for wear in &wears {
         let ja = wear.body.eq_ignore_ascii_case("ja");
-        let (mut body_models, found, lost, body_rig): Body = if ja {
+        let (mut body_models, found, lost, body_rig): Body = if ja || stand_in_body {
             let skin = viewer_ja::skin_beside(&own, stage::JA_BODY);
             let ir = asset_ja::model(&glm, gla, &skin);
             let models = vec![Placed::at(ir, stage.spawn)];
@@ -1059,7 +1075,11 @@ pub fn load_for(
         missing.extend(lost);
         // The sheet's weapons in the body's hands (hung again as the sheet
         // holds them once the player is drawn, `cast`).
-        let held = hang(&mut body_models, &weapon_models, ja.then_some(&rig.hands));
+        let held = hang(
+            &mut body_models,
+            &weapon_models,
+            (ja || stand_in_body).then_some(&rig.hands),
+        );
         if let Ok(resolver) = &resolver {
             let held_models = held.iter().flatten().map(|&model| &body_models[model]);
             let (found, lost) = viewer::textures(resolver, held_models);
