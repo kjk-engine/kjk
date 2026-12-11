@@ -923,6 +923,9 @@ pub struct RunoffParams {
     look: Vec4,
     ambient: Vec4,
     tint: Vec4,
+    /// x `Time::elapsed_secs`, the clock `rain_splashes` times its
+    /// splashes by.
+    clock: Vec4,
     cones: [RunoffCone; MAX_CONES],
 }
 
@@ -1112,6 +1115,7 @@ fn spawn_runoff(
         ),
         ambient: look.ambient.extend(0.0),
         tint: look.tint.extend(1.0),
+        clock: Vec4::ZERO,
         cones: [RunoffCone::default(); MAX_CONES],
     };
     for (i, (at, way, length, cos, colour)) in look.cones.iter().take(MAX_CONES).enumerate() {
@@ -1137,6 +1141,19 @@ fn spawn_runoff(
     ));
 }
 
+/// Hands the runoff the splash pass's clock each frame.
+fn tick_clock(
+    time: Res<Time>,
+    runoff: Query<&MeshMaterial3d<RunoffMaterial>, With<RunoffEntity>>,
+    mut materials: ResMut<Assets<RunoffMaterial>>,
+) {
+    for material in &runoff {
+        if let Some(mut material) = materials.get_mut(&material.0) {
+            material.params.clock.x = time.elapsed_secs();
+        }
+    }
+}
+
 pub struct RainRunoffPlugin;
 
 impl Plugin for RainRunoffPlugin {
@@ -1145,9 +1162,12 @@ impl Plugin for RainRunoffPlugin {
         app.add_plugins(MaterialPlugin::<RunoffMaterial>::default())
             .add_systems(
                 Update,
-                spawn_runoff
-                    .after(crate::rain::update_rain_map)
-                    .run_if(resource_exists_and_changed::<SceneContent>),
+                (
+                    spawn_runoff
+                        .after(crate::rain::update_rain_map)
+                        .run_if(resource_exists_and_changed::<SceneContent>),
+                    tick_clock,
+                ),
             );
     }
 }

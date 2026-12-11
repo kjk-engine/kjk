@@ -5,7 +5,7 @@
 // system (`rain_splashes`) splashes where they land. The debug view draws
 // each drip edge instead, coloured by its water.
 
-import bevy_pbr::render::mesh_view_bindings::{view, globals};
+import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 
 struct GpuLight {
@@ -43,6 +43,9 @@ struct Runoff {
     look: vec4<f32>,
     ambient: vec4<f32>,
     tint: vec4<f32>,
+    // x the splash pass's clock (seconds), so the drops land with their
+    // splashes.
+    clock: vec4<f32>,
     cones: array<RunoffCone, 8>,
 }
 
@@ -271,7 +274,7 @@ fn vertex(vertex: Vertex) -> Out {
         let side = side_of(velocity / speed, normalize(eye - at));
         out.clip = position_world_to_clip(at + side * (corner.x * width));
         out.light = light * (wide / width) * 1.6;
-        out.extra = vec4<f32>(f32(STREAM), globals.time - u, smoothstep(0.06, 0.4, u), seed);
+        out.extra = vec4<f32>(f32(STREAM), runoff.clock.x - u, smoothstep(0.06, 0.4, u), seed);
         return out;
     }
 
@@ -280,7 +283,7 @@ fn vertex(vertex: Vertex) -> Out {
     let hang = min(0.5 * interval, 0.8);
     // Each slot lets one drop go a period, and the drop must land within it.
     let period = max(f32(slots) * interval, hang + fall_s + 0.05);
-    let t = fract(globals.time / period + seed + f32(slot) / f32(slots)) * period;
+    let t = fract(runoff.clock.x / period + seed + f32(slot) / f32(slots)) * period;
     if t < hang {
         // The drop gathers under the edge.
         let grow = t / hang;
