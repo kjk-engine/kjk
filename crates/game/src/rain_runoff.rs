@@ -1040,6 +1040,7 @@ impl Material for SheetMaterial {
         _layout: &MeshVertexBufferLayoutRef,
         _key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.label = Some(crate::detail_normals::TRANSMISSIVE_LABEL.into());
         descriptor.primitive.cull_mode = None;
         descriptor.vertex.entry_point = Some("sheet_vertex".into());
         if let Some(fragment) = descriptor.fragment.as_mut() {
