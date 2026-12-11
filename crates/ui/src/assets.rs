@@ -224,6 +224,47 @@ impl Requirements {
     }
 }
 
+/// An item's requirements `own` with those of the upgrades fitted to it
+/// (`fitted`, KOTOR 2's upgrade items) added under the same headings. A
+/// line already listed is not repeated, and the headings keep the games'
+/// order (`order`, the headings as written). An upgrade's line that comes
+/// with an `upgrade.2da` row of its own is left out, because a fitted
+/// upgrade item has no upgrades fitted to it.
+pub fn with_fitted_requirements<'a>(
+    own: &[Requirements],
+    fitted: impl IntoIterator<Item = &'a Requirements>,
+    order: &[Vec<u8>],
+) -> Vec<Requirements> {
+    let mut out = own.to_vec();
+    for section in fitted {
+        let lines = section.lines.iter().filter(|line| line.upgrade.is_none());
+        let at = match out.iter().position(|mine| mine.heading == section.heading) {
+            Some(at) => at,
+            None => {
+                out.push(Requirements {
+                    heading: section.heading.clone(),
+                    lines: Vec::new(),
+                });
+                out.len() - 1
+            }
+        };
+        for line in lines {
+            if !out[at].lines.iter().any(|mine| mine.line == line.line) {
+                out[at].lines.push(line.clone());
+            }
+        }
+    }
+    out.retain(|section| !section.lines.is_empty());
+    let rank = |heading: &[u8]| {
+        order
+            .iter()
+            .position(|known| known == heading)
+            .unwrap_or(order.len())
+    };
+    out.sort_by_key(|section| rank(&section.heading));
+    out
+}
+
 /// The `upgrade.2da` row an item property comes with (its `UpgradeType`),
 /// if any.
 fn upgrade_of(property: &fmt_odyssey::gff::GffStruct) -> Option<u8> {
@@ -1970,6 +2011,21 @@ impl GuiAssets {
             base_item: base.and_then(|row| u16::try_from(row).ok()).unwrap_or(0),
             plot: root.int("Plot").is_some_and(|plot| plot != 0),
         })
+    }
+
+    /// The headings of an item's requirements as this game writes them, in
+    /// the order its descriptions list them (`with_fitted_requirements`).
+    pub fn requirement_headings(&mut self) -> Vec<Vec<u8>> {
+        [
+            ATTRIBUTES_REQUIRED,
+            FEATS_REQUIRED,
+            GENDER_REQUIRED,
+            RACE_REQUIRED,
+            USEABLE_BY,
+        ]
+        .into_iter()
+        .filter_map(|heading| self.text(Source::Campaign, heading))
+        .collect()
     }
 
     /// The `itempropdef.2da` rows this game's item descriptions list among

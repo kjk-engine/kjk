@@ -154,6 +154,10 @@ const GROUPS: &[Group] = &[
     ("pazaak view", crate::pazaak_view::probes),
     ("feats", sim::feats::probes),
     ("feat list", kjk_game::character::feat_list_probes),
+    (
+        "upgrade requirements",
+        kjk_game::character::upgrade_requirement_probes,
+    ),
     ("muzzles", kjk_game::cast::muzzle_probes),
     ("destroys", sim::destroys::probes),
     ("remains by tag", sim::remains::wave_probes),
