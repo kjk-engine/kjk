@@ -438,7 +438,9 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         rain.far_count = scaled(rain.far_count);
         // Surfaces are soaked well before a downpour; puddles fill with it.
         look.wet.x *= (0.25 + amount).min(1.0);
-        look.water_amount = (look.water_amount * (0.4 + 0.6 * amount)).min(1.0);
+        // Puddles fill up to heavy rain, and spread only a little past it.
+        let fill = 0.4 + 0.6 * amount.min(1.0) + 0.1 * (amount - 1.0).max(0.0);
+        look.water_amount = (look.water_amount * fill).min(1.0);
     }
     info!(
         "KJK_REMASTER: loaded {} (water={:.2}, emissive={:.2}, parallax={:.3} shadow={:.2} fade={:.0}..{:.0}, paint={:?}, wet={:?}, height_fog={:.2}, steam={}, traffic={}, cones={}, rain={})",

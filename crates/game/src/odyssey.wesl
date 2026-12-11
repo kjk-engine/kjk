@@ -4539,7 +4539,9 @@ fn remaster_wet(
     // The film: whole on top, thin on a wall, whole in a streak or a drop.
     let film_cov = mix(mix(0.25, 0.95, streak), 1.0, top);
     out.film = clamp(wet * reach * max(film_cov, drip.x), 0.0, 1.0);
-    out.film_rough = mix(mix(0.16, 0.09, streak), 0.10, top);
+    // On the ground the film only fills the pores, so it reflects a soft
+    // sheen; only standing water (the puddles) mirrors.
+    out.film_rough = mix(mix(0.16, 0.09, streak), 0.24, top);
     out.film_rough = mix(out.film_rough, 0.05, drip.x);
     // Bumps smaller than a pixel widen the film's mirror, or its highlights
     // break into single bright pixels.
