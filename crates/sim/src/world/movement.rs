@@ -1402,12 +1402,15 @@ pub(super) fn move_actors(
                 pass_through: false,
             })
         });
-        // Finding 17: compute `paced_base` whenever `stepped.is_none()` (not
-        // `kotor.is_some()`), so scripted movers crossing a link in `JaDefault`
-        // keep their true `creaturespeed.2da` / disguise / debuff pace instead
-        // of bursting to unpaced `250 u/s`.
+        // Finding 17: because `active_link.is_some()` forces `kotor = None`
+        // above, gating on `kotor.is_none() && stepped.is_none()` keeps
+        // scripted movers crossing a link in `JaDefault` at their true
+        // `creaturespeed.2da` / disguise / debuff pace (never bursting to
+        // unpaced `250 u/s`), while keeping off-mesh `kotor.is_some()` fallback
+        // walks on zero-link levels bit-identical to baseline.
         let mut paced_base = None;
-        if stepped.is_none() && ground_nav_arc.is_none() && arms.fighter.alive() {
+        if kotor.is_none() && stepped.is_none() && ground_nav_arc.is_none() && arms.fighter.alive()
+        {
             let mind = &arms.fighter.mind;
             let scripted_move =
                 seat.is_none() && mind.task != crate::combat::ai::Task::Engage && mind.moving;
