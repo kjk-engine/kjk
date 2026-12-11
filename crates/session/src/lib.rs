@@ -950,6 +950,7 @@ fn build_area(
             .is_some_and(|inst| inst.kind == asset_odyssey::module::Kind::Placeable)
     });
     nav.add_obstacles(&built.unwalkable_faces(&surfaces));
+    area_additions::apply_nav_links(&mut nav, &built.level, additions);
     Ok(Area {
         collision: Arc::new(built.level),
         nav: Arc::new(nav),

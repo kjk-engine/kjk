@@ -181,3 +181,31 @@ pub fn edit_nav_faces(floor: Vec<Triangle>, additions: Option<&AreaAdditions>) -
         })
         .collect()
 }
+
+/// Bakes any navigation links from `additions` into `nav`, validating each
+/// link against `world`. Leaves `nav` untouched when no links are present so
+/// zero-link areas keep bit-identical bytes and digests.
+pub fn apply_nav_links(
+    nav: &mut collision::nav::NavMesh,
+    world: &dyn collision::CollisionWorld,
+    additions: Option<&AreaAdditions>,
+) {
+    let Some(area) = additions.and_then(|a| a.area.as_deref()) else {
+        return;
+    };
+    if area.links.is_empty() {
+        return;
+    }
+    let wanted: Vec<(collision::nav::LinkKind, [f32; 3], [f32; 3])> = area
+        .links
+        .iter()
+        .map(|link| {
+            let kind = match link.kind {
+                level_data::area::LinkKind::Jump => collision::nav::LinkKind::Jump,
+                level_data::area::LinkKind::Drop => collision::nav::LinkKind::Drop,
+            };
+            (kind, link.from, link.to)
+        })
+        .collect();
+    nav.add_links(&wanted, world);
+}
