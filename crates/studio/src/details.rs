@@ -564,7 +564,16 @@ pub(crate) fn details(
                         {
                             state.pending_commands.push("light copy".into());
                         }
-                        if ui.button("Frame").on_hover_text("F").clicked() {
+                        let frame_key = state.keys.map.say(crate::keys::Action::Frame);
+                        if ui
+                            .button("Frame")
+                            .on_hover_text(if frame_key.is_empty() {
+                                "Frame selection".to_string()
+                            } else {
+                                format!("Frame selection ({frame_key})")
+                            })
+                            .clicked()
+                        {
                             crate::ui::frame_selection(state, camera_request, cameras);
                         }
                     });
@@ -779,8 +788,11 @@ pub(crate) fn behaviour(
             } else {
                 "Compiled script not found in game or project."
             });
-            if done && typed.to_ascii_lowercase() != *script {
-                changes.push(Change::Script(label.clone(), typed.to_ascii_lowercase()));
+            if done {
+                let trimmed = typed.trim().to_ascii_lowercase();
+                if trimmed != *script {
+                    changes.push(Change::Script(label.clone(), trimmed));
+                }
             }
             ui.horizontal(|ui| {
                 if !script.is_empty() {

@@ -225,6 +225,13 @@ pub struct UiState {
     pub(crate) picker_overlay_error: Option<String>,
     /// Recent projects loaded once when `picker_overlay` opens (finding 60).
     pub(crate) picker_overlay_recents: Option<Vec<crate::picker::Found>>,
+    /// Cached project validation problems keyed by `state.editor.changes()` (finding 60).
+    pub(crate) problems_cache: Option<(u64, Vec<studio_core::Problem>)>,
+    /// Cached sorted 3D viewport labels keyed by `(changes, selected, hidden, quantized eye)` (finding 60).
+    pub(crate) labels_cache: Option<(
+        (u64, Option<Target>, Vec<studio_core::Kind>, [i32; 3]),
+        Vec<(String, Vec3, bool)>,
+    )>,
     /// Active Studio workspace tab (`Scene`, `Scripts`, or `Agent`).
     pub(crate) workspace: crate::workspace::WorkspaceId,
     /// Whether the collapsible Problems drawer is open.
@@ -349,6 +356,8 @@ impl Default for UiState {
             show_picker_overlay: false,
             picker_overlay_error: None,
             picker_overlay_recents: None,
+            problems_cache: None,
+            labels_cache: None,
             workspace: crate::workspace::WorkspaceId::Scene,
             show_problems: false,
             looking_in_view: false,
@@ -956,7 +965,7 @@ fn panels(
         && !looking
         && !elsewhere
     {
-        shortcuts(state, ui, &keys, &mut camera_request, &cameras);
+        shortcuts(state, ui, &ctx, &keys, &mut camera_request, &cameras);
     }
 }
 
@@ -982,13 +991,14 @@ pub(crate) fn use_fonts(ctx: &egui::Context, fonts: ::fonts::Fonts) {
 pub(crate) fn shortcuts(
     state: &mut EditorState,
     ui: &mut UiState,
+    ctx: &egui::Context,
     keys: &ButtonInput<KeyCode>,
     camera_request: &mut CameraRequest,
     cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
 ) {
     use crate::keys::{Action, Place};
     // The keys file says which keys do what (`keys`).
-    for action in state.keys.map.pressed(Place::View, keys) {
+    for action in state.keys.map.pressed(Place::View, ctx, keys) {
         let command: &[&str] = match action {
             Action::SelectTool => {
                 ui.tool = Tool::Select;
@@ -1162,14 +1172,21 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
         )
         .show(root, |ui| {
             ui.horizontal(|ui| {
-                for (tool, label, key) in [
-                    (Tool::Select, "Select", "Q"),
-                    (Tool::Move, "Move", "W"),
-                    (Tool::Rotate, "Rotate", "E"),
-                    (Tool::Scale, "Scale", "R"),
+                use crate::keys::Action;
+                for (tool, label, action) in [
+                    (Tool::Select, "Select", Action::SelectTool),
+                    (Tool::Move, "Move", Action::MoveTool),
+                    (Tool::Rotate, "Rotate", Action::RotateTool),
+                    (Tool::Scale, "Scale", Action::ScaleTool),
                 ] {
+                    let key = state.keys.map.say(action);
+                    let tip = if key.is_empty() {
+                        label.to_string()
+                    } else {
+                        format!("{label} ({key})")
+                    };
                     ui.selectable_value(&mut ui_state.tool, tool, label)
-                        .on_hover_text(format!("{label} ({key})"));
+                        .on_hover_text(tip);
                 }
                 if ui
                     .selectable_value(&mut ui_state.tool, Tool::Measure, "Measure")
@@ -1197,9 +1214,15 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                         .suffix("°"),
                 );
                 ui.separator();
+                let undo_key = state.keys.map.say(Action::Undo);
+                let redo_key = state.keys.map.say(Action::Redo);
                 if ui
                     .add_enabled(state.editor.undo_depth() > 0, egui::Button::new("Undo"))
-                    .on_hover_text("Ctrl+Z")
+                    .on_hover_text(if undo_key.is_empty() {
+                        "Undo".to_string()
+                    } else {
+                        undo_key
+                    })
                     .clicked()
                 {
                     if let Err(why) = state::undo(state) {
@@ -1208,7 +1231,11 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                 }
                 if ui
                     .add_enabled(state.editor.redo_depth() > 0, egui::Button::new("Redo"))
-                    .on_hover_text("Ctrl+Y")
+                    .on_hover_text(if redo_key.is_empty() {
+                        "Redo".to_string()
+                    } else {
+                        redo_key
+                    })
                     .clicked()
                 {
                     if let Err(why) = state::redo(state) {
@@ -1239,19 +1266,40 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                         .color(crate::theme::TEXT_DIM),
                     );
                 }
+                let fmt_tip = |text: &str, action: Action| {
+                    let key = state.keys.map.say(action);
+                    if key.is_empty() {
+                        text.to_string()
+                    } else {
+                        format!("{text} ({key})")
+                    }
+                };
+                let play_tip = fmt_tip("Save and play the project in kjk", Action::Play);
+                let play_here_tip = fmt_tip(
+                    "Save and play from the floor point under camera center",
+                    Action::PlayHere,
+                );
+                let audit_tip = fmt_tip(
+                    "Save and run containment audit to find collision leaks",
+                    Action::Audit,
+                );
+                let save_key = state.keys.map.say(Action::Save);
+                let save_tip = if save_key.is_empty() {
+                    "Save project".to_string()
+                } else {
+                    save_key
+                };
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(crate::theme::primary_button("Play"))
-                        .on_hover_text("Save and play the project in kjk (F5)")
+                        .on_hover_text(&play_tip)
                         .clicked()
                     {
                         state.pending_commands.push("play".to_string());
                     }
                     if ui
                         .button("Play here")
-                        .on_hover_text(
-                            "Save and play from the floor point under camera center (Shift+F5)",
-                        )
+                        .on_hover_text(&play_here_tip)
                         .clicked()
                     {
                         state.pending_commands.push("play here".to_string());
@@ -1260,15 +1308,13 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                     ui.separator();
                     if ui
                         .add_enabled(state.setup.tools, egui::Button::new("Audit"))
-                        .on_hover_text(
-                            "Save and run containment audit to find collision leaks (F6)",
-                        )
+                        .on_hover_text(&audit_tip)
                         .on_disabled_hover_text(crate::state::NO_TOOLS)
                         .clicked()
                     {
                         state.pending_commands.push("audit".to_string());
                     }
-                    if ui.button("Save").on_hover_text("Ctrl+S").clicked() {
+                    if ui.button("Save").on_hover_text(&save_tip).clicked() {
                         state.pending_commands.push("save".to_string());
                     }
                 });
@@ -1278,11 +1324,12 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
 
 /// The Edit menu: Undo, Redo and Copy context.
 pub(crate) fn edit_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
+    use crate::keys::Action;
     ui.menu_button("Edit", |ui| {
         if ui
             .add_enabled(
                 state.editor.undo_depth() > 0,
-                egui::Button::new("Undo").shortcut_text("Ctrl+Z"),
+                egui::Button::new("Undo").shortcut_text(state.keys.map.say(Action::Undo)),
             )
             .clicked()
         {
@@ -1294,7 +1341,7 @@ pub(crate) fn edit_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &m
         if ui
             .add_enabled(
                 state.editor.redo_depth() > 0,
-                egui::Button::new("Redo").shortcut_text("Ctrl+Y"),
+                egui::Button::new("Redo").shortcut_text(state.keys.map.say(Action::Redo)),
             )
             .clicked()
         {
@@ -1305,7 +1352,10 @@ pub(crate) fn edit_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &m
         }
         ui.separator();
         if ui
-            .add(egui::Button::new("Copy context").shortcut_text("Ctrl+Shift+C"))
+            .add(
+                egui::Button::new("Copy context")
+                    .shortcut_text(state.keys.map.say(Action::CopyForAgent)),
+            )
             .on_hover_text(
                 "Copy selected object (or level) and camera state as text for an AI agent.",
             )

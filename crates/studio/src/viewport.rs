@@ -45,7 +45,7 @@ pub(crate) fn viewport(
             // Under the markers, so each line ends at a marker's edge.
             crate::links::in_view(&painter, state, camera, eye);
             crate::markers::draw(&painter, icons, &shown, state.editor.selected);
-            labels(&painter, state, camera, eye);
+            labels(&painter, state, ui_state, camera, eye);
             crate::lighting::reach_in_view(&painter, state, camera, eye);
             // An edit that was refused says why over the view for a few
             // seconds, where the eye is.
@@ -601,56 +601,87 @@ pub(crate) fn outline_in_view(
 }
 
 /// The nearest objects' kinds and tags, over the view.
+/// Caches the sorted label list keyed on edit generation, selection, hidden
+/// kinds, and quantized camera position so idle frames skip rebuilding and
+/// sorting `entries()` (finding 60).
 pub(crate) fn labels(
     painter: &egui::Painter,
     state: &EditorState,
+    ui_state: &mut UiState,
     camera: &Camera,
     eye: &GlobalTransform,
 ) {
     let eye_game = game_to_bevy().inverse() * eye.translation();
-    let mut near: Vec<(f32, String, Vec3, bool)> = Vec::new();
-    for entry in state.editor.entries() {
-        if state.hidden.contains(&entry.kind)
-            && state.editor.selected != Some(Target::Object(entry.kind, entry.index))
-        {
-            continue;
+    let quantized_eye = [
+        (eye_game.x * 4.0).round() as i32,
+        (eye_game.y * 4.0).round() as i32,
+        (eye_game.z * 4.0).round() as i32,
+    ];
+    let cache_key = (
+        state.editor.changes(),
+        state.editor.selected,
+        state.hidden.clone(),
+        quantized_eye,
+    );
+    let needs_rebuild = ui_state
+        .labels_cache
+        .as_ref()
+        .is_none_or(|(key, _)| *key != cache_key);
+    if needs_rebuild {
+        let mut near: Vec<(f32, String, Vec3, bool)> = Vec::new();
+        for entry in state.editor.entries() {
+            if state.hidden.contains(&entry.kind)
+                && state.editor.selected != Some(Target::Object(entry.kind, entry.index))
+            {
+                continue;
+            }
+            let at = Vec3::from_array(entry.position);
+            let tag = if entry.tag.is_empty() {
+                entry.template.clone()
+            } else {
+                entry.tag.clone()
+            };
+            let selected = state.editor.selected == Some(Target::Object(entry.kind, entry.index));
+            near.push((at.distance(eye_game), tag, at, selected));
         }
-        let at = Vec3::from_array(entry.position);
-        let tag = if entry.tag.is_empty() {
-            entry.template.clone()
-        } else {
-            entry.tag.clone()
-        };
-        let selected = state.editor.selected == Some(Target::Object(entry.kind, entry.index));
-        near.push((at.distance(eye_game), tag, at, selected));
+        for (at, prop) in state.editor.project.area_file.props.iter().enumerate() {
+            let selected = state.editor.selected == Some(Target::Prop(at));
+            let position = Vec3::from_array(prop.position);
+            near.push((
+                position.distance(eye_game),
+                prop.name.clone(),
+                position,
+                selected,
+            ));
+        }
+        for (at, shape) in state.editor.project.area_file.boxes.iter().enumerate() {
+            let selected = state.editor.selected == Some(Target::Box(at));
+            let position = Vec3::from_array(shape.centre);
+            near.push((
+                position.distance(eye_game),
+                shape.name.clone(),
+                position,
+                selected,
+            ));
+        }
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let cached: Vec<(String, Vec3, bool)> = near
+            .into_iter()
+            .map(|(_, text, at, selected)| (text, at, selected))
+            .collect();
+        ui_state.labels_cache = Some((cache_key, cached));
     }
-    for (at, prop) in state.editor.project.area_file.props.iter().enumerate() {
-        let selected = state.editor.selected == Some(Target::Prop(at));
-        let position = Vec3::from_array(prop.position);
-        near.push((
-            position.distance(eye_game),
-            prop.name.clone(),
-            position,
-            selected,
-        ));
-    }
-    for (at, shape) in state.editor.project.area_file.boxes.iter().enumerate() {
-        let selected = state.editor.selected == Some(Target::Box(at));
-        let position = Vec3::from_array(shape.centre);
-        near.push((
-            position.distance(eye_game),
-            shape.name.clone(),
-            position,
-            selected,
-        ));
-    }
-    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let cached = &ui_state
+        .labels_cache
+        .as_ref()
+        .expect("labels cache populated")
+        .1;
     let mut shown = 0;
-    for (_, text, at, selected) in near {
-        if shown >= LABELS && !selected {
+    for (text, at, selected) in cached {
+        if shown >= LABELS && !*selected {
             continue;
         }
-        let world = game_to_bevy() * (at + Vec3::Z * 0.8);
+        let world = game_to_bevy() * (*at + Vec3::Z * 0.8);
         let Ok(point) = camera.world_to_viewport(eye, world) else {
             continue;
         };
@@ -659,12 +690,12 @@ pub(crate) fn labels(
             continue;
         }
         shown += 1;
-        let colour = if selected {
+        let colour = if *selected {
             egui::Color32::YELLOW
         } else {
             egui::Color32::from_gray(230)
         };
-        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), colour);
+        let galley = painter.layout_no_wrap(text.clone(), egui::FontId::proportional(12.0), colour);
         let rect = egui::Rect::from_center_size(point, galley.size()).expand(2.0);
         painter.rect_filled(rect, 3.0, egui::Color32::from_black_alpha(140));
         painter.galley(rect.min + egui::vec2(2.0, 2.0), galley, colour);

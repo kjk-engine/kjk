@@ -62,7 +62,7 @@ pub fn selection_text(
 ) -> String {
     let project = &state.editor.project;
     let mut out = format!(
-        "KJK-SDK level editor: project {}, {} module {} (area {}){}.\n",
+        "kjk Studio: project {}, {} module {} (area {}){}.\n",
         project.name,
         project.game,
         project.module,

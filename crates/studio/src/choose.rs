@@ -477,9 +477,11 @@ pub(crate) fn quests(state: &EditorState) -> Vec<Choice> {
                 .map(|tag| String::from_utf8_lossy(tag).into_owned())
                 .unwrap_or_else(String::new);
             let loc = category.locstring("Name");
-            // A quest of the project names itself. The game's take their
-            // names from the talk table.
-            let mine = loc.is_some_and(|loc| loc.strref == u32::MAX && !loc.strings.is_empty());
+            let mine = state
+                .editor
+                .project
+                .own_quest_tags
+                .contains(&tag.to_ascii_lowercase());
             let name = loc.map_or_else(String::new, |loc| {
                 (loc.strings.first())
                     .map(|(_, bytes)| studio_core::game_text(bytes))

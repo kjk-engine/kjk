@@ -109,7 +109,7 @@ fn talk_tree(dlg: &fmt_odyssey::dlg::Dlg) -> (Vec<TalkNode>, Vec<TalkNode>) {
         seen: &mut std::collections::BTreeSet<(Side, usize)>,
     ) -> TalkNode {
         let child = via.is_some_and(|(_, link)| link.is_child);
-        let again = !seen.insert((side, index)) || child || depth > 60;
+        let again = child || depth > 60 || !seen.insert((side, index));
         let mut made = TalkNode {
             side,
             index,
@@ -353,25 +353,6 @@ fn typed_edit(
     }
 }
 
-/// `typed_edit` for a search-and-pick field (`choose`): a pick from its
-/// list is an edit of its own.
-fn picked_edit(
-    state: &mut EditorState,
-    ui_state: &mut UiState,
-    key: &str,
-    field: &crate::choose::Picked,
-    edit: Option<Edit>,
-) {
-    if field.picked.is_some() {
-        if let Some(edit) = edit {
-            state.apply(edit);
-        }
-        ui_state.dialog_typing = None;
-    } else {
-        typed_edit(state, ui_state, key, &field.response, edit);
-    }
-}
-
 /// The row of the conversation window's grid that sets the skill check of
 /// the link `at` (`studio_core::checks`): the skill, the score it asks for,
 /// and the items it costs, each picked, not written. A check is written as
@@ -547,11 +528,24 @@ pub(crate) fn conversation_window(
                 for (label, now, ending) in [("On \
                                                end", &dlg.on_end, true), ("On abort", &dlg.on_abort, false)] {
                     ui.label(label);
-                    let key = format!("{name} {label}");
-                    let mut typed = now.clone();
-                    let response = ui.add_enabled(own, egui::TextEdit::singleline(&mut typed).desired_width(110.0).hint_text("no script"));
-                    let change = if ending { Talk::End(typed.trim().to_string()) } else { Talk::Abort(typed.trim().to_string()) };
-                    typed_edit(state, ui_state, &key, &response, Some(Edit::Conversation(name.clone(), change)));
+                    let key = format!("talk-meta:{name}:{label}");
+                    let mut typed = ui_state.texts.remove(&key).unwrap_or_else(|| now.clone());
+                    let response = ui.add_enabled(
+                        own,
+                        egui::TextEdit::singleline(&mut typed)
+                            .desired_width(110.0)
+                            .hint_text("no script"),
+                    );
+                    let enter = response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if response.lost_focus() || enter {
+                        let trimmed = typed.trim().to_string();
+                        if trimmed != *now {
+                            let change = if ending { Talk::End(trimmed) } else { Talk::Abort(trimmed) };
+                            state.apply(Edit::Conversation(name.clone(), change));
+                        }
+                    } else if response.has_focus() {
+                        ui_state.texts.insert(key, typed);
+                    }
                 }
             });
             ui.horizontal_wrapped(|ui| {
@@ -785,10 +779,19 @@ pub(crate) fn conversation_window(
                     if side == Side::Entry {
                         for (label, now, hint) in [("Speaker", &node.speaker, "Owner"), ("Listener", &node.listener, "Player")] {
                             ui.label(label);
-                            let mut typed = now.clone();
+                            let key = format!("talk-node:{name}:{label}:{index}");
+                            let mut typed = ui_state.texts.remove(&key).unwrap_or_else(|| now.clone());
                             let field = crate::choose::field(ui, ("talk", label), &mut typed, (hint, 150.0), || crate::choose::tags(state));
-                            let change = if label == "Speaker" { Talk::Speaker(side, index, typed.trim().to_string()) } else { Talk::Listener(side, index, typed.trim().to_string()) };
-                            picked_edit(state, ui_state, &format!("{name} {label} {index}"), &field, Some(Edit::Conversation(name.clone(), change)));
+                            let enter = field.response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if field.picked.is_some() || field.response.lost_focus() || enter {
+                                let trimmed = typed.trim().to_string();
+                                if trimmed != *now {
+                                    let change = if label == "Speaker" { Talk::Speaker(side, index, trimmed) } else { Talk::Listener(side, index, trimmed) };
+                                    state.apply(Edit::Conversation(name.clone(), change));
+                                }
+                            } else if field.response.has_focus() {
+                                ui_state.texts.insert(key, typed);
+                            }
                             ui.end_row();
                         }
                     }
@@ -799,16 +802,23 @@ pub(crate) fn conversation_window(
                     let paid = state::payment_of(state, &node.script.script);
                     ui.horizontal(|ui| {
                         let own_script = paid.as_ref().map_or_else(|| node.script.script.clone(), |(_, _, then)| then.clone());
-                        let mut typed = own_script.clone();
+                        let key = format!("talk-script:{name}:{side:?}:{index}");
+                        let mut typed = ui_state.texts.remove(&key).unwrap_or_else(|| own_script.clone());
                         let field = crate::choose::field(ui, "talk script", &mut typed, ("no script", 120.0), || crate::choose::scripts(state));
-                        if paid.is_some() {
-                            if (field.picked.is_some() || field.response.changed())
-                                && let Err(why) = state::set_payment_then(state, &node.script.script, typed.trim())
-                            {
-                                state.say(why);
+                        let enter = field.response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if field.picked.is_some() || field.response.lost_focus() || enter {
+                            let trimmed = typed.trim().to_string();
+                            if trimmed != own_script {
+                                if paid.is_some() {
+                                    if let Err(why) = state::set_payment_then(state, &node.script.script, &trimmed) {
+                                        state.say(why);
+                                    }
+                                } else {
+                                    state.apply(Edit::Conversation(name.clone(), Talk::Script(side, index, trimmed)));
+                                }
                             }
-                        } else {
-                            picked_edit(state, ui_state, &format!("{name} script {side:?} {index}"), &field, Some(Edit::Conversation(name.clone(), Talk::Script(side, index, typed.trim().to_string()))));
+                        } else if field.response.has_focus() {
+                            ui_state.texts.insert(key, typed);
                         }
                         if !own_script.is_empty() && ui.small_button("Edit").on_hover_text("Open script in editor (copies base script or creates a new one if needed).").clicked() {
                             command.push(format!("script edit {own_script}"));
@@ -827,9 +837,18 @@ pub(crate) fn conversation_window(
                     {
                         ui.label("Condition");
                         ui.horizontal(|ui| {
-                            let mut typed = link.active.script.clone();
+                            let key = format!("talk-cond:{name}:{at:?}");
+                            let mut typed = ui_state.texts.remove(&key).unwrap_or_else(|| link.active.script.clone());
                             let field = crate::choose::field(ui, "talk condition", &mut typed, ("always", 120.0), || crate::choose::scripts(state));
-                            picked_edit(state, ui_state, &format!("{name} condition {at:?}"), &field, Some(Edit::Conversation(name.clone(), Talk::Condition(at, typed.trim().to_string()))));
+                            let enter = field.response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if field.picked.is_some() || field.response.lost_focus() || enter {
+                                let trimmed = typed.trim().to_string();
+                                if trimmed != link.active.script {
+                                    state.apply(Edit::Conversation(name.clone(), Talk::Condition(at, trimmed)));
+                                }
+                            } else if field.response.has_focus() {
+                                ui_state.texts.insert(key, typed);
+                            }
                             let script = link.active.script.clone();
                             if !script.is_empty() && ui.small_button("Edit").on_hover_text("Open condition script (creates a new StartingConditional if needed).").clicked() {
                                 let known = state.project_scripts.contains(&script) || state.drafts.contains_key(&script) || state.setup.resolver.find(&script, ResType::NSS).is_some() || state.setup.resolver.find(&script, ResType::NCS).is_some();
@@ -841,13 +860,22 @@ pub(crate) fn conversation_window(
                     }
                     ui.label("Journal");
                     ui.horizontal(|ui| {
-                        let mut quest = node.quest.clone();
+                        let key = format!("talk-quest:{name}:{side:?}:{index}");
+                        let mut quest = ui_state.texts.remove(&key).unwrap_or_else(|| node.quest.clone());
                         let mut entry = node.quest_entry;
                         let a = crate::choose::field(ui, "talk quest", &mut quest, ("quest tag", 100.0), || crate::choose::quests(state));
                         let b = ui.add(egui::DragValue::new(&mut entry).range(0..=1000));
-                        let change = Some(Edit::Conversation(name.clone(), Talk::Quest(side, index, quest.trim().to_string(), entry)));
-                        picked_edit(state, ui_state, &format!("{name} quest {side:?} {index}"), &a, change.clone());
-                        typed_edit(state, ui_state, &format!("{name} quest entry {side:?} {index}"), &b, change);
+                        let enter = a.response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if a.picked.is_some() || a.response.lost_focus() || enter {
+                            let trimmed = quest.trim().to_string();
+                            if trimmed != node.quest {
+                                state.apply(Edit::Conversation(name.clone(), Talk::Quest(side, index, trimmed, entry)));
+                            }
+                        } else if a.response.has_focus() {
+                            ui_state.texts.insert(key, quest.clone());
+                        }
+                        let entry_change = Some(Edit::Conversation(name.clone(), Talk::Quest(side, index, node.quest.clone(), entry)));
+                        typed_edit(state, ui_state, &format!("{name} quest entry {side:?} {index}"), &b, entry_change);
                     });
                     ui.end_row();
                 });

@@ -100,9 +100,9 @@ pub struct EditSetup {
     /// (`kjk_game::ja_made::sky_boxes`); none without Jedi Academy.
     pub ja_skies: Vec<String>,
     /// The folder of the fitted lights' rule data (`data/lights`), which an
-    /// installed level's lights placed by hand are read from and `publish`
-    /// writes to: the one `KJK_LIGHT_DATA` names, else the kjk checkout's
-    /// this program was built in. `None` when neither is found.
+    /// installed level's built-in lights and bake rules are read from: the one
+    /// `KJK_LIGHT_DATA` names, else the kjk checkout this program was built in.
+    /// `None` when neither is found.
     pub light_data: Option<PathBuf>,
     /// The bakes of the fitted lights found for this area (`kjk
     /// detail-bake`): each folder of baked lightmaps, for the Baked view.
@@ -3572,45 +3572,14 @@ pub(crate) fn sun_placed(
     }
 }
 
-/// Returns a unique area entry name like `prefix_1`, `prefix_2`, … not used by
-/// any existing entry in `area`.
-fn free_area_name(area: &level_data::area::AreaFile, prefix: &str) -> String {
-    let used = |candidate: &str| {
-        area.props
-            .iter()
-            .any(|p| p.name.eq_ignore_ascii_case(candidate))
-            || area
-                .panels
-                .iter()
-                .any(|p| p.name.eq_ignore_ascii_case(candidate))
-            || area
-                .boxes
-                .iter()
-                .any(|b| b.name.eq_ignore_ascii_case(candidate))
-            || area
-                .links
-                .iter()
-                .any(|l| l.name.eq_ignore_ascii_case(candidate))
-            || area
-                .effects
-                .iter()
-                .any(|e| e.name.eq_ignore_ascii_case(candidate))
-            || area
-                .lights
-                .iter()
-                .any(|l| l.name.eq_ignore_ascii_case(candidate))
-            || area
-                .lamps
-                .iter()
-                .any(|l| l.name.eq_ignore_ascii_case(candidate))
-    };
-    for n in 1usize.. {
-        let candidate = format!("{prefix}_{n}");
-        if !used(&candidate) {
-            return candidate;
-        }
-    }
-    format!("{prefix}_new")
+/// Returns a unique area entry name prefixed with `<mod-id>.<prefix>-<n>` per
+/// decision D19 so stacked mods never collide by name.
+fn free_area_name(
+    project: &studio_core::Project,
+    kind: studio_core::EntryKind,
+    prefix: &str,
+) -> String {
+    project.fresh_entry_name(kind, prefix)
 }
 
 fn normalize_effect_path(input: &str) -> String {
@@ -4190,7 +4159,7 @@ fn command_words(
                 rest => point(rest)?,
             };
             let mesh = if mesh == "-" { "" } else { mesh };
-            let name = free_area_name(&state.editor.project.area_file, "lamp");
+            let name = free_area_name(&state.editor.project, studio_core::EntryKind::Lamp, "lamp");
             add_lamp(
                 state,
                 studio_core::Lamp {
@@ -4383,7 +4352,7 @@ fn command_words(
                 [x, y, z, scale] => (point(&[x, y, z])?, number(scale)?),
                 _ => return Err("prop takes a model, then x y z and a scale".into()),
             };
-            let name = free_area_name(&state.editor.project.area_file, "prop");
+            let name = free_area_name(&state.editor.project, studio_core::EntryKind::Prop, "prop");
             state.apply(Edit::AddProp(Prop {
                 name,
                 source: level_data::area::Source::Ja,
@@ -4439,7 +4408,11 @@ fn command_words(
         // A new panel with a texture named here, matched to nothing.
         ["panel", texture, x, y, z] => {
             let texture = known_texture(state, texture)?;
-            let name = free_area_name(&state.editor.project.area_file, "panel");
+            let name = free_area_name(
+                &state.editor.project,
+                studio_core::EntryKind::Panel,
+                "panel",
+            );
             let (size, tile) = studio_core::area::NEW_PANEL;
             state.apply(Edit::AddPanel(level_data::area::Panel {
                 name,
@@ -4488,7 +4461,7 @@ fn command_words(
                 }
                 _ => return Err("box takes a centre, a size and a yaw".into()),
             };
-            let name = free_area_name(&state.editor.project.area_file, "box");
+            let name = free_area_name(&state.editor.project, studio_core::EntryKind::Box, "box");
             state.apply(Edit::AddBox(CollisionBox {
                 name,
                 centre,
@@ -5146,7 +5119,7 @@ fn command_words(
             } else {
                 studio_core::LinkKind::Drop
             };
-            let name = free_area_name(&state.editor.project.area_file, "link");
+            let name = free_area_name(&state.editor.project, studio_core::EntryKind::Link, "link");
             state.apply(Edit::AddLink(studio_core::area::NavLink {
                 name,
                 kind,
@@ -5486,7 +5459,11 @@ pub(crate) fn add_effect(
 ) -> Result<(), String> {
     let path = normalize_effect_path(effect);
     known_effect(state, &path)?;
-    let name = free_area_name(&state.editor.project.area_file, "effect");
+    let name = free_area_name(
+        &state.editor.project,
+        studio_core::EntryKind::Effect,
+        "effect",
+    );
     state.apply(Edit::AddEffect(studio_core::area::Effect {
         name,
         source: level_data::area::Source::Ja,
@@ -5501,7 +5478,7 @@ pub(crate) fn add_effect(
 
 pub(crate) fn add_lamp(state: &mut EditorState, mut lamp: studio_core::Lamp) -> Result<(), String> {
     if lamp.name.is_empty() {
-        lamp.name = free_area_name(&state.editor.project.area_file, "lamp");
+        lamp.name = free_area_name(&state.editor.project, studio_core::EntryKind::Lamp, "lamp");
     }
     kjk_game::lamps::model(&state.setup.resolver, &lamp)?;
     state.apply(Edit::AddLamp(lamp));
@@ -7616,7 +7593,11 @@ pub(crate) fn match_surface(
     match wanted {
         PanelMatch::New(at) => {
             let (texture, tile, facing) = surface_near(scene, at).ok_or_else(none)?;
-            let name = free_area_name(&state.editor.project.area_file, "panel");
+            let name = free_area_name(
+                &state.editor.project,
+                studio_core::EntryKind::Panel,
+                "panel",
+            );
             let ([wide, thick, tall], _) = studio_core::area::NEW_PANEL;
             let tile = tile.clamp(tiles.0, tiles.1);
             let mut panel = level_data::area::Panel {
@@ -7686,7 +7667,7 @@ pub(crate) fn add_kotor_prop(
     scale: f32,
 ) -> Result<(), String> {
     let mut prop = Prop {
-        name: free_area_name(&state.editor.project.area_file, "prop"),
+        name: free_area_name(&state.editor.project, studio_core::EntryKind::Prop, "prop"),
         source: level_data::area::Source::Kotor,
         model: model.to_ascii_lowercase(),
         position,

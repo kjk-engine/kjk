@@ -444,24 +444,28 @@ impl Chord {
     pub(crate) fn parse(text: &str) -> Result<Chord, String> {
         let parts: Vec<&str> = text.split('+').map(str::trim).collect();
         let (last, modifiers) = parts.split_last().ok_or("an empty key")?;
+        let key_name = match last.to_ascii_lowercase().as_str() {
+            "cmd" | "command" | "super" | "control" => "Ctrl",
+            _ => *last,
+        };
         let mut chord = Chord {
             ctrl: false,
             shift: false,
             alt: false,
             key: KEYS
                 .iter()
-                .position(|(name, _, _)| name.eq_ignore_ascii_case(last))
+                .position(|(name, _, _)| name.eq_ignore_ascii_case(key_name))
                 .ok_or_else(|| format!("{text:?}: there is no key {last:?}"))?,
         };
         for modifier in modifiers {
             match modifier.to_ascii_lowercase().as_str() {
-                "ctrl" | "control" | "cmd" | "command" => chord.ctrl = true,
+                "ctrl" | "control" | "cmd" | "command" | "super" => chord.ctrl = true,
                 "shift" => chord.shift = true,
                 "alt" => chord.alt = true,
                 _ => {
                     return Err(format!(
                         "Invalid key {text:?}: {modifier:?} is not a modifier (use Ctrl, Cmd, \
-                         Shift, or Alt)."
+                         Super, Shift, or Alt)."
                     ));
                 }
             }
@@ -498,9 +502,43 @@ impl Chord {
         }
     }
 
-    /// Whether the chord was pressed this frame: its key went down with
-    /// its modifiers held and no other modifier.
-    fn pressed(self, keys: &ButtonInput<KeyCode>) -> bool {
+    /// Whether the chord was pressed this frame: matches logical `egui::Key`
+    /// events when `ctx` is supplied (aligning with `take_from` on QWERTZ/AZERTY
+    /// keyboard layouts, finding 75), falling back to Bevy `KeyCode` for
+    /// modifier-only or non-egui keys.
+    fn pressed(self, ctx: &egui::Context, keys: &ButtonInput<KeyCode>) -> bool {
+        if let Some(egui_key) = KEYS[self.key].2 {
+            let logical = ctx.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                            ..
+                        } if *key == egui_key
+                            && modifiers.command == self.ctrl
+                            && !(MAC && modifiers.ctrl)
+                            && modifiers.shift == self.shift
+                            && modifiers.alt == self.alt
+                    )
+                })
+            });
+            if logical {
+                return true;
+            }
+            // Allow headless/test input via Bevy KeyCode when no egui Key event arrived.
+            let any_egui_key = ctx.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(event, egui::Event::Key { pressed: true, .. })
+                })
+            });
+            if any_egui_key {
+                return false;
+            }
+        }
         keys.just_pressed(self.code()) && self.modifiers_held(keys)
     }
 
@@ -551,23 +589,50 @@ impl Chord {
         text
     }
 
-    /// The chord pressed this frame, if a key went down: the first key
-    /// pressed that is not a modifier, with the modifiers held. A modifier
-    /// pressed alone counts once it is let go with no other key pressed.
-    ///
-    /// A key pressed while the system's other key is held (`command_keys`)
-    /// is not caught: no chord holds that key, so it would be caught as
-    /// the key without it.
-    fn caught(keys: &ButtonInput<KeyCode>) -> Option<Chord> {
+    /// The chord pressed this frame, if a key went down: matches logical
+    /// `egui::Event::Key` first (so non-QWERTY layouts bind the keycap shown),
+    /// else a physical key, and only allows a bare modifier on release when
+    /// `other_key_pressed` is false (finding 75).
+    fn caught(
+        ctx: &egui::Context,
+        keys: &ButtonInput<KeyCode>,
+        other_key_pressed: &mut bool,
+    ) -> Option<Chord> {
         let (command, other) = command_keys(MAC);
         let ctrl = keys.any_pressed(command);
         let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+        // Logical key press from egui first so QWERTZ/AZERTY bindings match `pressed` and `take_from`.
+        let logical = ctx.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } if !(MAC && modifiers.ctrl) => KEYS
+                    .iter()
+                    .position(|(_, _, egui_k)| *egui_k == Some(*key))
+                    .map(|idx| Chord {
+                        ctrl: modifiers.command,
+                        shift: modifiers.shift,
+                        alt: modifiers.alt,
+                        key: idx,
+                    }),
+                _ => None,
+            })
+        });
+        if let Some(chord) = logical {
+            *other_key_pressed = true;
+            return Some(chord);
+        }
         if let Some(key) = KEYS
             .iter()
             .position(|(_, code, egui)| egui.is_some() && keys.just_pressed(*code))
             .filter(|_| !keys.any_pressed(other))
         {
+            *other_key_pressed = true;
             return Some(Chord {
                 ctrl,
                 shift,
@@ -585,17 +650,19 @@ impl Chord {
                 .position(|(n, _, _)| *n == name)
                 .expect("a modifier"),
         };
-        if released([KeyCode::ShiftLeft, KeyCode::ShiftRight]) && !ctrl && !alt {
-            return Some(alone("Shift"));
+        if !*other_key_pressed {
+            if released([KeyCode::ShiftLeft, KeyCode::ShiftRight]) && !ctrl && !alt {
+                return Some(alone("Shift"));
+            }
+            if !MAC && released([KeyCode::ControlLeft, KeyCode::ControlRight]) && !shift && !alt {
+                return Some(alone("Ctrl"));
+            }
+            if released([KeyCode::AltLeft, KeyCode::AltRight]) && !ctrl && !shift {
+                return Some(alone("Alt"));
+            }
         }
-        // Finding 75: only accept Ctrl-alone on platforms where Control is the
-        // command modifier (on macOS, releasing Control when Super/Cmd is the
-        // command key should not hijack shortcuts).
-        if !MAC && released([KeyCode::ControlLeft, KeyCode::ControlRight]) && !shift && !alt {
-            return Some(alone("Ctrl"));
-        }
-        if released([KeyCode::AltLeft, KeyCode::AltRight]) && !ctrl && !shift {
-            return Some(alone("Alt"));
+        if !ctrl && !shift && !alt {
+            *other_key_pressed = false;
         }
         None
     }
@@ -637,20 +704,34 @@ impl Keymap {
         shown.join(" or ")
     }
 
+    /// Primary shortcut label for `action` (empty when unbound), formatted with
+    /// `Cmd+` on macOS and `Ctrl+` elsewhere (finding 78).
+    pub(crate) fn say(&self, action: Action) -> String {
+        self.of(action)
+            .first()
+            .map(|chord| chord.shown())
+            .unwrap_or_default()
+    }
+
     /// Gives `action` the keys `chords`, none to leave it without keys.
     pub(crate) fn set(&mut self, action: Action, chords: Vec<Chord>) {
         self.keys.insert(action, chords);
     }
 
     /// The actions of `place` whose keys were pressed this frame.
-    pub(crate) fn pressed(&self, place: Place, keys: &ButtonInput<KeyCode>) -> Vec<Action> {
+    pub(crate) fn pressed(
+        &self,
+        place: Place,
+        ctx: &egui::Context,
+        keys: &ButtonInput<KeyCode>,
+    ) -> Vec<Action> {
         ACTIONS
             .iter()
             .filter(|about| about.place == place)
             .filter(|about| {
                 self.of(about.action)
                     .iter()
-                    .any(|chord| chord.pressed(keys))
+                    .any(|chord| chord.pressed(ctx, keys))
             })
             .map(|about| about.action)
             .collect()
@@ -846,11 +927,15 @@ impl Keys {
             .ok()
     }
 
-    /// Writes the keys to their file. A file there that did not read
-    /// (`unread`) is copied beside it first, as `<its name>.unread.toml`:
-    /// that copy's path, when one was made. The file is not written when
-    /// the copy cannot be made.
     pub(crate) fn save(&mut self) -> Result<Option<PathBuf>, String> {
+        let map = self.map.clone();
+        self.save_map(&map)
+    }
+
+    /// Writes `candidate` atomically to the keys file before committing it
+    /// into `self.map` (finding 75). A file there that did not read (`unread`)
+    /// is copied beside it first, as `<its name>.unread.toml`.
+    pub(crate) fn save_map(&mut self, candidate: &Keymap) -> Result<Option<PathBuf>, String> {
         let Some(file) = &self.file else {
             return Err("the keys have no file: kjk's own folder is not known".into());
         };
@@ -869,7 +954,7 @@ impl Keys {
             kept = Some(beside);
         }
         // Finding 75: atomic write via `.new` + rename so crashes never truncate keybindings.
-        crate::write_atomic(file, self.map.write().as_bytes())?;
+        crate::write_atomic(file, candidate.write().as_bytes())?;
         self.unread = false;
         self.changed = self.modified();
         Ok(kept)
@@ -933,6 +1018,9 @@ impl Keys {
 pub(crate) struct Window {
     pub(crate) open: bool,
     catching: Option<(Action, Option<usize>)>,
+    /// Tracks whether a non-modifier key was pressed while a modifier was held
+    /// so releasing Shift/Alt after a combo never binds bare Shift/Alt (finding 75).
+    other_key_pressed: bool,
 }
 
 impl Window {
@@ -954,21 +1042,29 @@ pub(crate) fn window(
 ) {
     if !window.open {
         window.catching = None;
+        window.other_key_pressed = false;
         return;
     }
     let mut command: Option<String> = None;
     // A key pressed while one is caught takes its place.
     if let (Some((action, at)), Some(keys)) = (window.catching, keys)
-        && let Some(chord) = Chord::caught(keys)
+        && let Some(chord) = Chord::caught(ctx, keys, &mut window.other_key_pressed)
     {
         let mut chords: Vec<Chord> = state.keys.map.of(action).to_vec();
         match at {
             Some(at) if at < chords.len() => chords[at] = chord,
-            _ if !chords.contains(&chord) => chords.push(chord),
-            _ => {}
+            _ => chords.push(chord),
         }
-        command = Some(set_command(action, &chords));
+        // Deduplicate preserving first occurrence (finding 88).
+        let mut deduped = Vec::with_capacity(chords.len());
+        for c in chords {
+            if !deduped.contains(&c) {
+                deduped.push(c);
+            }
+        }
+        command = Some(set_command(action, &deduped));
         window.catching = None;
+        window.other_key_pressed = false;
     }
     let mut open = true;
     egui::Window::new("Keyboard shortcuts")
@@ -1041,6 +1137,7 @@ pub(crate) fn window(
                                     }
                                     if button.clicked() {
                                         window.catching = Some((about.action, Some(at)));
+                                        window.other_key_pressed = false;
                                     }
                                     if ui
                                         .small_button("x")
@@ -1062,6 +1159,7 @@ pub(crate) fn window(
                                     .clicked()
                                 {
                                     window.catching = Some((about.action, None));
+                                    window.other_key_pressed = false;
                                 }
                             });
                             ui.end_row();
@@ -1104,6 +1202,7 @@ pub(crate) fn command(state: &mut crate::state::EditorState, words: &[&str]) -> 
             .map(|about| about.action)
             .ok_or_else(|| format!("there is no action {name:?} (edit keys lists them)"))
     };
+    let mut candidate = state.keys.map.clone();
     match words {
         [] => {
             let lines: Vec<String> = ACTIONS
@@ -1115,25 +1214,31 @@ pub(crate) fn command(state: &mut crate::state::EditorState, words: &[&str]) -> 
         }
         ["set", name, chords @ ..] if !chords.is_empty() => {
             let action = action_of(name)?;
-            let chords = chords
+            let parsed = chords
                 .iter()
                 .map(|text| Chord::parse(text))
                 .collect::<Result<Vec<Chord>, String>>()?;
             let place = about(action).place;
-            if let Some(problem) = chords.iter().find_map(|chord| chord.problem(place)) {
+            if let Some(problem) = parsed.iter().find_map(|chord| chord.problem(place)) {
                 return Err(problem);
             }
-            state.keys.map.set(action, chords);
+            let mut deduped = Vec::with_capacity(parsed.len());
+            for c in parsed {
+                if !deduped.contains(&c) {
+                    deduped.push(c);
+                }
+            }
+            candidate.set(action, deduped);
         }
         ["clear", name] => {
             let action = action_of(name)?;
-            state.keys.map.set(action, Vec::new());
+            candidate.set(action, Vec::new());
         }
-        ["reset"] => state.keys.map = Keymap::default(),
+        ["reset"] => candidate = Keymap::default(),
         ["reset", name] => {
             let action = action_of(name)?;
             let defaults = Keymap::default().of(action).to_vec();
-            state.keys.map.set(action, defaults);
+            candidate.set(action, defaults);
         }
         _ => {
             return Err(
@@ -1141,7 +1246,8 @@ pub(crate) fn command(state: &mut crate::state::EditorState, words: &[&str]) -> 
             );
         }
     }
-    let kept = state.keys.save()?;
+    let kept = state.keys.save_map(&candidate)?;
+    state.keys.map = candidate;
     let saved =
         (state.keys.file.as_ref()).map_or_else(String::new, |file| file.display().to_string());
     state.say(match kept {

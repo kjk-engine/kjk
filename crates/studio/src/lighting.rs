@@ -606,7 +606,13 @@ pub(crate) fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
             });
         }
         ui.separator();
-        ui.checkbox(&mut state.show_lights, "Show lights   F4");
+        let lights_key = state.keys.map.say(crate::keys::Action::ShowLights);
+        let lights_label = if lights_key.is_empty() {
+            "Show lights".to_string()
+        } else {
+            format!("Show lights   {lights_key}")
+        };
+        ui.checkbox(&mut state.show_lights, lights_label);
         ui.checkbox(&mut state.show_levels, "Room brightness");
         ui.separator();
         let baking = state.bake_job.is_some();
@@ -661,25 +667,25 @@ pub(crate) fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
         {
             state.pending_commands.push("bake compare".into());
         }
+        let walk_key = state.keys.map.say(crate::keys::Action::Walk);
+        let walk_label = if walk_key.is_empty() {
+            "Walk".to_string()
+        } else {
+            format!("Walk   {walk_key}")
+        };
+        let walk_hint = if walk_key.is_empty() {
+            "Save and launch walk mode with current viewport lighting.".to_string()
+        } else {
+            format!("Save and launch walk mode with current viewport lighting ({walk_key}).")
+        };
         if ui
-            .button("Walk   F7")
-            .on_hover_text("Save and launch walk mode with current viewport lighting (F7)")
+            .button(walk_label)
+            .on_hover_text(walk_hint)
             .clicked()
         {
             state.pending_commands.push("walk".into());
             ui.close();
         }
-        ui.separator();
-        ui.label(
-            egui::RichText::new(match &state.setup.light_data {
-                Some(folder) => {
-                    format!("Publish target: {}", folder.join("fittings.toml").display())
-                }
-                None => "No light data folder found (set KJK_LIGHT_DATA)".to_string(),
-            })
-            .small()
-            .weak(),
-        );
     });
 }
 

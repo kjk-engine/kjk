@@ -1,4 +1,4 @@
-//! The editor's rooms tool (`kjk-sdk ja LEVEL`): a Jedi Academy
+//! The editor's rooms tool (`kjk-studio ja LEVEL`): a Jedi Academy
 //! level cut into rooms by hand, as a KOTOR area is made of rooms
 //! (`docs/LEVEL-EDIT.md`, "Jedi Academy levels").
 //!
@@ -1350,7 +1350,11 @@ fn panel(ui: &mut egui::Ui, rooms: &mut Rooms) {
             rooms.reshow = true;
         }
     });
-    ui.label("Ctrl+Click in viewport to select a room.");
+    ui.label(if cfg!(target_os = "macos") {
+        "Cmd+Click in viewport to select a room."
+    } else {
+        "Ctrl+Click in viewport to select a room."
+    });
     let mut clicked = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
         for (index, name) in rooms.rooms.names.iter().enumerate() {

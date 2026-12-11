@@ -178,6 +178,28 @@ pub(crate) fn active(id: WorkspaceId) -> &'static dyn Workspace {
     }
 }
 
+/// Returns cached project validation problems, recomputing only when
+/// `state.editor.changes()` advances (finding 60).
+fn cached_problems<'a>(
+    state: &EditorState,
+    ui_state: &'a mut UiState,
+) -> &'a [studio_core::Problem] {
+    let changes = state.editor.changes();
+    let needs_refresh = ui_state
+        .problems_cache
+        .as_ref()
+        .is_none_or(|(generation, _)| *generation != changes);
+    if needs_refresh {
+        let problems = state.editor.project.problems();
+        ui_state.problems_cache = Some((changes, problems));
+    }
+    &ui_state
+        .problems_cache
+        .as_ref()
+        .expect("problems cache populated")
+        .1
+}
+
 /// Draws the workspace switcher tabs (`Scene | Scripts | Agent`) and Problems
 /// toggle button inside the top bar.
 pub(crate) fn switcher_bar(ui: &mut egui::Ui, state: &EditorState, ui_state: &mut UiState) {
@@ -199,7 +221,7 @@ pub(crate) fn switcher_bar(ui: &mut egui::Ui, state: &EditorState, ui_state: &mu
         }
     }
     ui.separator();
-    let problem_count = state.editor.project.problems().len() + state.script_errors.len();
+    let problem_count = cached_problems(state, ui_state).len() + state.script_errors.len();
     let label = if problem_count > 0 {
         format!("Problems ({problem_count})")
     } else {
@@ -238,7 +260,7 @@ pub(crate) fn problems_panel(root: &mut egui::Ui, state: &EditorState, ui_state:
                 });
             });
             ui.separator();
-            let project_problems = state.editor.project.problems();
+            let project_problems = cached_problems(state, ui_state).to_vec();
             if project_problems.is_empty() && state.script_errors.is_empty() {
                 ui.label(egui::RichText::new("No problems found.").weak());
                 return;

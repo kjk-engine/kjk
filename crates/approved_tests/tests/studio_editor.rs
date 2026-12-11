@@ -3667,8 +3667,8 @@ fn studio_rig_cli_import_and_proving_ground_headless() {
     let area_text = std::fs::read_to_string(demo_mod.join("areas/course.toml"))
         .expect("read areas/course.toml");
     assert!(
-        area_text.contains("box_1"),
-        "expected box_1 in areas/course.toml"
+        area_text.contains("demo-course.box-1"),
+        "expected demo-course.box-1 in areas/course.toml (D19 naming), got:\n{area_text}"
     );
     assert!(
         area_text.contains("[[light]]"),

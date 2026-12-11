@@ -313,9 +313,15 @@ pub(crate) fn script_tools(ui: &mut egui::Ui, state: &mut EditorState, name: &st
         .filter(|tag| !tag.is_empty());
     let mut ask = None;
     ui.horizontal_wrapped(|ui| {
+        let save_key = state.keys.map.say(crate::keys::Action::Save);
+        let save_hint = if save_key.is_empty() {
+            "Save modified scripts to the project's override/ folder.".to_string()
+        } else {
+            format!("Save modified scripts to the project's override/ folder ({save_key}).")
+        };
         if ui
             .button("Save")
-            .on_hover_text("Save modified scripts to the project folder (Ctrl+S).")
+            .on_hover_text(save_hint)
             .clicked()
         {
             ask = Some("script write".to_string());
@@ -846,7 +852,7 @@ pub(crate) fn show_workspace(root: &mut egui::Ui, state: &mut EditorState, ui_st
                 {
                     state
                         .pending_commands
-                        .push(format!("script conditional {name}"));
+                        .push(format!("script new {name} conditional"));
                     ui_state.new_script.clear();
                 }
             });
