@@ -1,0 +1,62 @@
+name = "g10_pause_hud_sounds"
+title = "Pause freezes tick, single pause banner & HUD hover sound"
+tiers = ["install"]
+games = ["k1", "tsl"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+ui keys tap Space
+await /rtwp/paused == true 5s
+wait 5f
+dump paused_a
+screenshot paused
+ui cursor hud BTN_OPT
+wait 8f
+dump paused_hover
+ui keys tap Space
+await /rtwp/paused == false 5s
+wait 15f
+dump resumed
+"""
+
+[stage.k1]
+module = "danm13"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[stage.tsl]
+module = "102per"
+class = "jedi"
+profile = "profiles/classic-tsl.toml"
+
+[[expect]]
+at = "paused_a"
+path = "/rtwp/paused"
+eq = true
+
+[[expect]]
+at = "paused_a"
+path = "/rtwp/ui/pause_banners"
+eq = 1
+
+[[expect]]
+at = "paused_hover"
+path = "/rtwp/ui/hovered_hud_tag"
+eq = "BTN_OPT"
+
+[[expect]]
+at = "paused_hover"
+path = "/rtwp/ui/pause_banners"
+eq = 1
+
+[[expect]]
+at = "resumed"
+path = "/rtwp/paused"
+eq = false

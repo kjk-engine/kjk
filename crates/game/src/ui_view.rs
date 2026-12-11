@@ -150,6 +150,39 @@ struct Floating {
 }
 
 impl Ui {
+    /// Tag of the HUD control currently hovered by the free pointer, if any.
+    pub(crate) fn hovered_hud_tag(&self) -> Option<String> {
+        self.over.hud.hovered().map(str::to_string)
+    }
+
+    /// Window-pixel centre of visible HUD control `tag`, for scripted cursor
+    /// placement (`ui cursor hud TAG`).
+    pub(crate) fn hud_control_centre(&mut self, tag: &str) -> Option<[f32; 2]> {
+        let assets = self.assets.as_mut()?;
+        let window = self.floating.window;
+        if window.0 < 1.0 || window.1 < 1.0 {
+            return None;
+        }
+        self.over.hud.control_centre(assets, &self.vm, window, tag)
+    }
+
+    /// Synchronous HUD pointer capture check for the current frame's cursor
+    /// position, so view mods never see a 1-frame-stale capture flag.
+    #[cfg(feature = "wasm-mods")]
+    pub(crate) fn captures_hud_point(&mut self, point: [f32; 2]) -> bool {
+        if !self.floating.shown || self.stack.is_open() {
+            return false;
+        }
+        let Some(assets) = self.assets.as_mut() else {
+            return false;
+        };
+        let window = self.floating.window;
+        if window.0 < 1.0 || window.1 < 1.0 {
+            return false;
+        }
+        self.over.captures(assets, &self.vm, window, point)
+    }
+
     /// The screens of `stack`, drawn from `assets` and showing `vm`, before
     /// their first frame. `headless` says that the run has no window.
     pub(crate) fn new(
@@ -292,6 +325,14 @@ type InGame<'w> = (
 /// A movie up (it takes the keys and the pointer), the pointer's state (a
 /// HUD click only while it is free), and where a click on a portrait, its
 /// pazaak icon or the solo mode button goes.
+type ClassicHudDispatch<'w> = (
+    Option<ResMut<'w, crate::target_view::Acted>>,
+    Option<ResMut<'w, crate::kotor_hud_model::KotorHudModel>>,
+    Option<Res<'w, crate::settings::ActiveModInputs>>,
+    Option<ResMut<'w, crate::loot::Outgoing>>,
+    Option<Res<'w, crate::sim_host::OwnSeat>>,
+);
+
 type HudPointer<'w, 's> = (
     Option<Res<'w, crate::movie_view::Showing>>,
     Option<Res<'w, crate::splash::SplashShowing>>,
@@ -300,7 +341,9 @@ type HudPointer<'w, 's> = (
         ResMut<'w, crate::leader_view::Picked>,
         ResMut<'w, crate::pazaak_view::WatchAsked>,
         ResMut<'w, crate::leader_view::SoloAsked>,
+        ResMut<'w, crate::view_mods::HudEvents>,
     ),
+    ClassicHudDispatch<'w>,
 );
 
 /// Quads that share a texture, in draw order: positions, texture
@@ -724,11 +767,22 @@ fn requests(
         Option<ResMut<crate::photo_mode::PhotoMode>>,
         Option<ResMut<crate::stim_fx::StimFx>>,
     ),
-    (mut overlay, mut console_log, mut lines, mut report): (
+    (
+        mut overlay,
+        mut console_log,
+        mut lines,
+        mut report,
+        mut rtwp_debug,
+        mut scripted_ptr,
+        mut scripted_q,
+    ): (
         Option<ResMut<crate::console_view::Overlay>>,
         Option<ResMut<crate::console_view::ConsoleLog>>,
         Option<ResMut<console::LineRequests>>,
         Option<ResMut<crate::report::ScriptedReport>>,
+        Option<ResMut<crate::rtwp_debug::RtwpDebugRequests>>,
+        Option<ResMut<crate::scripted_input::ScriptedPointer>>,
+        Option<ResMut<crate::scripted_input::ScriptedInputQueue>>,
     ),
 ) {
     use sim::script::dialogue::Pick;
@@ -911,6 +965,19 @@ fn requests(
                 Some(report) => report.0 = true,
                 None => warn!(target: "console", "ui report: this run makes no reports"),
             },
+            ["debug", "rtwp", cmd] => {
+                if let Some(req) = rtwp_debug.as_deref_mut() {
+                    req.0.push((*cmd).to_string());
+                }
+            }
+            words @ (["cursor", ..] | ["mouse", ..] | ["keys", ..]) => {
+                if let (Some(ptr), Some(q)) =
+                    (scripted_ptr.as_deref_mut(), scripted_q.as_deref_mut())
+                    && !crate::scripted_input::handle_ui_words(words, ptr, q, &mut picking)
+                {
+                    warn!(target: "console", "ui: invalid scripted input {words:?}");
+                }
+            }
             ["solo", on @ ("on" | "off")] => calls.0.push(sim::action::Action::Solo(*on == "on")),
             ["form", row] => match row.parse() {
                 Ok(row) => calls.0.push(sim::action::Action::Form(row)),
@@ -1022,6 +1089,48 @@ pub(crate) fn console_input(
     }
 }
 
+/// Handles Classic KOTOR HUD action-bar and hostile 3-column target-menu events
+/// through the unified [`crate::kotor_hud_model::KotorHudModel`], returning
+/// `true` when handled.
+#[allow(clippy::too_many_arguments)]
+fn handle_classic_hud_view_event(
+    kind: ui::bus::UiEventKind,
+    (input_id, arg): (&str, i32),
+    hud_mod: Option<&str>,
+    hud_model: Option<&mut crate::kotor_hud_model::KotorHudModel>,
+    bus: &mut ui::bus::UiDataBus,
+    presented: Option<&crate::sim_host::PresentedSnapshot>,
+    own_seat: Option<&crate::sim_host::OwnSeat>,
+    mod_inputs: Option<&crate::settings::ActiveModInputs>,
+    mut outgoing: Option<&mut crate::loot::Outgoing>,
+) -> bool {
+    let Some(model) = hud_model else {
+        return false;
+    };
+    let paused = presented.is_some_and(|p| p.0.current().paused_by.is_some());
+    let own_entity = presented
+        .zip(own_seat)
+        .and_then(|(p, seat)| p.0.current().standing(seat.0))
+        .map_or(mod_abi::NO_ID, |e| e.id.0);
+
+    let send = |name: &str, payload: Vec<u8>| {
+        if let (Some(inputs), Some(out), Some(hud_mod)) =
+            (mod_inputs, outgoing.as_deref_mut(), hud_mod)
+            && let Some(resolved) = inputs.0.resolve_action(hud_mod, name)
+        {
+            out.0.extend(session::mod_hooks::mod_input_actions(
+                resolved, payload, paused,
+            ));
+        }
+    };
+
+    let handled = model.handle_ui_event(kind, input_id, arg, own_entity, send);
+    if handled && let Some(mod_id) = hud_mod {
+        model.publish_to_bus(bus, mod_id);
+    }
+    handled
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn step(
     mut ui: ResMut<Ui>,
@@ -1040,17 +1149,25 @@ fn step(
         ResMut<KotorHud>,
         ResMut<CampaignSwitch>,
     ),
-    (mut exit, mut facts, replies, mut hold, headless, scenes): (
+    (mut exit, mut facts, replies, mut hold, headless, scenes, scripted_ptr): (
         MessageWriter<AppExit>,
         ResMut<console::DumpFacts>,
         Option<Res<crate::dialogue_view::ReplyInput>>,
         ResMut<crate::progress::SummaryHold>,
         Option<Res<crate::scene::Headless>>,
         Option<Res<crate::gui_scene::GuiScenes>>,
+        Option<Res<crate::scripted_input::ScriptedPointer>>,
     ),
-    heard: Option<ResMut<crate::ui_sounds::Heard>>,
+    mut heard: Option<ResMut<crate::ui_sounds::Heard>>,
+    mut last_hud_hover: Local<Option<String>>,
     (presented, actions): InGame,
-    (showing, splash, cursors, (mut picked, mut watch, mut solo)): HudPointer,
+    (
+        showing,
+        splash,
+        cursors,
+        (mut picked, mut watch, mut solo, mut hud_events),
+        (mut acted, mut hud_model, mod_inputs, mut outgoing, own_seat),
+    ): HudPointer,
 ) {
     let top = ui.stack.top().map(|screen| screen.0);
     crate::crash::note(|crumbs| {
@@ -1128,6 +1245,13 @@ fn step(
         };
     }
     input.scale_factor = scale_factor;
+    let scripted_free = headless.as_deref().is_some_and(|h| h.0)
+        && scripted_ptr
+            .as_deref()
+            .is_some_and(|p| p.resolved.is_some());
+    if scripted_free && input.pointer.is_none() {
+        input.pointer = scripted_ptr.as_deref().and_then(|p| p.resolved);
+    }
     let ui = &mut *ui;
     if let Some(target) = switch.captured.take() {
         crate::runtime::set_campaign(ui, target);
@@ -1197,7 +1321,7 @@ fn step(
             debug!(target: "ui", "refused: {why}");
         }
     }
-    if let Some(mut heard) = heard {
+    if let Some(ref mut heard) = heard {
         heard.0.extend(frame.sounds.iter().copied());
     }
     for intent in frame.intents {
@@ -1243,7 +1367,7 @@ fn step(
     let mut layer_roles = vec![ui::over_play::LayerRole::Screen; layers.len()];
     // The floating target block holds its place under a free pointer
     // (`hud::FloatHold`).
-    let free = cursors.iter().next().is_some_and(|cursor| cursor.visible);
+    let free = cursors.iter().next().is_some_and(|cursor| cursor.visible) || scripted_free;
     ui.over.hud.float.tick(time.delta_secs());
     ui.float_pointer = input.pointer.filter(|_| free);
     let window = (size.x, size.y);
@@ -1270,6 +1394,9 @@ fn step(
                 }),
         );
         let corner = ui.corner_notices();
+        let hover_pointer = ui
+            .float_pointer
+            .filter(|_| !ui.stack.is_open() && !talking && !minigame && !faded);
         let Ui {
             over,
             assets,
@@ -1282,6 +1409,18 @@ fn step(
             hud_hidden,
             ..
         } = &mut *ui;
+        if let Some(assets) = assets.as_mut() {
+            over.hud.set_hover(assets, vm, window, hover_pointer);
+        }
+        let now_hover = over.hud.hovered().map(str::to_owned);
+        if now_hover != *last_hud_hover {
+            if now_hover.is_some()
+                && let Some(heard) = heard.as_deref_mut()
+            {
+                heard.0.push(ui::intent::GuiSound::Entered);
+            }
+            *last_hud_hover = now_hover;
+        }
         let state = ui::over_play::PlayState {
             talking,
             minigame,
@@ -1329,27 +1468,114 @@ fn step(
     // mouse looks, the cursor held); on its pazaak icon, watching its
     // player's match instead; on the minimap, the map page; on the solo
     // mode button, the end of solo mode. A hidden HUD takes no click.
-    if let Some(point) = input
+    // A right click or a wheel turn on a HUD control with `on_right_click`,
+    // `on_wheel_up` or `on_wheel_down` (UI Data Bus v2) goes the same way.
+    hud_events.captured = false;
+    let pointing = input
         .pointer
-        .filter(|_| input.click && free && composed.hud_shown && !ui.stack.is_open())
-        && let Some(assets) = ui.assets.as_mut()
-    {
-        match ui.over.click(assets, &ui.vm, window, point) {
-            Some(ui::hud_layer::Click::Watch(id)) => watch.icon = Some(id),
-            Some(ui::hud_layer::Click::Portrait(id)) => picked.0 = Some(id),
-            Some(ui::hud_layer::Click::Solo) => solo.0 = true,
-            Some(ui::hud_layer::Click::Map) => {
-                ui.stack.open("map", &ui.vm);
+        .filter(|_| free && composed.hud_shown && !ui.stack.is_open());
+    if let Some(point) = pointing {
+        let right = mouse
+            .as_deref()
+            .is_some_and(|mouse| mouse.just_pressed(MouseButton::Right));
+        let events = [
+            (input.click, ui::bus::UiEventKind::Click),
+            (right, ui::bus::UiEventKind::RightClick),
+            (input.wheel > 0.0, ui::bus::UiEventKind::WheelUp),
+            (input.wheel < 0.0, ui::bus::UiEventKind::WheelDown),
+        ];
+        for (_, kind) in events.into_iter().filter(|(on, _)| *on) {
+            let Some(assets) = ui.assets.as_mut() else {
+                break;
+            };
+            let Some(click) = ui.over.event(assets, &ui.vm, window, point, kind) else {
+                continue;
+            };
+            let hud_sound = match &click {
+                ui::hud_layer::Click::TargetAction(_) => ui::intent::GuiSound::ActionMenuUse,
+                ui::hud_layer::Click::View { input_id, .. } => match (kind, input_id.as_str()) {
+                    (ui::bus::UiEventKind::Click, "rtwp_target_slot" | "rtwp_action_slot") => {
+                        ui::intent::GuiSound::ActionMenuUse
+                    }
+                    (
+                        ui::bus::UiEventKind::RightClick
+                        | ui::bus::UiEventKind::WheelUp
+                        | ui::bus::UiEventKind::WheelDown,
+                        "rtwp_target_slot" | "rtwp_action_slot",
+                    )
+                    | (
+                        ui::bus::UiEventKind::Click,
+                        "rtwp_target_up" | "rtwp_target_down" | "rtwp_action_up"
+                        | "rtwp_action_down",
+                    ) => ui::intent::GuiSound::ActionMenuScroll,
+                    _ => ui::intent::GuiSound::Clicked,
+                },
+                ui::hud_layer::Click::Solo
+                | ui::hud_layer::Click::Hud(
+                    ui::bus::HudAction::Pause
+                    | ui::bus::HudAction::Solo
+                    | ui::bus::HudAction::Stealth,
+                ) => ui::intent::GuiSound::Check,
+                _ => ui::intent::GuiSound::Clicked,
+            };
+            if let Some(heard) = heard.as_deref_mut() {
+                heard.0.push(hud_sound);
             }
-            Some(ui::hud_layer::Click::ModInput { mod_id, input_id }) => {
-                intents
-                    .0
-                    .push(Intent::Game(ui::intent::GameAction::ModInput {
-                        mod_id,
-                        input_id,
-                    }));
+            match click {
+                ui::hud_layer::Click::Watch(id) => watch.icon = Some(id),
+                ui::hud_layer::Click::Portrait(id) => picked.0 = Some(id),
+                ui::hud_layer::Click::Solo => solo.0 = true,
+                ui::hud_layer::Click::Map
+                | ui::hud_layer::Click::Hud(ui::bus::HudAction::Minimap) => {
+                    ui.stack.open("map", &ui.vm);
+                }
+                ui::hud_layer::Click::Hud(ui::bus::HudAction::Open(screen)) => {
+                    ui.stack.open(&screen, &ui.vm);
+                }
+                ui::hud_layer::Click::Hud(ui::bus::HudAction::Lead(slot)) => {
+                    picked.0 = ui.vm.party.get(usize::from(slot)).map(|member| member.id);
+                }
+                ui::hud_layer::Click::Hud(action) => hud_events.hud.push(action),
+                ui::hud_layer::Click::TargetAction(slot) => {
+                    if let Some(acted) = acted.as_deref_mut() {
+                        acted.0 = true;
+                        acted.1 = Some(slot);
+                    }
+                }
+                ui::hud_layer::Click::View { input_id, arg } => {
+                    let hud_mod = ui.vm.bus.hud_mod();
+                    let handled = handle_classic_hud_view_event(
+                        kind,
+                        (&input_id, arg),
+                        hud_mod.as_deref(),
+                        hud_model.as_deref_mut(),
+                        &mut ui.vm.bus,
+                        presented.as_deref(),
+                        own_seat.as_deref(),
+                        mod_inputs.as_deref(),
+                        outgoing.as_deref_mut(),
+                    );
+                    if !handled {
+                        hud_events.push_view(kind, input_id, arg);
+                    }
+                }
+                ui::hud_layer::Click::ModInput { mod_id, input_id } => {
+                    intents
+                        .0
+                        .push(Intent::Game(ui::intent::GameAction::ModInput {
+                            mod_id,
+                            input_id,
+                        }));
+                }
             }
-            None => {}
+        }
+        // A view mod reads whether the HUD takes the pointer
+        // (`ui_captured_pointer`), so a click on a HUD control does not also
+        // reach the world.
+        if hud_events.wanted
+            && let Some(assets) = ui.assets.as_mut()
+        {
+            hud_events.captured = ui.over.captures(assets, &ui.vm, window, point);
         }
     }
     let Ui {

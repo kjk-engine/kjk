@@ -1,0 +1,1027 @@
+//! The round clock (spec section 1.1).
+//!
+//! Each character in classic combat runs its own 3-second round. When a
+//! round begins, the module takes the front action of the queue and rolls
+//! every attack of the round at once. The blows then land at their hit
+//! moments, spread over the first 1.5 seconds. Two characters who fight
+//! each other in melee start their rounds 1.5 seconds apart, so their
+//! swings alternate.
+
+use mod_abi::NO_ID;
+use mod_abi::sim_v7::{
+    SimActorSummary, SimCmdDealCombatBlow, actor_flags, blow_flags, cc_flags, combatant_flags,
+    exchange_flags, feedback_kind, relation, sim_cmd,
+};
+
+use crate::ai_bridge;
+use crate::autopause::{self, Pending, Triggers};
+use crate::cmd;
+use crate::d20::{self, Mitigation, RoundInput, Side, outcome};
+use crate::feats;
+use crate::host;
+use crate::state::{ActorState, Blow, MOST_BLOWS, Slot, blow_bits, flags, kind, slot_flags};
+
+/// A character who is stunned, paralyzed, asleep, knocked down, held or
+/// choked starts no round.
+const HELPLESS: u32 = cc_flags::STUNNED
+    | cc_flags::PARALYZED
+    | cc_flags::SLEEP
+    | cc_flags::FLOORED
+    | cc_flags::GRIPPED
+    | cc_flags::CHOKE
+    | cc_flags::WHIRLWIND;
+
+/// How long a stun from Critical Strike or Sniper Shot lasts: 6 seconds.
+const STUN_MS: u64 = 6000;
+/// How near (m) a chase brings a character to a target it cannot see. The
+/// round stops the walk as soon as the character sees the target, so the
+/// chase ends here only when the target stays hidden all the way.
+const OUT_OF_SIGHT_CHASE_M: f32 = 1.0;
+
+/// How long a TSL Power Attack / Power Blast critical knockback lasts: 3 seconds.
+const KNOCKDOWN_MS: u64 = 3000;
+
+/// What one step of the combat tick knows besides the characters.
+pub struct Cx {
+    pub now: u64,
+    pub game: u8,
+    pub difficulty: u8,
+    pub party_pct: u16,
+    pub enemy_pct: u16,
+    pub in_combat: bool,
+    /// The host's conversation counter (`CombatStepCtx::conversations`).
+    pub conversations: u32,
+    pub triggers: Triggers,
+    pub auto_requeue: bool,
+    pub full_log: bool,
+    /// Base constant (`0` or `10`) for Critical Strike / Sniper Shot Stun DC.
+    pub crit_stun_dc_base: i32,
+    /// Whether the words "Dodged", "Parried", "Immune" and "Deflected" float
+    /// over the target of a blow. K1 floats none of them, so the option is
+    /// off unless the player turns it on (`outcome_words`).
+    pub outcome_words: bool,
+}
+
+/// Runs one step of the character `id` with the side bits `side`.
+/// `others` lists every character of the area with its side bits.
+pub fn tick_actor(cx: &Cx, id: u32, side: u16, others: &[(u32, u16)], pause: &mut Pending) {
+    let Some(before) = ActorState::load(id) else {
+        return;
+    };
+    let Some(summary) = host::summary(id) else {
+        return;
+    };
+    let mut st = before;
+    step(cx, id, side, &summary, others, &mut st, pause);
+    st.store(id, Some(&before));
+}
+
+fn step(
+    cx: &Cx,
+    id: u32,
+    side: u16,
+    me: &SimActorSummary,
+    others: &[(u32, u16)],
+    st: &mut ActorState,
+    pause: &mut Pending,
+) {
+    let party = side & combatant_flags::PARTY != 0;
+    let player = side & combatant_flags::PLAYER_CONTROLLED != 0;
+    st.set(flags::RESUMED_NOW, false);
+
+    // Trigger 2: Party Member Downed / Dead.
+    if me.life != 0 {
+        if party && !st.has(flags::DOWN_SEEN) {
+            st.set(flags::DOWN_SEEN, true);
+            if cx.triggers.party_down {
+                pause.raise(autopause::PARTY_DOWN);
+            }
+        }
+        st.clear_queue();
+        st.set(
+            flags::IN_ROUND | flags::FORCE_JUMP_PENDING | flags::TARGET_ALIVE,
+            false,
+        );
+        st.blows_len = 0;
+        return;
+    }
+    st.set(flags::DOWN_SEEN, false);
+
+    // Trigger 7: Party Member Injured (<= 25% HP).
+    if party {
+        if injured(me) {
+            if !st.has(flags::INJURED_SEEN) {
+                st.set(flags::INJURED_SEEN, true);
+                if cx.triggers.party_injured {
+                    pause.raise(autopause::PARTY_INJURED);
+                }
+            }
+        } else {
+            st.set(flags::INJURED_SEEN, false);
+        }
+    }
+
+    // Trigger 5: Target Defeated / New Target.
+    if party {
+        if st.target != NO_ID {
+            if living_foe(id, st.target) {
+                st.set(flags::TARGET_ALIVE, true);
+            } else {
+                let actually_defeated = host::summary(st.target).is_none_or(|s| s.life != 0);
+                if st.has(flags::TARGET_ALIVE) {
+                    st.set(flags::TARGET_ALIVE, false);
+                    if actually_defeated && cx.triggers.target_defeated {
+                        pause.raise(autopause::TARGET_DEFEATED);
+                    }
+                }
+            }
+        } else {
+            st.set(flags::TARGET_ALIVE, false);
+        }
+    }
+
+    // Trigger 1, Enemy Sighted, is one check for the whole party after
+    // every character's step (`sighted::tick`).
+
+    // A move goes at once, also in the middle of a round. The character
+    // walks away, so the blows of its round that have not landed are lost.
+    // A move the script ordered to an object whose point the game has not
+    // given yet is left to the game's own walk.
+    if st.front().is_some_and(|slot| slot.kind == kind::MOVE) {
+        let slot = st.pop().unwrap_or_default();
+        if slot.target == NO_ID || slot.point_dm != [0; 3] {
+            let run = slot.flags & slot_flags::WALK == 0;
+            cmd::walk_to(id, slot.point_m(), slot.range_m(), run);
+            st.start_nav();
+        }
+        st.set(flags::FORCE_JUMP_PENDING, false);
+        st.blows_len = 0;
+        return;
+    }
+    let moving = me.actor_flags & actor_flags::MOVING != 0;
+    let manual_move = me.actor_flags & actor_flags::MANUAL_MOVE != 0;
+    st.follow_nav(moving);
+    // The player walking the leader by hand (WASD / stick) empties its queue.
+    // Passive velocity, knockback, or post-stop momentum never cancels it.
+    if player && manual_move && (st.queue_len > 0 || st.has(flags::AUTO_ATTACK)) {
+        st.clear_queue();
+        st.set(flags::AUTO_ATTACK | flags::FORCE_JUMP_PENDING, false);
+        st.set(flags::MOVE_CANCELLED, true);
+        if st.has(flags::NAV) {
+            cmd::stop(id);
+            st.set(flags::NAV | flags::MOVED, false);
+        }
+    }
+    // The player restrict mode (the envirosuit on K1's Manaan sea floor, the
+    // space suit on the Leviathan and TSL's Peragus asteroid walk). Both
+    // games give the party no attack, no Force power, no feat and no item
+    // then, so the character drops its queue and stops attacking. A move
+    // still goes, above.
+    if me.actor_flags & actor_flags::RESTRICTED != 0 {
+        if st.has(flags::NAV) && st.has(flags::AUTO_ATTACK) {
+            cmd::stop(id);
+            st.set(flags::NAV | flags::MOVED, false);
+        }
+        st.clear_queue();
+        st.set(
+            flags::AUTO_ATTACK | flags::IN_ROUND | flags::FORCE_JUMP_PENDING,
+            false,
+        );
+        st.blows_len = 0;
+        return;
+    }
+    use_free_item(id, st);
+
+    let round_ms = crate::rules().round_ms;
+    if st.has(flags::IN_ROUND) {
+        // A conversation started since this round began: drop unlanded blows
+        // and end the round cleanly so pre-conversation blows never deal
+        // damage after the conversation ends (case 5).
+        if st.round_conversations != cx.conversations as u16 {
+            for blow in &mut st.blows[..usize::from(st.blows_len)] {
+                *blow = Blow::default();
+            }
+            st.blows_len = 0;
+            st.set(
+                flags::IN_ROUND | flags::FREE_ITEM_USED | flags::FROM_SCRIPT,
+                false,
+            );
+            st.round_kind = kind::NONE;
+            st.round_feat = 0;
+            st.round_target = NO_ID;
+            st.next_round_ms = cx.now;
+            return;
+        }
+        deliver(cx, id, side, me, st, pause);
+        // If a weapon attack round's target has already fallen and all blows
+        // are cleared, end the round early so the fighter does not freeze for
+        // the remaining 1.5-2.5 s before retargeting or sheathing weapons.
+        let target_gone = matches!(st.round_kind, kind::ATTACK | kind::FEAT)
+            && st.blows_len == 0
+            && !living_foe(id, st.round_target);
+        if cx.now < st.round_start_ms + round_ms && !target_gone {
+            return;
+        }
+        end_round(cx, id, side, me, st, pause);
+        if target_gone {
+            st.next_round_ms = st.next_round_ms.min(cx.now + 250);
+        }
+        use_free_item(id, st);
+    }
+    if cx.now < st.next_round_ms || me.cc_flags & HELPLESS != 0 {
+        return;
+    }
+    start_round(cx, id, side, me, others, st);
+}
+
+/// Uses an item from the inventory screen at once, if the character has
+/// not used one in this round yet. Otherwise the item waits for the next
+/// round.
+fn use_free_item(id: u32, st: &mut ActorState) {
+    let Some(slot) = st.front() else {
+        return;
+    };
+    if slot.kind != kind::ITEM
+        || slot.flags & slot_flags::FREE == 0
+        || st.has(flags::FREE_ITEM_USED)
+    {
+        return;
+    }
+    st.pop();
+    let target = if slot.target == NO_ID {
+        id
+    } else {
+        slot.target
+    };
+    if let Some(item) = host::find_consumable(id, slot.row as u8, slot.item_id) {
+        cmd::use_item(id, target, item.item_id, item.spell_row);
+        st.set(flags::FREE_ITEM_USED, true);
+    } else {
+        cmd::log_status(
+            id,
+            target,
+            cmd::log_key::ITEM_MISSING,
+            [slot.item_id as i32, i32::from(slot.row), 0, 0, 0, 0],
+        );
+    }
+}
+
+/// Deals every blow whose hit moment has come. If the round's target has
+/// already fallen, drops remaining unlanded blows so dead targets never
+/// receive ghost feedback or combat log spam.
+fn deliver(
+    cx: &Cx,
+    id: u32,
+    side: u16,
+    me: &SimActorSummary,
+    st: &mut ActorState,
+    pause: &mut Pending,
+) {
+    if st.blows_len == 0 {
+        return;
+    }
+    if !living_foe(id, st.round_target) {
+        for blow in &mut st.blows[..usize::from(st.blows_len)] {
+            *blow = Blow::default();
+        }
+        st.blows_len = 0;
+        return;
+    }
+    let elapsed = cx.now.saturating_sub(st.round_start_ms);
+    let round_feat = feats::decode_feat(st.round_feat);
+    let party = side & combatant_flags::PARTY != 0;
+    let mut kept = 0;
+    for i in 0..usize::from(st.blows_len) {
+        let blow = st.blows[i];
+        if u64::from(blow.due_ms) <= elapsed {
+            let ineffective = deal(cx, id, me, st.round_target, round_feat, &blow);
+            // Trigger 6: Weapon Ineffective. It pauses once for each target,
+            // not on every blow that the target shrugs off.
+            if ineffective && party && !st.has(flags::INEFFECTIVE_SEEN) {
+                st.set(flags::INEFFECTIVE_SEEN, true);
+                if cx.triggers.weapon_ineffective {
+                    pause.raise(autopause::WEAPON_INEFFECTIVE);
+                }
+            }
+        } else {
+            st.blows[kept] = blow;
+            kept += 1;
+        }
+    }
+    for blow in &mut st.blows[kept..] {
+        *blow = Blow::default();
+    }
+    st.blows_len = kept as u8;
+}
+
+/// Deals one rolled blow, emits detailed KOTOR combat log entries, and
+/// resolves BBD reflection and Stun / Knockback Fortitude saves. Returns
+/// whether the blow landed and dealt no damage at all (Weapon Ineffective).
+fn deal(
+    cx: &Cx,
+    id: u32,
+    me: &SimActorSummary,
+    target: u32,
+    round_feat: Option<feats::Feat>,
+    blow: &Blow,
+) -> bool {
+    let delivery = if blow.hand == 0 {
+        me.main_delivery
+    } else {
+        me.off_delivery
+    };
+
+    // Blaster Bolt Deflection & Reflection.
+    if blow.outcome == outcome::DEFLECTED {
+        let reflected = blow.flags & blow_bits::REFLECTED != 0;
+        let deflect_total = i32::from(blow.shield_drain);
+        let attack_total = i32::from(blow.d20) + i32::from(blow.roll_bonus);
+        host::emit(&SimCmdDealCombatBlow {
+            kind: sim_cmd::DEAL_COMBAT_BLOW,
+            flags: blow_flags::WEAPON_LIKE | blow_flags::MITIGATED,
+            attacker: id,
+            target,
+            damage: 0,
+            roll_bonus: blow.roll_bonus,
+            target_dc: i16::from(blow.defense),
+            damage_type: blow.damage_type,
+            outcome: outcome::DEFLECTED,
+            delivery,
+            roll_d20: blow.d20,
+            ..SimCmdDealCombatBlow::default()
+        });
+        if cx.outcome_words {
+            cmd::feedback(target, feedback_kind::DEFLECT, 0);
+        }
+        let (reflected_damage, shield_drain) = if reflected {
+            reflected_hit(cx, id, me, blow)
+        } else {
+            (0, 0)
+        };
+        cmd::log_deflect(
+            id,
+            target,
+            deflect_total,
+            attack_total,
+            reflected,
+            reflected_damage,
+        );
+        if reflected {
+            host::emit(&SimCmdDealCombatBlow {
+                kind: sim_cmd::DEAL_COMBAT_BLOW,
+                flags: blow_flags::WEAPON_LIKE
+                    | blow_flags::TRIGGERS_SHIELDS
+                    | blow_flags::STAGES_DEATH
+                    | blow_flags::MITIGATED,
+                attacker: target,
+                target: id,
+                damage: reflected_damage,
+                roll_bonus: 0,
+                target_dc: 0,
+                damage_type: blow.damage_type,
+                outcome: outcome::HIT,
+                delivery,
+                roll_d20: 20,
+                shield_drain,
+                ..SimCmdDealCombatBlow::default()
+            });
+            if reflected_damage > 0 {
+                cmd::feedback(id, feedback_kind::STRREF, reflected_damage);
+                cmd::log_damage(
+                    target,
+                    id,
+                    cmd::log_key::REFLECT_DAMAGE,
+                    reflected_damage,
+                    false,
+                    false,
+                );
+            }
+        }
+        return false;
+    }
+
+    const BLOW_FLAG_FIRST_ATTACK: u16 = 1 << 7;
+    const BLOW_FLAG_OFF_HAND: u16 = 1 << 8;
+    let is_crit = blow.flags & blow_bits::CRIT != 0;
+    let is_sneak = blow.flags & blow_bits::SNEAK != 0;
+    let is_ineffective = blow.flags & blow_bits::INEFFECTIVE != 0;
+    let mut flags = blow_flags::WEAPON_LIKE
+        | blow_flags::TRIGGERS_SHIELDS
+        | blow_flags::STAGES_DEATH
+        | blow_flags::MITIGATED;
+    if is_crit {
+        flags |= blow_flags::CRIT_CONFIRMED;
+    }
+    if is_sneak {
+        flags |= blow_flags::SNEAK_APPLIED;
+    }
+    if blow.flags & blow_bits::FIRST_ATTACK != 0 {
+        flags |= BLOW_FLAG_FIRST_ATTACK;
+    }
+    if blow.hand == 1 {
+        flags |= BLOW_FLAG_OFF_HAND;
+    }
+    let damage = i32::from(blow.damage).min(crate::rules().max_blow);
+    host::emit(&SimCmdDealCombatBlow {
+        kind: sim_cmd::DEAL_COMBAT_BLOW,
+        flags,
+        attacker: id,
+        target,
+        damage,
+        roll_bonus: blow.roll_bonus,
+        target_dc: i16::from(blow.defense),
+        damage_type: blow.damage_type,
+        outcome: blow.outcome,
+        delivery,
+        roll_d20: blow.d20,
+        shield_drain: blow.shield_drain,
+        ..SimCmdDealCombatBlow::default()
+    });
+    let landed = matches!(
+        blow.outcome,
+        outcome::HIT | outcome::CRITICAL | outcome::AUTOMATIC
+    );
+
+    // K1 floats no word for the outcome of a blow. The engine's view floats
+    // "miss" over the target when the player's own melee attack fails, as
+    // K1 does (`floaty_view`), so the mod sends no miss. The words
+    // "Dodged", "Parried" and "Immune" are a kjk extra that floats only
+    // with the option `outcome_words` on.
+    let shown = if !cx.outcome_words {
+        None
+    } else if landed && is_ineffective {
+        Some(feedback_kind::IMMUNITY)
+    } else {
+        match blow.outcome {
+            outcome::DODGED => Some(feedback_kind::DODGED),
+            outcome::PARRIED => Some(feedback_kind::PARRY),
+            _ => None,
+        }
+    };
+    if let Some(shown) = shown {
+        cmd::feedback(target, shown, damage);
+    }
+
+    // Detailed KOTOR combat log.
+    if landed || cx.full_log {
+        cmd::log_attack(
+            id,
+            target,
+            [
+                i32::from(blow.d20),
+                i32::from(blow.roll_bonus),
+                i32::from(blow.defense),
+                i32::from(landed),
+                damage,
+                i32::from(is_crit),
+            ],
+        );
+    }
+    if landed && is_crit {
+        cmd::log_damage(
+            id,
+            target,
+            cmd::log_key::CRIT_DAMAGE,
+            damage,
+            true,
+            is_sneak,
+        );
+    } else if landed && is_sneak {
+        cmd::log_damage(id, target, cmd::log_key::SNEAK_DAMAGE, damage, false, true);
+    }
+    if landed && blow.shield_drain > 0 {
+        let remaining = host::sheet(target)
+            .map_or(0, |s| i32::from(s.shield_remaining))
+            .saturating_sub(i32::from(blow.shield_drain))
+            .max(0);
+        cmd::log_shield(id, target, i32::from(blow.shield_drain), remaining);
+    }
+
+    if landed && is_ineffective {
+        cmd::log_status(id, target, cmd::log_key::INEFFECTIVE, [0; 6]);
+    }
+
+    // Critical Strike / Sniper Shot 6.0 s Stun Fortitude save (on first
+    // main-hand landed hit, not only crits!).
+    if landed
+        && blow.flags & blow_bits::STUN != 0
+        && let (Some(att_sheet), Some(tgt_sheet)) = (host::sheet(id), host::sheet(target))
+    {
+        let is_ranged = round_feat.is_some_and(|f| f.ranged);
+        if let Some(save) = d20::roll_crit_stun_save(
+            &att_sheet,
+            target,
+            &tgt_sheet,
+            is_ranged,
+            cx.crit_stun_dc_base,
+        ) {
+            cmd::log_save(
+                id,
+                target,
+                cmd::log_key::SAVE_STUN,
+                save.d20,
+                save.bonus,
+                save.dc,
+                save.saved,
+            );
+            if save.saved {
+                cmd::feedback(target, feedback_kind::SAVED, 0);
+            } else {
+                cmd::stun(target, STUN_MS);
+            }
+        }
+    }
+
+    // TSL Power Attack / Power Blast Knockback Fortitude save (on first
+    // main-hand critical hit).
+    if landed
+        && blow.flags & blow_bits::KNOCKBACK != 0
+        && let (Some(att_sheet), Some(tgt_sheet)) = (host::sheet(id), host::sheet(target))
+    {
+        let is_ranged = round_feat.is_some_and(|f| f.ranged);
+        if let Some(save) = d20::roll_power_knockback_save(&att_sheet, &tgt_sheet, is_ranged) {
+            cmd::log_save(
+                id,
+                target,
+                cmd::log_key::SAVE_KNOCKBACK,
+                save.d20,
+                save.bonus,
+                save.dc,
+                save.saved,
+            );
+            if save.saved {
+                cmd::feedback(target, feedback_kind::SAVED, 0);
+            } else {
+                cmd::knockdown(target, KNOCKDOWN_MS);
+            }
+        }
+    }
+    landed && is_ineffective
+}
+
+/// The damage that a reflected blaster bolt deals to its shooter `id`, and
+/// what it drains from the shooter's energy shield. The shooter's
+/// immunities, shield, toughness and resistances apply, and the difficulty
+/// scales the damage when the shooter is a party member.
+fn reflected_hit(cx: &Cx, id: u32, me: &SimActorSummary, blow: &Blow) -> (i32, u16) {
+    let Some(sheet) = host::sheet(id) else {
+        return (0, 0);
+    };
+    let shooter = Side {
+        id,
+        summary: me,
+        sheet: &sheet,
+    };
+    let mut mitigation = Mitigation::of(&shooter, cx.game, damage_pct(cx, me));
+    let (damage, drain) = mitigation.apply(i32::from(blow.damage), blow.damage_type);
+    (
+        mitigation.scaled(damage).min(crate::rules().max_blow),
+        drain.clamp(0, i32::from(u16::MAX)) as u16,
+    )
+}
+
+/// The difficulty's damage multiplier, in percent, for damage that `who`
+/// takes: the party's or the enemies'.
+fn damage_pct(cx: &Cx, who: &SimActorSummary) -> u16 {
+    if who.actor_flags & actor_flags::IN_PARTY != 0 {
+        cx.party_pct
+    } else {
+        cx.enemy_pct
+    }
+}
+
+/// Whether the character has at most 25% of its vitality left and is still
+/// standing (autopause trigger 7, Party Member Injured).
+pub fn injured(summary: &SimActorSummary) -> bool {
+    summary.max_hp > 0 && summary.hp > 0 && i64::from(summary.hp) * 4 <= i64::from(summary.max_hp)
+}
+
+/// Ends the round that began at `round_start_ms`. The character's next
+/// round may begin 3 seconds after this one began.
+fn end_round(
+    cx: &Cx,
+    id: u32,
+    side: u16,
+    me: &SimActorSummary,
+    st: &mut ActorState,
+    pause: &mut Pending,
+) {
+    let player = side & combatant_flags::PLAYER_CONTROLLED != 0;
+    st.set(flags::IN_ROUND, false);
+    st.set(flags::FREE_ITEM_USED, false);
+    st.blows_len = 0;
+    st.round_feat = 0;
+    st.rounds = st.rounds.wrapping_add(1);
+    st.next_round_ms = st.round_start_ms + crate::rules().round_ms;
+    if st.has(flags::FROM_SCRIPT) {
+        // An attack from the script goes on until its target falls. Every
+        // other action from the script lasts one round.
+        let target_down = host::summary(st.round_target).is_none_or(|s| s.life != 0);
+        if st.round_kind != kind::ATTACK || target_down {
+            ai_bridge::completed(id, st.round_kind, st.round_target);
+            st.set(flags::FROM_SCRIPT, false);
+        }
+    }
+    let party = side & combatant_flags::PARTY != 0;
+    if !player && !(party && st.has_player_queue()) {
+        ai_bridge::end_round(id);
+    }
+    // Trigger 3: End of Combat Round (also works in arena/non-module levels).
+    let in_fight = cx.in_combat || me.combat_until_ms > cx.now;
+    if player && party && in_fight && cx.triggers.round_end {
+        pause.raise(autopause::ROUND_END);
+    }
+}
+
+/// Whether `target` is a living foe of `id`.
+fn living_foe(id: u32, target: u32) -> bool {
+    target != NO_ID
+        && target != id
+        && host::summary(target).is_some_and(|s| s.life == 0)
+        && host::relation(id, target) == relation::HOSTILE
+}
+
+/// Whether `target` is a party member in the player restrict mode (the
+/// envirosuit on K1's Manaan sea floor, the space suit on the Leviathan and
+/// TSL's Peragus asteroid walk). KOTOR's generic AI (`k_ai_master`) reads
+/// `GetPlayerRestrictMode` and leaves the party alone then: a Firaxa shark
+/// walks its waypoints past the suited player. Only an attack that a
+/// creature's own script orders still goes on.
+fn suited(target: u32) -> bool {
+    target != NO_ID
+        && host::summary(target).is_some_and(|s| s.actor_flags & actor_flags::RESTRICTED != 0)
+}
+
+/// The action the round runs: the front of the queue, then the action of
+/// the character's script, then another attack on its target.
+fn next_action(
+    cx: &Cx,
+    id: u32,
+    side: u16,
+    me: &SimActorSummary,
+    others: &[(u32, u16)],
+    st: &mut ActorState,
+) -> Option<Slot> {
+    if let Some(slot) = st.front() {
+        return Some(slot);
+    }
+    let player = side & combatant_flags::PLAYER_CONTROLLED != 0;
+    let party = side & combatant_flags::PARTY != 0;
+    if !player && let Some(slot) = ai_bridge::script_action(id) {
+        st.push(slot);
+        return Some(slot);
+    }
+    // In Solo mode or Stationary AI style (`NPC_AISTYLE_PARTY_STATIONARY = 12`),
+    // unmanned companions hold position and do not auto-aggro or chase foes.
+    if party && !player {
+        let solo = me.actor_flags & actor_flags::SOLO != 0;
+        let stationary = me.npc_ai_style == 12;
+        if solo || stationary {
+            if st.target != NO_ID {
+                st.target = NO_ID;
+                cmd::set_target(id, NO_ID);
+            }
+            return None;
+        }
+    }
+    let keeps_attacking = st.has(flags::AUTO_ATTACK) && (cx.auto_requeue || !player);
+    if !keeps_attacking && player {
+        if st.target != NO_ID && !living_foe(id, st.target) {
+            st.target = NO_ID;
+            st.set(flags::TARGET_ALIVE, false);
+            cmd::set_target(id, NO_ID);
+        }
+        return None;
+    }
+    if !living_foe(id, st.target) || suited(st.target) {
+        // The Target Defeated pause for the old target came from `step` on
+        // the tick it fell. A Force Jump toward it does not carry over to
+        // the new target, and a new target gets a fresh Force Jump attempt.
+        let reach = crate::rules().sighted_cm;
+        st.target = ai_bridge::nearest_foe(id, side, others, reach)
+            .filter(|&foe| !suited(foe))
+            .unwrap_or(NO_ID);
+        st.set(flags::FORCE_JUMP_PENDING | flags::FORCE_JUMP_TRIED, false);
+        if st.target == NO_ID {
+            st.set(flags::TARGET_ALIVE, false);
+            if me.target_id != NO_ID {
+                cmd::set_target(id, NO_ID);
+            }
+            return None;
+        }
+        st.set(flags::AUTO_ATTACK | flags::TARGET_ALIVE, true);
+    }
+    let slot = Slot {
+        flags: slot_flags::AUTO,
+        ..Slot::attack(st.target)
+    };
+    st.push(slot);
+    Some(slot)
+}
+
+fn start_round(
+    cx: &Cx,
+    id: u32,
+    side: u16,
+    me: &SimActorSummary,
+    others: &[(u32, u16)],
+    st: &mut ActorState,
+) {
+    let Some(slot) = next_action(cx, id, side, me, others, st) else {
+        return;
+    };
+    match slot.kind {
+        kind::ATTACK | kind::FEAT => attack_round(cx, id, side, me, slot, st),
+        kind::POWER => {
+            // If this power targets another actor (e.g. Force Choke / Push /
+            // Lightning on an enemy), verify the target is still alive before
+            // casting so queued powers never fire onto dead corpses after combat.
+            // Revitalize (TSL rows 173..=175) may target a downed (`life == 2`) ally.
+            let target = slot.target;
+            let is_revitalize = matches!(slot.row, 173..=175);
+            if target != NO_ID && target != id {
+                let target_valid = host::summary(target)
+                    .is_some_and(|s| s.life == 0 || (is_revitalize && s.life == 2));
+                if !target_valid {
+                    st.pop();
+                    if slot.flags & slot_flags::SCRIPT != 0 {
+                        ai_bridge::failed(id, slot.kind, slot.target);
+                    }
+                    if target == st.target {
+                        st.target = NO_ID;
+                        cmd::set_target(id, NO_ID);
+                    }
+                    return;
+                }
+                // Walk into medium Force range (<= 20 m) and clear LOS before
+                // casting an offensive power on a living hostile.
+                if host::relation(id, target) == relation::HOSTILE {
+                    let dist_cm = host::distance_cm(id, target).unwrap_or(i32::MAX);
+                    let has_los = host::los(id, target);
+                    if dist_cm > 1950 || !has_los {
+                        if !st.has(flags::NAV) {
+                            cmd::combat_until(id, cx.now + crate::rules().combat_hold_ms);
+                            cmd::chase(id, target, 14.0);
+                            st.start_nav();
+                        }
+                        return;
+                    }
+                    if st.has(flags::NAV) {
+                        cmd::stop(id);
+                        st.set(flags::NAV | flags::MOVED, false);
+                    }
+                }
+            }
+            st.pop();
+            cmd::cast(id, target, slot.point_m(), slot.row);
+            // Casting a friendly/self buff out of combat (e.g. Burst of Speed,
+            // Heal, Force Aura) must not enter combat or raise DISENGAGE, but
+            // still respects a brief 1-round cooldown to prevent tick-spam.
+            let enter_combat = cx.in_combat || living_foe(id, target);
+            if enter_combat {
+                begin(cx, id, target, kind::POWER, slot, st);
+            } else {
+                st.next_round_ms = cx.now + crate::rules().stagger_ms;
+            }
+        }
+        kind::ITEM if slot.flags & slot_flags::FREE == 0 => {
+            let target = if slot.target == NO_ID {
+                id
+            } else {
+                slot.target
+            };
+            // Never throw a queued offensive grenade at a dead corpse.
+            if target != id && host::summary(target).is_none_or(|s| s.life != 0) {
+                st.pop();
+                if target == st.target {
+                    st.target = NO_ID;
+                    cmd::set_target(id, NO_ID);
+                }
+                return;
+            }
+            st.pop();
+            let item_kind = slot.row as u8;
+            if let Some(item) = host::find_consumable(id, item_kind, slot.item_id) {
+                if item_kind == mod_abi::sim_v7::consumable_kind::MINE {
+                    cmd::lay_mine(id, item.item_id, me.pos_m);
+                } else {
+                    cmd::use_item(id, target, item.item_id, item.spell_row);
+                }
+                // Using a self-item out of combat (Medpac, Stim, Shield, Mine) must
+                // not enter combat or raise DISENGAGE.
+                let enter_combat = cx.in_combat || living_foe(id, target);
+                if enter_combat {
+                    begin(cx, id, NO_ID, kind::ITEM, slot, st);
+                } else {
+                    st.next_round_ms = cx.now + crate::rules().stagger_ms;
+                }
+            } else {
+                cmd::log_status(
+                    id,
+                    target,
+                    cmd::log_key::ITEM_MISSING,
+                    [slot.item_id as i32, i32::from(slot.row), 0, 0, 0, 0],
+                );
+            }
+        }
+        kind::SWAP => {
+            st.pop();
+            cmd::swap_weapons(id);
+            if cx.in_combat || me.combat_until_ms > cx.now {
+                st.next_round_ms = cx.now + crate::rules().stagger_ms;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Starts a round of the action `slot` at the current time.
+fn begin(cx: &Cx, id: u32, target: u32, round_kind: u8, slot: Slot, st: &mut ActorState) {
+    st.set(flags::IN_ROUND, true);
+    st.set(flags::FROM_SCRIPT, slot.flags & slot_flags::SCRIPT != 0);
+    st.round_conversations = cx.conversations as u16;
+    st.round_start_ms = cx.now;
+    st.round_target = target;
+    st.round_kind = round_kind;
+    st.blows_len = 0;
+    if matches!(round_kind, kind::POWER | kind::ITEM) {
+        st.blows[0].due_ms = slot.row;
+    }
+    cmd::combat_until(id, cx.now + crate::rules().combat_hold_ms);
+}
+
+/// A round of weapon attacks, with or without an active feat.
+fn attack_round(
+    cx: &Cx,
+    id: u32,
+    side: u16,
+    me: &SimActorSummary,
+    slot: Slot,
+    st: &mut ActorState,
+) {
+    let target = if slot.target == NO_ID {
+        st.target
+    } else {
+        slot.target
+    };
+    if !living_foe(id, target) {
+        st.pop();
+        if slot.flags & slot_flags::SCRIPT != 0 {
+            ai_bridge::failed(id, slot.kind, slot.target);
+        }
+        if target == st.target {
+            st.target = NO_ID;
+            cmd::set_target(id, NO_ID);
+        }
+        st.set(flags::FORCE_JUMP_PENDING, false);
+        return;
+    }
+    let (Some(foe), Some(my_sheet), Some(foe_sheet)) =
+        (host::summary(target), host::sheet(id), host::sheet(target))
+    else {
+        return;
+    };
+    // Out of reach or out of sight: Force Jump if eligible (`10..=25 m` LOS,
+    // regular ActionAttack, lightsaber, Force Jump feat), otherwise run to
+    // the target first.
+    let dist_cm = host::distance_cm(id, target).unwrap_or(i32::MAX);
+    let reach_cm = (me.main_range_m * 100.0) as i32 + 25;
+    let has_los = host::los(id, target);
+    if dist_cm > reach_cm || !has_los {
+        if !st.has(flags::NAV) {
+            let can_leap = slot.kind == kind::ATTACK
+                && !st.has(flags::FORCE_JUMP_TRIED)
+                && has_los
+                && (1000..=2500).contains(&dist_cm)
+                && d20::wields_lightsaber(&my_sheet)
+                && d20::has_force_jump(id);
+            if can_leap {
+                st.set(flags::FORCE_JUMP_TRIED, true);
+            }
+            if can_leap && cmd::force_leap(id, target, 25.0) == 0 {
+                st.set(flags::FORCE_JUMP_PENDING, true);
+                st.start_nav();
+            } else {
+                // Draw/ignite weapons while closing distance on a hostile target.
+                cmd::combat_until(id, cx.now + crate::rules().combat_hold_ms);
+                // A target out of sight is walked toward until the
+                // character sees it, and the round then stops the walk. A
+                // chase that ended at the weapon's reach would end at once
+                // for a blaster, whose reach is longer than the distance,
+                // and the character would stand still forever.
+                let range = if has_los {
+                    (me.main_range_m * 0.9).max(0.5)
+                } else {
+                    OUT_OF_SIGHT_CHASE_M
+                };
+                cmd::chase(id, target, range);
+                st.start_nav();
+            }
+        }
+        return;
+    }
+    if st.has(flags::NAV) {
+        cmd::stop(id);
+        st.set(flags::NAV | flags::MOVED, false);
+    }
+    // The melee stagger: the second fighter of a duel starts 1.5 seconds
+    // after the first.
+    let melee = !d20::wields_ranged(&my_sheet) && !d20::wields_ranged(&foe_sheet);
+    if melee && let Some(other) = ActorState::load(target) {
+        let start = other.round_start_ms + crate::rules().stagger_ms;
+        let dueling = other.has(flags::IN_ROUND) && other.round_target == id;
+        if dueling && other.round_start_ms <= cx.now && cx.now < start {
+            st.next_round_ms = start;
+            return;
+        }
+    }
+    st.pop();
+    let feat = (slot.kind == kind::FEAT)
+        .then(|| feats::feat_of(slot.row))
+        .flatten()
+        .filter(|feat| {
+            feat.ranged == d20::wields_ranged(&my_sheet) && host::has_feat(id, slot.row)
+        });
+    let force_jump_rank = if st.has(flags::FORCE_JUMP_PENDING)
+        && slot.kind == kind::ATTACK
+        && d20::wields_lightsaber(&my_sheet)
+    {
+        st.set(flags::FORCE_JUMP_PENDING, false);
+        feats::force_jump_rank(id)
+    } else {
+        st.set(flags::FORCE_JUMP_PENDING, false);
+        0
+    };
+    let att = Side {
+        id,
+        summary: me,
+        sheet: &my_sheet,
+    };
+    let def = Side {
+        id: target,
+        summary: &foe,
+        sheet: &foe_sheet,
+    };
+    let feat_row = if feat.is_some() {
+        slot.row
+    } else if force_jump_rank > 0 {
+        feats::rows::FORCE_JUMP[usize::from(force_jump_rank.min(3) - 1)]
+    } else {
+        u16::MAX
+    };
+    let input = RoundInput {
+        game: cx.game,
+        feat,
+        dist_cm,
+        apr_cap: crate::rules().apr_cap[usize::from(cx.game.min(1))],
+        difficulty: cx.difficulty,
+        force_jump_rank,
+        first_hit_ms: 0,
+    };
+    let mut mitigation = Mitigation::of(&def, cx.game, damage_pct(cx, &foe));
+    let mut round = d20::roll_round(&att, &def, &input, &mut mitigation);
+    let (answer_kind, answer_flag) = match round.blows[0].outcome {
+        outcome::HIT | outcome::CRITICAL | outcome::AUTOMATIC => (2, exchange_flags::ANSWER_HURT),
+        outcome::DEFLECTED => (0, exchange_flags::ANSWER_GUARD),
+        _ if melee => (0, exchange_flags::ANSWER_GUARD),
+        _ => (1, 0),
+    };
+    let anim = host::round_anim(id, target, feat_row, answer_kind, (st.rounds & 0xFF) as u8);
+    if let Some(a) = anim {
+        round.retime(a.hit_ms);
+    }
+
+    begin(cx, id, target, slot.kind, slot, st);
+    st.round_feat = feats::encode_feat(feat);
+    st.blows[..round.len].copy_from_slice(&round.blows[..round.len]);
+    st.blows_len = round.len.min(MOST_BLOWS) as u8;
+    if st.engaged_with != target {
+        st.set(flags::INEFFECTIVE_SEEN, false);
+    }
+    st.engaged_with = target;
+    st.target = target;
+    st.set(flags::TARGET_ALIVE, true);
+    if side & combatant_flags::PARTY != 0 {
+        st.set(flags::AUTO_ATTACK, true);
+    }
+    if me.target_id != target {
+        cmd::set_target(id, target);
+    }
+    cmd::combat_until(target, cx.now + crate::rules().combat_hold_ms);
+    if round.mods.defense != 0 {
+        let def_ms = if feat.is_some_and(|f| f.family == feats::Family::Critical) {
+            crate::rules().special_attack_defense_ms
+        } else {
+            crate::rules().round_ms
+        };
+        cmd::defense_penalty(id, round.mods.defense as i16, def_ms);
+    }
+    let first_hit = round.blows[0].due_ms;
+    let bolt = if d20::wields_ranged(&my_sheet) {
+        exchange_flags::RANGED_BOLT
+    } else {
+        0
+    };
+    let (swing, answer) = anim.map_or((u16::MAX, u16::MAX), |a| (a.swing_row, a.answer_row));
+    cmd::exchange(id, target, swing, answer, first_hit, bolt | answer_flag);
+}

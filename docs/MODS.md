@@ -182,12 +182,138 @@ Each key has a player-facing `name`, an optional `default_key` (such as
   action hooks read only their own mod's bits, shifted down to bit 0.
 - `cast`: casts the power whose `spells.2da` label is named by `power`,
   using the same path as an action bar slot.
-- `action`: sends `Action::Mod` with an integer `tag` (and optional
-  `during_pause = true` to pass a tactical break; default `false`). A WASM
-  mod handles it in `kjk_on_action`.
+- `action`: sends `Action::Mod` with an integer `tag`. A WASM mod handles
+  it in `kjk_on_action`.
+
+An `action` key can say what happens when the player presses it while the
+game is paused. A mod with `engine_api = "0.3"` sets `pause_policy` to one
+of three values:
+
+- `"buffer"` is the default. The host keeps the action and runs it when the
+  game resumes.
+- `"run_zero_dt"` runs the action at once, in a step in which no time
+  passes. The game stays paused after that step.
+- `"resume"` ends the pause and runs the action in the next step. Any
+  player can end any pause.
+
+Older mods write `during_pause = true` instead, which means the same as
+`pause_policy = "run_zero_dt"`. A key cannot set both.
 
 Bindings are stored in `settings.json` as `modkey.<mod>.<input>` and appear
 in the Controls screen under each mod's name.
+
+## Replacing combat (`[sim]`)
+
+A mod with `engine_api = "0.3"` can take over parts of the simulation. It
+sets `sim_replace = true` under `[capabilities]` and lists what it replaces
+in a `[sim]` table:
+
+```toml
+[capabilities]
+sim_replace = true
+
+[sim]
+replaces = ["combat.action", "decide.combat_ai"]
+locomotion_mode = "ground_nav"
+switchable = true
+mode_title = "Tactical combat"
+```
+
+- `replaces` lists one or both of two parts of the game.
+  `"combat.action"` turns off the game's own blaster fire, lightsaber
+  swings, strikes, grapples and blaster bolts. `"decide.combat_ai"` stops
+  the game's AI from picking targets and chasing them in combat. The rest
+  of the AI, such as walking and talking, still runs.
+- `locomotion_mode` is `"ja_default"` (the default) or `"ground_nav"`. In
+  `"ground_nav"`, characters cannot jump, and the attack, block, kick, grab
+  and feat buttons do nothing.
+- `switchable` is `false` by default. A switchable mod starts turned off.
+  The first player can turn it on and off during play, also while the game
+  is paused. Turning it on or off keeps every character's health, Force
+  points, items and place. When the mod replaces `"combat.action"`,
+  turning it on or off also removes every blaster bolt in flight and stops
+  every swing, grapple and lightsaber throw. That way the game's combat
+  never finishes an attack that the mod's combat started, and the other
+  way round.
+- `mode_title` is an optional name for the mode.
+
+Two mods cannot replace the same part at once. The game refuses a profile
+in which two mods replace the same part, unless both mods are switchable.
+When both are switchable, turning one on turns the other off. `kjk mod
+check` reports the same conflicts.
+
+Only the host's player can turn a switchable mode on or off. The host's
+player can do it while the game is paused. The switch then happens in a
+step in which no time passes, and the game stays paused.
+
+`docs/WASM.md`, section "Engine API 0.3", describes the hooks such a mod's
+module offers, the commands it may send, and the commands that may run
+while the game is paused.
+
+## Character animation (`[presentation]`)
+
+A mod with `engine_api = "0.3"` can choose how the game animates
+characters:
+
+```toml
+[presentation]
+anim_driver = "odyssey_native"
+```
+
+- `"ja_hybrid"` is the default. The game draws each character on Jedi
+  Academy's skeleton, with KOTOR's walk and run and the scripts'
+  animations on top.
+- `"odyssey_native"` plays KOTOR's own animations on KOTOR's own models,
+  such as `s_male02` and `s_female02`. This driver needs no Jedi Academy
+  files. A profile with such a mod starts without Jedi Academy installed,
+  and the game then uses stand-in lightsaber blades and no Jedi Academy
+  effects.
+
+When the driver changes during play, each character's pose fades from the
+old animation to the new one over 0.15 seconds. Characters that stand
+still fade as well as characters that move.
+
+## Mod settings (`[settings.<key>]`)
+
+A mod can declare settings that the player changes in the game's Options:
+
+```toml
+[settings.bleed_ticks]
+kind = "int"
+default = 3
+label = "Bleed ticks"
+description = "How many times Force Bleed hurts its target."
+sim_relevant = true
+```
+
+- `kind` is `"bool"`, `"int"`, `"float"`, `"string"` or `"choice"`. A
+  `"choice"` setting lists its values in `choices`, at most 64 of them.
+- `default` is the value the setting has until the player changes it. A
+  string default or a choice may be at most 256 bytes long.
+- `label` is the setting's name in Options, and `description` is the help
+  text under it. The older names `type`, `name` and `help` mean the same
+  as `kind`, `label` and `description`.
+- `sim_relevant = true` marks a setting that changes the simulation. Its
+  default is part of the profile's digest, so two co-op players whose
+  copies of the mod have different defaults cannot play together. A
+  setting without it changes only what the player sees.
+
+A mod may declare at most 64 settings. Each mod with settings gets a
+heading and one row per setting on the Combat Mode page of Options. The
+player's choice is stored in the player's settings as
+`modset.<mod id>.<key>`. A sim module reads a setting with the import
+`read_mod_setting` (`docs/WASM.md`).
+
+## Co-op pauses
+
+In a co-op game, any player can pause the game, and any player can resume
+any pause.
+
+While the game is paused, any player can still change equipment, swap
+weapon sets and set a companion's AI style. The host's player can also
+change the party leader, turn solo mode on or off, and turn a switchable
+`[sim]` mode on or off. These changes happen in steps in which no time
+passes.
 
 ## Mod components (`[components.<id>]`)
 

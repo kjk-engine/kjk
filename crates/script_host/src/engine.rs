@@ -230,4 +230,30 @@ fn register_cold_cx_api(engine: &mut Engine) {
     engine.register_fn("service_has", bridge::host_service_has);
     engine.register_fn("service_call", bridge::host_service_call);
     engine.register_fn("record_get", bridge::host_record_get);
+
+    // Sim ABI v7 deterministic read queries + validated SimCmd helpers.
+    engine.register_fn(
+        "list_active_combatants",
+        bridge::host_list_active_combatants,
+    );
+    engine.register_fn("read_actor_summary", bridge::host_read_actor_summary);
+    engine.register_fn("read_combat_sheet", bridge::host_read_combat_sheet);
+    engine.register_fn("has_feat", bridge::host_has_feat);
+    engine.register_fn("has_power", bridge::host_has_power);
+    engine.register_fn("check_relation", bridge::host_check_relation);
+    engine.register_fn("has_los", bridge::host_has_los);
+    engine.register_fn("distance_m", bridge::host_distance_m);
+    engine.register_fn(
+        "read_script_queue_head",
+        bridge::host_read_script_queue_head,
+    );
+    engine.register_fn("read_mod_setting", bridge::host_read_mod_setting);
+    engine.register_fn("request_pause", bridge::host_request_pause);
+    engine.register_fn("emit_combat_log", bridge::host_emit_combat_log);
+    engine.register_fn(
+        "emit_floating_feedback",
+        bridge::host_emit_floating_feedback,
+    );
+    engine.register_fn("fire_script_event", bridge::host_fire_script_event);
+    engine.register_fn("set_fighter_target", bridge::host_set_fighter_target);
 }

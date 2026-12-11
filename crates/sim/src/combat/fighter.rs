@@ -182,6 +182,12 @@ pub enum Outcome {
     Refused = 6,
     /// A script's visual effect on it (`Event::visual`): nothing struck.
     Visual = 7,
+    /// The attack roll did not beat the target's defence: nothing struck
+    /// (a `[sim]` mod's pre-resolved blow, PR 5.1).
+    Miss = 8,
+    /// The target dodged or evaded the blow: nothing struck (a `[sim]`
+    /// mod's pre-resolved blow, PR 5.1).
+    Dodged = 9,
 }
 
 /// A script's visual effect (`EffectVisualEffect`, `EffectBeam`): its
@@ -221,6 +227,13 @@ impl Visual {
 }
 
 impl Outcome {
+    /// Whether the blow struck the target: a hit, a critical hit or an
+    /// automatic hit. A parried, deflected, refused, missed or dodged blow,
+    /// and a visual effect, strike nothing.
+    pub fn lands(self) -> bool {
+        matches!(self, Outcome::Hit | Outcome::Critical | Outcome::Automatic)
+    }
+
     fn from_index(index: u8) -> Option<Outcome> {
         Some(match index {
             1 => Outcome::Hit,
@@ -230,6 +243,8 @@ impl Outcome {
             5 => Outcome::Deflected,
             6 => Outcome::Refused,
             7 => Outcome::Visual,
+            8 => Outcome::Miss,
+            9 => Outcome::Dodged,
             _ => return None,
         })
     }
@@ -482,6 +497,11 @@ pub struct Fighter {
     /// The grab it is in, holding or held, while a grapple finisher plays
     /// (`world::grapples`).
     pub grapple: Option<Grapple>,
+    /// The grabber whose finishing hit kills this fighter on the first
+    /// running `HitHurt` stage (`world::grapples::finish`, `modes::transition`
+    /// step 3, `world::harm::hurt`). Carried in snapshots so a pause,
+    /// resync, late join, or rollback never drops the finishing hit.
+    pub finisher: Option<SimId>,
     /// When (sim ms) a script's push last threw it (`EffectForcePushed`,
     /// `EffectForcePushTargeted`: a blast), 0 for never: the view throws
     /// it as a ragdoll from then (`cast::blasted`).
@@ -564,6 +584,11 @@ pub struct Fighter {
     /// Unarmed kick/grab state shared across both Jedi Academy and Advanced
     /// rules (kept off `Duel` so JA rules never touch duel state).
     pub unarmed: Unarmed,
+    /// The main character's level at the moment this creature spawned when
+    /// scaled by KOTOR 2's `autobalance.2da` (`PCLevelAtSpawn`), used for
+    /// enemy weapon damage scaling and kill XP (`0` when unscaled or loaded
+    /// from an older snapshot).
+    pub spawn_player_level: u8,
 }
 
 /// Unarmed kick and grab state carried on `Fighter` so both Jedi Academy and
@@ -745,6 +770,7 @@ impl Fighter {
             swung_at: 0,
             last_attacker: None,
             grapple: None,
+            finisher: None,
             blasted_ms: 0,
             stance_set: 0,
             stance_queued: None,
@@ -775,6 +801,7 @@ impl Fighter {
             hidden: false,
             shield_breaker: false,
             unarmed: Unarmed::default(),
+            spawn_player_level: 0,
         }
     }
 
@@ -808,7 +835,7 @@ impl Fighter {
     /// template of either game's own data has 0 current hit points. The mods
     /// that write 0 use it for corpses laid out as scenery (Mission to
     /// Sleheyron's `dead_cz1`, `dead_bowman` and `deadgamor`).
-    pub fn hurt_as(mut self, hit_points: Option<(i32, i32)>, sheet_flags: u8) -> Fighter {
+    pub fn hurt_as(mut self, hit_points: Option<(i32, i32)>, sheet_flags: u16) -> Fighter {
         if let Some((now, most)) = hit_points {
             if now <= 0 && sheet_flags & (flags::MIN_ONE_HP | flags::IMMORTAL) == 0 {
                 self.hp = 0;
@@ -1024,6 +1051,8 @@ impl Fighter {
         out.u8(u8::from(self.shield_breaker));
         self.unarmed.encode(out);
         Gesture::encode_on(self.gesture.as_ref(), out);
+        write_fixed(out, self.finisher.as_ref(), &SimId(0), encode_id);
+        out.u8(self.spawn_player_level);
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Fighter, DecodeError> {
@@ -1159,6 +1188,16 @@ impl Fighter {
         } else {
             None
         };
+        let finisher = if input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH) {
+            read_fixed(input, &SimId(0), decode_id, "finisher flag")?
+        } else {
+            None
+        };
+        let spawn_player_level = if input.since(crate::since::snapshot::PHASE5_9H_COMBAT_RULES) {
+            input.u8()?
+        } else {
+            0
+        };
         Ok(Fighter {
             hp,
             fp,
@@ -1173,6 +1212,7 @@ impl Fighter {
             swung_at,
             last_attacker,
             grapple,
+            finisher,
             blasted_ms,
             stance_set,
             stance_queued,
@@ -1203,6 +1243,7 @@ impl Fighter {
             hidden,
             shield_breaker,
             unarmed,
+            spawn_player_level,
         })
     }
 }

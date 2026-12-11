@@ -140,6 +140,7 @@ impl Story {
         } = restore;
         let mut world =
             SimWorld::from_snapshot(&snapshot, level.clone()).map_err(|error| error.to_string())?;
+        world.after_save_load();
         world.set_script_state(state);
         for persona in personas {
             world.set_persona(persona);

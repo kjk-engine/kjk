@@ -524,7 +524,7 @@ impl State {
     }
 
     /// What `who` wears: (slot, template, upgrades fitted), by slot.
-    fn worn(&self, who: u32) -> Vec<Worn> {
+    pub(crate) fn worn(&self, who: u32) -> Vec<Worn> {
         let mut worn: Vec<Worn> = self
             .items
             .held_by(who)
@@ -762,6 +762,8 @@ impl State {
             at,
             caught: Vec::new(),
             rolled: Vec::new(),
+            from_item: true,
+            area_effect: None,
         }))
     }
 
@@ -1356,7 +1358,13 @@ impl State {
     }
 
     /// `sheet` dressed anew for what was worn `before` now being `after`.
-    fn redress(&self, catalog: &Catalog, sheet: Sheet, before: &[Worn], after: &[Worn]) -> Sheet {
+    pub(crate) fn redress(
+        &self,
+        catalog: &Catalog,
+        sheet: Sheet,
+        before: &[Worn],
+        after: &[Worn],
+    ) -> Sheet {
         let facts = |worn: &[Worn]| -> Vec<(u8, ItemFacts)> {
             worn.iter()
                 .filter_map(|(slot, template, upgrades, fitted)| {

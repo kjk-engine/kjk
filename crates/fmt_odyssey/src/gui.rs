@@ -172,6 +172,11 @@ pub struct Own {
     pub pulse: Option<bool>,
     /// Data-bus key whose formatted value replaces the control's text (Phase 3.3a).
     pub bind_text: Option<String>,
+    /// Data-bus key whose whole number names a string of the game's own
+    /// `dialog.tlk`, shown as the control's text. A value that is not a
+    /// whole number above 0 leaves the text alone. A mod shows the game's
+    /// words this way without copying them.
+    pub bind_strref: Option<String>,
     /// Data-bus key whose ratio (0..=1) drives a progress bar's fill (Phase 3.3a).
     pub bind_progress: Option<String>,
     /// Data-bus key controlling visibility; falsy or absent hides the control (Phase 3.3a).
@@ -180,6 +185,38 @@ pub struct Own {
     pub bind_color: Option<String>,
     /// Declared sim action input (`"<sim_mod_id>:<input_id>"`) triggered on press (Phase 3.3a).
     pub on_press: Option<String>,
+    /// Data-bus key whose texture name replaces the control's picture (UI Data Bus v2).
+    pub bind_icon: Option<String>,
+    /// Data-bus key whose window position moves the control (UI Data Bus v2).
+    pub bind_pos: Option<String>,
+    /// Data-bus key whose value sets the control's width and height in the
+    /// layout's pixels. The control keeps its middle where it was.
+    pub bind_size: Option<String>,
+    /// Data-bus key whose texture name is the control's arrow. A control
+    /// with this key and `bind_pos` stays inside the HUD's arrow area
+    /// (`LBL_ARROW_MARGIN`), as KOTOR 1 keeps its target reticle there.
+    /// Near the area's sides, or behind the camera, the control shows the
+    /// arrow at the area's edge, turned to point at its position. Without a
+    /// texture under the key, the control hides there instead.
+    pub bind_edge: Option<String>,
+    /// Data-bus key whose truth says that the `bind_pos` position is the
+    /// mirror image of a point behind the camera.
+    pub bind_behind: Option<String>,
+    /// How far the HUD turns the control's picture this frame, in radians
+    /// clockwise. The HUD sets it on an arrow (`bind_edge`). Layout files do
+    /// not set it.
+    pub spin: f32,
+    /// The event a right click on the control sends (UI Data Bus v2).
+    pub on_right_click: Option<String>,
+    /// The event turning the mouse wheel up over the control sends.
+    pub on_wheel_up: Option<String>,
+    /// The event turning the mouse wheel down over the control sends.
+    pub on_wheel_down: Option<String>,
+    /// The control shows even though the HUD hides it by default.
+    pub unhide: bool,
+    /// The control shows only while a switchable combat mode is active.
+    /// An empty name means any mode. A mod id means only that mod's mode.
+    pub when_mode_active: Option<String>,
 }
 
 /// A kjk component by its name, with the options a layout file gives it,

@@ -185,9 +185,77 @@ fn fill(save: &mut Save, ground: &Level) {
         .expect("the kitchen sink has a fighter");
     fighter.stance_set = 1;
     fighter.stance_queued = Some(2);
+    fighter.finisher = Some(crate::SimId(99));
     // The proving ground has no stance sets. A made-up one gives a later
     // build a save that names a set to read.
     save.stances.push(("fixture_set".into(), [7; 32]));
+    // Two switchable `[sim]` mods turned on, at load indices 0 and 2.
+    snapshot.active_sim_modes = vec![0, 2];
+    snapshot.mode_epoch = 3;
+    snapshot.pending_mode_switch = Some(crate::PendingModeSwitch {
+        mod_index: 0,
+        active: false,
+    });
+    if let Some(first_id) = snapshot.entities.first().map(|e| e.id) {
+        snapshot.combat_exchanges.push(crate::CombatExchange {
+            exchange_id: 1,
+            kind: crate::CombatExchangeKind::SaberClash,
+            attacker: first_id,
+            defender: snapshot.entities.get(1).map(|e| e.id),
+            swing_row: 120,
+            answer_row: 121,
+            attacker_grip: crate::WeaponGripStyle::SingleSaber,
+            defender_grip: crate::WeaponGripStyle::SingleSaber,
+            start_tick: snapshot.tick,
+            start_ms: snapshot.time_ms,
+            hit_ms: 450,
+            duration_ms: 1500,
+            flags: 2,
+            bolt_style: 0,
+            bolt_color: 0,
+        });
+        // A `ForceLeap` in the air, started by the mod at load index 2.
+        snapshot.force_leaps.push(crate::ground_nav::ForceLeapArc {
+            actor: first_id,
+            target: snapshot.entities.get(1).map_or(first_id, |e| e.id),
+            start_origin: [1.0, 2.0, 3.0],
+            land_origin: [40.0, 2.0, 3.0],
+            start_ms: snapshot.time_ms,
+            duration_ms: 400,
+            apex_units: 60.0,
+            yaw_deg: 90.0,
+            defender_grip: crate::WeaponGripStyle::Rifle,
+            mod_index: 2,
+        });
+        // An active mod pause reason and world-holding conversation count, and
+        // a companion set to throw grenades (`NPC_AISTYLE_GRENADE_THROWER`).
+        snapshot.mod_pause = Some(crate::snapshot::ModPause {
+            owner_mod: 2,
+            reason_tag: 1,
+        });
+        snapshot.world_conversations = 3;
+        snapshot.ai_styles = vec![(first_id, 4)];
+        snapshot.mod_nav_goals = vec![(
+            first_id,
+            crate::ground_nav::NavGoalEntry {
+                goal: crate::script::actions::Goal {
+                    point: [128.0, -64.0, 0.0],
+                    range: 32.0,
+                    run: true,
+                },
+                target: snapshot.entities.get(1).map(|e| e.id),
+                face_target: true,
+                owner_mod: 2,
+            },
+        )];
+        snapshot.mod_facing_goals = vec![(
+            first_id,
+            crate::ground_nav::FacingGoalEntry {
+                yaw_deg: 45.0,
+                owner_mod: 2,
+            },
+        )];
+    }
     if let Some(first_id) = snapshot.entities.first().map(|e| e.id) {
         snapshot
             .mod_components
@@ -476,10 +544,20 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         waiting: _,
         damage_taken: _,
         cheats: _,
+        combat_exchanges: _,
+        force_leaps: _,
+        mod_pause: _,
+        world_conversations: _,
+        ai_styles: _,
+        mod_nav_goals: _,
+        mod_facing_goals: _,
         shared: _,
         authority: _,
         next_id: _,
         next_cell: _,
+        active_sim_modes: _,
+        mode_epoch: _,
+        pending_mode_switch: _,
         mod_components: _,
         authority_components: _,
         mod_kv: _,
@@ -491,8 +569,8 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, cheats, shared, authority, next_id, next_cell,
-        mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
+        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, shared, authority, next_id, next_cell,
+        active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
     );
     let State {
         numbers: _,

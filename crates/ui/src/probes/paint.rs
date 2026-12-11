@@ -10,7 +10,7 @@ use fmt_odyssey::txi::Txi;
 use super::formats::GRID;
 use super::{Check, check, expect, near};
 use crate::draw::{DrawList, Sizing, TextureId, Textures};
-use crate::paint::{ControlState, Painter, Palette, rows_that_fit};
+use crate::paint::{ControlState, Look, Painter, Palette, rows_that_fit};
 use crate::skin::Source;
 
 /// Every name resolves except those starting `missing`; the font `grid`
@@ -40,6 +40,11 @@ pub(super) struct Fake {
     /// More font names that the test font answers for, which a probe adds
     /// (the console's own font).
     pub(super) fonts: BTreeSet<&'static str>,
+    /// Whether the skin's art is recoloured, as it is over a K1 campaign
+    /// (`Textures::recoloured`). It is not unless a probe sets it.
+    pub(super) recoloured_skin: bool,
+    /// Every texture asked for, with the source it was read from, in order.
+    pub(super) asked: Vec<(Source, String)>,
 }
 
 impl Fake {
@@ -57,6 +62,8 @@ impl Fake {
             scales: (1.0, 1.0),
             texts: BTreeMap::new(),
             fonts: BTreeSet::new(),
+            recoloured_skin: false,
+            asked: Vec::new(),
         }
     }
 
@@ -69,7 +76,8 @@ impl Fake {
 }
 
 impl Textures for Fake {
-    fn texture(&mut self, _: Source, name: &str) -> Option<TextureId> {
+    fn texture(&mut self, source: Source, name: &str) -> Option<TextureId> {
+        self.asked.push((source, name.to_string()));
         if name.starts_with("missing") {
             return None;
         }
@@ -109,6 +117,10 @@ impl Textures for Fake {
         self.scales.1 = sizing.pixel;
         self.font_suffix = sizing.suffix;
         self.text_scale = sizing.scale;
+    }
+
+    fn recoloured(&self, source: Source) -> bool {
+        self.recoloured_skin && source == Source::Skin
     }
 }
 
@@ -201,6 +213,85 @@ pub(super) fn toggle_pictures() -> Vec<Check> {
             )
         })
         .map(|()| "a wordless toggle's picture fills it, a worded one's is a mark".into())
+    })]
+}
+
+/// The target menu's columns in the Classic mode (R22). Over a recoloured
+/// skin, a column that asks for the campaign's own art reads its frame and
+/// its highlight from the campaign, in the art's own colours. A plain
+/// column reads them from the skin. A faded column is drawn at half
+/// opacity and not in grey.
+pub(super) fn target_column_frames() -> Vec<Check> {
+    let mut fake = Fake::new();
+    fake.recoloured_skin = true;
+    let column = Control {
+        border: Some(Border {
+            fill: "lbl_miscroll_f".into(),
+            color: Some([0.2, 0.8, 0.6]),
+            ..Border::default()
+        }),
+        hilight: Some(Border {
+            fill: "lbl_miscroll_hi".into(),
+            color: Some([0.2, 0.8, 0.6]),
+            ..Border::default()
+        }),
+        ..button("BTN_TARGET0", [0, 0, 35, 59], b"")
+    };
+    let mut drawn = |look: Look, focused: bool| {
+        fake.asked.clear();
+        let mut painter = Painter::new(&mut fake, Palette::k1());
+        painter.source = Source::Skin;
+        let mut out = DrawList::default();
+        let state = ControlState {
+            look,
+            focused,
+            ..ControlState::default()
+        };
+        painter.control(&column, &state, &mut out);
+        let first = out.quads.first().map(|quad| (quad.color, quad.grey));
+        (fake.asked.first().cloned(), first)
+    };
+    let own = Look {
+        own_art: true,
+        ..Look::default()
+    };
+    let faded = Look { faded: true, ..own };
+    let campaign = |name: &str| Some((Source::Campaign, name.to_string()));
+    let cases = [
+        (
+            "a plain frame",
+            drawn(Look::default(), false),
+            Some((Source::Skin, "lbl_miscroll_f".to_string())),
+            None,
+        ),
+        (
+            "K1's frame",
+            drawn(own, false),
+            campaign("lbl_miscroll_f"),
+            Some(([1.0; 4], false)),
+        ),
+        (
+            "K1's highlight",
+            drawn(own, true),
+            campaign("lbl_miscroll_hi"),
+            Some(([1.0; 4], false)),
+        ),
+        (
+            "an empty column",
+            drawn(faded, false),
+            campaign("lbl_miscroll_f"),
+            Some(([1.0, 1.0, 1.0, 0.5], false)),
+        ),
+    ];
+    let wrong: Vec<String> = (cases.iter())
+        .filter(|(_, (asked, first), wanted, look)| {
+            asked != wanted || look.is_some_and(|look| *first != Some(look))
+        })
+        .map(|(what, got, _, _)| format!("{what}: {got:?}"))
+        .collect();
+    vec![check("target_column_frames", {
+        expect(&format!("{wrong:?}"), wrong.is_empty())
+            .map(|()| "K1's own frames, and half opacity for an empty column".into())
     })]
 }
 

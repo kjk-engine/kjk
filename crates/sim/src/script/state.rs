@@ -1704,6 +1704,17 @@ fn encode_cast(out: &mut Writer, cast: Option<&Cast>) {
     for id in &cast.caught {
         out.u32(id.0);
     }
+    out.u8(u8::from(cast.from_item));
+    match cast.area_effect {
+        Some(aoe) => {
+            out.u8(1);
+            out.u32(aoe.creator.0);
+            out.u32(aoe.stored_dc as u32);
+            out.u16(aoe.last_power.unwrap_or(u16::MAX));
+            out.u8(aoe.level);
+        }
+        None => out.u8(0),
+    }
 }
 
 fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
@@ -1717,6 +1728,26 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
     let caught = (0..input.u32()?)
         .map(|_| input.u32().map(ObjectId))
         .collect::<Result<_, _>>()?;
+    let (from_item, area_effect) = if input.since(crate::since::save::PHASE5_9G_FORCE_RULES) {
+        let from_item = input.u8()? != 0;
+        let area_effect = if input.u8()? != 0 {
+            let creator = ObjectId(input.u32()?);
+            let stored_dc = input.u32()? as i32;
+            let last_power = Some(input.u16()?).filter(|&r| r != u16::MAX);
+            let level = input.u8()?;
+            Some(super::AreaEffectCast {
+                creator,
+                stored_dc,
+                last_power,
+                level,
+            })
+        } else {
+            None
+        };
+        (from_item, area_effect)
+    } else {
+        (false, None)
+    };
     Ok(Some(Cast {
         caster,
         row,
@@ -1724,6 +1755,8 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
         at,
         caught,
         rolled: Vec::new(),
+        from_item,
+        area_effect,
     }))
 }
 

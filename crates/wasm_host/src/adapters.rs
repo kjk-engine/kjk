@@ -22,13 +22,14 @@ use mod_abi::wasm::{
     component_deltas_offset, most_component_rows, output_offset, parse_notice_trailer,
 };
 use mod_abi::{
-    ActionCtx, AiView, COMP_WRITE_REMOVE, COMP_WRITE_SET, CastCtx, CompHeader, CompWriteHeader,
-    DamageCtx, DamageMod, EffectCmds, LastingView, MAX_MOD_ACTION_PAYLOAD, MotionCtx, MotionOut,
-    MoveActor, MoveMod, StatDelta, StatusEntry, TacticBids,
+    ActionCtx, AiView, COMP_WRITE_REMOVE, COMP_WRITE_SET, CastCtx, CombatStepCtx, CompHeader,
+    CompWriteHeader, DamageCtx, DamageMod, EffectCmds, LastingView, MAX_MOD_ACTION_PAYLOAD,
+    ModeChangeCtx, MotionCtx, MotionOut, MoveActor, MoveMod, StatDelta, StatusEntry, TacticBids,
 };
 use sim_core::hooks::{
-    AiTactic, CompRowRef, CompWrite, ComponentRowMut, ComponentTick, DamageHook, ModAction,
-    MotionHook, PendingModNotice, PowerEffect, SaberMove, StatusEffect,
+    AiTactic, CombatTickHook, CompRowRef, CompWrite, ComponentRowMut, ComponentTick, DamageHook,
+    ModAction, ModeChangeHook, MotionHook, PendingModNotice, PowerEffect, SaberMove, SimV7Host,
+    StatusEffect,
 };
 
 use crate::fault::ModFault;
@@ -355,11 +356,86 @@ adapter!(
     WasmSaberMove,
     hook::SABER_MOVE
 );
-adapter!(
-    /// A `ModAction` that calls `kjk_on_action`.
-    WasmModAction,
-    hook::ACTION
-);
+/// A `ModAction` that calls `kjk_on_action`, also supporting ABI v7 `"kjk_sim"`
+/// queries and `SimCmd`s when invoked through `on_action_v7`.
+pub struct WasmModAction {
+    handle: GuestHandle,
+    mod_index: u32,
+}
+
+impl WasmModAction {
+    pub fn new(handle: &GuestHandle) -> Result<WasmModAction, ModFault> {
+        Self::with_mod_index(handle, 0)
+    }
+
+    pub fn with_mod_index(handle: &GuestHandle, mod_index: u32) -> Result<WasmModAction, ModFault> {
+        let export = HOOK_EXPORTS[hook::ACTION];
+        handle.with(|guest| {
+            if guest.has_hook(export) {
+                Ok(WasmModAction {
+                    handle: handle.clone(),
+                    mod_index,
+                })
+            } else {
+                Err(ModFault::invalid(
+                    guest.mod_id(),
+                    format!("it does not export the hook function `{export}`"),
+                ))
+            }
+        })
+    }
+}
+
+/// A `CombatTickHook` that calls `kjk_combat_tick(ctx_ptr, dt_ms)` under
+/// `COMBAT_TICK_FUEL` (ABI v7).
+pub struct WasmCombatTick {
+    handle: GuestHandle,
+    mod_index: u32,
+}
+
+impl WasmCombatTick {
+    pub fn new(handle: &GuestHandle, mod_index: u32) -> Result<WasmCombatTick, ModFault> {
+        let export = HOOK_EXPORTS[hook::COMBAT_TICK];
+        handle.with(|guest| {
+            if guest.has_hook(export) {
+                Ok(WasmCombatTick {
+                    handle: handle.clone(),
+                    mod_index,
+                })
+            } else {
+                Err(ModFault::invalid(
+                    guest.mod_id(),
+                    format!("it does not export the hook function `{export}`"),
+                ))
+            }
+        })
+    }
+}
+
+/// A `ModeChangeHook` that calls `kjk_on_mode_change(ctx_ptr, is_active)` (ABI v7).
+pub struct WasmModeChange {
+    handle: GuestHandle,
+    mod_index: u32,
+}
+
+impl WasmModeChange {
+    pub fn new(handle: &GuestHandle, mod_index: u32) -> Result<WasmModeChange, ModFault> {
+        let export = HOOK_EXPORTS[hook::ON_MODE_CHANGE];
+        handle.with(|guest| {
+            if guest.has_hook(export) {
+                Ok(WasmModeChange {
+                    handle: handle.clone(),
+                    mod_index,
+                })
+            } else {
+                Err(ModFault::invalid(
+                    guest.mod_id(),
+                    format!("it does not export the hook function `{export}`"),
+                ))
+            }
+        })
+    }
+}
 adapter!(
     /// A `ComponentTick` that calls `kjk_component_tick` in batches fitting
     /// inside `IO_BYTES`.
@@ -621,19 +697,15 @@ impl SaberMove for WasmSaberMove {
     }
 }
 
-impl ModAction for WasmModAction {
-    fn on_action(&self, ctx: &ActionCtx, payload: &[u8], out: &mut EffectCmds) {
-        let mut writes = Vec::new();
-        self.on_action_with_components(ctx, payload, &[], out, &mut writes);
-    }
-
-    fn on_action_with_components(
+impl WasmModAction {
+    fn invoke_action(
         &self,
         ctx: &ActionCtx,
         payload: &[u8],
         comp_rows: &[CompRowRef<'_>],
         out: &mut EffectCmds,
         comp_writes: &mut Vec<CompWrite>,
+        host: Option<&mut dyn SimV7Host>,
     ) {
         const CTX: usize = size_of::<ActionCtx>();
         let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
@@ -644,9 +716,11 @@ impl ModAction for WasmModAction {
         let payload_padded = align4(slice.len());
         let base_in_len = CTX + payload_padded;
         let base_out_len = out.size();
-        let result = self.0.with(|guest| {
+        let mod_index = self.mod_index;
+        let result = self.handle.with(|guest| {
             let v4 = guest.abi_version() >= 4;
             let v5 = guest.abi_version() >= 5;
+            let v7 = guest.abi_version() >= 7;
             let (comp_count, comp_bytes) = if !v5 || comp_rows.is_empty() {
                 (0, 0)
             } else {
@@ -669,47 +743,107 @@ impl ModAction for WasmModAction {
                 0
             };
             let output_len = out_avail.min(base_out_len + trailer_cap).max(base_out_len);
-            guest.call_at(
-                hook::ACTION,
-                in_len,
-                output_len,
-                |input, output| {
-                    ctx.put(&mut input[..CTX]);
-                    input[CTX..CTX + slice.len()].copy_from_slice(slice);
-                    if comp_count > 0 {
-                        write_comp_rows(comp_rows, comp_count, &mut input[base_in_len..]);
-                    }
-                    out.put(&mut output[..base_out_len]);
-                },
-                |output| {
-                    let written = EffectCmds::take(&output[..base_out_len]);
-                    if !written.valid() {
-                        return Err(format!(
-                            "`{}` wrote a list longer than its limit",
-                            HOOK_EXPORTS[hook::ACTION]
-                        ));
-                    }
-                    let (parsed_writes, parsed_notices) = if output.len() > base_out_len {
-                        parse_comp_writes_and_notices(&output[base_out_len..], v5, v4)
-                    } else {
-                        (Vec::new(), Vec::new())
-                    };
-                    Ok((written, parsed_writes, parsed_notices))
-                },
-            )
+            let write_fn = |input: &mut [u8], output: &mut [u8]| {
+                ctx.put(&mut input[..CTX]);
+                input[CTX..CTX + slice.len()].copy_from_slice(slice);
+                if comp_count > 0 {
+                    write_comp_rows(comp_rows, comp_count, &mut input[base_in_len..]);
+                }
+                out.put(&mut output[..base_out_len]);
+            };
+            let read_fn = |output: &[u8]| {
+                let written = EffectCmds::take(&output[..base_out_len]);
+                if !written.valid() {
+                    return Err(format!(
+                        "`{}` wrote a list longer than its limit",
+                        HOOK_EXPORTS[hook::ACTION]
+                    ));
+                }
+                let (parsed_writes, parsed_notices) = if output.len() > base_out_len {
+                    parse_comp_writes_and_notices(&output[base_out_len..], v5, v4)
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                Ok((written, parsed_writes, parsed_notices))
+            };
+            if v7 && let Some(v7_host) = host {
+                guest.call_at_v7(
+                    hook::ACTION,
+                    mod_index,
+                    v7_host,
+                    in_len,
+                    output_len,
+                    write_fn,
+                    read_fn,
+                )
+            } else {
+                guest.call_at(hook::ACTION, in_len, output_len, write_fn, read_fn)
+            }
         });
         match result {
             Ok((written, parsed_writes, parsed_notices)) => {
                 *out = written.settled();
                 comp_writes.extend(parsed_writes);
-                self.0.record_notices(parsed_notices);
+                self.handle.record_notices(parsed_notices);
             }
-            Err(fault) => self.0.report(fault),
+            Err(fault) => self.handle.report(fault),
         }
+    }
+}
+
+impl ModAction for WasmModAction {
+    fn on_action(&self, ctx: &ActionCtx, payload: &[u8], out: &mut EffectCmds) {
+        let mut writes = Vec::new();
+        self.invoke_action(ctx, payload, &[], out, &mut writes, None);
+    }
+
+    fn on_action_with_components(
+        &self,
+        ctx: &ActionCtx,
+        payload: &[u8],
+        comp_rows: &[CompRowRef<'_>],
+        out: &mut EffectCmds,
+        comp_writes: &mut Vec<CompWrite>,
+    ) {
+        self.invoke_action(ctx, payload, comp_rows, out, comp_writes, None);
+    }
+
+    fn on_action_v7(
+        &self,
+        ctx: &ActionCtx,
+        payload: &[u8],
+        comp_rows: &[CompRowRef<'_>],
+        out: &mut EffectCmds,
+        comp_writes: &mut Vec<CompWrite>,
+        host: &mut dyn SimV7Host,
+    ) {
+        self.invoke_action(ctx, payload, comp_rows, out, comp_writes, Some(host));
     }
 
     fn drain_notices(&self, out: &mut Vec<PendingModNotice>) {
-        self.0.drain_notices(out);
+        self.handle.drain_notices(out);
+    }
+}
+
+impl CombatTickHook for WasmCombatTick {
+    fn combat_tick(&self, ctx: &CombatStepCtx, host: &mut dyn SimV7Host) {
+        let result = self
+            .handle
+            .with(|guest| guest.call_combat_tick(self.mod_index, ctx, host));
+        if let Err(fault) = result {
+            self.handle.report(fault);
+        }
+    }
+}
+
+impl ModeChangeHook for WasmModeChange {
+    fn on_mode_change(&self, ctx: &ModeChangeCtx, is_active: bool, host: &mut dyn SimV7Host) {
+        let result = self
+            .handle
+            .with(|guest| guest.call_mode_change(self.mod_index, ctx, is_active, host));
+        if let Err(fault) = result {
+            self.handle.report(fault);
+        }
     }
 }
 

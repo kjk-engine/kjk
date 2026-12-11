@@ -587,6 +587,17 @@ pub fn install(
     if let Some(mut mod_notices) = app.get_resource_mut::<crate::view_mods::IncomingModNotices>() {
         mod_notices.set_epoch(joining.epoch);
     }
+    if let Some(mut logs) = app.get_resource_mut::<crate::message_log::IncomingModCombatLogs>() {
+        logs.0.clear();
+    }
+    if let Some(mut floaties) =
+        app.get_resource_mut::<crate::floaty_view::IncomingModFloatingFeedback>()
+    {
+        floaties.0.clear();
+    }
+    if let Some(mut latch) = app.get_resource_mut::<crate::combat_modes::StealthToggleLatch>() {
+        latch.reset();
+    }
     app.insert_resource(crate::sim_host::AuthoritySnapshot(
         first.current_shared().clone(),
     ));
@@ -745,6 +756,7 @@ pub(crate) fn advance(
             ui_open,
             camera_taken,
             watching,
+            host_rig,
         ),
         mut copies,
     ): (
@@ -759,14 +771,18 @@ pub(crate) fn advance(
             Option<Res<crate::ui_view::UiOpen>>,
             Option<Res<crate::play_view::CameraTaken>>,
             Option<Res<crate::dialogue_view::Watching>>,
+            Option<Res<crate::combat_modes::HostCameraRig>>,
         ),
         Option<ResMut<crate::save_view::Received>>,
     ),
-    (time, waited, frozen, mut talk_again): (
+    (time, waited, frozen, mut talk_again, mut mod_logs, mut mod_floaties, mut stealth_latch): (
         Res<Time<Real>>,
         Option<ResMut<crate::sim_host::Waited>>,
         Option<ResMut<crate::sim_host::Frozen>>,
         Option<ResMut<crate::dialogue_view::SendTalkOptions>>,
+        Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
+        Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
+        Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
     ),
 ) {
     let joined = &mut *joined;
@@ -850,6 +866,34 @@ pub(crate) fn advance(
                 epoch,
                 notices,
             } => {
+                let at_ms = own.presented.current().time_ms;
+                for notice in &notices {
+                    match notice.tag {
+                        sim::hooks::MOD_NOTICE_TAG_COMBAT_LOG => {
+                            if let Some(entry) = crate::message_log::decode_mod_combat_log_notice(
+                                notice.mod_index,
+                                at_ms,
+                                &notice.payload,
+                            ) && let Some(logs) = mod_logs.as_deref_mut()
+                            {
+                                logs.0.push(entry);
+                            }
+                        }
+                        sim::hooks::MOD_NOTICE_TAG_FLOATING_FEEDBACK => {
+                            if let Some(entry) =
+                                crate::floaty_view::decode_mod_floating_feedback_notice(
+                                    notice.mod_index,
+                                    at_ms,
+                                    &notice.payload,
+                                )
+                                && let Some(floaties) = mod_floaties.as_deref_mut()
+                            {
+                                floaties.0.push(entry);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some(mod_notices) = mod_notices.as_deref_mut() {
                     mod_notices.push_batch(crate::view_mods::ModNoticeBatch {
                         tick,
@@ -1039,17 +1083,29 @@ pub(crate) fn advance(
     if is_steer_protected && let Some(steer) = mod_look_steer.as_deref_mut() {
         steer.0 = None;
     }
+    let rig_yaw =
+        (!autopilot_active && !is_steer_protected && matches!(joined.driver, Driver::Player(None)))
+            .then(|| host_rig.as_deref().and_then(|rig| rig.yaw_deg()))
+            .flatten();
     let mod_steer = mod_look_steer.as_deref().and_then(|s| s.0);
-    let suppress_look = matches!(joined.driver, Driver::Player(None))
-        && !autopilot_active
-        && !is_steer_protected
-        && mod_steer
-            .is_some_and(|s| (s.flags & mod_abi::view::look_steer_flags::SUPPRESS_LOOK) != 0);
+    let suppress_look = rig_yaw.is_some()
+        || (matches!(joined.driver, Driver::Player(None))
+            && !autopilot_active
+            && !is_steer_protected
+            && mod_steer
+                .is_some_and(|s| (s.flags & mod_abi::view::look_steer_flags::SUPPRESS_LOOK) != 0));
     if let (Some(degrees), Driver::Player(None)) = (turn, &joined.driver)
         && !suppress_look
     {
         let held = crate::sim_host::held_pitch(own.presented.current(), joined.joining.seat);
         joined.look.turn(degrees, held);
+    }
+    if let Some(rig_yaw) = rig_yaw {
+        crate::sim_host::sync_look_to_rig(
+            &mut joined.look,
+            rig_yaw,
+            crate::sim_host::view_offset_deg(own.presented.current(), joined.joining.seat),
+        );
     }
     if matches!(joined.driver, Driver::Player(None)) {
         crate::sim_host::steer_look(
@@ -1092,10 +1148,15 @@ pub(crate) fn advance(
             command
         }
         (_, Some(actions), _) => {
-            player_command(actions, joined.look, (&joined.controls, &bar), || {
+            let mut cmd = player_command(actions, joined.look, (&joined.controls, &bar), || {
                 let seat = joined.joining.seat;
                 crate::sim_host::InHand::of(own.presented.current(), &swap.level, seat)
-            })
+            });
+            if let Some(latch) = stealth_latch.as_deref_mut() {
+                let paused = own.presented.current().paused_by.is_some();
+                latch.apply_to_command(&mut cmd.buttons, paused);
+            }
+            cmd
         }
         _ => sim::Command::default(),
     };

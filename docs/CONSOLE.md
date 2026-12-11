@@ -245,6 +245,12 @@ Wait for a duration (2s, 500ms), frame count (30f), or state (world, loading, lo
 
 Available: --cmds scripts only. Example: `wait world`
 
+### `await WORDS`
+
+Wait until a DumpFacts JSON pointer matches OP VALUE (optional timeout, default 30s).
+
+Available: --cmds scripts only. Example: `await /rtwp/round/in_combat == true 10s`
+
 ### `screenshot [NAME]`
 
 Save the next settled frame as NAME.png in the run folder.
@@ -334,3 +340,9 @@ Available: anywhere. Example: `ui open inventory`
 Play a visualeffects.2da row on a tagged creature for a duration, with an optional beam source tag.
 
 Available: in-game. Example: `vfx 2007 end_trask 9`
+
+### `rtwp [SUB] [STATE]`
+
+Toggle or configure the Classic KOTOR RTwP diagnostic overlay (`rtwp debug [on|off]`).
+
+Available: anywhere. Example: `rtwp debug on`

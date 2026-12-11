@@ -1,0 +1,18 @@
+# Co-op breaks can end by a ready vote, and a player can set a party
+# member's AI style on the Character Sheet (PR 5.7a). In the classic mode a
+# player can also pick Bash on a locked door or container (PR 5.7). The
+# Classic mod's combat step now tells the mod how many conversations have
+# started and whether a door was used, and a mod can ask whether one
+# character has seen another (the `has_seen` import). Neither changes the
+# hash of a run without mods. Under the default
+# unpause rule a break ends as before: the caller's or the host's Resume ends
+# it. The new snapshot fields are left out of `Snapshot::first_party_hash()`,
+# so unmodded replay equivalence stays bit-exact.
+sim = "a break can end by a ready vote of every seat held, or by the host forcing it; a player can set a party member's AI style; in the classic mode a player can pick Bash on a locked door or container; a defender that walks or runs gets no guard or hurt clip from a mod's combat exchange; a switch between the two combat modes ends a roll and puts the legs and torso in the stand; a fighter in a scene uses the talent that its own combat script picks; in the classic mode a scene's gunner fires every bolt of its clip while a conversation stops the world; in K1 the Dueling feat no longer counts for a character who fights with a stun baton; in the classic mode a K1 blow meets the target's immunity, then only the strongest of its flat resistance and its energy shield, then Improved Toughness and Wookiee Toughness against every damage type; in K1 the difficulty scales the whole blow that a party member takes once, and an enemy can make a critical hit on a party member on Easy; a K1 defender's dodge bonus from effects counts only against an attacker it sees, and only up to +10; in K1 a confused or dying character is helpless, and a knocked-down or grappled one is not; in the classic mode a character walks up and down a walkmesh face that is steeper than the action mode allows, as K1 does, and a mod's Force leap can end on such a face; a walk planned on the walkmesh never leads a walker between two walls that stand closer together than the walker's width; a walker that plans again and keeps the same corner keeps counting how long it has made no progress; a player who stands inside another body slides along that body only while the player's waist stays out of the level's walls; a script's attack on a door ends once the door stands open; in KOTOR 2's classic mode a test run's mighty character (`--mighty`) hits on every attack roll but a natural 1, as it does in the action mode; a scripted walk, in both modes, goes round each upright walkmesh face that cannot be walked on and that stands inside the walkable floor, also one sunk into the ground, keeping the walker's radius from it, as KOTOR's straight-line test does; such a walk tests each face on its own, so it can leave a fence that is open on one side"
+
+[formats]
+snapshot = "after `force_leaps`, the tail stores how a break ends (`Snapshot::unpause`: the co-op unpause rule and the seats ready to resume), the party members' AI styles (`Snapshot::ai_styles`), and active `[sim]` mod navigation goals (`Snapshot::mod_nav_goals`)."
+replay = "the first seat sets the co-op unpause rule or forces a resume (`Action::Unpause`, tag 83), a player sets a party member's AI style (`Action::AiStyle`, tag 84), and a player bashes a locked door or placeable (`Action::Bash`, tag 85)."
+
+[migrations]
+snapshot = "old saves read the caller-or-host unpause rule with no seat ready to resume, no party member's AI style (the next step lists the AI styles again from the scripts' party table, which the save keeps), and no mod nav goals"

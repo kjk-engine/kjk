@@ -1,0 +1,62 @@
+name = "g02_ranged_power_feat_grenade"
+title = "Ranged combat, Force powers, feats & grenades in Classic queue"
+tiers = ["install"]
+games = ["k1", "tsl"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+god
+spawn g_sithtroop01
+await /rtwp/paused == true 5s
+ui cursor on g_sithtroop01 1.1
+wait 6f
+ui mouse tap left
+wait 4f
+ui keys tap Space
+await /rtwp/paused == false 5s
+await /rtwp/round/in_combat == true 10s
+ui keys tap Space
+await /rtwp/paused == true 5s
+ui cursor on g_sithtroop01 1.1
+wait 3f
+ui mouse tap left
+wait 3f
+dump queued
+ui keys tap Space
+await /rtwp/paused == false 5s
+wait 30f
+dump running
+"""
+
+[stage.k1]
+module = "danm13"
+at = "172,74,13.3,180"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[stage.tsl]
+module = "102per"
+class = "jedi"
+profile = "profiles/classic-tsl.toml"
+
+[[expect]]
+at = "queued"
+path = "/rtwp/paused"
+eq = true
+
+[[expect]]
+at = "queued"
+path = "/rtwp/round/queue_count"
+ge = 1
+
+[[expect]]
+at = "running"
+path = "/rtwp/paused"
+eq = false

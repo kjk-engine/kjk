@@ -402,6 +402,7 @@ impl Engine<'_> {
                     self.out.changes.push(Change::Animate {
                         who,
                         play: (OVERLAY, clip),
+                        origin: crate::combat::idle::ActingOrigin::Script,
                     });
                 }
                 Value::Int(0)

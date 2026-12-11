@@ -1,0 +1,52 @@
+name = "g08_movement_nav_classic_keys"
+title = "Classic preset A/D camera orbit vs Z/C strafe & GroundNav locomotion"
+tiers = ["install"]
+games = ["k1", "tsl"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+wait 10f
+dump before_a
+ui keys hold KeyA
+wait 500ms
+ui keys up KeyA
+wait 5f
+dump after_a
+ui keys hold KeyZ
+wait 500ms
+ui keys up KeyZ
+wait 5f
+dump after_z
+"""
+
+[stage.k1]
+module = "danm13"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[stage.tsl]
+module = "102per"
+class = "jedi"
+profile = "profiles/classic-tsl.toml"
+
+[[expect]]
+at = "before_a"
+path = "/rtwp/me/locomotion"
+eq = "GroundNav"
+
+[[expect]]
+at = "after_a"
+path = "/rtwp/me/pos"
+moved = { from = "before_a", lt = 0.25 }
+
+[[expect]]
+at = "after_z"
+path = "/rtwp/me/pos"
+moved = { from = "after_a", gt = 0.25 }

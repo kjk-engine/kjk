@@ -1194,6 +1194,17 @@ pub fn head_arc_h(appearances: &TwoDa, row: usize) -> f32 {
     }
 }
 
+/// Whether a body of `appearance.2da` row `appearance` never stands, walks
+/// or runs with the injured clips (`DisableInjuredAnim` is 1). KOTOR reads
+/// this column into the flag that its injured test checks first. In K1 only
+/// the three Darth Malak rows set it. A blank cell counts as 0.
+pub fn injured_anim_off(source: &dyn Source, appearance: u32, tables: &mut Tables) -> bool {
+    tables
+        .get(source, "appearance")
+        .and_then(|appearances| appearances.int(appearance as usize, "disableinjuredanim"))
+        .is_some_and(|value| value != 0)
+}
+
 /// How far (degrees) a body of `appearance.2da` row `appearance` turns its
 /// head up or down as it looks at someone (`head_arc_v`); none where blank.
 /// Read by the views alone (`game::head_look`); the sim turns no head.

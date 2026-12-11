@@ -743,6 +743,7 @@ pub mod blows {
                 animation: HURT + row,
                 since: now,
                 ms: (crate::script::actions::ROUND_MS / 2) as u32,
+                origin: crate::combat::idle::ActingOrigin::Combat,
             });
         }
     }

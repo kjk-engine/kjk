@@ -1,0 +1,7 @@
+# The stories of the screen in crates/ui/src/screens/combat_options.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "not started"
+notes = "Combat Mode, Controls Preset, Click-to-Move, Co-op Unpause Mode, and per-mod settings."
+
+[[story]]
+name = "At rest"
+screen = "options_combat"

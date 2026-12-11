@@ -1340,6 +1340,7 @@ pub fn kept_probes() -> sim::probe::Checks {
             animation,
             since: 1000,
             ms: 1500,
+            origin: Default::default(),
         };
         kept_on(&acting, (!walked, walked, true, held), 1000.0 + in_ms)
     };

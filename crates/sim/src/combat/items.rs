@@ -320,15 +320,20 @@ pub fn heal_ms_with_rules(rank: u8, book: &rules::RuleBook) -> u64 {
         .max(using.least_ms)
 }
 
-/// What a heal restores `sheet` (whole points).
+/// What a heal restores `sheet` (whole points), matching both games'
+/// `k_sup_healing`: `points + ability_mod + per_rank * modified_skill_total`,
+/// where the modified skill total already includes ranks, feats, gear, and
+/// key ability modifier (so the ability modifier counts `1 + per_rank` times).
 pub fn healing(sheet: &Sheet, points: u8, per_rank: u8, droid: bool) -> i32 {
     let (ability, skill) = if droid {
         (Ability::Intelligence, skills::REPAIR)
     } else {
         (Ability::Wisdom, skills::TREAT_INJURY)
     };
-    (i32::from(points) + sheet.modifier(ability) + i32::from(per_rank) * sheet.skill(skill).max(0))
-        .max(1)
+    let ability_mod = sheet.modifier(ability);
+    let gear_skill = i32::from(sheet.gear.skills.get(skill).copied().unwrap_or(0));
+    let skill_total = (sheet.skill(skill) + gear_skill + ability_mod).max(0);
+    (i32::from(points) + ability_mod + i32::from(per_rank) * skill_total).max(1)
 }
 
 /// An item kind a character carries: its `spells.2da` row and how many.
@@ -514,6 +519,16 @@ impl Shielded {
     /// Whether it took its last points.
     pub fn spent(&self) -> bool {
         self.left == 0 && !self.endless
+    }
+
+    /// Takes `points` off what it has left. A `[sim]` mod drains a shield
+    /// this way when it sized the shield's part of a blow itself
+    /// (`damage::PreResolved::mitigated`). A shield with no end of points
+    /// loses nothing.
+    pub fn drain(&mut self, points: u16) {
+        if !self.endless {
+            self.left = self.left.saturating_sub(points);
+        }
     }
 }
 
@@ -1115,6 +1130,7 @@ fn begin_with_rules(
         animation: kind.clip(),
         since: now,
         ms: ms as u32,
+        origin: crate::combat::idle::ActingOrigin::Combat,
     });
     Pressed {
         used: true,
@@ -1179,10 +1195,17 @@ fn land_with_rules(
             effects::remove(fighter, Some(effects::POISON_ID), now);
             Pressed::default()
         }
-        Some(Use::Squad { points }) => Pressed {
-            squad: authority.then_some(points),
-            ..Pressed::default()
-        },
+        Some(Use::Squad { points }) => {
+            let squad_points = if sheet.flags & crate::combat::sheet::flags::TSL != 0 {
+                book.items.squad_stim.points_tsl
+            } else {
+                points
+            };
+            Pressed {
+                squad: authority.then_some(squad_points),
+                ..Pressed::default()
+            }
+        }
         Some(Use::Shield { points, types }) => {
             drop_shield(fighter, now);
             fighter.pack.shield = Some(Shielded::item(
@@ -1246,6 +1269,18 @@ pub fn absorb_with_rules(
     damage: i32,
     book: &rules::RuleBook,
 ) -> i32 {
+    absorb_with_extra_rules(pack, row, damage, 0, book)
+}
+
+/// [`absorb_with_rules`] adding `extra_drain` shield points per point absorbed
+/// (e.g., `items.shields.power_attack_drain` for KOTOR 2 Power Attack).
+pub fn absorb_with_extra_rules(
+    pack: &mut Pack,
+    row: Option<usize>,
+    damage: i32,
+    extra_drain: u16,
+    book: &rules::RuleBook,
+) -> i32 {
     let Some(shield) = pack.shield.as_mut() else {
         return 0;
     };
@@ -1256,11 +1291,12 @@ pub fn absorb_with_rules(
     let mut absorbed = damage.min(i32::from(shield.resist) * 100);
     if !shield.endless {
         absorbed = absorbed.min(i32::from(shield.left) * 100);
-        let rate = if has(shield.vulnerable) {
+        let base_rate = if has(shield.vulnerable) {
             i32::from(book.items.shields.vulnerable_drain)
         } else {
             1
         };
+        let rate = base_rate + i32::from(extra_drain);
         let spent = (absorbed.saturating_mul(rate) + 99) / 100;
         shield.left = shield
             .left

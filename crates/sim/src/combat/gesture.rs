@@ -158,6 +158,7 @@ impl Fighter {
             animation,
             since: now,
             ms,
+            origin: crate::combat::idle::ActingOrigin::Script,
         });
         self.gesture = Some(Gesture {
             talk,

@@ -10,10 +10,13 @@ use serde::Serialize;
 use toml_edit::{DocumentMut, Item, TableLike};
 use vfs::Game;
 
-/// Frozen Phase 4 engine API contract version (`engine_api = "0.2"`).
-pub const SUPPORTED_ENGINE_API: &str = "0.2";
-/// All accepted `engine_api` versions (`"0.1"` retained for Phase 1–3 mods).
-pub const SUPPORTED_ENGINE_APIS: &[&str] = &["0.1", "0.2"];
+/// The newest engine API contract version (`engine_api = "0.3"`, Phase 5).
+pub const SUPPORTED_ENGINE_API: &str = "0.3";
+/// All accepted `engine_api` versions. The game still loads `"0.1"` mods
+/// (Phases 1 to 3) and `"0.2"` mods (Phase 4).
+pub const SUPPORTED_ENGINE_APIS: &[&str] = &["0.1", "0.2", "0.3"];
+/// The first engine API version that allows `[sim]` and `pause_policy`.
+pub const SIM_REPLACE_ENGINE_API: &str = "0.3";
 /// Default mod tier number when `[mod].tier` is omitted.
 pub const SUPPORTED_TIER: u8 = 1;
 /// Supported mod tier numbers (Tier-1 data, Tier-2 cold scripts, Tier-3 WASM).
@@ -49,6 +52,8 @@ pub struct ModCapabilities {
     pub kv: bool,
     /// The mod ships host-only Tier-2 cold event scripts (`[scripts]`, PR 4.6).
     pub scripts: bool,
+    /// The mod replaces built-in simulation stages (`[sim]`, PR 5.1).
+    pub sim_replace: bool,
 }
 
 /// Optional `[scripts]` declaration for Tier-2 Rhai cold event scripts (PR 4.6).
@@ -259,6 +264,8 @@ pub fn classify_mod_sim_impact_with_stock(
         || caps.components
         || caps.kv
         || caps.scripts
+        || caps.sim_replace
+        || manifest.sim.is_some()
         || manifest.wasm.is_some()
         || !manifest.components.is_empty()
         || manifest.kv.is_some()
@@ -702,7 +709,7 @@ fn tsl_patch_option_affects_sim(
 }
 
 /// The hook functions a WASM mod may export, as `[wasm.hooks]` names them.
-pub const WASM_HOOKS: [&str; 11] = [
+pub const WASM_HOOKS: [&str; 13] = [
     mod_abi::wasm::EXPORT_DAMAGE,
     mod_abi::wasm::EXPORT_STATUS,
     mod_abi::wasm::EXPORT_POWER,
@@ -714,7 +721,60 @@ pub const WASM_HOOKS: [&str; 11] = [
     mod_abi::wasm::EXPORT_SAVE_UPGRADE,
     mod_abi::wasm::EXPORT_SERVICE_CALL,
     mod_abi::wasm::EXPORT_ON_EVENT,
+    mod_abi::wasm::EXPORT_COMBAT_TICK,
+    mod_abi::wasm::EXPORT_ON_MODE_CHANGE,
 ];
+
+/// Declared type of a mod setting (`[settings.<key>]`, PR 5.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModSettingKind {
+    Bool,
+    Int,
+    Float,
+    String,
+    Choice,
+}
+
+/// Default or configured value of a mod setting (`[settings.<key>]`, PR 5.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ModSettingValue {
+    Bool(bool),
+    Int(i32),
+    /// Canonical IEEE-754 `f32` bit pattern (`-0.0 -> +0.0`, NaN rejected at parse time).
+    Float(u32),
+    String(String),
+    Choice(String),
+}
+
+impl ModSettingValue {
+    /// Constructs a canonicalized `ModSettingValue::Float`.
+    pub fn float(v: f32) -> Self {
+        let bits = if v == 0.0 { 0 } else { v.to_bits() };
+        Self::Float(bits)
+    }
+
+    /// Returns the `f32` value when this is `ModSettingValue::Float`.
+    pub fn as_f32(&self) -> Option<f32> {
+        match *self {
+            Self::Float(bits) => Some(f32::from_bits(bits)),
+            _ => None,
+        }
+    }
+}
+
+/// One typed setting declared in `[settings.<key>]` of `mod.toml` (PR 5.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModSettingSpec {
+    pub key: String,
+    pub kind: ModSettingKind,
+    pub default: ModSettingValue,
+    pub choices: Vec<String>,
+    pub label: String,
+    pub description: String,
+    pub sim_relevant: bool,
+}
 
 /// Declared byte layout of a mod component (`[components.<id>]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -742,6 +802,38 @@ pub struct ModComponentMirror {
     pub every_ms: u32,
 }
 
+/// How long a mod component's rows live (`[components.<id>].lifetime`, Phase F).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModComponentLifetime {
+    /// Lives with its entity; party rows move with the party into a new area.
+    #[default]
+    Entity,
+    /// Dropped for every entity at every area change and every save load.
+    Area,
+    /// Kept for the whole game across area changes and save loads.
+    Game,
+}
+
+impl ModComponentLifetime {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Entity => "entity",
+            Self::Area => "area",
+            Self::Game => "game",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "entity" => Some(Self::Entity),
+            "area" => Some(Self::Area),
+            "game" => Some(Self::Game),
+            _ => None,
+        }
+    }
+}
+
 /// One component declared in `[components.<id>]` of `mod.toml` (Phase 2B.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ModComponentSpec {
@@ -749,6 +841,222 @@ pub struct ModComponentSpec {
     pub size: ModComponentSize,
     pub sync: ModComponentSync,
     pub mirror: Option<ModComponentMirror>,
+    pub lifetime: ModComponentLifetime,
+}
+
+/// What the game does with a mod action that a player sends while the game
+/// is paused (`[inputs.<id>].pause_policy`, PR 5.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+pub enum ActionPausePolicy {
+    /// The host keeps the action and runs it when the game resumes
+    /// (`pause_policy = "buffer"`). This is the default.
+    #[default]
+    BufferUntilResume,
+    /// The host runs the action at once in a step in which no time passes
+    /// (`pause_policy = "run_zero_dt"`, or the older `during_pause = true`).
+    /// Characters, projectiles, effects and scripts stay frozen.
+    RunZeroDt,
+    /// The game resumes and the host runs the action in the next step
+    /// (`pause_policy = "resume"`).
+    ResumeAndStep,
+}
+
+impl ActionPausePolicy {
+    /// The policy's byte in digests and on the wire.
+    pub fn index(self) -> u8 {
+        match self {
+            Self::BufferUntilResume => 0,
+            Self::RunZeroDt => 1,
+            Self::ResumeAndStep => 2,
+        }
+    }
+
+    /// The policy's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BufferUntilResume => "buffer",
+            Self::RunZeroDt => "run_zero_dt",
+            Self::ResumeAndStep => "resume",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "buffer" => Some(Self::BufferUntilResume),
+            "run_zero_dt" => Some(Self::RunZeroDt),
+            "resume" => Some(Self::ResumeAndStep),
+            _ => None,
+        }
+    }
+}
+
+/// A built-in simulation stage that a `[sim]` mod may replace (PR 5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+pub enum SimStageKey {
+    /// `"combat.action"`: the game's own firing, lightsaber, strike, grapple
+    /// and projectile systems.
+    CombatAction,
+    /// `"decide.combat_ai"`: the game's own choice of combat targets and
+    /// combat pacing for computer-controlled characters.
+    DecideCombatAi,
+    /// `"force.cast"`: Force casting from the real-time Force buttons, the
+    /// power wheel and the action bar, and the upkeep of real-time channels
+    /// and toggled powers.
+    ForceCast,
+    /// `"rules.kotor"`: the rules that the real-time mode changes on
+    /// purpose. While a mod replaces them, the engine uses the original rule
+    /// of the game that is running, K1 or TSL.
+    RulesKotor,
+    /// `"items.combat"`: readying and throwing grenades, setting mines, and
+    /// the quick use of medpacs, stims, shields, grenades and mines.
+    ItemsCombat,
+}
+
+impl SimStageKey {
+    /// Every stage key a mod may replace, in a fixed order.
+    pub const ALL: [SimStageKey; 5] = [
+        SimStageKey::CombatAction,
+        SimStageKey::DecideCombatAi,
+        SimStageKey::ForceCast,
+        SimStageKey::RulesKotor,
+        SimStageKey::ItemsCombat,
+    ];
+
+    /// The key's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CombatAction => "combat.action",
+            Self::DecideCombatAi => "decide.combat_ai",
+            Self::ForceCast => "force.cast",
+            Self::RulesKotor => "rules.kotor",
+            Self::ItemsCombat => "items.combat",
+        }
+    }
+
+    /// The key for a name in `mod.toml`.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|stage| stage.as_str() == key)
+    }
+}
+
+/// A part of the client that a switchable mode provides in place of the
+/// engine's real-time version (`[client].provides`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+pub enum ClientCapability {
+    /// `"ui.kotor_hud"`: KOTOR's HUD, with the action bar, the target menu,
+    /// KOTOR's banners and the solo button. The engine hides the combat
+    /// parts of the real-time HUD.
+    KotorHud,
+    /// `"input.kotor_controls"`: KOTOR's controls, with strafe keys that
+    /// turn the camera, target cycling, camera pan, the pause key as a
+    /// toggle and KOTOR's gamepad layout. The engine turns off the
+    /// real-time combat keys.
+    KotorControls,
+    /// `"camera.kotor_rig"`: the engine's KOTOR camera rig in place of the
+    /// real-time camera.
+    KotorRig,
+    /// `"cursor.free"`: a free mouse pointer in place of the real-time
+    /// crosshair.
+    FreeCursor,
+}
+
+impl ClientCapability {
+    /// Every client capability, in a fixed order.
+    pub const ALL: [ClientCapability; 4] = [
+        ClientCapability::KotorHud,
+        ClientCapability::KotorControls,
+        ClientCapability::KotorRig,
+        ClientCapability::FreeCursor,
+    ];
+
+    /// The capability's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::KotorHud => "ui.kotor_hud",
+            Self::KotorControls => "input.kotor_controls",
+            Self::KotorRig => "camera.kotor_rig",
+            Self::FreeCursor => "cursor.free",
+        }
+    }
+
+    /// The capability for a name in `mod.toml`.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|caps| caps.as_str() == key)
+    }
+}
+
+/// The names of `keys`, quoted and joined for an error message.
+fn quoted_names(keys: impl IntoIterator<Item = &'static str>) -> String {
+    keys.into_iter()
+        .map(|key| format!("{key:?}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// How characters move while a `[sim]` mod is active (PR 5.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+pub enum LocomotionMode {
+    /// Jedi Academy movement with jumps, crouches and combat buttons
+    /// (`locomotion_mode = "ja_default"`). This is the default.
+    #[default]
+    JaDefault,
+    /// Ground movement only (`locomotion_mode = "ground_nav"`). The game
+    /// ignores the jump, crouch, attack, block, kick and feat buttons.
+    GroundNav,
+}
+
+impl LocomotionMode {
+    /// The mode's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::JaDefault => "ja_default",
+            Self::GroundNav => "ground_nav",
+        }
+    }
+}
+
+/// Which character animation driver a mod requests under `[presentation]` (PR 5.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimDriver {
+    /// Retargeted Jedi Academy skeleton with KOTOR gait & scripted overlays.
+    #[default]
+    JaHybrid,
+    /// Native Odyssey supermodel (`s_male02`/`s_female02`/creature MDL) playback
+    /// requiring no Jedi Academy install.
+    OdysseyNative,
+}
+
+impl AnimDriver {
+    /// The driver's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::JaHybrid => "ja_hybrid",
+            Self::OdysseyNative => "odyssey_native",
+        }
+    }
+}
+
+/// A mod's `[presentation]` section (PR 5.4).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PresentationSection {
+    /// Character animation driver (`"ja_hybrid"` or `"odyssey_native"`).
+    pub anim_driver: AnimDriver,
+}
+
+/// A mod's `[sim]` section: the built-in stages it replaces (PR 5.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SimSection {
+    /// The stages the mod replaces, without repeats, in `SimStageKey::ALL`
+    /// order.
+    pub replaces: Vec<SimStageKey>,
+    /// How characters move while the mod is active.
+    pub locomotion_mode: LocomotionMode,
+    /// Whether a player can turn the mod on and off during play. A mod that
+    /// is not switchable is always active.
+    pub switchable: bool,
+    /// The name of the mode in the game's menus.
+    pub mode_title: Option<String>,
 }
 
 /// What a mod input declared in `[inputs.<id>]` does (Phase 2B.2).
@@ -759,7 +1067,10 @@ pub enum ModInputKind {
     /// Casts a Force power identified by its `spells.2da` row label.
     Cast { power: String },
     /// Sends `Action::Mod { mod_index, tag, payload: [] }` to the host.
-    Action { tag: u16, during_pause: bool },
+    Action {
+        tag: u16,
+        pause_policy: ActionPausePolicy,
+    },
     /// Client-only view input delivered to `[view_wasm]` via `read_view_inputs`
     /// (`tag` in `0..64`, setting bit `1u64 << tag`). Never affects simulation.
     View { tag: u16 },
@@ -928,6 +1239,98 @@ pub struct ModManifest {
     pub kv: Option<ModKvSpec>,
     /// Optional Tier-2 cold event script configuration (`[scripts]`, PR 4.6).
     pub scripts: Option<ScriptsSection>,
+    /// The built-in simulation stages the mod replaces (`[sim]`, PR 5.1).
+    pub sim: Option<SimSection>,
+    /// The client parts the mod provides while its mode is on
+    /// (`[client].provides`), without repeats, in `ClientCapability::ALL`
+    /// order. Only a switchable mod may list any.
+    pub client_provides: Vec<ClientCapability>,
+    /// The ordered action-bar slot layout declared in `[client].hud_slots`,
+    /// empty when omitted.
+    pub client_hud_slots: Vec<HudSlotKind>,
+    /// Client presentation configuration (`[presentation]`, PR 5.4).
+    pub presentation: Option<PresentationSection>,
+    /// Typed settings declared in `[settings.<key>]` in declaration order (PR 5.2).
+    pub settings: Vec<ModSettingSpec>,
+}
+
+/// One slot kind of KOTOR's personal action bar declared in `[client].hud_slots`
+/// of a switchable HUD mod's `mod.toml` (Phase E, Part 4.2).
+///
+/// This is purely a layout description with no rule numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudSlotKind {
+    ForcePowers,
+    Medpacs,
+    Stims,
+    Shields,
+    StimsAndShields,
+    Grenades,
+    Mines,
+    GrenadesAndMines,
+    Forms,
+}
+
+impl HudSlotKind {
+    pub const ALL: [Self; 9] = [
+        Self::ForcePowers,
+        Self::Medpacs,
+        Self::Stims,
+        Self::Shields,
+        Self::StimsAndShields,
+        Self::Grenades,
+        Self::Mines,
+        Self::GrenadesAndMines,
+        Self::Forms,
+    ];
+
+    /// KOTOR 1's 4-slot action bar layout.
+    pub const K1_DEFAULT: &'static [Self] = &[
+        Self::ForcePowers,
+        Self::Medpacs,
+        Self::StimsAndShields,
+        Self::Mines,
+    ];
+
+    /// KOTOR 2 (TSL)'s 6-slot action bar layout.
+    pub const TSL_DEFAULT: &'static [Self] = &[
+        Self::ForcePowers,
+        Self::Medpacs,
+        Self::Stims,
+        Self::Shields,
+        Self::GrenadesAndMines,
+        Self::Forms,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ForcePowers => "force_powers",
+            Self::Medpacs => "medpacs",
+            Self::Stims => "stims",
+            Self::Shields => "shields",
+            Self::StimsAndShields => "stims_and_shields",
+            Self::Grenades => "grenades",
+            Self::Mines => "mines",
+            Self::GrenadesAndMines => "grenades_and_mines",
+            Self::Forms => "forms",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "force_powers" => Some(Self::ForcePowers),
+            "medpacs" => Some(Self::Medpacs),
+            "stims" => Some(Self::Stims),
+            "shields" => Some(Self::Shields),
+            "stims_and_shields" => Some(Self::StimsAndShields),
+            "grenades" => Some(Self::Grenades),
+            "mines" => Some(Self::Mines),
+            "grenades_and_mines" => Some(Self::GrenadesAndMines),
+            "forms" => Some(Self::Forms),
+            _ => None,
+        }
+    }
 }
 
 impl ModManifest {
@@ -952,6 +1355,10 @@ impl ModManifest {
                     | "components"
                     | "kv"
                     | "scripts"
+                    | "sim"
+                    | "client"
+                    | "presentation"
+                    | "settings"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -1029,7 +1436,12 @@ impl ModManifest {
         let engine_api = required_str(mod_tbl, "engine_api", "[mod]")?;
         if !SUPPORTED_ENGINE_APIS.contains(&engine_api.as_str()) {
             return Err(format!(
-                "unsupported `[mod].engine_api` {engine_api:?} (expected \"0.1\" or {SUPPORTED_ENGINE_API:?})"
+                "unsupported `[mod].engine_api` {engine_api:?} (expected one of {})",
+                SUPPORTED_ENGINE_APIS
+                    .iter()
+                    .map(|api| format!("{api:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
 
@@ -1151,6 +1563,7 @@ impl ModManifest {
                         "view_look_steer" => caps.view_look_steer = b,
                         "kv" => caps.kv = b,
                         "scripts" => caps.scripts = b,
+                        "sim_replace" => caps.sim_replace = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }
@@ -1177,9 +1590,10 @@ impl ModManifest {
             _ => {}
         }
 
+        let sim_api = engine_api.as_str() >= SIM_REPLACE_ENGINE_API;
         let inputs = match doc.get("inputs") {
             None => Vec::new(),
-            Some(item) => inputs_section(item)?,
+            Some(item) => inputs_section(item, sim_api)?,
         };
         match (capabilities.inputs, !inputs.is_empty()) {
             (true, false) => {
@@ -1328,6 +1742,50 @@ impl ModManifest {
             _ => {}
         }
 
+        let sim = match doc.get("sim") {
+            None => None,
+            Some(item) => Some(sim_section(item)?),
+        };
+        match (capabilities.sim_replace, sim.is_some()) {
+            (true, false) => {
+                return Err(
+                    "mod.toml has `capabilities.sim_replace = true` but no `[sim]` section"
+                        .to_string(),
+                );
+            }
+            (false, true) => {
+                return Err(
+                    "mod.toml has a `[sim]` section but `capabilities.sim_replace` is not true"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+        if sim.is_some() && !sim_api {
+            return Err(format!(
+                "mod.toml has a `[sim]` section, which needs `[mod].engine_api = \"{SIM_REPLACE_ENGINE_API}\"` or newer"
+            ));
+        }
+        let (client_provides, client_hud_slots) = match doc.get("client") {
+            None => (Vec::new(), Vec::new()),
+            Some(item) => client_section(item, sim.as_ref())?,
+        };
+
+        let presentation = match doc.get("presentation") {
+            None => None,
+            Some(item) => Some(presentation_section(item)?),
+        };
+        if presentation.is_some() && !sim_api {
+            return Err(format!(
+                "mod.toml has a `[presentation]` section, which needs `[mod].engine_api = \"{SIM_REPLACE_ENGINE_API}\"` or newer"
+            ));
+        }
+
+        let settings = match doc.get("settings") {
+            None => Vec::new(),
+            Some(item) => settings_section(item)?,
+        };
+
         Ok(ModManifest {
             id,
             name,
@@ -1356,6 +1814,11 @@ impl ModManifest {
             components,
             kv,
             scripts,
+            sim,
+            client_provides,
+            client_hud_slots,
+            presentation,
+            settings,
         })
     }
 
@@ -1744,7 +2207,180 @@ fn view_wasm_section(item: &Item) -> Result<ViewWasmSection, String> {
     })
 }
 
-fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
+/// The `[sim]` section of a `mod.toml` (PR 5.1).
+fn sim_section(item: &Item) -> Result<SimSection, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[sim]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(
+            key,
+            "replaces" | "locomotion_mode" | "switchable" | "mode_title"
+        ) {
+            return Err(format!("unknown key `{key}` in `[sim]`"));
+        }
+    }
+    let mut replaces = Vec::new();
+    for name in optional_str_array(tbl, "replaces", "[sim]", true)? {
+        let stage = SimStageKey::from_key(&name).ok_or_else(|| {
+            format!(
+                "mod.toml `[sim].replaces` names unknown stage {name:?} (expected one of {})",
+                quoted_names(SimStageKey::ALL.map(SimStageKey::as_str))
+            )
+        })?;
+        if replaces.contains(&stage) {
+            return Err(format!(
+                "mod.toml `[sim].replaces` names the stage {name:?} twice"
+            ));
+        }
+        replaces.push(stage);
+    }
+    if replaces.is_empty() {
+        return Err("mod.toml `[sim].replaces` must name at least one stage".to_string());
+    }
+    replaces.sort();
+    let locomotion_mode = match tbl.get("locomotion_mode") {
+        None => LocomotionMode::JaDefault,
+        Some(v) => match v.as_str().map(str::trim) {
+            Some("ja_default") => LocomotionMode::JaDefault,
+            Some("ground_nav") => LocomotionMode::GroundNav,
+            _ => {
+                return Err(
+                    "mod.toml `[sim].locomotion_mode` must be \"ja_default\" or \"ground_nav\""
+                        .to_string(),
+                );
+            }
+        },
+    };
+    let switchable = match tbl.get("switchable") {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| "mod.toml `[sim].switchable` must be a boolean".to_string())?,
+    };
+    let mode_title = match tbl.get("mode_title") {
+        None => None,
+        Some(v) => {
+            let title = v
+                .as_str()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .ok_or_else(|| {
+                    "mod.toml `[sim].mode_title` must be a non-empty string".to_string()
+                })?;
+            Some(title.to_string())
+        }
+    };
+    Ok(SimSection {
+        replaces,
+        locomotion_mode,
+        switchable,
+        mode_title,
+    })
+}
+
+/// The `[client]` section of a `mod.toml`: the client parts that the mod's
+/// mode provides (`provides`). The mod's `[sim]` section is `sim`.
+///
+/// Only a switchable mod may list a client part, because the engine turns
+/// its own part back on when the mode turns off. A mod that provides
+/// `"ui.kotor_hud"` must replace `"combat.action"`, because the HUD sends
+/// the actions of combat rounds.
+fn client_section(
+    item: &Item,
+    sim: Option<&SimSection>,
+) -> Result<(Vec<ClientCapability>, Vec<HudSlotKind>), String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[client]` must be a table".to_string())?;
+    if let Some((key, _)) = tbl
+        .iter()
+        .find(|(key, _)| !matches!(*key, "provides" | "hud_slots"))
+    {
+        return Err(format!("unknown key `{key}` in `[client]`"));
+    }
+    let mut provides = Vec::new();
+    for name in optional_str_array(tbl, "provides", "[client]", true)? {
+        let caps = ClientCapability::from_key(&name).ok_or_else(|| {
+            format!(
+                "mod.toml `[client].provides` names unknown capability {name:?} (expected one of {})",
+                quoted_names(ClientCapability::ALL.map(ClientCapability::as_str))
+            )
+        })?;
+        if provides.contains(&caps) {
+            return Err(format!(
+                "mod.toml `[client].provides` names the capability {name:?} twice"
+            ));
+        }
+        provides.push(caps);
+    }
+    provides.sort();
+    if !provides.is_empty() && !sim.is_some_and(|sim| sim.switchable) {
+        return Err(
+            "mod.toml `[client].provides` needs a `[sim]` section with `switchable = true`, because only a mode that turns off may replace a part of the client"
+                .to_string(),
+        );
+    }
+    if provides.contains(&ClientCapability::KotorHud)
+        && !sim.is_some_and(|sim| sim.replaces.contains(&SimStageKey::CombatAction))
+    {
+        return Err(
+            "mod.toml `[client].provides` names \"ui.kotor_hud\", which needs `[sim].replaces` to name \"combat.action\", because the HUD sends the actions of combat rounds"
+                .to_string(),
+        );
+    }
+    let mut hud_slots = Vec::new();
+    for name in optional_str_array(tbl, "hud_slots", "[client]", true)? {
+        let kind = HudSlotKind::from_key(&name).ok_or_else(|| {
+            format!(
+                "mod.toml `[client].hud_slots` names unknown slot kind {name:?} (expected one of {})",
+                quoted_names(HudSlotKind::ALL.map(HudSlotKind::as_str))
+            )
+        })?;
+        hud_slots.push(kind);
+    }
+    if !hud_slots.is_empty() && !provides.contains(&ClientCapability::KotorHud) {
+        return Err(
+            "mod.toml `[client].hud_slots` needs `[client].provides` to name \"ui.kotor_hud\""
+                .to_string(),
+        );
+    }
+    if hud_slots.len() > 6 {
+        return Err(format!(
+            "mod.toml `[client].hud_slots` lists {} slots (at most 6 supported)",
+            hud_slots.len()
+        ));
+    }
+    Ok((provides, hud_slots))
+}
+
+/// The `[presentation]` section of a `mod.toml` (PR 5.4).
+fn presentation_section(item: &Item) -> Result<PresentationSection, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[presentation]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(key, "anim_driver") {
+            return Err(format!("unknown key `{key}` in `[presentation]`"));
+        }
+    }
+    let anim_driver = match tbl.get("anim_driver") {
+        None => AnimDriver::JaHybrid,
+        Some(v) => match v.as_str().map(str::trim) {
+            Some("ja_hybrid") => AnimDriver::JaHybrid,
+            Some("odyssey_native") => AnimDriver::OdysseyNative,
+            _ => {
+                return Err(
+                    "mod.toml `[presentation].anim_driver` must be \"ja_hybrid\" or \"odyssey_native\""
+                        .to_string(),
+                );
+            }
+        },
+    };
+    Ok(PresentationSection { anim_driver })
+}
+
+fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, String> {
     let tbl = item
         .as_table_like()
         .ok_or_else(|| "mod.toml `[inputs]` must be a table".to_string())?;
@@ -1765,6 +2401,7 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
                     | "power"
                     | "tag"
                     | "during_pause"
+                    | "pause_policy"
             ) {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
@@ -1792,6 +2429,11 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
             }
         };
         let kind_str = required_str(sub, "kind", &section)?;
+        if kind_str != "action" && sub.get("pause_policy").is_some() {
+            return Err(format!(
+                "mod.toml `{section}` with kind = {kind_str:?} cannot set `pause_policy`"
+            ));
+        }
         let kind = match kind_str.as_str() {
             "held" => {
                 if sub.get("power").is_some()
@@ -1825,12 +2467,36 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
                 let tag = u16::try_from(tag_raw)
                     .map_err(|_| format!("mod.toml `{section}.tag` out of u16 range: {tag_raw}"))?;
                 let during_pause = match sub.get("during_pause") {
-                    None => false,
-                    Some(v) => v.as_bool().ok_or_else(|| {
+                    None => None,
+                    Some(v) => Some(v.as_bool().ok_or_else(|| {
                         format!("mod.toml `{section}.during_pause` must be a boolean")
-                    })?,
+                    })?),
                 };
-                ModInputKind::Action { tag, during_pause }
+                let pause_policy = match (sub.get("pause_policy"), during_pause) {
+                    (Some(_), Some(_)) => {
+                        return Err(format!(
+                            "mod.toml `{section}` cannot set both `pause_policy` and `during_pause`"
+                        ));
+                    }
+                    (Some(v), None) => {
+                        if !sim_api {
+                            return Err(format!(
+                                "mod.toml `{section}.pause_policy` needs `[mod].engine_api = \"{SIM_REPLACE_ENGINE_API}\"` or newer"
+                            ));
+                        }
+                        v.as_str()
+                            .map(str::trim)
+                            .and_then(ActionPausePolicy::from_key)
+                            .ok_or_else(|| {
+                                format!(
+                                    "mod.toml `{section}.pause_policy` must be \"buffer\", \"run_zero_dt\" or \"resume\""
+                                )
+                            })?
+                    }
+                    (None, Some(true)) => ActionPausePolicy::RunZeroDt,
+                    (None, Some(false) | None) => ActionPausePolicy::BufferUntilResume,
+                };
+                ModInputKind::Action { tag, pause_policy }
             }
             "view" => {
                 if sub.get("power").is_some() || sub.get("during_pause").is_some() {
@@ -1881,7 +2547,7 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
             .as_table_like()
             .ok_or_else(|| format!("mod.toml `{section}` must be a table"))?;
         for (key, _) in sub.iter() {
-            if !matches!(key, "size" | "max" | "sync" | "mirror") {
+            if !matches!(key, "size" | "max" | "sync" | "mirror" | "lifetime") {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
         }
@@ -1972,14 +2638,219 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
                 Some(ModComponentMirror { from, every_ms })
             }
         };
+        let lifetime = match sub.get("lifetime") {
+            None => ModComponentLifetime::Entity,
+            Some(item) => {
+                let raw = item
+                    .as_str()
+                    .ok_or_else(|| format!("mod.toml `{section}.lifetime` must be a string"))?;
+                ModComponentLifetime::from_key(raw).ok_or_else(|| {
+                    format!(
+                        "mod.toml `{section}.lifetime` has unknown value {raw:?} (expected \"entity\", \"area\", or \"game\")"
+                    )
+                })?
+            }
+        };
         out.push(ModComponentSpec {
             id,
             size,
             sync,
             mirror,
+            lifetime,
         });
     }
     Ok(out)
+}
+
+/// The most `[settings.<key>]` tables one mod declares.
+pub const MAX_MOD_SETTINGS: usize = 64;
+/// The most `choices` one `[settings.<key>]` of kind `"choice"` lists.
+pub const MAX_SETTING_CHOICES: usize = 64;
+/// The longest text, in bytes, of a setting's string default or of one of
+/// its choices.
+pub const MAX_SETTING_TEXT_BYTES: usize = 256;
+
+fn settings_section(item: &Item) -> Result<Vec<ModSettingSpec>, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[settings]` must be a table".to_string())?;
+    if tbl.len() > MAX_MOD_SETTINGS {
+        return Err(format!(
+            "mod.toml `[settings]` declares {} settings, more than the {MAX_MOD_SETTINGS} allowed",
+            tbl.len()
+        ));
+    }
+    let mut out = Vec::new();
+    for (raw_key, entry) in tbl.iter() {
+        let key = validate_mod_id(raw_key)?;
+        let section = format!("[settings.{key}]");
+        let sub = entry
+            .as_table_like()
+            .ok_or_else(|| format!("mod.toml `{section}` must be a table"))?;
+        for (k, _) in sub.iter() {
+            if !matches!(
+                k,
+                "kind"
+                    | "type"
+                    | "default"
+                    | "choices"
+                    | "label"
+                    | "name"
+                    | "description"
+                    | "help"
+                    | "sim_relevant"
+            ) {
+                return Err(format!("unknown key `{k}` in `{section}`"));
+            }
+        }
+        for (key, alias) in [("kind", "type"), ("label", "name"), ("description", "help")] {
+            if sub.contains_key(key) && sub.contains_key(alias) {
+                return Err(format!(
+                    "mod.toml `{section}` sets both `{key}` and `{alias}`, which name the same value"
+                ));
+            }
+        }
+        let kind_raw = sub
+            .get("kind")
+            .or_else(|| sub.get("type"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .ok_or_else(|| format!("mod.toml `{section}` missing string `kind` (or `type`)"))?;
+        let kind = match kind_raw {
+            "bool" => ModSettingKind::Bool,
+            "int" | "i32" => ModSettingKind::Int,
+            "float" | "f32" => ModSettingKind::Float,
+            "string" | "str" => ModSettingKind::String,
+            "choice" | "enum" => ModSettingKind::Choice,
+            other => {
+                return Err(format!(
+                    "mod.toml `{section}.kind` has unknown value {other:?} (expected \"bool\", \"int\", \"float\", \"string\", or \"choice\")"
+                ));
+            }
+        };
+        let choices = optional_str_array(sub, "choices", &section, false)?;
+        if kind != ModSettingKind::Choice && !choices.is_empty() {
+            return Err(format!(
+                "mod.toml `{section}` specifies `choices`, which is only valid for kind = \"choice\""
+            ));
+        }
+        if kind == ModSettingKind::Choice && choices.is_empty() {
+            return Err(format!(
+                "mod.toml `{section}` with kind = \"choice\" requires a non-empty `choices` array"
+            ));
+        }
+        if choices.len() > MAX_SETTING_CHOICES {
+            return Err(format!(
+                "mod.toml `{section}` lists {} choices, more than the {MAX_SETTING_CHOICES} allowed",
+                choices.len()
+            ));
+        }
+        for (at, choice) in choices.iter().enumerate() {
+            setting_text(choice, &section, "choices")?;
+            if choices[..at].contains(choice) {
+                return Err(format!(
+                    "mod.toml `{section}.choices` lists {choice:?} more than once"
+                ));
+            }
+        }
+        let default_item = sub
+            .get("default")
+            .ok_or_else(|| format!("mod.toml `{section}` missing required `default` value"))?;
+        let default = match kind {
+            ModSettingKind::Bool => ModSettingValue::Bool(
+                default_item
+                    .as_bool()
+                    .ok_or_else(|| format!("mod.toml `{section}.default` must be a boolean"))?,
+            ),
+            ModSettingKind::Int => {
+                let raw = default_item
+                    .as_integer()
+                    .ok_or_else(|| format!("mod.toml `{section}.default` must be an integer"))?;
+                let val = i32::try_from(raw)
+                    .map_err(|_| format!("mod.toml `{section}.default` out of i32 range: {raw}"))?;
+                ModSettingValue::Int(val)
+            }
+            ModSettingKind::Float => {
+                let raw = default_item
+                    .as_float()
+                    .or_else(|| default_item.as_integer().map(|i| i as f64))
+                    .ok_or_else(|| format!("mod.toml `{section}.default` must be a number"))?;
+                let f = raw as f32;
+                if !f.is_finite() {
+                    return Err(format!(
+                        "mod.toml `{section}.default` must be a finite float"
+                    ));
+                }
+                ModSettingValue::float(f)
+            }
+            ModSettingKind::String => ModSettingValue::String(
+                setting_text(
+                    default_item
+                        .as_str()
+                        .ok_or_else(|| format!("mod.toml `{section}.default` must be a string"))?,
+                    &section,
+                    "default",
+                )?
+                .to_string(),
+            ),
+            ModSettingKind::Choice => {
+                let chosen = default_item
+                    .as_str()
+                    .ok_or_else(|| format!("mod.toml `{section}.default` must be a string"))?
+                    .to_string();
+                if !choices.iter().any(|c| c == &chosen) {
+                    return Err(format!(
+                        "mod.toml `{section}.default` ({chosen:?}) must be one of `choices`"
+                    ));
+                }
+                ModSettingValue::Choice(chosen)
+            }
+        };
+        let label = match sub.get("label").or_else(|| sub.get("name")) {
+            None => key.clone(),
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| format!("mod.toml `{section}.label` must be a string"))?
+                .trim()
+                .to_string(),
+        };
+        let description = match sub.get("description").or_else(|| sub.get("help")) {
+            None => String::new(),
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| format!("mod.toml `{section}.description` must be a string"))?
+                .trim()
+                .to_string(),
+        };
+        let sim_relevant = match sub.get("sim_relevant") {
+            None => true,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| format!("mod.toml `{section}.sim_relevant` must be a boolean"))?,
+        };
+        out.push(ModSettingSpec {
+            key,
+            kind,
+            default,
+            choices,
+            label,
+            description,
+            sim_relevant,
+        });
+    }
+    Ok(out)
+}
+
+/// `text` when it is no longer than `MAX_SETTING_TEXT_BYTES`, else the
+/// error for `section.field`.
+fn setting_text<'t>(text: &'t str, section: &str, field: &str) -> Result<&'t str, String> {
+    if text.len() > MAX_SETTING_TEXT_BYTES {
+        return Err(format!(
+            "mod.toml `{section}.{field}` is {} bytes long, more than the {MAX_SETTING_TEXT_BYTES} allowed",
+            text.len()
+        ));
+    }
+    Ok(text)
 }
 
 fn validate_id_list(items: Vec<String>) -> Result<Vec<String>, String> {

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use rhai::{AST, CallFnOptions, Dynamic, Engine, FuncArgs, Map, Scope};
 use sim_core::cold_cx::{ColdCx, DeferredModEvent, SaveUpgradeHook, canon_f32};
 use sim_core::events::{EventHook, topic_matches};
+use sim_core::sim_v7::SimV7Host;
 
 use crate::bridge::{BridgeGuard, ScriptRecordTable, ScriptRpcBridge};
 use crate::engine::{EngineCounters, build_hardened_engine};
@@ -253,7 +254,29 @@ impl ScriptModule {
         cx: &mut ColdCx<'_>,
         rpc: Option<&dyn ScriptRpcBridge>,
     ) -> Result<Dynamic, ScriptError> {
-        self.call_hook_inner(hook, args, cx, rpc, true, CALL_OPS_BUDGET)
+        self.call_hook_inner(hook, args, cx, rpc, None, true, CALL_OPS_BUDGET)
+    }
+
+    /// Invokes a named cold hook with an optional ABI v7 [`SimV7Host`] bridge
+    /// attached so Rhai scripts can issue deterministic sim queries and commands.
+    pub fn call_hook_with_sim(
+        &self,
+        hook: &str,
+        args: impl FuncArgs,
+        cx: &mut ColdCx<'_>,
+        rpc: Option<&dyn ScriptRpcBridge>,
+        sim_v7: &mut dyn SimV7Host,
+        mod_index: u32,
+    ) -> Result<Dynamic, ScriptError> {
+        self.call_hook_inner(
+            hook,
+            args,
+            cx,
+            rpc,
+            Some((sim_v7, mod_index)),
+            true,
+            CALL_OPS_BUDGET,
+        )
     }
 
     /// Invokes a nested hook/helper function WITHOUT resetting the shared
@@ -266,15 +289,17 @@ impl ScriptModule {
         cx: &mut ColdCx<'_>,
         rpc: Option<&dyn ScriptRpcBridge>,
     ) -> Result<Dynamic, ScriptError> {
-        self.call_hook_inner(hook, args, cx, rpc, false, CALL_OPS_BUDGET)
+        self.call_hook_inner(hook, args, cx, rpc, None, false, CALL_OPS_BUDGET)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn call_hook_inner(
         &self,
         hook: &str,
         args: impl FuncArgs,
         cx: &mut ColdCx<'_>,
         rpc: Option<&dyn ScriptRpcBridge>,
+        sim_v7: Option<(&mut dyn SimV7Host, u32)>,
         reset_budget: bool,
         budget: u64,
     ) -> Result<Dynamic, ScriptError> {
@@ -297,12 +322,13 @@ impl ScriptModule {
 
         let records_ref = self.records.as_deref();
         // SAFETY: `_guard` lives strictly inside this stack frame and is dropped
-        // before `cx`, `rpc`, or `records_ref` can be invalidated.
+        // before `cx`, `rpc`, `records_ref`, or `sim_v7` can be invalidated.
         let _guard = unsafe {
             BridgeGuard::enter(
                 cx,
                 rpc,
                 records_ref,
+                sim_v7,
                 Arc::clone(&self.counters.ops_used),
                 budget,
             )

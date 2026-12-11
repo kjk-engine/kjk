@@ -787,18 +787,23 @@ pub(crate) struct Faded {
 /// The own body faded while the camera is near its eye, as the options
 /// ask (`CameraTune::body_fade`); whole again, its own materials back,
 /// once the camera is out.
+#[allow(clippy::type_complexity)]
 pub(crate) fn fade_near(
-    (near, tune, roots): (
+    (near, tune, roots, combat_modes): (
         Res<OwnNear>,
         Option<Res<CameraTune>>,
         Res<crate::cast::BodyRoots>,
+        Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     ),
     children: Query<&Children>,
     mut meshes: Query<&mut MeshMaterial3d<crate::material::OdysseyMaterial>>,
     mut materials: ResMut<Assets<crate::material::OdysseyMaterial>>,
     mut faded: Local<Faded>,
 ) {
-    let fades = tune.is_none_or(|tune| tune.body_fade);
+    // Original KOTOR never fades out the player character in third-person
+    // combat when the camera is pushed near a corridor wall.
+    let classic_camera = combat_modes.is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_RIG));
+    let fades = !classic_camera && tune.is_none_or(|tune| tune.body_fade);
     let wanted = near.0.filter(|_| fades).and_then(|(id, distance)| {
         let alpha = ((distance - FADE_TO) / (FADE_FROM - FADE_TO)).clamp(FAINTEST, 1.0);
         (alpha < 1.0).then_some((*roots.0.get(&id)?, alpha))

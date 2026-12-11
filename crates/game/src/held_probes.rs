@@ -151,6 +151,7 @@ fn clips_handed_on_cover() -> Result<String, String> {
                 animation,
                 since,
                 ms,
+                origin: Default::default(),
             },
         );
         shows.follow(acting, (true, false, true, true), now as f64);

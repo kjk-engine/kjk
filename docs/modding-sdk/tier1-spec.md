@@ -1,10 +1,10 @@
-# kjk Tier-1 Modding Specification (`engine_api = "0.1"`)
+# kjk Tier-1 Modding Specification
 
 ## 1. Directory Layout
 
 ```text
 my_mod/
-├── mod.toml                # Required manifest (engine_api = "0.1")
+├── mod.toml                # Required manifest
 ├── rules/*.toml            # Optional top-level rule overlays (sorted lexicographically; subfolders ignored)
 ├── records/*.rec.toml      # Optional record patches (k1/tsl only; sorted recursively)
 ├── powers/*.toml           # Optional power shapes for the mod's own spells.2da rows (k1/tsl only)
@@ -27,7 +27,7 @@ name = "My Mod"              # Required display name
 version = "0.1.0"            # Required version string
 game = "k1"                  # Required: "k1" | "tsl" | "ja" (`ja` supports rules only)
 tier = 1                     # Optional (defaults to 1, must be 1)
-engine_api = "0.1"           # Required, must be "0.1"
+engine_api = "0.3"           # Required: "0.1", "0.2" or "0.3"
 authors = ["Author"]         # Optional string array
 description = "..."          # Optional description
 
@@ -50,6 +50,16 @@ styles = false               # Informational metadata (checked by `kjk mod check
 ```
 
 Unknown keys in any section or unsupported `engine_api` / `tier` values fail validation (`kjk mod check` exit code `2`).
+
+### Engine API versions
+
+The game accepts three values of `engine_api`. Version `"0.3"` is the newest, and it is frozen: later versions of kjk keep everything it defines.
+
+- `"0.1"` covers everything in this file.
+- `"0.2"` marks a mod written for Phase 4. The game reads it the same way as a `"0.1"` mod.
+- `"0.3"` adds two sections, one key and two ABIs. A mod may replace parts of the simulation in a `[sim]` section. A mod may choose the character animation driver in a `[presentation]` section. A mod key may say what happens while the game is paused with `pause_policy`. A mod's modules may use Sim ABI v7 and View ABI v3.
+
+A `[sim]` section, a `[presentation]` section or a `pause_policy` in a mod that declares an older version fails validation. A mod of any version may declare settings for the Options screen in `[settings.<key>]` tables. `docs/MODS.md` describes each section, and `docs/WASM.md` describes the ABIs.
 
 `[capabilities]` flags are informational metadata only: `kjk mod check` warns when `rules = true` with no `rules/*.toml` files or `records = true` with no `records/*.rec.toml` files. It also warns when `powers = true` with no `powers/*.toml` files, or when a mod has `powers/*.toml` files and does not set `powers = true`. It warns about `styles = true` and `styles/*.toml` files in the same way. It also warns when `assets = false` and the mod has an `override/` folder, because the game reads that folder's files whatever the flag says. Setting a flag to `false` does **not** disable rules, records, assets, or TSLPatcher execution at runtime. Legacy TSLPatcher mods are mounted using a `kind = "tsl_patch"` layer in `profiles/<name>.toml`.
 

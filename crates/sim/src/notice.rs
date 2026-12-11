@@ -762,8 +762,7 @@ pub enum Notice {
     /// Refused: the party is in combat (a break, a walk into an exit, a
     /// forced move: KOTOR's "enemies nearby").
     InCombat,
-    /// Only the seat that called the break, or seat 0, ends it.
-    NotYourBreak,
+    // Retired in Phase D: `NotYourBreak` (any seat may resume any pause).
     /// Only seat 0 forces a ready check, once it has stood
     /// `party::FORCE_AFTER_MS`.
     CannotForce,

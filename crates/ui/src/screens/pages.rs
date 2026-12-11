@@ -842,11 +842,13 @@ impl Page for Inventory {
     }
 }
 
-/// The character page: the sheet, and kjk's own Stance under the member
-/// (`STANCE`), with its tip while it has the focus.
+/// The character page: the sheet, and kjk's own Stance and AI Style under
+/// the member (`STANCE`, `AI_STYLE`), each with its tip while it has the
+/// focus.
 #[derive(Default)]
 pub struct Character {
-    stance_focused: bool,
+    /// The one of Stance and AI Style that has the focus.
+    focused: Option<&'static str>,
 }
 
 /// The character page's Stance: the stance set the member stands in or
@@ -857,9 +859,28 @@ pub struct Character {
 /// by MDA and its level has stance sets.
 const STANCE: &str = "BTN_STANCE";
 
-/// The gap between Close and Stance, and how far Stance reaches: to the
-/// member's view's right edge.
+/// The gap between Close and Stance, and between Stance and AI Style.
+/// The two share the row from Close to the member's view's right edge.
 const STANCE_GAP: i32 = 10;
+
+/// The character page's AI Style: how a companion fights while no player
+/// controls it (`CharacterView::ai_style`). A press steps the companion
+/// through the five styles offered (`AI_STYLES`), and the game sends the
+/// next style to the host (`GameAction::AiStyle`). It is hidden for a
+/// player's own character, and for a companion this player may not set.
+const AI_STYLE: &str = "BTN_AISTYLE";
+
+/// The AI styles AI Style offers, in the order a press steps through them,
+/// with the words each shows. They are the scripts' `NPC_AISTYLE_*`
+/// numbers: Default Attack (0), Grenadier (4), Jedi Support (5), Ranged (1)
+/// and KOTOR 2's party Stationary (12).
+pub const AI_STYLES: [(u8, &str); 5] = [
+    (0, crate::strings::AI_STYLE_DEFAULT),
+    (4, crate::strings::AI_STYLE_GRENADIER),
+    (5, crate::strings::AI_STYLE_JEDI_SUPPORT),
+    (1, crate::strings::AI_STYLE_RANGED),
+    (12, crate::strings::AI_STYLE_STATIONARY),
+];
 
 impl Character {
     /// Whether stances may be picked: the session plays by the Advanced rules, and its
@@ -887,6 +908,25 @@ impl Character {
     fn stance(me: &CharacterView) -> String {
         let name = me.stance.as_deref().unwrap_or(crate::strings::STANCE_OWN);
         format!("{}: {name}", crate::strings::STANCE)
+    }
+
+    /// Where `style` is among `AI_STYLES`. A style the list does not offer
+    /// (one a script set) counts as the first.
+    fn ai_style_at(style: u8) -> usize {
+        AI_STYLES
+            .iter()
+            .position(|(offered, _)| *offered == style)
+            .unwrap_or(0)
+    }
+
+    /// AI Style's words: the name of the style the companion fights in. A
+    /// style the list does not offer shows its number.
+    fn ai_style(style: u8) -> String {
+        let name = AI_STYLES
+            .iter()
+            .find(|(offered, _)| *offered == style)
+            .map_or_else(|| style.to_string(), |(_, name)| (*name).to_string());
+        format!("{}: {name}", crate::strings::AI_STYLE)
     }
 }
 
@@ -961,6 +1001,9 @@ impl Page for Character {
                 },
                 None => hidden(),
             },
+            AI_STYLE => me
+                .ai_style
+                .map_or_else(hidden, |style| text(Character::ai_style(style))),
             "LBL_VITALITY_STAT" => text(vitality(&me)),
             "LBL_DEFENSE_STAT" => text(me.defence.to_string()),
             "LBL_FORCE_STAT" => text(format!("{}/{}", me.fp.0, me.fp.1)),
@@ -984,6 +1027,16 @@ impl Page for Character {
             let next = choices[(at + 1) % choices.len()];
             out.push(Intent::Setting(key, next.to_string()));
         }
+        if tag == AI_STYLE
+            && let me = character(vm)
+            && let Some(style) = me.ai_style
+        {
+            let (next, _) = AI_STYLES[(Character::ai_style_at(style) + 1) % AI_STYLES.len()];
+            out.push(Intent::Game(GameAction::AiStyle {
+                who: me.id,
+                style: next,
+            }));
+        }
         if tag == "BTN_AUTO"
             && let me = character(vm)
             && let Some(auto) = me.auto_level
@@ -1000,45 +1053,66 @@ impl Page for Character {
     }
 
     fn focused(&mut self, tag: &str, _: &ViewModel) {
-        self.stance_focused = tag == STANCE;
+        self.focused = [STANCE, AI_STYLE].into_iter().find(|tip| *tip == tag);
     }
 
     fn left(&mut self, tag: &str) {
-        if tag == STANCE {
-            self.stance_focused = false;
+        if self.focused == Some(tag) {
+            self.focused = None;
         }
     }
 
-    /// Stance's tip over its top right corner while it has the focus: what
-    /// it is, or what it needs.
+    /// The tip of Stance or AI Style over its top right corner while it has
+    /// the focus. Stance's tip says what it is, or what it needs. AI
+    /// Style's says what each style does.
     fn quads(&self, gui: &Gui, vm: &ViewModel, painter: &mut Painter) -> Vec<Quad> {
-        let (Some(stance), true, Some(_)) = (
-            gui.find(STANCE),
-            self.stance_focused,
-            character(vm).stance_setting,
-        ) else {
+        let me = character(vm);
+        let words = match self.focused {
+            Some(STANCE) if me.stance_setting.is_some() && Character::stances_on(vm) => {
+                crate::strings::STANCE_HELP
+            }
+            Some(STANCE) if me.stance_setting.is_some() => crate::strings::STANCE_NEEDS,
+            Some(AI_STYLE) if me.ai_style.is_some() => crate::strings::AI_STYLE_HELP,
+            _ => return Vec::new(),
+        };
+        let Some(control) = self.focused.and_then(|tag| gui.find(tag)) else {
             return Vec::new();
         };
-        let words = if Character::stances_on(vm) {
-            crate::strings::STANCE_HELP
-        } else {
-            crate::strings::STANCE_NEEDS
-        };
-        let [l, t, w, _] = rect_of(stance);
+        let [l, t, w, _] = rect_of(control);
         let mut out = DrawList::default();
         painter.tooltip(words.as_bytes(), [l + w, t], &mut out);
         out.quads
     }
 
-    /// Stance: a copy of Close beside it, reaching to the member's view's
-    /// right edge, the focus going between them.
+    /// Stance and AI Style: copies of Close beside it, which share the row
+    /// to the member's view's right edge. The focus goes from Close to
+    /// Stance to AI Style and back to Close.
     fn shape(&self, gui: &mut Gui) {
         let Some(view) = gui.find("LBL_3DCHAR") else {
             return;
         };
         let right = view.extent.left + view.extent.width;
-        if let Some(stance) = copy_beside(gui, "BTN_EXIT", STANCE, STANCE_GAP) {
-            stance.extent.width = right - stance.extent.left;
+        let Some(stance) = copy_beside(gui, "BTN_EXIT", STANCE, STANCE_GAP) else {
+            return;
+        };
+        stance.extent.width = (right - stance.extent.left - STANCE_GAP) / 2;
+        if let Some(style) = copy_beside(gui, STANCE, AI_STYLE, STANCE_GAP) {
+            style.extent.width = right - style.extent.left;
+        }
+        let [Some(close), Some(stance), Some(style)] =
+            ["BTN_EXIT", STANCE, AI_STYLE].map(|tag| gui.find(tag).map(|control| control.id))
+        else {
+            return;
+        };
+        for (id, left, right) in [
+            (close, style, stance),
+            (stance, close, style),
+            (style, stance, close),
+        ] {
+            let control = gui.controls.iter_mut().find(|control| control.id == id);
+            if let Some(links) = control.and_then(|control| control.moveto.as_mut()) {
+                (links.left, links.right) = (left, right);
+            }
         }
     }
 }

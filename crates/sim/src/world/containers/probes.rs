@@ -19,7 +19,9 @@ use crate::notice::Notice;
 /// goods show it beside its own while it is held open (K1's civilian
 /// footlockers, filled by their heartbeat); a save made while seat 0
 /// holds two open loads with neither held nor open. Run twice, the two end
-/// in the same state. For the approved test `ui_loot`.
+/// in the same state. While a hostile soldier keeps the party in combat,
+/// the player's character opens a container and takes its grenade, as in
+/// K1. For the approved tests `ui_loot` and `phase5_8_parity_targeting`.
 pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     let Ran {
         snapshots,
@@ -188,6 +190,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
             ),
         ),
         ("part_of_a_stack", part_of_a_stack()),
+        ("opens_in_combat", opens_in_combat()),
     ]
 }
 
@@ -201,59 +204,67 @@ fn units(snapshot: &crate::Snapshot, holder: u32, template: &str) -> u16 {
         .sum()
 }
 
-/// kjk's number box: a seat takes 2 of a container's stack of 5 grenades,
-/// then puts 1 of the 2 back. The container keeps 3, then holds 4, and the
-/// party keeps 1; a count of none is asked, and refused.
-fn part_of_a_stack() -> Result<String, String> {
-    use crate::{Seat, StepReason, TickInput, WorldConfig};
-
+/// One seat on the proving ground, with a container of `grenades` grenades
+/// by the entry as the near one. `edit` changes the module after that, for
+/// example to place more objects. Returns the world and the near
+/// container's entity id.
+fn grenade_world(
+    grenades: u16,
+    edit: impl FnOnce(&mut crate::module::ModuleData),
+) -> Result<(super::super::SimWorld, u32), String> {
     let ground = crate::determinism::proving_ground();
     let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
     let mut stocked = container("near", data.entry.position, &["grenade"]);
-    stocked.inventory[0].stack = 5;
+    stocked.inventory[0].stack = grenades;
     data.placements
         .extend([crate::module::Placement::Own(stocked)]);
+    edit(&mut data);
     let level = ground
         .with_module(data)
         .with_scripts(crate::probe::library_of(
             [],
             crate::inventory::Catalog::new([plain("grenade")]),
         ));
-    let mut world = super::super::SimWorld::new(
-        WorldConfig {
-            seed: 1,
-            seats: 1,
-            wanderers: 0,
-            spawn: [0.0; 3],
-            yaw: 0.0,
-            sheet: crate::combat::Sheet::dev_soldier(),
-            guests: crate::Guests::Avatars,
-        },
-        level,
-    )
-    .map_err(|error| error.to_string())?;
-    let start = world.snapshot();
-    let near = (start.entities.iter())
+    let mut world = super::super::SimWorld::new(crate::WorldConfig::one_seat(), level)
+        .map_err(|error| error.to_string())?;
+    let near = (world.snapshot().entities.iter())
         .find(|entity| entity.kind == crate::Kind::Object(ObjectKind::Placeable, NEAR))
         .map(|entity| entity.id.0)
         .ok_or("no container")?;
-    let stack = |world: &super::super::SimWorld, holder: u32| {
-        world
-            .script_state()
-            .items
-            .held_by(holder)
-            .find(|(_, item)| item.template == "grenade")
-            .map(|(id, _)| id)
-    };
-    let step = |world: &mut super::super::SimWorld, tick: u64, action: Action| {
-        let mut input = TickInput::default();
-        input.act(Seat(0), action);
-        let snapshot = crate::step(world, tick, &input, 8, StepReason::Authority);
-        (snapshot, world.take_notices())
-    };
-    step(&mut world, 1, Action::Open(NEAR));
-    let item = stack(&world, near).ok_or("the container holds no grenades")?;
-    let (took, _) = step(
+    Ok((world, near))
+}
+
+/// The first stack of grenades that `holder` has.
+fn grenades_of(world: &super::super::SimWorld, holder: u32) -> Option<u32> {
+    world
+        .script_state()
+        .items
+        .held_by(holder)
+        .find(|(_, item)| item.template == "grenade")
+        .map(|(id, _)| id)
+}
+
+/// Seat 0 does `action` on step `tick`. Returns the snapshot and the
+/// notices of the step.
+fn act(
+    world: &mut super::super::SimWorld,
+    tick: u64,
+    action: Action,
+) -> (crate::Snapshot, Vec<(Seat, Notice)>) {
+    let mut input = crate::TickInput::default();
+    input.act(Seat(0), action);
+    let snapshot = crate::step(world, tick, &input, 8, crate::StepReason::Authority);
+    (snapshot, world.take_notices())
+}
+
+/// kjk's number box: a seat takes 2 of a container's stack of 5 grenades,
+/// then puts 1 of the 2 back. The container keeps 3, then holds 4, and the
+/// party keeps 1; a count of none is asked, and refused.
+fn part_of_a_stack() -> Result<String, String> {
+    let (mut world, near) = grenade_world(5, |_| {})?;
+    act(&mut world, 1, Action::Open(NEAR));
+    let item = grenades_of(&world, near).ok_or("the container has no grenades")?;
+    let (took, _) = act(
         &mut world,
         2,
         Action::Take {
@@ -262,8 +273,8 @@ fn part_of_a_stack() -> Result<String, String> {
             count: Some(2),
         },
     );
-    let carried = stack(&world, crate::inventory::PARTY).ok_or("the party took none")?;
-    let (gave, _) = step(
+    let carried = grenades_of(&world, crate::inventory::PARTY).ok_or("the party took none")?;
+    let (gave, _) = act(
         &mut world,
         3,
         Action::Put {
@@ -272,7 +283,7 @@ fn part_of_a_stack() -> Result<String, String> {
             count: Some(1),
         },
     );
-    let (_, refused) = step(
+    let (_, refused) = act(
         &mut world,
         4,
         Action::Put {
@@ -288,6 +299,75 @@ fn part_of_a_stack() -> Result<String, String> {
     let counts = [both(&took), both(&gave)];
     let what = format!("container and party after the take, the put: {counts:?}; then {refused:?}");
     if counts == [(3, 2), (4, 1)] && refused.contains(&(Seat(0), Notice::CannotUse)) {
+        Ok(what)
+    } else {
+        Err(what)
+    }
+}
+
+/// K1 lets the player open a container in combat, because none of the steps
+/// of an open checks combat (`PARITY-FIXES.md`, R13). A hostile soldier 4 m
+/// away targets the player's character and keeps the party in combat. It is
+/// stunned, so it never strikes. The player's character opens the near
+/// container and takes its grenade while the party is in combat.
+fn opens_in_combat() -> Result<String, String> {
+    use crate::combat::sheet::factions;
+    use crate::module::{ObjectData, Placement, Repute};
+
+    const FOE: &str = "probe_foe";
+    let (mut world, near) = grenade_world(1, |data| {
+        data.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
+        let mut foe = crate::combat::Sheet::dev_soldier();
+        foe.faction = factions::HOSTILE_1;
+        let at = crate::determinism::ground_point(0.0, 4.0, 0.0);
+        data.placements.push(Placement::Own(ObjectData {
+            sheet: Some(foe),
+            template: FOE.into(),
+            ..ObjectData::bare(ObjectKind::Creature, FOE, at)
+        }));
+    })?;
+    let snapshot = world.snapshot();
+    let objects = crate::Instances::in_snapshot(world.level(), &snapshot);
+    let foe = (snapshot.entities.iter())
+        .find(|entity| {
+            objects
+                .of_entity(entity)
+                .is_some_and(|data| data.tag == FOE)
+        })
+        .map(|entity| entity.id)
+        .ok_or("no foe")?;
+    use super::super::{Avatar, Fighting, Id};
+    let mut players = world.world.query::<(&Id, &Avatar)>();
+    let me = (players.iter(&world.world).map(|(id, _)| id.0).next()).ok_or("no player")?;
+    let mut fighters = world.world.query::<(&Id, &mut Fighting)>();
+    for (id, mut fighting) in fighters.iter_mut(&mut world.world) {
+        if id.0 == foe {
+            fighting.0.target = Some(me);
+            fighting.0.combat_until = u64::MAX;
+            fighting.0.force.stunned_until = u64::MAX;
+        }
+    }
+    let (opened, notices) = act(&mut world, 1, Action::Open(NEAR));
+    let held_open = (opened.entities.iter())
+        .find(|entity| entity.id.0 == near)
+        .and_then(|entity| entity.object)
+        .is_some_and(|object| object.tenants & 1 != 0);
+    let item = grenades_of(&world, near).ok_or("the container has no grenade")?;
+    let (took, _) = act(
+        &mut world,
+        2,
+        Action::Take {
+            container: NEAR,
+            item,
+            count: None,
+        },
+    );
+    let taken = units(&took, crate::inventory::PARTY, "grenade");
+    let what = format!(
+        "in combat {} then {}, held open {held_open}, the party took {taken}, notices {notices:?}",
+        opened.in_combat, took.in_combat
+    );
+    if opened.in_combat && took.in_combat && held_open && taken == 1 {
         Ok(what)
     } else {
         Err(what)

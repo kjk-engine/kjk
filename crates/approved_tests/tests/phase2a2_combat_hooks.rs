@@ -258,6 +258,8 @@ fn cast(row: u16) -> Cast {
         at: [0.0; 3],
         caught: vec![ObjectId(3)],
         rolled: Vec::new(),
+        from_item: false,
+        area_effect: None,
     }
 }
 

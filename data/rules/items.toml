@@ -148,18 +148,28 @@ see = "sim::combat::items::use_of"
 
 [squad_stim]
 title = "Squad Recovery Stim"
-summary = "Heals you and every ally within {items.squad_stim.reach_m:bare} m (including droids) for {items.squad_stim.points:bare} Vitality."
+summary = "Heals you and every ally within {items.squad_stim.reach_m:bare} m (including droids) for {items.squad_stim.points:bare} Vitality in KOTOR 1 or {items.squad_stim.points_tsl:bare} Vitality in KOTOR 2."
 applies = ["kind:stim", "spell:ITEM_ABILITY_RECOVERY_STIM"]
 
 [squad_stim.points]
-name = "Squad Stim Healing"
+name = "Squad Stim Healing (KOTOR 1)"
 type = "u8"
 value = 30
 unit = "HP"
 range = [0, 255]
-summary = "Heals each ally in range for {items.squad_stim.points:bare} Vitality."
+summary = "In KOTOR 1, heals each ally in range for {items.squad_stim.points:bare} Vitality."
 source = "K1's `k_sup_healing`"
 see = "sim::combat::items::use_of"
+
+[squad_stim.points_tsl]
+name = "Squad Stim Healing (KOTOR 2)"
+type = "u8"
+value = 10
+unit = "HP"
+range = [0, 255]
+summary = "In KOTOR 2, heals each ally in range for {items.squad_stim.points_tsl:bare} Vitality."
+source = "TSL's `k_sup_healing`"
+see = "sim::combat::items::press_with_rules"
 
 [squad_stim.reach_m]
 name = "Squad Stim Range"
@@ -271,6 +281,16 @@ range = [1, 10]
 summary = "Every shield is weak to ion damage. When a shield absorbs damage it is weak to, its points are used up {items.shields.vulnerable_drain:bare} times as fast. Each shield absorbs at most a set amount of any one hit, and that amount differs from shield to shield. When a hit uses up a shield's last points, the rest of that hit's damage reaches the character."
 source = "K1's executable (the damage resistance `EffectForceShield` applies, `forceshields.2da` `vulnerflags`, `resistance`)"
 see = "sim::combat::items::absorb"
+
+[shields.power_attack_drain]
+name = "Power Attack Shield Drain (KOTOR 2)"
+type = "u16"
+value = 1
+unit = "points"
+range = [0, 10]
+summary = "In KOTOR 2, an attacker using Power Attack drains {items.shields.power_attack_drain:bare} extra shield point for each point the target's energy shield absorbs."
+source = "TSL's executable (`CSWSObject::DoDamageResistance`)"
+see = "sim::combat::items::absorb_with_extra_rules"
 
 [shields.energy]
 name = "Energy Shield"

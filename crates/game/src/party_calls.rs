@@ -1,10 +1,11 @@
 //! A break and a ready check from the player's side (`sim::party`,
-//! `docs/PARTY.md`): the break key (Z) calls a break or ends one (another
-//! player's is not ended: the host tells this one so); the in-game menu's
-//! break button calls one or ends one this seat may end; the ready key (Y)
-//! marks this player ready for the ready check up, or, at the host once it
-//! is ready and the check has stood 5 s, forces it. The console's `ui break`,
+//! `docs/PARTY.md`): the break key (Z, or Space / RB in Classic mode) calls a
+//! break or ends one (any player may resume any pause); the in-game menu's
+//! break button calls or ends one; the ready key (Y) marks this player ready
+//! for the area-transition ready check up, or, at the host once it is ready
+//! and the check has stood 5 s, forces it. The console's `ui break`,
 //! `ui resume`, `ui ready` and `ui force` send those actions as they are.
+//!
 //! Every screen shows the banner: "Paused by player N" while a break
 //! holds, or the ready check's prompt with who is ready. The `paused` and
 //! `ready_check` states (`wait paused`), the dump's `calls`, and a log line
@@ -13,7 +14,7 @@
 use bevy::prelude::*;
 use serde_json::json;
 use sim::action::Action;
-use sim::party::{bit, may_resume};
+use sim::party::bit;
 use sim::{ReadyCheck, Seat, Snapshot};
 use ui::vm::{BreakButton, CallsView};
 
@@ -51,9 +52,8 @@ pub fn seat_name(seat: Seat) -> String {
     format!("player {}", seat.0 + 1)
 }
 
-/// What the break key does: call a break, or end the one that holds (its
-/// caller's or the host's resume ends it; anyone else is told it is not
-/// theirs, `Notice::NotYourBreak`).
+/// What the break key does: call a break, or end the one that holds (any
+/// player may resume any pause).
 pub fn break_call(snapshot: &Snapshot) -> Action {
     match snapshot.paused_by {
         None => Action::Break,
@@ -61,8 +61,9 @@ pub fn break_call(snapshot: &Snapshot) -> Action {
     }
 }
 
-/// What the ready key does for `seat`: ready; at seat 0, already ready and
-/// the check standing `FORCE_AFTER_MS`, go now.
+/// What the ready key does for `seat` during an area-transition ready check:
+/// ready; at seat 0, already ready and the check standing `FORCE_AFTER_MS`,
+/// go now.
 pub fn ready_call(snapshot: &Snapshot, seat: Seat) -> Option<Action> {
     let check = snapshot.ready.as_ref()?;
     let old = snapshot.time_ms >= check.since_ms + sim::party::FORCE_AFTER_MS;
@@ -79,10 +80,9 @@ pub fn ready_call(snapshot: &Snapshot, seat: Seat) -> Option<Action> {
 /// ready).
 pub fn banner(snapshot: &Snapshot) -> Option<String> {
     if let Some(by) = snapshot.paused_by {
-        return Some(if snapshot.seats() > 1 {
-            format!("Paused by {}", seat_name(by))
-        } else {
-            "Paused".into()
+        return Some(match snapshot.seats() {
+            0 | 1 => "Paused".into(),
+            _ => format!("Paused by {}", seat_name(by)),
         });
     }
     let check = snapshot.ready.as_ref()?;
@@ -130,11 +130,10 @@ pub(crate) fn ready_line(
     line
 }
 
-/// What the menu's break button does for `seat`.
-fn button(snapshot: &Snapshot, seat: Seat) -> BreakButton {
+/// What the menu's break button does: any player may resume any pause.
+fn button(snapshot: &Snapshot) -> BreakButton {
     match snapshot.paused_by {
-        Some(by) if may_resume(by, seat) => BreakButton::Resume,
-        Some(_) => BreakButton::Off,
+        Some(_) => BreakButton::Resume,
         None => BreakButton::Break,
     }
 }
@@ -184,9 +183,10 @@ fn show(
             let snapshot = presented.0.current();
             CallsView {
                 banner: banner(snapshot),
+                only_paused: snapshot.paused_by.is_some() && snapshot.seats() <= 1,
                 button: own
                     .as_ref()
-                    .map_or(BreakButton::Break, |own| button(snapshot, own.0)),
+                    .map_or(BreakButton::Break, |_| button(snapshot)),
             }
         });
     let shown_banner = calls.banner.clone();

@@ -60,7 +60,7 @@ pub fn classify(result: Outcome, dead: bool) -> Option<HitMark> {
         Outcome::Hit => false,
         Outcome::Critical | Outcome::Automatic => true,
         Outcome::Parried | Outcome::Deflected => return Some(HitMark::Turned),
-        Outcome::Refused | Outcome::Visual => return None,
+        Outcome::Refused | Outcome::Visual | Outcome::Miss | Outcome::Dodged => return None,
     };
     Some(match (dead, strong) {
         (true, strong) => HitMark::Kill { strong },
@@ -151,6 +151,8 @@ pub fn probes() -> sim::probe::Checks {
         (Outcome::Deflected, false, Some(HitMark::Turned)),
         (Outcome::Refused, false, None),
         (Outcome::Visual, false, None),
+        (Outcome::Miss, false, None),
+        (Outcome::Dodged, false, None),
     ];
     let wrong: Vec<_> = table
         .iter()

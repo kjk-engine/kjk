@@ -1817,12 +1817,57 @@ pub struct Snapshot {
     /// The session's cheat rule, and whether a cheat was ever carried out
     /// outside an arena level (`world::cheats`).
     pub cheats: crate::cheats::Cheats,
+    /// Active paired combat choreography exchanges emitted by mods or grounded
+    /// `ForceLeap` landings (PR 5.4). Synced to solo and co-op views; omitted
+    /// from `first_party_hash()`.
+    pub combat_exchanges: Vec<crate::world::ground_nav::CombatExchange>,
+    /// `ForceLeap` arcs in the air, in actor order (PR 5.4). A loaded save
+    /// and a co-op guest's prediction finish them as the authority does.
+    /// Only a `[sim]` mod starts one, so they are omitted from
+    /// `first_party_hash()` like `combat_exchanges`.
+    pub force_leaps: Vec<crate::world::ground_nav::ForceLeapArc>,
+    /// Active mod-requested pause (`ModPauseState`: owning mod index and
+    /// reason tag), carried across snapshots, late join, and rollback.
+    /// `None` when no mod pause holds. Left out of `first_party_hash()`.
+    pub mod_pause: Option<ModPause>,
+    /// Number of world-holding conversations started so far (`scene::Held`),
+    /// passed as `CombatStepCtx::conversations` so only world-holding
+    /// conversations clear the party's Enemy Sighted memory and stale round
+    /// blows. Left out of `first_party_hash()`.
+    pub world_conversations: u32,
+    /// The AI style (`NPC_AISTYLE_*`) of each party member that its scripts
+    /// or a player set one for, in id order. The scripts' party table holds
+    /// it (`script::party::Party::ai_styles`); this is made again each step
+    /// for the Character Sheet. It is left out of `first_party_hash()`.
+    pub ai_styles: Vec<(SimId, u8)>,
+    /// Active ground-nav goals requested by `[sim]` mods
+    /// (`SimCmd::SetNavGoal`), in rising actor id order. Empty in unmodded
+    /// runs and left out of `first_party_hash()`.
+    pub mod_nav_goals: Vec<(SimId, crate::world::ground_nav::NavGoalEntry)>,
+    /// Active arrival-facing goals owned by `[sim]` mods (`ModFacingGoals`),
+    /// in rising actor id order. Empty in unmodded runs and left out of
+    /// `first_party_hash()`.
+    pub mod_facing_goals: Vec<(SimId, crate::world::ground_nav::FacingGoalEntry)>,
     pub(crate) shared: SimRng,
     pub(crate) authority: SimRng,
     pub(crate) next_id: u32,
     /// The next `CellId` to hand out when the party enters an unvisited
     /// module (Phase 2B.1).
     pub next_cell: u32,
+    /// The `sim_mod_index` of each switchable `[sim]` mod that is turned on
+    /// now, in ascending order with no repeats (PR 5.1). A `[sim]` mod that
+    /// is not switchable is always active and is never listed here.
+    /// `Action::SetModMode` changes the list. It is left out of
+    /// `first_party_hash`.
+    pub active_sim_modes: Vec<u16>,
+    /// Monotonic counter incremented on every mode switch transaction that
+    /// goes ahead (`ActiveSimModes::epoch`, Phase C). Left out of
+    /// `first_party_hash()`.
+    pub mode_epoch: u32,
+    /// Switchable mode change waiting for a blocking state (conversation,
+    /// leader Pazaak/minigame, or area change) to end
+    /// (`ActiveSimModes::pending`, Phase C). Left out of `first_party_hash()`.
+    pub pending_mode_switch: Option<crate::PendingModeSwitch>,
     /// The active cell's `all_peers` mod component sections (Phase 2B.3).
     pub mod_components: Vec<crate::components::ComponentSection>,
     /// The active cell's `authority_only` mod component sections (Phase 2B.3).
@@ -1888,6 +1933,17 @@ impl Snapshot {
     /// - `Fighter::last_command.extra`: mod input bits (2B.2).
     /// - `mod_components`, `authority_components`, and stashed mod component
     ///   sections (2B.3).
+    /// - Head `active_sim_modes`: which switchable `[sim]` mods are turned
+    ///   on (PR 5.1). A world without such mods always has an empty list, so
+    ///   leaving it out keeps unmodded recordings equal to their base.
+    /// - Tail `combat_exchanges` and `force_leaps`: paired combat choreography
+    ///   exchanges and `ForceLeap` arcs (PR 5.4), empty in unmodded runs and
+    ///   left out so unmodded equivalence is unchanged.
+    /// - Tail `ai_styles`, `mod_nav_goals`, `mod_facing_goals`, `mod_pause`,
+    ///   and `world_conversations`: the party members' AI styles, active
+    ///   `[sim]` mod navigation/facing goals, mod pause ownership/reason, and
+    ///   world-holding conversation count. A recording made before them has
+    ///   none of them, so they are left out.
     pub fn first_party_hash(&self) -> SnapshotHash {
         SnapshotHash(*blake3::hash(&self.encode_first_party_state()).as_bytes())
     }
@@ -2718,6 +2774,19 @@ impl Snapshot {
         out.u32(self.next_id);
         if !first_party {
             out.u32(self.next_cell);
+            out.u16(self.active_sim_modes.len() as u16);
+            for &mod_index in &self.active_sim_modes {
+                out.u16(mod_index);
+            }
+            out.u32(self.mode_epoch);
+            match self.pending_mode_switch {
+                Some(pending) => {
+                    out.u8(1);
+                    out.u16(pending.mod_index);
+                    out.u8(u8::from(pending.active));
+                }
+                None => out.u8(0),
+            }
         }
         out.u8(self.seats_held);
         if first_party {
@@ -2824,6 +2893,19 @@ impl Snapshot {
         out.u16(self.damage_taken.party());
         out.u16(self.damage_taken.enemies());
         self.cheats.encode(out);
+        if !first_party {
+            crate::world::ground_nav::CombatExchange::encode_list(&self.combat_exchanges, out);
+            crate::world::ground_nav::ForceLeapArc::encode_list(&self.force_leaps, out);
+            out.u8(u8::try_from(self.ai_styles.len()).expect("fewer than 256 party members"));
+            for (who, style) in &self.ai_styles {
+                out.u32(who.0);
+                out.u8(*style);
+            }
+            crate::world::ground_nav::NavGoalEntry::encode_list(&self.mod_nav_goals, out);
+            crate::world::ground_nav::FacingGoalEntry::encode_list(&self.mod_facing_goals, out);
+            encode_mod_pause(self.mod_pause, out);
+            out.u32(self.world_conversations);
+        }
     }
 
     fn encode_tail_cold_parts(&self) -> [Arc<[u8]>; 7] {
@@ -2883,6 +2965,38 @@ impl Snapshot {
         let next_id = input.u32()?;
         let has_cells = input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B);
         let mut next_cell = if has_cells { input.u32()? } else { 0 };
+        let mut active_sim_modes = Vec::new();
+        if input.since(crate::since::snapshot::PHASE5_1_STAGE_REPLACE_PAUSE) {
+            let at = input.at();
+            let count = input.u16()?;
+            for _ in 0..count {
+                let mod_index = input.u16()?;
+                if active_sim_modes
+                    .last()
+                    .is_some_and(|&last| last >= mod_index)
+                {
+                    return Err(input.invalid("active sim modes", at));
+                }
+                active_sim_modes.push(mod_index);
+            }
+        }
+        let (mode_epoch, pending_mode_switch) =
+            if input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH) {
+                let epoch = input.u32()?;
+                let at = input.at();
+                let pending = match input.u8()? {
+                    0 => None,
+                    1 => {
+                        let mod_index = input.u16()?;
+                        let active = decode_bool(&mut input, "pending mode switch active")?;
+                        Some(crate::PendingModeSwitch { mod_index, active })
+                    }
+                    _ => return Err(input.invalid("pending mode switch flag", at)),
+                };
+                (epoch, pending)
+            } else {
+                (0, None)
+            };
         let at = input.at();
         let seats_held = input.u8()?;
         if seats_held > crate::MAX_SEATS {
@@ -2926,6 +3040,8 @@ impl Snapshot {
             waiting,
             damage_taken,
             cheats,
+            (combat_exchanges, force_leaps),
+            (ai_styles, mod_nav_goals, mod_facing_goals, mod_pause, world_conversations),
         ) = if current {
             let lost = read_fixed(&mut input, &0, |input| input.u64(), "lost flag")?;
             let in_combat = decode_bool(&mut input, "in combat flag")?;
@@ -2956,6 +3072,49 @@ impl Snapshot {
                 crate::cheats::Cheats::decode(&mut input)?
             } else {
                 Default::default()
+            };
+            // Older snapshots stored no mod choreography. After loading one,
+            // no exchange plays and no `ForceLeap` is in the air.
+            let choreography = if input.since(crate::since::snapshot::PHASE5_4_ODYSSEY_ANIM_NAV) {
+                (
+                    crate::world::ground_nav::CombatExchange::decode_list(&mut input)?,
+                    crate::world::ground_nav::ForceLeapArc::decode_list(&mut input)?,
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            // Snapshots written between `PHASE5_7A_RUNTIME_COOP_AI` and
+            // `PHASE5_9D_COOP_CLASSIC` stored the retired co-op unpause rule
+            // byte (0 or 1) and an 8-byte ready mask; validate the rule byte
+            // and drop both values.
+            let calls = if input.since(crate::since::snapshot::PHASE5_7A_RUNTIME_COOP_AI) {
+                if !input.since(crate::since::snapshot::PHASE5_9D_COOP_CLASSIC) {
+                    skip_retired_unpause(&mut input)?;
+                }
+                let ai_styles = decode_ai_styles(&mut input)?;
+                let mod_nav_goals =
+                    crate::world::ground_nav::NavGoalEntry::decode_list(&mut input)?;
+                let mod_facing_goals = if input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH)
+                {
+                    crate::world::ground_nav::FacingGoalEntry::decode_list(&mut input)?
+                } else {
+                    Vec::new()
+                };
+                let (mod_pause, world_conversations) =
+                    if input.since(crate::since::snapshot::PHASE5_9D_COOP_CLASSIC) {
+                        (decode_mod_pause(&mut input)?, input.u32()?)
+                    } else {
+                        (None, 0)
+                    };
+                (
+                    ai_styles,
+                    mod_nav_goals,
+                    mod_facing_goals,
+                    mod_pause,
+                    world_conversations,
+                )
+            } else {
+                (Vec::new(), Vec::new(), Vec::new(), None, 0)
             };
             let spawned = Arc::new(decode_spawned(&mut input)?);
             let goods = Arc::new(Goods::decode(&mut input)?);
@@ -2991,6 +3150,8 @@ impl Snapshot {
                 waiting,
                 damage_taken,
                 cheats,
+                choreography,
+                calls,
             )
         } else {
             let spawned = Arc::new(decode_spawned(&mut input)?);
@@ -3082,6 +3243,8 @@ impl Snapshot {
                 waiting,
                 damage_taken,
                 cheats,
+                (Vec::new(), Vec::new()),
+                (Vec::new(), Vec::new(), Vec::new(), None, 0),
             )
         };
         let has_phase4_state = input.since(crate::since::snapshot::PHASE4_MOD_STATE_AND_MANIFEST);
@@ -3183,10 +3346,20 @@ impl Snapshot {
             waiting,
             damage_taken,
             cheats,
+            combat_exchanges,
+            force_leaps,
+            mod_pause,
+            world_conversations,
+            ai_styles,
+            mod_nav_goals,
+            mod_facing_goals,
             shared,
             authority,
             next_id,
             next_cell,
+            active_sim_modes,
+            mode_epoch,
+            pending_mode_switch,
             mod_components,
             authority_components,
             mod_kv,
@@ -3806,6 +3979,66 @@ fn decode_paused_by(input: &mut Reader) -> Result<Option<Seat>, DecodeError> {
     }
 }
 
+/// Active mod-requested pause ownership and reason tag (`ModPauseState`),
+/// carried in [`Snapshot::mod_pause`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModPause {
+    pub owner_mod: u32,
+    pub reason_tag: u16,
+}
+
+fn encode_mod_pause(mod_pause: Option<ModPause>, out: &mut Writer) {
+    match mod_pause {
+        None => out.u8(0),
+        Some(p) => {
+            out.u8(1);
+            out.u32(p.owner_mod);
+            out.u16(p.reason_tag);
+        }
+    }
+}
+
+fn decode_mod_pause(input: &mut Reader) -> Result<Option<ModPause>, DecodeError> {
+    let at = input.at();
+    match input.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(ModPause {
+            owner_mod: input.u32()?,
+            reason_tag: input.u16()?,
+        })),
+        _ => Err(input.invalid("mod pause flag", at)),
+    }
+}
+
+/// Reads and validates the retired co-op unpause rule byte (0 or 1) and
+/// 8-byte ready mask written between `PHASE5_7A_RUNTIME_COOP_AI` and
+/// `PHASE5_9D_COOP_CLASSIC`, then drops both values.
+fn skip_retired_unpause(input: &mut Reader) -> Result<(), DecodeError> {
+    let at = input.at();
+    let rule = input.u8()?;
+    if rule > 1 {
+        return Err(input.invalid("unpause rule", at));
+    }
+    let _ready = input.u64()?;
+    Ok(())
+}
+
+/// The party members' AI styles (`Snapshot::ai_styles`), in strictly
+/// rising id order.
+fn decode_ai_styles(input: &mut Reader) -> Result<Vec<(SimId, u8)>, DecodeError> {
+    let count = input.u8()?;
+    let mut styles: Vec<(SimId, u8)> = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        let at = input.at();
+        let who = SimId(input.u32()?);
+        if styles.last().is_some_and(|(last, _)| *last >= who) {
+            return Err(input.invalid("AI style order", at));
+        }
+        styles.push((who, input.u8()?));
+    }
+    Ok(styles)
+}
+
 fn decode_ready(input: &mut Reader) -> Result<Option<ReadyCheck>, DecodeError> {
     let at = input.at();
     match input.u8()? {
@@ -4231,6 +4464,10 @@ pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::
     if launcher {
         out.u8(sheet.mastery);
     }
+    if versions.snapshot >= crate::since::snapshot::PHASE5_9G_FORCE_RULES.1 {
+        out.bytes(&sheet.force_levels);
+        out.u8((sheet.flags >> 8) as u8);
+    }
 }
 
 /// Reads what `encode_sheet` wrote. A snapshot older than a part reads
@@ -4256,6 +4493,10 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     }
     if with_launcher {
         sheet.mastery = input.u8()?;
+    }
+    if input.since(crate::since::snapshot::PHASE5_9G_FORCE_RULES) {
+        sheet.force_levels = input.array()?;
+        sheet.flags |= u16::from(input.u8()?) << 8;
     }
     Ok(sheet)
 }

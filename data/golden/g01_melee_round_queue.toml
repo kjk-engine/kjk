@@ -1,0 +1,54 @@
+name = "g01_melee_round_queue"
+title = "Melee combat round, action queue & lightsaber ignition"
+tiers = ["install"]
+games = ["k1", "tsl"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+god
+spawn g_sithtroop01
+await /rtwp/paused == true 5s
+ui cursor on g_sithtroop01 1.1
+wait 6f
+ui mouse tap left
+wait 4f
+ui keys tap Space
+await /rtwp/paused == false 5s
+await /rtwp/round/in_combat == true 10s
+wait 10f
+dump engaged
+screenshot combat
+"""
+
+[stage.k1]
+module = "danm13"
+at = "172,74,13.3,180"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[stage.tsl]
+module = "102per"
+class = "jedi"
+profile = "profiles/classic-tsl.toml"
+
+[[expect]]
+at = "engaged"
+path = "/rtwp/mode"
+eq = "kjk.kotor.classic_rtwp"
+
+[[expect]]
+at = "engaged"
+path = "/rtwp/round/in_combat"
+eq = true
+
+[[expect]]
+at = "engaged"
+path = "/rtwp/me/weapon/drawn"
+eq = true

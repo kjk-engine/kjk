@@ -54,6 +54,8 @@ pub enum Secondary {
     None,
     /// Cannot act: stun, paralysis, entanglement (ms asked; C11 holds it).
     Held(u64),
+    /// Horrified (Plasma grenade, 2 s on failed Reflex save).
+    Fear(u64),
     /// Knocked down (JA's knockdown).
     Knockdown,
     /// Poisoned: `points` every `every_ms` for `for_ms`.
@@ -77,8 +79,10 @@ pub struct Effect {
     pub points: u16,
     pub droid_points: u16,
     pub damage_type: u8,
-    /// The Reflex save's DC; `None` for no save.
+    /// The saving throw's base DC; `None` for no save.
     pub dc: Option<u8>,
+    /// Which saving throw (`0` Fortitude, `1` Reflex, `2` Will).
+    pub save_index: u8,
     /// Whether a save halves the damage (else it spares the secondary
     /// only), and whether it spares the secondary.
     pub save_halves: bool,
@@ -87,8 +91,8 @@ pub struct Effect {
 }
 
 /// The blast of `spells.2da` row `row` (K1's and TSL's grenade rows, TSL's
-/// launched rows and its two stronger sonic rows taken as theirs, by
-/// label); `None` for a row that is not a grenade.
+/// launched rows and its two stronger sonic rows); `None` for a row that is
+/// not a grenade.
 pub fn effect(row: u16) -> Option<Effect> {
     effect_with_rules(row, &rules::DEFAULTS)
 }
@@ -105,11 +109,9 @@ pub fn effect_with_rules(row: u16, book: &rules::RuleBook) -> Option<Effect> {
         ITEM_ABILITY_GRENADE_LAUNCHED_CRYOBAN => ITEM_ABILITY_GRENADE_CRYOBAN,
         ITEM_ABILITY_GRENADE_LAUNCHED_FIRE => ITEM_ABILITY_GRENADE_FIRE,
         ITEM_ABILITY_GRENADE_LAUNCHED_ION => ITEM_ABILITY_GRENADE_ION,
-        ITEM_ABILITY_GRENADE_LAUNCHED_SONIC
-        | ITEM_ABILITY_GRENADE_SONIC_2
-        | ITEM_ABILITY_GRENADE_SONIC_3
-        | ITEM_ABILITY_GRENADE_LAUNCHED_SONIC_2
-        | ITEM_ABILITY_GRENADE_LAUNCHED_SONIC_3 => ITEM_ABILITY_GRENADE_SONIC,
+        ITEM_ABILITY_GRENADE_LAUNCHED_SONIC => ITEM_ABILITY_GRENADE_SONIC,
+        ITEM_ABILITY_GRENADE_LAUNCHED_SONIC_2 => ITEM_ABILITY_GRENADE_SONIC_2,
+        ITEM_ABILITY_GRENADE_LAUNCHED_SONIC_3 => ITEM_ABILITY_GRENADE_SONIC_3,
         row => row,
     };
     let blast = |points: u16, damage_type: u8, secondary: Secondary| Effect {
@@ -117,31 +119,37 @@ pub fn effect_with_rules(row: u16, book: &rules::RuleBook) -> Option<Effect> {
         droid_points: points,
         damage_type,
         dc: Some(book.grenades.blast.dc),
+        save_index: 1,
         save_halves: true,
         secondary,
         save_spares: true,
     };
     Some(match row {
-        // Piercing.
+        // Piercing (Reflex half).
         ITEM_ABILITY_GRENADE_FRAGMENTATION => {
             blast(book.grenades.fragmentation.points, 1, Secondary::None)
         }
-        // Stunned, a save spares it.
+        // Stunned: Will save negates.
         ITEM_ABILITY_GRENADE_STUN => Effect {
+            save_index: 2,
             save_halves: false,
             ..blast(0, 0, Secondary::Held(book.grenades.stun.hold_ms))
         },
-        // Energy, and a knockdown.
-        ITEM_ABILITY_GRENADE_THERMAL_DETONATOR => blast(
-            book.grenades.thermal_detonator.points,
-            12,
-            Secondary::Knockdown,
-        ),
-        // Poisoned, a harder save spares it.
+        // Energy, and an unconditional knockdown (even on save).
+        ITEM_ABILITY_GRENADE_THERMAL_DETONATOR => Effect {
+            save_spares: false,
+            ..blast(
+                book.grenades.thermal_detonator.points,
+                12,
+                Secondary::Knockdown,
+            )
+        },
+        // Poisoned, Fortitude DC 25 negates.
         ITEM_ABILITY_GRENADE_POISON => {
             let p = &book.grenades.poison;
             Effect {
                 dc: Some(p.dc),
+                save_index: 0,
                 save_halves: false,
                 ..blast(
                     0,
@@ -154,17 +162,48 @@ pub fn effect_with_rules(row: u16, book: &rules::RuleBook) -> Option<Effect> {
                 )
             }
         }
-        // Sonic, and DEX lowered for a while.
+        // Sonic (Will save half + DEX loss on fail).
         ITEM_ABILITY_GRENADE_SONIC => {
             let s = &book.grenades.sonic;
-            blast(
-                s.points,
-                10,
-                Secondary::Weaken {
-                    points: s.dex,
-                    for_ms: s.for_ms,
-                },
-            )
+            Effect {
+                save_index: 2,
+                ..blast(
+                    s.points,
+                    10,
+                    Secondary::Weaken {
+                        points: s.dex,
+                        for_ms: s.for_ms,
+                    },
+                )
+            }
+        }
+        ITEM_ABILITY_GRENADE_SONIC_2 => {
+            let s = &book.grenades.sonic;
+            Effect {
+                save_index: 2,
+                ..blast(
+                    s.points_2,
+                    10,
+                    Secondary::Weaken {
+                        points: s.dex_2,
+                        for_ms: s.for_ms,
+                    },
+                )
+            }
+        }
+        ITEM_ABILITY_GRENADE_SONIC_3 => {
+            let s = &book.grenades.sonic;
+            Effect {
+                save_index: 2,
+                ..blast(
+                    s.points_3,
+                    10,
+                    Secondary::Weaken {
+                        points: s.dex_3,
+                        for_ms: s.for_ms,
+                    },
+                )
+            }
         }
         // Entangled, no save.
         ITEM_ABILITY_GRENADE_ADHESIVE => Effect {
@@ -173,14 +212,18 @@ pub fn effect_with_rules(row: u16, book: &rules::RuleBook) -> Option<Effect> {
             save_spares: false,
             ..blast(0, 0, Secondary::Held(book.grenades.adhesive.hold_ms))
         },
-        // Cold, and paralysed.
+        // Cold, and paralysed (Reflex half + Paralyze on fail).
         ITEM_ABILITY_GRENADE_CRYOBAN => {
             let c = &book.grenades.cryoban;
             blast(c.points, 5, Secondary::Held(c.hold_ms))
         }
-        // Fire.
-        ITEM_ABILITY_GRENADE_FIRE => blast(book.grenades.fire.points, 8, Secondary::None),
-        // Ion, worse on droids.
+        // Fire (Reflex half + 2 s Horrified on fail).
+        ITEM_ABILITY_GRENADE_FIRE => blast(
+            book.grenades.fire.points,
+            8,
+            Secondary::Fear(book.grenades.fire.fear_ms),
+        ),
+        // Ion, worse on droids (Reflex half).
         ITEM_ABILITY_GRENADE_ION => {
             let i = &book.grenades.ion;
             Effect {
@@ -369,6 +412,23 @@ pub fn reflex_with_rules(target: &Sheet, dc: u8, d20: i32, book: &rules::RuleBoo
     crate::combat::check(d20, bonus, i32::from(dc))
 }
 
+/// Whether `target` makes `effect`'s saving throw (`0` Fortitude, `1` Reflex,
+/// `2` Will) against `dc` with `d20`, applying Uncanny Dodge's DC reduction
+/// (`grenades.blast.uncanny_dodge_dc`) for non-poison grenade saves.
+pub fn save_with_rules(target: &Sheet, effect: &Effect, d20: i32, book: &rules::RuleBook) -> bool {
+    let Some(base_dc) = effect.dc else {
+        return false;
+    };
+    let ud_tier = passive::best_tier(&target.feats, &crate::combat::sheet::feats::UNCANNY_DODGE);
+    let dc_drop = if effect.save_index != 0 && ud_tier > 0 {
+        i32::from(book.grenades.blast.uncanny_dodge_dc[(ud_tier - 1).min(1)])
+    } else {
+        0
+    };
+    let dc = i32::from(base_dc) - dc_drop;
+    crate::combat::check(d20, target.save(usize::from(effect.save_index)), dc)
+}
+
 /// The velocity after a bounce off a surface with `normal`: reflected,
 /// keeping `BOUNCE` of it; `None` when it comes to rest there.
 pub fn bounce(velocity: [f32; 3], normal: [f32; 3]) -> Option<[f32; 3]> {
@@ -524,6 +584,18 @@ pub fn afflict_with_rules(
             });
             let kind = crate::combat::force::HoldKind::Combat(save);
             if !fighter.force.hold_with_rules(now, ms, kind, book) {
+                return fighter.force.weary_with_rules(now, book);
+            }
+        }
+        Secondary::Fear(ms) => {
+            let save = dc.map(|dc| crate::combat::force::HoldSave {
+                index: 1,
+                dc: i32::from(dc),
+            });
+            let kind = crate::combat::force::HoldKind::Combat(save);
+            if fighter.force.hold_with_rules(now, ms, kind, book) {
+                fighter.force.hold = crate::script::effects::Hold::Fear;
+            } else {
                 return fighter.force.weary_with_rules(now, book);
             }
         }

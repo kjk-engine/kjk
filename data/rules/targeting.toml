@@ -313,6 +313,148 @@ summary = "A character who revives a party member looks down at the body by {tar
 source = "ours"
 see = "sim::target::Reviving::keep"
 
+[classic]
+title = "Selecting a Target with the Cursor"
+summary = """
+While a combat mode with a free cursor is on, the player selects a target
+by clicking it, as in the original games. Moving the cursor over an object
+only highlights it. A second click on the selected target performs its
+default action, such as opening a door or starting a conversation. A click
+on empty ground keeps the target. When the player has no target, the game
+selects the nearest object in sight in front of the character.
+"""
+applies = ["kind:player"]
+
+[classic.keep_m]
+name = "Outer Selection Range"
+value = 30.0
+unit = "m"
+range = [5.0, 60.0]
+summary = "The outer distance of the passive selection scan, {targeting.classic.keep_m:bare} meters. Hostile creatures and hostile placeables use {targeting.classic.keep_hostile_m:bare} meters in both games, while other objects use {targeting.classic.keep_other_m:bare} meters in KOTOR 1 and {targeting.classic.keep_other_m_tsl:bare} meters in KOTOR 2."
+source = "KOTOR and KOTOR 2 executables (the client's passive selection outer range)"
+see = "session::view_rig::selection_range_m"
+
+[classic.keep_hostile_m]
+name = "Hostile Selection Range"
+value = 30.0
+unit = "m"
+range = [5.0, 60.0]
+summary = "A hostile creature or hostile placeable stays selected and can be hovered, auto-picked, or cycled with Q and E while its distance from the character is strictly less than {targeting.classic.keep_hostile_m:bare} meters, in both games."
+source = "KOTOR and KOTOR 2 executables (the client's passive selection first range for marked hostile creatures and hostile placeables)"
+see = "session::view_rig::selection_range_m"
+
+[classic.keep_other_m]
+name = "Non-Hostile Selection Range (KOTOR 1)"
+value = 30.0
+unit = "m"
+range = [5.0, 60.0]
+summary = "In KOTOR 1, doors, containers, usable placeables, friendly or neutral characters, and detected mines stay selected and can be hovered, auto-picked, or cycled with Q and E while their distance from the character is strictly less than {targeting.classic.keep_other_m:bare} meters."
+source = "KOTOR executable (the client's passive selection passes the same range for both marked and unmarked objects)"
+see = "session::view_rig::selection_range_m"
+
+[classic.keep_other_m_tsl]
+name = "Non-Hostile Selection Range (KOTOR 2)"
+value = 10.0
+unit = "m"
+range = [1.0, 60.0]
+summary = "In KOTOR 2, doors, containers, usable placeables, friendly or neutral characters, and detected mines stay selected and can be hovered, auto-picked, cycled with Q and E, or trigger Mine Sighted only while their distance from the character is strictly less than {targeting.classic.keep_other_m_tsl:bare} meters."
+source = "KOTOR 2 executable (the client's passive selection second range for objects that are not marked as hostile creatures or hostile placeables)"
+see = "session::view_rig::selection_range_m"
+
+[classic.move_clear_ms_tsl]
+name = "Movement Selection Clear Delay (KOTOR 2)"
+type = "u64"
+value = 500
+unit = "ms"
+range = [0, 5000]
+summary = "In KOTOR 2, while out of combat, direct player movement at or above {targeting.classic.move_clear_speed_tsl:bare} meters per second for {targeting.classic.move_clear_ms_tsl:s} clears the selected target so passive selection picks again from the front cone."
+source = "KOTOR 2 executable (the client's input loop clears the target after sustained direct movement out of combat)"
+see = "session::view_rig::SelectionMemory::clear_on_move"
+
+[classic.move_clear_speed_tsl]
+name = "Movement Selection Clear Speed (KOTOR 2)"
+value = 0.25
+unit = "m/s"
+range = [0.0, 10.0]
+summary = "In KOTOR 2, the minimum direct movement speed of {targeting.classic.move_clear_speed_tsl:bare} meters per second needed out of combat to start the timer that clears the selected target."
+source = "KOTOR 2 executable (the client's input loop tests the player controller's current movement speed)"
+see = "session::view_rig::SelectionMemory::clear_on_move"
+
+[classic.sight_grace_ms]
+name = "Selection Sight Delay"
+type = "u64"
+value = 1000
+unit = "ms"
+range = [0, 5000]
+summary = "A selected object that goes out of sight stays selected for {targeting.classic.sight_grace_ms:s}."
+source = "KOTOR's executable (the client's passive selection counts the time since the target was last seen)"
+see = "session::view_rig::classic_select"
+
+[classic.dead_hold_ms]
+name = "Fallen Target Delay"
+type = "u64"
+value = 1500
+unit = "ms"
+range = [0, 5000]
+summary = "In combat, a selected enemy that dies stays selected for {targeting.classic.dead_hold_ms:s}, if another living enemy is still within the selection range. The game then selects a new target."
+source = "KOTOR's executable (the client's passive selection holds a dead hostile target for 1.5 seconds)"
+see = "session::view_rig::classic_select"
+
+[classic.sighted_quiet_ms]
+name = "Enemy Sighted Delay"
+type = "u64"
+value = 10000
+unit = "ms"
+range = [0, 60000]
+summary = "When an enemy comes into sight and the party has seen no enemy for {targeting.classic.sighted_quiet_ms:s}, the game selects that enemy."
+source = "KOTOR's executable (the client's passive selection remembers a seen hostile for 10 seconds)"
+see = "session::view_rig::classic_select"
+
+[classic.cone_cosine]
+name = "Selection Cone"
+value = 0.866
+unit = "×"
+range = [0.0, 1.0]
+summary = "When the game selects an object by itself, it looks only in front of the character. An object counts as in front when the cosine of its angle from the character's facing, measured from a point {targeting.classic.cone_behind_m:bare} meters behind the character, is above {targeting.classic.cone_cosine:bare}. That is an angle of 30 degrees."
+source = "KOTOR's executable (the server's nearest-object scan)"
+see = "session::view_rig::classic_select"
+
+[classic.cone_behind_m]
+name = "Selection Cone Origin"
+value = 4.0
+unit = "m"
+range = [0.0, 10.0]
+summary = "The cone in which the game selects an object by itself starts {targeting.classic.cone_behind_m:bare} meters behind the character."
+source = "KOTOR's executable (the server's nearest-object scan)"
+see = "session::view_rig::classic_select"
+
+[classic.menu_lift]
+name = "Name Block Height"
+value = 1.75
+unit = "m"
+range = [0.5, 3.0]
+summary = "The block with a character's name and actions floats over a point {targeting.classic.menu_lift:bare} meters above the character's soles."
+source = "KOTOR's executable (a creature's menu point)"
+see = "session::view_rig::creature_menu_point"
+
+[classic.tall_lift]
+name = "Name Block Height for Tall Characters"
+value = 2.0
+unit = "m"
+range = [0.5, 3.0]
+summary = "For Zaalbar and HK-47, the block with the name floats over a point {targeting.classic.tall_lift:bare} meters above the character's soles."
+source = "KOTOR's executable (a creature's menu point, which names the tags zaalbar and hk47)"
+see = "session::view_rig::creature_menu_point"
+
+[classic.head_reach]
+name = "Cursor Reach"
+value = 0.1
+unit = "×"
+range = [0.0, 0.5]
+summary = "When the cursor is over no object, the object whose head is nearest the cursor on the screen is highlighted. The head must be within {targeting.classic.head_reach:bare} times the screen's diagonal of the cursor, and the object must be within its selection range ({targeting.classic.keep_hostile_m:bare} meters for hostile creatures and hostile placeables, or {targeting.classic.keep_other_m:bare} meters in KOTOR 1 and {targeting.classic.keep_other_m_tsl:bare} meters in KOTOR 2 for other objects)."
+source = "KOTOR's executable (each object's cursor reach is 10% of the screen's width and height)"
+see = "session::view_rig::nearest_head"
+
 [transition]
 title = "Area Transitions"
 summary = """

@@ -1507,6 +1507,21 @@ impl Stack {
         Some(self.entries.last()?.shown()?.find(tag)?.extent)
     }
 
+    /// The middle of `tag` in the top screen's layout, in the pixels of a
+    /// window `window` pixels big, as the screen is drawn and hit there.
+    pub fn middle_of(&self, tag: &str, window: (f32, f32)) -> Option<[f32; 2]> {
+        let entry = self.entries.last()?;
+        let gui = entry.shown()?;
+        let (width, height) = entry.frame(gui);
+        let (scale, [x, y]) = entry.placed(window, (width as f32, height as f32));
+        let extent = gui.find(tag)?.extent;
+        let middle = [
+            (gui.extent.left + extent.left) as f32 + extent.width as f32 / 2.0,
+            (gui.extent.top + extent.top) as f32 + extent.height as f32 / 2.0,
+        ];
+        Some([x + middle[0] * scale, y + middle[1] * scale])
+    }
+
     /// The pad's hints for the top screen as its bar shows them.
     pub fn hints(&self, assets: &mut dyn Assets, vm: &ViewModel) -> Vec<Hint> {
         let Some(entry) = self.entries.last() else {

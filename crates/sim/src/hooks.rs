@@ -129,6 +129,152 @@ impl ModNoticeSink {
     }
 }
 
+/// A set of the things a mode mod replaces. A mod lists the engine stages it
+/// replaces in `[sim].replaces`, and the client parts it provides in
+/// `[client].provides`. The engine checks these capabilities, and never the
+/// mod's id, to know what to turn off while a mode is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ModeCaps(u16);
+
+impl ModeCaps {
+    /// The empty set.
+    pub const NONE: ModeCaps = ModeCaps(0);
+    /// `"combat.action"`: the game's own firing, lightsaber, strike, grapple
+    /// and projectile stages.
+    pub const COMBAT_ACTION: ModeCaps = ModeCaps(1);
+    /// `"decide.combat_ai"`: the game's own choice of combat targets and
+    /// combat pacing for computer-controlled characters.
+    pub const COMBAT_AI: ModeCaps = ModeCaps(1 << 1);
+    /// `"force.cast"`: Force casting from the real-time Force buttons, the
+    /// power wheel and the action bar, and the upkeep of real-time channels
+    /// and toggled powers.
+    pub const FORCE_CAST: ModeCaps = ModeCaps(1 << 2);
+    /// `"rules.kotor"`: the rules that the real-time mode changes on
+    /// purpose. While a mod replaces them, the engine uses the original rule
+    /// of the game that is running.
+    pub const RULES_KOTOR: ModeCaps = ModeCaps(1 << 3);
+    /// `"items.combat"`: readying and throwing grenades, setting mines, and
+    /// the quick use of medpacs, stims, shields, grenades and mines.
+    pub const ITEMS_COMBAT: ModeCaps = ModeCaps(1 << 4);
+    /// `"ui.kotor_hud"`: KOTOR's HUD, with the action bar, the target menu,
+    /// KOTOR's banners and the solo button.
+    pub const KOTOR_HUD: ModeCaps = ModeCaps(1 << 8);
+    /// `"input.kotor_controls"`: KOTOR's controls, with strafe keys that turn
+    /// the camera, target cycling, camera pan, the pause key as a toggle and
+    /// KOTOR's gamepad layout.
+    pub const KOTOR_CONTROLS: ModeCaps = ModeCaps(1 << 9);
+    /// `"camera.kotor_rig"`: the engine's KOTOR camera rig.
+    pub const KOTOR_RIG: ModeCaps = ModeCaps(1 << 10);
+    /// `"cursor.free"`: a free mouse pointer in place of the real-time
+    /// crosshair.
+    pub const FREE_CURSOR: ModeCaps = ModeCaps(1 << 11);
+
+    /// Every capability with its name in `mod.toml`. The first five are
+    /// engine stages (`[sim].replaces`). The last four are client parts
+    /// (`[client].provides`).
+    pub const NAMED: [(ModeCaps, &'static str); 9] = [
+        (ModeCaps::COMBAT_ACTION, "combat.action"),
+        (ModeCaps::COMBAT_AI, "decide.combat_ai"),
+        (ModeCaps::FORCE_CAST, "force.cast"),
+        (ModeCaps::RULES_KOTOR, "rules.kotor"),
+        (ModeCaps::ITEMS_COMBAT, "items.combat"),
+        (ModeCaps::KOTOR_HUD, "ui.kotor_hud"),
+        (ModeCaps::KOTOR_CONTROLS, "input.kotor_controls"),
+        (ModeCaps::KOTOR_RIG, "camera.kotor_rig"),
+        (ModeCaps::FREE_CURSOR, "cursor.free"),
+    ];
+
+    /// The capability with the name `name` in `mod.toml`.
+    pub fn named(name: &str) -> Option<ModeCaps> {
+        Self::NAMED
+            .iter()
+            .find(|(_, named)| *named == name)
+            .map(|(caps, _)| *caps)
+    }
+
+    /// The names of the capabilities in this set, in the order of `NAMED`.
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        Self::NAMED
+            .into_iter()
+            .filter(move |(caps, _)| self.contains(*caps))
+            .map(|(_, name)| name)
+    }
+
+    /// The capabilities in this set or in `other`.
+    pub const fn union(self, other: ModeCaps) -> ModeCaps {
+        ModeCaps(self.0 | other.0)
+    }
+
+    /// The capabilities in both this set and `other`.
+    pub const fn common(self, other: ModeCaps) -> ModeCaps {
+        ModeCaps(self.0 & other.0)
+    }
+
+    /// Whether this set holds every capability of `other`, which is not
+    /// empty.
+    pub const fn contains(self, other: ModeCaps) -> bool {
+        other.0 != 0 && self.0 & other.0 == other.0
+    }
+
+    /// Whether the set is empty.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+impl std::ops::BitOr for ModeCaps {
+    type Output = ModeCaps;
+
+    fn bitor(self, other: ModeCaps) -> ModeCaps {
+        self.union(other)
+    }
+}
+
+impl std::ops::BitOrAssign for ModeCaps {
+    fn bitor_assign(&mut self, other: ModeCaps) {
+        *self = self.union(other);
+    }
+}
+
+/// One mod's `[sim]` section as the sim reads it (PR 5.1). The game makes
+/// one for each mod of a profile that replaces built-in stages
+/// (`session::mod_hooks`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SimModeSpec {
+    /// The mod's position among the profile's sim mods (`sim_mod_index`).
+    pub mod_index: u16,
+    /// The engine stages the mod replaces (`[sim].replaces`) and the client
+    /// parts it provides (`[client].provides`).
+    pub caps: ModeCaps,
+    /// Whether characters move on the ground only while the mod is active
+    /// (`locomotion_mode = "ground_nav"`).
+    pub ground_nav: bool,
+    /// Whether a player can turn the mod on and off (`switchable = true`).
+    /// A mod that is not switchable is always active.
+    pub switchable: bool,
+}
+
+impl SimModeSpec {
+    /// Whether the mod replaces the game's firing, lightsaber, strike,
+    /// grapple and projectile stages (`"combat.action"`).
+    pub fn combat_action(&self) -> bool {
+        self.caps.contains(ModeCaps::COMBAT_ACTION)
+    }
+
+    /// Whether the mod replaces the game's choice of combat targets and its
+    /// combat pacing for computer-controlled characters
+    /// (`"decide.combat_ai"`).
+    pub fn combat_ai(&self) -> bool {
+        self.caps.contains(ModeCaps::COMBAT_AI)
+    }
+
+    /// Whether this mod and `other` replace or provide at least one
+    /// capability in common. Two such mods are never active together.
+    pub fn overlaps(&self, other: &SimModeSpec) -> bool {
+        !self.caps.common(other.caps).is_empty()
+    }
+}
+
 /// The hooks of a world, one ordered list for each kind.
 ///
 /// A world built in a level that has a profile's mods (`Level::with_mods`)
@@ -146,15 +292,31 @@ pub struct Hooks {
     pub action: HookList<dyn ModAction>,
     pub component_tick: HookList<dyn ComponentTick>,
     pub motion: HookList<dyn MotionHook>,
+    /// Authority-only combat tick hooks (`kjk_combat_tick`, ABI v7, PR 5.2).
+    pub combat_tick: HookList<dyn CombatTickHook>,
+    /// Authority-only mode switch hooks (`kjk_on_mode_change`, ABI v7, PR 5.2).
+    pub mode_change: HookList<dyn ModeChangeHook>,
+    /// Stable `sim_mod_index -> mod_id` mapping for deterministic per-mod RNG
+    /// namespaces and runtime setting lookups (PR 5.2).
+    pub mod_ids: std::collections::BTreeMap<u32, String>,
+    /// Declared `[settings.<key>]` defaults across mounted mods (PR 5.2).
+    pub mod_settings: Vec<ModSettingDefault>,
     /// Component descriptors registered by the profile's mods (Phase 2B.3).
     pub components: Vec<ComponentDescriptor>,
+    /// Lifetime (`entity` / `area` / `game`) of registered mod components keyed by
+    /// `(mod_index, local_index)` (Phase F). Absent entries default to `Entity`.
+    pub component_lifetimes: std::collections::BTreeMap<(u32, u16), ComponentLifetime>,
     /// Authority-to-`all_peers` staggered mirror rules run in `Stage::ModMirror` (PR 4.2).
     pub mirrors: Vec<ComponentMirrorRule>,
     /// Bit slices of `Command::extra` allocated to each mod's `held` inputs.
     pub input_ranges: Vec<ModInputRange>,
-    /// `(mod_index, tag)` pairs for mod actions that declared
-    /// `during_pause = true` in `mod.toml`.
+    /// `(mod_index, tag)` pairs for mod actions that run while the party
+    /// is paused, in a step in which no time passes
+    /// (`pause_policy = "run_zero_dt"` or `during_pause = true`).
     pub pause_actions: std::collections::BTreeSet<(u16, u16)>,
+    /// The `[sim]` sections of the profile's mods, in `mod_index` order
+    /// (PR 5.1).
+    pub sim_modes: Vec<SimModeSpec>,
     /// Resolved `feat.2da` row indices for each mod's `[wasm].rows` entries
     /// (table == `"feat"`), keyed by `mod_index`, preserving positional bit
     /// slots (`None` when a feat label was unresolved) for `MotionCtx::feat_mask`.
@@ -208,6 +370,8 @@ impl Hooks {
             && self.action.is_empty()
             && self.component_tick.is_empty()
             && self.motion.is_empty()
+            && self.combat_tick.is_empty()
+            && self.mode_change.is_empty()
     }
 
     /// The `held` input bits from `extra` belonging to `mod_index`, shifted
@@ -254,9 +418,14 @@ pub trait ModHooks: Send + Sync {
     /// keeps (`Recording::profile`).
     fn digest(&self) -> [u8; 32];
 
-    /// `(mod_index, tag)` pairs of mod actions declared with
-    /// `during_pause = true` that pass a tactical break.
+    /// `(mod_index, tag)` pairs of mod actions that run while the party is
+    /// paused, in a step in which no time passes.
     fn pause_actions(&self) -> &[(u16, u16)] {
+        &[]
+    }
+
+    /// The `[sim]` sections of the profile's mods (PR 5.1).
+    fn sim_modes(&self) -> &[SimModeSpec] {
         &[]
     }
 
@@ -277,6 +446,11 @@ pub trait ModHooks: Send + Sync {
 
     /// Sim-affecting mod manifest records embedded in saves (PR 4.3).
     fn mod_records(&self) -> &[sim_core::cold_cx::SavedModRecord] {
+        &[]
+    }
+
+    /// Declared `[settings.<key>]` defaults across mounted mods (PR 5.2).
+    fn mod_settings(&self) -> &[ModSettingDefault] {
         &[]
     }
 }
@@ -1182,6 +1356,111 @@ pub fn run_mod_action(
             let id = state.next_effect;
             state.next_effect = state.next_effect.wrapping_add(1);
             state.applied.push(Applied {
+                target: ObjectId(cmd.who),
+                by: actor,
+                effect,
+                until,
+                spell: u16::MAX,
+                id,
+                at: None,
+                save: None,
+                laid: false,
+            });
+        }
+    }
+}
+
+/// Runs `ModAction` hooks belonging to `mod_index` with a live ABI v7
+/// [`SimV7Host`] attached (PR 5.2), used by both live `Stage::ModCombat` and
+/// zero-dt `Stage::ModPausedActions`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_mod_action_v7(
+    hooks: &Hooks,
+    mod_index: u16,
+    tag: u16,
+    payload: &[u8],
+    caller_seat: crate::input::Seat,
+    actor: ObjectId,
+    target: Option<ObjectId>,
+    extra: u64,
+    next_effect: &mut u32,
+    applied_out: &mut Vec<Applied>,
+    removed_out: &mut Vec<(u32, Option<u32>, u32)>,
+    host: &mut dyn SimV7Host,
+    now: u64,
+) {
+    if hooks.action.is_empty() {
+        return;
+    }
+    let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
+    let target_id = target.map_or(NO_ID, |id| id.0);
+    let ctx = ActionCtx {
+        now_ms: now,
+        inputs: hooks.mod_inputs(u32::from(mod_index), extra),
+        actor: actor.0,
+        target: target_id,
+        tag,
+        payload_len: slice.len() as u16,
+        reserved: ActionCtx::encode_caller(caller_seat.0, host.is_paused()),
+    };
+    let mut comp_writes = Vec::new();
+    let target_allowed = |who: u32| who == actor.0 || (target_id != NO_ID && who == target_id);
+    for (key, hook) in hooks.action.keyed() {
+        if key.mod_index != u32::from(mod_index) {
+            continue;
+        }
+        let mut out = EffectCmds::default();
+        comp_writes.clear();
+        // Gather own-mod component rows for actor & target via `host.read_component`.
+        let mut owned_rows: Vec<(u32, u16, Vec<u8>)> = Vec::new();
+        for desc in hooks
+            .components
+            .iter()
+            .filter(|d| d.mod_index == key.mod_index)
+        {
+            for &eid in &[actor.0, target_id] {
+                if eid == NO_ID || (eid == target_id && target_id == actor.0) {
+                    continue;
+                }
+                if let Ok(Some(bytes)) = host.read_component(key.mod_index, eid, desc.local_index) {
+                    owned_rows.push((eid, desc.local_index, bytes));
+                }
+            }
+        }
+        let comp_rows: Vec<CompRowRef<'_>> = owned_rows
+            .iter()
+            .map(|(entity, comp_index, bytes)| CompRowRef {
+                entity: *entity,
+                comp_index: *comp_index,
+                bytes: bytes.as_slice(),
+            })
+            .collect();
+        hook.on_action_v7(&ctx, slice, &comp_rows, &mut out, &mut comp_writes, host);
+        for write in &comp_writes {
+            match write {
+                CompWrite::Set { comp_index, bytes } => {
+                    let _ = host.write_component(key.mod_index, actor.0, *comp_index, Some(bytes));
+                }
+                CompWrite::Remove { comp_index } => {
+                    let _ = host.write_component(key.mod_index, actor.0, *comp_index, None);
+                }
+            }
+        }
+        for cmd in out.given().iter().filter(|cmd| target_allowed(cmd.who)) {
+            if CmdKind::of(cmd.kind) == Some(CmdKind::RemoveLasting) {
+                if matches!(cmd.id, effects::POISON_ID | items::NO_EFFECT) {
+                    continue;
+                }
+                let after = applied_out.len() as u32;
+                removed_out.push((cmd.who, Some(cmd.id), after));
+                continue;
+            }
+            let Some((effect, until)) = cmd_effect(cmd, now) else {
+                continue;
+            };
+            let id = *next_effect;
+            *next_effect = next_effect.wrapping_add(1);
+            applied_out.push(Applied {
                 target: ObjectId(cmd.who),
                 by: actor,
                 effect,

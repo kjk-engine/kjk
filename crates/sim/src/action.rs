@@ -168,6 +168,11 @@ pub enum Action {
         object: ObjectIndex,
         kit: Option<u32>,
     },
+    /// Bash a locked door or placeable (KOTOR's Bash, `target::Choice::Bash`;
+    /// `world::locks::bash`). The seat's body drops what it was doing and
+    /// attacks the object with what it has in hand. Once the body stands
+    /// within reach, it strikes one blow a round until the object breaks.
+    Bash(ObjectIndex),
     /// The draw or holster key, for the seat's body, or for the first seat
     /// the companion leading. It puts the weapon in hand away when it is out,
     /// until it attacks or changes weapons (`combat::Sheath::Holstered`). It
@@ -298,6 +303,23 @@ pub enum Action {
         mod_index: u16,
         tag: u16,
         payload: Vec<u8>,
+    },
+    /// The first seat's player turns the switchable `[sim]` mod at
+    /// `mod_index` on (`active = true`) or off (PR 5.1). Turning one on turns
+    /// off every other switchable mod that replaces one of the same stages.
+    /// The sim ignores it from any other seat, and for a mod that is not a
+    /// switchable `[sim]` mod. It runs while the party is paused too, in a
+    /// step in which no time passes.
+    SetModMode { mod_index: u16, active: bool },
+    // Tag 83 (`Unpause`) was retired in Phase D (any seat may resume any pause).
+    /// A player sets the AI style (`NPC_AISTYLE_*`) of party member `who`
+    /// on the Character Sheet, as `SetNPCAIStyle` sets it
+    /// (`script::party::OFFERED_AI_STYLES`). A seat sets it for the
+    /// companion it plays, and the first seat for every companion no other
+    /// seat plays. It runs while the party is paused too.
+    AiStyle {
+        who: crate::snapshot::SimId,
+        style: u8,
     },
 }
 
@@ -662,6 +684,12 @@ const DIALOG_PICK: u8 = 74;
 const CHEAT: u8 = 75;
 // Tags 76..=80 are reserved for pull request 883 (Multi-PC co-op).
 const MOD_ACTION: u8 = 81;
+const SET_MOD_MODE: u8 = 82;
+// Tag 83 (`Unpause`) is retired and kept reserved; older replays read and drop
+// tag 83 and its 1-byte order (`decode_in_replay`).
+const RETIRED_UNPAUSE: u8 = 83;
+const AI_STYLE: u8 = 84;
+const BASH: u8 = 85;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -968,6 +996,10 @@ impl Action {
                 out.u8(RECOVER);
                 out.u32(*object);
             }
+            Action::Bash(object) => {
+                out.u8(BASH);
+                out.u32(*object);
+            }
             Action::Mine { object, kit: None } => {
                 out.u8(MINE);
                 out.u32(*object);
@@ -1148,12 +1180,43 @@ impl Action {
                 out.u8(len as u8);
                 out.bytes(&payload[..len]);
             }
+            Action::SetModMode { mod_index, active } => {
+                out.u8(SET_MOD_MODE);
+                out.u16(*mod_index);
+                out.u8(u8::from(*active));
+            }
+            Action::AiStyle { who, style } => {
+                out.u8(AI_STYLE);
+                out.u32(who.0);
+                out.u8(*style);
+            }
         }
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Action, DecodeError> {
         let at = input.at();
-        Ok(match input.u8()? {
+        let tag = input.u8()?;
+        Self::decode_tag(input, tag, at)
+    }
+
+    /// Decodes one action from a replay tick. When `drop_retired` is true
+    /// (older replays written before Phase D), retired tag 83 (`Unpause`) and
+    /// its order byte are consumed and dropped (`Ok(None)`).
+    pub(crate) fn decode_in_replay(
+        input: &mut Reader,
+        drop_retired: bool,
+    ) -> Result<Option<Action>, DecodeError> {
+        let at = input.at();
+        let tag = input.u8()?;
+        if drop_retired && tag == RETIRED_UNPAUSE {
+            let _ = input.u8()?;
+            return Ok(None);
+        }
+        Self::decode_tag(input, tag, at).map(Some)
+    }
+
+    fn decode_tag(input: &mut Reader, tag: u8, at: usize) -> Result<Action, DecodeError> {
+        Ok(match tag {
             OPEN => Action::Open(input.u32()?),
             CLOSE => Action::Close(input.u32()?),
             TAKE => Action::Take {
@@ -1261,6 +1324,7 @@ impl Action {
             },
             DISARM => Action::Disarm(input.u32()?),
             RECOVER => Action::Recover(input.u32()?),
+            BASH => Action::Bash(input.u32()?),
             MINE => Action::Mine {
                 object: input.u32()?,
                 kit: None,
@@ -1401,6 +1465,14 @@ impl Action {
                     payload,
                 }
             }
+            SET_MOD_MODE => Action::SetModMode {
+                mod_index: input.u16()?,
+                active: input.u8()? != 0,
+            },
+            AI_STYLE => Action::AiStyle {
+                who: crate::snapshot::SimId(input.u32()?),
+                style: input.u8()?,
+            },
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -1443,6 +1515,7 @@ impl Action {
             | Action::Disarm(_)
             | Action::Recover(_)
             | Action::Mine { .. }
+            | Action::Bash(_)
             | Action::Holster
             | Action::Request { .. }
             | Action::Watch { .. }
@@ -1469,7 +1542,9 @@ impl Action {
             | Action::JoinTalks(_)
             | Action::Screen(_)
             | Action::DialogPick(_)
-            | Action::Mod { .. } => None,
+            | Action::Mod { .. }
+            | Action::SetModMode { .. }
+            | Action::AiStyle { .. } => None,
         }
     }
 

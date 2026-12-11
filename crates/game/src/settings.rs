@@ -107,6 +107,9 @@ pub enum Action {
     Leader,
     /// Solo mode on or off (both games' `PartyActive`, their V: here Next Form's).
     Solo,
+    /// Turn on the combat mode chosen in the options, or turn off the one
+    /// that is on (`combat_modes`).
+    SwitchCombatMode,
     /// While the seat watches (I30 P3): follow the next party member.
     Follow,
     Break,
@@ -192,7 +195,8 @@ pub fn mod_pad_setting_key(entry: &session::mod_hooks::ResolvedModInput) -> Stri
 /// Parses a mod input's `default_gamepad` (or saved `modpad.*` value) into a
 /// [`crate::pad::Chord`]. Accepts full `Chord::named` strings (`RightThumb`,
 /// `LB+South`, `DPadUp`) as well as common controller shorthands (`R3`, `L3`,
-/// `LB`, `RB`, `A`, `B`, `X`, `Y`, `Cross`, `Circle`, `Square`, `Triangle`).
+/// `LB`, `RB`, `LT`, `RT`, `L2`, `R2`, `Back`, `View`, `Menu`, `A`, `B`, `X`,
+/// `Y`, `Cross`, `Circle`, `Square`, `Triangle`).
 pub fn mod_pad_chord(raw: &str) -> Option<crate::pad::Chord> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == UNBOUND {
@@ -208,8 +212,12 @@ pub fn mod_pad_chord(raw: &str) -> Option<crate::pad::Chord> {
         "Y" | "Triangle" => GamepadButton::North,
         "LB" | "L1" => GamepadButton::LeftTrigger,
         "RB" | "R1" => GamepadButton::RightTrigger,
-        "LS" | "L3" => GamepadButton::LeftThumb,
-        "RS" | "R3" => GamepadButton::RightThumb,
+        "LT" | "L2" => GamepadButton::LeftTrigger2,
+        "RT" | "R2" => GamepadButton::RightTrigger2,
+        "LS" | "L3" | "LeftStickPress" => GamepadButton::LeftThumb,
+        "RS" | "R3" | "RightStickPress" => GamepadButton::RightThumb,
+        "Back" | "View" | "Share" => GamepadButton::Select,
+        "Menu" | "Options" => GamepadButton::Start,
         _ => return None,
     };
     Some(crate::pad::Chord {
@@ -245,7 +253,7 @@ pub fn mod_key_binding(raw: &str) -> Option<Binding> {
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 67] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 68] = [
     (
         Action::Forward,
         "forward",
@@ -583,6 +591,13 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 67] = [
         "solo",
         "Solo mode",
         Some(Input::Key(KeyCode::KeyQ)),
+        false,
+    ),
+    (
+        Action::SwitchCombatMode,
+        "switch_combat_mode",
+        "Switch combat mode",
+        Some(Input::Key(KeyCode::F7)),
         false,
     ),
     (
@@ -1116,10 +1131,16 @@ pub struct ModPadMap {
 }
 
 impl ModPadMap {
-    /// Returns true if `chord` is currently held on any connected `gamepad`.
+    /// Returns true if `chord` is currently held on `gamepad`.
     pub fn chord_held(chord: crate::pad::Chord, gamepad: &Gamepad) -> bool {
         let mod_ok = chord.modifier.is_none_or(|m| gamepad.pressed(m));
         mod_ok && gamepad.pressed(chord.button)
+    }
+
+    /// Returns true if `chord` was just pressed this frame on `gamepad`.
+    pub fn chord_just_pressed(chord: crate::pad::Chord, gamepad: &Gamepad) -> bool {
+        let mod_ok = chord.modifier.is_none_or(|m| gamepad.pressed(m));
+        mod_ok && gamepad.just_pressed(chord.button)
     }
 }
 
@@ -1440,6 +1461,10 @@ const DAMAGE_ENEMIES: &str = ui::screens::options::DAMAGE_ENEMIES;
 
 /// The keys of the duel options (`DuelOptions`).
 const SABER_RULES: &str = "game.saber_rules";
+/// The key that the screens' copy of the settings sets to `true` while the
+/// run holds saber rules from the command line (`values_shown`). The game
+/// never saves it.
+pub const SABER_RULES_HELD: &str = "game.saber_rules_held";
 const DUEL_BARS: &str = "game.duel_bars";
 const DUEL_WARNING: &str = "game.duel_warning";
 const DUEL_SLOW_MOTION: &str = "game.duel_slow_motion";
@@ -1934,7 +1959,7 @@ impl Settings {
     }
 
     /// `load` from the file at `path` (none: the defaults, kept nowhere).
-    pub(crate) fn load_from(path: Option<PathBuf>) -> Settings {
+    pub fn load_from(path: Option<PathBuf>) -> Settings {
         let mut settings = Settings::defaults();
         let mut changed = false;
         if let Some(path) = &path
@@ -1949,7 +1974,8 @@ impl Settings {
                     changed |= one_shadow_setting(&mut read)
                         | retire_duel_stances(&mut read)
                         | migrate_ambient_occlusion(&mut read)
-                        | retire_v0_24_0_effects(&mut read);
+                        | retire_v0_24_0_effects(&mut read)
+                        | retire_coop_unpause(&mut read);
                     changed |= camera_tune::retire_same(&mut read);
                     settings.values.extend(read);
                     changed |= settings.refresh_preset();
@@ -2562,12 +2588,15 @@ impl Settings {
     }
 
     /// The settings as the screens show them: the saber rules held for the
-    /// run in the setting's place.
+    /// run in the setting's place. While the run holds saber rules,
+    /// `SABER_RULES_HELD` is `true`, so the Switch Combat Mode key knows not
+    /// to save a combat mode that the held rules chose.
     pub fn values_shown(&self) -> BTreeMap<String, String> {
         let mut shown = self.values.clone();
         shown.remove(UNDO_ON_START);
         if let Some(rules) = self.held_rules {
             shown.insert(SABER_RULES.into(), rules.name().into());
+            shown.insert(SABER_RULES_HELD.into(), "true".into());
         }
         shown
     }
@@ -3043,6 +3072,11 @@ fn retire_v0_24_0_effects(read: &mut BTreeMap<String, String>) -> bool {
         }
     }
     true
+}
+
+/// Drops the retired `game.coop_unpause` key from older settings files.
+fn retire_coop_unpause(read: &mut BTreeMap<String, String>) -> bool {
+    read.remove("game.coop_unpause").is_some()
 }
 
 /// Migrates legacy binary `display.ambient_occlusion = "on"` to `"high"`.

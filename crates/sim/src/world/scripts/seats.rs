@@ -9,14 +9,20 @@ use super::*;
 /// something, and the items' casts; a refusal is told to its player.
 pub(super) fn seat_actions(
     state: &mut State,
-    (library, hooks, mod_components, book): (
+    (library, _hooks, _mod_components, book): (
         &script::Library,
         &crate::hooks::Hooks,
         &mut crate::components::ModComponentTables,
         &rules::RuleBook,
     ),
     view: &View,
-    (inputs, blacked_out): (&crate::input::TickInput, bool),
+    (inputs, blacked_out, force_cast_replaced, rules_kotor_replaced, items_combat_replaced): (
+        &crate::input::TickInput,
+        bool,
+        bool,
+        bool,
+        bool,
+    ),
     party: &[(crate::input::Seat, ObjectId)],
     notices: &mut Vec<(Option<ObjectId>, crate::notice::Notice)>,
     out: &mut Out,
@@ -91,6 +97,7 @@ pub(super) fn seat_actions(
             Action::ChooseParty(_)
             | Action::SetLeader(_)
             | Action::Lead(_)
+            | Action::AiStyle { .. }
             | Action::Solo(_)
             | Action::Travel(_)
             | Action::Pazaak(_)
@@ -100,9 +107,15 @@ pub(super) fn seat_actions(
             Action::Play(_) => continue,
             // The party's calls are `world::party`'s.
             Action::Break | Action::Resume | Action::Ready | Action::Force => continue,
+            // A switch of `[sim]` modes is `world::modes`'.
+            Action::SetModMode { .. } => continue,
             // A revive is `world::falls`'.
-            // Traps' (`world::traps`).
-            Action::Revive(_) | Action::Disarm(_) | Action::Recover(_) | Action::Mine { .. } => {
+            // Traps' (`world::traps`), which also runs a bash.
+            Action::Revive(_)
+            | Action::Disarm(_)
+            | Action::Recover(_)
+            | Action::Mine { .. }
+            | Action::Bash(_) => {
                 continue;
             }
             // The holster key is the moves' (`world::move_actors`), a race's
@@ -119,13 +132,20 @@ pub(super) fn seat_actions(
             }
             // The seat's acting body's sets, or a member's it dresses.
             Action::SwitchWeapons => {
-                swap(library, view, state, out, acting(view, seat.0, player));
+                swap(
+                    library,
+                    view,
+                    state,
+                    out,
+                    acting(view, seat.0, player),
+                    rules_kotor_replaced,
+                );
                 Ok(())
             }
             Action::SwitchWeaponsOn { who } => {
                 let who = ObjectId(*who);
                 script::items::may_dress(view, state, *seat, player, who)
-                    .map(|()| swap(library, view, state, out, who))
+                    .map(|()| swap(library, view, state, out, who, rules_kotor_replaced))
             }
             // TSL's Form chosen from the HUD (`combat::forms`): the seat's
             // acting body's, at once, one it knows, told by the game's line
@@ -212,6 +232,9 @@ pub(super) fn seat_actions(
             // acting body as `ActionCastSpellAtObject` queues it, the cast's
             // step refusing one it does not know or cannot pay for.
             Action::Cast { row, target } => {
+                if force_cast_replaced {
+                    continue;
+                }
                 let cast = script::actions::Action::Cast {
                     row: *row,
                     target: script::actions::Target::Object(ObjectId(*target)),
@@ -221,34 +244,10 @@ pub(super) fn seat_actions(
                 state.queue(acting(view, seat.0, player), cast);
                 Ok(())
             }
-            // A mod action declared in `mod.toml` (`[inputs.<id>]`, kind =
-            // "action", Phase 2B.2): runs on the host and applies its effect
-            // commands through the same path as `run_power`.
-            Action::Mod {
-                mod_index,
-                tag,
-                payload,
-            } => {
-                let actor = acting(view, seat.0, player);
-                let target = view
-                    .thing(actor)
-                    .and_then(|thing| thing.character.as_ref())
-                    .and_then(|character| character.target);
-                let extra = inputs.get(*seat).map_or(0, |cmd| cmd.extra);
-                crate::hooks::run_mod_action(
-                    hooks,
-                    *mod_index,
-                    *tag,
-                    payload,
-                    actor,
-                    target,
-                    extra,
-                    state,
-                    mod_components,
-                    view.now_ms,
-                );
-                Ok(())
-            }
+            // Live `Action::Mod` runs in `Stage::ModCombat` with full ABI v7
+            // `SimV7Host` access (and paused `Action::Mod` runs in
+            // `Stage::ModPausedActions`).
+            Action::Mod { .. } => continue,
             // The upgrade bench a script showed, closed by the first seat:
             // what that script deferred after showing it runs on.
             Action::ScreenClosed => {
@@ -258,20 +257,26 @@ pub(super) fn seat_actions(
                 continue;
             }
             // KOTOR runs its screen script each time an in-game screen opens.
+            // Shared across the session, so only the leader's seat passes.
             Action::ScreenOpened => {
-                let script = script::presentation::SCREEN_OPENED;
-                state.pending.push(Pending::new(script, script::MODULE));
+                if *seat == crate::world::LEADER_SEAT {
+                    let script = script::presentation::SCREEN_OPENED;
+                    state.pending.push(Pending::new(script, script::MODULE));
+                }
                 continue;
             }
             // The page it shows, for `GetSubScreenID`; one shown or turned
             // to runs the games' screen-change script with no caller (both
             // executables' `CGuiInGame` run it whatever the module: only
-            // K1's Endar Spire has one, its tutorial's).
+            // K1's Endar Spire has one, its tutorial's). Shared across the
+            // session, so only the leader's seat passes.
             Action::SubScreen(page) => {
-                state.subscreen = *page;
-                if *page != 0 {
-                    let script = script::presentation::SCREEN_CHANGED;
-                    state.pending.push(Pending::new(script, ObjectId::INVALID));
+                if *seat == crate::world::LEADER_SEAT {
+                    state.subscreen = *page;
+                    if *page != 0 {
+                        let script = script::presentation::SCREEN_CHANGED;
+                        state.pending.push(Pending::new(script, ObjectId::INVALID));
+                    }
                 }
                 continue;
             }
@@ -330,14 +335,32 @@ pub(super) fn seat_actions(
                 })
             }
             // TSL's workbench: done, the bench told again as it stands, with
-            // its sound.
+            // its sound. Only the seat that opened the bench may break down
+            // or create items at it.
             Action::Breakdown { bench, item } => state
-                .breakdown(library, view, bench, *item)
+                .breakdown(library, view, acting(view, seat.0, player), bench, *item)
                 .map(|()| notices.extend(told(state, bench, player, script::workbench::BROKEN))),
             Action::Create { bench, row } => state
-                .create(library, view, bench, *row)
+                .create(library, view, acting(view, seat.0, player), bench, *row)
                 .map(|()| notices.extend(told(state, bench, player, script::workbench::MADE))),
             Action::UseItem { who, item, target } => {
+                // While `items.combat` is replaced, non-plot combat consumables
+                // were routed to the Classic combat mod in `Stage::ModCombat`.
+                if items_combat_replaced
+                    && state
+                        .items
+                        .get(item)
+                        .and_then(|held| state.item_facts(catalog, &held.template))
+                        .is_some_and(|facts| {
+                            !facts.plot
+                                && facts.trap.is_none()
+                                && facts.spell.is_some_and(|spell| {
+                                    crate::combat::items::use_of(spell.row).is_some()
+                                })
+                        })
+                {
+                    continue;
+                }
                 let who = ObjectId(*who);
                 script::items::may_dress(view, state, *seat, player, who)
                     .and_then(|()| {
@@ -446,6 +469,49 @@ fn edit_bar(
     })
 }
 
+/// The single body seat `seat` controls now: for the leader's seat, the
+/// companion leading the party (`lent`) if present in `avatars`, else the body
+/// carrying `Avatar(seat)`; for any other seat, the body carrying
+/// `Avatar(seat)`. Each seat maps to at most one body.
+pub(crate) fn body_of(
+    seat: crate::input::Seat,
+    avatars: impl IntoIterator<Item = (crate::snapshot::SimId, Option<crate::input::Seat>)>,
+    lent: Option<crate::snapshot::SimId>,
+) -> Option<crate::snapshot::SimId> {
+    let mut own = None;
+    let mut lent_present = false;
+    for (id, avatar) in avatars {
+        if lent == Some(id) {
+            lent_present = true;
+        }
+        if avatar == Some(seat) && own.is_none() {
+            own = Some(id);
+        }
+    }
+    if seat == crate::world::LEADER_SEAT && lent_present {
+        lent
+    } else {
+        own
+    }
+}
+
+/// The unique seat controlling `body`, if any (the inverse of [`body_of`]).
+pub(crate) fn seat_of(
+    body: crate::snapshot::SimId,
+    avatars: impl IntoIterator<Item = (crate::snapshot::SimId, Option<crate::input::Seat>)> + Clone,
+    lent: Option<crate::snapshot::SimId>,
+) -> Option<crate::input::Seat> {
+    let candidate = if lent == Some(body) {
+        Some(crate::world::LEADER_SEAT)
+    } else {
+        avatars
+            .clone()
+            .into_iter()
+            .find_map(|(id, avatar)| (id == body).then_some(avatar)?)
+    }?;
+    (body_of(candidate, avatars, lent) == Some(body)).then_some(candidate)
+}
+
 /// The body seat `seat` acts through: the companion it leads, else
 /// `player`, its own character.
 pub(super) fn acting(view: &View, seat: u8, player: ObjectId) -> ObjectId {
@@ -465,7 +531,14 @@ pub(super) fn swap(
     state: &mut State,
     out: &mut Out,
     who: ObjectId,
+    rules_kotor_replaced: bool,
 ) {
+    if rules_kotor_replaced
+        && crate::combat::passive::Game::named(&view.module.game)
+            == crate::combat::passive::Game::K1
+    {
+        return;
+    }
     if state.talk.with(who, view.host(&state.party)).is_some() {
         return;
     }

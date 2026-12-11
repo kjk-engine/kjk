@@ -119,11 +119,38 @@ pub(super) fn screen_blacked_out(module: &Module, now_ms: u64) -> bool {
         && module.fade.is_some_and(|fade| fade.holds_black(now_ms))
 }
 
+#[allow(clippy::type_complexity)]
 pub(super) fn restrict_seats(
-    (module, clock, scripts): (Res<Module>, Res<Clock>, Res<scripts::Scripts>),
+    (module, clock, scripts, modes, held, remotes): (
+        Res<Module>,
+        Res<Clock>,
+        Res<scripts::Scripts>,
+        Res<super::modes::ActiveSimModes>,
+        Res<scene::Held>,
+        Res<remote::Remotes>,
+    ),
     mut inputs: ResMut<Inputs>,
     avatars: Query<&Avatar>,
 ) {
+    // Strip buttons, holds, Force choice, roll and vertical axis replaced by
+    // any active sim mode or ground-nav locomotion once at the top of the
+    // step. A seat flying a remote droid steers the droid instead, so its
+    // commands pass untouched.
+    let strip_seats: Vec<Seat> = inputs
+        .0
+        .iter()
+        .map(|(seat, _)| seat)
+        .filter(|seat| !remotes.0.iter().any(|remote| remote.seat == *seat))
+        .collect();
+    for seat in strip_seats {
+        if let Some(mut command) = inputs.0.get(seat).copied() {
+            let before = command;
+            super::modes::strip_command(&mut command, &modes, held.world);
+            if command != before {
+                inputs.0.insert(seat, command);
+            }
+        }
+    }
     let blacked_out = screen_blacked_out(&module, clock.time_ms);
     if !scripts.state.party.restrict && !blacked_out {
         return;
@@ -207,15 +234,22 @@ pub(super) fn ready_grenades(
     (module, clock): (Res<Module>, Res<Clock>),
     (mut inputs, mut holster_keys): (ResMut<Inputs>, ResMut<GrenadeHolsterKeys>),
     (level, personas, scripts): (Res<Static>, Res<Personas>, Res<scripts::Scripts>),
-    (held, remotes): (Res<scene::Held>, Res<remote::Remotes>),
+    (held, remotes, modes): (
+        Res<scene::Held>,
+        Res<remote::Remotes>,
+        Res<super::modes::ActiveSimModes>,
+    ),
     mut bodies: Query<(&Id, Option<&Avatar>, Option<&Object>, &mut Fighting)>,
 ) {
     use crate::action::GrenadeOrder;
     use crate::combat::items::Readied;
+    holster_keys.0.clear();
+    if modes.replaced_now(crate::hooks::ModeCaps::ITEMS_COMBAT, held.world) {
+        return;
+    }
     let lent = lent(&scripts.state.party);
     let library = level.0.scripts();
     let blacked_out = screen_blacked_out(&module, clock.time_ms);
-    holster_keys.0.clear();
     // A seat flying the remote droid steers the droid, not its body.
     let flying = |seat: Seat| remotes.0.iter().any(|remote| remote.seat == seat);
     for (id, avatar, object, mut fighting) in &mut bodies {
@@ -336,17 +370,30 @@ pub(super) fn ready_grenades(
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
     (module, clock): (Res<Module>, Res<Clock>),
-    (inputs, grenade_keys, hooks, mut mod_components): (
+    (inputs, grenade_keys, hooks, mut mod_components, modes): (
         Res<Inputs>,
         Res<GrenadeHolsterKeys>,
         Res<crate::hooks::Hooks>,
         ResMut<crate::components::ModComponentTables>,
+        Res<super::modes::ActiveSimModes>,
     ),
     level: Res<Static>,
-    (mut bumped, mut sent, mut move_meter): (
+    (
+        mut bumped,
+        mut sent,
+        mut move_meter,
+        mut force_leaps,
+        mut active_exchanges,
+        mut exchange_buf,
+        mut facing_goals,
+    ): (
         ResMut<Bumped>,
         ResMut<TorsoSent>,
         ResMut<scripts::MoveMeter>,
+        ResMut<super::ground_nav::ActiveForceLeaps>,
+        ResMut<super::ground_nav::ActiveCombatExchanges>,
+        ResMut<super::sim_v7::ModCombatExchangeBuffer>,
+        ResMut<super::sim_v7::ModFacingGoals>,
     ),
     (driven, scripts, held, talking, fight, made_faces, personas, rules, rulebook): (
         Res<Driven>,
@@ -1286,7 +1333,40 @@ pub(super) fn move_actors(
         if let Some(paced) = paced_base {
             player.0.run_speed = paced;
         }
-        let touches = if let Some(stepped) = &stepped {
+        // Under `ground_nav` a player's camera heading is the player's own.
+        // A Force Leap, a walker's step and a mod's nav move turn the body
+        // only. The step below may turn the heading with the body (`face`),
+        // so the heading's offset is put back after it. A body that a mod
+        // moves takes its player's own look as well, not its mind's.
+        let heading = (modes.ground_nav() && plays).then(|| {
+            let look = keyed
+                .and_then(|seat| inputs.0.get(seat))
+                .map(|command| command.angles);
+            (player.0.view_offset, look)
+        });
+        // Active deterministic `ForceLeap` ballistic arc (`SimCmd::ForceLeap`, PR 5.4).
+        let active_leap = force_leaps.0.get(&id.0.0).copied();
+        let mut landed_leap = None;
+        let touches = if let Some(arc) = active_leap {
+            let landed = level.0.with(states.as_deref(), |world| {
+                let world = Bodies::new(world, bodies).skipping(own);
+                super::ground_nav::step_force_leap(
+                    arc,
+                    &level.0,
+                    &world,
+                    &mut player.0,
+                    arms.fighter,
+                    clock.time_ms,
+                    clock.msec,
+                    rulebook,
+                )
+            });
+            if landed {
+                force_leaps.0.remove(&id.0.0);
+                landed_leap = Some(arc);
+            }
+            Vec::new()
+        } else if let Some(stepped) = &stepped {
             level.0.with(states.as_deref(), |world| {
                 let world = Bodies::new(world, bodies).skipping(own);
                 motion::carry_with_rules(
@@ -1306,8 +1386,101 @@ pub(super) fn move_actors(
             stepped.door.into_iter().collect()
         } else if floorless {
             Vec::new()
-        } else {
+        } else if modes.ground_nav()
+            && arms.fighter.alive()
+            && !(level.0.nav().is_none()
+                && !routed
+                && command.forward == 0
+                && command.right == 0
+                && command.up == 0
+                && command.buttons == 0
+                && player.0.velocity == [0.0; 3]
+                && player.0.maxs_z == motion::STAND_HEIGHT
+                && player.0.flags & motion::motion_flags::CARRIED == 0)
+        {
+            // Grounded KOTOR locomotion (`LocomotionMode::GroundNav`, PR 5.4):
+            // smooth walkmesh-clamped walk/run at KOTOR speeds with smooth yaw
+            // turning and zero JA shooter physics (jump/roll/wallrun/air-drift).
+            let immobilized = arms.fighter.force.stunned(clock.time_ms)
+                || arms.fighter.saber.floored()
+                || arms.fighter.grapple.is_some();
+            let mut nav_cmd = command;
+            if immobilized {
+                nav_cmd.forward = 0;
+                nav_cmd.right = 0;
+            }
+            let ground_step = level.0.with(states.as_deref(), |world| {
+                // Authentic KOTOR ground locomotion collides with the walkmesh
+                // (`NavMesh`), walls, closed doors, and actors — never against
+                // overhanging placeable visual meshes (`Contents::SHAPE`), so
+                // combat approaches and manual movement never jam beside tables.
+                let masked = motion::walker_world_with_rules(
+                    world,
+                    routed || level.0.nav().is_some(),
+                    player.0.origin,
+                    player.0.maxs_z,
+                    rulebook,
+                );
+                let world = Bodies::new(&masked, bodies).skipping(own);
+                let world = match standing_in {
+                    Some(entity) => world.skipping(entity),
+                    None => world,
+                };
+                // The speed multiplier is read from the body's own run speed.
+                // The KOTOR pace written over `run_speed` above is only for
+                // the JA step. Reading the multiplier from it would apply the
+                // pace twice. A seat out of combat in a module with
+                // `creaturespeed.2da` would then run at about 79% of the
+                // table's rate.
+                let own_speed = motion::MotionState {
+                    run_speed,
+                    ..player.0
+                };
+                super::ground_nav::step_grounded_actor(
+                    &level.0,
+                    &world,
+                    &own_speed,
+                    arms.fighter,
+                    &nav_cmd,
+                    seat.is_some(),
+                    rates(),
+                    (clock.msec, clock.time_ms),
+                    rulebook,
+                )
+            });
+            let saved_view_offset = player.0.view_offset;
+            let airborne_fall = player.0.ground.is_none() && ground_step.velocity[2] < -1.0;
             level.0.with(states.as_deref(), |world| {
+                let world = Bodies::new(world, bodies).skipping(own);
+                motion::carry_with_rules(
+                    &mut player.0,
+                    &nav_cmd,
+                    clock.msec,
+                    clock.time_ms,
+                    &world,
+                    &level.0.anims,
+                    Some(&mut arms),
+                    &ground_step,
+                    rulebook,
+                );
+            });
+            if airborne_fall {
+                player.0.ground = None;
+            }
+            if seat.is_some() {
+                // Keep camera heading anchored so manual strafing / diagonal WASD
+                // moves in a straight line while the character smoothly turns.
+                player.0.view_offset = saved_view_offset;
+                player.0.view[1] = ground_step.yaw;
+            }
+            ground_step.door.into_iter().collect()
+        } else {
+            // `ground_nav` turns a seat's body apart from its camera's
+            // heading. JA's step sets the view from the command every tick,
+            // so without this a seat that stops would turn to face the
+            // camera's heading on its first idle tick.
+            let kept_yaw = (modes.ground_nav() && seat.is_some()).then_some(player.0.view[1]);
+            let touches = level.0.with(states.as_deref(), |world| {
                 // A body walking a planned route passes through placeables'
                 // drawn shapes and is stopped by the walls round their
                 // footprints, as KOTOR's walker meets only the walkmesh. A
@@ -1346,9 +1519,54 @@ pub(super) fn move_actors(
                     Some(&mut arms),
                     rulebook,
                 )
-            })
+            });
+            if let Some(yaw) = kept_yaw {
+                player.0.view[1] = yaw;
+            }
+            touches
         };
         player.0.run_speed = run_speed;
+        if let Some(arc) = landed_leap {
+            let attacker_grip = super::ground_nav::WeaponGripStyle::from_sheet(
+                &actor_sheet,
+                super::ground_nav::creature_model(placed_object),
+            );
+            super::ground_nav::record_force_leap_landing(
+                &arc,
+                attacker_grip,
+                level.0.scripts().map(|lib| lib.rounds()),
+                &mut fighting.0,
+                (&mut *active_exchanges, &mut exchange_buf.0),
+                (clock.time_ms, clock.tick),
+            );
+        }
+        if let Some((view_offset, look)) = heading {
+            player.0.view_offset = view_offset;
+            if let Some(look) = look {
+                player.0.command_angles = look;
+            }
+        }
+        // A body that reached its mod nav goal with `FACE_TARGET` turns
+        // toward the goal at the ground-nav turn rate. A player's body turns
+        // apart from the player's camera heading. The turn stops when the
+        // body dies, when its player moves it, when a script walks it, or
+        // when the area leaves `ground_nav`.
+        if let Some(&entry) = facing_goals.0.get(&id.0.0) {
+            let moved = seat.is_some() && (command.forward != 0 || command.right != 0);
+            let done = !fighting.0.alive()
+                || moved
+                || !modes.ground_nav()
+                || scripts.state.goals.contains_key(&id.0.0)
+                || super::ground_nav::turn_body_toward(
+                    &mut player.0,
+                    entry.yaw_deg,
+                    clock.msec,
+                    plays,
+                );
+            if done {
+                facing_goals.0.remove(&id.0.0);
+            }
+        }
         // An attack that uses Flurry lowers the attacker's Defense for the
         // round after it, as KOTOR's Flurry does.
         let saber = &fighting.0.saber;
@@ -1946,7 +2164,10 @@ impl Inside<'_> {
 /// wall) is weighed by the bodies alone: the step was the level's own
 /// move (`motion::move_body`), and a trace begun inside the wall stopped
 /// every one. Juhani, back at her post by Dantooine's council chamber
-/// wall, held the player between her box and the wall for good.
+/// wall, held the player between her box and the wall for good. Such a
+/// step must still keep the body's waist out of the level's walls
+/// (`ground_nav::waist_passes`), as KOTOR's walker never leaves its
+/// walkmesh.
 pub(crate) fn slides_clear(
     world: &dyn CollisionWorld,
     bodies: &[Body],
@@ -1954,13 +2175,12 @@ pub(crate) fn slides_clear(
     (from, to): ([f32; 3], [f32; 3]),
     maxs_z: f32,
 ) -> bool {
+    if standing_clear(world, from, from, maxs_z) {
+        return standing_clear(&Bodies::new(world, bodies).skipping(own), from, to, maxs_z);
+    }
     let open = collision::BoxWorld::new();
-    let world: &dyn CollisionWorld = if standing_clear(world, from, from, maxs_z) {
-        world
-    } else {
-        &open
-    };
-    standing_clear(&Bodies::new(world, bodies).skipping(own), from, to, maxs_z)
+    standing_clear(&Bodies::new(&open, bodies).skipping(own), from, to, maxs_z)
+        && super::ground_nav::waist_passes(world, from, to)
 }
 
 /// Whether a standing body (its top `maxs_z` units over its origin) goes
@@ -2168,9 +2388,5 @@ enum Passes {
 /// A character's personal space (metres): its appearance's `perspace`
 /// (`module::ObjectData::personal_space`), else a humanoid's.
 pub(super) fn personal_space(object: Option<&Object>) -> f32 {
-    strikes::humanoid_space(
-        object
-            .and_then(|object| object.facts.as_ref())
-            .map_or(0.0, |facts| facts.personal_space),
-    )
+    super::personal_space_of(object.and_then(|object| object.facts.as_deref()))
 }

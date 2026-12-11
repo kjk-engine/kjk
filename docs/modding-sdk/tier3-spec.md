@@ -1,7 +1,7 @@
 # Tier-3 mods: code in WebAssembly
 
 A Tier-3 mod is a Tier-1 mod (`tier1-spec.md`) that also brings code. The
-code is a WebAssembly module that offers one or more of the sim's seven
+code is a WebAssembly module that offers one or more of the sim's nine
 hooks. The game runs the module inside the sim, on every co-op peer and in
 every replay, and gets the same result on Windows, macOS and Linux.
 
@@ -68,12 +68,18 @@ The hook functions are these:
 | `kjk_eval_move` | lightsaber move | The damage, the swing time and the block cost of a lightsaber move (also reads the mod's own held input bits in `MoveActor::inputs`). |
 | `kjk_on_action` | mod action | Handles an `Action::Mod` declared in `[inputs.<id>]`, returning up to 8 `EffectCmd`s. |
 | `kjk_component_tick` | component tick | Runs once per step on the host for each declared component table that has rows; may mutate rows, remove them (`COMP_FLAG_REMOVE`), and return vitality/Force `StatDelta`s. |
+| `kjk_combat_tick` | combat tick | Runs once per step on the host while the game is running. It reads characters through the `"kjk_sim"` imports and sends commands such as blows, paired combat exchanges, walks and Force Leaps. Sim ABI v7 only. |
+| `kjk_on_mode_change` | mode change | Runs on the host when a player turns the mod's switchable `[sim]` mode on or off. Sim ABI v7 only. |
 
-Every module must also export `kjk_abi_version() -> u32` matching
-`mod_abi::wasm::ABI_VERSION` (4) or `mod_abi::wasm::ABI_VERSION_V3` (3);
-`mod_abi::export_io_buffer!()` provides `ABI_VERSION` automatically. A
-module built against an unsupported ABI version is refused with
-`"rebuild this mod with the current kjk"`.
+Every module must also export `kjk_abi_version() -> u32`. The game runs
+modules that return any version from 3 (`mod_abi::wasm::ABI_VERSION_V3`)
+to 7 (`mod_abi::wasm::ABI_VERSION`). `mod_abi::export_io_buffer!()`
+provides `ABI_VERSION` automatically. A module that returns another
+version is refused with `"rebuild this mod with the current kjk"`. The two
+hooks of version 7 work together with a mod's `[sim]` section, which needs
+`engine_api = "0.3"` (`docs/MODS.md`). `kjk_on_mode_change` runs only for a
+mod whose `[sim]` section is switchable. `docs/WASM.md`, section "Engine API 0.3", describes
+them, their imports and their commands.
 
 A mod is a Tier-3 mod because it has a `[wasm]` section. `[mod].tier` stays 1 or is left out, because 1 is the only value `mod.toml` v0.1 accepts.
 
@@ -201,7 +207,7 @@ recurse deeply, and may import only the three trig functions of
 ## Client-side presentation modules
 
 A mod with `capabilities.view_wasm = true` and a `[view_wasm]` section runs a
-stateful client-side WASM module (`VIEW_ABI_VERSION = 1`, `docs/WASM.md`) that
+stateful client-side WASM module (View ABI v1 to v3, `docs/WASM.md`) that
 can read frame snapshots, subscribed `all_peers` components, and reliable
 `ModNotice` events, and emit `UiDataBus` values, VFX, audio, declared
 `send_mod_input` actions, and clamped camera poses without affecting co-op join

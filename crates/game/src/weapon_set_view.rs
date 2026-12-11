@@ -31,7 +31,20 @@ fn swap(
     time: Res<Time>,
     mut since: Local<Option<f32>>,
     outgoing: Option<ResMut<Outgoing>>,
+    swap: Option<Res<crate::sim_host::SceneSwap>>,
+    mode_caps: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
 ) {
+    // K1 has only one weapon set: while the game is K1 and `rules.kotor` is
+    // replaced, `B` sends nothing (real-time K1 keeps `B`, Phase E Part 4.6).
+    let k1_classic = swap
+        .as_deref()
+        .is_some_and(|s| s.level.game() == sim::combat::passive::Game::K1)
+        && mode_caps
+            .as_deref()
+            .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::RULES_KOTOR));
+    if k1_classic {
+        return;
+    }
     let now = time.elapsed_secs();
     let pressed =
         actions.is_some_and(|actions| actions.pressed(crate::settings::Action::SwitchWeapons));

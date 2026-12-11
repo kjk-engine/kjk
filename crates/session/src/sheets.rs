@@ -1362,6 +1362,10 @@ pub fn talents(source: &dyn Source) -> sim::script::Talents {
                     .int(name, row, "name")
                     .is_some_and(|strref| strref != 0)
                     && tables.text(name, row, "iconresref").is_some(),
+                innate: tables
+                    .int(name, row, "innate")
+                    .unwrap_or(0)
+                    .clamp(0, i64::from(u8::MAX)) as u8,
                 menu: if tables.int(name, row, "forcehostile").is_some() {
                     sim::script::Menu::Hostile
                 } else if tables.int(name, row, "forcefriendly").is_some() {
@@ -1680,6 +1684,7 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
     let (mut level, mut bab, mut saves, mut class_ac) = (0i64, 0i64, [0i64; 3], 0i64);
     let mut weapon_master_level = 0u8;
     let mut mastery = 0u8;
+    let mut force_levels = [0u8; 4];
     let mut has_force = false;
     let mut powers = sim::combat::sheet::Powers::default();
     for class in root.list("ClassList") {
@@ -1695,7 +1700,14 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
         if row == usize::from(sim::levels::JEDI_WEAPON_MASTER) {
             weapon_master_level = weapon_master_level.saturating_add(levels.clamp(0, 255) as u8);
         }
-        has_force |= tables.int("classes", row, "forcedie").unwrap_or(0) > 0;
+        let force_die = tables
+            .int("classes", row, "forcedie")
+            .unwrap_or(0)
+            .clamp(0, 255) as u8;
+        if let Some(slot) = Sheet::force_die_slot(force_die) {
+            force_levels[slot] = force_levels[slot].saturating_add(levels.clamp(0, 255) as u8);
+        }
+        has_force |= force_die > 0;
         let cell = |tables: &mut Tables, table: &str, column: &str| {
             crate::classes::level_cell(tables, table, column, levels).unwrap_or(0)
         };
@@ -1805,6 +1817,7 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
         form: root.int("CurrentForm").unwrap_or(0).clamp(0, 65535) as u16,
         weapon_master_level,
         mastery,
+        force_levels,
         picks: Default::default(),
         bar: Default::default(),
     };

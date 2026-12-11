@@ -119,6 +119,12 @@ pub enum GameAction {
     SwitchWeapons {
         who: u32,
     },
+    /// Set the AI style (`NPC_AISTYLE_*`) of companion `who`. The
+    /// Character Sheet's AI Style button sends it.
+    AiStyle {
+        who: u32,
+        style: u8,
+    },
     /// Party member `who` uses an item the party carries (by object id) on
     /// itself, by the same rule.
     UseItem {
@@ -280,6 +286,12 @@ pub enum GuiSound {
     /// The upgrade bench's Assemble: both games give that button this
     /// sound in place of the default click.
     Upgrade,
+    /// Clicking a world target or queueing a target/action-bar ability
+    /// (`guisounds.2da` row 6 `Action_Menu_Use`, `gui_actuse`).
+    ActionMenuUse,
+    /// Cycling a target or action-bar column (`guisounds.2da` row 7
+    /// `Action_Menu_Scroll`, `gui_actscroll`).
+    ActionMenuScroll,
 }
 
 impl GuiSound {
@@ -295,6 +307,8 @@ impl GuiSound {
             GuiSound::InventoryDrop => "Inventory_Drop",
             GuiSound::LevelUp => "Level_Up_Notify",
             GuiSound::Upgrade => "Upgrade",
+            GuiSound::ActionMenuUse => "Action_Menu_Use",
+            GuiSound::ActionMenuScroll => "Action_Menu_Scroll",
         }
     }
 }

@@ -3,19 +3,56 @@
 //! `UiDataBus` lives directly on `ViewModel` (`#[serde(default, skip_serializing_if = "UiDataBus::is_empty")]`),
 //! keeping all existing UI captures untouched while allowing both built-in
 //! `core.*` keys and mod-scoped `mod:<mod_id>:<key>` keys to drive layout
-//! controls declaratively via `bind_text`, `bind_progress`, `bind_visible`, and
-//! `bind_color`.
+//! controls declaratively via `bind_text`, `bind_progress`, `bind_visible`,
+//! `bind_color`, `bind_icon` and `bind_pos`.
+//!
+//! UI Data Bus v2 (PR 5.3) adds the icon and position values, the
+//! `on_right_click`, `on_wheel_up` and `on_wheel_down` events, the
+//! `view:<input_id>:<arg>` and `@hud:*` event specs, and the
+//! `core.mode.active` and `core.mode.<mod_id>.active` keys that
+//! `when_mode_active` controls read.
 
 use std::collections::BTreeMap;
 
-use fmt_odyssey::gui::{Control, Gui, Kind};
+use fmt_odyssey::gui::{Control, Gui, Kind, Rect};
 use serde::{Deserialize, Serialize};
 
 use crate::paint::ControlState;
 use crate::vm::{HudView, TargetView};
 
-/// Maximum distinct bus keys a single mod may hold at once.
-pub const MAX_MOD_BUS_KEYS: usize = 64;
+/// Maximum distinct bus keys a single mod may hold at once. UI Data Bus v1
+/// allowed 64.
+pub const MAX_MOD_BUS_KEYS: usize = 256;
+
+/// The bus key that is true while any switchable combat mode is active. No
+/// HUD code reads it to mean that KOTOR's HUD is on (`MODE_KOTOR_HUD_KEY`).
+pub const MODE_ACTIVE_KEY: &str = "core.mode.active";
+
+/// The bus key that is true while an active mode provides KOTOR's HUD
+/// (`ui.kotor_hud` in `[client].provides`).
+pub const MODE_KOTOR_HUD_KEY: &str = "core.mode.kotor_hud";
+
+/// The bus key that is true while an active mode provides KOTOR's controls
+/// (`input.kotor_controls` in `[client].provides`).
+pub const MODE_KOTOR_CONTROLS_KEY: &str = "core.mode.kotor_controls";
+
+/// The bus key that names the mod whose mode provides KOTOR's HUD. It is
+/// absent while no active mode provides it.
+pub const MODE_HUD_MOD_KEY: &str = "core.mode.hud_mod";
+
+/// The bus key that holds a copy of the HUD provider's own `in_combat`
+/// key. It is absent while no active mode provides KOTOR's HUD, or while
+/// the provider has not set `in_combat`.
+pub const MODE_IN_COMBAT_KEY: &str = "core.mode.in_combat";
+
+/// The key, in the HUD provider's own keys, that `MODE_IN_COMBAT_KEY` copies.
+const IN_COMBAT: &str = "in_combat";
+
+/// The bus key that is true while `mod_id`'s switchable combat mode is
+/// active.
+pub fn mode_active_key(mod_id: &str) -> String {
+    format!("core.mode.{}.active", mod_id.trim().to_ascii_lowercase())
+}
 
 /// Maximum UTF-8 byte length of a mod-authored text value.
 pub const MAX_MOD_BUS_TEXT_BYTES: usize = 128;
@@ -32,6 +69,15 @@ pub enum BusValue {
     Ratio(f32, f32),
     Text(String),
     Color([f32; 3]),
+    /// A texture name for `bind_icon`. `None` clears the picture.
+    Icon(Option<String>),
+    /// A window position in logical pixels for `bind_pos`. A position that
+    /// is not visible hides the control.
+    Vec2 {
+        x: f32,
+        y: f32,
+        visible: bool,
+    },
 }
 
 impl BusValue {
@@ -46,6 +92,8 @@ impl BusValue {
             }
             BusValue::Text(s) => !s.is_empty(),
             BusValue::Color(_) => true,
+            BusValue::Icon(icon) => icon.is_some(),
+            BusValue::Vec2 { visible, .. } => *visible,
         }
     }
 
@@ -92,6 +140,8 @@ impl BusValue {
                 (g.clamp(0.0, 1.0) * 255.0).round() as u8,
                 (b.clamp(0.0, 1.0) * 255.0).round() as u8,
             ),
+            BusValue::Icon(icon) => icon.clone().unwrap_or_else(String::new),
+            BusValue::Vec2 { x, y, .. } => format!("{x:.0},{y:.0}"),
         }
     }
 
@@ -101,6 +151,39 @@ impl BusValue {
             BusValue::Color(rgb) => Some(*rgb),
             _ => None,
         }
+    }
+
+    /// The texture name for `bind_icon`. An empty name clears the picture.
+    /// A text value counts as a texture name too.
+    pub fn as_icon(&self) -> Option<String> {
+        match self {
+            BusValue::Icon(icon) => Some(icon.clone().unwrap_or_else(String::new)),
+            BusValue::Text(name) => Some(name.clone()),
+            _ => None,
+        }
+    }
+
+    /// The window position and whether it shows, for `bind_pos`.
+    pub fn as_pos(&self) -> Option<([f32; 2], bool)> {
+        match self {
+            BusValue::Vec2 { x, y, visible } => Some(([*x, *y], *visible)),
+            _ => None,
+        }
+    }
+
+    /// The width and height in layout pixels, for `bind_size`. A single
+    /// number sets both. A size that is not a positive finite number is
+    /// ignored.
+    pub fn as_size(&self) -> Option<[f32; 2]> {
+        let size = match self {
+            BusValue::Float(side) => [*side; 2],
+            BusValue::Int(side) => [*side as f32; 2],
+            BusValue::Vec2 { x, y, .. } => [*x, *y],
+            _ => return None,
+        };
+        size.iter()
+            .all(|n| n.is_finite() && *n > 0.0)
+            .then_some(size)
     }
 }
 
@@ -412,9 +495,83 @@ impl UiDataBus {
         }
     }
 
+    /// Publishes which switchable combat modes are active.
+    /// `core.mode.active` is true while any mode is active, and
+    /// `core.mode.<mod_id>.active` is true for each mod in `active`. Each
+    /// mod in `known` that is not active gets false.
+    pub fn populate_modes<'a>(
+        &mut self,
+        known: impl IntoIterator<Item = &'a str>,
+        active: impl IntoIterator<Item = &'a str> + Clone,
+    ) {
+        let mut any = false;
+        for mod_id in active.clone() {
+            any = true;
+            self.set_internal(mode_active_key(mod_id), BusValue::Bool(true));
+        }
+        for mod_id in known {
+            if !active.clone().into_iter().any(|on| on == mod_id) {
+                self.set_internal(mode_active_key(mod_id), BusValue::Bool(false));
+            }
+        }
+        self.set_core_ref(MODE_ACTIVE_KEY, BusValue::Bool(any));
+    }
+
+    /// Publishes which parts of the client the active modes provide.
+    /// `core.mode.kotor_hud` is true while `hud_mod`, the mod whose mode
+    /// provides KOTOR's HUD, is known, and `core.mode.hud_mod` names it.
+    /// `core.mode.kotor_controls` is `kotor_controls`. `core.mode.in_combat`
+    /// then copies the HUD provider's own `in_combat` key.
+    pub fn populate_mode_parts(&mut self, hud_mod: Option<&str>, kotor_controls: bool) {
+        let hud_mod = hud_mod.and_then(normalize_mod_id);
+        self.set_core_ref(MODE_KOTOR_HUD_KEY, BusValue::Bool(hud_mod.is_some()));
+        self.set_core_ref(MODE_KOTOR_CONTROLS_KEY, BusValue::Bool(kotor_controls));
+        match &hud_mod {
+            Some(mod_id) => self.set_core_str(MODE_HUD_MOD_KEY, mod_id),
+            None => self.remove_internal(MODE_HUD_MOD_KEY),
+        }
+        self.copy_in_combat();
+    }
+
+    /// The mod whose mode provides KOTOR's HUD (`MODE_HUD_MOD_KEY`).
+    pub fn hud_mod(&self) -> Option<String> {
+        match self.values.get(MODE_HUD_MOD_KEY) {
+            Some(BusValue::Text(mod_id)) => Some(mod_id.clone()),
+            _ => None,
+        }
+    }
+
+    /// The HUD provider's own key `key` (`mod:<hud_mod>:<key>`). None while
+    /// no active mode provides KOTOR's HUD.
+    pub fn hud_mod_value(&self, key: &str) -> Option<&BusValue> {
+        let mod_id = self.hud_mod()?;
+        self.values.get(&format!("mod:{mod_id}:{key}"))
+    }
+
+    /// Sets `MODE_IN_COMBAT_KEY` to the HUD provider's `in_combat` key, or
+    /// removes it while there is none.
+    fn copy_in_combat(&mut self) {
+        match self.hud_mod_value(IN_COMBAT).cloned() {
+            Some(value) => self.set_core_ref(MODE_IN_COMBAT_KEY, value),
+            None => self.remove_internal(MODE_IN_COMBAT_KEY),
+        }
+    }
+
+    /// Whether the control's `when_mode_active` condition holds. A control
+    /// without the field always passes. An empty name means any mode.
+    pub fn mode_condition(&self, control: &Control) -> bool {
+        match control.own.when_mode_active.as_deref() {
+            None => true,
+            Some("") => self.get(MODE_ACTIVE_KEY).is_some_and(BusValue::as_bool),
+            Some(mod_id) => self
+                .get(&mode_active_key(mod_id))
+                .is_some_and(BusValue::as_bool),
+        }
+    }
+
     /// Sets a mod-namespaced key under `"mod:<mod_id>:<key>"`.
     ///
-    /// Enforces namespace isolation, lowercased mod ID matching, the 64-key
+    /// Enforces namespace isolation, lowercased mod ID matching, the 256-key
     /// per-mod cap, and the 128-byte text length cap. Returns `false` if
     /// the mod ID or key is invalid or the mod has already reached
     /// [`MAX_MOD_BUS_KEYS`] distinct keys.
@@ -439,6 +596,9 @@ impl UiDataBus {
         }
         let clamped = clamp_value(value);
         self.set_internal(full, clamped);
+        if key == IN_COMBAT {
+            self.copy_in_combat();
+        }
         true
     }
 
@@ -452,6 +612,9 @@ impl UiDataBus {
         }
         let full = format!("mod:{mod_id}:{key}");
         self.remove_internal(&full);
+        if key == IN_COMBAT {
+            self.copy_in_combat();
+        }
     }
 
     /// Clears every key owned by `mod_id` (e.g. on profile change or disable).
@@ -465,6 +628,7 @@ impl UiDataBus {
         if self.values.len() != before {
             self.revision = self.revision.wrapping_add(1);
         }
+        self.copy_in_combat();
     }
 
     /// Clears all `mod:*` keys while preserving `core.*` keys.
@@ -474,6 +638,7 @@ impl UiDataBus {
         if self.values.len() != before {
             self.revision = self.revision.wrapping_add(1);
         }
+        self.copy_in_combat();
     }
 
     /// Applies any declarative `bind_*` fields from `control.own` onto `state`.
@@ -496,6 +661,20 @@ impl UiDataBus {
             state.text = Some(crate::strings::bytes(&val.as_text()));
             state.strref = None;
         }
+        if let Some(key) = own.bind_strref.as_deref()
+            && let Some(strref) = self
+                .get(key)
+                .and_then(|val| val.as_text().trim().parse().ok())
+            && strref > 0
+        {
+            state.text = None;
+            state.strref = Some(strref);
+            // The game's messages name the pause key with a token. Space
+            // pauses the game here, as it does in KOTOR on PC.
+            if !state.tokens.iter().any(|(token, _)| *token == "Pause") {
+                state.tokens.push(("Pause", b"Space".to_vec()));
+            }
+        }
         if let Some(key) = own.bind_progress.as_deref()
             && let Some(val) = self.get(key)
             && let Some(ratio) = val.as_ratio()
@@ -511,16 +690,158 @@ impl UiDataBus {
                 state.bar.1 = Some(rgb);
             }
         }
+        if let Some(key) = own.bind_icon.as_deref()
+            && let Some(icon) = self.get(key).and_then(BusValue::as_icon)
+        {
+            state.fill = Some(icon);
+        }
+        state.spin = own.spin;
+        if let Some(key) = own.bind_pos.as_deref()
+            && let Some((_, visible)) = self.get(key).and_then(BusValue::as_pos)
+            && !visible
+        {
+            state.hidden = true;
+        }
+        if !self.mode_condition(control) {
+            state.hidden = true;
+        }
     }
+
+    /// A copy of `gui` with each `bind_size` control resized around its
+    /// middle, and each `bind_pos` control moved so that its middle stands
+    /// at its bus position. `to_frame` turns a window position into the
+    /// layout's frame pixels. Each moved control stays inside the frame.
+    /// A control with `bind_edge` is placed by KOTOR 1's rule instead
+    /// (`edge_placed`). Returns `None` when no control has a size or a
+    /// position on the bus.
+    pub fn positioned(&self, gui: &Gui, to_frame: impl Fn([f32; 2]) -> [f32; 2]) -> Option<Gui> {
+        if !gui.controls.iter().any(control_has_pos) {
+            return None;
+        }
+        let (frame_w, frame_h) = gui.frame();
+        let area = crate::screens::hud::arrow_area(gui);
+        let mut moved = false;
+        let mut hidden = Vec::new();
+        let mut out = gui.clone();
+        let mut stack: Vec<&mut Control> = out.controls.iter_mut().collect();
+        while let Some(control) = stack.pop() {
+            if let Some(key) = control.own.bind_size.as_deref()
+                && let Some([width, height]) = self.get(key).and_then(BusValue::as_size)
+            {
+                let extent = &mut control.extent;
+                let (width, height) = (width.round() as i32, height.round() as i32);
+                extent.left += (extent.width - width) / 2;
+                extent.top += (extent.height - height) / 2;
+                extent.width = width;
+                extent.height = height;
+                moved = true;
+            }
+            if let Some(key) = control.own.bind_pos.as_deref()
+                && let Some((at, _)) = self.get(key).and_then(BusValue::as_pos)
+                && control.own.bind_edge.is_some()
+            {
+                let origin = [gui.extent.left, gui.extent.top];
+                if !self.edge_placed(control, to_frame(at), area, (origin, (frame_w, frame_h))) {
+                    hidden.push(control.tag.clone());
+                }
+                moved = true;
+            } else if let Some(key) = control.own.bind_pos.as_deref()
+                && let Some((at, _)) = self.get(key).and_then(BusValue::as_pos)
+            {
+                let [x, y] = to_frame(at);
+                let extent = &mut control.extent;
+                let left = (x - extent.width as f32 / 2.0)
+                    .clamp(0.0, (frame_w - extent.width).max(0) as f32);
+                let top = (y - extent.height as f32 / 2.0)
+                    .clamp(0.0, (frame_h - extent.height).max(0) as f32);
+                extent.left = left.round() as i32 - gui.extent.left;
+                extent.top = top.round() as i32 - gui.extent.top;
+                moved = true;
+            }
+            stack.extend(control.children.iter_mut());
+        }
+        if !hidden.is_empty() {
+            drop_tagged(&mut out.controls, &hidden);
+        }
+        moved.then_some(out)
+    }
+
+    /// Places `control`, which has `bind_edge`, by KOTOR 1's rule
+    /// (`hud::indicator`). Its reticle point is `point`, in frame pixels,
+    /// and `area` is the HUD's arrow area. `origin` is the gui's own left
+    /// and top, and `frame` is the frame's size. An arrow takes the texture of
+    /// the `bind_edge` key and its turn. Returns false when the control
+    /// should hide, which is when it needs an arrow but the key has no
+    /// texture.
+    fn edge_placed(
+        &self,
+        control: &mut Control,
+        point: [f32; 2],
+        area: Rect,
+        ([left, top], frame): ([i32; 2], (i32, i32)),
+    ) -> bool {
+        use crate::screens::hud::{ARROW_SIZE, Indicator, indicator};
+        let behind = (control.own.bind_behind.as_deref())
+            .and_then(|key| self.get(key))
+            .is_some_and(BusValue::as_bool);
+        let edge = control.own.bind_edge.clone();
+        let arrow = (edge.as_deref())
+            .and_then(|key| self.get(key))
+            .and_then(BusValue::as_icon)
+            .is_some_and(|icon| !icon.is_empty());
+        let extent = &mut control.extent;
+        match indicator(point, behind, area, frame, extent.width) {
+            Indicator::Reticle { left: x, top: y } => {
+                extent.left = x - left;
+                extent.top = y - top;
+                true
+            }
+            Indicator::Arrow {
+                left: x,
+                top: y,
+                to,
+            } if arrow => {
+                *extent = Rect {
+                    left: x - left,
+                    top: y - top,
+                    width: ARROW_SIZE,
+                    height: ARROW_SIZE,
+                };
+                control.own.bind_icon = edge;
+                control.own.spin = to.spin();
+                true
+            }
+            Indicator::Arrow { .. } => false,
+        }
+    }
+}
+
+/// `controls` and their children without those tagged with one of `tags`.
+fn drop_tagged(controls: &mut Vec<Control>, tags: &[String]) {
+    controls.retain(|control| !tags.contains(&control.tag));
+    for control in controls {
+        drop_tagged(&mut control.children, tags);
+    }
+}
+
+fn control_has_pos(control: &Control) -> bool {
+    control.own.bind_pos.is_some()
+        || control.own.bind_size.is_some()
+        || control.children.iter().any(control_has_pos)
 }
 
 /// True when `control` (or any descendant) uses at least one declarative `bind_*` field.
 pub fn control_has_bindings(control: &Control) -> bool {
     let own = &control.own;
     if own.bind_text.is_some()
+        || own.bind_strref.is_some()
         || own.bind_progress.is_some()
         || own.bind_visible.is_some()
         || own.bind_color.is_some()
+        || own.bind_icon.is_some()
+        || own.bind_pos.is_some()
+        || own.bind_size.is_some()
+        || own.when_mode_active.is_some()
     {
         return true;
     }
@@ -580,12 +901,114 @@ pub enum DialogAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiAction {
     Dialog(DialogAction),
-    ModInput { mod_id: String, input_id: String },
+    ModInput {
+        mod_id: String,
+        input_id: String,
+    },
+    /// A `view:<input_id>:<arg>` event for the view mods (UI Data Bus v2).
+    View {
+        input_id: String,
+        arg: i32,
+    },
+    /// A built-in `@hud:*` action (UI Data Bus v2).
+    Hud(HudAction),
+}
+
+/// Typed built-in `@hud:*` action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HudAction {
+    /// Pause or unpause the game (`@hud:pause`).
+    Pause,
+    /// Solo mode on or off (`@hud:solo`).
+    Solo,
+    /// Stealth mode on or off (`@hud:stealth`).
+    Stealth,
+    /// The party member in the portrait slot leads (`@hud:lead:0` to `@hud:lead:2`).
+    Lead(u8),
+    /// Open a menu screen by name (`@hud:open:inventory`).
+    Open(String),
+    /// Open the area map (`@hud:minimap`).
+    Minimap,
+    /// Swap the weapon sets (`@hud:swap_weapons`).
+    SwapWeapons,
+}
+
+/// The kinds of pointer event a HUD control can answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiEventKind {
+    Click,
+    RightClick,
+    WheelUp,
+    WheelDown,
+}
+
+impl UiEventKind {
+    /// The control's event spec for this kind.
+    pub fn spec(self, own: &fmt_odyssey::gui::Own) -> Option<&str> {
+        match self {
+            UiEventKind::Click => own.on_press.as_deref(),
+            UiEventKind::RightClick => own.on_right_click.as_deref(),
+            UiEventKind::WheelUp => own.on_wheel_up.as_deref(),
+            UiEventKind::WheelDown => own.on_wheel_down.as_deref(),
+        }
+    }
+}
+
+/// The most party portrait slots `@hud:lead:<slot>` names.
+pub const HUD_LEAD_SLOTS: u8 = 3;
+
+/// Parses a `view:<input_id>:<arg>` event spec. The input id follows the mod
+/// id rule and the argument is a 32-bit signed integer.
+pub fn parse_view_event(spec: &str) -> Option<(String, i32)> {
+    let rest = spec.trim().strip_prefix("view:")?;
+    let (input_id, arg) = rest.rsplit_once(':')?;
+    let input_id = normalize_mod_id(input_id)?;
+    if input_id.len() > MAX_VIEW_EVENT_ID_BYTES {
+        return None;
+    }
+    Some((input_id, arg.trim().parse().ok()?))
+}
+
+/// The longest input id a `view:` event may name (`mod_abi::view::MAX_UI_EVENT_ID_BYTES`).
+pub const MAX_VIEW_EVENT_ID_BYTES: usize = 32;
+
+/// Checks an event spec from a layout file and writes it in its canonical
+/// form: a built-in `@dialog:*` or `@hud:*` action, a `view:<input_id>:<arg>`
+/// event, or a `<sim_mod_id>:<input_id>` mod input.
+pub fn canonical_event(spec: &str) -> Option<String> {
+    if let Some(builtin) = parse_builtin_action(spec) {
+        return Some(builtin);
+    }
+    if let Some((input_id, arg)) = parse_view_event(spec) {
+        return Some(format!("view:{input_id}:{arg}"));
+    }
+    let (mod_id, input_id) = parse_mod_input(spec)?;
+    Some(format!("{mod_id}:{input_id}"))
 }
 
 /// Parses an `on_press` or component hit-test action string into a typed
-/// [`UiAction`] (`@dialog:*` built-in or `<mod_id>:<input_id>` mod action).
+/// [`UiAction`]: a `@dialog:*` or `@hud:*` built-in, a `view:<input_id>:<arg>`
+/// event, or a `<mod_id>:<input_id>` mod action.
 pub fn parse_ui_action(spec: &str) -> Option<UiAction> {
+    if let Some((input_id, arg)) = parse_view_event(spec) {
+        return Some(UiAction::View { input_id, arg });
+    }
+    if let Some(canonical) = parse_builtin_action(spec)
+        && let Some(hud) = canonical.strip_prefix("@hud:")
+    {
+        return Some(UiAction::Hud(match hud {
+            "pause" => HudAction::Pause,
+            "solo" => HudAction::Solo,
+            "stealth" => HudAction::Stealth,
+            "minimap" => HudAction::Minimap,
+            "swap_weapons" => HudAction::SwapWeapons,
+            other => match other.split_once(':')? {
+                ("lead", slot) => HudAction::Lead(slot.parse().ok()?),
+                ("open", screen) => HudAction::Open(screen.to_string()),
+                _ => return None,
+            },
+        }));
+    }
     if let Some(canonical) = parse_builtin_action(spec) {
         let action = match canonical.as_str() {
             "@dialog:skip" => DialogAction::Skip,
@@ -624,6 +1047,17 @@ pub fn parse_builtin_action(spec: &str) -> Option<String> {
     match rest {
         "dialog:skip" | "dialog:leave" | "dialog:page_next" | "dialog:page_prev" => {
             Some(normalized)
+        }
+        "hud:pause" | "hud:solo" | "hud:stealth" | "hud:minimap" | "hud:swap_weapons" => {
+            Some(normalized)
+        }
+        _ if rest.starts_with("hud:lead:") => {
+            let slot: u8 = rest.strip_prefix("hud:lead:")?.parse().ok()?;
+            (slot < HUD_LEAD_SLOTS).then(|| format!("@hud:lead:{slot}"))
+        }
+        _ if rest.starts_with("hud:open:") => {
+            let screen = rest.strip_prefix("hud:open:")?;
+            valid_key(screen).then_some(normalized.clone())
         }
         _ => {
             let idx_str = rest.strip_prefix("dialog:reply:")?;
@@ -684,6 +1118,18 @@ fn clamp_value(value: BusValue) -> BusValue {
                 0.0
             },
         ]),
+        BusValue::Icon(icon) => BusValue::Icon(
+            icon.map(|name| truncate_utf8(name, MAX_MOD_BUS_ICON_BYTES))
+                .filter(|name| !name.is_empty()),
+        ),
+        BusValue::Vec2 { x, y, visible } => BusValue::Vec2 {
+            x: if x.is_finite() { x } else { 0.0 },
+            y: if y.is_finite() { y } else { 0.0 },
+            visible: visible && x.is_finite() && y.is_finite(),
+        },
         other => other,
     }
 }
+
+/// The longest texture name a mod may write with `bind_icon` (a resref).
+pub const MAX_MOD_BUS_ICON_BYTES: usize = 16;

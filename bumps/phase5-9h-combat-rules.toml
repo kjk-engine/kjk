@@ -1,0 +1,15 @@
+# Phase H of the Classic KOTOR combat mode rework: K1 and TSL combat rules
+# (C1-C24 plus verified pre-work combat rules: C2 enemy level-at-spawn storage
+# and weapon damage scaling, C8/C24 Improved Toughness & TSL mitigation order,
+# C12 non-stacking Increase Combat/Melee Damage, C16 Dueling excluding stun
+# baton in TSL, C17 extra shield drain on TSL Power Attack, C19/C20 Classic
+# on-hit properties & Assassin Protocol, TSL Squad Recovery Stim 10 HP,
+# grenade Uncanny Dodge DC / TSL Evasion / Will saves / Thermal Det push /
+# Plasma fear / TSL Sonic 2 & 3, and kill XP PER_NPC_Bonus & PCLevelAtSpawn).
+sim = "K1 and TSL combat rules (Phase H, C1-C24): stored creature spawn_player_level for TSL autobalancing and kill XP, TSL Improved Toughness min-2 and Ignore Pain first order, K1 Improved Toughness on all damage types, non-stacking Increase Combat/Melee Damage, Dueling excluding stun baton in TSL, TSL Power Attack extra shield drain, Classic on-hit properties and Assassin Protocol, TSL Squad Recovery Stim 10 HP, grenade Uncanny Dodge DC / TSL Evasion / Will saves / Plasma fear / Sonic 2-3, and kill XP companion count fix"
+
+[formats]
+snapshot = "each fighter carries the player level at the moment an autobalanced creature spawned (`Fighter::spawn_player_level`)."
+
+[migrations]
+snapshot = "old saves read `Fighter::spawn_player_level = 0` (falling back to the current PC level until respawned)"

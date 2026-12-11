@@ -37,6 +37,11 @@ pub(crate) fn held(talking: &Talking, seat_bodies: &[ObjectId]) -> bool {
 #[derive(Resource)]
 pub(crate) struct Held {
     pub world: bool,
+    /// Number of world-holding conversations started so far
+    /// (`Snapshot::world_conversations`). Incremented only when `world`
+    /// transitions from `false` to `true`, so a guest's private conversation
+    /// never bumps it.
+    pub world_conversations: u32,
     /// The host's two bodies (`host_bodies`), as the conversations count
     /// who takes part in them.
     host: [ObjectId; 2],
@@ -46,12 +51,39 @@ impl Default for Held {
     fn default() -> Held {
         Held {
             world: false,
+            world_conversations: 0,
             host: [ObjectId::INVALID; 2],
         }
     }
 }
 
 impl Held {
+    pub(crate) fn from_snapshot(
+        snapshot: &crate::Snapshot,
+        party: &crate::script::party::Party,
+    ) -> Self {
+        let lent = super::lent(party);
+        let seat_0 = snapshot
+            .entities
+            .iter()
+            .find(|e| e.kind == crate::Kind::Avatar(super::LEADER_SEAT))
+            .map(|e| e.id);
+        let host = super::host_bodies(seat_0, lent);
+        let world = !snapshot.talk.conversations.is_empty() && {
+            let avatars = snapshot.entities.iter().filter_map(|e| match e.kind {
+                crate::Kind::Avatar(seat) => Some((seat, e.id)),
+                _ => None,
+            });
+            let seats = seat_bodies(avatars, lent);
+            snapshot.talk.holds_world(&seats)
+        };
+        Self {
+            world,
+            world_conversations: snapshot.world_conversations,
+            host,
+        }
+    }
+
     /// Whether `id` takes part in a conversation under way (`Told::with`).
     pub(crate) fn talks(&self, talking: &Told, id: SimId) -> bool {
         talking.with(ObjectId(id.0), self.host).is_some()
@@ -83,24 +115,44 @@ impl Held {
 
 /// `Held` from the conversations as they stand and the bodies of the seats
 /// (their avatars and the companion leading).
+///
+/// While a conversation holds the world, the game's own combat runs in
+/// place of an active mod's (`ActiveSimModes::combat_action_replaced_now`).
+/// When the conversation lets the world go, the combat actions go back to
+/// the mod. Every fighter's moves under way then stop, and every bolt in
+/// flight is gone at the next step that runs, as at a switch of modes
+/// (`modes::mode_switch`).
 pub(super) fn hold(
     talking: Res<Talking>,
     scripts: Res<super::scripts::Scripts>,
+    modes: Res<super::modes::ActiveSimModes>,
     avatars: Query<(&Id, &Avatar)>,
+    mut fighters: Query<&mut super::Fighting>,
+    mut bolts: Query<&mut super::Lifetime, With<super::Bolt>>,
     mut held: ResMut<Held>,
 ) {
+    let was_held = held.world;
     let lent = super::lent(&scripts.state.party);
     let seat_0 = avatars
         .iter()
         .find(|(_, avatar)| avatar.0 == super::LEADER_SEAT)
         .map(|(id, _)| id.0);
     held.host = super::host_bodies(seat_0, lent);
-    if talking.0.conversations.is_empty() {
-        held.world = false;
-        return;
+    held.world = !talking.0.conversations.is_empty() && {
+        let seats = seat_bodies(avatars.iter().map(|(id, avatar)| (avatar.0, id.0)), lent);
+        self::held(&talking, &seats)
+    };
+    if !was_held && held.world {
+        held.world_conversations = held.world_conversations.wrapping_add(1);
     }
-    let seats = seat_bodies(avatars.iter().map(|(id, avatar)| (avatar.0, id.0)), lent);
-    held.world = self::held(&talking, &seats);
+    if was_held && !held.world && modes.combat_action_replaced() {
+        for mut fighting in &mut fighters {
+            super::modes::end_combat_moves(&mut fighting.0);
+        }
+        for mut life in &mut bolts {
+            life.left_ms = life.left_ms.min(1);
+        }
+    }
 }
 
 /// Each seat's body as the scripts' `View::seats` has it: the one it acts

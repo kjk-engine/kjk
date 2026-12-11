@@ -817,6 +817,53 @@ fn told_strike(within: [f32; 2]) -> Result<String, String> {
     }
 }
 
+/// The player picks Bash from the target menu (`Action::Bash`) on a chest
+/// beside it, locked or not. A locked chest is attacked once a round until
+/// it breaks. An unlocked one is refused, because Bash only breaks locks.
+/// Gives the attack queued after the pick, and when the chest broke.
+fn picked_bash(locked: bool) -> Result<(Option<SimId>, Option<u64>), String> {
+    const AT: [f32; 2] = [-6.5, 3.5];
+    let mut world = world(|data| {
+        data.placements.push(Placement::Own(placeable(
+            "chest",
+            AT,
+            locked,
+            10,
+            Toughness::default(),
+        )));
+        Ok(())
+    })?;
+    let mut players = world
+        .world
+        .query::<(&super::super::Id, &super::super::Avatar)>();
+    let player = players
+        .iter(&world.world)
+        .map(|(id, _)| id.0)
+        .next()
+        .ok_or("no player")?;
+    stand(&mut world, [AT[0] + 1.0, AT[1]]);
+    let mut input = crate::TickInput::default();
+    input.act(Seat(0), Action::Bash(CHEST));
+    crate::step(&mut world, 1, &input, 100, crate::StepReason::Authority);
+    let queued = world.assigned_strike(player);
+    let until = if locked { ATTACK_WITHIN_MS } else { AWAY_MS };
+    let (broke, _) = until_broken(&mut world, &mut 1, until, &mut Vec::new());
+    Ok((queued, broke))
+}
+
+/// `picked_bash`'s check for a locked chest (broken) and an unlocked one
+/// (refused, untouched).
+fn picks_bash() -> Result<String, String> {
+    match (picked_bash(true)?, picked_bash(false)?) {
+        ((Some(_), Some(at)), (None, None)) => Ok(format!(
+            "the locked chest broke at {at} ms; the unlocked one was refused"
+        )),
+        seen => Err(format!(
+            "(locked: queued, broke at), (unlocked: queued, broke at) {seen:?}"
+        )),
+    }
+}
+
 /// The panel the use probe's player uses, after the chest: useable, its
 /// `OnUsed` telling its user "used".
 const PANEL: u32 = 3;
@@ -1106,6 +1153,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
             told_strike([-3.0, 3.5]),
         ),
         ("use_waits_behind_attack", use_waits_behind_attack()),
+        ("player_picks_bash", picks_bash()),
         (
             "shots_bash",
             match by_hand(crate::combat::Sheet::dev_soldier(), 0).map(|gate| gate.damage) {

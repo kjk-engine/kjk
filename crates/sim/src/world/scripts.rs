@@ -73,7 +73,7 @@ use crate::script::{
 };
 use crate::snapshot::Going;
 use crate::snapshot::{SimId, lock};
-mod seats;
+pub(crate) mod seats;
 use seats::*;
 mod perceiving;
 pub(crate) use perceiving::*;
@@ -277,6 +277,10 @@ pub(crate) struct Scripts {
     members: Vec<u32>,
     /// The containers held open the goods were last gathered for.
     open: Vec<u32>,
+    /// AI styles carried in a snapshot when a world is built from one
+    /// without authoritative script state (`SimWorld::from_snapshot`).
+    /// Cleared once authoritative script state is restored (`set_script_state`).
+    pub(crate) told_ai_styles: Option<Vec<(crate::snapshot::SimId, u8)>>,
     /// What the goods and the usable items were last gathered from, when
     /// that gathering changed no sheet: while it is the same, gathering
     /// again would find the same.
@@ -285,6 +289,14 @@ pub(crate) struct Scripts {
     /// it. Each step writes every thing in it again before anything reads
     /// it, so it is no state: it is kept for its memory.
     pub(super) things: Vec<Thing>,
+}
+
+impl Scripts {
+    /// Marks the cached goods and usable-item gathering as stale so the next
+    /// running step refreshes it (`modes::paused_actions`).
+    pub(super) fn invalidate_goods(&mut self) {
+        self.gathered = None;
+    }
 }
 
 /// All that the players' goods (`State::goods`) and the characters' usable
@@ -453,16 +465,21 @@ fn kill_xp(
             return Some(experience.kill(potential, facts.challenge));
         }
         // TSL's: an autobalanced creature rated by its `MultiplierSet`'s
-        // `CRMod` past the PC's level, which the executable keeps as it
-        // spawned (`PCLevelAtSpawn`: `G_PC_LEVEL`) and kjk reads as it dies
-        // [verify: a level taken in between].
+        // `CRMod` past the PC's level stored when the creature spawned
+        // (`Fighter::spawn_player_level`, falling back to `G_PC_LEVEL` /
+        // `main.level` on older snapshots without a stored spawn level).
         let autobalanced = (facts.multiplier_set != 0).then(|| {
-            let pc_level = script::global(&state.numbers, script::xp::PC_LEVEL)
-                .and_then(|level| u8::try_from(*level).ok())
-                .unwrap_or(main.level);
+            let pc_level = if character.spawn_player_level > 0 {
+                character.spawn_player_level
+            } else {
+                script::global(&state.numbers, script::xp::PC_LEVEL)
+                    .and_then(|level| u8::try_from(*level).ok())
+                    .unwrap_or(main.level)
+            };
             (facts.multiplier_set, pc_level)
         });
-        let members = state.party.members.len() + 1;
+        // `PER_NPC_Bonus` counts active NPC companions only (excluding the PC).
+        let members = state.party.members.len();
         let kill =
             experience.tsl_kill_with_rules(potential, facts.challenge, autobalanced, members, book);
         Some(script::xp::mentor_with_rules(view, state, kill, book))
@@ -548,13 +565,14 @@ pub(super) fn scripts(
         Res<LetGo>,
         ResMut<super::traps::Shot>,
     ),
-    (area, mut cheats, rulebook, hooks, shaped, mut mod_components): (
+    (area, mut cheats, rulebook, hooks, shaped, mut mod_components, modes): (
         Res<super::Module>,
         ResMut<super::CheatState>,
         Res<super::RuleBookRes>,
         Res<crate::hooks::Hooks>,
         Res<ShapedCasts>,
         ResMut<crate::components::ModComponentTables>,
+        Res<super::modes::ActiveSimModes>,
     ),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
@@ -771,6 +789,7 @@ pub(super) fn scripts(
             item_use: (fighter.pack.using)
                 .filter(|_| fighter.pack.ordered)
                 .map(|(row, _)| row),
+            spawn_player_level: fighter.spawn_player_level,
         });
         let sim = ObjectId(id.0.0);
         if let Some(fighting) = fighting {
@@ -904,75 +923,23 @@ pub(super) fn scripts(
             },
         );
     }
-    // The first seat's player making a companion in the party its leader,
-    // or itself again (the party table is the host's, I30 P4), or turning
-    // solo mode on or off: the companions follow the first seat's leader,
-    // so only that seat's solo mode is theirs (a guest leads no one).
     let leader_own = own
         .iter()
         .find(|(seat, _)| *seat == super::LEADER_SEAT)
         .map(|(_, player)| player.0);
-    // The body the first seat leads with now, to hand its view on should
-    // the leader change (below).
-    let leading_before = super::lent(&scripts.state.party)
-        .map(|body| body.0)
-        .or(leader_own);
     let fighters: BTreeMap<u32, &crate::combat::Fighter> = things
         .iter()
         .filter_map(|(id, .., fighting, _, _, _)| Some((id.0.0, &fighting?.0)))
         .collect();
-    // A companion another seat plays is that seat's, so the first seat
-    // cannot lead through it.
-    let guests = |body: Option<u32>| {
-        body.and_then(|body| fighters.get(&body))
-            .and_then(|fighter| fighter.mind.driver)
-            .is_some_and(|seat| seat != super::LEADER_SEAT)
-    };
-    for (seat, action) in inputs.0.actions() {
-        let table = &mut scripts.state.party;
-        let leads = *seat == super::LEADER_SEAT;
-        match *action {
-            Action::SetLeader(u8::MAX) if leads => table.leader = None,
-            Action::SetLeader(npc)
-                if leads
-                    && table.has(npc)
-                    && !guests(table.available.get(&npc).and_then(|slot| slot.object)) =>
-            {
-                table.leader = Some(npc);
-            }
-            Action::Lead(body) if leads && !guests(Some(body.0)) => {
-                table.lead(body.0, leader_own);
-            }
-            Action::Solo(on) if leads => table.solo = on,
-            _ => {}
-        }
-    }
-    if let Some(next) = passes_on(&scripts.state.party, leader_own, &fighters) {
-        scripts.state.party.lead(next, leader_own);
-    }
-    let leading_after = super::lent(&scripts.state.party)
-        .map(|body| body.0)
-        .or(leader_own);
-    if !held.world
-        && leading_after != leading_before
-        && let Some(new_leader) = leading_after
-    {
-        // Drop stale companion AI follow moves (`force_ms: None`) and their
-        // active movement goal when leadership changes outside cutscenes so
-        // manual seat input takes control instead of being suppressed as driven.
-        if let Some(queue) = scripts.state.actions.get_mut(&new_leader) {
-            queue.retain(|queued| {
-                !matches!(
-                    queued.action,
-                    crate::script::actions::Action::Move { force_ms: None, .. }
-                )
-            });
-            if queue.is_empty() {
-                scripts.state.actions.remove(&new_leader);
-            }
-        }
-        scripts.state.goals.remove(&new_leader);
-    }
+    // The body the first seat leads with now, to hand its view on should
+    // the leader change (below).
+    let leading_before = party_orders(
+        &mut scripts.state,
+        inputs.0.actions(),
+        leader_own,
+        &fighters,
+        held.world,
+    );
     // Players closing the party selection screen, in seat order.
     let chosen: Vec<(ObjectId, Option<[u8; 2]>)> = inputs
         .0
@@ -1171,6 +1138,7 @@ pub(super) fn scripts(
         walks: &walks,
         minigame: game.0.as_ref().zip(level.minigame().map(|rules| &**rules)),
         held: held.world,
+        combat_ai_replaced: modes.combat_ai_replaced_now(held.world),
     };
     let state = &mut scripts.state;
     if std::mem::take(&mut state.seed_seen_datapads) {
@@ -1226,11 +1194,21 @@ pub(super) fn scripts(
     super::remains::closed_empty(&view, state, &mut out, &closed_now);
     let taken = super::item_uses::spend(state, library.items(), &view, &mut out, &spent.0);
     let blacked_out = super::movement::screen_blacked_out(&area, now);
+    let force_cast_replaced = modes.replaced_now(crate::hooks::ModeCaps::FORCE_CAST, held.world);
+    let rules_kotor_replaced = modes.replaced_now(crate::hooks::ModeCaps::RULES_KOTOR, held.world);
+    let items_combat_replaced =
+        modes.replaced_now(crate::hooks::ModeCaps::ITEMS_COMBAT, held.world);
     let (acted, used_items) = seat_actions(
         state,
         (library, &hooks, &mut mod_components, book),
         &view,
-        (&inputs.0, blacked_out),
+        (
+            &inputs.0,
+            blacked_out,
+            force_cast_replaced,
+            rules_kotor_replaced,
+            items_combat_replaced,
+        ),
         &seats,
         &mut scripts.notices,
         &mut out,
@@ -1631,7 +1609,7 @@ pub(super) fn scripts(
             dead,
             ..
         } = life;
-        rounds(&view, state, &life, book);
+        rounds(&view, state, &life, book, view.combat_ai_replaced);
         let hit_at = life.attacker.map_or(0, |(_, at)| at);
         let was = state.watch.seen.insert(
             id.0,
@@ -2080,6 +2058,106 @@ pub(super) fn scripts(
     scripts.things = list;
 }
 
+/// Whether `seat` may set the AI style of creature `body`
+/// (`Action::AiStyle`): it is an available companion of the party table,
+/// and either `seat` plays it, or `seat` is the first seat and no other
+/// seat plays it.
+fn sets_ai_style(
+    table: &crate::script::party::Party,
+    fighters: &BTreeMap<u32, &crate::combat::Fighter>,
+    seat: crate::input::Seat,
+    body: u32,
+) -> bool {
+    let companion = table.available.values().any(|npc| npc.object == Some(body));
+    let driver = fighters.get(&body).and_then(|fighter| fighter.mind.driver);
+    companion
+        && match driver {
+            Some(driver) => driver == seat,
+            None => seat == super::LEADER_SEAT,
+        }
+}
+
+/// The first seat's player making a companion in the party its leader,
+/// or itself again (the party table is the host's, I30 P4), or turning
+/// solo mode on or off: the companions follow the first seat's leader,
+/// so only that seat's solo mode is theirs (a guest leads no one). Then
+/// control passes on from a fallen leader (`passes_on`). `leader_own` is
+/// the first seat's own character, and `fighters` every character's
+/// fighter by id. Returns the body the first seat led with before the
+/// orders, for the view hand-over (`Change::TakeView`).
+///
+/// A player may also set a companion's AI style here (`sets_ai_style`).
+///
+/// The scripts' step runs it, and so does a zero-time step while the party
+/// is paused (`modes::paused_actions`), so a leader, solo or AI style change
+/// taken during a pause is the same as one taken while the game runs.
+pub(super) fn party_orders(
+    state: &mut State,
+    actions: &[(crate::input::Seat, Action)],
+    leader_own: Option<u32>,
+    fighters: &BTreeMap<u32, &crate::combat::Fighter>,
+    world_held: bool,
+) -> Option<u32> {
+    let leading_before = super::lent(&state.party).map(|body| body.0).or(leader_own);
+    // A companion another seat plays is that seat's, so the first seat
+    // cannot lead through it.
+    let guests = |body: Option<u32>| {
+        body.and_then(|body| fighters.get(&body))
+            .and_then(|fighter| fighter.mind.driver)
+            .is_some_and(|seat| seat != super::LEADER_SEAT)
+    };
+    for (seat, action) in actions {
+        let table = &mut state.party;
+        let leads = *seat == super::LEADER_SEAT;
+        match *action {
+            Action::SetLeader(u8::MAX) if leads => table.leader = None,
+            Action::SetLeader(npc)
+                if leads
+                    && table.has(npc)
+                    && !guests(table.available.get(&npc).and_then(|slot| slot.object)) =>
+            {
+                table.leader = Some(npc);
+            }
+            Action::Lead(body) if leads && !guests(Some(body.0)) => {
+                table.lead(body.0, leader_own);
+            }
+            Action::Solo(on) if leads => table.solo = on,
+            Action::AiStyle { who, style }
+                if crate::script::party::OFFERED_AI_STYLES.contains(&style)
+                    && sets_ai_style(table, fighters, *seat, who.0) =>
+            {
+                table.ai_styles.insert(who.0, i32::from(style));
+            }
+            _ => {}
+        }
+    }
+    if let Some(next) = passes_on(&state.party, leader_own, fighters) {
+        state.party.lead(next, leader_own);
+    }
+    let leading_after = super::lent(&state.party).map(|body| body.0).or(leader_own);
+    if !world_held
+        && leading_after != leading_before
+        && let Some(new_leader) = leading_after
+    {
+        // Drop stale companion AI follow moves (`force_ms: None`) and their
+        // active movement goal when leadership changes outside cutscenes so
+        // manual seat input takes control instead of being suppressed as driven.
+        if let Some(queue) = state.actions.get_mut(&new_leader) {
+            queue.retain(|queued| {
+                !matches!(
+                    queued.action,
+                    crate::script::actions::Action::Move { force_ms: None, .. }
+                )
+            });
+            if queue.is_empty() {
+                state.actions.remove(&new_leader);
+            }
+        }
+        state.goals.remove(&new_leader);
+    }
+    leading_before
+}
+
 /// Control passing on from a fallen leader, as in K1 and TSL: when the body
 /// the first seat leads through (`own`, its own character; the one it is
 /// switched to; the companion leading) is down, the next party member
@@ -2248,7 +2326,13 @@ fn door_speaks(view: &View, state: &mut State, changes: &[Change], doors: &[(Obj
 /// Handmaiden, sparring in TSLRCM's `atthand` with blows the scene
 /// scripts, would otherwise turn her own AI on Atton as he stands by, and
 /// Kreia, hearing him shout, would come and kill her.
-fn rounds(view: &View, state: &mut State, life: &Life, book: &rules::RuleBook) {
+fn rounds(
+    view: &View,
+    state: &mut State,
+    life: &Life,
+    book: &rules::RuleBook,
+    combat_ai_replaced: bool,
+) {
     let id = life.id;
     if !(life.creature && life.alive && life.in_combat) {
         // A scene's blow is given before its giver is in combat (the blow
@@ -2271,7 +2355,7 @@ fn rounds(view: &View, state: &mut State, life: &Life, book: &rules::RuleBook) {
         let scene = (state.last).contains_key(&(id.0, crate::script::last::SCENE_ROUND));
         // A character in a grapple finisher decides nothing until it is let
         // go: its AI would change its weapon or use a talent in the hold.
-        if !talking && !scene && !life.grappled {
+        if !combat_ai_replaced && !talking && !scene && !life.grappled {
             raise(view, state, id, Hook::EndRound, None);
         }
     }
@@ -2469,6 +2553,7 @@ impl SimWorld {
             // The goods are gathered from it again on the next step.
             scripts.members.clear();
             scripts.gathered = None;
+            scripts.told_ai_styles = None;
         }
         // Pre-bump saves only kept script-changed object factions in script state.
         if !factions.is_empty() {
@@ -2699,24 +2784,25 @@ impl SimWorld {
     /// The creatures `come_alive` found scaled take their scaled sheets,
     /// which ride in the snapshot from then on, and stand at full vitality
     /// and a full second bar, as TSL's executable leaves them.
-    fn balance(&mut self, balanced: Vec<(u32, Sheet)>) {
+    fn balance(&mut self, balanced: Vec<(u32, Sheet, u8)>) {
         if balanced.is_empty() {
             return;
         }
-        let found: Vec<(Entity, Sheet)> = self
+        let found: Vec<(Entity, Sheet, u8)> = self
             .world
             .query::<(Entity, &Id)>()
             .iter(&self.world)
             .filter_map(|(entity, id)| {
-                let (_, sheet) = balanced.iter().find(|(of, _)| *of == id.0.0)?;
-                Some((entity, *sheet))
+                let &(_, sheet, spawn_pc_level) = balanced.iter().find(|(of, ..)| *of == id.0.0)?;
+                Some((entity, sheet, spawn_pc_level))
             })
             .collect();
-        for (entity, sheet) in found {
+        for (entity, sheet, spawn_pc_level) in found {
             let mut entity = self.world.entity_mut(entity);
             if let Some(mut fighting) = entity.get_mut::<Fighting>() {
                 fighting.0.hp = i32::from(sheet.max_hp) * script::HUNDREDTHS;
                 fighting.0.fp = i32::from(sheet.pool()) * script::HUNDREDTHS;
+                fighting.0.spawn_player_level = spawn_pc_level;
             }
             entity.insert(PlayerSheet(sheet));
         }
@@ -2789,7 +2875,7 @@ fn come_alive(
     library: &crate::script::Library,
     placed: &[(u32, &crate::module::ObjectData)],
     book: &rules::RuleBook,
-) -> Vec<(u32, Sheet)> {
+) -> Vec<(u32, Sheet, u8)> {
     for (id, facts) in placed {
         let creature = facts.kind == crate::module::ObjectKind::Creature;
         state.stock(library, *id, &facts.inventory, creature);
@@ -2800,11 +2886,16 @@ fn come_alive(
         }
     }
     let pc_level = state.pc_level();
+    let stored_pc_level = pc_level.clamp(0, i32::from(u8::MAX)) as u8;
     placed
         .iter()
         .filter_map(|(id, facts)| {
             let set = library.experience().balance(facts.multiplier_set)?;
-            Some((*id, set.scaled_with_rules(facts.sheet?, pc_level, book)))
+            Some((
+                *id,
+                set.scaled_with_rules(facts.sheet?, pc_level, book),
+                stored_pc_level,
+            ))
         })
         .collect()
 }

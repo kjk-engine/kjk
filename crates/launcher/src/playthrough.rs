@@ -126,6 +126,7 @@ use crate::lifecycle::Installer;
 use crate::minigame_bot::{PRESS_MS, pressed};
 mod route;
 pub mod build;
+mod hybrid;
 mod aim;
 use aim::*;
 pub(crate) use route::*;
@@ -402,6 +403,7 @@ fn bypass_spot(
     from: [f32; 3],
     aim: [f32; 3],
     preferred_side: i8,
+    blockers: &[(sim::SimId, [f32; 3])],
 ) -> Option<([f32; 3], Option<[f32; 3]>, i8)> {
     let way = [aim[0] - from[0], aim[1] - from[1]];
     let len = (way[0] * way[0] + way[1] * way[1]).sqrt();
@@ -431,6 +433,27 @@ fn bypass_spot(
     };
     let clear = |origin: [f32; 3]| {
         level.fits_put_down(origin) && !level.beside_shape(origin, SHAPE_NEAR_M / UNIT)
+    };
+    let min_body_d = 2.0 * sim::motion::HALF_WIDTH * UNIT + 0.1;
+    let clear_of_bodies = |a_m: [f32; 3], b_m: [f32; 3]| -> bool {
+        let abx = b_m[0] - a_m[0];
+        let aby = b_m[1] - a_m[1];
+        let len_sq = abx * abx + aby * aby;
+        if len_sq <= 1e-6 {
+            return true;
+        }
+        blockers.iter().all(|(_, origin)| {
+            let bx = origin[0] * UNIT;
+            let by = origin[1] * UNIT;
+            let raw_t = ((bx - a_m[0]) * abx + (by - a_m[1]) * aby) / len_sq;
+            if raw_t <= 0.0 {
+                return true;
+            }
+            let t = raw_t.min(1.0);
+            let px = a_m[0] + abx * t;
+            let py = a_m[1] + aby * t;
+            (bx - px).hypot(by - py) >= min_body_d
+        })
     };
     let from_origin = from.map(|v| v / UNIT);
     for wide in [2.0f32, 3.0, 4.0] {
@@ -467,12 +490,16 @@ fn bypass_spot(
             }
             let out_m = out.map(|v| v * UNIT);
             let origin_m = origin.map(|v| v * UNIT);
+            if !clear_of_bodies(from, out_m) || !clear_of_bodies(out_m, origin_m) {
+                continue;
+            }
             return Some((out_m, Some(origin_m), key));
         }
     }
     // No direct lateral bypass: escape a U-shaped nook (such as Anchorhead's
-    // `swpbike2` beside `CivilFootLker` and the east wall) by retreating along
-    // `-dir` and stepping laterally out into an open lane past the obstacle.
+    // `swpbike2` beside `CivilFootLker` and the east wall, or Onderon's
+    // `roy_sold`s parked in the palace hall) by retreating along `-dir` and
+    // stepping laterally out into an open lane past the obstacle.
     for retreat in [2.5f32, 3.5, 4.5] {
         let Some(back) = snap([
             from[0] - dir[0] * retreat,
@@ -505,7 +532,12 @@ fn bypass_spot(
                 ]) else {
                     continue;
                 };
-                if clear(ahead_spot) && level.passes(side_spot, ahead_spot) {
+                let ahead_m = ahead_spot.map(|v| v * UNIT);
+                if clear(ahead_spot)
+                    && level.passes(side_spot, ahead_spot)
+                    && clear_of_bodies(back_m, side_m)
+                    && clear_of_bodies(side_m, ahead_m)
+                {
                     return Some((back_m, Some(side_m), key));
                 }
             }
@@ -743,6 +775,20 @@ pub struct Options {
     pub coop: bool,
     /// Network conditions between host and guest under `--coop`.
     pub coop_netem: String,
+    /// The Classic KOTOR combat mod loaded and the party's fights
+    /// alternating between its real time with pause and the action combat
+    /// (`--hybrid`, `hybrid`).
+    pub hybrid: bool,
+}
+
+/// The folder of `game`'s checkpoints a run with `options` reads and keeps
+/// (`<game>-hybrid` for `--hybrid`).
+fn checkpoints_of(options: &Options) -> String {
+    if options.hybrid {
+        format!("{}-hybrid", options.game)
+    } else {
+        options.game.clone()
+    }
 }
 
 /// Plays `options.route` from `options.module`; see the module's notes.
@@ -752,7 +798,14 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             let game = Game::from_key(&options.game).ok_or("use k1 or tsl")?;
             let goals = parse(&options.route)?;
             let (anims, _) = crate::stage::anims(discovery);
-            let installer = Installer::new(discovery, game, Arc::new(anims))?;
+            let installer = if options.hybrid {
+                let path = format!("profiles/classic-{}.toml", options.game);
+                let profile = kjk_game::profile::LoadedProfile::from_file(Path::new(&path))
+                    .map_err(|error| format!("--hybrid: {path}: {error}"))?;
+                Installer::open_with_profile(discovery, game, Arc::new(anims), true, Some(&profile))?
+            } else {
+                Installer::new(discovery, game, Arc::new(anims))?
+            };
             let kept = kept_base_items(installer.base_resolver()?)?;
             let build = options
                 .build
@@ -774,7 +827,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             checkpoint(&options.game, name)
                         }
                     } else {
-                        checkpoint(&options.game, name)
+                        checkpoint(&checkpoints_of(options), name)
                     };
                     let mut world = resume(
                         &installer,
@@ -852,7 +905,10 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             } else if options.droids {
                 world.set_seats_held(chaos::HELD);
             }
-            let mut watch = chaos::Watch::new(options.droids);
+            if options.hybrid {
+                hybrid::Hybrid::check(&world)?;
+            }
+            let mut watch = chaos::Watch::new(options.droids, options.hybrid);
             let mut last = world.snapshot();
             let mut coop = options
                 .coop
@@ -1120,6 +1176,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 let mut walker: Option<Walker> = None;
                 // A fight goal's foe, and a foe fought back by any goal.
                 let mut chase = Chase::default();
+                // How many foes the chase had given up on at the last step.
+                let mut lost_foes = 0;
                 let mut back = Chase::default();
                 // The way to a foe fought back.
                 let mut back_walker: Option<Walker> = None;
@@ -1413,7 +1471,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         fights.step(&world, &last, fights_game);
                     }
                     let path = options.save_to.as_ref().map_or_else(
-                        || checkpoint(&options.game, name),
+                        || checkpoint(&checkpoints_of(options), name),
                         |folder| folder.join(format!("{name}.kjkv")),
                     );
                     let save = sim::Save {
@@ -1541,7 +1599,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     }
                     let here = Here::new(&level, &last, &refused)
                         .walled(&turned_back.walled)
-                        .made(made.of_snapshot(&level, &last));
+                        .made(made.of_snapshot(&level, &last))
+                        .moving(world.active_sim_modes().locomotion_mode());
                     if turned_back.level != level.name() {
                         bypass = None;
                     }
@@ -1728,6 +1787,22 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             .map(|(_, at)| *at)
                             .collect();
                         w.around(&level, &player, &bodies)
+                    });
+                    // In the Classic mode the walk also goes round a body
+                    // that stands in its way, as KOTOR's walker does
+                    // (`Walker::meet_in_way`). This counts companions too,
+                    // because the ground movement keeps the player's box
+                    // out of a companion's box. On the Ebon Hawk's outer
+                    // hull in TSL's prologue, 3C-FD stood beside a corner
+                    // of the route, and the player slid along the droid
+                    // and back for good.
+                    let rounded = rounded.or_else(|| {
+                        let w = walker
+                            .as_mut()
+                            .filter(|_| here.moving == sim::LocomotionMode::GroundNav)?;
+                        let space = sim::personal_space_of(here.facts_of(&me).as_deref());
+                        let bodies = here.met_bodies(&world, me.id);
+                        w.meet_in_way(&level, &player, space, &bodies, &|index| here.to_try(index))
                     });
                     let hostile = |body: [f32; 3]| {
                         blockers.iter().any(|(id, at)| {
@@ -2746,6 +2821,43 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                     // Struck with what is in hand, as a
                                     // player attacks it, until it breaks
                                     // (unlocked).
+                                    // While a mode that provides KOTOR's
+                                    // HUD is on, such as the classic mode,
+                                    // the attack button does not swing. The
+                                    // player picks Bash from the target menu
+                                    // instead, and the character strikes the
+                                    // lock once a round until it breaks. The
+                                    // player picks it again only when the
+                                    // character's queue no longer holds the
+                                    // attack, because a new pick starts the
+                                    // round over.
+                                    Goal::Bash(_)
+                                        if hybrid::mod_index(&world).is_some_and(|index| {
+                                            last.active_sim_modes.contains(&index)
+                                        }) && data.as_deref().is_some_and(|d| {
+                                                sim::target::bashable(d, &object_of(&here, index))
+                                            }) =>
+                                    {
+                                        command = facing(&player, at);
+                                        met = bashed(data.as_deref(), object_of(&here, index));
+                                        let target = here.entity(index).map(|e| e.id.0);
+                                        let striking = world
+                                            .script_state()
+                                            .actions
+                                            .get(&me.id.0)
+                                            .and_then(|queue| queue.first())
+                                            .is_some_and(|front| {
+                                                matches!(
+                                                    front.action,
+                                                    sim::script::actions::Action::Attack { target: t, .. }
+                                                        if Some(t.0) == target
+                                                )
+                                            });
+                                        if !striking && now >= pressed_at + 4 * PRESS_MS {
+                                            input.act(actor, Action::Bash(index));
+                                            pressed_at = now.max(1);
+                                        }
+                                    }
                                     Goal::Bash(_) => {
                                         // A blade or a baton steps in while it
                                         // swings, as a fight's chase presses on
@@ -2780,28 +2892,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                             forward: if step_in { 127 } else { 0 },
                                             ..aiming(&player, &me, strike_at(&here, &player, None, at))
                                         };
-                                        // A placeable the party attacks
-                                        // (`placeables.2da`'s `hostile`: the
-                                        // Star Forge's stasis tanks) is
-                                        // struck until its look changes, as
-                                        // its attacked script plays an
-                                        // animation, or it breaks.
-                                        let state = object_of(&here, index);
-                                        met = match data.as_deref() {
-                                            Some(d) if d.toughness.hostile => {
-                                                state.state != sim::look::DEFAULT
-                                            }
-                                            Some(d) if d.kind == ObjectKind::Door => {
-                                                // Force fields with `KeyRequired` (such as `233tel`
-                                                // `TelosDoor2` opened via `a_ffield_baodur`) keep
-                                                // `Locked = 1` when `ActionUnlockObject` rejects
-                                                // `KeyRequired` and `ActionOpenDoor` opens them.
-                                                state.lock == sim::lock::UNLOCKED
-                                                    || (d.lock.as_ref().is_some_and(|l| l.key_required)
-                                                        && state.state != 0)
-                                            }
-                                            _ => state.lock == sim::lock::UNLOCKED,
-                                        };
+                                        met = bashed(data.as_deref(), object_of(&here, index));
                                     }
                                     // Opened, the item put in, closed.
                                     Goal::Put(template, _) => {
@@ -3229,8 +3320,9 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     // long fight going its way; a walk fought through a
                     // waylay: Tatooine's dark Jedi on the way to the gate),
                     // each by its own, a shield worn down as its hit points
-                    // (Hrakert's heavy sentry droid); the way left to a walk's
-                    // goal growing shorter (below).
+                    // (Hrakert's heavy sentry droid); a foe the fight's chase
+                    // gives up on; the way left to a walk's goal growing
+                    // shorter (below).
                     let hold = now.min(started_ms + HELD_GOALS * goal_ms);
                     if let Some(talk) = &talking
                         && nodes.insert((talk.id, talk.entry))
@@ -3306,6 +3398,17 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             foe_hp.remove(&id);
                         }
                     }
+                    // A foe the fight's chase gives up on (`Chase::lost`) is
+                    // progress as well. The fight then takes only the foes
+                    // the player can get at, and it ends once none is left.
+                    // On Malachor's surface two storm beasts wandered where
+                    // the walk to them wedges. The chase gave up the first
+                    // after 64 s and would have given up the second 30 s
+                    // later, but the goal's time ran out 7 s before that.
+                    if chase.lost.len() > lost_foes {
+                        clock_ms = hold;
+                    }
+                    lost_foes = chase.lost.len();
                     // A walk the player stands still for while a conversation
                     // goes on (a scene's script may move it, as Zaalbar's on
                     // Kashyyyk's landing port does) plans afresh after: the
@@ -3667,6 +3770,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                     me.position,
                                     aim.map(|v| v * UNIT),
                                     -backing_side,
+                                    &blockers,
                                 );
                             }
                         } else if walls_wedge(creature_in_way, placeable_in_way, steps_back.max(lost_backs))
@@ -3699,6 +3803,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                         me.position,
                                         aim.map(|v| v * UNIT),
                                         -backing_side,
+                                        &blockers,
                                     );
                                 }
                             }
@@ -4010,6 +4115,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     let before = module_of(&last);
                     let was_tabled = last.pazaak_of(Seat(0)).is_some()
                         || (coop.is_some() && last.pazaak_of(Seat(1)).is_some());
+                    watch.set_fighting(fight_first || matches!(goal, Goal::Fight(_)));
                     last = step_world(
                         &mut world,
                         &mut tick,
@@ -4362,6 +4468,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     })
                 })
                 .collect();
+            let hybrid_facts = watch.hybrid_facts();
             let mut facts = json!({
                 "verb": "playthrough",
                 "game": options.game,
@@ -4384,6 +4491,9 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 "fights": fights.facts(),
                 "droids": watch.finish(&world),
             });
+            if let Some(hybrid) = hybrid_facts {
+                facts["hybrid"] = hybrid;
+            }
             let mut coop_ok = true;
             if let Some(session) = coop.as_mut() {
                 let coop_facts = session.finish(&installer);
@@ -4449,6 +4559,25 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             eprintln!("{error}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// Whether a `bash` goal's object `data`, as `state` has it, is done with.
+/// A placeable the party attacks (`placeables.2da`'s `hostile`: the Star
+/// Forge's stasis tanks) is struck until its look changes, as its attacked
+/// script plays an animation, or it breaks. Anything else is struck until
+/// it is unlocked. A force field with `KeyRequired` (`233tel`'s
+/// `TelosDoor2`, opened by `a_ffield_baodur`) keeps `Locked = 1` when
+/// `ActionUnlockObject` rejects `KeyRequired` and `ActionOpenDoor` opens
+/// it, so such a door is done with once it stands open.
+fn bashed(data: Option<&ObjectData>, state: sim::ObjectState) -> bool {
+    match data {
+        Some(d) if d.toughness.hostile => state.state != sim::look::DEFAULT,
+        Some(d) if d.kind == ObjectKind::Door => {
+            state.lock == sim::lock::UNLOCKED
+                || (d.lock.as_ref().is_some_and(|l| l.key_required) && state.state != 0)
+        }
+        _ => state.lock == sim::lock::UNLOCKED,
     }
 }
 

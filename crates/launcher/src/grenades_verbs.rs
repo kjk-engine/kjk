@@ -304,8 +304,8 @@ pub fn grenades(discovery: &Discovery, game: &str, module: &str, target_tag: &st
                     }
                     Secondary::Weaken { points, .. } => theirs.pack.drained(end.time_ms)[Ability::Dexterity as usize] == points,
                     Secondary::Poison { .. } => theirs.pack.poison.is_some(),
-                    // Held no longer than its own time, from the burst.
-                    Secondary::Held(ms) => {
+                    // Held or horrified no longer than its own time, from the burst.
+                    Secondary::Held(ms) | Secondary::Fear(ms) => {
                         let force = fighter(at_snapshot(&run, at), target).force;
                         force.immune_until > before.force.immune_until
                             && force.stunned_until <= at + ms

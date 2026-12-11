@@ -25,6 +25,8 @@
 //! The block shows the revive's progress in its bar, "Reviving" beneath;
 //! the downed player's own block shows its reviver and the same bar.
 
+use std::collections::BTreeMap;
+
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use console::{DumpDue, DumpFacts};
@@ -302,6 +304,8 @@ mod lines {
     pub const SET_MINE: u32 = sim::locks::lines::SET_MINE;
     /// "Lock": TSL's menu names a kit set on a lock "<kit> (Lock)".
     pub const LOCK: u32 = 48_180;
+    /// "Bash", in both games' talk tables.
+    pub const BASH: u32 = 368;
 }
 
 /// A choice's icon, by the kind of its object (an item's its own).
@@ -316,6 +320,7 @@ fn icon(choice: Choice, kind: ObjectKind) -> &'static str {
         (Choice::Disarm, _) => "i_disablemine",
         (Choice::Recover, _) => "i_recovermine",
         (Choice::Mine { .. }, _) => "isk_demolitions",
+        (Choice::Bash, _) => "i_attack",
     }
 }
 
@@ -482,17 +487,12 @@ fn name_of(entity: &sim::EntityState, instances: &sim::Instances) -> String {
         })
 }
 
-/// How far over a creature's feet KOTOR 2 puts its menu point (metres),
-/// and the tags of the creatures it puts it higher for, and how high.
-const MENU_LIFT: f32 = 1.75;
-const TALL_LIFT: (&[&str], f32) = (&["zaalbar", "hk47"], 2.0);
-
-/// Where KOTOR 2 floats the target block over `entity` (game space,
-/// metres): a creature's menu point 1.75 metres over its feet, 2 metres
-/// over Zaalbar's and HK-47's. KOTOR 2 takes any other object's from its
-/// model (`model_point`, which `project` finds). Until the model is drawn,
-/// kjk takes the top of the object's targeting cylinder (`candidate`), else
-/// its feet.
+/// Where the original games float the target block over `entity` (game
+/// space, metres). A creature's menu point stands over its soles
+/// (`session::view_rig::creature_menu_point`). The games take any other
+/// object's point from its model (`model_point`, which `project` finds).
+/// Until the model is drawn, kjk takes the top of the object's targeting
+/// cylinder (`candidate`), else the object's position.
 fn menu_point(
     entity: &sim::EntityState,
     facts: Option<&sim::module::ObjectData>,
@@ -502,14 +502,8 @@ fn menu_point(
     let creature =
         entity.fighter.is_some() || facts.is_some_and(|facts| facts.kind == ObjectKind::Creature);
     if creature {
-        let tall = facts.is_some_and(|facts| {
-            TALL_LIFT
-                .0
-                .iter()
-                .any(|tag| facts.tag.eq_ignore_ascii_case(tag))
-        });
-        let lift = if tall { TALL_LIFT.1 } else { MENU_LIFT };
-        return [x, y, z + lift];
+        let tag = facts.map_or("", |facts| facts.tag.as_str());
+        return session::view_rig::creature_menu_point(entity, tag);
     }
     match candidate {
         Some(candidate) => {
@@ -572,17 +566,7 @@ fn object_model<'a>(
     made: Option<&crate::made::Made>,
     (models, children): (&'a Query<(Entity, &SceneModel)>, &Query<&Children>),
 ) -> Option<(Entity, &'a SceneModel)> {
-    let root = scene
-        .0
-        .instance_models
-        .get(&menu.object)
-        .and_then(|&index| {
-            models
-                .iter()
-                .find(|(_, model)| model.index == index)
-                .map(|(root, _)| root)
-        })
-        .or_else(|| made?.prop_root(menu.object))?;
+    let root = model_root(menu.object, scene, made, models)?;
     std::iter::once(root)
         .chain(children.iter_descendants(root))
         .find_map(|entity| models.get(entity).ok())
@@ -770,6 +754,186 @@ pub fn menu_node_probes() -> sim::probe::Checks {
             ),
         ),
     )]
+}
+
+/// What the drawn models say about each targetable object, by sim id
+/// (`drawn_targets`). The view mods read the reticle points
+/// (`read_reticle_point`), and the cursor's world pick uses the sizes.
+#[derive(Resource, Default, Clone, Debug, PartialEq)]
+pub struct DrawnTargets {
+    /// Where the original games centre the targeting reticle, measured
+    /// from the model's root (game-space metres). A creature's model root
+    /// stands at its soles. A door's or placeable's stands where it is
+    /// placed.
+    pub offsets: BTreeMap<u32, [f32; 3]>,
+    /// A creature's pick radius from its appearance's `hitradius`, and the
+    /// height of its drawn model over its soles (metres).
+    pub sizes: BTreeMap<u32, (f32, f32)>,
+}
+
+/// The node of a creature's drawn model where the original games centre
+/// the targeting reticle. They look for `head_g` in the body model, then
+/// for `head_g` in the head model hung on it, then for the body model's
+/// `rootdummy`. `models` lists the body's models, the body model first.
+fn reticle_node<'a>(
+    models: impl Iterator<Item = (&'a asset_odyssey::model::ModelIr, usize)> + Clone,
+) -> Option<(usize, usize)> {
+    let mut all = models.clone();
+    let body = all.next()?;
+    let head = |(ir, at): (&asset_odyssey::model::ModelIr, usize)| {
+        ir.node_index(hooks::HEAD).map(|node| (at, node))
+    };
+    head(body).or_else(|| all.find_map(head)).or_else(|| {
+        body.0
+            .node_index(hooks::ROOT_DUMMY)
+            .map(|node| (body.1, node))
+    })
+}
+
+/// The reticle node's choice (`reticle_node`). A body with `head_g` uses its
+/// own. A body without it uses its head model's. A body whose head has none
+/// either uses its `rootdummy`.
+#[cfg(feature = "probes")]
+pub fn reticle_node_probes() -> sim::probe::Checks {
+    let model = |names: &[&str]| {
+        let mut ir = crate::course::model_of("root", Vec::new());
+        let root = ir.nodes[0].clone();
+        ir.nodes
+            .extend(names.iter().map(|name| asset_odyssey::model::NodeIr {
+                name: (*name).into(),
+                ..root.clone()
+            }));
+        ir
+    };
+    let body_with_head = model(&[hooks::ROOT_DUMMY, hooks::HEAD]);
+    let body = model(&[hooks::ROOT_DUMMY]);
+    let head = model(&[hooks::HEAD]);
+    let bare = model(&[]);
+    let found = [
+        reticle_node([(&body_with_head, 0), (&head, 1)].into_iter()),
+        reticle_node([(&body, 0), (&head, 1)].into_iter()),
+        reticle_node([(&body, 0), (&bare, 1)].into_iter()),
+        reticle_node([(&bare, 0)].into_iter()),
+    ];
+    let want = [Some((0, 2)), Some((1, 1)), Some((0, 1)), None];
+    vec![(
+        "reticle_node_order",
+        sim::probe::check(
+            found == want,
+            format!("body head, head model's head, root dummy, nothing: {found:?}"),
+        ),
+    )]
+}
+
+/// Fills `DrawnTargets` from the posed models, after the frame's transforms
+/// are set. A creature's reticle point is its `reticle_node`. A door's or
+/// placeable's is its `model_point`.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn drawn_targets(
+    presented: Option<Res<PresentedSnapshot>>,
+    swap: Option<Res<SceneSwap>>,
+    (roots, heights): (
+        Option<Res<crate::cast::BodyRoots>>,
+        Option<Res<crate::cast::BodyHeights>>,
+    ),
+    (scene, made): (Option<Res<SceneContent>>, Option<Res<crate::made::Made>>),
+    (models, children, globals): (
+        Query<(Entity, &SceneModel)>,
+        Query<&Children>,
+        Query<&GlobalTransform>,
+    ),
+    mut ui: ResMut<Ui>,
+    mut drawn: ResMut<DrawnTargets>,
+    mut radii: Local<BTreeMap<u16, Option<f32>>>,
+) {
+    let (Some(presented), Some(swap), Some(scene)) = (presented, swap, scene) else {
+        if *drawn != DrawnTargets::default() {
+            *drawn = DrawnTargets::default();
+        }
+        return;
+    };
+    let snapshot = presented.0.current();
+    let level = &swap.level;
+    let instances = sim::Instances::in_snapshot(level, snapshot);
+    let to_game = crate::scene::game_to_bevy().inverse();
+    let at = |entity: Entity| globals.get(entity).ok().map(GlobalTransform::translation);
+    let mut offsets = BTreeMap::new();
+    let mut sizes = BTreeMap::new();
+    for entity in &snapshot.entities {
+        let facts = instances.of_entity(entity);
+        let id = entity.id.0;
+        if let Some(&root) = roots.as_ref().and_then(|roots| roots.0.get(&entity.id)) {
+            let posed: Vec<&SceneModel> = std::iter::once(root)
+                .chain(children.iter_descendants(root))
+                .filter_map(|node| models.get(node).ok().map(|(_, model)| model))
+                .collect();
+            let irs = posed
+                .iter()
+                .enumerate()
+                .filter_map(|(at, model)| Some((&scene.0.models.get(model.index)?.ir, at)));
+            let point = reticle_node(irs)
+                .and_then(|(model, node)| at(*posed.get(model)?.nodes.get(node)?));
+            if let (Some(point), Some(base)) = (point, at(root)) {
+                offsets.insert(id, (to_game * (point - base)).to_array());
+            }
+            let appearance = facts.and_then(|facts| Some(facts.body.as_ref()?.appearance));
+            let radius = appearance.and_then(|row| {
+                *radii.entry(row).or_insert_with(|| {
+                    let assets = ui.bypass_change_detection().assets.as_mut()?;
+                    let cell = assets.cell("appearance", usize::from(row), "hitradius")?;
+                    cell.trim()
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|radius| *radius > 0.0)
+                })
+            });
+            let height = heights
+                .as_ref()
+                .and_then(|heights| heights.0.get(&entity.id));
+            if let (Some(radius), Some(&height)) = (radius, height) {
+                sizes.insert(id, (radius, height));
+            }
+            continue;
+        }
+        let Some(menu) = menu_model(entity, facts, level) else {
+            continue;
+        };
+        let root = model_root(menu.object, &scene, made.as_deref(), &models);
+        let point = model_point(
+            menu,
+            &scene,
+            made.as_deref(),
+            (&models, &children, &globals),
+        );
+        if let (Some(point), Some(base)) = (point, root.and_then(at)) {
+            offsets.insert(id, (to_game * (point - base)).to_array());
+        }
+    }
+    let next = DrawnTargets { offsets, sizes };
+    if *drawn != next {
+        *drawn = next;
+    }
+}
+
+/// The scene entity that roots the model of the door or placeable with the
+/// object number `object`.
+fn model_root(
+    object: u32,
+    scene: &SceneContent,
+    made: Option<&crate::made::Made>,
+    models: &Query<(Entity, &SceneModel)>,
+) -> Option<Entity> {
+    scene
+        .0
+        .instance_models
+        .get(&object)
+        .and_then(|&index| {
+            models
+                .iter()
+                .find(|(_, model)| model.index == index)
+                .map(|(root, _)| root)
+        })
+        .or_else(|| made?.prop_root(object))
 }
 
 /// The target's menu point (`Targeted::menu`, or `model_point` for a door
@@ -1511,6 +1675,81 @@ pub(crate) fn steer(
     command
 }
 
+/// Whether KOTOR lists `choice` among the target actions of a non-hostile
+/// object of `kind`, which the Classic mode's block shows as columns.
+/// A creature lists none, so talking to it stays its default action. A
+/// door or a placeable lists Bash, Security and TSL's mine on a lock. kjk
+/// offers these only while the object is locked, and KOTOR lists them only
+/// then. A trigger lists all of its choices.
+fn classic_menu(kind: ObjectKind, choice: Choice) -> bool {
+    match kind {
+        ObjectKind::Creature => false,
+        ObjectKind::Door | ObjectKind::Placeable => {
+            matches!(
+                choice,
+                Choice::Bash | Choice::Unlock { .. } | Choice::Mine { .. }
+            )
+        }
+        _ => true,
+    }
+}
+
+/// The Classic mode's selected target and what its selection rules
+/// remember between frames (`session::view_rig::classic_select`).
+#[derive(Resource, Default)]
+pub(crate) struct ClassicSelection {
+    /// The selected object's sim id, as `target` left it last frame. When
+    /// `combat_modes::ClassicTarget` differs from it, Q or E changed the
+    /// selection.
+    chosen: Option<u32>,
+    memory: session::view_rig::SelectionMemory,
+}
+
+/// Schedules `drawn_targets`. It runs only while a view mod is mounted,
+/// because only the view mods read `DrawnTargets`.
+fn add_drawn_targets(app: &mut App) {
+    app.init_resource::<DrawnTargets>().add_systems(
+        PostUpdate,
+        drawn_targets
+            .run_if(view_mod_mounted)
+            .after(bevy::transform::TransformSystems::Propagate),
+    );
+}
+
+/// Whether any view mod is mounted (`view_mods::ViewModRuntime`).
+fn view_mod_mounted(runtime: Option<Res<crate::view_mods::ViewModRuntime>>) -> bool {
+    runtime.is_some_and(|runtime| !runtime.is_empty())
+}
+
+/// Finding 19 of the real-time regression review. The game measures the
+/// drawn models' reticle points only while a view mod is mounted to read
+/// them.
+///
+/// With no view mod mounted, a frame leaves `DrawnTargets` as it was. The
+/// measuring system would clear it on a frame with no presented snapshot.
+#[cfg(feature = "probes")]
+pub fn drawn_targets_probes() -> sim::probe::Checks {
+    let mut app = App::new();
+    app.insert_resource(Ui::new(
+        ui::screen::Stack::new(ui::screens::open),
+        None,
+        ui::vm::ViewModel::default(),
+        true,
+    ));
+    add_drawn_targets(&mut app);
+    let kept = DrawnTargets {
+        offsets: [(1, [0.0, 0.0, 1.0])].into(),
+        sizes: BTreeMap::new(),
+    };
+    app.insert_resource(kept.clone());
+    app.world_mut().run_schedule(PostUpdate);
+    let after = app.world().resource::<DrawnTargets>();
+    vec![(
+        "the reticle points are not measured while no view mod is mounted",
+        sim::probe::check(*after == kept, format!("after one frame {after:?}")),
+    )]
+}
+
 pub struct TargetViewPlugin;
 
 impl Plugin for TargetViewPlugin {
@@ -1520,6 +1759,10 @@ impl Plugin for TargetViewPlugin {
             .init_resource::<Acted>()
             .init_resource::<Pinned>()
             .init_resource::<LookTurn>()
+            .init_resource::<crate::kotor_hud_model::KotorHudModel>()
+            .init_resource::<ClassicSelection>();
+        add_drawn_targets(app);
+        app
             // Photo mode takes the wheel that cycles the targets.
             .add_systems(
                 PostUpdate,
@@ -1587,7 +1830,35 @@ fn target(
         Local<Option<f32>>,
         MessageWriter<crate::pad::Rumble>,
     ),
+    (mod_cursor, modes, mut classic_target, mut hud_model, mut heard, mut selection): (
+        Option<Res<crate::view_mods::ModCursor>>,
+        Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+        Option<ResMut<crate::combat_modes::ClassicTarget>>,
+        ResMut<crate::kotor_hud_model::KotorHudModel>,
+        Option<ResMut<crate::ui_sounds::Heard>>,
+        ResMut<ClassicSelection>,
+    ),
 ) {
+    // A view mod's free cursor, or an active mode that provides a free
+    // pointer (`cursor.free`), hides the crosshair and the blaster's
+    // reticle. While an active mode provides KOTOR's camera rig
+    // (`camera.kotor_rig`), the mouse wheel zooms the rig and does not
+    // cycle the targets. With a view mod's free cursor
+    // (`view_cursor_active`), the target is the object the player selected
+    // by a click, by Q and E, or by KOTOR's passive selection
+    // (`session::view_rig::classic_select`), instead of the object under
+    // Jedi Academy's crosshair.
+    let provided = |caps| modes.as_deref().is_some_and(|modes| modes.has(caps));
+    let free_cursor = provided(sim::hooks::ModeCaps::FREE_CURSOR);
+    let kotor_rig = provided(sim::hooks::ModeCaps::KOTOR_RIG);
+    let kotor_controls = provided(sim::hooks::ModeCaps::KOTOR_CONTROLS);
+    let kotor_hud = provided(sim::hooks::ModeCaps::KOTOR_HUD);
+    let mod_cursor_mode = mod_cursor.as_deref().and_then(|cursor| cursor.mode);
+    let view_cursor_active =
+        mod_cursor_mode.is_some_and(|mode| mode != mod_abi::view::cursor_mode::LOCKED);
+    let crosshair_hidden = session::view_rig::crosshair_hidden(mod_cursor_mode, free_cursor);
+    let cursor_pick = mod_cursor.as_deref().and_then(|c| c.pick);
+    let world_click = mod_cursor.as_deref().is_some_and(|c| c.world_click);
     // Locked on, the target is the enemy locked onto (`lock_on`), and the
     // step keys and the mouse wheel step from enemy to enemy there, not
     // through the target's interactions.
@@ -1608,7 +1879,7 @@ fn target(
         .is_some_and(|actions| actions.held(crate::settings::Action::Orbit));
     let taken = picking.is_some_and(|picking| picking.holding())
         || power_wheel.is_some_and(|power_wheel| power_wheel.open);
-    let turned = if orbiting || taken || locked.is_some() {
+    let turned = if orbiting || taken || locked.is_some() || kotor_rig {
         0.0
     } else {
         turned
@@ -1629,14 +1900,15 @@ fn target(
     // weapon, a blaster, a Force power under way or a grenade.
     let hands = aim.1;
     // In first person, with "First Person Reticle" on (the default), the
-    // crosshair shows whatever is in hand. Locked on, the crosshair and the
-    // blaster's reticle are hidden, whatever the Reticle page says. The
-    // interaction reticle on the enemy stays.
+    // crosshair shows whatever is in hand. Locked on or with a free cursor,
+    // the crosshair and the blaster's reticle are hidden, whatever the
+    // Reticle page says. The interaction reticle on the enemy stays.
     let first_person = eyes.is_some_and(|eyes| eyes.0.is_some())
         && ui::draw::reticle_first_person(&ui.vm.settings);
     let reticle = (first_person || ui::draw::reticle_on(&ui.vm.settings, hands.setting()))
-        && locked.is_none();
-    ui.vm.crosshair = looking.is_some();
+        && locked.is_none()
+        && !crosshair_hidden;
+    ui.vm.crosshair = looking.is_some() && !crosshair_hidden;
     ui.vm.dot_hidden = !reticle;
     // With a blaster in hand the crosshair is its reticle, its spread eased
     // (`reticle_view::ease`), and hidden with the dot.
@@ -1651,7 +1923,10 @@ fn target(
             ..reticle
         });
     *spread = ui.vm.reticle.map(|reticle| reticle.cone);
-    ui.vm.melee_out = looking.is_some() && hands == crate::play_view::Hands::Melee && !reticle;
+    ui.vm.melee_out = looking.is_some()
+        && !crosshair_hidden
+        && hands == crate::play_view::Hands::Melee
+        && !reticle;
     if dump_due.0 {
         // Whether the camera looks for something to use, whether the HUD
         // draws its crosshair dot or a blaster's reticle, and what the
@@ -1676,6 +1951,7 @@ fn target(
     let (Some(presented), Some(swap), Some(look), Some((me, ps))) =
         (&presented, &swap, looking, me)
     else {
+        hud_model.target_active = false;
         targeted.hold = Hold::default();
         targeted.object = None;
         targeted.choices.clear();
@@ -1717,6 +1993,8 @@ fn target(
         facing: [yaw.cos(), yaw.sin()],
     };
     let states = doors.of(&presented.0, swap);
+    // A click on the selected object in the Classic mode.
+    let mut default_action = false;
     let picked = match pinned.0.as_deref() {
         Some(tag) => {
             let instances = sim::Instances::in_snapshot(level, snapshot);
@@ -1739,6 +2017,197 @@ fn target(
                 })
                 .map(|candidate| candidate.index)
         }
+        None if view_cursor_active => {
+            let candidate_by_sim_id = |sim_id: u32| {
+                candidates.iter().find_map(|candidate| {
+                    let entity = sim::target::entity(snapshot, candidate.index)?;
+                    (entity.id.0 == sim_id).then_some((candidate.index, candidate))
+                })
+            };
+            let eye = [feet[0], feet[1], feet[2] + 1.5];
+            // Line-of-sight test in METRES matching stock `sim::target::body_seen`:
+            // passes `Some(candidate.index)` so closed doors and placeables are
+            // visible to hover/click while enemies behind closed doors or walls
+            // remain blocked.
+            let cand_visible = |candidate: &sim::target::Candidate| {
+                [0.5, 1.0].into_iter().any(|share| {
+                    sim::target::in_sight_near(
+                        level,
+                        states.as_deref(),
+                        eye,
+                        candidate.up(share),
+                        candidate.index,
+                    )
+                })
+            };
+            let dist_of = |candidate: &sim::target::Candidate| {
+                sim::math::length(sim::math::sub(candidate.feet, feet))
+            };
+            let instances = sim::Instances::in_snapshot(level, snapshot);
+            let standing = level.module().map(|module| snapshot.standings(module));
+            // A creature is hostile by its faction's standing with the
+            // player. A placeable is hostile by `sim::target::hostile_placeable`.
+            let is_hostile_object = |index: u32| -> bool {
+                let Some(entity) = sim::target::entity(snapshot, index) else {
+                    return false;
+                };
+                let Some(facts) = instances.of_entity(entity) else {
+                    return false;
+                };
+                let sheet = entity.sheet.or(facts.sheet);
+                let hostile_faction = |faction: u8| {
+                    standing
+                        .is_some_and(|st| st.hostile(faction, sim::combat::sheet::factions::PLAYER))
+                };
+                match entity.fighter.as_ref() {
+                    Some(fighter) => sheet.is_some_and(|sheet| {
+                        hostile_faction(fighter.faction.unwrap_or(sheet.faction))
+                    }),
+                    None => sim::target::hostile_placeable(
+                        facts,
+                        &entity.object.unwrap_or(sim::ObjectState::default()),
+                        standing,
+                    ),
+                }
+            };
+
+            let is_open_door = |index: u32| -> bool {
+                let Some(entity) = sim::target::entity(snapshot, index) else {
+                    return false;
+                };
+                matches!(entity.kind, sim::Kind::Object(ObjectKind::Door, _))
+                    && entity
+                        .object
+                        .is_some_and(|o| o.state != 0 || o.opening_ms > 0)
+                    && instances
+                        .of_entity(entity)
+                        .is_none_or(|facts| facts.exit().is_none())
+            };
+
+            let tsl = level.module().is_some_and(|module| module.game == "tsl");
+            let hovered_object = cursor_pick.and_then(|pick| {
+                use mod_abi::view::pick_kind;
+                let interactive = matches!(
+                    pick.hit_kind,
+                    pick_kind::ACTOR | pick_kind::DOOR | pick_kind::PLACEABLE | pick_kind::MINE
+                );
+                (interactive && pick.entity_id != mod_abi::NO_ID && pick.entity_id != me.id.0)
+                    .then(|| {
+                        candidate_by_sim_id(pick.entity_id)
+                            .filter(|&(idx, cand)| {
+                                !is_open_door(idx)
+                                    && session::view_rig::in_selection_range(
+                                        tsl,
+                                        is_hostile_object(idx),
+                                        session::view_rig::ground_distance_m(feet, cand.feet),
+                                    )
+                                    && cand_visible(cand)
+                            })
+                            .map(|(idx, _)| idx)
+                    })
+                    .flatten()
+            });
+
+            // The hover and the selection are kept apart, as in KOTOR. The
+            // hovered object only gets the hover reticle. A click selects
+            // the hovered object, and a click on the selected object
+            // performs its default action. Q and E (`combat_modes`) also
+            // change the selection. A click on empty ground keeps the
+            // target, unless the player's option says to clear it.
+            let id_of = |index: u32| sim::target::entity(snapshot, index).map(|e| e.id.0);
+            let mut current = match classic_target.as_deref() {
+                Some(ct) if ct.entity_id != selection.chosen => ct.entity_id,
+                _ => selection.chosen,
+            };
+            if world_click {
+                (current, default_action) = session::view_rig::classic_click(
+                    current,
+                    hovered_object.and_then(id_of),
+                    ui::screens::combat_options::clear_target_on_ground(&ui.vm),
+                );
+                selection.memory.reset_move_clear();
+            } else {
+                // Rule S4 (Decision 8): in TSL Classic, sustained direct
+                // movement out of combat clears the current selection so
+                // passive selection picks again from the front cone.
+                let direct_speed_m_s = if targeted.walk.is_none() && targeted.reviving.is_none() {
+                    let vel = sim::math::scale(ps.velocity, collision::UNIT);
+                    vel[0].hypot(vel[1])
+                } else {
+                    0.0
+                };
+                current = selection.memory.clear_on_move(
+                    tsl,
+                    snapshot.in_combat,
+                    direct_speed_m_s,
+                    snapshot.time_ms,
+                    current,
+                );
+            }
+            let near: Vec<session::view_rig::Selectable> = candidates
+                .iter()
+                .filter(|candidate| !is_open_door(candidate.index))
+                .filter_map(|candidate| {
+                    let away = dist_of(candidate);
+                    let hostile = is_hostile_object(candidate.index);
+                    session::view_rig::in_selection_range(tsl, hostile, away).then_some(())?;
+                    Some(session::view_rig::Selectable {
+                        id: id_of(candidate.index)?,
+                        angle_deg: session::view_rig::selection_angle(
+                            feet,
+                            looker.facing,
+                            candidate.feet,
+                        ),
+                        away_m: away,
+                        in_cone: session::view_rig::in_selection_cone(
+                            feet,
+                            looker.facing,
+                            candidate.feet,
+                        ),
+                        hostile,
+                        creature: candidate.kind == ObjectKind::Creature,
+                    })
+                })
+                .collect();
+            let current_entity = current.and_then(|id| snapshot.get(sim::SimId(id)));
+            let current_down = current_entity
+                .and_then(|entity| entity.fighter.as_ref())
+                .is_some_and(|fighter| !fighter.alive());
+            // A dead creature is no candidate, so its body is looked at
+            // where it lies.
+            let visible = |id: u32| match candidate_by_sim_id(id) {
+                Some((_, candidate)) => cand_visible(candidate),
+                None => snapshot.get(sim::SimId(id)).is_some_and(|entity| {
+                    sim::target::number(entity).is_some_and(|index| {
+                        sim::target::in_sight_near(
+                            level,
+                            states.as_deref(),
+                            eye,
+                            entity.position,
+                            index,
+                        )
+                    })
+                }),
+            };
+            let chosen = session::view_rig::classic_select(
+                &mut selection.memory,
+                session::view_rig::SelectionFrame {
+                    near: &near,
+                    current,
+                    current_down,
+                    in_combat: snapshot.in_combat,
+                    now_ms: snapshot.time_ms,
+                },
+                visible,
+            );
+            selection.chosen = chosen;
+            if let Some(ct) = classic_target.as_deref_mut() {
+                ct.entity_id = chosen;
+            }
+            chosen
+                .and_then(|id| snapshot.get(sim::SimId(id)))
+                .and_then(sim::target::number)
+        }
         None => {
             let weighed = sim::target::weighed(&candidates, &looker);
             sim::target::pick(level, states.as_deref(), &look, &looker, &weighed)
@@ -1748,10 +2217,10 @@ fn target(
     // A walk or a revive keeps its target, wherever the view turns.
     let walking = targeted.walk.as_ref().map(|walk| walk.object);
     let reviving = targeted.reviving.as_ref().map(|hold| hold.object);
-    // "Interaction Stepping" on the Reticle Settings page. Off, the keys
-    // and the mouse wheel only move through the target's own interactions,
-    // as on `main`, and no object stepped to is kept.
-    let stepping_on = ui::draw::interaction_stepping(&ui.vm.settings);
+    // "Interaction Stepping" on the Reticle Settings page. Off (or under a
+    // view mod's free cursor), the keys and the mouse wheel only move through
+    // the target's own interactions, and no object stepped to is kept.
+    let stepping_on = !view_cursor_active && ui::draw::interaction_stepping(&ui.vm.settings);
     if !stepping_on {
         targeted.stepped = None;
         targeted.look_due = false;
@@ -1761,6 +2230,7 @@ fn target(
     let mut natural = None;
     let mut object = match walking.or(reviving) {
         Some(object) => Some(object),
+        None if view_cursor_active => picked,
         None => {
             natural = targeted.hold.update(picked, now);
             // While the view turns onto it, it stays, whatever the view
@@ -1929,6 +2399,7 @@ fn target(
             }),
         );
         let choices = sim::target::kits(choices, &kit_ids);
+        let choices = sim::target::bash(choices, facts, &state, kotor_controls);
         let name = match &row {
             Some(row) if row.name != u32::MAX => ui
                 .assets
@@ -1951,14 +2422,18 @@ fn target(
         }
         (kind, name, hp, choices, hostile)
     });
+    // A fallen enemy that stays selected for a moment is no candidate, so
+    // its block stands where its body lies.
     let at = object.and_then(|index| {
         candidates
             .iter()
             .find(|candidate| candidate.index == index)
             .map(|candidate| candidate.feet)
+            .or_else(|| entity_of(index).map(session::view_rig::soles_of))
     });
     let (Some(index), Some((kind, name, hp, choices, hostile)), Some(to)) = (object, shown, at)
     else {
+        hud_model.target_active = false;
         targeted.choices.clear();
         targeted.stop();
         ui.vm.target = None;
@@ -1971,6 +2446,29 @@ fn target(
         }
         return;
     };
+    // A click on the selected object performs its default action and
+    // plays KOTOR's `Action_Menu_Use` (`gui_actuse`, `guisounds.2da` row
+    // 6), as KOTOR's click in the world does. The default action is the
+    // object's first choice: open a door or container, use a placeable,
+    // talk, or disarm a mine. The Classic mod's view module attacks a
+    // hostile creature.
+    let default_action = view_cursor_active && default_action && object == Some(index);
+    if default_action && let Some(heard) = heard.as_deref_mut() {
+        heard.0.push(ui::intent::GuiSound::ActionMenuUse);
+    }
+    let default_action = default_action && !(hostile && kind == ObjectKind::Creature);
+    // The choices the block's columns list, by their place in `choices`.
+    // In the Classic mode a non-hostile object lists only KOTOR's target
+    // actions (`classic_menu`), and Bash stands in the first column, as in
+    // KOTOR. The other choices stay the object's default action. A body
+    // that can be revived keeps its choices, because KOTOR has no revive.
+    let revivable = entity_of(index).is_some_and(sim::target::revivable);
+    let mut menu: Vec<usize> = (0..choices.len())
+        .filter(|&at| !kotor_hud || hostile || revivable || classic_menu(kind, choices[at]))
+        .collect();
+    if kotor_hud && !hostile {
+        menu.sort_by_key(|&at| choices[at] != Choice::Bash);
+    }
     // Security as offered here: a lock the body could pick.
     let lock = choices
         .iter()
@@ -2013,8 +2511,9 @@ fn target(
             None => {}
         }
     }
-    if let Some(chosen) = acted.1.take() {
-        targeted.selected = chosen;
+    // A click on a column chooses that column's choice.
+    if let Some(column) = acted.1.take() {
+        targeted.selected = menu.get(column).copied().unwrap_or(column);
     }
     targeted.selected = targeted.selected.min(choices.len().saturating_sub(1));
     // The use key: the chosen action at once, or the walk there.
@@ -2070,7 +2569,14 @@ fn target(
     let spot = |choice: Choice| {
         sim::target::Spot::in_snapshot(level, snapshot, (index, kind), choice, to, &ps)
     };
-    if let (true, false, Some(&choice)) = (pressed, busy, choices.get(targeted.selected)) {
+    let chosen = match (default_action, pressed) {
+        (true, _) => Some(0),
+        (false, true) => Some(targeted.selected),
+        (false, false) => None,
+    };
+    if let (Some(at), false) = (chosen, busy)
+        && let Some(&choice) = choices.get(at)
+    {
         // A soft tick in the pad as the press takes (`pad::USED`). Only a
         // controller in play shakes, so a click of the mouse does not.
         shakes.write(crate::pad::USED);
@@ -2145,53 +2651,78 @@ fn target(
         Choice::Mine { kit: Some(kit) } => kit_looks.iter().find(|(id, ..)| *id == kit),
         _ => None,
     };
-    let assets = ui.assets.as_ref();
-    let say = |strref: u32| {
-        assets
-            .and_then(|assets| assets.text(Source::Campaign, strref))
-            .unwrap_or(Vec::new())
-    };
-    // An item's name is filled as a name is shown (`shown_name`).
-    let party = Fill::party(snapshot);
-    let item_name = |strref: u32| said(&say(strref), party);
-    let spike_name = spike.as_ref().and_then(|(_, template)| {
-        let name = snapshot.goods.facts(catalog?, template)?.name;
-        (name != u32::MAX).then(|| item_name(name))
-    });
     // A pad's buttons for choosing among more than one action, shown beside
     // the slots (the mouse wheel has no hint).
-    let cycle = (choices.len() > 1)
+    let cycle = (choices.len() > 1 && !kotor_controls)
         .then(|| crate::pad::cycle_badges(actions.as_deref(), pad_map.as_deref()))
         .flatten();
-    let actions = choices
-        .iter()
-        .map(|&choice| {
-            let mut label = match choice {
-                Choice::Open => say(lines::OPEN),
-                Choice::Use => say(lines::USE),
-                Choice::Close => say(lines::CLOSE),
-                Choice::Talk => say(lines::DIALOG),
-                Choice::Unlock { .. } => say(lines::SECURITY),
-                Choice::Revive => say(lines::TREAT_INJURY),
-                Choice::Disarm => say(lines::DISARM_MINE),
-                Choice::Recover => say(lines::RECOVER_MINE),
-                Choice::Mine { kit: None } => say(lines::SET_MINE),
-                Choice::Mine { kit: Some(kit) } => {
-                    kit_label(&kits, kit, look(choice), &item_name, &say(lines::LOCK))
+    let actions = if kotor_hud && hostile && kind == ObjectKind::Creature {
+        let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
+        let sheet = sheet_of(snapshot, level, me);
+        let built = hud_model.rebuild_target_cols(
+            ui.assets.as_mut(),
+            snapshot,
+            level,
+            me,
+            sheet,
+            target_id,
+        );
+        if let Some(hud_mod) = ui.vm.bus.hud_mod() {
+            hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
+        }
+        built
+    } else {
+        hud_model.target_active = false;
+        hud_model.target_entity = mod_abi::NO_ID;
+        if let Some(hud_mod) = ui.vm.bus.hud_mod() {
+            hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
+        }
+        let assets = ui.assets.as_ref();
+        let say = |strref: u32| {
+            assets
+                .and_then(|assets| assets.text(Source::Campaign, strref))
+                .unwrap_or(Vec::new())
+        };
+        let party = Fill::party(snapshot);
+        let item_name = |strref: u32| said(&say(strref), party);
+        let spike_name = spike.as_ref().and_then(|(_, template)| {
+            let name = snapshot.goods.facts(catalog?, template)?.name;
+            (name != u32::MAX).then(|| item_name(name))
+        });
+        menu.iter()
+            .map(|&at| {
+                let choice = choices[at];
+                let mut label = match choice {
+                    Choice::Open => say(lines::OPEN),
+                    Choice::Use => say(lines::USE),
+                    Choice::Close => say(lines::CLOSE),
+                    Choice::Talk => say(lines::DIALOG),
+                    Choice::Bash => say(lines::BASH),
+                    Choice::Unlock { .. } => say(lines::SECURITY),
+                    Choice::Revive => say(lines::TREAT_INJURY),
+                    Choice::Disarm => say(lines::DISARM_MINE),
+                    Choice::Recover => say(lines::RECOVER_MINE),
+                    Choice::Mine { kit: None } => say(lines::SET_MINE),
+                    Choice::Mine { kit: Some(kit) } => {
+                        kit_label(&kits, kit, look(choice), &item_name, &say(lines::LOCK))
+                    }
+                    Choice::Item { .. } => {
+                        item_name(look(choice).map_or(u32::MAX, |(.., name)| *name))
+                    }
+                };
+                if let (Choice::Unlock { spike: Some(_) }, Some(spike)) = (choice, &spike_name) {
+                    label.extend_from_slice(b": ");
+                    label.extend_from_slice(spike);
                 }
-                Choice::Item { .. } => item_name(look(choice).map_or(u32::MAX, |(.., name)| *name)),
-            };
-            if let (Choice::Unlock { spike: Some(_) }, Some(spike)) = (choice, &spike_name) {
-                label.extend_from_slice(b": ");
-                label.extend_from_slice(spike);
-            }
-            TargetAction {
-                icon: look(choice)
-                    .map_or_else(|| icon(choice, kind).into(), |(_, icon, _)| icon.clone()),
-                label,
-            }
-        })
-        .collect();
+                TargetAction {
+                    icon: look(choice)
+                        .map_or_else(|| icon(choice, kind).into(), |(_, icon, _)| icon.clone()),
+                    label,
+                    ..TargetAction::default()
+                }
+            })
+            .collect()
+    };
     ui.vm.target = Some(TargetView {
         name: shown_name(&name, Fill::party(snapshot)),
         hostile,
@@ -2201,13 +2732,21 @@ fn target(
             .and_then(|entity| entity.fighter.as_ref())
             .is_some_and(|fighter| fighter.pack.poison.is_some()),
         actions,
-        selected: targeted.selected,
+        // The column of the chosen choice. A choice that no column lists,
+        // such as the default action, leaves every column unhighlighted.
+        selected: match hud_model.target_active {
+            true => hud_model.selected_target_col,
+            false => (menu.iter())
+                .position(|&at| at == targeted.selected)
+                .unwrap_or(usize::MAX),
+        },
         busy: targeted.walk.is_some() || targeted.reviving.is_some(),
         progress,
         point: None,
         reticle: None,
         arrow: None,
         cycle,
+        classic_columns: hud_model.target_active,
     });
     targeted.choices = choices;
     let distance = ((to[0] - feet[0]).powi(2) + (to[1] - feet[1]).powi(2)).sqrt();

@@ -132,6 +132,7 @@ struct StaticLibrary {
     appearance_rates: Vec<Option<(f32, f32)>>,
     regeneration: Option<sim::script::Regeneration>,
     health_regeneration: Option<sim::script::HealthRegeneration>,
+    k1_force_regeneration: Option<sim::script::K1ForceRegeneration>,
     influence: Vec<(String, u8)>,
     presentation: sim::script::Presentation,
 }
@@ -263,9 +264,10 @@ fn regeneration_from_table(
 ) -> (
     Option<sim::script::Regeneration>,
     Option<sim::script::HealthRegeneration>,
+    Option<sim::script::K1ForceRegeneration>,
 ) {
     let Some(table) = table else {
-        return (None, None);
+        return (None, None, None);
     };
     let value = |label: &str| {
         let row = table
@@ -294,7 +296,14 @@ fn regeneration_from_table(
             out_of_combat: percent(1),
         }
     });
-    (regen, health)
+    let k1_force = table.column("forceregen").map(|_| {
+        let rate = |row: usize| table.float(row, "forceregen").unwrap_or(0.0);
+        sim::script::K1ForceRegeneration {
+            in_combat: rate(0),
+            out_of_combat: rate(1),
+        }
+    });
+    (regen, health, k1_force)
 }
 
 /// TSL's `regeneration.2da` rates (`regeneration_from_table`).
@@ -474,7 +483,8 @@ fn build_static_library(
             locked: app.locked,
         };
         let regen_table = parse_twoda(source, "regeneration");
-        let (regeneration, health_regeneration) = regeneration_from_table(regen_table.as_ref());
+        let (regeneration, health_regeneration, k1_force_regeneration) =
+            regeneration_from_table(regen_table.as_ref());
         let discharges = discharges(source);
         let influence = influence(source);
         let aliens = alien_voices(source);
@@ -487,6 +497,7 @@ fn build_static_library(
             app.appearance_rates,
             regeneration,
             health_regeneration,
+            k1_force_regeneration,
             discharges,
             influence,
             aliens,
@@ -533,6 +544,7 @@ fn build_static_library(
         appearance_rates,
         regeneration,
         health_regeneration,
+        k1_force_regeneration,
         discharges,
         influence,
         aliens,
@@ -561,6 +573,7 @@ fn build_static_library(
         appearance_rates,
         regeneration,
         health_regeneration,
+        k1_force_regeneration,
         influence,
         presentation,
     })
@@ -886,6 +899,7 @@ pub(crate) fn script_library(
     .with_appearance_rates(static_lib.appearance_rates.clone())
     .with_regeneration(static_lib.regeneration)
     .with_health_regeneration(static_lib.health_regeneration)
+    .with_k1_force_regeneration(static_lib.k1_force_regeneration)
     .with_influence(static_lib.influence.clone())
     .with_presentation(static_lib.presentation.clone());
     Some(Library {

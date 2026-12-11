@@ -309,21 +309,34 @@ pub(super) fn think(
     clock: Res<Clock>,
     level: Res<Static>,
     scripts: Res<super::scripts::Scripts>,
-    (mut driven, mut item_talents, mut feat_talents, mut rounds, mut swaps, mut move_meter): (
+    (
+        mut driven,
+        mut item_talents,
+        mut feat_talents,
+        mut rounds,
+        mut swaps,
+        mut move_meter,
+        mut mod_nav_goals,
+        mut facing_goals,
+    ): (
         ResMut<super::Driven>,
         ResMut<super::scripts::ItemTalents>,
         ResMut<super::scripts::FeatTalents>,
         ResMut<super::scripts::Rounds>,
         ResMut<super::scripts::WeaponSwaps>,
         ResMut<super::scripts::MoveMeter>,
+        ResMut<super::sim_v7::ModNavGoals>,
+        ResMut<super::sim_v7::ModFacingGoals>,
     ),
-    (talking, world_held, made_walls, rules, rulebook, hooks): (
+    (talking, world_held, made_walls, rules, rulebook, hooks, modes, inputs): (
         Res<super::Talking>,
         Res<super::scene::Held>,
         Res<super::MadeFaces>,
         Res<super::Rules>,
         Res<super::RuleBookRes>,
         Res<crate::hooks::Hooks>,
+        Res<super::modes::ActiveSimModes>,
+        Res<super::Inputs>,
     ),
     (objects, placed, bolts): (
         Query<&Object>,
@@ -340,6 +353,12 @@ pub(super) fn think(
     )>,
 ) {
     let rulebook = &rulebook.0;
+    // An active `[sim]` mod that replaces `"decide.combat_ai"` picks the
+    // combat targets and paces the fights (PR 5.1). The minds then pick no
+    // target, join no fight and chase no foe, but still walk, follow their
+    // leader and carry out their scripts' moves. While a conversation holds
+    // the world, the minds pick the targets of its fight again.
+    let combat_ai_replaced = modes.combat_ai_replaced_now(world_held.world);
     let scene_held = &*world_held;
     let talks = |id: SimId| scene_held.talks(&talking.0, id);
     // A conversation holding the world (S1) runs every mind of the area on
@@ -366,7 +385,7 @@ pub(super) fn think(
     for (id, avatar, object, _, _, mut fighting) in &mut actors {
         let steered = avatar.is_some() && object.is_some() && steers(id.0);
         let who = id.0.0;
-        let moving = state.goals.contains_key(&who);
+        let moving = state.goals.contains_key(&who) || mod_nav_goals.0.contains_key(&who);
         let actions = state.actions.get(&who);
         let queued = moving
             || state.intents.contains_key(&who)
@@ -405,6 +424,80 @@ pub(super) fn think(
     rounds.0.clear();
     swaps.0.clear();
     let Some(module) = level.0.module.clone() else {
+        driven.0.clear();
+        if !mod_nav_goals.0.is_empty() {
+            let live_positions: BTreeMap<u32, Vec3> = actors
+                .iter()
+                .filter(|(.., f)| f.0.alive())
+                .map(|(id, .., p, _)| (id.0.0, p.0.origin))
+                .collect();
+            let mut rows: Vec<_> = actors.iter_mut().collect();
+            rows.sort_by_key(|(id, ..)| id.0);
+            for (id, avatar, _, _, player, mut fighting) in rows {
+                let Some(mut entry) = mod_nav_goals.0.get(&id.0.0).copied() else {
+                    continue;
+                };
+                if !fighting.0.alive() {
+                    mod_nav_goals.0.remove(&id.0.0);
+                    continue;
+                }
+                if super::ground_nav::cancel_nav_goal_on_manual_input(
+                    id.0,
+                    avatar,
+                    None,
+                    &inputs,
+                    &mut mod_nav_goals,
+                    &mut fighting.0.mind,
+                ) {
+                    continue;
+                }
+                if let Some(target_id) = entry.target
+                    && let Some(&target_pos) = live_positions.get(&target_id.0)
+                {
+                    entry.goal.point = target_pos;
+                    mod_nav_goals.0.insert(id.0.0, entry);
+                }
+                let goal = entry.goal;
+                let dx = goal.point[0] - player.0.origin[0];
+                let dy = goal.point[1] - player.0.origin[1];
+                let dist_sq = dx * dx + dy * dy;
+                if dist_sq <= goal.range * goal.range {
+                    mod_nav_goals.0.remove(&id.0.0);
+                    fighting.0.mind.walker = None;
+                    let mut stop = if entry.face_target && dist_sq > 1e-6 {
+                        face_on_arrival(
+                            &player.0,
+                            (id.0.0, dx, dy),
+                            entry.owner_mod,
+                            modes.ground_nav(),
+                            &mut facing_goals,
+                        )
+                    } else {
+                        Command {
+                            angles: player.0.command_angles,
+                            ..Command::default()
+                        }
+                    };
+                    stop.forward = 0;
+                    stop.right = 0;
+                    fighting.0.last_command = stop;
+                    if avatar.is_some() && entry.face_target && dist_sq > 1e-6 {
+                        driven.0.push(id.0);
+                    }
+                    continue;
+                }
+                let yaw = math::atan2_deg(dy, dx);
+                let mut cmd = mind::looking(&player.0, 0.0, yaw);
+                cmd.forward = if goal.run { 127 } else { 64 };
+                if !goal.run {
+                    cmd.buttons |= buttons::WALKING;
+                }
+                fighting.0.last_command = cmd;
+                if avatar.is_some() {
+                    driven.0.push(id.0);
+                }
+            }
+        }
         return;
     };
     let now = clock.time_ms;
@@ -631,15 +724,59 @@ pub(super) fn think(
         })
         .collect();
     players.sort_by_key(|(id, ..)| id.0);
-    for (id, _, _, _, player, mut fighting) in players {
+    for (id, avatar, _, _, player, mut fighting) in players {
         // Back in its player's hands: what it was doing unmanned is over.
         if fighting.0.mind.task != Task::Idle {
             fighting.0.mind.task = Task::Idle;
             fighting.0.target = None;
         }
         let held_still = immobilized(&fighting.0, &player.0, now);
+        let script_goal = scripts.state.goals.get(&id.0.0).copied();
+        let mod_goal = if script_goal.is_none()
+            && let Some(mut entry) = mod_nav_goals.0.get(&id.0.0).copied()
+        {
+            if super::ground_nav::cancel_nav_goal_on_manual_input(
+                id.0,
+                avatar,
+                lent,
+                &inputs,
+                &mut mod_nav_goals,
+                &mut fighting.0.mind,
+            ) {
+                None
+            } else {
+                if let Some(target_id) = entry.target
+                    && let Some(target_seen) = seen.iter().find(|s| s.id == target_id && s.alive)
+                {
+                    entry.goal.point = target_seen.ps.origin;
+                    mod_nav_goals.0.insert(id.0.0, entry);
+                }
+                let goal = entry.goal;
+                let dx = goal.point[0] - player.0.origin[0];
+                let dy = goal.point[1] - player.0.origin[1];
+                let dist_sq = dx * dx + dy * dy;
+                if dist_sq <= goal.range * goal.range {
+                    mod_nav_goals.0.remove(&id.0.0);
+                    if entry.face_target && dist_sq > 1e-6 {
+                        fighting.0.last_command = face_on_arrival(
+                            &player.0,
+                            (id.0.0, dx, dy),
+                            entry.owner_mod,
+                            modes.ground_nav(),
+                            &mut facing_goals,
+                        );
+                        driven.0.push(id.0);
+                    }
+                    None
+                } else {
+                    Some(goal)
+                }
+            }
+        } else {
+            None
+        };
         let mind = &mut fighting.0.mind;
-        let Some(goal) = scripts.state.goals.get(&id.0.0) else {
+        let Some(goal) = script_goal.or(mod_goal) else {
             mind.walker = None;
             continue;
         };
@@ -665,7 +802,7 @@ pub(super) fn think(
             mind,
             &level.0,
             &player.0,
-            goal,
+            &goal,
             now,
             &ways,
             id.0,
@@ -675,6 +812,100 @@ pub(super) fn think(
         fighting.0.last_command = command;
         driven.0.push(id.0);
     }
+    // Manned companion avatars (`avatar.is_some() && object.is_some()` and not
+    // cutscene-steered, e.g. a co-op guest playing a companion) also steer along
+    // active `[sim]` mod navigation goals (`ModNavGoals`), cancelling on manual
+    // movement input symmetrically with Seat 0's own character above.
+    if !mod_nav_goals.0.is_empty() {
+        let mut manned_companions: Vec<_> = actors
+            .iter_mut()
+            .filter(|(id, avatar, object, _, _, fighting)| {
+                avatar.is_some()
+                    && object.is_some()
+                    && !fighting.0.mind.steered
+                    && !unmanned(*avatar)
+                    && mod_nav_goals.0.contains_key(&id.0.0)
+            })
+            .collect();
+        manned_companions.sort_by_key(|(id, ..)| id.0);
+        for (id, avatar, _, _, player, mut fighting) in manned_companions {
+            if !fighting.0.alive() {
+                mod_nav_goals.0.remove(&id.0.0);
+                continue;
+            }
+            if super::ground_nav::cancel_nav_goal_on_manual_input(
+                id.0,
+                avatar,
+                lent,
+                &inputs,
+                &mut mod_nav_goals,
+                &mut fighting.0.mind,
+            ) {
+                continue;
+            }
+            let Some(mut entry) = mod_nav_goals.0.get(&id.0.0).copied() else {
+                continue;
+            };
+            if let Some(target_id) = entry.target
+                && let Some(target_seen) = seen.iter().find(|s| s.id == target_id && s.alive)
+            {
+                entry.goal.point = target_seen.ps.origin;
+                mod_nav_goals.0.insert(id.0.0, entry);
+            }
+            let goal = entry.goal;
+            let dx = goal.point[0] - player.0.origin[0];
+            let dy = goal.point[1] - player.0.origin[1];
+            let dist_sq = dx * dx + dy * dy;
+            if dist_sq <= goal.range * goal.range {
+                mod_nav_goals.0.remove(&id.0.0);
+                fighting.0.mind.walker = None;
+                if entry.face_target && dist_sq > 1e-6 {
+                    fighting.0.last_command = face_on_arrival(
+                        &player.0,
+                        (id.0.0, dx, dy),
+                        entry.owner_mod,
+                        modes.ground_nav(),
+                        &mut facing_goals,
+                    );
+                    driven.0.push(id.0);
+                }
+                continue;
+            }
+            let held_still = immobilized(&fighting.0, &player.0, now);
+            let mind = &mut fighting.0.mind;
+            if let Some(walker) = mind.walker.as_mut().filter(|_| carried(&player.0)) {
+                walker.keep_headway(now, &player.0);
+            }
+            if let Some(walker) = mind.walker.as_mut().filter(|_| held_still) {
+                walker.pause_stall(now);
+            }
+            let waits =
+                crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), false);
+            let ways = crate::walk::ThroughShut(&party_ways, waits);
+            let companion_avoid: Vec<crate::walk::AvoidBody> = avoid_raw
+                .iter()
+                .map(|&(who, at, space, still, _)| crate::walk::AvoidBody {
+                    who,
+                    at,
+                    space,
+                    still_unpushable: still,
+                })
+                .collect();
+            let command = scripted_walk(
+                mind,
+                &level.0,
+                &player.0,
+                &goal,
+                now,
+                &ways,
+                id.0,
+                &companion_avoid,
+                rulebook,
+            );
+            fighting.0.last_command = command;
+            driven.0.push(id.0);
+        }
+    }
     // The companion leading, a script walking it, goes by its mind's walk
     // (below), not by its player's keys, as the first seat's own character
     // does above. Its keys move nothing during its own conversation. With
@@ -683,7 +914,11 @@ pub(super) fn think(
     // the companion stayed where it stood while Taris's Matrik ran out of
     // his apartment before it blew (`k_ptar_matrik30x`), and the rubble
     // shut it in.
-    if let Some(body) = lent.filter(|body| scripts.state.goals.contains_key(&body.0)) {
+    if let Some(body) = lent.filter(|body| {
+        scripts.state.goals.contains_key(&body.0)
+            || (mod_nav_goals.0.contains_key(&body.0)
+                && !super::ground_nav::seat_has_manual_movement(&inputs, super::LEADER_SEAT))
+    }) {
         driven.0.push(body);
     }
     // A companion a guest drives (`Seat(1+)`) following a scripted move goal
@@ -695,10 +930,12 @@ pub(super) fn think(
     // intentionally excluded so single-player switched-character sequences
     // keep their existing behaviour.
     for (id, avatar, object, _, _, fighting) in &actors {
-        if avatar.is_some_and(|seat| seat.0 != super::LEADER_SEAT)
+        if let Some(seat) = avatar.filter(|seat| seat.0 != super::LEADER_SEAT)
             && object.is_some()
             && fighting.0.mind.steered
-            && scripts.state.goals.contains_key(&id.0.0)
+            && (scripts.state.goals.contains_key(&id.0.0)
+                || (mod_nav_goals.0.contains_key(&id.0.0)
+                    && !super::ground_nav::seat_has_manual_movement(&inputs, seat.0)))
             && !driven.0.contains(&id.0)
         {
             driven.0.push(id.0);
@@ -902,6 +1139,7 @@ pub(super) fn think(
         // Star Forge freezer told to attack lost the player behind a
         // railing, stood idle, and the door it held stayed shut.
         let target = match known {
+            _ if combat_ai_replaced => None,
             Some(entry)
                 if !looking
                     || intent.is_some()
@@ -928,7 +1166,9 @@ pub(super) fn think(
         // act, by its Awareness. A hit, or seeing its foe again after a
         // moment out of sight, gives no such moment.
         let spotted = fighter.target.is_none() && fighter.combat_until <= now;
-        fighter.target = target.map(|entry| entry.id);
+        if !combat_ai_replaced {
+            fighter.target = target.map(|entry| entry.id);
+        }
         let in_party = super::in_party(avatar, fighter);
         let opens_held = avatar.is_none_or(|a| a.0 != super::LEADER_SEAT)
             && crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), true);
@@ -1091,7 +1331,8 @@ pub(super) fn think(
         // A companion that sees no one joins the party's fight: the
         // nearest hostile fighting one of the party, within the fight's reach,
         // is where it goes until it sees it. Not while the world is held (S4).
-        let joining = ((own_choice && mind.leader.is_some()) || joins)
+        let joining = !combat_ai_replaced
+            && ((own_choice && mind.leader.is_some()) || joins)
             && target.is_none()
             && looking
             && !world_held;
@@ -1132,9 +1373,10 @@ pub(super) fn think(
         let leashed = leader.is_some_and(|leader| {
             ai::leashed_with_rules(was, math::flat_distance(leader.origin, ps.origin), rulebook)
         });
-        let chasing = mind
-            .last_seen
-            .is_some_and(|(_, when)| now < when + rulebook.combat.timing.combat_ms)
+        let chasing = !combat_ai_replaced
+            && mind
+                .last_seen
+                .is_some_and(|(_, when)| now < when + rulebook.combat.timing.combat_ms)
             && matches!(mind.task, Task::Engage | Task::Chase);
         mind.task = match (target, leader) {
             (Some(_), _) if !leashed => Task::Engage,
@@ -1142,6 +1384,17 @@ pub(super) fn think(
             (_, Some(_)) => Task::Follow,
             _ => Task::Idle,
         };
+        // When a combat AI replacement mod (e.g. Classic RTwP) owns combat and
+        // this companion is actively engaged in combat (or has a combat target),
+        // hold `Task::Idle` instead of yanking them back to the leader's
+        // formation the instant their `ModNavGoals` melee chase stops.
+        if combat_ai_replaced
+            && mind.task == Task::Follow
+            && !leashed
+            && (fighter.combat_until > now || fighter.target.is_some())
+        {
+            mind.task = Task::Idle;
+        }
         // While the world is held a companion keeps no formation (S4): it
         // neither follows nor chases, and stands. A script's move still
         // moves it (below).
@@ -1197,20 +1450,65 @@ pub(super) fn think(
                 .collect();
             walker.around(&level.0, ps, &bodies);
         }
-        // A script's move (`script::actions`) when it is not fighting: its
-        // mind routes there, walking unless told to run.
+        // A script's move (`script::actions`) or mod nav goal (`SimCmd::SetNavGoal`)
+        // when it is not fighting: its mind routes there, walking unless told to run.
+        let mod_goal = if mind.task != Task::Engage
+            && !scripts.state.goals.contains_key(&id.0.0)
+            && let Some(mut entry) = mod_nav_goals.0.get(&id.0.0).copied()
+        {
+            if super::ground_nav::cancel_nav_goal_on_manual_input(
+                id.0,
+                avatar,
+                lent,
+                &inputs,
+                &mut mod_nav_goals,
+                mind,
+            ) {
+                None
+            } else {
+                if let Some(target_id) = entry.target
+                    && let Some(target_seen) = seen.iter().find(|s| s.id == target_id && s.alive)
+                {
+                    entry.goal.point = target_seen.ps.origin;
+                    mod_nav_goals.0.insert(id.0.0, entry);
+                }
+                let goal = entry.goal;
+                let dx = goal.point[0] - ps.origin[0];
+                let dy = goal.point[1] - ps.origin[1];
+                let dist_sq = dx * dx + dy * dy;
+                if dist_sq <= goal.range * goal.range {
+                    mod_nav_goals.0.remove(&id.0.0);
+                    if entry.face_target && dist_sq > 1e-6 {
+                        fighter.last_command = face_on_arrival(
+                            ps,
+                            (id.0.0, dx, dy),
+                            entry.owner_mod,
+                            modes.ground_nav(),
+                            &mut facing_goals,
+                        );
+                    }
+                    None
+                } else {
+                    Some(goal)
+                }
+            }
+        } else {
+            None
+        };
         let scripted = scripts
             .state
             .goals
             .get(&id.0.0)
-            .filter(|_| mind.task != Task::Engage);
+            .copied()
+            .filter(|_| mind.task != Task::Engage)
+            .or(mod_goal);
         // Route and act. A gunner with a passive attack (a scene's) fires
         // only the shots decided for it (`decides`).
         let mut decides = None;
         let mut paced_fight = false;
         let mut out_of_reach = false;
         let mut command = match mind.task {
-            _ if let Some(goal) = scripted => {
+            _ if let Some(ref goal) = scripted => {
                 let waits = crate::script::actions::walks_to_doors(
                     scripts.state.actions.get(&id.0.0),
                     false,
@@ -1608,7 +1906,9 @@ pub(super) fn think(
         // on a look tick (`combat::choose`). The generic combat scripts'
         // Force powers and items are left to that choice
         // (`Engine::leaves_talent_to_chooser`), so the script's talent here
-        // is a feat, a droid's weapon or a boss's own power. On a stage
+        // is a feat, a droid's weapon or a boss's own power. While a
+        // conversation holds the world, the chooser chooses nothing and the
+        // script's talent is always kept. On a stage
         // without AI scripts every creature chooses. The button of a
         // channel, a throw or a special is held down for its time.
         //
@@ -1982,6 +2282,7 @@ pub(super) fn think(
             fighter.saber.duel.stance = false;
             mark_charge(fighter, id.0, now, None, rulebook);
         }
+        super::modes::strip_command(&mut command, &modes, world_held);
         fighter.last_command = command;
         // Whoever thinks next this step sees the charge this one began.
         if let Ok(at) = seen.binary_search_by_key(&id.0, |entry| entry.id) {
@@ -2079,6 +2380,36 @@ impl Duelling<'_> {
 /// `Duel::charging`) as its mind's charge stands. A charge ends with its
 /// target gone or replaced, and when the run has gone on past its time. `foe`
 /// is its target now, none when it has none or fights as KOTOR does.
+/// The command a body stops with when it reaches its mod nav goal with
+/// `FACE_TARGET`, the goal lying `dx`, `dy` (metres) away from it. Under
+/// `ground_nav` the body stops as it stands, and the movement step then
+/// turns it toward the goal at the ground-nav turn rate (`ModFacingGoals`).
+/// A player's body turns without moving the player's camera heading there.
+/// Under Jedi Academy's movement the body turns at once, as it always did.
+fn face_on_arrival(
+    ps: &MotionState,
+    (id, dx, dy): (u32, f32, f32),
+    owner_mod: u16,
+    ground_nav: bool,
+    facing_goals: &mut super::sim_v7::ModFacingGoals,
+) -> Command {
+    let yaw = math::atan2_deg(dy, dx);
+    if !ground_nav {
+        return mind::looking(ps, 0.0, yaw);
+    }
+    facing_goals.0.insert(
+        id,
+        super::ground_nav::FacingGoalEntry {
+            yaw_deg: yaw,
+            owner_mod,
+        },
+    );
+    Command {
+        angles: ps.command_angles,
+        ..Command::default()
+    }
+}
+
 fn mark_charge(
     fighter: &mut crate::combat::Fighter,
     me: SimId,

@@ -251,6 +251,12 @@ impl Modifies {
 /// A save a lasting effect changes: Fortitude, Reflex, Will, or all.
 pub const ALL_SAVES: u8 = 3;
 
+/// The `spells.2da` row a `[sim]` mod's temporary round modifier carries
+/// (`SimCmd::ApplyTempRoundMod`, `world::sim_v7`), on a lasting effect and
+/// on an energy shield. No row of either game's table has it. The effect's
+/// `third` holds the index of the mod that put it there.
+pub const MOD_ROUND_SPELL: u16 = u16::MAX - 1;
+
 /// One lasting effect on a character: what it changes, by how much, of
 /// what (an `Ability`, a save (0 Fortitude, 1 Reflex, 2 Will,
 /// `ALL_SAVES`), a damage type row, a skill row, an `IMMUNITY_TYPE_*`),
@@ -270,7 +276,8 @@ pub struct Lasting {
     pub at: u64,
     /// Its third integer, as the executables' effects keep three: what is
     /// left of a damage reduction's limit (0: none), a damage shield's
-    /// `DAMAGE_TYPE_…`.
+    /// `DAMAGE_TYPE_…`. A `[sim]` mod's round bonus (`MOD_ROUND_SPELL`)
+    /// keeps the index of the mod that applied it here.
     pub third: u32,
 }
 
@@ -1617,7 +1624,9 @@ pub fn dispel_ends_with_rules(all: bool, level: u8, book: &rules::RuleBook) -> b
 
 /// Supress Force (`all` false) or Force Breach (`all`) on a fighter at
 /// `now`: the speed, protect, valor, energy resistance and absorb powers
-/// that the dispel ends (`dispel_ends`) end.
+/// that the dispel ends (`dispel_ends`) end. Force Breach also ends the
+/// bonuses and the energy shield that `[sim]` mods put on the fighter
+/// (`MOD_ROUND_SPELL`). It leaves their penalties in place.
 pub fn dispel(fighter: &mut Fighter, all: bool, now: u64) {
     dispel_with_rules(fighter, all, now, &rules::DEFAULTS);
 }
@@ -1640,5 +1649,27 @@ pub fn dispel_with_rules(fighter: &mut Fighter, all: bool, now: u64, book: &rule
         if *until > now && ends(*level) {
             *until = now;
         }
+    }
+    if all {
+        end_mod_bonuses(fighter);
+    }
+}
+
+/// Ends the bonuses and the energy shield that `[sim]` mods put on
+/// `fighter` (`MOD_ROUND_SPELL`), as Force Breach does. Their penalties
+/// stay. Force Breach's impact script in a game's level removes only the
+/// game's own powers, so the world calls this beside it.
+pub fn end_mod_bonuses(fighter: &mut Fighter) {
+    for slot in &mut fighter.effects.lasting {
+        if slot.is_some_and(|l| l.spell == MOD_ROUND_SPELL && l.amount > 0) {
+            *slot = None;
+        }
+    }
+    if fighter
+        .pack
+        .shield
+        .is_some_and(|s| s.row == MOD_ROUND_SPELL)
+    {
+        fighter.pack.shield = None;
     }
 }

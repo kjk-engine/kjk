@@ -174,9 +174,20 @@ name = "Save Reduction"
 type = "u16"
 value = 2
 range = [1, 10]
-summary = "A character who makes a successful Reflex save takes the blast's damage divided by {grenades.blast.save_divides}."
-source = "KOTOR (the grenades' descriptions: half damage on a save)"
+summary = "A character who makes a successful save takes the blast's damage divided by {grenades.blast.save_divides} (or 0 on a Reflex save with Evasion in KOTOR 2)."
+source = "KOTOR (`k_sup_grenade`)"
 see = "sim::combat::damage::assess"
+
+[blast.uncanny_dodge_dc]
+name = "Uncanny Dodge Grenade DC Reduction"
+type = "u8"
+value = [2, 4]
+labels = ["Uncanny Dodge 1", "Uncanny Dodge 2"]
+unit = "points"
+range = [0, 20]
+summary = "Uncanny Dodge 1 lowers a grenade's save DC by {grenades.blast.uncanny_dodge_dc[0]:bare}; Uncanny Dodge 2 lowers it by {grenades.blast.uncanny_dodge_dc[1]:bare}."
+source = "K1 and TSL `k_sup_grenade`"
+see = "sim::combat::grenades::save_with_rules"
 
 [fragmentation]
 title = "Fragmentation Grenade"
@@ -195,7 +206,7 @@ see = "sim::combat::grenades::effect"
 
 [stun]
 title = "Concussion Grenade"
-summary = "Deals no damage. Stuns targets on a failed Reflex save (DC {grenades.blast.dc}) for up to {grenades.stun.hold_ms:s}."
+summary = "Deals no damage. Stuns targets on a failed Will save (DC {grenades.blast.dc}) for up to {grenades.stun.hold_ms:s}."
 applies = ["spell:ITEM_ABILITY_GRENADE_STUN", "spell:ITEM_ABILITY_GRENADE_LAUNCHED_STUN"]
 
 [stun.hold_ms]
@@ -210,7 +221,7 @@ see = "sim::combat::grenades::effect"
 
 [thermal_detonator]
 title = "Thermal Detonator"
-summary = "Deals {grenades.thermal_detonator.points:bare} energy damage and knocks targets down (Reflex save DC {grenades.blast.dc} for half damage and no knockdown)."
+summary = "Deals {grenades.thermal_detonator.points:bare} energy damage (Reflex save DC {grenades.blast.dc} for half) and knocks targets down unconditionally."
 applies = ["spell:ITEM_ABILITY_GRENADE_THERMAL_DETONATOR", "spell:ITEM_ABILITY_GRENADE_LAUNCHED_THERMAL_DETONATOR"]
 
 [thermal_detonator.points]
@@ -269,7 +280,7 @@ see = "sim::combat::grenades::effect"
 
 [sonic]
 title = "Sonic Grenade"
-summary = "Deals {grenades.sonic.points:bare} sonic damage and -{grenades.sonic.dex:bare} Dexterity for {grenades.sonic.for_ms:s} (Reflex save DC {grenades.blast.dc} for half damage and no Dexterity loss)."
+summary = "Deals {grenades.sonic.points:bare} sonic damage and -{grenades.sonic.dex:bare} Dexterity for {grenades.sonic.for_ms:s} (Will save DC {grenades.blast.dc} for half damage and no Dexterity loss). KOTOR 2's Sonic Grenade 2 and 3 deal {grenades.sonic.points_2:bare} (-{grenades.sonic.dex_2:bare} DEX) and {grenades.sonic.points_3:bare} (-{grenades.sonic.dex_3:bare} DEX)."
 applies = ["spell:ITEM_ABILITY_GRENADE_SONIC", "spell:ITEM_ABILITY_GRENADE_LAUNCHED_SONIC"]
 
 [sonic.points]
@@ -282,6 +293,26 @@ summary = "Deals {grenades.sonic.points:bare} sonic damage."
 source = "the item's description"
 see = "sim::combat::grenades::effect"
 
+[sonic.points_2]
+name = "Sonic Grenade 2 Damage (KOTOR 2)"
+type = "u16"
+value = 6
+unit = "points"
+range = [0, 1000]
+summary = "KOTOR 2's Sonic Grenade 2 deals {grenades.sonic.points_2:bare} sonic damage."
+source = "TSL's `k_sup_grenade`"
+see = "sim::combat::grenades::effect"
+
+[sonic.points_3]
+name = "Sonic Grenade 3 Damage (KOTOR 2)"
+type = "u16"
+value = 12
+unit = "points"
+range = [0, 1000]
+summary = "KOTOR 2's Sonic Grenade 3 deals {grenades.sonic.points_3:bare} sonic damage."
+source = "TSL's `k_sup_grenade`"
+see = "sim::combat::grenades::effect"
+
 [sonic.dex]
 name = "Dexterity Loss"
 type = "u8"
@@ -290,6 +321,26 @@ unit = "points"
 range = [0, 30]
 summary = "Inflicts -{grenades.sonic.dex:bare} Dexterity for {grenades.sonic.for_ms:s} on a failed save."
 source = "the item's description"
+see = "sim::combat::grenades::effect"
+
+[sonic.dex_2]
+name = "Sonic Grenade 2 Dexterity Loss (KOTOR 2)"
+type = "u8"
+value = 2
+unit = "points"
+range = [0, 30]
+summary = "KOTOR 2's Sonic Grenade 2 inflicts -{grenades.sonic.dex_2:bare} Dexterity on a failed save."
+source = "TSL's `k_sup_grenade`"
+see = "sim::combat::grenades::effect"
+
+[sonic.dex_3]
+name = "Sonic Grenade 3 Dexterity Loss (KOTOR 2)"
+type = "u8"
+value = 4
+unit = "points"
+range = [0, 30]
+summary = "KOTOR 2's Sonic Grenade 3 inflicts -{grenades.sonic.dex_3:bare} Dexterity on a failed save."
+source = "TSL's `k_sup_grenade`"
 see = "sim::combat::grenades::effect"
 
 [sonic.for_ms]
@@ -344,7 +395,7 @@ see = "sim::combat::grenades::effect"
 
 [fire]
 title = "Plasma Grenade"
-summary = "Deals {grenades.fire.points:bare} fire damage (Reflex save DC {grenades.blast.dc} for half)."
+summary = "Deals {grenades.fire.points:bare} fire damage and horrifies for {grenades.fire.fear_ms:s} on a failed Reflex save (DC {grenades.blast.dc} for half damage and no fear)."
 applies = ["spell:ITEM_ABILITY_GRENADE_FIRE", "spell:ITEM_ABILITY_GRENADE_LAUNCHED_FIRE"]
 
 [fire.points]
@@ -355,6 +406,16 @@ unit = "points"
 range = [0, 1000]
 summary = "Deals {grenades.fire.points:bare} fire damage."
 source = "the item's description"
+see = "sim::combat::grenades::effect"
+
+[fire.fear_ms]
+name = "Horrified Duration"
+type = "u64"
+value = 2000
+unit = "ms"
+range = [0, 60000]
+summary = "Horrifies targets for {grenades.fire.fear_ms:s} on a failed Reflex save."
+source = "K1 and TSL `k_sup_grenade`"
 see = "sim::combat::grenades::effect"
 
 [ion]

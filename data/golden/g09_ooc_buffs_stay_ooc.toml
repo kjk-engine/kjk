@@ -1,0 +1,46 @@
+name = "g09_ooc_buffs_stay_ooc"
+title = "Out-of-combat buffs & medpacs stay out of combat"
+tiers = ["install"]
+games = ["k1", "tsl"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+wait 10f
+ui key hold medpac
+wait 3f
+ui key up medpac
+wait 15f
+dump after_medpac
+"""
+
+[stage.k1]
+module = "danm13"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[stage.tsl]
+module = "102per"
+class = "jedi"
+profile = "profiles/classic-tsl.toml"
+
+[[expect]]
+at = "after_medpac"
+path = "/rtwp/round/in_combat"
+eq = false
+
+[[expect]]
+at = "after_medpac"
+path = "/rtwp/me/sim_in_combat"
+eq = false
+
+[[expect]]
+at = "after_medpac"
+path = "/rtwp/round/queue_count"
+eq = 0

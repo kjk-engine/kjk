@@ -122,14 +122,19 @@ impl Plugin for HudPlugin {
         app.add_plugins((
             crate::dialogue_view::DialogueViewPlugin,
             crate::net_graph::NetGraphPlugin,
+            crate::rtwp_debug::RtwpDebugPlugin,
+            crate::scripted_input::ScriptedInputPlugin,
         ))
         .init_resource::<crate::progress::Told>()
+        .init_resource::<crate::kotor_hud_model::KotorHudModel>()
+        .init_resource::<crate::kotor_hud_model::KotorHudLayouts>()
         .add_systems(PreUpdate, spawn.run_if(resource_exists::<Pending>))
         .add_systems(
             Update,
             (
                 follow,
-                show.before(console::ConsoleQueue),
+                show.after(crate::combat_modes::ModesPublished)
+                    .before(console::ConsoleQueue),
                 crate::progress::marks.after(show),
             )
                 .run_if(resource_exists::<Hud>)
@@ -999,6 +1004,10 @@ fn show(
     mut parts: Query<(&mut Transform, &mut Visibility)>,
     mut icon: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
     mut facts: ResMut<console::DumpFacts>,
+    (mut hud_model, hud_layouts): (
+        ResMut<crate::kotor_hud_model::KotorHudModel>,
+        Option<Res<crate::kotor_hud_model::KotorHudLayouts>>,
+    ),
     (mut ui, made, kotor, (picking, real, bar_use), mut cameras, scene): KotorSide,
 ) {
     let (Some(hud), Some(own)) = (hud, own) else {
@@ -1250,10 +1259,35 @@ fn show(
                 prompts.label(Action::DuelAltAttack),
             ),
         );
+        let classic_bar = if ui::screens::hud::classic(&ui.vm) {
+            let tsl = (swap.as_ref())
+                .and_then(|swap| swap.level.module())
+                .is_some_and(|module| module.game == "tsl");
+            let hud_mod = ui.vm.bus.hud_mod();
+            let layout = hud_layouts.as_deref().map_or_else(
+                || crate::kotor_hud_model::KotorHudModel::default_layout(tsl),
+                |layouts| layouts.for_mod(hud_mod.as_deref(), tsl),
+            );
+            let slots = hud_model.rebuild_bar(
+                ui.assets.as_mut(),
+                snapshot,
+                (entity.id, &sheet, &fighter),
+                library,
+                &layout,
+            );
+            if let Some(mod_id) = hud_mod.as_deref() {
+                hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
+            }
+            slots
+        } else {
+            hud_model.active = false;
+            Vec::new()
+        };
         ui.vm.hud = Some(ui::vm::HudView {
             minimap,
             form,
             feat,
+            classic_bar,
             busy: busy(snapshot, own.0),
             solo: snapshot.solo,
             duel: duel.clone(),

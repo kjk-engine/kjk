@@ -59,8 +59,13 @@ use tat17_11guard_01     # the gate's guard: the license
 talk
 module tat_m18aa         # the Dune Sea
 save dune_sea
-to AreaTransition        # the Sand People on the dunes by the way on (no
-fight 30                 # leaving in a fight)
+to 266,72                # short of the way on (AreaTransition), where the
+fight 30                 # Sand People on the dunes attack. The party may not
+                         # leave in a fight, but a fight fought standing in
+                         # the transition's trigger leaves the area as it
+                         # ends, before the robes are taken. In the classic
+                         # mode the Sand People come to the player, who then
+                         # stands in the trigger to the end.
 use g_tuskenmale02       # one's robes: the player's disguise (the droids
 equip tat17_sandperdis   # need none) past the territory's turrets
 exit AreaTransition      # the Sand People's territory (tat_m18ab)

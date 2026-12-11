@@ -1458,6 +1458,7 @@ impl Save {
             world.reconciled_with(report);
         }
         world.dropped_code_with(dropped);
+        world.after_save_load();
         Ok(world)
     }
 

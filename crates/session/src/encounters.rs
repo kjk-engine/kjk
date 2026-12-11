@@ -91,7 +91,7 @@ pub enum What {
     },
     Flag {
         tag: String,
-        flag: u8,
+        flag: u16,
         on: bool,
     },
     PerPlayerHp {

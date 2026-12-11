@@ -571,9 +571,10 @@ snapshot reaches their tick.
 ## Client-side view WASM modules (View ABI v1)
 
 A mod with `capabilities.view_wasm = true` and a `[view_wasm]` section runs a
-sandboxed presentation module on the client (`crates/wasm_host/src/view.rs`,
-`VIEW_ABI_VERSION = 1`). View mods reuse the engine's `wasmtime::Engine` and
-compiled-module cache.
+sandboxed presentation module on the client (`crates/wasm_host/src/view.rs`).
+This section describes View ABI v1. The section "View ABI v2 and v3" below
+lists the hostcalls that later versions add. View mods reuse the engine's
+`wasmtime::Engine` and compiled-module cache.
 
 ### Manifest and subscriptions
 
@@ -653,8 +654,8 @@ trig functions and these `"kjk_view"` hostcalls:
     `bus_set_str`, `bus_set_color`, and `bus_remove(key_ptr, key_len) -> i32`.
   - Every key is automatically prefixed as `mod:<mod_id>:<key>`.
   - `bus_remove` deletes a key written by the mod and frees its slot in the
-    64-key limit. `bus_set_icon` is not part of view ABI v1 because layout
-    controls do not have an icon binding.
+    64-key limit. View ABI v1 has no icon or position values. View ABI v3
+    adds them (section "The UI data bus, version 2").
 - Actions:
   - `send_mod_input(target_idx, input_id_ptr, input_id_len, payload_ptr, payload_len) -> i32`:
     sends a declared `Action` input to `targets[target_idx]` with up to 64
@@ -686,3 +687,201 @@ audio clip cache, and `mod:` bus key at every session install, keys profile
 mounts by a content digest over the view mods and sim mod indices, and skips
 any view mod that fails to load with a logged warning without aborting later
 mods.
+
+## Engine API 0.3
+
+A mod with `engine_api = "0.3"` in its `mod.toml` may use everything in
+this section. The game still loads mods that declare `"0.1"` or `"0.2"`.
+Engine API 0.3 is frozen: a later version of kjk keeps every struct
+layout, hostcall name and value below as it is, and adds new ones only
+under a new version number.
+
+### Sim ABI v7
+
+A sim module returns 7 from `kjk_abi_version()` to use these hooks and
+imports. The host also runs modules that return 3, 4, 5 or 6
+(`mod_abi::wasm::ABI_VERSION_V3` to `ABI_VERSION`).
+
+Version 7 adds two exports. Both run on the host only. A co-op client
+never runs them, and client prediction never runs them either.
+
+| Export | C signature | What it does |
+|---|---|---|
+| `kjk_combat_tick` | `int32_t kjk_combat_tick(const CombatStepCtx *ctx, uint32_t dt_ms)` | Runs once per step while the game is running. The host does not run it while the game is paused, while a conversation or a cutscene holds the world, or during a minigame or a game of pazaak. One call may use up to 4,000,000 units of fuel (`COMBAT_TICK_FUEL`). |
+| `kjk_on_mode_change` | `int32_t kjk_on_mode_change(const ModeChangeCtx *ctx, uint32_t is_active)` | Runs when a player turns the mod's switchable `[sim]` mode on or off. `ctx->flags` has bit 0 (`mode_change_flags::INITIAL`) set for the first call after the game loads the profile, and bit 1 (`mode_change_flags::PAUSED`) set when the switch happens while the game is paused. |
+
+Both hooks read the world through the imports of the module `"kjk_sim"`
+and change it only by emitting commands. The imports are these:
+
+- `list_active_combatants`, `read_actor_summary`, `read_combat_sheet`,
+  `has_feat`, `has_power` and `query_inventory_consumables` read
+  characters, their sheets and their items. A combatant's
+  `PLAYER_CONTROLLED` flag marks the character a seat's commands move.
+  That is the seat's own character, or the companion who leads the party
+  in its place. While a companion leads, the seat's own character does not
+  have the flag, and the mod's AI fights with it as with any other party
+  member. Doors and placeables are not combatants, so
+  `read_actor_summary` finds none for them.
+- `check_relation`, `has_los` and `distance_m` compare two characters.
+  `has_los` traces a line of sight through the level.
+- `has_seen(observer, other)` returns 1 when the engine's perception says
+  that `observer` sees `other` now, and 0 when it does not. A character
+  always counts as seeing itself. The Classic mod uses it for K1's rule
+  that a defender's Dexterity counts only against an attacker the defender
+  has seen.
+- `query_round_anim` reads the combat round a character is playing, and
+  `read_script_queue_head` reads the first action in a character's script
+  queue.
+- `read_component` and `write_component` read and write the mod's own
+  components (`[components.<id>]`).
+- `rng_next_u32` returns the next number of the mod's own random sequence.
+  Each mod has a sequence of its own, saved with the game, so one mod's
+  draws never change another mod's numbers.
+- `read_mod_setting` reads a value the player chose for one of the mod's
+  `[settings.<key>]` (`docs/MODS.md`).
+- `emit_sim_cmd` asks the host to carry out a command (below).
+
+Each read costs 25 units of fuel (`FUEL_SIM_QUERY`). A read of a sheet or
+of an inventory costs 100 (`FUEL_SIM_SHEET_QUERY`), a line of sight costs
+75 (`FUEL_SIM_LOS_QUERY`), and each command costs 50 (`FUEL_SIM_CMD`). An
+import that fails returns a negative code: -1 when the data is not
+available, -2 when the id names nothing, -3 for a bad pointer, -4 when the
+mod may not do this, -5 when a limit is reached, -6 for a command the host
+refuses, and -7 for a command that may not run while the game is paused.
+
+`emit_sim_cmd` takes one of 17 commands (`mod_abi::sim_v7::sim_cmd`). One
+hook call may emit at most 128 commands (`MAX_SIM_CMDS_PER_TICK`). The host
+checks every command before it keeps it, and it carries out the commands
+after the hook returns, in the order the mods emitted them.
+
+| Tag | Command | What it does |
+|---|---|---|
+| 1 | `DEAL_COMBAT_BLOW` | Deals one blow from one character to another. |
+| 2 | `PLAY_COMBAT_EXCHANGE` | Plays a paired attack and answer between two characters. Every peer receives the exchange in the snapshot, so both bodies play their clips at the same moment. |
+| 3 | `START_CAST_POWER` | Starts a Force power. |
+| 4 | `USE_CONSUMABLE` | Uses a medpac, a stim, a shield, a grenade or another item. |
+| 5 | `SET_NAV_GOAL` | Walks or runs a character to a point or to another character. With `nav_flags::FACE_TARGET`, the character turns toward the goal when it arrives. |
+| 6 | `CANCEL_NAV_GOAL` | Stops such a walk. |
+| 7 | `FORCE_LEAP` | Makes a character leap at another character. |
+| 8 | `ADVANCE_SCRIPT_ACTION` | Finishes the first action of a character's script queue. |
+| 9 | `FIRE_SCRIPT_EVENT` | Fires a script event, such as the end of a combat round, on a character. |
+| 10 | `SET_FIGHTER_TARGET` | Sets the character a fighter attacks. |
+| 11 | `SET_COMBAT_UNTIL` | Keeps a character in combat until a given time. |
+| 12 | `SWITCH_WEAPON_SET` | Swaps a character's weapon set. |
+| 13 | `APPLY_TEMP_ROUND_MOD` | Changes a character's numbers for one combat round. |
+| 14 | `EMIT_COMBAT_LOG` | Writes a line to the combat log. |
+| 15 | `EMIT_FLOATING_FEEDBACK` | Shows floating text over a character. |
+| 16 | `REQUEST_PAUSE` | Pauses the game, or resumes a pause the mod started (section "Co-op pauses and mode switches"). |
+| 17 | `EMIT_MOD_NOTICE` | Sends a notice to the mod's view module (section "Discrete mod notices"). |
+
+While the game is paused, only seven commands run: `SET_FIGHTER_TARGET`,
+`SWITCH_WEAPON_SET`, `CANCEL_NAV_GOAL`, `EMIT_COMBAT_LOG`,
+`EMIT_FLOATING_FEEDBACK`, `REQUEST_PAUSE` and `EMIT_MOD_NOTICE`. Any
+other command returns -7 (`SIM_ERR_PAUSED_FORBIDDEN`).
+
+Under `locomotion_mode = "ground_nav"`, a character's body and its
+player's camera turn separately. A `SET_NAV_GOAL` with `FACE_TARGET` turns
+the body toward the goal at the ground-nav turn rate after it arrives, and
+a `FORCE_LEAP` turns the body toward its target. Neither turns the camera
+of the player who plays that character.
+
+### View ABI v2, v3 and v4
+
+A view module returns 1, 2, 3 or 4 from `kjk_view_abi_version()`. The host
+runs all four. The host refuses a module that imports a hostcall of a
+higher version than the one it returns.
+
+View ABI v2 adds six hostcalls. They are `read_entity_ext`,
+`read_entities_ext_batch`, `read_view_inputs`, `has_los`, `set_look_steer`
+and `set_world_marker`.
+
+View ABI v3 adds seven hostcalls:
+
+- `set_cursor_mode` chooses one of three cursors. The first is the
+  game's own locked cursor with its crosshair. The second is a free,
+  visible cursor. The third is a free cursor that hides while the player
+  holds the right mouse button, so the player can turn the camera.
+- `read_pointer_state` reads the cursor's position and its buttons.
+- `read_ui_events` reads the right-clicks and wheel ticks that the
+  player made over the mod's layout controls.
+- `pick_world_at_cursor` finds the character or the point of the level
+  under the cursor.
+- `project_world_to_screen` turns a point of the level into a point on
+  the screen.
+- `bus_set_icon` and `bus_set_pos` write the two new values of the UI data
+  bus (below).
+
+The struct layouts of v1 and v2 are the same in v3.
+
+View ABI v4 adds one hostcall and two flags:
+
+- `read_reticle_point(entity_id, dst) -> i32` writes the point where the
+  original games centre an object's targeting reticle, as three `f32`
+  values in metres. It returns 12 when it writes the point. It returns 0
+  when the engine has no point for the object, for example before its
+  model is drawn. It also returns 0 for an entity that is not in the
+  module's entity list, such as a hidden enemy. The engine
+  takes the point from the object's posed model. For a creature it is the
+  `head_g` node of the body model, then the `head_g` node of the head
+  model, then the body model's `rootdummy` node. For a door or a placeable
+  it is the model's `lookathook` node. `host::reticle_point` wraps the
+  call.
+- `frame_flags::IN_COMBAT` is set while the party is in combat, which is
+  KOTOR's combat mode. KOTOR draws the selected hostile target's reticle
+  as four red triangles while this mode is on.
+- `pick_flags::NEAREST` marks a world pick that met no object along the
+  cursor's ray. When the ray meets no object, the pick takes the object
+  whose reticle point is nearest the cursor on the window, as KOTOR's
+  cursor does. That point must be within 10% of the window's diagonal of
+  the cursor. The object must be within 30 metres of the player's
+  character, in front of the camera, and in sight of the camera. The
+  pick's `world_pos`, `distance_m` and `walkable` still describe where the
+  ray met the level.
+
+A world pick in any version stands a creature's pick cylinder on its soles.
+The cylinder's radius is the creature's `hitradius` from `appearance.2da`,
+and its height is the height of its drawn model. When the player's Steady
+Hover option is on, a pick keeps the object the cursor was over on the
+last frame while the ray still meets that object.
+
+The struct layouts of v1 and v2 are the same in v4.
+
+### The UI data bus, version 2
+
+The UI data bus is the table of values that view modules write and that
+layout files read. Version 2 adds two kinds of value and five layout
+keys. `docs/UI-LAYOUTS.md` describes each layout key in full.
+
+- An `Icon` value names a picture. `bus_set_icon` writes it, and a
+  control with `bind_icon` shows that picture.
+- A `Vec2` value is a point on the screen with a flag that says whether
+  it is shown. `bus_set_pos` writes it, and a control with `bind_pos`
+  moves to that point, or hides when the flag is off.
+- `unhide = true` shows a control of the game's own HUD again after a
+  mod's layout hid it.
+- `when_mode_active = true` draws a control, and lets the player click it,
+  only while the mod's switchable `[sim]` mode is on.
+- `on_right_click`, `on_wheel_up` and `on_wheel_down` send a right-click
+  or a wheel tick over the control to one of the mod's declared inputs.
+  The mod's view module also reads the event with `read_ui_events`.
+
+### Co-op pauses and mode switches
+
+- Only the first player, who is the host's player, can turn a switchable
+  `[sim]` mode on or off. The host's player can do this while the game is
+  paused. That switch runs in a step in which no time passes, and the
+  game stays paused after it. The mod's `kjk_on_mode_change` then sees
+  `mode_change_flags::PAUSED`.
+- A mod asks for an automatic pause with `REQUEST_PAUSE` and a reason tag.
+  The engine records the pause as made by the host's seat and stores
+  `ModPauseState` in the snapshot. A mod can no longer resume: `REQUEST_PAUSE`
+  refuses `pause_flags::RESUME` and `pause_flags::FORCE` with
+  `SIM_ERR_INVALID_CMD`.
+- Any player may end any pause with `Action::Resume`, in both modes.
+- A mod key with `pause_policy = "resume"` sends that player's `Action::Resume`
+  before its action, ending the pause immediately.
+- `may_command(actor)` returns 1 when the seat calling the running
+  `kjk_on_action` hook may command `actor` (the seat's own controlled body,
+  including a lent companion, or for the host's seat any party member no
+  player controls) and 0 otherwise. `ActionCtx::reserved` carries the caller's
+  seat in bits `0..=7`, bit 8 when set, and bit 9 while paused.

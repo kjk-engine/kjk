@@ -14,6 +14,21 @@ use crate::wire::{DecodeError, Reader, Writer};
 /// with its weapon and uses no talent (`k_ai_master`).
 pub const NPC_AISTYLE_MELEE_ATTACK: i32 = 2;
 
+/// The scripts' `NPC_AISTYLE_DEFAULT_ATTACK`: the companion fights as its
+/// combat script chooses. A companion no script or player set a style for
+/// fights this way.
+pub const NPC_AISTYLE_DEFAULT_ATTACK: u8 = 0;
+
+/// The AI styles a player picks from on the Character Sheet, in the order a
+/// press steps through them. They are the scripts' `NPC_AISTYLE_*` numbers:
+/// Default Attack (`NPC_AISTYLE_DEFAULT_ATTACK`, 0), Grenadier
+/// (`NPC_AISTYLE_GRENADE_THROWER`, 4), Jedi Support
+/// (`NPC_AISTYLE_JEDI_SUPPORT`, 5), Ranged (`NPC_AISTYLE_RANGED_ATTACK`, 1)
+/// and Stationary (KOTOR 2's `NPC_AISTYLE_PARTY_STATIONARY`, 12). KOTOR 1's
+/// combat script does not know Stationary and fights as Default Attack. A
+/// `[sim]` mod reads the style through its host query.
+pub const OFFERED_AI_STYLES: [u8; 5] = [NPC_AISTYLE_DEFAULT_ATTACK, 4, 5, 1, 12];
+
 /// The most followers beside the leader.
 pub const FOLLOWERS: usize = rules::progression::party::FOLLOWERS;
 
@@ -291,6 +306,28 @@ impl Party {
         }
     }
 
+    /// The AI style of each available companion's creature, in id order
+    /// (`Snapshot::ai_styles`). A companion with no style set fights as
+    /// Default Attack, as `GetNPCAIStyle` reads it, and is listed so. A style
+    /// that no byte holds is listed as Default Attack too.
+    pub fn companion_ai_styles(&self) -> Vec<(u32, u8)> {
+        let creatures: BTreeSet<u32> = self
+            .available
+            .values()
+            .filter_map(|npc| npc.object)
+            .collect();
+        creatures
+            .into_iter()
+            .map(|id| {
+                let style = self
+                    .ai_styles
+                    .get(&id)
+                    .and_then(|style| u8::try_from(*style).ok());
+                (id, style.unwrap_or(NPC_AISTYLE_DEFAULT_ATTACK))
+            })
+            .collect()
+    }
+
     /// The creatures of the party's companions, in joining order.
     pub fn creatures(&self) -> impl Iterator<Item = u32> + '_ {
         self.members
@@ -460,6 +497,8 @@ impl Party {
                     kept.sheet.bar.encode(out);
                     out.u8(kept.sheet.weapon_master_level);
                     out.u8(kept.sheet.mastery);
+                    out.bytes(&kept.sheet.force_levels);
+                    out.u8((kept.sheet.flags >> 8) as u8);
                     out.u32(kept.hp as u32);
                     out.u32(kept.fp as u32);
                     out.u8(u8::from(kept.worn.is_some()));
@@ -545,6 +584,10 @@ impl Party {
                         }
                         if input.since(crate::since::save::DISCORD_COMBAT_FORCE_RULES_2026_12_05) {
                             sheet.mastery = input.u8()?;
+                        }
+                        if input.since(crate::since::save::PHASE5_9G_FORCE_RULES) {
+                            sheet.force_levels = input.array()?;
+                            sheet.flags |= u16::from(input.u8()?) << 8;
                         }
                         sheet
                     },

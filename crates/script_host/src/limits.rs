@@ -67,6 +67,8 @@ pub const FORBIDDEN_HOT_HOOKS: &[&str] = &[
     "kjk_on_damage",
     "kjk_score",
     "kjk_component_tick",
+    "kjk_combat_tick",
+    "kjk_on_mode_change",
 ];
 
 /// Recursively checks that a Rhai `Dynamic` value satisfies string, array, map,

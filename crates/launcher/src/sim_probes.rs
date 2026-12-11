@@ -65,6 +65,7 @@ const GROUPS: &[Group] = &[
     ("item_keys", kjk_game::pick_view::probes),
     ("lock-on", kjk_game::lock_on::probes),
     ("action_bar", kjk_game::bar_view::probes::probes),
+    ("reticle nodes", kjk_game::target_view::reticle_node_probes),
     ("power_wheel", kjk_game::wheel_view::probes::probes),
     ("bindings", kjk_game::settings::binding_probes),
     ("hide interface", kjk_game::hide_probes),

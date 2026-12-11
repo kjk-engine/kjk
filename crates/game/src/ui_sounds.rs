@@ -159,7 +159,7 @@ pub(crate) struct Rows {
 }
 
 /// The screens' sounds, played now.
-fn screens(
+pub(crate) fn screens(
     mut ui: ResMut<Ui>,
     mut heard: ResMut<Heard>,
     (mut now, mut added): (ResMut<Now>, ResMut<Added>),

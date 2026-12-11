@@ -784,7 +784,11 @@ pub(crate) fn decode_tick(input: &mut Reader) -> Result<RecordedTick, DecodeErro
 
 fn decode_tick_converting(
     input: &mut Reader,
-    _replay_version: u32,
+    replay_version: u32,
 ) -> Result<RecordedTick, DecodeError> {
-    decode_tick(input)
+    let msec = u32::from(input.u16()?);
+    Ok(RecordedTick {
+        msec,
+        input: TickInput::decode_with_retired(input, replay_version < VERSION)?,
+    })
 }

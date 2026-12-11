@@ -45,6 +45,23 @@ pub(crate) fn save(save: &mut Save, versions: Versions) -> Result<(), DecodeErro
             }
         }
     }
+    let old_force = versions.snapshot < crate::since::snapshot::PHASE5_9G_FORCE_RULES.1
+        || versions.save < crate::since::save::PHASE5_9G_FORCE_RULES.1;
+    if old_force {
+        for entity in &mut save.snapshot.entities {
+            let Some(sheet) = entity.sheet.as_mut() else {
+                continue;
+            };
+            if matches!(entity.kind, crate::Kind::Avatar(_)) {
+                sheet.flags |= crate::combat::sheet::flags::PLAYER_CHARACTER;
+            }
+            if sheet.force_levels == [0; 4]
+                && let Some(career) = save.script.careers.get(&entity.id.0)
+            {
+                sheet.force_levels = crate::combat::Sheet::force_levels_of(career, None);
+            }
+        }
+    }
     for npc in save.script.party.available.values_mut() {
         let Some(bytes) = &npc.template_data else {
             continue;
@@ -68,6 +85,18 @@ pub(crate) fn save(save: &mut Save, versions: Versions) -> Result<(), DecodeErro
                 .unwrap_or(&facts.classes[..]);
             kept.sheet.mastery =
                 crate::combat::sheet::mastery::with_classes(kept.sheet.mastery, classes);
+        }
+        if old_force
+            && let Some(kept) = npc.kept.as_mut()
+            && kept.sheet.force_levels == [0; 4]
+        {
+            let classes = save
+                .script
+                .careers
+                .get(&kept.from)
+                .map(|c| &c[..])
+                .unwrap_or(&facts.classes[..]);
+            kept.sheet.force_levels = crate::combat::Sheet::force_levels_of(classes, None);
         }
         npc.template_data = Some(crate::pack::creature_bytes(&facts).into());
     }

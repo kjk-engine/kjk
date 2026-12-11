@@ -298,6 +298,12 @@ impl Picking {
         self.keys_scripted
     }
 
+    /// Marks keyboard input as scripted (`ui keys …`) so headless `PlayerInput`
+    /// reads `pad::Actions` and `ButtonInput<KeyCode>` normally.
+    pub(crate) fn take_keys(&mut self) {
+        self.keys_scripted = true;
+    }
+
     /// A command's request: `key hold grenade`, `key up grenade`, `key hold
     /// slot 2`, `key up slot 2`, `key hold aim`, `key up attack`, `key feat`,
     /// `wheel 1` (notches, down), `look 10 -5` (the view turned 10° to the

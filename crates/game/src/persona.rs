@@ -32,7 +32,9 @@ pub enum Made<'a> {
     Desc(&'a CharacterDesc),
     /// Quick creation's by hand (`kjk play --made`): a class
     /// (`classes.2da` row), a player portrait, a name; the class's
-    /// recommended scores and skills.
+    /// recommended scores and skills. An empty portrait means the first
+    /// seat's default portrait, which a Classic run's starting soldier
+    /// wears.
     Quick {
         class: u8,
         portrait: &'a str,
@@ -144,6 +146,7 @@ pub fn start(
         .ok_or("portraits.2da: not read")?;
     let appearances = resolver.two_da("appearance");
     let mut notes = Vec::new();
+    let mut first_portrait = None;
     for seat in (0..seats.max(1)).map(Seat) {
         let female = bodies
             .get(usize::from(seat.0))
@@ -154,6 +157,9 @@ pub fn start(
                 "seat {}: appearance {}",
                 seat.0, persona.appearance
             ));
+            if seat == Seat(0) {
+                first_portrait = portraits.at(persona.portrait);
+            }
             world.set_persona(persona);
         }
     }
@@ -165,6 +171,11 @@ pub fn start(
             portrait,
             name,
         }) => {
+            // An empty portrait keeps the first seat's default portrait.
+            let portrait = match (portrait, first_portrait) {
+                ("", Some(default)) => default.texture.as_str(),
+                _ => portrait,
+            };
             quickly = quick(world, resolver, (class, portrait, name))?;
             Some(&quickly)
         }

@@ -1,0 +1,35 @@
+name = "g06_containers_and_mines"
+title = "Placeable container picking & Classic mode state"
+tiers = ["install"]
+games = ["k1"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+wait 10f
+ui cursor on end_locker01 0.8
+wait 6f
+dump hover_locker
+ui cursor off
+"""
+
+[stage.k1]
+module = "end_m01ab"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[[expect]]
+at = "hover_locker"
+path = "/rtwp/mode"
+eq = "kjk.kotor.classic_rtwp"
+
+[[expect]]
+at = "hover_locker"
+path = "/rtwp/round/in_combat"
+eq = false

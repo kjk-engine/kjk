@@ -571,6 +571,27 @@ name = "Dark Consular Force Bonus"
 type = "i32"
 value = 50
 range = [0, 500]
-summary = "Dark Side Consular, Jedi Master, or Sith Lord mastery adds +{progression.mastery.consular_dark_fp:bare} maximum Force points per eligible class."
-source = "Both games' class mastery rules"
+summary = "Dark Side Consular, Jedi Master, or Sith Lord mastery adds +{progression.mastery.consular_dark_fp:bare} maximum Force points once."
+source = "K1's and TSL's executables (`CSWSCreature::GetMaxForcePoints`)"
+see = "sim::combat::sheet::Sheet::mastery_fp_with_rules"
+
+[force_points]
+title = "Maximum Force Points"
+summary = """
+A player character with Force class levels gains each Force level's Force die
+plus the Wisdom modifier (and Charisma modifier in KOTOR 1), and at least
+{progression.force_points.least_per_level:bare} Force point per Force level.
+Levels in non-Force classes add no Force points.
+"""
+applies = ["kind:force", "kind:player"]
+
+[force_points.least_per_level]
+name = "Minimum Force Points per Level"
+type = "i32"
+value = 1
+unit = "FP"
+range = [0, 10]
+summary = "Each Force class level of the player character adds at least {progression.force_points.least_per_level:bare} maximum Force point."
+source = "K1's and TSL's executables (`CSWSCreature::GetMaxForcePoints`)"
 see = "sim::combat::sheet::Sheet::force_points_with_rules"
+applies = ["kind:force", "kind:player"]

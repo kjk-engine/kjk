@@ -19,3 +19,12 @@ kjk mod check ./my-sim-mod --strict --json
 kjk mod test ./my-sim-mod --verify-stateless --verify-determinism --verify-rollback --json
 kjk mod bench ./my-sim-mod --ticks 1250 --runs 7 --rewind 50 --actors 40 --json
 ```
+
+## 4. Engine API 0.3 and Sim ABI v7 (frozen)
+- A mod with `engine_api = "0.3"` may replace the game's combat with a `[sim]` section (`replaces = ["combat.action", "decide.combat_ai"]`, `locomotion_mode`, `switchable`, `mode_title`).
+- Its module returns 7 from `kjk_abi_version()` and exports `kjk_combat_tick` and, for a switchable mode, `kjk_on_mode_change`. Both run on the host only.
+- The module reads the world through the `"kjk_sim"` imports and changes it only through `emit_sim_cmd`, with at most 128 commands per call. While the game is paused, only seven commands run, and any other returns -7.
+- Use `rng_next_u32` for random numbers. Each mod has its own sequence, saved with the game.
+- Only the host's player turns a switchable mode on or off. The switch also works while the game is paused, and no time passes during it.
+- In co-op, any player may end any pause with `Action::Resume`; a mod may request an automatic pause with `REQUEST_PAUSE`, never resume one.
+- `docs/WASM.md`, section "Engine API 0.3", lists every import, command and error code.

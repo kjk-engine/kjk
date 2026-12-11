@@ -705,6 +705,7 @@ fn view(
         headgear_setting: None,
         stance_setting: None,
         stance: None,
+        ai_style: None,
         class_row: None,
         name: Vec::new(),
         classes: Vec::new(),
@@ -843,6 +844,9 @@ struct Member {
     stance_setting: Option<String>,
     /// The title of the stance set it stands in or waits for.
     stance: Option<String>,
+    /// The AI style a companion fights in (`Snapshot::ai_styles`), when
+    /// this seat may set it (`ai_style_of`).
+    ai_style: Option<u8>,
     sheet: Sheet,
     fighter: sim::combat::Fighter,
     class_row: Option<u8>,
@@ -978,6 +982,7 @@ fn members(
                 level.and_then(|level| level.anims().stances()),
                 &fighter,
             ),
+            ai_style: ai_style_of(snapshot, own, entity.id, &fighter),
             sheet,
             fighter,
             class_row,
@@ -1002,6 +1007,25 @@ fn members(
         });
     }
     party
+}
+
+/// The AI style of companion `id` that seat `own` may set, as the host's
+/// sim allows it (`Action::AiStyle`). The snapshot lists a style for each
+/// companion the party can call on, and for no player's own character. The
+/// seat that drives the companion sets it. The first seat sets the style of
+/// a companion that no seat drives.
+fn ai_style_of(
+    snapshot: &sim::Snapshot,
+    own: sim::Seat,
+    id: sim::SimId,
+    fighter: &sim::combat::Fighter,
+) -> Option<u8> {
+    let sets = fighter
+        .mind
+        .driver
+        .map_or(own == sim::Seat(0), |seat| seat == own);
+    let (_, style) = snapshot.ai_styles.iter().find(|(of, _)| *of == id)?;
+    sets.then_some(*style)
 }
 
 /// The Force bar of a character's screens: its points and its most, as the
@@ -1387,6 +1411,7 @@ fn show(
         headgear_setting: member.headgear_setting.clone(),
         stance_setting: member.stance_setting.clone(),
         stance: member.stance.clone(),
+        ai_style: member.ai_style,
         // Its own sheet, the one the host levels from, and the sheet as
         // effects and worn items leave it (KOTOR's screen shows a belt's
         // strength in the score).

@@ -1,0 +1,369 @@
+# Classic KOTOR combat (real time with pause) for kjk, the KOTOR 2 package.
+#
+# The mod replaces kjk's action combat and its combat AI with the rules of
+# the original games: 3-second rounds, a queue of up to 4 actions, d20
+# attack rolls and a tactical pause. The player turns it on and off from the
+# options screen, also in the middle of a fight. The rules follow
+# docs/rtwp-cleanroom-spec.md, which describes them in its own words.
+#
+# The module reads the game from each call and plays the rules of either
+# game. The KOTOR 1 package in `mods/kotor-classic-rtwp-k1/` uses the same two
+# WASM modules, built from this folder, with KOTOR 1's 3-slot HUD layout.
+#
+# The view module asks for a free cursor with `set_cursor_mode`. The host
+# gives a free cursor to the view module of any switchable `[sim]` mod while
+# its mode is on, so the `view_wasm` capability is enough.
+
+[mod]
+id = "kjk.kotor.classic_rtwp"
+name = "Classic KOTOR Combat (Real Time with Pause)"
+version = "0.2.0"
+schema_version = 2
+redistributable = true
+game = "tsl"
+tier = 3
+engine_api = "0.3"
+authors = ["kjk-engine"]
+description = "Classic KOTOR combat for kjk. Characters fight in 3-second rounds with the d20 rules of KOTOR 1 and KOTOR 2, including the combat feats, the lightsaber and Force Forms, blaster bolt deflection and sneak attacks. The player queues up to 4 actions for each party member, and the game can pause by itself on 9 kinds of events. The HUD shows the games' own icons, and a gamepad can plan every round. The mode can be switched on or off in the middle of a fight."
+
+[capabilities]
+rules = true
+ui = true
+wasm = true
+view_wasm = true
+scripts = true
+inputs = true
+components = true
+kv = true
+sim_replace = true
+
+# The engine stages that this mode replaces while it is on: the combat
+# actions, the combat AI, Force casting, the real-time rules and the combat
+# items.
+[sim]
+replaces = ["combat.action", "decide.combat_ai", "force.cast", "rules.kotor", "items.combat"]
+locomotion_mode = "ground_nav"
+switchable = true
+mode_title = "Classic KOTOR (RTwP)"
+
+# The parts of the client that this mode provides while it is on: KOTOR's
+# HUD, KOTOR's controls, KOTOR's camera rig and a free mouse pointer.
+[client]
+provides = ["ui.kotor_hud", "input.kotor_controls", "camera.kotor_rig", "cursor.free"]
+hud_slots = ["force_powers", "medpacs", "stims", "shields", "grenades_and_mines", "forms"]
+
+[presentation]
+anim_driver = "odyssey_native"
+
+# The state of one character in classic combat: its round clock, its action
+# queue and the blows of the current round. Only the host keeps it. The
+# module writes it in full each time, at most 208 bytes (schema v2).
+[components.rtwp_actor]
+max = 208
+sync = "authority_only"
+lifetime = "entity"
+
+# What the HUD shows for one character: the action queue, the target and how
+# far the round has gone. Every player receives it. The module writes it
+# together with `rtwp_actor`.
+[components.rtwp_hud_sync]
+size = 32
+sync = "all_peers"
+lifetime = "entity"
+
+# The party's memory of the Enemy Sighted pause and of the door delay. The
+# module keeps a copy on every party member. Only the host keeps it.
+[components.rtwp_party]
+size = 48
+sync = "authority_only"
+lifetime = "area"
+
+[kv]
+max_bytes = 2048
+max_keys = 32
+all_peers_max_bytes = 256
+exported_prefixes = ["rtwp.public."]
+
+[scripts]
+entry = "scripts/rtwp_events.rhai"
+priority = 50
+topics = ["rtwp.*"]
+
+[wasm]
+module = "kotor_classic_rtwp.wasm"
+rules = [
+    "round_ms",
+    "stagger_ms",
+    "combat_hold_ms",
+    "enemy_sighted_m",
+    "apr_cap_k1",
+    "apr_cap_tsl",
+    "max_blow_damage",
+    "enemy_sighted_pause_m",
+    "enemy_seen_ms",
+    "door_delay_ms",
+    "door_recheck_ms",
+    "ranged_close_m",
+    "ranged_close_tsl_m",
+    "sneak_range_m",
+    "sneak_facing_deg",
+    "dodge_cap",
+    "crit_confirm_juyo_bonus_tsl",
+    "ignore_pain_share_1",
+    "ignore_pain_share_2",
+    "ignore_pain_share_3",
+    "force_jump_attack_1",
+    "force_jump_attack_2",
+    "force_jump_attack_3",
+    "force_jump_damage_1",
+    "force_jump_damage_2",
+    "force_jump_damage_3",
+    "special_attack_defense_1",
+    "special_attack_defense_2",
+    "special_attack_defense_3",
+    "special_attack_defense_ms",
+    "rapid_shot_defense_1",
+    "rapid_shot_defense_2",
+    "rapid_shot_defense_3",
+    "rapid_shot_attack_1",
+    "rapid_shot_attack_2",
+    "rapid_shot_attack_3",
+    "rapid_shot_property_ease",
+    "dual_strike_attack_1",
+    "dual_strike_attack_2",
+    "dual_strike_attack_3",
+    "strength_offhand_share",
+    "strength_two_hand_share",
+    "sniper_property_attack_tsl",
+    "bbd_reflect_margin",
+    "bbd_force_redirection_bonus_tsl",
+    "attack_effect_cap_k1",
+    "attack_effect_cap_tsl",
+    "damage_effect_cap_k1",
+    "damage_effect_cap_tsl",
+    "misc_damage_crit_mult_k1",
+    "misc_damage_crit_mult_tsl",
+    "helpless_ac_penalty",
+    "power_attack_shield_drain_tsl",
+    "crush_opposition_passive_1",
+    "crush_opposition_passive_2",
+    "inspire_followers_passive_1",
+    "inspire_followers_passive_2",
+    "easy_min_pc_damage_pct",
+    "easy_max_npc_damage_pct",
+    "pc_cha_attack_bonus_tsl",
+    "free_item_cooldown_ms",
+]
+
+[wasm.hooks]
+kjk_on_action = 0
+kjk_combat_tick = 0
+kjk_on_mode_change = 0
+
+[view_wasm]
+module = "kotor_classic_rtwp_view.wasm"
+priority = 0
+components = ["kjk.kotor.classic_rtwp:rtwp_hud_sync"]
+targets = ["kjk.kotor.classic_rtwp"]
+notices = ["kjk.kotor.classic_rtwp"]
+
+# Every action below edits the queue or the target. The pause-safe ones run
+# while the game is paused, in a step in which no time passes, so the player
+# can plan the next round during a pause.
+
+[inputs.queue_push]
+name = "Queue Action"
+kind = "action"
+tag = 1
+pause_policy = "run_zero_dt"
+
+[inputs.queue_cancel]
+name = "Cancel Queued Action"
+default_key = "Backspace"
+kind = "action"
+tag = 2
+pause_policy = "run_zero_dt"
+
+[inputs.queue_clear]
+name = "Clear Action Queue"
+default_key = "Delete"
+default_gamepad = "X"
+kind = "action"
+tag = 3
+pause_policy = "run_zero_dt"
+
+[inputs.click_move]
+name = "Move to Point"
+kind = "action"
+tag = 4
+pause_policy = "run_zero_dt"
+
+[inputs.set_target]
+name = "Select Target"
+kind = "action"
+tag = 5
+pause_policy = "run_zero_dt"
+
+[inputs.swap_weapons]
+name = "Swap Weapon Set"
+default_key = "KeyB"
+default_gamepad = "Y"
+kind = "action"
+tag = 7
+pause_policy = "run_zero_dt"
+
+[inputs.use_consumable_legacy]
+name = "Use Item (Legacy)"
+kind = "action"
+tag = 8
+pause_policy = "run_zero_dt"
+
+[inputs.use_consumable]
+name = "Use Item"
+kind = "action"
+tag = 14
+pause_policy = "run_zero_dt"
+
+[inputs.use_power]
+name = "Use Force Power"
+kind = "action"
+tag = 9
+pause_policy = "run_zero_dt"
+
+[inputs.use_feat]
+name = "Use Combat Feat"
+kind = "action"
+tag = 10
+pause_policy = "run_zero_dt"
+
+[inputs.mine_sighted]
+name = "Mine Sighted Autopause Signal"
+kind = "action"
+tag = 11
+pause_policy = "run_zero_dt"
+
+# The game sends the two inputs below when the player presses the next or
+# previous target key, or scrolls a column of the target menu or a slot of
+# the action bar. The module pauses the game if the matching setting is on.
+
+[inputs.target_changed]
+name = "Target Changed Autopause Signal"
+kind = "action"
+tag = 12
+pause_policy = "run_zero_dt"
+
+[inputs.menu_used]
+name = "Menu Used Autopause Signal"
+kind = "action"
+tag = 13
+pause_policy = "run_zero_dt"
+
+# The view module reads the inputs below on the player's own machine. They
+# pick the target and the entry of the target menu and the action bar, with
+# the keyboard or a gamepad, also while the game is paused.
+
+[inputs.pad_target_prev]
+name = "Previous Combat Target"
+default_gamepad = "LT"
+kind = "view"
+tag = 0
+
+[inputs.pad_target_next]
+name = "Next Combat Target"
+default_gamepad = "RT"
+kind = "view"
+tag = 1
+
+[inputs.pad_cancel]
+name = "Cancel Front Queued Action"
+default_gamepad = "B"
+kind = "view"
+tag = 7
+
+# The 9 automatic pauses and the other settings of classic combat.
+
+[settings.autopause_enemy_sighted]
+kind = "bool"
+default = true
+label = "Pause When an Enemy Is Sighted"
+description = "The game pauses when the party leader first sees an enemy while out of combat. It does not pause again for a new enemy until no enemy has been in view for 10 seconds or the fight has ended."
+
+[settings.autopause_party_down]
+kind = "bool"
+default = true
+label = "Pause When a Party Member Falls"
+description = "The game pauses when a member of the party is knocked out or falls in combat."
+
+[settings.autopause_round_end]
+kind = "bool"
+default = false
+label = "Pause at the End of Each Round"
+description = "The game pauses each time the party leader finishes a 3-second combat round."
+
+[settings.autopause_mine_sighted]
+kind = "bool"
+default = true
+label = "Pause When a Mine Is Sighted"
+description = "The game pauses the first time the cursor points at a hostile mine that the party has found."
+
+[settings.autopause_target_defeated]
+kind = "bool"
+default = false
+label = "Pause When Target Is Defeated"
+description = "The game pauses when the combat target of a party member is defeated."
+
+[settings.autopause_weapon_ineffective]
+kind = "bool"
+default = false
+label = "Pause When Weapon Is Ineffective"
+description = "The game pauses the first time a hit of a party member deals no damage to its target. This happens when the target is immune to the damage, or when its energy shield or its damage resistance stops all of it."
+
+[settings.autopause_party_injured]
+kind = "bool"
+default = false
+label = "Pause When a Party Member Is Injured"
+description = "The game pauses when a party member drops to 25% of its vitality or less. It pauses again only after the party member has healed above 25%."
+
+[settings.autopause_target_changed]
+kind = "bool"
+default = true
+label = "Pause When the Target Changes"
+description = "The game pauses when the player presses the next target or the previous target key while the party leader is in combat."
+
+[settings.autopause_menu_used]
+kind = "bool"
+default = false
+label = "Pause When a Menu Is Used"
+description = "The game pauses when the player scrolls a column of the target menu or a slot of the action bar to another entry."
+
+[settings.auto_requeue]
+kind = "bool"
+default = true
+label = "Keep Attacking"
+description = "A party member with an empty queue and a living target attacks that target again in the next round."
+
+[settings.combat_log]
+kind = "choice"
+default = "full"
+choices = ["brief", "full"]
+label = "Combat Log Detail"
+description = "Brief lists the attacks that hit, the deflected blaster bolts and the saving throws. Full also lists the attacks that miss."
+
+[settings.outcome_words]
+kind = "bool"
+default = false
+label = "Show Dodged, Parried, Immune and Deflected"
+description = "The words Dodged, Parried, Immune or Deflected float over the target of an attack that it dodges, parries, is immune to or deflects. The original game shows none of these words. It floats only the word miss over the target when the player's own melee attack misses, and kjk always does the same."
+
+[settings.free_item_per_round]
+kind = "bool"
+default = true
+label = "Free Item Each Round"
+description = "Each character may use one item from the inventory once per round without losing an attack."
+
+[settings.crit_stun_dc_base]
+kind = "choice"
+default = "0"
+choices = ["0", "10"]
+label = "Stun Save Difficulty of Critical Strike and Sniper Shot"
+description = "The number added to the attacker's level and ability modifier to give the difficulty of the Fortitude save against the stun of Critical Strike and Sniper Shot. The modifier is Strength for Critical Strike and Intelligence for Sniper Shot. 0 matches the combat logs of the original games. 10 matches the tabletop d20 rules."

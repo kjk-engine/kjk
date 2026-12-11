@@ -23,12 +23,15 @@
 //!   gives every surface but the non-walkable ones `fs_metal_droid1`.
 //! - **A blaster's shot** (`Ammo`): its base item's `ammunitiontype`, a
 //!   row of `ammunitiontypes.2da`: `shotsound0` as it fires (`shotsound1`
-//!   for a Power Blast), `impactsound0`/`1` where it hits a body, as the
-//!   executable keeps them on its bolt. Meeting the level (KOTOR's misses
-//!   meet nothing): the impact sound's family for the surface, `metal`,
-//!   `wood` or `stne` in place of its `leth1` (`cb_ht_blastmetal`), where
-//!   the install has it, else the impact sound. A bolt deflected:
-//!   `cb_pa_blast1`.
+//!   for a Power Blast), and `impactsound0`/`1` where its flight ends, as
+//!   the executable keeps them on its bolt. KOTOR plays the impact sound
+//!   for every bolt, a miss's too, where the bolt stops. kjk plays it at a
+//!   body for a hit. For a bolt of the Classic mode's exchanges that does
+//!   not hit, kjk plays it where the drawn bolt ends (`combat_fx`). A bolt
+//!   that meets the level plays the impact sound's family for the surface,
+//!   `metal`, `wood` or `stne` in place of its `leth1` (`cb_ht_blastmetal`),
+//!   where the install has it, else the impact sound. The surface sounds
+//!   are a kjk addition. A bolt deflected: `cb_pa_blast1`.
 //!
 //! Sounds are named `k1/<resref>` in the session's bank (`sound::load_kotor`).
 
@@ -163,6 +166,22 @@ impl WeaponSounds {
         let mut files: Vec<String> = files.into_iter().cloned().collect();
         files.push(DEFLECTED.to_string());
         files
+    }
+
+    /// Tables with one blaster and nothing else, for the probes. A weapon of
+    /// `base_item` fires ammunition whose shot sound is `shot` and whose
+    /// impact sound is `impact`.
+    #[cfg(feature = "probes")]
+    pub(crate) fn one_blaster(base_item: u16, shot: &str, impact: &str) -> WeaponSounds {
+        let mut sounds = WeaponSounds::read(None);
+        sounds.ammo_types = vec![None; usize::from(base_item) + 1];
+        sounds.ammo_types[usize::from(base_item)] = Some(0);
+        sounds.ammo = vec![Ammo {
+            shots: [Some(shot.to_string()), None],
+            impacts: [Some(impact.to_string()), None],
+            ..Ammo::default()
+        }];
+        sounds
     }
 
     /// The `ammunitiontypes.2da` row a weapon of `base_item` fires.

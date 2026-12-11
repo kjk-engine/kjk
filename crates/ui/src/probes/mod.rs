@@ -70,6 +70,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(draw::rasters());
     checks.extend(paint::all());
     checks.extend(paint::toggle_pictures());
+    checks.extend(paint::target_column_frames());
     checks.extend(paint::whole_lines());
     checks.extend(tree::all());
     checks.extend(stack::all());
@@ -155,6 +156,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::equip_droid_slots());
     checks.extend(menus::equip_headgear_eye());
     checks.extend(menus::character_stance());
+    checks.extend(menus::character_ai_style());
     checks.extend(menus::equip_lists_as_kotor());
     checks.extend(menus::equip_tells_off_hand());
     checks.extend(menus::equip_locks_slots());
@@ -164,6 +166,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(hud::solo_button());
     checks.extend(hud::target_cycle());
     checks.extend(hud::unknown_tags());
+    checks.extend(hud::one_top_banner());
     checks.extend(hud::duel());
     checks.extend(hud::wide_windows());
     checks.extend(hud::floating_block());

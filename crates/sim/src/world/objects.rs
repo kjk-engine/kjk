@@ -561,6 +561,7 @@ pub(super) fn objects(
                     .map_or(0, |(now, _)| now.max(0))
                     * 100
             }
+            _ if matches!(source, Source::PreResolved(_)) => assessed.damage,
             _ if source.is_attack() => assessed
                 .damage
                 .saturating_mul(book.interaction.bashing.times),

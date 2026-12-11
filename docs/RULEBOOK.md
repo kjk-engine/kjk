@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `359ecdc4ad2b3d16`.
+Edition `aca83259d56d91d0`.
 
 ## Contents
 
@@ -235,6 +235,7 @@ Edition `359ecdc4ad2b3d16`.
   - [Fists](#creatures-fists)
   - [How a Creature Looks](#creatures-look)
   - [Leaning with the Floor](#creatures-ground)
+  - [Injured Characters](#creatures-injured)
 - [Falling and Reviving](#downed)
   - [Getting Up](#downed-rising)
   - [Reviving](#downed-revive)
@@ -247,6 +248,7 @@ Edition `359ecdc4ad2b3d16`.
   - [Party Size](#progression-party)
   - [Influence](#progression-influence)
   - [Alignment Mastery](#progression-mastery)
+  - [Maximum Force Points](#progression-force-points)
 - [The World](#world)
   - [Heartbeat](#world-timings)
   - [Factions](#world-factions)
@@ -291,6 +293,7 @@ Edition `359ecdc4ad2b3d16`.
   - [Target Size](#targeting-volumes)
   - [Moving to a Target](#targeting-walk)
   - [Reviving](#targeting-revive)
+  - [Selecting a Target with the Cursor](#targeting-classic)
   - [Area Transitions](#targeting-transition)
 - [Conversations](#dialogue)
   - [Line Length](#dialogue-lines)
@@ -2072,12 +2075,12 @@ Grants +2 to this skill.
 ### <a id="feats-toughness"></a>Toughness
 
 Toughness and Master Toughness each add +1 Vitality per level
-(retroactively). Improved Toughness reduces incoming damage by
-2 (physical hits in KOTOR 1) or by 1 per
-10 damage above
-20 (KOTOR 2). Wookiee Toughness I /
-II / III adds +2 /
-+3 /
+(retroactively). Improved Toughness reduces incoming damage of every type by
+2 in KOTOR 1, or by 1 per
+10 damage (at least
+2) in KOTOR 2 after Ignore Pain /
+Inner Strength. Wookiee Toughness I / II / III adds
++2 / +3 /
 +4 Vitality per level and reduces every
 hit by 2 /
 5 /
@@ -2086,8 +2089,9 @@ hit by 2 /
 10 remaining damage at ranks II /
 III).
 
-In KOTOR 1, Improved Toughness reduces only physical damage (bludgeoning,
-piercing, and slashing). Damage reduction never lowers a hit below 0.
+In both games, Improved Toughness applies to every damage type. In KOTOR 2,
+Ignore Pain / Inner Strength is deducted first, then Improved Toughness, then
+Wookiee Toughness. Damage reduction never lowers a hit below 0.
 
 <a id="feats-toughness-wookiee-hp"></a>**Wookiee Toughness Vitality** = **0 HP / 2 HP / 3 HP / 4 HP** (`0 / 2 / 3 / 4 HP`) · `feats.toughness.wookiee_hp`
 
@@ -2099,21 +2103,21 @@ Adds +2 (rank I), +3 (rank II), or +4 (rank III) Vitality per level.
 
 <a id="feats-toughness-improved-k1"></a>**Improved Toughness (KOTOR)** = **2 points** · `feats.toughness.improved_k1`
 
-In KOTOR 1, reduces physical damage from every hit by 2.
+In KOTOR 1, reduces every damage type from every hit by 2.
 
-<sub>Source: K1's description. Code: `sim::combat::passive::toughness`.</sub>
+<sub>Source: K1's executable (`CSWSObject::DoDamageResistance`). Code: `sim::combat::passive::toughness`.</sub>
 
-<a id="feats-toughness-improved-tsl-over"></a>**Improved Toughness Threshold (KOTOR 2)** = **20 points** · `feats.toughness.improved_tsl_over`
+<a id="feats-toughness-improved-tsl-least"></a>**Improved Toughness Minimum (KOTOR 2)** = **2 points** · `feats.toughness.improved_tsl_least`
 
-In KOTOR 2, reduces every hit by 1 per 10 damage above 20.
+In KOTOR 2, reduces every hit by at least 2 (or 1 per 10, whichever is higher).
 
-<sub>Source: TSL's description. Code: `sim::combat::passive::toughness`.</sub>
+<sub>Source: TSL's executable (`CSWSObject::DoDamageResistance`). Code: `sim::combat::passive::toughness`.</sub>
 
 <a id="feats-toughness-improved-tsl-share"></a>**Improved Toughness Reduction (KOTOR 2)** = **10** · `feats.toughness.improved_tsl_share`
 
-In KOTOR 2, reduces every hit by 1 per 10 damage above 20.
+In KOTOR 2, reduces every hit by 1 per 10 remaining damage, and at least 2.
 
-<sub>Source: TSL's description. Code: `sim::combat::passive::toughness`.</sub>
+<sub>Source: TSL's executable (`CSWSObject::DoDamageResistance`). Code: `sim::combat::passive::toughness`.</sub>
 
 <a id="feats-toughness-wookiee-flat"></a>**Wookiee Toughness Reduction** = **2 points / 5 points / 8 points** (`2 / 5 / 8 points`) · `feats.toughness.wookiee_flat`
 
@@ -2143,15 +2147,23 @@ Grants +40 Force points.
 
 ### <a id="feats-force-focus"></a>Force Focus
 
-Adds +1 (Force Focus), +2 (Advanced), or +4 (Mastery) to your Force power save DCs. Only your highest rank applies.
+Adds +1 (Force Focus), +2 (Advanced), or +4 (Mastery) to Force power save DCs in KOTOR 1, and +2, +3, or +4 in KOTOR 2. Only your highest rank applies.
 
 <a id="feats-force-focus-dc"></a>**Force Focus DC Bonus** = **1 points / 2 points / 4 points** (`1 / 2 / 4 points`) · `feats.force_focus.dc`
 
 Force Focus **1 points** · Advanced **2 points** · Mastery **4 points**
 
-Adds +1 (Force Focus), +2 (Advanced), or +4 (Mastery) to Force power save DCs.
+In KOTOR 1, adds +1 (Force Focus), +2 (Advanced), or +4 (Mastery) to Force power save DCs.
 
-<sub>Source: the feats' descriptions. Code: `sim::combat::force`.</sub>
+<sub>Source: K1's executable (`CSWSCreature::CalculateSpellSaveDC`). Code: `sim::combat::force::save_dc_for_with_rules`.</sub>
+
+<a id="feats-force-focus-dc-tsl"></a>**KOTOR 2 Force Focus DC Bonus** = **2 points / 3 points / 4 points** (`2 / 3 / 4 points`) · `feats.force_focus.dc_tsl`
+
+Force Focus **2 points** · Advanced **3 points** · Mastery **4 points**
+
+In KOTOR 2, adds +2 (Force Focus), +3 (Advanced), or +4 (Mastery) to Force power save DCs.
+
+<sub>Source: TSL's executable (`CSWSCreature::CalculateSpellSaveDC`). Code: `sim::combat::force::save_dc_for_with_rules`.</sub>
 
 ### <a id="feats-specials"></a>Feat Attacks for Ranged Weapons
 
@@ -2498,7 +2510,8 @@ Increase Combat Damage adds +2 /
 attack (ranks I–III). Increase Melee Damage adds
 +2 / +4
 / +6 damage to melee, lightsaber, stun
-baton, and unarmed attacks (ranks I–III).
+baton, and unarmed attacks (ranks I–III). Only the highest rank of either feat
+applies; the two lines do not stack.
 
 <a id="feats-increase-damage-combat"></a>**Increase Combat Damage Bonus** = **2 points / 4 points / 6 points** (`2 / 4 / 6 points`) · `feats.increase_damage.combat`
 
@@ -2782,13 +2795,19 @@ Each rank in Repair adds +1 / +2 / +3 Vitality.
 
 ### <a id="items-squad-stim"></a>Squad Recovery Stim
 
-Heals you and every ally within 20 m (including droids) for 30 Vitality.
+Heals you and every ally within 20 m (including droids) for 30 Vitality in KOTOR 1 or 10 Vitality in KOTOR 2.
 
-<a id="items-squad-stim-points"></a>**Squad Stim Healing** = **30 HP** · `items.squad_stim.points`
+<a id="items-squad-stim-points"></a>**Squad Stim Healing (KOTOR 1)** = **30 HP** · `items.squad_stim.points`
 
-Heals each ally in range for 30 Vitality.
+In KOTOR 1, heals each ally in range for 30 Vitality.
 
 <sub>Source: K1's `k_sup_healing`. Code: `sim::combat::items::use_of`.</sub>
+
+<a id="items-squad-stim-points-tsl"></a>**Squad Stim Healing (KOTOR 2)** = **10 HP** · `items.squad_stim.points_tsl`
+
+In KOTOR 2, heals each ally in range for 10 Vitality.
+
+<sub>Source: TSL's `k_sup_healing`. Code: `sim::combat::items::press_with_rules`.</sub>
 
 <a id="items-squad-stim-reach-m"></a>**Squad Stim Range** = **20 m** · `items.squad_stim.reach_m`
 
@@ -2864,6 +2883,12 @@ An energy shield lasts 200 seconds, unless its points are used up sooner.
 Every shield is weak to ion damage. When a shield absorbs damage it is weak to, its points are used up 2 times as fast. Each shield absorbs at most a set amount of any one hit, and that amount differs from shield to shield. When a hit uses up a shield's last points, the rest of that hit's damage reaches the character.
 
 <sub>Source: K1's executable (the damage resistance `EffectForceShield` applies, `forceshields.2da` `vulnerflags`, `resistance`). Code: `sim::combat::items::absorb`.</sub>
+
+<a id="items-shields-power-attack-drain"></a>**Power Attack Shield Drain (KOTOR 2)** = **1 points** · `items.shields.power_attack_drain`
+
+In KOTOR 2, an attacker using Power Attack drains 1 extra shield point for each point the target's energy shield absorbs.
+
+<sub>Source: TSL's executable (`CSWSObject::DoDamageResistance`). Code: `sim::combat::items::absorb_with_extra_rules`.</sub>
 
 <a id="items-shields-energy"></a>**Energy Shield** = **20 points** · `items.shields.energy`
 
@@ -3279,9 +3304,17 @@ The Reflex save against a grenade has a DC of 15, unless the grenade's own entry
 
 <a id="grenades-blast-save-divides"></a>**Save Reduction** = **2** · `grenades.blast.save_divides`
 
-A character who makes a successful Reflex save takes the blast's damage divided by 2.
+A character who makes a successful save takes the blast's damage divided by 2 (or 0 on a Reflex save with Evasion in KOTOR 2).
 
-<sub>Source: KOTOR (the grenades' descriptions: half damage on a save). Code: `sim::combat::damage::assess`.</sub>
+<sub>Source: KOTOR (`k_sup_grenade`). Code: `sim::combat::damage::assess`.</sub>
+
+<a id="grenades-blast-uncanny-dodge-dc"></a>**Uncanny Dodge Grenade DC Reduction** = **2 points / 4 points** (`2 / 4 points`) · `grenades.blast.uncanny_dodge_dc`
+
+Uncanny Dodge 1 **2 points** · Uncanny Dodge 2 **4 points**
+
+Uncanny Dodge 1 lowers a grenade's save DC by 2; Uncanny Dodge 2 lowers it by 4.
+
+<sub>Source: K1 and TSL `k_sup_grenade`. Code: `sim::combat::grenades::save_with_rules`.</sub>
 
 ### <a id="grenades-fragmentation"></a>Fragmentation Grenade
 
@@ -3295,7 +3328,7 @@ Deals 20 piercing damage.
 
 ### <a id="grenades-stun"></a>Concussion Grenade
 
-Deals no damage. Stuns targets on a failed Reflex save (DC 15) for up to 9 seconds.
+Deals no damage. Stuns targets on a failed Will save (DC 15) for up to 9 seconds.
 
 <a id="grenades-stun-hold-ms"></a>**Stun Duration** = **9 seconds** (`9000 ms`) · `grenades.stun.hold_ms`
 
@@ -3305,7 +3338,7 @@ Stuns for 9 seconds (capped at 30 seconds).
 
 ### <a id="grenades-thermal-detonator"></a>Thermal Detonator
 
-Deals 60 energy damage and knocks targets down (Reflex save DC 15 for half damage and no knockdown).
+Deals 60 energy damage (Reflex save DC 15 for half) and knocks targets down unconditionally.
 
 <a id="grenades-thermal-detonator-points"></a>**Damage** = **60 points** · `grenades.thermal_detonator.points`
 
@@ -3343,7 +3376,7 @@ A poisoned character loses 4 vitality points every 3 seconds for 30 seconds.
 
 ### <a id="grenades-sonic"></a>Sonic Grenade
 
-Deals 20 sonic damage and -6 Dexterity for 30 seconds (Reflex save DC 15 for half damage and no Dexterity loss).
+Deals 20 sonic damage and -6 Dexterity for 30 seconds (Will save DC 15 for half damage and no Dexterity loss). KOTOR 2's Sonic Grenade 2 and 3 deal 6 (-2 DEX) and 12 (-4 DEX).
 
 <a id="grenades-sonic-points"></a>**Damage** = **20 points** · `grenades.sonic.points`
 
@@ -3351,11 +3384,35 @@ Deals 20 sonic damage.
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
+<a id="grenades-sonic-points-2"></a>**Sonic Grenade 2 Damage (KOTOR 2)** = **6 points** · `grenades.sonic.points_2`
+
+KOTOR 2's Sonic Grenade 2 deals 6 sonic damage.
+
+<sub>Source: TSL's `k_sup_grenade`. Code: `sim::combat::grenades::effect`.</sub>
+
+<a id="grenades-sonic-points-3"></a>**Sonic Grenade 3 Damage (KOTOR 2)** = **12 points** · `grenades.sonic.points_3`
+
+KOTOR 2's Sonic Grenade 3 deals 12 sonic damage.
+
+<sub>Source: TSL's `k_sup_grenade`. Code: `sim::combat::grenades::effect`.</sub>
+
 <a id="grenades-sonic-dex"></a>**Dexterity Loss** = **6 points** · `grenades.sonic.dex`
 
 Inflicts -6 Dexterity for 30 seconds on a failed save.
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
+
+<a id="grenades-sonic-dex-2"></a>**Sonic Grenade 2 Dexterity Loss (KOTOR 2)** = **2 points** · `grenades.sonic.dex_2`
+
+KOTOR 2's Sonic Grenade 2 inflicts -2 Dexterity on a failed save.
+
+<sub>Source: TSL's `k_sup_grenade`. Code: `sim::combat::grenades::effect`.</sub>
+
+<a id="grenades-sonic-dex-3"></a>**Sonic Grenade 3 Dexterity Loss (KOTOR 2)** = **4 points** · `grenades.sonic.dex_3`
+
+KOTOR 2's Sonic Grenade 3 inflicts -4 Dexterity on a failed save.
+
+<sub>Source: TSL's `k_sup_grenade`. Code: `sim::combat::grenades::effect`.</sub>
 
 <a id="grenades-sonic-for-ms"></a>**Dexterity Loss Duration** = **30 seconds** (`30000 ms`) · `grenades.sonic.for_ms`
 
@@ -3391,13 +3448,19 @@ Paralyzes for 6 seconds (capped at 30 seconds).
 
 ### <a id="grenades-fire"></a>Plasma Grenade
 
-Deals 36 fire damage (Reflex save DC 15 for half).
+Deals 36 fire damage and horrifies for 2 seconds on a failed Reflex save (DC 15 for half damage and no fear).
 
 <a id="grenades-fire-points"></a>**Damage** = **36 points** · `grenades.fire.points`
 
 Deals 36 fire damage.
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
+
+<a id="grenades-fire-fear-ms"></a>**Horrified Duration** = **2 seconds** (`2000 ms`) · `grenades.fire.fear_ms`
+
+Horrifies targets for 2 seconds on a failed Reflex save.
+
+<sub>Source: K1 and TSL `k_sup_grenade`. Code: `sim::combat::grenades::effect`.</sub>
 
 ### <a id="grenades-ion"></a>Ion Grenade
 
@@ -5496,10 +5559,12 @@ regenerates 1 Force point per second, plus
 Wisdom modifier. A character never regenerates less than
 1 Force point per second in combat. Items and effects that
 raise Force point regeneration add their percentage to the rate in combat.
-Enemies follow the same rules. After a character uses a Force power that
-costs Force points, the character's Force points do not regenerate for
-1 second. In KOTOR 2, the party regenerates Force
-points by KOTOR 2's own rule, described at the end of this chapter.
+Enemies follow the same rules in real-time mode. In Classic mode, only party
+members regenerate Force points, using each game's own table and timing. After
+a character uses a Force power that costs Force points in real-time mode, the
+character's Force points do not regenerate for 1 second. In
+KOTOR 2, the party regenerates Force points by KOTOR 2's own rule, described at
+the end of this chapter.
 
 A party member counts as in combat while a hostile enemy is fighting near the
 party, or during a friendly-fire duel. Any other character counts as in
@@ -6504,6 +6569,20 @@ Force power save DC is 5 + level + Wisdom mod + Charisma mod + Force Focus.
 
 <sub>Source: KOTOR's engine (`GetSpellSaveDC`; StrategyWiki's K1 rule). Code: `sim::combat::force::save_dc`.</sub>
 
+<a id="force-rolls-scream-dc-base-tsl"></a>**Force Scream DC Base** = **10** · `force.rolls.scream_dc_base_tsl`
+
+In KOTOR 2, Force Scream, Improved Force Scream and Master Force Scream use a base save DC of 10 instead of 5.
+
+<sub>Source: TSL's executable (`CSWSCreature::CalculateSpellSaveDC`). Code: `sim::combat::force::save_dc_for_with_rules`.</sub>
+
+<a id="force-rolls-scream-rows-tsl"></a>**Force Scream Rows** = **159 / 160 / 161** · `force.rolls.scream_rows_tsl`
+
+Force Scream **159** · Improved Force Scream **160** · Master Force Scream **161**
+
+The `spells.2da` rows that use the KOTOR 2 Force Scream base DC are 159 / 160 / 161.
+
+<sub>Source: TSL's `spells.2da` and executable (`CSWSCreature::CalculateSpellSaveDC`). Code: `sim::combat::force::save_dc_for_with_rules`.</sub>
+
 <a id="force-rolls-resistance-base"></a>**Force Resistance Base** = **5** · `force.rolls.resistance_base`
 
 Force resistance is 5 + 5 per rank + character level.
@@ -6515,6 +6594,12 @@ Force resistance is 5 + 5 per rank + character level.
 Each rank of Force Resistance / Immunity adds +5 to Force resistance.
 
 <sub>Source: K1's descriptions of Resist Force and Force Immunity. Code: `sim::combat::force::resistance`.</sub>
+
+<a id="force-rolls-resistance-most"></a>**Maximum Force Resistance** = **128** · `force.rolls.resistance_most`
+
+Force resistance from effects and powers never exceeds 128.
+
+<sub>Source: K1's and TSL's executables (`OnApplyForceResistanceIncrease`). Code: `sim::combat::force::resistance_with_rules`.</sub>
 
 ### <a id="force-jump"></a>Force Jump
 
@@ -6676,6 +6761,18 @@ In KOTOR 1, Regenerate Force Points adds its share of the pool once every 90 s.
 In KOTOR 1, Regenerate Vitality Points adds its vitality points once every 6 s.
 
 <sub>Source: KOTOR 2's regeneration.2da (timeperhp). Code: `sim::script::HealthRegeneration::every_ms`.</sub>
+
+<a id="force-k1-regeneration-scale"></a>**KOTOR 1 Force Regeneration Scale** = **0.01** · `force.k1_regeneration.scale`
+
+In KOTOR 1 Classic mode, each point in `regeneration.2da`'s `forceregen` column restores 0.01 of the character's maximum plus bonus Force points per second.
+
+<sub>Source: K1's executable (creature regeneration update). Code: `sim::combat::force::regenerate_k1_with_rules`.</sub>
+
+<a id="force-k1-regeneration-floor-per-s"></a>**KOTOR 1 Minimum Force Regeneration** = **0.0001 FP** · `force.k1_regeneration.floor_per_s`
+
+In KOTOR 1 Classic mode, a party member who can regenerate Force points always regains at least 0.0001 Force points per second.
+
+<sub>Source: K1's executable (creature regeneration update). Code: `sim::combat::force::regenerate_k1_with_rules`.</sub>
 
 ### <a id="force-routines"></a>Script Routines
 
@@ -10469,6 +10566,24 @@ A floor whose slope has a cosine of at least 0.999 counts as level. On a level f
 
 <sub>Source: ours. Code: `game::ground_lean::Lean::stand`.</sub>
 
+### <a id="creatures-injured"></a>Injured Characters
+
+A character whose hit points have fallen low is injured. An injured
+character stands, walks and runs with KOTOR's injured animations. A
+character in combat keeps its combat-ready stance and only walks and runs
+injured.
+
+The injured walk and run take the place of every other walk and run. An
+injured character walks and runs injured while it sneaks, and while it
+holds a sword, a rifle or any other weapon. A creature whose appearance
+turns off the injured animations, such as Darth Malak, never moves injured.
+
+<a id="creatures-injured-below"></a>**Injured Below** = **0.2** · `creatures.injured.below`
+
+A character is injured while their hit points are below 0.2 of their maximum hit points.
+
+<sub>Source: KOTOR: CSWSCreature::GetIsInjured. Code: `session::odyssey_anim::select_base_clip`.</sub>
+
 ## <a id="downed"></a>Falling and Reviving
 
 A party member whose vitality points drop to 0 falls unconscious instead of
@@ -10934,9 +11049,22 @@ Dark Side Guardian, Weapon Master, or Marauder mastery uses a d8 die.
 
 <a id="progression-mastery-consular-dark-fp"></a>**Dark Consular Force Bonus** = **50** · `progression.mastery.consular_dark_fp`
 
-Dark Side Consular, Jedi Master, or Sith Lord mastery adds +50 maximum Force points per eligible class.
+Dark Side Consular, Jedi Master, or Sith Lord mastery adds +50 maximum Force points once.
 
-<sub>Source: Both games' class mastery rules. Code: `sim::combat::sheet::Sheet::force_points_with_rules`.</sub>
+<sub>Source: K1's and TSL's executables (`CSWSCreature::GetMaxForcePoints`). Code: `sim::combat::sheet::Sheet::mastery_fp_with_rules`.</sub>
+
+### <a id="progression-force-points"></a>Maximum Force Points
+
+A player character with Force class levels gains each Force level's Force die
+plus the Wisdom modifier (and Charisma modifier in KOTOR 1), and at least
+1 Force point per Force level.
+Levels in non-Force classes add no Force points.
+
+<a id="progression-force-points-least-per-level"></a>**Minimum Force Points per Level** = **1 FP** · `progression.force_points.least_per_level`
+
+Each Force class level of the player character adds at least 1 maximum Force point.
+
+<sub>Source: K1's and TSL's executables (`CSWSCreature::GetMaxForcePoints`). Code: `sim::combat::sheet::Sheet::force_points_with_rules`.</sub>
 
 ## <a id="world"></a>The World
 
@@ -11183,9 +11311,21 @@ change the cost.
 
 <a id="world-force-costs-charisma-ease"></a>**Charisma Discount** = **×0.05** · `world.force_costs.charisma_ease`
 
-Each point of the caster's Charisma modifier lowers a Force cost multiplier above 1 by 0.05.
+In KOTOR 2, each point of the caster's Charisma modifier lowers a Force cost multiplier above 1 by 0.05.
 
 <sub>Source: TSL's executable. Code: `sim::module::ForceRules::cost`.</sub>
+
+<a id="world-force-costs-charisma-ease-k1"></a>**KOTOR 1 Charisma Discount** = **×0** · `world.force_costs.charisma_ease_k1`
+
+In KOTOR 1, each point of the caster's Charisma modifier lowers a Force cost multiplier above 1 by 0.
+
+<sub>Source: K1's executable (`CSWSpell::GetAdjustedForcePoints`). Code: `sim::module::ForceRules::cost_with_rules`.</sub>
+
+<a id="world-force-costs-least-k1"></a>**KOTOR 1 Minimum Force Cost** = **0 FP** · `world.force_costs.least_k1`
+
+In KOTOR 1, an adjusted Force power cost is at least 0 Force points.
+
+<sub>Source: K1's executable (`CSWSpell::GetAdjustedForcePoints`). Code: `sim::module::ForceRules::cost_with_rules`.</sub>
 
 <a id="world-force-costs-rating-divisor"></a>**Room Force Rating** = **20** · `world.force_costs.rating_divisor`
 
@@ -12589,6 +12729,99 @@ If a revive has not started within 1 second, it is canceled. This happens when a
 A character who revives a party member looks down at the body by 20°.
 
 <sub>Source: ours. Code: `sim::target::Reviving::keep`.</sub>
+
+### <a id="targeting-classic"></a>Selecting a Target with the Cursor
+
+While a combat mode with a free cursor is on, the player selects a target
+by clicking it, as in the original games. Moving the cursor over an object
+only highlights it. A second click on the selected target performs its
+default action, such as opening a door or starting a conversation. A click
+on empty ground keeps the target. When the player has no target, the game
+selects the nearest object in sight in front of the character.
+
+<a id="targeting-classic-keep-m"></a>**Outer Selection Range** = **30 m** · `targeting.classic.keep_m`
+
+The outer distance of the passive selection scan, 30 meters. Hostile creatures and hostile placeables use 30 meters in both games, while other objects use 30 meters in KOTOR 1 and 10 meters in KOTOR 2.
+
+<sub>Source: KOTOR and KOTOR 2 executables (the client's passive selection outer range). Code: `session::view_rig::selection_range_m`.</sub>
+
+<a id="targeting-classic-keep-hostile-m"></a>**Hostile Selection Range** = **30 m** · `targeting.classic.keep_hostile_m`
+
+A hostile creature or hostile placeable stays selected and can be hovered, auto-picked, or cycled with Q and E while its distance from the character is strictly less than 30 meters, in both games.
+
+<sub>Source: KOTOR and KOTOR 2 executables (the client's passive selection first range for marked hostile creatures and hostile placeables). Code: `session::view_rig::selection_range_m`.</sub>
+
+<a id="targeting-classic-keep-other-m"></a>**Non-Hostile Selection Range (KOTOR 1)** = **30 m** · `targeting.classic.keep_other_m`
+
+In KOTOR 1, doors, containers, usable placeables, friendly or neutral characters, and detected mines stay selected and can be hovered, auto-picked, or cycled with Q and E while their distance from the character is strictly less than 30 meters.
+
+<sub>Source: KOTOR executable (the client's passive selection passes the same range for both marked and unmarked objects). Code: `session::view_rig::selection_range_m`.</sub>
+
+<a id="targeting-classic-keep-other-m-tsl"></a>**Non-Hostile Selection Range (KOTOR 2)** = **10 m** · `targeting.classic.keep_other_m_tsl`
+
+In KOTOR 2, doors, containers, usable placeables, friendly or neutral characters, and detected mines stay selected and can be hovered, auto-picked, cycled with Q and E, or trigger Mine Sighted only while their distance from the character is strictly less than 10 meters.
+
+<sub>Source: KOTOR 2 executable (the client's passive selection second range for objects that are not marked as hostile creatures or hostile placeables). Code: `session::view_rig::selection_range_m`.</sub>
+
+<a id="targeting-classic-move-clear-ms-tsl"></a>**Movement Selection Clear Delay (KOTOR 2)** = **0.5 seconds** (`500 ms`) · `targeting.classic.move_clear_ms_tsl`
+
+In KOTOR 2, while out of combat, direct player movement at or above 0.25 meters per second for 0.5 seconds clears the selected target so passive selection picks again from the front cone.
+
+<sub>Source: KOTOR 2 executable (the client's input loop clears the target after sustained direct movement out of combat). Code: `session::view_rig::SelectionMemory::clear_on_move`.</sub>
+
+<a id="targeting-classic-move-clear-speed-tsl"></a>**Movement Selection Clear Speed (KOTOR 2)** = **0.25 m/s** · `targeting.classic.move_clear_speed_tsl`
+
+In KOTOR 2, the minimum direct movement speed of 0.25 meters per second needed out of combat to start the timer that clears the selected target.
+
+<sub>Source: KOTOR 2 executable (the client's input loop tests the player controller's current movement speed). Code: `session::view_rig::SelectionMemory::clear_on_move`.</sub>
+
+<a id="targeting-classic-sight-grace-ms"></a>**Selection Sight Delay** = **1 second** (`1000 ms`) · `targeting.classic.sight_grace_ms`
+
+A selected object that goes out of sight stays selected for 1 second.
+
+<sub>Source: KOTOR's executable (the client's passive selection counts the time since the target was last seen). Code: `session::view_rig::classic_select`.</sub>
+
+<a id="targeting-classic-dead-hold-ms"></a>**Fallen Target Delay** = **1.5 seconds** (`1500 ms`) · `targeting.classic.dead_hold_ms`
+
+In combat, a selected enemy that dies stays selected for 1.5 seconds, if another living enemy is still within the selection range. The game then selects a new target.
+
+<sub>Source: KOTOR's executable (the client's passive selection holds a dead hostile target for 1.5 seconds). Code: `session::view_rig::classic_select`.</sub>
+
+<a id="targeting-classic-sighted-quiet-ms"></a>**Enemy Sighted Delay** = **10 seconds** (`10000 ms`) · `targeting.classic.sighted_quiet_ms`
+
+When an enemy comes into sight and the party has seen no enemy for 10 seconds, the game selects that enemy.
+
+<sub>Source: KOTOR's executable (the client's passive selection remembers a seen hostile for 10 seconds). Code: `session::view_rig::classic_select`.</sub>
+
+<a id="targeting-classic-cone-cosine"></a>**Selection Cone** = **×0.866** · `targeting.classic.cone_cosine`
+
+When the game selects an object by itself, it looks only in front of the character. An object counts as in front when the cosine of its angle from the character's facing, measured from a point 4 meters behind the character, is above 0.866. That is an angle of 30 degrees.
+
+<sub>Source: KOTOR's executable (the server's nearest-object scan). Code: `session::view_rig::classic_select`.</sub>
+
+<a id="targeting-classic-cone-behind-m"></a>**Selection Cone Origin** = **4 m** · `targeting.classic.cone_behind_m`
+
+The cone in which the game selects an object by itself starts 4 meters behind the character.
+
+<sub>Source: KOTOR's executable (the server's nearest-object scan). Code: `session::view_rig::classic_select`.</sub>
+
+<a id="targeting-classic-menu-lift"></a>**Name Block Height** = **1.75 m** · `targeting.classic.menu_lift`
+
+The block with a character's name and actions floats over a point 1.75 meters above the character's soles.
+
+<sub>Source: KOTOR's executable (a creature's menu point). Code: `session::view_rig::creature_menu_point`.</sub>
+
+<a id="targeting-classic-tall-lift"></a>**Name Block Height for Tall Characters** = **2 m** · `targeting.classic.tall_lift`
+
+For Zaalbar and HK-47, the block with the name floats over a point 2 meters above the character's soles.
+
+<sub>Source: KOTOR's executable (a creature's menu point, which names the tags zaalbar and hk47). Code: `session::view_rig::creature_menu_point`.</sub>
+
+<a id="targeting-classic-head-reach"></a>**Cursor Reach** = **×0.1** · `targeting.classic.head_reach`
+
+When the cursor is over no object, the object whose head is nearest the cursor on the screen is highlighted. The head must be within 0.1 times the screen's diagonal of the cursor, and the object must be within its selection range (30 meters for hostile creatures and hostile placeables, or 30 meters in KOTOR 1 and 10 meters in KOTOR 2 for other objects).
+
+<sub>Source: KOTOR's executable (each object's cursor reach is 10% of the screen's width and height). Code: `session::view_rig::nearest_head`.</sub>
 
 ### <a id="targeting-transition"></a>Area Transitions
 
@@ -14488,7 +14721,7 @@ same answer that the rest of the game uses.
 
 Checks that scripts make follow the same rules as combat. When no character
 uses the power, for example when the source is a mine, an object or an
-area, the Force power DC is 10.
+area, the Force power DC is 14.
 
 The DC of a character's Force power is 5, plus the character's level, plus
 the character's Wisdom and Charisma modifiers, plus the bonus from Force
@@ -14499,11 +14732,11 @@ fear, mind effects, poison or paralysis is not affected by those effects.
 Damage that a script deals is still reduced by the target's damage
 resistance.
 
-<a id="scripts-answers-no-caster-dc"></a>**Base Force Power DC** = **10** · `scripts.answers.no_caster_dc`
+<a id="scripts-answers-no-caster-dc"></a>**Base Force Power DC** = **14** · `scripts.answers.no_caster_dc`
 
-Mines, objects and areas use a Force power DC of 10.
+Mines, objects and areas use a Force power DC of 14.
 
-<sub>Source: ours: the d20 base DC. Code: `sim::script::engine::Engine::call (GetSpellSaveDC)`.</sub>
+<sub>Source: K1's and TSL's executables (`ExecuteCommandGetSpellSaveDC`). Code: `sim::script::engine::Engine::call (GetSpellSaveDC)`.</sub>
 
 <a id="scripts-answers-reflex-divisor"></a>**Reflex Save for Half** = **2** · `scripts.answers.reflex_divisor`
 

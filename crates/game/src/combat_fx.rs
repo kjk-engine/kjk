@@ -364,6 +364,10 @@ struct Drawn {
     impacts: Vec<Spawned>,
     /// Each character's next event number, as far as the view has seen.
     seen: BTreeMap<SimId, u16>,
+    /// The Classic mode's ranged exchanges' bolts whose sounds were asked
+    /// for: the exchange, the bolt's place among the round's shots, and
+    /// whether it is the impact sound (true) or the shot sound (false).
+    seen_exchanges: BTreeSet<(u32, u8, bool)>,
     /// The scene swap the view was built for.
     generation: u32,
     /// The hits played: a blaster's, a blade's.
@@ -523,6 +527,7 @@ fn spawn(
         shaders,
         impacts: Vec::new(),
         seen: BTreeMap::new(),
+        seen_exchanges: BTreeSet::new(),
         generation: 0,
         hits: [0; 2],
         contacts: Tally::default(),
@@ -1015,9 +1020,155 @@ fn draw(
             }
         }
     }
+    // Classic KOTOR RTwP ranged exchanges (`BlasterFire` / `BlasterDeflect`):
+    // render authentic KOTOR blaster bolts, muzzle flashes, and BBD deflection
+    // bolts synced to each exchange's deterministic `hit_ms`.
+    // The exchanges' shots that left their guns this frame. They are
+    // flashed once the effects below no longer borrow `drawn`.
+    let mut exchange_shots: Vec<Shot> = Vec::new();
+    drawn.seen_exchanges.retain(|(id, ..)| {
+        current
+            .combat_exchanges
+            .iter()
+            .any(|ex| ex.exchange_id == *id)
+    });
+    for ex in &current.combat_exchanges {
+        if !matches!(
+            ex.kind,
+            sim::CombatExchangeKind::BlasterFire | sim::CombatExchangeKind::BlasterDeflect
+        ) {
+            continue;
+        }
+        let Some(att) = current.entities.iter().find(|e| e.id == ex.attacker) else {
+            continue;
+        };
+        let Some(def_id) = ex.defender else {
+            continue;
+        };
+        let Some(def) = current.entities.iter().find(|e| e.id == def_id) else {
+            continue;
+        };
+        let from_u = gun_muzzle(&guns, &places, (ex.attacker, 0))
+            .unwrap_or_else(|| Vec3::from_array(att.position) / UNIT + Vec3::new(0.0, 0.0, 42.0));
+        let to_u = Vec3::from_array(def.position) / UNIT + Vec3::new(0.0, 0.0, 42.0);
+        let delta = to_u - from_u;
+        let dist_u = delta.length();
+        if dist_u < 1.0 {
+            continue;
+        }
+        let dist_m = dist_u * UNIT;
+        let flight_ms = (dist_m / 36.0 * 1000.0).clamp(60.0, 450.0);
+        let main_weapon = att.sheet.map(|s| s.main_weapon());
+        let model_and_tint = main_weapon
+            .as_ref()
+            .and_then(|w| bolt_model(kotor, w, false))
+            .or_else(|| {
+                let ammo = kotor?.ammo(12)?;
+                let model = ammo.models[0].clone()?;
+                Some((model, Vec3::new(1.0, 0.25, 0.15)))
+            });
+        let Some((model, tint)) = model_and_tint else {
+            continue;
+        };
+        let base_item = main_weapon.map_or(12, |w| w.base_item);
+        let blaster = main_weapon
+            .and_then(|w| match w.delivery {
+                Delivery::Blaster(b) => Some(b),
+                _ => None,
+            })
+            .unwrap_or(sim::combat::sheet::Blaster::Pistol);
+        // The swing's shots (`weapondischarge.2da`), by the shooter's body:
+        // a droid's own row first, then the row every body shares.
+        let look = att
+            .fighter
+            .map_or(sim::combat::Look::default(), |fighter| fighter.look);
+        let appearance = sim::script::body_row(look, met.1.of_entity(att), None);
+        let shots = (swap.level.scripts()).and_then(|lib| lib.discharge(appearance, ex.swing_row));
+        let quiet_carrier = carrier_heard_elsewhere(ex);
+        let mut carrier = None;
+        for bolt in exchange_bolts(ex, shots.as_ref(), flight_ms) {
+            let shot = Shot {
+                by: ex.attacker,
+                hand: 0,
+                base_item,
+                blaster,
+                special: None,
+                ms: f64::from(bolt.fired),
+                muzzle: from_u,
+                forward: delta / dist_u,
+            };
+            // Each shot's muzzle flash and shot sound, once, as it leaves.
+            if now >= bolt.fired
+                && drawn
+                    .seen_exchanges
+                    .insert((ex.exchange_id, bolt.index, false))
+            {
+                exchange_shots.push(shot);
+            }
+            // The bolt from the shooter's muzzle to the target's chest.
+            if now >= bolt.fired && now <= bolt.until {
+                let travel_ms = bolt.until - bolt.fired;
+                let path = Path {
+                    base: from_u,
+                    velocity: delta / (travel_ms / 1000.0),
+                    fired: bolt.fired,
+                    until: bolt.until,
+                    launch: Vec3::ZERO,
+                    converge: CONVERGE,
+                };
+                let shot_key = u64::from(ex.exchange_id) << 8 | u64::from(bolt.index);
+                let key = (0x8000_0000 | ex.attacker.0, shot_key);
+                if let Some(shown) = path.shown(key, (model.clone(), tint), now) {
+                    blasters.bolts.push(shown);
+                    bolts += 1;
+                }
+            }
+            // Its impact sound, once, where its flight ends.
+            if now >= bolt.until
+                && drawn
+                    .seen_exchanges
+                    .insert((ex.exchange_id, bolt.index, true))
+                && let Some(cue) = bolt_end_cue(&bolt, quiet_carrier, base_item, to_u, kotor)
+            {
+                cues.push(cue);
+            }
+            if bolt.carries {
+                carrier = Some(bolt);
+            }
+        }
+        // A deflected bolt goes back from the target's lightsaber toward the
+        // shooter as the bolt that carries the blow arrives.
+        let Some(carrier) = carrier else {
+            continue;
+        };
+        let (hit_ms, travel_ms) = (carrier.until, carrier.until - carrier.fired);
+        if ex.kind == sim::CombatExchangeKind::BlasterDeflect
+            && now >= hit_ms
+            && now <= hit_ms + travel_ms
+        {
+            let back = from_u - to_u;
+            let velocity = back / (travel_ms / 1000.0);
+            let path = Path {
+                base: to_u,
+                velocity,
+                fired: hit_ms,
+                until: hit_ms + travel_ms,
+                launch: Vec3::ZERO,
+                converge: CONVERGE,
+            };
+            let key = (0xC000_0000 | ex.attacker.0, u64::from(ex.exchange_id));
+            if let Some(shown) = path.shown(key, (model, tint), now) {
+                blasters.bolts.push(shown);
+                bolts += 1;
+            }
+        }
+    }
     for spawned in drawn.impacts.iter().filter(|spawned| spawned.alive(now)) {
         let mut rng = seed(spawned.seed as u32, (now / FRAME_MS) as u32);
         add(spawned, &mut rng, now);
+    }
+    for shot in exchange_shots {
+        flash(drawn, &shot, shot.ms as f32, 1, (cues, kotor));
     }
     // The marks: their start colour and alpha, fading once pushed out.
     drawn
@@ -1303,21 +1454,220 @@ fn flash(
     whose: usize,
     (cues, kotor): (&mut Vec<Cue>, Option<&WeaponSounds>),
 ) {
-    let power = matches!(shot.special, Some(Special::PowerBlast(_)));
-    if let Some(sound) = kotor.and_then(|kotor| kotor.shot(shot.base_item, power)) {
-        let mut rng = seed(shot.by.0, start.to_bits());
-        cues.push(Cue {
-            entity: Some(shot.by),
-            channel: audio::Channel::Weapon,
-            follows: true,
-            rate: f64::from(rng.range(FIRE_RATE.0, FIRE_RATE.1)),
-            gain: FIRE_GAIN * rng.range(FIRE_SHARE.0, FIRE_SHARE.1),
-            ..Cue::at(sound, shot.muzzle, start)
-        });
-    }
+    cues.extend(shot_cue(shot, start, kotor));
     drawn.flashing.push((*shot, start));
     drawn.fired.push((*shot, start));
     drawn.flashes[whose] += 1;
+}
+
+/// The shot sound of `shot` at `start` (the view's ms), on the weapon
+/// channel: its ammunition's `shotsound0`, or `shotsound1` for a Power
+/// Blast. Each shot is a little higher or lower and louder or softer than
+/// the last (`FIRE_GAIN`, `FIRE_RATE`, `FIRE_SHARE`).
+fn shot_cue(shot: &Shot, start: f32, kotor: Option<&WeaponSounds>) -> Option<Cue> {
+    let power = matches!(shot.special, Some(Special::PowerBlast(_)));
+    let sound = kotor?.shot(shot.base_item, power)?;
+    let mut rng = seed(shot.by.0, start.to_bits());
+    Some(Cue {
+        entity: Some(shot.by),
+        channel: audio::Channel::Weapon,
+        follows: true,
+        rate: f64::from(rng.range(FIRE_RATE.0, FIRE_RATE.1)),
+        gain: FIRE_GAIN * rng.range(FIRE_SHARE.0, FIRE_SHARE.1),
+        ..Cue::at(sound, shot.muzzle, start)
+    })
+}
+
+/// One bolt of a Classic mode exchange (`exchange_bolts`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ExchangeBolt {
+    /// Its place among the round's shots, counted from 0.
+    index: u8,
+    /// When it leaves the gun (the view's ms).
+    fired: f32,
+    /// When its flight ends (the view's ms).
+    until: f32,
+    /// Whether it carries the round's blow. The last shot carries it.
+    carries: bool,
+}
+
+/// The bolts of the Classic mode's exchange `ex`, each flying for
+/// `flight_ms`.
+///
+/// KOTOR fires one bolt for each shot in the swing's row of
+/// `weapondischarge.2da` (`shots`). Each bolt leaves the gun at its shot's
+/// time after the clip begins, and each plays its own shot sound then. A
+/// round of `b7a1` fires three bolts. In kjk the last shot carries the
+/// round's blow.
+///
+/// A swing that has no row in the table fires one bolt, timed to arrive as
+/// the blow lands (`hit_ms`). Every flight ends by the time the exchange
+/// ends, because the view draws an exchange's bolts only while the snapshot
+/// still has the exchange.
+fn exchange_bolts(
+    ex: &sim::CombatExchange,
+    shots: Option<&sim::script::effects::Discharge>,
+    flight_ms: f32,
+) -> Vec<ExchangeBolt> {
+    let start = ex.start_ms as f32;
+    let hit = start + f32::from(ex.hit_ms);
+    let end = start + f32::from(ex.duration_ms.max(1));
+    let times = shots.map_or(&[][..], |shots| shots.times());
+    let Some(last) = times.len().checked_sub(1) else {
+        let fired = (hit - flight_ms).max(start);
+        let until = hit.max(fired + 1.0);
+        let carries = true;
+        return vec![ExchangeBolt {
+            index: 0,
+            fired,
+            until,
+            carries,
+        }];
+    };
+    (times.iter().enumerate())
+        .map(|(index, &at)| {
+            let fired = start + f32::from(at);
+            ExchangeBolt {
+                index: index as u8,
+                fired,
+                until: (fired + flight_ms).min(end).max(fired + 1.0),
+                carries: index == last,
+            }
+        })
+        .collect()
+}
+
+/// Whether the impact sound of the bolt that carries exchange `ex`'s blow
+/// is played by another path. A hit's impact sound plays at the struck body
+/// when the hit reaches the snapshot (`hits`). A deflected bolt plays the
+/// parry sound instead (`block`).
+fn carrier_heard_elsewhere(ex: &sim::CombatExchange) -> bool {
+    let hurt = ex.flags & mod_abi::sim_v7::exchange_flags::ANSWER_HURT != 0;
+    hurt || ex.kind == sim::CombatExchangeKind::BlasterDeflect
+}
+
+/// The impact sound of an exchange's `bolt` where its flight ends (`at`),
+/// as KOTOR plays one for every bolt, a miss's too. It is the ammunition's
+/// `impactsound0` for a weapon of `base_item`. There is none for the bolt
+/// that carries the blow when another path plays that bolt's sound
+/// (`quiet_carrier`).
+fn bolt_end_cue(
+    bolt: &ExchangeBolt,
+    quiet_carrier: bool,
+    base_item: u16,
+    at: Vec3,
+    kotor: Option<&WeaponSounds>,
+) -> Option<Cue> {
+    if bolt.carries && quiet_carrier {
+        return None;
+    }
+    let sound = kotor?.bolt_hit(base_item, false)?;
+    Some(Cue::at(sound, at, bolt.until))
+}
+
+/// The Classic mode's blaster exchange probes (`PARITY-FIXES.md`, R20). A
+/// Sith soldier fires a round of `b7a1` at the player with a blaster whose
+/// shot sound is `cb_sh_blast1`.
+/// - Each of the clip's three shots asks for `cb_sh_blast1` on the weapon
+///   channel at its time after the clip begins.
+/// - A missed round asks for the impact sound `cb_ht_blastleth1` where each
+///   of its three bolts ends. A hit round asks for it for the first two
+///   bolts only, because the struck body plays the third.
+/// - A swing with no discharge row fires one bolt that arrives as the blow
+///   lands.
+#[cfg(feature = "probes")]
+pub fn exchange_shot_probes() -> sim::probe::Checks {
+    use sim::probe::check;
+    use sim::script::effects::Discharge;
+    const BASE_ITEM: u16 = 77;
+    const START_MS: u64 = 10_000;
+    const SHOTS_MS: [u16; 3] = [176, 616, 1176];
+    const FLIGHT_MS: f32 = 200.0;
+    let kotor = WeaponSounds::one_blaster(BASE_ITEM, "cb_sh_blast1", "cb_ht_blastleth1");
+    let exchange = |flags: u16| sim::CombatExchange {
+        exchange_id: 6,
+        kind: sim::CombatExchangeKind::BlasterFire,
+        attacker: SimId(2),
+        defender: Some(SimId(1)),
+        swing_row: 0,
+        answer_row: 0,
+        attacker_grip: sim::WeaponGripStyle::SinglePistol,
+        defender_grip: sim::WeaponGripStyle::SingleMelee,
+        start_tick: 0,
+        start_ms: START_MS,
+        hit_ms: 1176,
+        duration_ms: 1500,
+        flags,
+        bolt_style: 0,
+        bolt_color: 0,
+    };
+    let shots = Discharge::new(&SHOTS_MS);
+    let shot_at = |ms: f32| Shot {
+        by: SimId(2),
+        hand: 0,
+        base_item: BASE_ITEM,
+        blaster: sim::combat::sheet::Blaster::Pistol,
+        special: None,
+        ms: f64::from(ms),
+        muzzle: Vec3::ZERO,
+        forward: Vec3::X,
+    };
+    let miss = exchange(0);
+    let bolts = exchange_bolts(&miss, Some(&shots), FLIGHT_MS);
+    let sounds: Vec<(String, f32, bool)> = (bolts.iter())
+        .filter_map(|bolt| shot_cue(&shot_at(bolt.fired), bolt.fired, Some(&kotor)))
+        .map(|cue| (cue.name, cue.ms, cue.channel == audio::Channel::Weapon))
+        .collect();
+    let wanted: Vec<(String, f32, bool)> = (SHOTS_MS.iter())
+        .map(|&at| {
+            (
+                "k1/cb_sh_blast1".to_string(),
+                (START_MS + u64::from(at)) as f32,
+                true,
+            )
+        })
+        .collect();
+    let impacts = |ex: &sim::CombatExchange| -> Vec<f32> {
+        let quiet = carrier_heard_elsewhere(ex);
+        (bolts.iter())
+            .filter_map(|bolt| bolt_end_cue(bolt, quiet, BASE_ITEM, Vec3::ZERO, Some(&kotor)))
+            .filter(|cue| cue.name == "k1/cb_ht_blastleth1")
+            .map(|cue| cue.ms)
+            .collect()
+    };
+    let missed = impacts(&miss);
+    let hurt = impacts(&exchange(mod_abi::sim_v7::exchange_flags::ANSWER_HURT));
+    let ends: Vec<f32> = bolts.iter().map(|bolt| bolt.until).collect();
+    let single = exchange_bolts(&miss, None, FLIGHT_MS);
+    let lands = (START_MS + 1176) as f32;
+    let one_bolt = matches!(single.as_slice(), [bolt] if bolt.until == lands && bolt.fired == lands - FLIGHT_MS);
+    vec![
+        (
+            "each discharge shot sounds",
+            check(
+                sounds == wanted,
+                format!("asked for {sounds:?}, wanted {wanted:?}"),
+            ),
+        ),
+        (
+            "a miss sounds where each bolt ends",
+            check(
+                missed == ends,
+                format!("impacts at {missed:?}, bolts end at {ends:?}"),
+            ),
+        ),
+        (
+            "a hit's last bolt sounds at the body",
+            check(
+                hurt == ends[..2],
+                format!("impacts at {hurt:?}, bolts end at {ends:?}"),
+            ),
+        ),
+        (
+            "no discharge row fires one bolt",
+            check(one_bolt, format!("{single:?}")),
+        ),
+    ]
 }
 
 /// The muzzle flashes whose moment came, asked of `blaster_view` from this

@@ -776,6 +776,28 @@ impl Sabers {
     /// and their textures; a hilt that does not load is said in `notes`
     /// and left KOTOR's. `[base, all]`: a hilt JA has is read from JA's
     /// own files, any other from a mod folder's too (Movie Duels').
+    /// The sabers of a session without Jedi Academy
+    /// (`session::odyssey_anim::JaAssets::StandIn`), as a `.sab` file that
+    /// leaves everything unsaid reads: the single saber has one blade, the
+    /// staff two, each 32 units long with a radius of 3, along the hilt's
+    /// axis. No JA hilt replaces a KOTOR hilt.
+    pub fn stand_in() -> Sabers {
+        let blade = |up: f32| ([0.0; 3], [0.0, 0.0, up]);
+        Sabers {
+            single: JaSaber {
+                lengths: vec![32.0],
+                radius: 3.0,
+                ends: vec![blade(1.0)],
+            },
+            staff: JaSaber {
+                lengths: vec![32.0, 32.0],
+                radius: 3.0,
+                ends: vec![blade(1.0), blade(-1.0)],
+            },
+            hilts: BTreeMap::new(),
+        }
+    }
+
     pub fn with_hilts(
         mut self,
         [base, all]: [&Files; 2],

@@ -262,6 +262,161 @@ fn tsl_power_chart(discovery: &vfs::Discovery) -> Result<String, String> {
     )
 }
 
+/// The feats that a K1 level-1 soldier knows, by `feat.2da` row. The soldier
+/// knows Armour Proficiency Light, Medium and Heavy (rows 4 to 6), Power
+/// Attack (28), Power Blast (29), and Weapon Proficiency Blaster (39),
+/// Blaster Rifle (40), Heavy Weapons (42) and Melee Weapons (44).
+const K1_SOLDIER_FEATS: [u16; 9] = [4, 5, 6, 28, 29, 39, 40, 42, 44];
+
+/// Feats that `feat.2da` does not grant a K1 soldier, which the developer
+/// soldier knows: Lightsaber Proficiency (row 43) and Jedi Defense (55).
+const NOT_K1_SOLDIER_FEATS: [u16; 2] = [43, 55];
+
+/// R10 in `PARITY-FIXES.md`, the starting character of a Classic run.
+///
+/// A Classic run without `--made` plays K1's own level-1 soldier, made by
+/// quick creation, only when it asks for the plain soldier on a module stage
+/// and sets nothing on the sheet by hand. Made on the Endar Spire, the
+/// soldier knows every feat that `feat.2da` grants a level-1 soldier. It
+/// knows neither Lightsaber Proficiency nor Jedi Defense, and the party
+/// has no item, neither on the soldier nor in the party's inventory. The
+/// second check is skipped when K1 is not installed.
+pub fn classic_start_probes() -> Checks {
+    use crate::cli_play::classic_start;
+    // (Classic, arena stage, class, a sheet change by hand) of a K1 run, and
+    // whether quick creation makes the character.
+    let choices = [
+        ((true, false, "soldier", false), true),
+        ((false, false, "soldier", false), false),
+        ((true, true, "soldier", false), false),
+        ((true, false, "jedi", false), false),
+        ((true, false, "soldier:1", false), false),
+        ((true, false, "soldier", true), false),
+    ];
+    let wrong: Vec<_> = choices
+        .iter()
+        .filter(|((classic, arena, class, by_hand), made)| {
+            classic_start(*classic, true, *arena, class, *by_hand).is_some() != *made
+        })
+        .map(|(choice, _)| choice)
+        .collect();
+    let mut checks: Checks = vec![(
+        "classic: only the plain soldier on a module stage is made by quick creation",
+        check(
+            wrong.is_empty(),
+            format!("{} choices, wrong {wrong:?}", choices.len()),
+        ),
+    )];
+    let discovery = crate::discover();
+    if discovery.get(Game::Kotor1).is_some() {
+        let anims = Arc::new(sim::motion::AnimTable::stand_in());
+        checks.push((
+            "classic: K1's level-1 soldier starts the Endar Spire",
+            Installer::new(&discovery, Game::Kotor1, anims).and_then(|installer| {
+                classic_soldier(&installer, classic_start(true, true, false, "soldier", false))
+            }),
+        ));
+    }
+    checks
+}
+
+/// Finding 1 of the real-time regression review. Only a K1 run that starts
+/// in the Classic mode plays K1's level-1 soldier.
+///
+/// A TSL run that starts in the Classic mode keeps TSL's normal start. A run
+/// whose profile has the Classic mode, while the Combat Mode option chooses
+/// the real-time mode, keeps the normal start too. The Combat Mode option
+/// chooses the Classic mode when it names that mode, or when it names no
+/// mode and Jedi Academy is not installed.
+pub fn classic_start_mode_probes() -> Checks {
+    use crate::cli_play::{classic_chosen, classic_start};
+    use ui::screens::combat_options::COMBAT_MODE_KEY;
+    const MODE: &str = "kjk.kotor.classic_rtwp";
+    let tsl = classic_start(true, false, false, "soldier", false);
+    let combat = |ja_missing| ui::vm::CombatOptionsView {
+        ja_missing,
+        modes: vec![ui::vm::CombatModeView {
+            mod_id: MODE.into(),
+            title: "Classic".into(),
+        }],
+        mod_settings: Vec::new(),
+    };
+    let set = |value: Option<&str>| {
+        value
+            .map(|value| (COMBAT_MODE_KEY.to_string(), value.to_string()))
+            .into_iter()
+            .collect()
+    };
+    // The Combat Mode setting, whether Jedi Academy is missing, and whether
+    // the session starts in the Classic mode.
+    let options = [
+        (Some(MODE), false, true),
+        (Some("ja"), false, false),
+        (Some("advanced"), false, false),
+        (None, false, false),
+        (None, true, true),
+    ];
+    let wrong: Vec<_> = options
+        .iter()
+        .filter(|(value, ja_missing, classic)| {
+            classic_chosen(set(*value), combat(*ja_missing), MODE) != *classic
+        })
+        .collect();
+    vec![
+        (
+            "classic: a TSL run in the Classic mode keeps TSL's start",
+            check(tsl.is_none(), format!("TSL's start made {tsl:?}")),
+        ),
+        (
+            "classic: the soldier is made only when the Combat Mode option chooses the Classic mode",
+            check(
+                wrong.is_empty(),
+                format!("{} options, wrong {wrong:?}", options.len()),
+            ),
+        ),
+    ]
+}
+
+/// The Classic run's starting soldier `made` on the Endar Spire, checked
+/// against the feats K1 grants a level-1 soldier.
+fn classic_soldier(
+    installer: &Installer,
+    made: Option<(u8, String, String)>,
+) -> Result<String, String> {
+    let run = Run {
+        made: Some(made.ok_or("the plain soldier is not made")?),
+        ..Run::default()
+    };
+    let mut played = play(installer, "end_m01aa", &run)?;
+    let snapshot = played.world.snapshot();
+    let me = snapshot.own(sim::Seat(0)).ok_or("no player")?;
+    let sheet = me.sheet.ok_or("no sheet")?;
+    let missing: Vec<u16> = K1_SOLDIER_FEATS
+        .into_iter()
+        .filter(|feat| !sheet.feats.has(*feat))
+        .collect();
+    let extra: Vec<u16> = NOT_K1_SOLDIER_FEATS
+        .into_iter()
+        .filter(|feat| sheet.feats.has(*feat))
+        .collect();
+    let items = snapshot
+        .goods
+        .items
+        .iter()
+        .filter(|(_, item)| item.holder == me.id.0 || item.holder == sim::inventory::PARTY)
+        .count();
+    let held = sheet.weapons.iter().flatten().count();
+    check(
+        sheet.level == 1 && missing.is_empty() && extra.is_empty() && items == 0 && held == 0,
+        format!(
+            "level {}, abilities {:?}, hp {}, feats missing {missing:?}, feats it should not know \
+             {extra:?}, {items} items on the soldier or in the party's inventory, {held} weapons \
+             in hand",
+            sheet.level, sheet.abilities, sheet.max_hp
+        ),
+    )
+}
+
 /// Quick creation of `class` of `portrait` in `module`, checked against the
 /// install's tables.
 fn made(installer: &Installer, module: &str, (class, portrait): (u8, &str)) -> Result<String, String> {

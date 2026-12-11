@@ -78,7 +78,9 @@ the approved test `feats` checks them.
   neither down; the hands of the last shot ride in `Shooting::hands`.
 - **Dueling**, Improved, Master: +1, +2, +3 to hit and to defence with one
   one-handed weapon (`weaponwield` 1, 2, 4) and nothing in the left hand,
-  melee or ranged (beside the saber clash offence).
+  melee or ranged (beside the saber clash offence). In KOTOR 1 the stun
+  baton (`weaponwield` 1) does not count. Only a weapon of `weaponwield` 2
+  or 4 does.
 - **Saves**: Conditioning, Improved, Master +1, +2, +3 to every save
   (`Sheet::save`, which scripts' saves, powers, grenades and the character
   sheet read); Uncanny Dodge 1, 2 +2, +4 against grenades.
