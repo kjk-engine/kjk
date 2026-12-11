@@ -1,7 +1,7 @@
-//! Navigation links panel (jumps and drops between walkable islands).
+//! Navigation links panel (jumps and drops between walkable floors).
 //!
-//! Note for M3 (after Phase 5 rebase): wire `collision::jumps::link_lands`
-//! here to display minimum running speed warnings (> 4.0 m/s, decision D6).
+//! Each jump link displays its lowest required running speed and warns when
+//! that speed exceeds KOTOR's normal 4.0 m/s running speed (decision D6).
 
 #![allow(clippy::too_many_arguments)]
 use bevy_egui::egui;
@@ -11,8 +11,8 @@ use crate::state::EditorState;
 use crate::ui::UiState;
 
 /// The links between floors, under the navigation mesh's facts while it
-/// is shown: each link, whether a walker crosses it, and why not; a jump or
-/// a drop added by two clicks on the floor.
+/// is shown: each link, its minimum running speed, whether a walker crosses
+/// it, and why not; a jump or a drop added by two clicks on the floor.
 pub(crate) fn nav_links(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
     use studio_core::LinkKind;
     if !state.show_nav {
@@ -22,7 +22,7 @@ pub(crate) fn nav_links(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &m
     ui.label(egui::RichText::new("Nav links").strong());
     ui.label(
         egui::RichText::new(
-            "Connect disconnected floors with jump (two-way) or drop (one-way down) links.",
+            "Connect floors with jump (two-way when both directions land) or drop (one-way down) links.",
         )
         .small(),
     );
@@ -39,8 +39,21 @@ pub(crate) fn nav_links(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &m
             let rise = link.to[2] - link.from[2];
             ui.label(format!("{} {kind}, {rise:+.1} m", at + 1));
             match checks.as_ref().and_then(|checks| checks.get(at)) {
-                Some(Ok(())) => {
-                    ui.colored_label(crate::theme::OK, "Valid");
+                Some(Ok(info)) => {
+                    if let Some(warn) = &info.speed_warning {
+                        ui.colored_label(
+                            crate::theme::WARN,
+                            format!("min {:.1} m/s", info.min_speed_mps),
+                        )
+                        .on_hover_text(warn);
+                    } else if link.kind == LinkKind::Jump {
+                        ui.colored_label(
+                            crate::theme::OK,
+                            format!("Valid (min {:.1} m/s)", info.min_speed_mps),
+                        );
+                    } else {
+                        ui.colored_label(crate::theme::OK, "Valid");
+                    }
                 }
                 Some(Err(why)) => {
                     ui.colored_label(crate::theme::ERROR, "Blocked")
@@ -52,8 +65,16 @@ pub(crate) fn nav_links(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                 remove = Some(at);
             }
         });
-        if let Some(Err(why)) = checks.as_ref().and_then(|checks| checks.get(at)) {
-            ui.label(egui::RichText::new(why).small());
+        match checks.as_ref().and_then(|checks| checks.get(at)) {
+            Some(Ok(info)) => {
+                if let Some(warn) = &info.speed_warning {
+                    ui.label(egui::RichText::new(warn).small().color(crate::theme::WARN));
+                }
+            }
+            Some(Err(why)) => {
+                ui.label(egui::RichText::new(why).small());
+            }
+            None => {}
         }
     }
     if let Some(at) = remove {

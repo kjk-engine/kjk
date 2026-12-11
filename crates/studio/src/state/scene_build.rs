@@ -754,10 +754,8 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
         textures.extend(NAV_ISLANDS);
         textures.extend([NAV_COVERED, NAV_HELD]);
         let boxes = state.editor.project.area_file.boxes.clone();
+        let links = state.editor.project.area_file.links.clone();
         let entry = state.editor.project.map.as_ref().map(|map| map.entry);
-        let wanted: Vec<_> = (state.editor.project.area_file.links.iter())
-            .map(|link| (link.kind, link.from, link.to))
-            .collect();
         // A new map's rooms cut from a Jedi Academy level are joined as
         // play joins them.
         let ja = (state.editor.project.map.iter())
@@ -781,30 +779,29 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
             } else {
                 nav.mark(&built.collision.level);
             }
-            // Validate nav links against the nav mesh.
-            // TODO(M3): Once M3 lands `collision::jumps::link_lands` and
-            // `NavMesh::add_links` after the Phase 5 rebase, also check jump
-            // arc clearance and warn when minimum running speed > 4.0 m/s (D6).
-            let mut checks: Vec<Result<(), String>> = Vec::with_capacity(wanted.len());
-            let mut valid_edges: Vec<(studio_core::LinkKind, u32, u32)> = Vec::new();
-            for link in &state.editor.project.area_file.links {
-                let from_island = nav
-                    .locate(link.from, 0.5, 0.5)
-                    .map(|face| nav.faces[face as usize].island);
-                let to_island = nav
-                    .locate(link.to, 0.5, 0.5)
-                    .map(|face| nav.faces[face as usize].island);
-                match (from_island, to_island) {
-                    (None, _) => checks.push(Err("start is not on walkable floor".into())),
-                    (_, None) => checks.push(Err("end is not on walkable floor".into())),
-                    (Some(a), Some(b)) => {
-                        if let Some(why) = studio_core::nav::link_problem(link) {
-                            checks.push(Err(why));
-                        } else {
-                            valid_edges.push((link.kind, a, b));
-                            checks.push(Ok(()));
+            let mut checks: Vec<Result<studio_core::nav::LinkCheck, String>> =
+                Vec::with_capacity(links.len());
+            let mut valid_edges: Vec<(u32, u32, bool)> = Vec::new();
+            for link in &links {
+                match studio_core::nav::check_link(&nav, &built.collision.level, link) {
+                    Ok(info) => {
+                        let from_island = nav
+                            .locate_profile(
+                                link.from,
+                                0.5,
+                                0.5,
+                                collision::nav::NavProfile::Walkmesh,
+                            )
+                            .map(|face| nav.faces[face as usize].island);
+                        let to_island = nav
+                            .locate_profile(link.to, 0.5, 0.5, collision::nav::NavProfile::Walkmesh)
+                            .map(|face| nav.faces[face as usize].island);
+                        if let (Some(a), Some(b)) = (from_island, to_island) {
+                            valid_edges.push((a, b, info.reverse_min_speed_mps.is_some()));
                         }
+                        checks.push(Ok(info));
                     }
+                    Err(why) => checks.push(Err(why)),
                 }
             }
             let mut sizes = vec![0usize; nav.islands];
@@ -845,14 +842,11 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
             let mut reached: std::collections::BTreeSet<u32> = main.into_iter().collect();
             loop {
                 let mut added = false;
-                for &(kind, a, b) in &valid_edges {
+                for &(a, b, two_way) in &valid_edges {
                     if reached.contains(&a) && reached.insert(b) {
                         added = true;
                     }
-                    if kind == studio_core::LinkKind::Jump
-                        && reached.contains(&b)
-                        && reached.insert(a)
-                    {
+                    if two_way && reached.contains(&b) && reached.insert(a) {
                         added = true;
                     }
                 }

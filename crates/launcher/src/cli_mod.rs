@@ -615,6 +615,11 @@ fn check_single_mod(
 
     let mut book = RuleBook::defaults();
     let mut warnings = Vec::new();
+    if level.files > 0
+        && let Err(err) = area_links_checked(&[(&manifest, mod_dir)], &mut warnings)
+    {
+        return check_error(display_path, "mod", format, &err);
+    }
 
     let (rule_files, rule_changes) = match validate_mod_rules(mod_dir, &manifest.id, &mut book) {
         Ok(res) => res,
@@ -1183,6 +1188,11 @@ fn check_profile(
         Ok(res) => res,
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    if level_files > 0
+        && let Err(err) = area_links_checked(&mods, &mut warnings)
+    {
+        return check_error(path, "profile", format, &err);
+    }
     let ja_check = match ja_assets_checked(&mods, discovery) {
         Ok(check) => check,
         Err(err) => return check_error(path, "profile", format, &err),
@@ -1717,6 +1727,55 @@ fn profile_level_files_checked(
         }
     }
     Ok((total_files, changes))
+}
+
+/// Validates navigation links in every mod's `areas/<module>.toml` against
+/// `collision::jumps::min_run_speed_mps` (decisions D6 and D22). Refuses
+/// links whose rise exceeds 1.27 m or whose minimum running speed exceeds
+/// `JA_RUN_SPEED_MPS` (6.35 m/s), and emits a warning when a jump link needs
+/// more than KOTOR's normal 4.0 m/s running speed.
+fn area_links_checked(
+    mods: &[(&ModManifest, &Path)],
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    use collision::jumps::{JA_RUN_SPEED_MPS, KOTOR_RUN_SPEED_MPS, PLAIN_JUMP, min_run_speed_mps};
+    use level_data::area::LinkKind;
+
+    for &(manifest, root) in mods {
+        let source = record::ModSource::open(root)?;
+        for (rel, text) in source.texts("areas", ".toml", false)? {
+            if !matches!(
+                level_data::LevelPath::of(&rel),
+                Some(Ok(level_data::LevelPath::Area(_)))
+            ) {
+                continue;
+            }
+            let area = level_data::AreaFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            for link in &area.links {
+                let drop = link.kind == LinkKind::Drop;
+                let min_speed =
+                    min_run_speed_mps(link.from, link.to, PLAIN_JUMP, drop).map_err(|why| {
+                        format!("mod {}: {rel}: link {:?}: {why}", manifest.id, link.name)
+                    })?;
+                if link.kind == LinkKind::Jump {
+                    if min_speed > JA_RUN_SPEED_MPS {
+                        return Err(format!(
+                            "mod {}: {rel}: jump link {:?} needs at least {min_speed:.2} m/s, which exceeds the maximum running speed of {JA_RUN_SPEED_MPS:.2} m/s",
+                            manifest.id, link.name
+                        ));
+                    }
+                    if min_speed > KOTOR_RUN_SPEED_MPS {
+                        warnings.push(format!(
+                            "mod {}: {rel}: jump link {:?} needs at least {min_speed:.2} m/s, above KOTOR's normal {KOTOR_RUN_SPEED_MPS:.1} m/s running speed",
+                            manifest.id, link.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Checks every map recipe (`maps/<module>.toml`) across `mods`:

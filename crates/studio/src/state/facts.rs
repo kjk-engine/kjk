@@ -321,8 +321,23 @@ pub(crate) fn facts_of(state: &EditorState) -> serde_json::Value {
                 "entry_off": nav.entry_off,
                 "by_links": nav.by_links,
                 "links": nav.links.iter().map(|check| match check {
-                    Ok(()) => "crossed".to_string(),
+                    Ok(info) => match &info.speed_warning {
+                        Some(warn) => format!("crossed (min {:.1} m/s; warning: {warn})", info.min_speed_mps),
+                        None => "crossed".to_string(),
+                    },
                     Err(why) => why.clone(),
+                }).collect::<Vec<_>>(),
+                "link_checks": nav.links.iter().map(|check| match check {
+                    Ok(info) => serde_json::json!({
+                        "ok": true,
+                        "min_speed_mps": (info.min_speed_mps * 100.0).round() / 100.0,
+                        "reverse_min_speed_mps": info.reverse_min_speed_mps.map(|s| (s * 100.0).round() / 100.0),
+                        "warning": info.speed_warning,
+                    }),
+                    Err(why) => serde_json::json!({
+                        "ok": false,
+                        "error": why,
+                    }),
                 }).collect::<Vec<_>>(),
             })),
             "prop_models": state.prop_models.iter().map(|(path, read)| match read {

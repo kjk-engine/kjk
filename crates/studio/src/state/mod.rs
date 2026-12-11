@@ -171,9 +171,9 @@ pub(crate) struct NavFacts {
     /// Whether a new map's entry stands on no face of the mesh (routes are
     /// then counted from the largest island).
     pub(crate) entry_off: bool,
-    /// Each link between floors (`KjkArea::links`), in order: whether the
-    /// mesh takes it and a plain jump or a drop crosses it, else why not.
-    pub(crate) links: Vec<Result<(), String>>,
+    /// Each link between floors (`AreaFile::links`), in order: validation
+    /// details (minimum running speed and D6 speed warning), else why blocked.
+    pub(crate) links: Vec<Result<studio_core::nav::LinkCheck, String>>,
     /// Faces of other islands that the links lead to from the one routes
     /// are counted from.
     pub(crate) by_links: usize,

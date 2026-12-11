@@ -410,7 +410,8 @@ pub(crate) fn outline_in_view(
     let checks = state.nav_facts.as_ref().map(|nav| nav.links.clone());
     for (at, link) in state.editor.project.area_file.links.iter().enumerate() {
         let tint = match checks.as_ref().and_then(|checks| checks.get(at)) {
-            Some(Ok(())) => egui::Color32::from_rgb(120, 220, 120),
+            Some(Ok(info)) if info.speed_warning.is_some() => crate::theme::WARN,
+            Some(Ok(_)) => egui::Color32::from_rgb(120, 220, 120),
             Some(Err(_)) => egui::Color32::from_rgb(235, 110, 90),
             None => egui::Color32::from_rgb(230, 210, 120),
         };
