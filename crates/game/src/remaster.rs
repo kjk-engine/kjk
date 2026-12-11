@@ -314,12 +314,20 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         height_occlusion: switch(table, "height_occlusion", "KJK_HEIGHT_OCCLUSION")
             .unwrap_or(0.0)
             .clamp(0.0, 1.0),
-        height_occlusion_radius: tuned(table, "height_occlusion_radius", "KJK_HEIGHT_OCCLUSION_RADIUS")
-            .unwrap_or(0.08)
-            .clamp(0.005, 1.0),
-        height_occlusion_specular: tuned(table, "height_occlusion_specular", "KJK_HEIGHT_OCCLUSION_SPECULAR")
-            .unwrap_or(1.0)
-            .clamp(0.0, 1.0),
+        height_occlusion_radius: tuned(
+            table,
+            "height_occlusion_radius",
+            "KJK_HEIGHT_OCCLUSION_RADIUS",
+        )
+        .unwrap_or(0.3)
+        .clamp(0.005, 1.0),
+        height_occlusion_specular: tuned(
+            table,
+            "height_occlusion_specular",
+            "KJK_HEIGHT_OCCLUSION_SPECULAR",
+        )
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0),
         height_lamp_shadows: switch(table, "height_lamp_shadows", "KJK_HEIGHT_LAMP_SHADOWS")
             .unwrap_or(0.0)
             .clamp(0.0, 1.0),

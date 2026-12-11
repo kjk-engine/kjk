@@ -3099,7 +3099,17 @@ impl<'t> Spawner<'t> {
                             look.paint,
                         )
                     } else {
-                        (None, 0.0, None, Vec4::ZERO, Vec4::ZERO, 0.0, 0.0, 0.0, Vec4::ZERO)
+                        (
+                            None,
+                            0.0,
+                            None,
+                            Vec4::ZERO,
+                            Vec4::ZERO,
+                            0.0,
+                            0.0,
+                            0.0,
+                            Vec4::ZERO,
+                        )
                     };
                     let wet = match self.remaster {
                         Some(ref look)
