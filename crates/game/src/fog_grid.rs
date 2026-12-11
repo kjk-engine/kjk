@@ -1,0 +1,878 @@
+//! The fog grid (`fog_grid.wesl`): the light that the area's lamps put in the
+//! air, held in a grid of cells over the view.
+//!
+//! The view is cut into `GRID_X` by `GRID_Y` columns, and each column into
+//! `GRID_Z` slices that grow longer with distance, up to `far` metres. Every
+//! frame three steps run:
+//!
+//! 1. `inject` finds, for each block of 5 by 5 by 4 cells, the lights whose
+//!    reach touches it, then gives each cell the light those lamps scatter
+//!    toward the camera. It blends the result with the previous frame's grid,
+//!    moved to where the camera is now, so the grid stays smooth.
+//! 2. `integrate` sums the cells along each column, front to back, and dims
+//!    what lies far behind by the fog's own density.
+//! 3. `composite` adds, to each pixel, the sum up to the pixel's depth.
+//!
+//! The cost depends on the grid's size and on how many lights reach each
+//! block, not on how many lights the area has.
+//!
+//! It replaces the local lights of the volumetrics pass (`volumetrics.rs`),
+//! which keeps drawing the sun's shafts. `KJK_FOG_GRID` chooses: `on` runs it
+//! in every area, `off` keeps the old pass everywhere, and `auto` (the default)
+//! runs it in areas whose look file has a `[fog_grid]` table.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use bevy::asset::{load_internal_asset, uuid_handle};
+use bevy::camera::{MainPassResolutionOverride, Viewport};
+use bevy::core_pipeline::prepass::ViewPrepassTextures;
+use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
+use bevy::diagnostic::FrameCount;
+use bevy::prelude::*;
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::render_resource::binding_types::{
+    sampler, storage_buffer_read_only_sized, texture_3d, texture_depth_2d, texture_storage_3d,
+    uniform_buffer_sized,
+};
+use bevy::render::render_resource::{
+    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, Buffer, BufferDescriptor, BufferUsages,
+    CachedComputePipelineId, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    ComputePassDescriptor, ComputePipelineDescriptor, Extent3d, FilterMode, FragmentState, LoadOp,
+    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
+    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
+    StorageTextureAccess, StoreOp, TextureDescriptor, TextureDimension, TextureFormat,
+    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
+};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
+use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+
+use crate::lifecycle_view::SceneCamera;
+use crate::rolloff::LightingMode;
+use crate::scene::BladeLights;
+use crate::volumetrics::{FittedVolumeLights, VolumetricsEnabled, VolumetricsPass};
+
+const SHADER: Handle<Shader> = uuid_handle!("5d0b7c1e-93a4-4f62-b8e1-2c7a9f40d613");
+
+/// The grid's cells across, down and in depth.
+const GRID_X: u32 = 160;
+const GRID_Y: u32 = 90;
+const GRID_Z: u32 = 64;
+/// A block of cells shares one list of lights (`fog_grid.wesl`'s `BLOCK_*`).
+const BLOCK: UVec3 = UVec3::new(5, 5, 4);
+/// The most lights the grid takes in one frame. The ones that matter least
+/// to the camera are left out first.
+const MAX_GRID_LIGHTS: usize = 4096;
+const LIGHT_BYTES: usize = 64;
+const UNIFORM_BYTES: usize = 336;
+/// Where the grid starts, in metres from the camera.
+const NEAR: f32 = 0.5;
+/// A lamp within this many metres of a hand-placed cone in the look file is
+/// left out of the grid while the cones are kept, so its light is not added twice.
+const CONE_CLEARANCE: f32 = 1.5;
+
+/// How the grid is tuned in an area: the look file's `[fog_grid]` table.
+#[derive(Clone, Debug)]
+pub struct FogGridLook {
+    /// How much of the light the air scatters, per metre.
+    pub density: f32,
+    /// How bright the scattered light is, times the Volumetric Strength.
+    pub gain: f32,
+    /// How far a lamp lights the air, as a share of how far it lights surfaces.
+    pub reach: f32,
+    /// The radius of a lamp's bright core in the air, in metres. Past it the
+    /// lamp's light in the air falls off with the square of the distance.
+    pub core: f32,
+    /// The radius of the core of a lamp aimed one way, such as a floodlight,
+    /// as a share of its reach in the air. The wider core spreads the same
+    /// light along the beam instead of round the lamp.
+    pub beam: f32,
+    /// How bright an aimed lamp's beam is in the air, against a plain lamp's halo.
+    pub beam_gain: f32,
+    /// The narrowest an aimed lamp's beam is in the air, as the cosine of the
+    /// angle from its aim where the beam ends. A wide panel that lights the
+    /// floor round it then still shows a beam in the air.
+    pub beam_cone: f32,
+    /// How much more light the air scatters forward than to the side, from 0
+    /// (the same every way) to under 1.
+    pub anisotropy: f32,
+    /// How far the grid reaches, in metres.
+    pub far: f32,
+    /// How much of the previous frame's grid each frame keeps, from 0 to 0.98.
+    pub history: f32,
+    /// Whether the grid draws every hand-placed cone's lamp itself, and the
+    /// cones are hidden (`replace_cones = true`, or `KJK_FOG_GRID_CONES=replace`).
+    /// A single cone hands its lamp to the grid with `fog_grid = true`.
+    pub replace_cones: bool,
+}
+
+impl Default for FogGridLook {
+    fn default() -> Self {
+        Self {
+            density: 0.012,
+            gain: 1.0,
+            reach: 1.5,
+            core: 0.4,
+            beam: 0.25,
+            beam_gain: 1.0,
+            beam_cone: 0.0,
+            anisotropy: 0.4,
+            far: 200.0,
+            history: 0.9,
+            replace_cones: false,
+        }
+    }
+}
+
+fn get_f32(table: &toml_edit::Table, key: &str) -> Option<f32> {
+    let item = table.get(key)?;
+    item.as_float()
+        .map(|v| v as f32)
+        .or_else(|| item.as_integer().map(|v| v as f32))
+}
+
+/// Reads a look file's `[fog_grid]` table.
+pub fn parse_look(table: &toml_edit::Table) -> Option<FogGridLook> {
+    let grid = table.get("fog_grid")?.as_table()?;
+    let base = FogGridLook::default();
+    let mut look = FogGridLook {
+        density: get_f32(grid, "density").unwrap_or(base.density).max(0.0),
+        gain: get_f32(grid, "gain").unwrap_or(base.gain).max(0.0),
+        reach: get_f32(grid, "reach")
+            .unwrap_or(base.reach)
+            .clamp(0.25, 8.0),
+        core: get_f32(grid, "core").unwrap_or(base.core).clamp(0.05, 10.0),
+        beam: get_f32(grid, "beam").unwrap_or(base.beam).clamp(0.0, 1.0),
+        beam_gain: get_f32(grid, "beam_gain")
+            .unwrap_or(base.beam_gain)
+            .max(0.0),
+        beam_cone: get_f32(grid, "beam_cone")
+            .unwrap_or(base.beam_cone)
+            .clamp(0.0, 0.99),
+        anisotropy: get_f32(grid, "anisotropy")
+            .unwrap_or(base.anisotropy)
+            .clamp(-0.9, 0.9),
+        far: get_f32(grid, "far").unwrap_or(base.far).clamp(20.0, 1000.0),
+        history: get_f32(grid, "history")
+            .unwrap_or(base.history)
+            .clamp(0.0, 0.98),
+        replace_cones: grid
+            .get("replace_cones")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(base.replace_cones),
+    };
+    if let Some(cones) = cones_override() {
+        look.replace_cones = cones;
+    }
+    Some(look)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Auto,
+    On,
+    Off,
+}
+
+fn mode() -> Mode {
+    static MODE: OnceLock<Mode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        match std::env::var("KJK_FOG_GRID")
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Ok("on" | "1" | "true") => Mode::On,
+            Ok("off" | "0" | "false") => Mode::Off,
+            _ => Mode::Auto,
+        }
+    })
+}
+
+fn cones_override() -> Option<bool> {
+    match std::env::var("KJK_FOG_GRID_CONES")
+        .map(|value| value.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Ok("replace") => Some(true),
+        Ok("keep") => Some(false),
+        _ => None,
+    }
+}
+
+fn debug_mode() -> u32 {
+    static DEBUG: OnceLock<u32> = OnceLock::new();
+    *DEBUG.get_or_init(|| {
+        std::env::var("KJK_FOG_GRID_DEBUG")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+/// The area's fog grid tuning, set when an area loads (`remaster.rs`).
+#[derive(Resource, Clone, Default)]
+pub struct FogGridArea {
+    pub look: Option<FogGridLook>,
+    /// Where the look file's hand-placed cones that are still drawn start, in
+    /// Bevy space. The grid leaves out the lamps there.
+    pub cone_spots: Vec<Vec3>,
+    /// Counts area loads, so the grid forgets the previous area's light.
+    pub generation: u32,
+}
+
+impl FogGridArea {
+    /// The tuning the grid runs with in this area, or `None` when the old
+    /// pass draws the lamps' light in the air.
+    pub fn tuning(&self) -> Option<FogGridLook> {
+        match mode() {
+            Mode::Off => None,
+            Mode::On => {
+                let mut look = self.look.clone().unwrap_or_else(FogGridLook::default);
+                if let Some(cones) = cones_override() {
+                    look.replace_cones = cones;
+                }
+                Some(look)
+            }
+            Mode::Auto => self.look.clone(),
+        }
+    }
+
+    /// Whether every one of the look file's cones should be hidden because
+    /// the grid draws their lamps.
+    pub fn hides_cones(&self) -> bool {
+        self.tuning().is_some_and(|look| look.replace_cones)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct FogLight {
+    pos_radius: Vec4,
+    colour_core: Vec4,
+    aim: Vec4,
+    way: Vec4,
+}
+
+/// One frame of the grid's input, sent to the render world.
+#[derive(Resource, ExtractResource, Clone, Default)]
+#[extract_app(bevy::render::RenderApp)]
+pub(crate) struct FogGridFrame {
+    tuning: Option<FogGridLook>,
+    strength: f32,
+    generation: u32,
+    lights: Vec<FogLight>,
+}
+
+impl FogGridFrame {
+    pub(crate) fn active(&self) -> bool {
+        self.tuning.is_some()
+    }
+}
+
+pub struct FogGridPlugin;
+
+impl Plugin for FogGridPlugin {
+    fn build(&self, app: &mut App) {
+        load_internal_asset!(app, SHADER, "fog_grid.wesl", crate::shader_checks::wesl);
+        app.init_resource::<FogGridArea>()
+            .init_resource::<FogGridFrame>()
+            .add_plugins(ExtractResourcePlugin::<FogGridFrame>::default())
+            .add_systems(Last, gather.after(crate::prepasses::DeclarePrepassNeeds));
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            .add_systems(RenderStartup, init)
+            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
+            .add_systems(
+                Core3d,
+                pass.after(VolumetricsPass)
+                    .after(Core3dSystems::MainPass)
+                    .before(Core3dSystems::EarlyPostProcess),
+            );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gather(
+    lighting: Option<Res<LightingMode>>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
+    area: Res<FogGridArea>,
+    fitted: Res<FittedVolumeLights>,
+    blades: Option<Res<BladeLights>>,
+    cameras: Query<(&GlobalTransform, Has<VolumetricsEnabled>), SceneCamera>,
+    mut scored: Local<Vec<(f32, FogLight)>>,
+    mut logged: Local<Option<(u32, usize)>>,
+    mut frame: ResMut<FogGridFrame>,
+) {
+    let visual = crate::visual_settings::active(visual.as_deref());
+    let tuning = area.tuning();
+    let cam = cameras.iter().find(|(_, has)| *has).map(|(xf, _)| xf);
+    let (Some(tuning), Some(cam), true) = (
+        tuning,
+        cam,
+        lighting.is_some_and(|mode| mode.enhanced())
+            && visual.volumetrics_quality != crate::visual_settings::VolumetricsQuality::Off
+            && visual.volumetrics_strength > 0.0,
+    ) else {
+        if frame.tuning.is_some() || !frame.lights.is_empty() {
+            *frame = FogGridFrame::default();
+        }
+        return;
+    };
+    let cam_pos = cam.translation();
+    let cam_fwd = cam.forward().as_vec3();
+    let keep_cones = !tuning.replace_cones;
+    scored.clear();
+    let mut push = |pos: Vec3, radius: f32, colour: Vec3, aim: Vec4, way: Vec4| {
+        let luma = colour.dot(Vec3::new(0.299, 0.587, 0.114));
+        let reach = radius * tuning.reach;
+        if luma <= 1e-3 || reach <= 0.2 {
+            return;
+        }
+        let to_light = pos - cam_pos;
+        let dist = to_light.length();
+        let bound = reach + way.w.max(0.0);
+        if dist - bound > tuning.far || to_light.dot(cam_fwd) < -bound {
+            return;
+        }
+        // An aimed lamp's core is wider, so its beam carries out into the air.
+        // It is dimmer by as much, so a line through the middle of its beam
+        // gathers as much light as one through a plain lamp's halo.
+        let core = if aim.w > 0.0 {
+            tuning.core.max(reach * tuning.beam)
+        } else {
+            tuning.core
+        }
+        .min(reach * 0.5)
+        .max(0.05);
+        let (colour, aim) = if aim.w > 0.0 {
+            (
+                colour * (tuning.core.min(core) / core) * tuning.beam_gain,
+                aim.truncate().extend(aim.w.max(tuning.beam_cone)),
+            )
+        } else {
+            (colour, aim)
+        };
+        let score = luma * reach / (1.0 + (dist - reach).max(0.0) * 0.05);
+        scored.push((
+            score,
+            FogLight {
+                pos_radius: pos.extend(reach),
+                colour_core: colour.extend(core),
+                aim,
+                way,
+            },
+        ));
+    };
+    for light in &fitted.0 {
+        if light.air <= 0.0 {
+            continue;
+        }
+        let pos = light.position_radius.truncate();
+        if keep_cones
+            && area
+                .cone_spots
+                .iter()
+                .any(|spot| spot.distance_squared(pos) < CONE_CLEARANCE * CONE_CLEARANCE)
+        {
+            continue;
+        }
+        push(
+            pos,
+            light.position_radius.w,
+            light.colour * light.air,
+            light.aim,
+            light.way,
+        );
+    }
+    if let Some(blades) = blades.as_ref() {
+        for light in &blades.0 {
+            let mult = light.color_multiplier.w.max(0.0);
+            let colour = Vec3::new(
+                light.color_multiplier.x.max(0.0).powf(2.2),
+                light.color_multiplier.y.max(0.0).powf(2.2),
+                light.color_multiplier.z.max(0.0).powf(2.2),
+            ) * mult;
+            push(
+                light.position_radius.truncate(),
+                light.position_radius.w,
+                colour,
+                Vec4::ZERO,
+                light.way,
+            );
+        }
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.truncate(MAX_GRID_LIGHTS);
+    frame.lights.clear();
+    frame.lights.extend(scored.iter().map(|(_, light)| *light));
+    frame.strength = visual.volumetrics_strength;
+    frame.generation = area.generation;
+    frame.tuning = Some(tuning);
+    let report = (area.generation, fitted.0.len());
+    if *logged != Some(report) {
+        *logged = Some(report);
+        info!(
+            "fog grid: {} of the area's {} fitted lights light the air",
+            frame.lights.len(),
+            fitted.0.len()
+        );
+    }
+}
+
+#[derive(Resource)]
+struct Pipeline {
+    inject_layout: BindGroupLayoutDescriptor,
+    integrate_layout: BindGroupLayoutDescriptor,
+    composite_layout: BindGroupLayoutDescriptor,
+    fullscreen: FullscreenShader,
+    inject: CachedComputePipelineId,
+    integrate: CachedComputePipelineId,
+    composites: HashMap<(TextureFormat, bool), CachedRenderPipelineId>,
+    sampler: Sampler,
+}
+
+#[derive(Component)]
+struct CompositeId(CachedRenderPipelineId);
+
+fn uniform_size() -> std::num::NonZeroU64 {
+    std::num::NonZeroU64::new(UNIFORM_BYTES as u64).unwrap()
+}
+
+fn init(
+    mut commands: Commands,
+    cache: Res<PipelineCache>,
+    fullscreen: Res<FullscreenShader>,
+    device: Res<RenderDevice>,
+) {
+    let inject_layout = BindGroupLayoutDescriptor::new(
+        "fog_grid_inject",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::COMPUTE,
+            (
+                uniform_buffer_sized(false, Some(uniform_size())),
+                storage_buffer_read_only_sized(false, None),
+                texture_3d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+                texture_storage_3d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+            ),
+        ),
+    );
+    let integrate_layout = BindGroupLayoutDescriptor::new(
+        "fog_grid_integrate",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::COMPUTE,
+            (
+                uniform_buffer_sized(false, Some(uniform_size())),
+                texture_3d(TextureSampleType::Float { filterable: true }),
+                texture_storage_3d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+            ),
+        ),
+    );
+    let composite_layout = BindGroupLayoutDescriptor::new(
+        "fog_grid_composite",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                uniform_buffer_sized(false, Some(uniform_size())),
+                texture_3d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+                texture_depth_2d(),
+            ),
+        ),
+    );
+    let inject = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("fog_grid_inject".into()),
+        layout: vec![inject_layout.clone()],
+        shader: SHADER,
+        shader_defs: vec!["FOG_INJECT".into()],
+        entry_point: Some("inject".into()),
+        ..default()
+    });
+    let integrate = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("fog_grid_integrate".into()),
+        layout: vec![integrate_layout.clone()],
+        shader: SHADER,
+        shader_defs: vec!["FOG_INTEGRATE".into()],
+        entry_point: Some("integrate".into()),
+        ..default()
+    });
+    let sampler = device.create_sampler(&SamplerDescriptor {
+        label: Some("fog_grid"),
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        ..default()
+    });
+    commands.insert_resource(Pipeline {
+        inject_layout,
+        integrate_layout,
+        composite_layout,
+        fullscreen: fullscreen.clone(),
+        inject,
+        integrate,
+        composites: HashMap::new(),
+        sampler,
+    });
+}
+
+fn prepare(
+    mut commands: Commands,
+    cache: Res<PipelineCache>,
+    frame: Res<FogGridFrame>,
+    mut pipeline: ResMut<Pipeline>,
+    views: Query<(Entity, &ExtractedView), With<VolumetricsEnabled>>,
+) {
+    if !frame.active() {
+        return;
+    }
+    let pipeline = &mut *pipeline;
+    let debug = debug_mode() != 0;
+    for (entity, view) in &views {
+        let format = view.target_format;
+        let id = *pipeline
+            .composites
+            .entry((format, debug))
+            .or_insert_with(|| {
+                let blend = (!debug).then_some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::One,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                    alpha: BlendComponent {
+                        src_factor: BlendFactor::Zero,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                });
+                cache.queue_render_pipeline(RenderPipelineDescriptor {
+                    label: Some("fog_grid_composite".into()),
+                    layout: vec![pipeline.composite_layout.clone()],
+                    vertex: pipeline.fullscreen.to_vertex_state(),
+                    fragment: Some(FragmentState {
+                        shader: SHADER,
+                        shader_defs: vec!["FOG_COMPOSITE".into()],
+                        entry_point: Some("composite".into()),
+                        targets: vec![Some(ColorTargetState {
+                            format,
+                            blend,
+                            write_mask: ColorWrites::ALL,
+                        })],
+                        ..default()
+                    }),
+                    ..default()
+                })
+            });
+        commands.entity(entity).insert(CompositeId(id));
+    }
+}
+
+struct GridTexture {
+    view: TextureView,
+}
+
+fn grid_texture(device: &RenderDevice, label: &'static str) -> GridTexture {
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size: Extent3d {
+            width: GRID_X,
+            height: GRID_Y,
+            depth_or_array_layers: GRID_Z,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D3,
+        format: TextureFormat::Rgba16Float,
+        usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    GridTexture {
+        view: texture.create_view(&TextureViewDescriptor::default()),
+    }
+}
+
+struct ViewGrid {
+    uniform: Buffer,
+    lights: Buffer,
+    injected: [GridTexture; 2],
+    integrated: GridTexture,
+    parity: usize,
+    previous: Option<(Mat4, Vec4)>,
+    generation: u32,
+}
+
+/// Packs the uniform `fog_grid.wesl` reads (`FogGrid`).
+#[allow(clippy::too_many_arguments)]
+fn pack_uniform(
+    world_from_view: Mat4,
+    clip_from_view: Mat4,
+    previous: Option<(Mat4, Vec4)>,
+    tuning: &FogGridLook,
+    strength: f32,
+    light_count: u32,
+    frame: u32,
+    bounds: UVec4,
+) -> Vec<u8> {
+    let mut floats: Vec<f32> = Vec::with_capacity(UNIFORM_BYTES / 4);
+    let view_from_world = world_from_view.inverse();
+    let proj = Vec4::new(
+        clip_from_view.x_axis.x,
+        clip_from_view.y_axis.y,
+        clip_from_view.z_axis.x,
+        clip_from_view.z_axis.y,
+    );
+    let (prev_view_from_world, prev_proj) = previous.unwrap_or((view_from_world, proj));
+    floats.extend_from_slice(&world_from_view.to_cols_array());
+    floats.extend_from_slice(&view_from_world.to_cols_array());
+    floats.extend_from_slice(&prev_view_from_world.to_cols_array());
+    floats.extend_from_slice(&proj.to_array());
+    floats.extend_from_slice(&prev_proj.to_array());
+    floats.extend_from_slice(&[
+        clip_from_view.w_axis.z,
+        clip_from_view.z_axis.z,
+        clip_from_view.w_axis.w,
+        0.0,
+    ]);
+    let cam = world_from_view.w_axis.truncate();
+    floats.extend_from_slice(&[cam.x, cam.y, cam.z, f32::from(u8::from(previous.is_some()))]);
+    let far = tuning.far.max(NEAR * 4.0);
+    // An R2 sequence spreads each cell's sample over its depth and width.
+    let golden = 0.618_034_f32;
+    let jitter_z = (frame as f32 * golden).fract();
+    let jitter_x = (frame as f32 * 0.754_877_7).fract() - 0.5;
+    let jitter_y = (frame as f32 * 0.569_840_3).fract() - 0.5;
+    floats.extend_from_slice(&[NEAR, far, (far / NEAR).ln(), jitter_z]);
+    let scatter = tuning.density * tuning.gain * strength;
+    floats.extend_from_slice(&[tuning.density, scatter, tuning.anisotropy, tuning.history]);
+    floats.extend_from_slice(&[tuning.core, jitter_x, jitter_y, 0.0]);
+    let mut bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
+    for word in bounds.to_array() {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    for word in [light_count, frame, debug_mode(), 0] {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    debug_assert_eq!(bytes.len(), UNIFORM_BYTES);
+    bytes.resize(UNIFORM_BYTES, 0);
+    bytes
+}
+
+type FogGridView = (
+    &'static ExtractedView,
+    &'static ExtractedCamera,
+    &'static ViewTarget,
+    &'static ViewPrepassTextures,
+    Option<&'static MainPassResolutionOverride>,
+    &'static CompositeId,
+);
+
+#[allow(clippy::too_many_arguments)]
+fn pass(
+    view: ViewQuery<FogGridView, With<VolumetricsEnabled>>,
+    pipeline: Option<Res<Pipeline>>,
+    frame_data: Res<FogGridFrame>,
+    frame: Res<FrameCount>,
+    compiled: Res<crate::warmup::Compiled>,
+    cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    pass_times: Option<Res<crate::pass_times::PassTimes>>,
+    mut grids: Local<HashMap<RetainedViewEntity, ViewGrid>>,
+    mut ctx: RenderContext,
+) {
+    let (extracted, camera, target, prepass, resolution, composite_id) = view.into_inner();
+    let Some(tuning) = frame_data.tuning.as_ref() else {
+        return;
+    };
+    if crate::material::overdraw_debug() != 0 {
+        return;
+    }
+    let Some(pipeline) = pipeline else { return };
+    let inject = compiled.compute(&cache, pipeline.inject);
+    let integrate = compiled.compute(&cache, pipeline.integrate);
+    let composite = compiled.render(&cache, composite_id.0);
+    let (Some(inject), Some(integrate), Some(composite), Some(depth)) =
+        (inject, integrate, composite, &prepass.depth)
+    else {
+        return;
+    };
+
+    let tex_size = target.main_texture().size();
+    let bounds = match Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution) {
+        Some(vp) => UVec4::new(
+            vp.physical_position.x,
+            vp.physical_position.y,
+            vp.physical_position.x + vp.physical_size.x,
+            vp.physical_position.y + vp.physical_size.y,
+        ),
+        None => UVec4::new(0, 0, tex_size.width, tex_size.height),
+    };
+
+    let grid = grids
+        .entry(extracted.retained_view_entity)
+        .or_insert_with(|| ViewGrid {
+            uniform: device.create_buffer(&BufferDescriptor {
+                label: Some("fog_grid_uniform"),
+                size: UNIFORM_BYTES as u64,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            lights: device.create_buffer(&BufferDescriptor {
+                label: Some("fog_grid_lights"),
+                size: (MAX_GRID_LIGHTS * LIGHT_BYTES) as u64,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            injected: [
+                grid_texture(&device, "fog_grid_injected_a"),
+                grid_texture(&device, "fog_grid_injected_b"),
+            ],
+            integrated: grid_texture(&device, "fog_grid_integrated"),
+            parity: 0,
+            previous: None,
+            generation: frame_data.generation,
+        });
+    if grid.generation != frame_data.generation {
+        grid.generation = frame_data.generation;
+        grid.previous = None;
+    }
+
+    let lights = &frame_data.lights[..frame_data.lights.len().min(MAX_GRID_LIGHTS)];
+    if !lights.is_empty() {
+        let mut bytes = Vec::with_capacity(lights.len() * LIGHT_BYTES);
+        for light in lights {
+            for v in [light.pos_radius, light.colour_core, light.aim, light.way] {
+                for f in v.to_array() {
+                    bytes.extend_from_slice(&f.to_le_bytes());
+                }
+            }
+        }
+        queue.write_buffer(&grid.lights, 0, &bytes);
+    }
+    let world_from_view = extracted.world_from_view.to_matrix();
+    let clip_from_view = extracted.clip_from_view;
+    let uniform = pack_uniform(
+        world_from_view,
+        clip_from_view,
+        grid.previous,
+        tuning,
+        frame_data.strength,
+        lights.len() as u32,
+        frame.0,
+        bounds,
+    );
+    queue.write_buffer(&grid.uniform, 0, &uniform);
+    grid.previous = Some((
+        world_from_view.inverse(),
+        Vec4::new(
+            clip_from_view.x_axis.x,
+            clip_from_view.y_axis.y,
+            clip_from_view.z_axis.x,
+            clip_from_view.z_axis.y,
+        ),
+    ));
+
+    let current = grid.parity;
+    let history = 1 - current;
+    grid.parity = history;
+
+    let inject_bg = device.create_bind_group(
+        "fog_grid_inject",
+        &cache.get_bind_group_layout(&pipeline.inject_layout),
+        &BindGroupEntries::sequential((
+            grid.uniform.as_entire_binding(),
+            grid.lights.as_entire_binding(),
+            &grid.injected[history].view,
+            &pipeline.sampler,
+            &grid.injected[current].view,
+        )),
+    );
+    let integrate_bg = device.create_bind_group(
+        "fog_grid_integrate",
+        &cache.get_bind_group_layout(&pipeline.integrate_layout),
+        &BindGroupEntries::sequential((
+            grid.uniform.as_entire_binding(),
+            &grid.injected[current].view,
+            &grid.integrated.view,
+        )),
+    );
+    let composite_bg = device.create_bind_group(
+        "fog_grid_composite",
+        &cache.get_bind_group_layout(&pipeline.composite_layout),
+        &BindGroupEntries::sequential((
+            grid.uniform.as_entire_binding(),
+            &grid.integrated.view,
+            &pipeline.sampler,
+            &depth.texture.default_view,
+        )),
+    );
+
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let time_span = diagnostics.time_span(ctx.command_encoder(), "fog_grid");
+    let pairs = pass_times
+        .as_deref()
+        .and_then(|times| times.pairs("fog_grid", 3));
+    if let (Some(times), Some(pairs)) = (&pass_times, &pairs) {
+        times.tie(ctx.command_encoder(), target.main_texture_view(), pairs);
+    }
+    let compute_times = |pair: u32| {
+        pairs
+            .as_ref()
+            .map(|pairs| wgpu::ComputePassTimestampWrites {
+                query_set: &pairs.set,
+                beginning_of_pass_write_index: Some(pairs.first + pair * 2),
+                end_of_pass_write_index: Some(pairs.first + pair * 2 + 1),
+            })
+    };
+    {
+        let mut cpass = ctx
+            .command_encoder()
+            .begin_compute_pass(&ComputePassDescriptor {
+                label: Some("fog_grid_inject"),
+                timestamp_writes: compute_times(0),
+            });
+        cpass.set_pipeline(inject);
+        cpass.set_bind_group(0, &inject_bg, &[]);
+        cpass.dispatch_workgroups(GRID_X / BLOCK.x, GRID_Y / BLOCK.y, GRID_Z / BLOCK.z);
+    }
+    {
+        let mut cpass = ctx
+            .command_encoder()
+            .begin_compute_pass(&ComputePassDescriptor {
+                label: Some("fog_grid_integrate"),
+                timestamp_writes: compute_times(1),
+            });
+        cpass.set_pipeline(integrate);
+        cpass.set_bind_group(0, &integrate_bg, &[]);
+        cpass.dispatch_workgroups(GRID_X.div_ceil(8), GRID_Y.div_ceil(8), 1);
+    }
+    {
+        let mut rpass = ctx
+            .command_encoder()
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("fog_grid_composite"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: target.main_texture_view(),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: pairs.as_ref().map(|pairs| pairs.render(2)),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        rpass.set_pipeline(composite);
+        rpass.set_bind_group(0, &composite_bg, &[]);
+        rpass.draw(0..3, 0..1);
+    }
+    time_span.end(ctx.command_encoder());
+}
