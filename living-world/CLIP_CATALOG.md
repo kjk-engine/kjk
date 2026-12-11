@@ -4,12 +4,34 @@ Status legend: `[ ]` untested · `[~]` in progress · `[x]` verified clean on ma
 
 ---
 
-## 1. Prototype External Clips (M1 — `.bvh` / `.glb` / `.gltf`)
+## 1. Real CC0 Animation Library (`clips/quaternius/AnimationLibrary_Godot_Standard.gltf`)
+
+46 game-ready CC0 1.0 animations (Quaternius Universal Animation Library — `https://github.com/J-Ponzo/gltf-universal-animation-library`). Select any clip with `--clip-name <NAME>`:
+
+| Status | `--clip-name` | Category | Loop | Male QA (`p_carthbb`) | Female QA (`p_bastilabb`) | Notes |
+|---|---|---|---|---|---|---|
+| `[x]` | `Idle_Talking_Loop` | Social / Talk | Yes | **PASS** (Neon visual check) | **PASS** (Neon visual check) | Clean hand gesturing, natural female collars, grounded feet |
+| `[x]` | `Fixing_Kneeling` | Work / Tinker | Yes | **PASS** (Neon visual check) | pending | Kneeling on one knee tinkering; clean wrists & head pitch |
+| `[ ]` | `Idle_Loop` | Idle | Yes | pending | pending | Relaxed standing idle |
+| `[ ]` | `Interact` | Work / Console | No | pending | pending | Standing panel/console interaction |
+| `[ ]` | `PickUp_Table` | Work / Prop | No | pending | pending | Reaching onto table/counter |
+| `[ ]` | `Sitting_Idle_Loop` | Sit / Lounge | Yes | pending | pending | Seated idle |
+| `[ ]` | `Sitting_Talking_Loop` | Sit / Social | Yes | pending | pending | Seated conversation gesturing |
+| `[ ]` | `Hit_Chest` | Reactive Bump | No | pending | pending | Front torso impact recoil |
+| `[ ]` | `Hit_Head` | Reactive Bump | No | pending | pending | Upper/head flinch recoil |
+| `[ ]` | `Walk_Loop` | Locomotion | Yes | pending | pending | Casual walk cycle |
+| `[ ]` | `Walk_Formal_Loop` | Locomotion | Yes | pending | pending | Formal/guard patrol walk |
+| `[ ]` | `Crouch_Idle_Loop` | Reactive / Cower | Yes | pending | pending | Crouched idle / nearby-combat brace |
+| `[ ]` | `Dance_Loop` | Cantina | Yes | pending | pending | Cantina dance loop |
+
+*(Other clips in the same file: `Driving_Loop`, `Idle_Torch_Loop`, `Push_Loop`, `Sitting_Enter`, `Sitting_Exit`, `Spell_Simple_Idle_Loop`, etc.)*
+
+## 2. Synthetic Smoke-Test Clips (M1 Unit Tests)
 
 | Status | Clip File | Category | Loop | Source / License | Male QA (`p_carthbb`) | Female QA (`p_bastilabb`) | Notes |
 |---|---|---|---|---|---|---|---|
-| `[ ]` | `samples/casual_idle_look.bvh` | Idle / Look | Yes | Synthetic CC0 (Neon M1 test) | pending | pending | Weight shift + left/right head look + relaxed arm sway |
-| `[ ]` | `samples/shoulder_bump_left.bvh` | Reactive Bump | No | Synthetic CC0 (Neon M1 test) | pending | pending | Left-shoulder impact recoil, torso twist, step-right recovery |
+| `[x]` | `samples/casual_idle_look.bvh` | Smoke Test | Yes | Synthetic CC0 (fixed elbow signs) | pass | pending | Minimal procedural test only — prefer Quaternius CC0 clips above |
+| `[ ]` | `samples/shoulder_bump_left.bvh` | Smoke Test | No | Synthetic CC0 (fixed elbow signs) | pending | pending | Minimal procedural test only |
 
 ---
 

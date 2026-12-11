@@ -105,8 +105,17 @@ struct GltfSampler {
     interpolation: Option<String>,
 }
 
-/// Parses a binary `.glb` file into a [`SourceClip`].
+/// Parses a binary `.glb` file into a [`SourceClip`], optionally selecting a
+/// named animation clip from multi-clip bundles (such as Quaternius UAL).
 pub fn parse_glb(bytes: &[u8], fallback_name: &str) -> Result<SourceClip, String> {
+    parse_glb_named(bytes, fallback_name, None)
+}
+
+pub fn parse_glb_named(
+    bytes: &[u8],
+    fallback_name: &str,
+    wanted: Option<&str>,
+) -> Result<SourceClip, String> {
     if bytes.len() < 12 {
         return Err("GLB too short for header".into());
     }
@@ -142,7 +151,7 @@ pub fn parse_glb(bytes: &[u8], fallback_name: &str) -> Result<SourceClip, String
     let text = std::str::from_utf8(json).map_err(|e| format!("GLB JSON UTF-8: {e}"))?;
     let doc: GltfDoc = serde_json::from_str(text).map_err(|e| format!("GLB JSON parse: {e}"))?;
     let buffers = resolve_buffers(&doc.buffers, bin_chunk, None)?;
-    extract_clip(&doc, &buffers, fallback_name)
+    extract_clip(&doc, &buffers, fallback_name, wanted)
 }
 
 /// Parses a JSON `.gltf` file into a [`SourceClip`].
@@ -151,9 +160,18 @@ pub fn parse_gltf(
     base_dir: Option<&Path>,
     fallback_name: &str,
 ) -> Result<SourceClip, String> {
+    parse_gltf_named(text, base_dir, fallback_name, None)
+}
+
+pub fn parse_gltf_named(
+    text: &str,
+    base_dir: Option<&Path>,
+    fallback_name: &str,
+    wanted: Option<&str>,
+) -> Result<SourceClip, String> {
     let doc: GltfDoc = serde_json::from_str(text).map_err(|e| format!("glTF JSON parse: {e}"))?;
     let buffers = resolve_buffers(&doc.buffers, None, base_dir)?;
-    extract_clip(&doc, &buffers, fallback_name)
+    extract_clip(&doc, &buffers, fallback_name, wanted)
 }
 
 fn resolve_buffers(
@@ -197,11 +215,46 @@ fn extract_clip(
     doc: &GltfDoc,
     buffers: &[Vec<u8>],
     fallback_name: &str,
+    wanted: Option<&str>,
 ) -> Result<SourceClip, String> {
     if doc.nodes.is_empty() {
         return Err("glTF has no nodes".into());
     }
-    let anim = doc.animations.first().ok_or("glTF has no animations")?;
+    if doc.animations.is_empty() {
+        return Err("glTF has no animations".into());
+    }
+    let anim = match wanted {
+        Some(target) => {
+            let needle = target.to_ascii_lowercase();
+            doc.animations
+                .iter()
+                .find(|a| {
+                    a.name
+                        .as_deref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(target))
+                })
+                .or_else(|| {
+                    doc.animations.iter().find(|a| {
+                        a.name
+                            .as_deref()
+                            .is_some_and(|n| n.to_ascii_lowercase().contains(&needle))
+                    })
+                })
+                .ok_or_else(|| {
+                    let avail: Vec<&str> = doc
+                        .animations
+                        .iter()
+                        .filter_map(|a| a.name.as_deref())
+                        .collect();
+                    format!(
+                        "glTF has no animation matching '{target}'. Available ({}): {}",
+                        avail.len(),
+                        avail.join(", ")
+                    )
+                })?
+        }
+        None => &doc.animations[0],
+    };
 
     let mut parents: Vec<Option<usize>> = vec![None; doc.nodes.len()];
     for (parent, node) in doc.nodes.iter().enumerate() {

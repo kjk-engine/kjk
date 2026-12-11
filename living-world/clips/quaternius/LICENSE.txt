@@ -1,0 +1,5 @@
+Quaternius Universal Animation Library (glTF/Godot Standard export)
+Source: https://github.com/J-Ponzo/gltf-universal-animation-library
+Original Author: Quaternius (https://quaternius.com/)
+License: CC0 1.0 Universal (Public Domain Dedication)
+https://creativecommons.org/publicdomain/zero/1.0/

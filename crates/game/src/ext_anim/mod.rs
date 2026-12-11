@@ -128,7 +128,7 @@ impl SourceClip {
 }
 
 /// Loads a `.bvh`, `.glb`, or `.gltf` file into a [`SourceClip`].
-pub fn load_source(path: &Path) -> Result<SourceClip, String> {
+pub fn load_source(path: &Path, wanted_clip: Option<&str>) -> Result<SourceClip, String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -146,13 +146,15 @@ pub fn load_source(path: &Path) -> Result<SourceClip, String> {
         }
         "glb" => {
             let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            gltf::parse_glb(&bytes, stem).map_err(|e| format!("{}: {e}", path.display()))
+            gltf::parse_glb_named(&bytes, stem, wanted_clip)
+                .map_err(|e| format!("{}: {e}", path.display()))
         }
         "gltf" => {
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let base_dir = path.parent();
-            gltf::parse_gltf(&text, base_dir, stem).map_err(|e| format!("{}: {e}", path.display()))
+            gltf::parse_gltf_named(&text, base_dir, stem, wanted_clip)
+                .map_err(|e| format!("{}: {e}", path.display()))
         }
         other => Err(format!(
             "{}: unsupported external clip format '.{other}' (expected .bvh, .glb, or .gltf)",
@@ -167,6 +169,6 @@ pub fn load_and_retarget(
     kotor: &ModelIr,
     options: &RetargetOptions,
 ) -> Result<(AnimationIr, RetargetReport), String> {
-    let source = load_source(path)?;
+    let source = load_source(path, options.clip_name.as_deref())?;
     retarget(kotor, &source, options)
 }

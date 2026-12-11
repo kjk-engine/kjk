@@ -86,6 +86,9 @@ impl BoneRole {
 /// Options controlling retargeting behavior.
 #[derive(Debug, Clone)]
 pub struct RetargetOptions {
+    /// Optional animation name to select inside a multi-animation `.glb`/`.gltf`
+    /// file (case-insensitive exact or substring match; defaults to first clip).
+    pub clip_name: Option<String>,
     /// Zero horizontal (`X`, `Y`) root translation drift while keeping
     /// vertical bob and pelvis pivot compensation. Useful for in-place
     /// ambient idles and console/tinker loops.
@@ -100,6 +103,7 @@ pub struct RetargetOptions {
 impl Default for RetargetOptions {
     fn default() -> Self {
         Self {
+            clip_name: None,
             in_place: false,
             loop_blend_secs: 0.0,
             transition_secs: 0.25,
@@ -143,11 +147,18 @@ impl RetargetReport {
     }
 }
 
-/// Normalizes a bone name (strips namespace prefixes like `mixamorig:`,
-/// `mixamorig1:`, `Armature|`, removes spaces/underscores/hyphens, lowercases).
+/// Normalizes a bone name (strips namespace/Rigify prefixes like `mixamorig:`,
+/// `mixamorig1:`, `Armature|`, `DEF-`, `ORG-`, removes spaces/underscores/dots/
+/// hyphens, lowercases).
 fn normalize_bone_name(raw: &str) -> String {
     let tail = raw.rsplit_once(':').map_or(raw, |(_, after)| after);
     let tail = tail.rsplit_once('|').map_or(tail, |(_, after)| after);
+    let tail = tail
+        .strip_prefix("DEF-")
+        .or_else(|| tail.strip_prefix("def-"))
+        .or_else(|| tail.strip_prefix("ORG-"))
+        .or_else(|| tail.strip_prefix("org-"))
+        .unwrap_or(tail);
     tail.chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
@@ -155,14 +166,20 @@ fn normalize_bone_name(raw: &str) -> String {
 }
 
 /// Maps a bone name from Mixamo, CMU, Bandai Namco, Unity, Unreal, or Blender
-/// conventions to a canonical [`BoneRole`].
+/// Rigify conventions to a canonical [`BoneRole`].
 pub fn classify_bone(raw: &str) -> Option<BoneRole> {
     let n = normalize_bone_name(raw);
     match n.as_str() {
         "hips" | "pelvis" | "root" | "hip" => Some(BoneRole::Hips),
-        "spine" | "lowerback" | "abdomen" | "waist" | "spine01" => Some(BoneRole::Spine),
-        "spine1" | "spine02" | "chest" | "torso" | "midback" | "abdomen2" => Some(BoneRole::Spine1),
-        "spine2" | "spine03" | "upperchest" | "upperback" | "chest2" => Some(BoneRole::Spine2),
+        "spine" | "lowerback" | "abdomen" | "waist" | "spine01" | "spine001" => {
+            Some(BoneRole::Spine)
+        }
+        "spine1" | "spine02" | "spine002" | "chest" | "torso" | "midback" | "abdomen2" => {
+            Some(BoneRole::Spine1)
+        }
+        "spine2" | "spine03" | "spine003" | "upperchest" | "upperback" | "chest2" => {
+            Some(BoneRole::Spine2)
+        }
         "neck" | "neck1" | "neck01" | "cervical" => Some(BoneRole::Neck),
         "head" | "headtop" | "cranium" => Some(BoneRole::Head),
 
@@ -290,6 +307,23 @@ fn source_bone_dir(
     let to = aim_role
         .and_then(|r| roles.get(&r).map(|&i| rest[i].position))
         .or_else(|| {
+            // Average of direct children in the source skeleton (e.g. finger
+            // bones under LeftHand / RightHand in glTF / Mixamo rigs).
+            let kids: Vec<Vec3> = source
+                .bones
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.parent == Some(src_idx))
+                .map(|(i, _)| rest[i].position)
+                .filter(|p| (*p - from).length_squared() > 1e-6)
+                .collect();
+            if !kids.is_empty() {
+                Some(kids.iter().copied().sum::<Vec3>() / kids.len() as f32)
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
             source.bones[src_idx]
                 .end_offset
                 .map(|off| rest[src_idx].position + rest[src_idx].rotation * off)
@@ -374,7 +408,11 @@ fn kotor_skeleton(ir: &ModelIr) -> (Vec<Frame>, Vec<Frame>, Vec<Quat>) {
 struct MappingSpec {
     kotor: &'static str,
     role: BoneRole,
-    aim: Option<(BoneRole, &'static str)>,
+    aim: Option<(BoneRole, &'static [&'static str])>,
+    /// Optional fallback KOTOR node whose rest alignment to inherit if this
+    /// bone has no direct aim vector in the source skeleton (e.g., `rhand_g`
+    /// inherits `rforearm_g`'s A-pose→T-pose alignment so wrists never kink).
+    inherit_align_from: Option<&'static str>,
 }
 
 /// Core humanoid mapping table (matching `asset_ja::rig::HUMANOID`).
@@ -392,86 +430,103 @@ fn mapping_specs(roles: &BTreeMap<BoneRole, usize>, has_neck_head: bool) -> Vec<
             kotor: "pelvis_g",
             role: BoneRole::Hips,
             aim: None,
+            inherit_align_from: None,
         },
         MappingSpec {
             kotor: "torso_g",
             role: BoneRole::Spine,
             aim: None,
+            inherit_align_from: None,
         },
         MappingSpec {
             kotor: "torsoupr_g",
             role: upper_spine,
             aim: None,
+            inherit_align_from: None,
         },
         MappingSpec {
             kotor: "rcollar_g",
             role: BoneRole::RightShoulder,
-            aim: Some((BoneRole::RightArm, "rbicep_g")),
+            aim: Some((BoneRole::RightArm, &["rbicep_g"])),
+            inherit_align_from: None,
         },
         MappingSpec {
             kotor: "rbicep_g",
             role: BoneRole::RightArm,
-            aim: Some((BoneRole::RightForeArm, "rforearm_g")),
+            aim: Some((BoneRole::RightForeArm, &["rforearm_g"])),
+            inherit_align_from: None,
         },
         MappingSpec {
             kotor: "rforearm_g",
             role: BoneRole::RightForeArm,
-            aim: Some((BoneRole::RightHand, "rhand_g")),
+            aim: Some((BoneRole::RightHand, &["rhand_g"])),
+            inherit_align_from: Some("rbicep_g"),
         },
         MappingSpec {
             kotor: "rhand_g",
             role: BoneRole::RightHand,
-            aim: None,
+            aim: Some((BoneRole::RightHand, &["rafngrb_g", "rdfngrb_g"])),
+            inherit_align_from: Some("rforearm_g"),
         },
         MappingSpec {
             kotor: "lcollar_g",
             role: BoneRole::LeftShoulder,
-            aim: Some((BoneRole::LeftArm, "lbicep_g")),
+            aim: Some((BoneRole::LeftArm, &["lbicep_g"])),
+            inherit_align_from: None,
         },
         MappingSpec {
             kotor: "lbicep_g",
             role: BoneRole::LeftArm,
-            aim: Some((BoneRole::LeftForeArm, "lforearm_g")),
+            aim: Some((BoneRole::LeftForeArm, &["lforearm_g"])),
+            inherit_align_from: None,
         },
         MappingSpec {
             kotor: "lforearm_g",
             role: BoneRole::LeftForeArm,
-            aim: Some((BoneRole::LeftHand, "lhand_g")),
+            aim: Some((BoneRole::LeftHand, &["lhand_g"])),
+            inherit_align_from: Some("lbicep_g"),
         },
         MappingSpec {
             kotor: "lhand_g",
             role: BoneRole::LeftHand,
-            aim: None,
+            aim: Some((BoneRole::LeftHand, &["lafngrb_g", "ldfngrb_g"])),
+            inherit_align_from: Some("lforearm_g"),
         },
         MappingSpec {
             kotor: "rthigh_g",
             role: BoneRole::RightUpLeg,
-            aim: Some((BoneRole::RightLeg, "rshin_g")),
+            aim: Some((BoneRole::RightLeg, &["rshin_g"])),
+            inherit_align_from: None,
         },
         MappingSpec {
             kotor: "rshin_g",
             role: BoneRole::RightLeg,
-            aim: Some((BoneRole::RightFoot, "rfoot_g")),
+            aim: Some((BoneRole::RightFoot, &["rfoot_g"])),
+            inherit_align_from: Some("rthigh_g"),
         },
         MappingSpec {
             kotor: "rfoot_g",
             role: BoneRole::RightFoot,
             aim: None,
+            inherit_align_from: None,
         },
         MappingSpec {
             kotor: "lthigh_g",
             role: BoneRole::LeftUpLeg,
-            aim: Some((BoneRole::LeftLeg, "lshin_g")),
+            aim: Some((BoneRole::LeftLeg, &["lshin_g"])),
+            inherit_align_from: None,
         },
         MappingSpec {
             kotor: "lshin_g",
             role: BoneRole::LeftLeg,
-            aim: Some((BoneRole::LeftFoot, "lfoot_g")),
+            aim: Some((BoneRole::LeftFoot, &["lfoot_g"])),
+            inherit_align_from: Some("lthigh_g"),
         },
         MappingSpec {
             kotor: "lfoot_g",
             role: BoneRole::LeftFoot,
             aim: None,
+            inherit_align_from: None,
         },
     ];
 
@@ -480,11 +535,13 @@ fn mapping_specs(roles: &BTreeMap<BoneRole, usize>, has_neck_head: bool) -> Vec<
             kotor: "neck_g",
             role: BoneRole::Neck,
             aim: None,
+            inherit_align_from: None,
         });
         specs.push(MappingSpec {
             kotor: "head_g",
             role: BoneRole::Head,
             aim: None,
+            inherit_align_from: None,
         });
     } else {
         // Type-B KOTOR bodies (`p_carthbb`, `p_bastilabb`, player bodies,
@@ -499,6 +556,7 @@ fn mapping_specs(roles: &BTreeMap<BoneRole, usize>, has_neck_head: bool) -> Vec<
             kotor: "headhook",
             role: head_role,
             aim: None,
+            inherit_align_from: None,
         });
     }
     specs
@@ -568,23 +626,29 @@ pub fn retarget(
             spec.kotor.ends_with("collar_g") && k_rest[k_idx].position.x.abs() > OFF_SPINE;
         let align = if skip_collar_align {
             Quat::IDENTITY
-        } else if let Some((aim_role, k_aim_name)) = spec.aim {
-            let k_dir = find_k(k_aim_name)
-                .and_then(|a| (k_rest[a].position - k_rest[k_idx].position).try_normalize());
-            let s_dir = source_bone_dir(
-                source,
-                &src_rest,
-                &roles,
-                spec.role,
-                Some(aim_role),
-                to_kotor,
-            );
-            match (k_dir, s_dir) {
-                (Some(from), Some(to)) => Quat::from_rotation_arc(from, to),
-                _ => Quat::IDENTITY,
-            }
         } else {
-            Quat::IDENTITY
+            let aimed = spec.aim.and_then(|(aim_role, k_aim_names)| {
+                let k_pts: Vec<Vec3> = k_aim_names
+                    .iter()
+                    .filter_map(|name| find_k(name).map(|a| k_rest[a].position))
+                    .collect();
+                if k_pts.is_empty() {
+                    return None;
+                }
+                let k_target = k_pts.iter().copied().sum::<Vec3>() / k_pts.len() as f32;
+                let from = (k_target - k_rest[k_idx].position).try_normalize()?;
+                let s_aim_role = (aim_role != spec.role).then_some(aim_role);
+                let to =
+                    source_bone_dir(source, &src_rest, &roles, spec.role, s_aim_role, to_kotor)?;
+                Some(Quat::from_rotation_arc(from, to))
+            });
+            aimed
+                .or_else(|| {
+                    spec.inherit_align_from
+                        .and_then(find_k)
+                        .and_then(|parent_k| mapped.get(&parent_k).map(|&(_, a)| a))
+                })
+                .unwrap_or(Quat::IDENTITY)
         };
         let deg = align.angle_between(Quat::IDENTITY).to_degrees();
         mapped.insert(k_idx, (s_idx, align));

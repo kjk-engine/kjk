@@ -320,7 +320,7 @@ fn loop_closure_eliminates_end_frame_pop() {
         &RetargetOptions {
             in_place: true,
             loop_blend_secs: 0.3,
-            transition_secs: 0.25,
+            ..RetargetOptions::default()
         },
     )
     .expect("retarget");
@@ -440,7 +440,7 @@ fn sample_bvh_files_retarget_cleanly_on_male_and_female_rigs() {
         let opts = RetargetOptions {
             in_place,
             loop_blend_secs: loop_blend,
-            transition_secs: 0.25,
+            ..RetargetOptions::default()
         };
         for rig in [&male, &female] {
             let (clip, rep) = load_and_retarget(&path, rig, &opts)

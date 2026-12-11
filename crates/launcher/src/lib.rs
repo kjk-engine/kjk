@@ -413,6 +413,10 @@ enum Command {
         /// retarget onto the viewed KOTOR model
         #[arg(long, conflicts_with = "clip")]
         clip_file: Option<std::path::PathBuf>,
+        /// With `--clip-file`: animation name inside a multi-clip `.glb`/`.gltf`
+        /// bundle (e.g. `Idle_Talking_Loop` from Quaternius UAL)
+        #[arg(long, requires = "clip_file")]
+        clip_name: Option<String>,
         /// k1 or tsl: optional head model to attach at `headhook` (e.g.
         /// `p_carthh` on `p_carthbb`, `p_bastilah` on `p_bastilabb`)
         #[arg(long)]
@@ -984,6 +988,7 @@ pub fn run() -> ExitCode {
             clip,
             clip_from,
             clip_file,
+            clip_name,
             head,
             in_place,
             loop_blend,
@@ -996,6 +1001,7 @@ pub fn run() -> ExitCode {
             viewer_ja::load(&discover(), &model, clip.as_deref(), saber.as_deref())
         } else if let Some(path) = clip_file.as_deref() {
             let options = kjk_game::ext_anim::RetargetOptions {
+                clip_name,
                 in_place,
                 loop_blend_secs: loop_blend,
                 transition_secs: 0.25,
