@@ -216,3 +216,9 @@ bevy_shader = { path = "third_party/bevy_shader" }
 wgpu-core = { path = "third_party/wgpu-core" }
 gilrs = { path = "third_party/gilrs" }
 gilrs-core = { path = "third_party/gilrs-core" }
+# kjk Studio's move, rotate and scale handles (transform-gizmo-egui), carried
+# in third_party/ with egui's default_fonts omitted so OFL-1.1 / Ubuntu font
+# licences stay out of the dependency graph until Studio moves to egui 0.37
+# (third_party/README.md).
+transform-gizmo = { path = "third_party/transform-gizmo" }
+transform-gizmo-egui = { path = "third_party/transform-gizmo-egui" }
