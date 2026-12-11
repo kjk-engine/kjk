@@ -978,6 +978,7 @@ runs.
 | `nav_links_live_mode_switch_mid_crossing` (proposed 2026-12-11, awaiting approval) | In `crates/approved_tests/tests/studio_nav_links.rs`. Verifies live F7 mode switches (`GroundNav` to `JaDefault` and back) mid-jump and mid-drop clear `ActiveLinkCrossings` and recover cleanly onto walkable floor with zero stuck flags. No installs |
 | `nav_links_wander_stays_on_island` (proposed 2026-12-11, awaiting approval) | In `crates/approved_tests/tests/studio_nav_links.rs`. Verifies `ActionRandomWalk` (`mind.wandering == true`) never crosses jump or drop links in either `GroundNav` or `JaDefault`. No installs |
 | `nav_links_crossing_before_kotor_step` (proposed 2026-12-11, awaiting approval) | In `crates/approved_tests/tests/studio_nav_links.rs`. Verifies an active crossing runs before KOTOR's walkmesh walker (`kotor_step_at_with_rules`) so out-of-combat scripted NPCs cross cleanly in both `GroundNav` and `JaDefault`. No installs |
+| `nav_links_high_rise_jump_and_client_abort_recovery` (proposed 2026-12-11, awaiting approval) | In `crates/approved_tests/tests/studio_nav_links.rs`. Verifies a valid 1.15 m upward jump in `(1.00, 1.27]` m does not trip `fell_pit` while grounded at take-off, and `target::Walk::stride_with_rules` aborts immediately when an observed server `GroundNav` crossing disappears while grounded. No installs |
 
 ## Running
 ```bash

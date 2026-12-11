@@ -1925,15 +1925,13 @@ pub(crate) fn step_link_arc(
         let down_to = [down_from[0], down_from[1], down_from[2] - 20.0];
         let fall = world.sweep(down_from, down_to, &shape, Contents::PLAYER_SOLID);
         let dropped = math::scale(fall.end, 1.0 / UNIT);
-        let land_z = floor_z_at(level, world, dropped, motion::STAND_HEIGHT, book)
-            .or_else(|| {
-                (fall.fraction < 1.0 && fall.plane.normal[2] >= motion::WALKABLE_NORMAL_Z)
-                    .then_some(dropped[2])
-            })
+        let floor_hit = floor_z_at(level, world, dropped, motion::STAND_HEIGHT, book);
+        let walkable_fall =
+            fall.fraction < 1.0 && fall.plane.normal[2] >= motion::WALKABLE_NORMAL_Z;
+        let land_z = floor_hit
+            .or_else(|| walkable_fall.then_some(dropped[2]))
             .unwrap_or(crossing.arc_start[2]);
-        let safe_xy = if floor_z_at(level, world, dropped, motion::STAND_HEIGHT, book).is_some()
-            || (fall.fraction < 1.0 && fall.plane.normal[2] >= motion::WALKABLE_NORMAL_Z)
-        {
+        let safe_xy = if floor_hit.is_some() || walkable_fall {
             [dropped[0], dropped[1]]
         } else {
             [crossing.arc_start[0], crossing.arc_start[1]]

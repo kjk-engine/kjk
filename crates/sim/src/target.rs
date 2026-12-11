@@ -1177,6 +1177,13 @@ pub struct Walk {
     /// Link crossing `(link_index, reverse)` already requested via
     /// `Action::CrossLink` in `GroundNav` mode.
     cross_sent: Option<(u32, bool)>,
+    /// Whether the authority snapshot has already reflected the active
+    /// `GroundNav` crossing for `cross_sent`, so a mid-arc server abort is
+    /// recognized immediately without waiting for timeout.
+    cross_observed: bool,
+    /// Number of times authority aborted a `GroundNav` link crossing for this
+    /// walk, preventing infinite retries on a permanently blocked arc.
+    cross_aborts: u8,
 }
 
 /// What a walk does this step.
@@ -1262,6 +1269,7 @@ impl Walk {
             return None;
         }
         self.cross_sent = Some(key);
+        self.cross_observed = false;
         Some(key)
     }
 
@@ -1286,6 +1294,8 @@ impl Walk {
             nearest: f32::MAX,
             nearest_ms: now_ms,
             cross_sent: None,
+            cross_observed: false,
+            cross_aborts: 0,
         };
         walk.plan(level, ways, player, spot);
         walk
@@ -1323,6 +1333,8 @@ impl Walk {
         self.walker = crate::walk::Walker::new(goal.unwrap_or(line));
         self.toward = to;
         self.cross_sent = None;
+        self.cross_observed = false;
+        self.cross_aborts = 0;
     }
 
     /// Where a walk heads when no way leads to the stand before its target
@@ -1381,7 +1393,7 @@ impl Walk {
     }
 
     /// This step of the walk for `player`, its target's `spot` now, at
-    /// `now_ms`.
+    /// `now_ms`, using the default rule book.
     pub fn stride(
         &mut self,
         level: &Level,
@@ -1390,15 +1402,57 @@ impl Walk {
         spot: Spot,
         now_ms: u64,
     ) -> Stride {
+        self.stride_with_rules(level, ways, player, spot, now_ms, &rules::DEFAULTS, false)
+    }
+
+    /// Like [`Self::stride`], using the active session's `book` and
+    /// observing whether authority currently holds an `InTransit` crossing
+    /// for this body (`server_crossing`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn stride_with_rules(
+        &mut self,
+        level: &Level,
+        ways: &dyn crate::walk::Ways,
+        player: &crate::motion::MotionState,
+        spot: Spot,
+        now_ms: u64,
+        book: &rules::RuleBook,
+        server_crossing: bool,
+    ) -> Stride {
         let late = now_ms >= self.started_ms + WALK_MS;
-        let book = &rules::DEFAULTS;
+        if ways.ground_nav()
+            && let Some(crossing) = self
+                .walker
+                .link
+                .filter(|c| c.phase == crate::walk::LinkPhase::InTransit)
+        {
+            if server_crossing {
+                self.cross_observed = true;
+            } else if self.cross_observed
+                && player.ground.is_some()
+                && !crate::walk::link_landed(level, player, &crossing, book)
+            {
+                // Authority aborted the GroundNav arc mid-flight (e.g. wall or
+                // NPC hit) and dropped the actor grounded: abort and replan
+                // immediately instead of stalling until timeout.
+                self.walker.abort_link_crossing(now_ms);
+                self.cross_sent = None;
+                self.cross_observed = false;
+                self.cross_aborts = self.cross_aborts.saturating_add(1);
+                if self.cross_aborts >= STALLS {
+                    return Stride::Unreachable;
+                }
+            }
+        }
         let in_ground_nav_crossing = ways.ground_nav() && self.walker.in_link_transit();
         if Walk::near_on_level(level, player, spot, book)
             || (!in_ground_nav_crossing && self.no_nearer(player, spot, now_ms))
         {
             return self.arrived(player, late);
         }
-        if !in_ground_nav_crossing && (late || self.walker.stalls >= STALLS) {
+        if !in_ground_nav_crossing
+            && (late || self.walker.stalls >= STALLS || self.cross_aborts >= STALLS)
+        {
             return Stride::Unreachable;
         }
         if !self.walker.is_crossing_link() && math::flat_distance(spot.at, self.toward) > MOVED {
@@ -1412,6 +1466,7 @@ impl Walk {
                 .command_with_rules(level, player, now_ms, ways, book);
             if !self.walker.in_link_transit() {
                 self.cross_sent = None;
+                self.cross_observed = false;
             }
             if ways.ground_nav() && self.walker.in_link_transit() {
                 // In GroundNav mode, the authority executes the ballistic arc

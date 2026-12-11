@@ -1770,6 +1770,15 @@ fn area_links_checked(
                             "mod {}: {rel}: jump link {:?} needs at least {min_speed:.2} m/s, above KOTOR's normal {KOTOR_RUN_SPEED_MPS:.1} m/s running speed",
                             manifest.id, link.name
                         ));
+                    } else if let Ok(rev_speed) =
+                        min_run_speed_mps(link.to, link.from, PLAIN_JUMP, false)
+                        && rev_speed > KOTOR_RUN_SPEED_MPS
+                        && rev_speed <= JA_RUN_SPEED_MPS
+                    {
+                        warnings.push(format!(
+                            "mod {}: {rel}: jump link {:?} return jump needs at least {rev_speed:.2} m/s, above KOTOR's normal {KOTOR_RUN_SPEED_MPS:.1} m/s running speed",
+                            manifest.id, link.name
+                        ));
                     }
                 }
             }

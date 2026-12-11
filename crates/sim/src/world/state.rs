@@ -316,9 +316,6 @@ impl SimWorld {
         world.insert_resource(ground_nav::ActiveForceLeaps::from_snapshot(
             &snapshot.force_leaps,
         ));
-        world.insert_resource(ground_nav::ActiveLinkCrossings::from_snapshot(
-            &snapshot.link_crossings,
-        ));
         world.insert_resource(sim_v7::ModPauseState::from_snapshot(snapshot.mod_pause));
         world.insert_resource(mod_components);
         world.insert_resource(mod_kv);
@@ -1135,7 +1132,9 @@ fn populate_resources(
     world.insert_resource(ground_nav::ActiveForceLeaps::from_snapshot(
         &snapshot.force_leaps,
     ));
-    world.insert_resource(ground_nav::ActiveLinkCrossings::default());
+    world.insert_resource(ground_nav::ActiveLinkCrossings::from_snapshot(
+        &snapshot.link_crossings,
+    ));
     world.insert_resource(sim_v7::ModPauseState::from_snapshot(snapshot.mod_pause));
     world.insert_resource(SeatsHeld(snapshot.seats_held));
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));

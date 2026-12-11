@@ -821,7 +821,7 @@ impl EntryFields for NavLink {
         }
         let rise = self.to[2] - self.from[2];
         match self.kind {
-            LinkKind::Drop if rise > 0.0 => Err(format!(
+            LinkKind::Drop if rise >= 0.0 => Err(format!(
                 "{owner}: a drop must end lower than it starts, and it rises {rise} metres"
             )),
             LinkKind::Jump if rise > HIGHEST_JUMP => Err(format!(

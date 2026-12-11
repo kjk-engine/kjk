@@ -178,6 +178,13 @@ impl Mind {
     /// blocker memory carries over while resetting the route-progress
     /// baseline for the new goal without counting against `reroutes`.
     pub fn walk_to(&mut self, goal: Vec3, moved: f32) -> &mut Walker {
+        self.walk_to_with_links(goal, moved, false)
+    }
+
+    /// Like [`Self::walk_to`], additionally replanning on vertical storey
+    /// shifts when `has_links` is true (Finding 22) while keeping zero-link
+    /// levels identical to the flat check.
+    pub fn walk_to_with_links(&mut self, goal: Vec3, moved: f32, has_links: bool) -> &mut Walker {
         self.yield_step = None;
         if self.walker.is_some_and(|walker| walker.is_crossing_link()) {
             // Defer target-moved replans until the active link crossing finishes
@@ -189,7 +196,7 @@ impl Mind {
         let carry = self.walker.filter(|walker| {
             let d = [walker.goal[0] - goal[0], walker.goal[1] - goal[1]];
             let dz = (walker.goal[2] - goal[2]).abs();
-            d[0] * d[0] + d[1] * d[1] > moved * moved || dz > 2.0 / collision::UNIT
+            d[0] * d[0] + d[1] * d[1] > moved * moved || (has_links && dz > 2.0 / collision::UNIT)
         });
         if self.walker.is_none() || carry.is_some() {
             let mut next = Walker::new(goal);

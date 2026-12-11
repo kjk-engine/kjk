@@ -2840,6 +2840,7 @@ impl Walker {
         };
         let timed_out = now_ms >= crossing.phase_since_ms + timeout_ms;
         let fell_pit = player.ground.is_some()
+            && (player.origin[2] - crossing.leave[2]) * UNIT < -book.walking.searches.floor_below_m
             && (player.origin[2] - crossing.land[2]) * UNIT < -book.walking.searches.floor_below_m;
         let short_jump_landed = !link_ctx.ground_nav
             && crossing.kind == collision::nav::LinkKind::Jump

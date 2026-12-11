@@ -814,7 +814,7 @@ pub(super) fn move_actors(
             if let Some(walker) = fighting.0.mind.walker.as_ref() {
                 if let Some(crossing) = walker.link {
                     link_crossings.0.insert(id.0.0, crossing);
-                } else {
+                } else if seat.is_none() || !modes.ground_nav() {
                     link_crossings.0.remove(&id.0.0);
                 }
             } else if seat.is_none() || !modes.ground_nav() {
@@ -832,10 +832,14 @@ pub(super) fn move_actors(
         if active_link.is_none()
             && modes.ground_nav()
             && let Some(seat_av) = seat
+            && !held
+            && !in_talk
             && fighting.0.alive()
             && !fighting.0.force.stunned(clock.time_ms)
             && !fighting.0.saber.floored()
             && fighting.0.grapple.is_none()
+            && ps.flags & motion::motion_flags::KNOCKBACK_HOLD == 0
+            && !force_leaps.0.contains_key(&id.0.0)
             && ps.ground.is_some()
             && let Some((link_index, reverse)) = inputs.0.actions().iter().find_map(|(s, a)| {
                 if *s != seat_av.0 {
@@ -905,6 +909,7 @@ pub(super) fn move_actors(
                         rulebook,
                     );
                     link_crossings.0.insert(id.0.0, crossing);
+                    fighting.0.mind.walker = None;
                     active_link = Some(crossing);
                 }
             }

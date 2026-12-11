@@ -895,6 +895,30 @@ to = [3.0, 0.0, 0.0]
         exec_check_with_discovery(&fast_dir, OutputFormat::Json, true, &no_install);
     assert_ne!(code_strict, std::process::ExitCode::SUCCESS);
 
+    // Downhill jump [0,0,0.5] -> [2.0,0,0.0]: forward <= 4.0 m/s, return ~4.36 m/s -> D6 warning.
+    let rev_dir = write_mod(
+        "nav-rev-fast",
+        r#"[[link]]
+name = "nav-rev-fast.j1"
+kind = "jump"
+from = [0.0, 0.0, 0.5]
+to = [2.0, 0.0, 0.0]
+"#,
+    );
+    let (code_rev, text_rev) =
+        exec_check_with_discovery(&rev_dir, OutputFormat::Json, false, &no_install);
+    let report_rev: serde_json::Value = serde_json::from_str(&text_rev).unwrap();
+    assert_eq!(code_rev, std::process::ExitCode::SUCCESS, "{report_rev}");
+    let rev_warns = report_rev["warnings"].as_array().unwrap();
+    assert_eq!(rev_warns.len(), 1, "{report_rev}");
+    assert!(
+        rev_warns[0].as_str().unwrap().contains("return jump"),
+        "{report_rev}"
+    );
+    let (code_rev_strict, _) =
+        exec_check_with_discovery(&rev_dir, OutputFormat::Json, true, &no_install);
+    assert_ne!(code_rev_strict, std::process::ExitCode::SUCCESS);
+
     // 5.0 m flat jump (> 6.35 m/s): refused with error.
     let far_dir = write_mod(
         "nav-far",
@@ -2329,6 +2353,7 @@ fn nav_links_stall_near_takeoff_no_freeze() {
                     .and_then(|e| e.fighter.as_mut())
                     .and_then(|f| f.mind.walker.as_mut())
                 {
+                    w.since_ms = s.time_ms.saturating_sub(sim::walk::STALL_MS + 100);
                     w.progress_ms = s.time_ms.saturating_sub(sim::walk::STALL_MS + 100);
                 }
             });
@@ -2498,9 +2523,14 @@ fn nav_links_coop_rollback_save_and_replay() {
         let decoded = Snapshot::decode(&cap_snap.encode()).expect("decode mid-crossing snapshot");
         assert_eq!(decoded.link_crossings, cap_snap.link_crossings);
         assert_eq!(decoded.hash(), cap_snap.hash());
+        let mut restored = SimWorld::from_snapshot(&decoded, level.clone()).expect("restore");
+        assert_eq!(
+            restored.snapshot().link_crossings,
+            decoded.link_crossings,
+            "{label} SimWorld::from_snapshot must preserve ActiveLinkCrossings immediately"
+        );
         // Replay remainder from restored snapshot (after drop goal was already applied for mid-drop).
         if label == "mid-drop" {
-            let mut restored = SimWorld::from_snapshot(&decoded, level.clone()).expect("restore");
             restored.set_script_state(cap_scripts.clone());
             let mut r_tick = cap_tick;
             for &(t, ref inp) in &rec_inputs {
@@ -2517,7 +2547,8 @@ fn nav_links_coop_rollback_save_and_replay() {
     }
 
     // Sub-check B: Guest prediction diverges on wrong input, then rolls back to authority
-    // mid-jump snapshot and replays to bit-exact hash.
+    // mid-crossing snapshot, preserves ActiveLinkCrossings under StepReason::Predict, and
+    // replays to bit-exact hash.
     let mut guest = SimWorld::from_snapshot(&start_snap, level.clone()).expect("guest");
     guest.set_script_state(world.script_state().clone());
     // Predict wrong seat-1 manual movement before rollback.
@@ -2539,6 +2570,29 @@ fn nav_links_coop_rollback_save_and_replay() {
     guest
         .restore_from(&drop_snap, &level)
         .expect("guest rollback to mid-drop authority snapshot");
+    assert_eq!(
+        guest.snapshot().link_crossings,
+        drop_snap.link_crossings,
+        "restore_from must preserve ActiveLinkCrossings immediately"
+    );
+    let predicted = step(
+        &mut guest,
+        drop_tick + 1,
+        &TickInput::default(),
+        DT_MS,
+        StepReason::Predict,
+    );
+    assert!(
+        predicted
+            .link_crossings
+            .iter()
+            .any(|(id, c)| *id == p0 && c.phase == LinkPhase::InTransit),
+        "guest StepReason::Predict after rollback must keep advancing active crossing"
+    );
+    // Roll back again and finish with Authority to verify bit-exact final hash.
+    guest
+        .restore_from(&drop_snap, &level)
+        .expect("second rollback to mid-drop authority snapshot");
     guest.set_script_state(drop_scripts.clone());
     let mut g_tick = drop_tick;
     for &(t, ref inp) in &rec_inputs {
@@ -2551,6 +2605,100 @@ fn nav_links_coop_rollback_save_and_replay() {
         final_snap.hash(),
         "guest rollback mid-crossing must match authority bit-exact"
     );
+
+    // Sub-check B2: Seated player crossing via Action::CrossLink preserves crossing across
+    // save/load, guest StepReason::Predict, and a residual mind.walker (M3 review #1 & #3),
+    // and rejects Action::CrossLink while held or in KNOCKBACK_HOLD.
+    {
+        let mut seat_world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("world");
+        let mut s_tick = 0;
+        let s0 = toggle_ground_nav(&mut seat_world, &mut s_tick, true);
+        let p = s0.body(Seat(0)).expect("player").id;
+        edit_world(&mut seat_world, |s| {
+            place_entity_m(s, p, [3.7, 2.5, 0.0]);
+            // Residual walker with link = None (simulates companion previously steered).
+            if let Some(f) = s
+                .entities
+                .iter_mut()
+                .find(|e| e.id == p)
+                .and_then(|e| e.fighter.as_mut())
+            {
+                f.mind.walker = Some(Walker::new(sim::walk::floor_to_origin([3.7, 2.5, 0.0])));
+            }
+            // Hold the player in KNOCKBACK_HOLD first: CrossLink must be rejected.
+            if let Some(ps) = s
+                .entities
+                .iter_mut()
+                .find(|e| e.id == p)
+                .and_then(|e| e.player.as_mut())
+            {
+                ps.flags |= sim::motion::motion_flags::KNOCKBACK_HOLD;
+            }
+        });
+        let mut cross_in = TickInput::default();
+        cross_in.act(
+            Seat(0),
+            Action::CrossLink {
+                link_index: 0,
+                reverse: false,
+            },
+        );
+        let rejected = step_one(&mut seat_world, &mut s_tick, &cross_in);
+        assert!(
+            rejected.link_crossings.is_empty(),
+            "Action::CrossLink must be rejected while KNOCKBACK_HOLD is set"
+        );
+        edit_world(&mut seat_world, |s| {
+            if let Some(ps) = s
+                .entities
+                .iter_mut()
+                .find(|e| e.id == p)
+                .and_then(|e| e.player.as_mut())
+            {
+                ps.flags &= !sim::motion::motion_flags::KNOCKBACK_HOLD;
+            }
+        });
+        let started = step_one(&mut seat_world, &mut s_tick, &cross_in);
+        assert!(
+            started
+                .link_crossings
+                .iter()
+                .any(|(id, c)| *id == p && c.phase == LinkPhase::InTransit),
+            "Action::CrossLink must start crossing"
+        );
+        // Tick T+1 with residual mind.walker cleared: authority must NOT wipe the crossing.
+        let next_auth = step_one(&mut seat_world, &mut s_tick, &TickInput::default());
+        assert!(
+            next_auth
+                .link_crossings
+                .iter()
+                .any(|(id, c)| *id == p && c.phase == LinkPhase::InTransit),
+            "authority must keep seated Action::CrossLink alive on T+1"
+        );
+        // Save/load mid-Action::CrossLink and step with StepReason::Predict.
+        let reloaded =
+            Snapshot::decode(&next_auth.encode()).expect("decode Action::CrossLink snap");
+        let mut pred_world =
+            SimWorld::from_snapshot(&reloaded, level.clone()).expect("restore Action::CrossLink");
+        assert_eq!(
+            pred_world.snapshot().link_crossings,
+            next_auth.link_crossings
+        );
+        let pred_step = step(
+            &mut pred_world,
+            s_tick + 1,
+            &TickInput::default(),
+            DT_MS,
+            StepReason::Predict,
+        );
+        assert!(
+            pred_step
+                .link_crossings
+                .iter()
+                .any(|(id, c)| *id == p && c.phase == LinkPhase::InTransit),
+            "mid-Action::CrossLink save/load + StepReason::Predict must stay in transit"
+        );
+    }
 
     // Sub-check C: Reversed seat input order produces bit-exact identical hash.
     let mut w_a = SimWorld::from_snapshot(&jump_snap, level.clone()).expect("seat order a");
@@ -3115,4 +3263,101 @@ fn nav_links_crossing_before_kotor_step() {
             "scripted NPC must preempt kotor_step and cross gap cleanly (ground_nav={use_ground_nav}): entered={entered_crossing} mid_gap={saw_mid_gap} end={end:?}"
         );
     }
+}
+
+/// Regression for M3 review #2 and #8:
+/// (a) Valid upward jump with rise in `(1.00, 1.27]` m (1.15 m) does not trip
+///     `fell_pit` while grounded at `leave` during `InTransit`.
+/// (b) `target::Walk::stride_with_rules` aborts immediately when a previously
+///     observed server `GroundNav` crossing disappears while grounded at `leave`.
+#[test]
+fn nav_links_high_rise_jump_and_client_abort_recovery() {
+    use sim::target::{Choice, Spot, Stride, Walk};
+    use sim::walk::WithLinks;
+
+    let floors = [
+        (0.0, 0.0, 4.0, 4.0, 0.0),
+        (4.8, 0.0, 8.8, 4.0, 1.15), // rise = 1.15 m in (1.00, 1.27]
+    ];
+    let links = [(LinkKind::Jump, [3.7, 2.0, 0.0], [5.1, 2.0, 1.15])];
+    let level = build_link_level("high_rise", &floors, &[], &links, None, None, None);
+
+    // (a) Walker on a 1.15 m upward jump grounded at `leave` must NOT abort as `fell_pit`.
+    let nav = level.nav().expect("nav");
+    assert_eq!(
+        nav.links.len(),
+        1,
+        "1.15 m upward jump must bake into NavMesh"
+    );
+    let link = &nav.links[0];
+    let leave = sim::walk::floor_to_origin(link.from);
+    let doors = |_: u32| sim::ObjectState::default();
+    let ways = WithLinks::new(&doors, LinkCaps::with_run_speed(6.35), true, 6.35);
+    let mut ps = sim::motion::MotionState::standing(leave, 0.0);
+    ps.ground = Some(sim::motion::Ground::World);
+
+    let spot = Spot {
+        at: [7.0, 2.0, 1.15],
+        within: 0.6,
+        reach: 0.6,
+    };
+    let mut walk = Walk::new(&level, &ways, &ps, 0, spot, Choice::Use, 0);
+    // Tick 1 at `leave` transitions Approach -> InTransit (GroundNav).
+    assert!(matches!(
+        walk.stride_with_rules(&level, &ways, &ps, spot, 100, &rules::DEFAULTS, false),
+        Stride::Steer(_)
+    ));
+    assert!(
+        walk.walker().in_link_transit(),
+        "walker must enter InTransit at leave"
+    );
+    assert_eq!(walk.take_pending_link_cross(), Some((0, false)));
+    // Tick 2: still grounded at `leave` before server snapshot returns (server_crossing = false).
+    // Must stay in InTransit (NOT falsely aborted by `fell_pit` on 1.15 m rise!).
+    assert!(matches!(
+        walk.stride_with_rules(&level, &ways, &ps, spot, 140, &rules::DEFAULTS, false),
+        Stride::Steer(_)
+    ));
+    assert!(
+        walk.walker().in_link_transit(),
+        "1.15 m rise jump must NOT trip fell_pit while grounded at leave"
+    );
+    // Tick 3: authority reflects the crossing (`server_crossing = true`).
+    assert!(matches!(
+        walk.stride_with_rules(&level, &ways, &ps, spot, 180, &rules::DEFAULTS, true),
+        Stride::Steer(_)
+    ));
+    assert!(walk.walker().in_link_transit());
+    // Tick 4: authority aborts the arc mid-flight (`server_crossing = false`, still grounded at `leave`).
+    // Client Walk must abort immediately and clear `cross_sent` so it retries right away
+    // instead of pausing for the 2.5 s jump_timeout_ms!
+    assert!(matches!(
+        walk.stride_with_rules(&level, &ways, &ps, spot, 220, &rules::DEFAULTS, false),
+        Stride::Steer(_)
+    ));
+    assert_eq!(
+        walk.take_pending_link_cross(),
+        Some((0, false)),
+        "client Walk must clear cross_sent and re-issue crossing immediately after observed server abort"
+    );
+    // Repeated server aborts must terminate with Stride::Unreachable instead of looping forever.
+    let mut gave_up = false;
+    let mut t_ms = 260;
+    for _ in 0..8 {
+        let _ = walk.stride_with_rules(&level, &ways, &ps, spot, t_ms, &rules::DEFAULTS, true);
+        t_ms += 40;
+        if matches!(
+            walk.stride_with_rules(&level, &ways, &ps, spot, t_ms, &rules::DEFAULTS, false),
+            Stride::Unreachable
+        ) {
+            gave_up = true;
+            break;
+        }
+        let _ = walk.take_pending_link_cross();
+        t_ms += 40;
+    }
+    assert!(
+        gave_up,
+        "repeated GroundNav server aborts must terminate with Stride::Unreachable"
+    );
 }

@@ -1931,7 +1931,7 @@ pub(super) fn think(
                 } else {
                     let ways =
                         crate::walk::WithLinks::new(opening, link_caps, ground_nav, eff_run_mps);
-                    mind.walk_to(spot, tasks.replan)
+                    mind.walk_to_with_links(spot, tasks.replan, has_links)
                         .command_with_rules(&level.0, ps, now, &ways, rulebook)
                 }
             }
@@ -2005,7 +2005,7 @@ pub(super) fn think(
                     crate::walk::WithLinks::new(opening, link_caps, ground_nav, eff_run_mps);
                 match goal.filter(|_| !scripts.state.party.solo || crossing_link) {
                     Some(goal) if keeps_pace(goal) => {
-                        let walker = mind.walk_to(goal, moved);
+                        let walker = mind.walk_to_with_links(goal, moved, has_links);
                         let mut command =
                             walker.command_with_rules(&level.0, ps, now, &follow_ways, rulebook);
                         if !walker.crossing_jump_link() {
@@ -2013,13 +2013,9 @@ pub(super) fn think(
                         }
                         command
                     }
-                    Some(goal) => mind.walk_to(goal, moved).command_with_rules(
-                        &level.0,
-                        ps,
-                        now,
-                        &follow_ways,
-                        rulebook,
-                    ),
+                    Some(goal) => mind
+                        .walk_to_with_links(goal, moved, has_links)
+                        .command_with_rules(&level.0, ps, now, &follow_ways, rulebook),
                     None => {
                         mind.walker = None;
                         idle
@@ -2630,7 +2626,8 @@ fn scripted_walk(
     let tasks = &book.minds.tasks;
     let point = crate::walk::on_floor_walkmesh_with_rules(level, goal.point, book);
     let short = math::flat_distance(point, ps.origin) > goal.range.max(tasks.script_spot_m / UNIT);
-    let walker = mind.walk_to(point, tasks.script_goal_moved);
+    let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
+    let walker = mind.walk_to_with_links(point, tasks.script_goal_moved, has_links);
     let mut command = if short && walker.arrived_with_rules(level, ps, book) {
         crate::walk::toward(ps, point)
     } else {
@@ -3440,9 +3437,11 @@ fn engage(
         } else {
             collision::nav::NavProfile::JaBox
         };
-        mind.walk_to(
+        let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
+        mind.walk_to_with_links(
             stand_at.unwrap_or(target.ps.origin),
             replan_for(stand_at, book),
+            has_links,
         )
         .command_profile_with_rules(level, ps, now, doors, profile, book)
     } else {
@@ -3766,19 +3765,20 @@ fn shoot(
             );
         }
     }
+    let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
     let crossing_link = mind.walker.is_some_and(|w| w.is_crossing_link());
     let spot_reached = gunners.spots.reached * crate::walk::REACHED;
     let step = if crossing_link {
         let goal = mind.walker.map_or(target.ps.origin, |w| w.goal);
         Some(
-            mind.walk_to(goal, spot_reached)
+            mind.walk_to_with_links(goal, spot_reached, has_links)
                 .command_with_rules(level, ps, now, doors, book),
         )
     } else {
         match mind.troop.spot {
             Some(spot) if math::flat_distance(spot, ps.origin) > spot_reached => {
                 let step = mind
-                    .walk_to(spot, spot_reached)
+                    .walk_to_with_links(spot, spot_reached, has_links)
                     .command_with_rules(level, ps, now, doors, book);
                 // No way there: it stands where it is.
                 if mind.walker.is_some_and(|walker| walker.waypoint.is_none()) {
@@ -3797,8 +3797,12 @@ fn shoot(
                 None
             }
             None if apart > gun.reach => Some(
-                mind.walk_to(target.ps.origin, gun.reach * gunners.replan_share)
-                    .command_with_rules(level, ps, now, doors, book),
+                mind.walk_to_with_links(
+                    target.ps.origin,
+                    gun.reach * gunners.replan_share,
+                    has_links,
+                )
+                .command_with_rules(level, ps, now, doors, book),
             ),
             None => None,
         }
@@ -4098,9 +4102,10 @@ fn fight(
                 .end_charge_with_rules(now, &mut pace::Dice::new(now, me), book);
         }
     }
+    let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
     if mind.pace.hunting {
         let step = mind
-            .walk_to(goal, replan)
+            .walk_to_with_links(goal, replan, has_links)
             .command_with_rules(level, ps, now, doors, book);
         let looks = math::short_to_degrees(step.angles[1].wrapping_add(ps.view_offset[1]));
         let (pitch, yaw) = mind::turned(ps, (0.0, looks), tempo.turn_rate, msec);
@@ -4167,7 +4172,7 @@ fn fight(
                     crate::walk::toward(ps, spot)
                 } else {
                     let step = mind
-                        .walk_to(goal, replan)
+                        .walk_to_with_links(goal, replan, has_links)
                         .command_with_rules(level, ps, now, doors, book);
                     if mind.walker.is_some_and(|w| w.is_crossing_link()) {
                         // Entering a link crossing on this think tick: switch
