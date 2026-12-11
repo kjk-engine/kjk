@@ -935,6 +935,15 @@ pub struct RunoffParams {
     cones: [RunoffCone; MAX_CONES],
 }
 
+impl RunoffMaterial {
+    /// How much of the water runs now, against the look file's rain.
+    pub fn set_share(&mut self, share: f32) {
+        if self.params.clock.y != share {
+            self.params.clock.y = share;
+        }
+    }
+}
+
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct RunoffMaterial {
     #[uniform(0)]
@@ -1233,7 +1242,7 @@ fn spawn_runoff(
         ),
         ambient: look.ambient.extend(0.0),
         tint: look.tint.extend(1.0),
-        clock: Vec4::ZERO,
+        clock: Vec4::new(0.0, 1.0, 0.0, 0.0),
         cones: [RunoffCone::default(); MAX_CONES],
     };
     for (i, (at, way, length, cos, colour)) in look.cones.iter().take(MAX_CONES).enumerate() {

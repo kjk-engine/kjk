@@ -90,6 +90,13 @@ pub struct RainSetup {
     pub near_count: u32,
     pub count: u32,
     pub far_count: u32,
+    /// The drops each layer has per unit of rain amount
+    /// (`weather_air::rain_amount`): the counts above are these times the
+    /// amount the look file is tuned for.
+    pub per_amount: Vec3,
+    /// The drops each layer keeps beyond its count, hidden until the rain
+    /// grows past the look file's, up to a downpour.
+    pub extra: UVec3,
     /// The middle layer's box: half its width, and its height (metres).
     pub radius: f32,
     pub height: f32,
@@ -175,6 +182,12 @@ pub struct RainCone {
 pub struct RainParams {
     /// Drops in the near, middle and far layers, and the zones' count.
     counts: UVec4,
+    /// The drops each layer keeps after all of `counts`, for heavier rain.
+    extra: UVec4,
+    /// How many of each layer's drops fall now (`RainMaterial::set_amount`).
+    live: UVec4,
+    /// The drops each layer has per unit of rain amount.
+    per_amount: Vec4,
     /// xyz the wind (Bevy space, metres a second), w the fall speed.
     fall: Vec4,
     /// x the streak's time (seconds), y the drops' alpha, z the gain of the
@@ -210,6 +223,27 @@ pub struct RainMaterial {
     #[texture(2, dimension = "3d", visibility(vertex))]
     #[sampler(3, visibility(vertex))]
     cover: Handle<Image>,
+}
+
+impl RainMaterial {
+    /// Lets as many drops fall as rain amount `amount` (`weather_air`)
+    /// gives: all of the look file's drops at its own amount, and up to
+    /// the extra ones in a downpour.
+    pub fn set_amount(&mut self, amount: f32) {
+        let p = &mut self.params;
+        let cap = |base: u32, extra: u32, per: f32| {
+            ((per * amount).round().max(0.0) as u32).min(base + extra)
+        };
+        let live = UVec4::new(
+            cap(p.counts.x, p.extra.x, p.per_amount.x),
+            cap(p.counts.y, p.extra.y, p.per_amount.y),
+            cap(p.counts.z, p.extra.z, p.per_amount.z),
+            0,
+        );
+        if p.live != live {
+            p.live = live;
+        }
+    }
 }
 
 impl Material for RainMaterial {
@@ -374,8 +408,16 @@ pub fn spawn(
             setup.far_count,
             setup.zones.len().min(MAX_ZONES) as u32,
         ),
+        extra: setup.extra.extend(0),
+        live: UVec4::new(setup.near_count, setup.count, setup.far_count, 0),
+        per_amount: setup.per_amount.extend(0.0),
         fall: setup.wind.extend(setup.speed),
-        look: Vec4::new(setup.streak_s, setup.alpha, setup.light_gain, setup.cone_gain),
+        look: Vec4::new(
+            setup.streak_s,
+            setup.alpha,
+            setup.light_gain,
+            setup.cone_gain,
+        ),
         ambient: setup
             .ambient
             .extend(setup.cones.len().min(MAX_CONES) as f32),
@@ -421,7 +463,12 @@ pub fn spawn(
             colour: colour.extend(1.0),
         };
     }
-    let drops = setup.near_count + setup.count + setup.far_count;
+    let drops = setup.near_count
+        + setup.count
+        + setup.far_count
+        + setup.extra.x
+        + setup.extra.y
+        + setup.extra.z;
     let material = materials.add(RainMaterial {
         params,
         lights: AREA_LIGHTS,
@@ -459,7 +506,10 @@ fn fill_cover(
             continue;
         }
         let size = (cover.max - cover.min).max(Vec3::splat(1.0));
-        let cells = (size / 0.75).ceil().as_uvec3().clamp(UVec3::ONE, COVER_CELLS);
+        let cells = (size / 0.75)
+            .ceil()
+            .as_uvec3()
+            .clamp(UVec3::ONE, COVER_CELLS);
         let cell = size / cells.as_vec3();
         let mut data = Vec::with_capacity((cells.x * cells.y * cells.z) as usize);
         for z in 0..cells.z {

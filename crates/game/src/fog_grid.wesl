@@ -7,6 +7,7 @@
 // FOG_COMPOSITE (`composite`): adds the sum up to each pixel's depth to the scene.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+import kjk::rain_map;
 
 const GRID_X: u32 = 160u;
 const GRID_Y: u32 = 90u;
@@ -17,6 +18,7 @@ const BLOCK_Z: u32 = 4u;
 const BLOCK_CELLS: u32 = 100u;
 const BLOCK_LIGHTS: u32 = 256u;
 const PI: f32 = 3.14159265;
+const MAX_POCKETS: u32 = 24u;
 
 struct FogGrid {
     world_from_view: mat4x4<f32>,
@@ -33,11 +35,30 @@ struct FogGrid {
     grid: vec4<f32>,
     // density (extinction per metre), scattering scale, anisotropy, history weight.
     fog: vec4<f32>,
-    // core share (unused here), jitter x, jitter y, unused.
+    // core share (unused here), jitter x, jitter y, the scattering's
+    // gain times the Volumetric Strength.
     halo: vec4<f32>,
     bounds: vec4<u32>,
-    // light count, frame, debug, unused.
+    // light count, frame, debug, pocket count.
     counts: vec4<u32>,
+    // The area's air (`weather_air.rs`). rgb: the colour it gives to light.
+    air_colour: vec4<f32>,
+    // rgb: its own glow under open sky (linear), w: how much its density
+    // wavers in the wind.
+    air_ambient: vec4<f32>,
+    // xyz: the way toward the sun.
+    air_sun_way: vec4<f32>,
+    // rgb: the sun's light the air scatters under open sky.
+    air_sun: vec4<f32>,
+    // x: the height (y) under which the air is densest, y: 1 over the
+    // metres in which it halves above it (0: the same at every height),
+    // z: the time in seconds.
+    air_height: vec4<f32>,
+    // xyz: the wind, metres a second.
+    air_wind: vec4<f32>,
+    // Each pocket: xyz its foot, w its radius; then x how far up it
+    // reaches, y the density it adds.
+    pockets: array<vec4<f32>, 48>,
 }
 
 struct FogLight {
@@ -57,6 +78,8 @@ struct FogLight {
 @group(0) @binding(2) var history_tex: texture_3d<f32>;
 @group(0) @binding(3) var grid_sampler: sampler;
 @group(0) @binding(4) var out_tex: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(5) var rain_heights: texture_2d<f32>;
+@group(0) @binding(6) var<storage, read> rain_params: rain_map::RainMapParams;
 }
 @if(FOG_INTEGRATE) {
 @group(0) @binding(0) var<uniform> fog: FogGrid;
@@ -96,6 +119,62 @@ var<workgroup> block_count: atomic<u32>;
 
 fn ign(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// Whether the sky is open over `p`: nothing in the rain map stands over it.
+fn sky_open(p: vec3<f32>) -> f32 {
+    if rain_params.info.z < 0.5 {
+        return 1.0;
+    }
+    let size = vec2<i32>(rain_params.info.xy);
+    let cell = vec2<i32>(floor((p.xz - rain_params.bounds.xy) * rain_params.bounds.z));
+    if any(cell < vec2<i32>(0)) || any(cell >= size) {
+        return 1.0;
+    }
+    let top = textureLoad(rain_heights, cell, 0).r;
+    return select(0.0, 1.0, top <= p.y + rain_params.extra.x);
+}
+
+fn hash3(p: vec3<f32>) -> f32 {
+    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+}
+
+// Smooth value noise from 0 to 1.
+fn noise3(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(hash3(i), hash3(i + vec3<f32>(1.0, 0.0, 0.0)), u.x);
+    let b = mix(hash3(i + vec3<f32>(0.0, 1.0, 0.0)), hash3(i + vec3<f32>(1.0, 1.0, 0.0)), u.x);
+    let c = mix(hash3(i + vec3<f32>(0.0, 0.0, 1.0)), hash3(i + vec3<f32>(1.0, 0.0, 1.0)), u.x);
+    let d = mix(hash3(i + vec3<f32>(0.0, 1.0, 1.0)), hash3(i + vec3<f32>(1.0, 1.0, 1.0)), u.x);
+    return mix(mix(a, b, u.y), mix(c, d, u.y), u.z);
+}
+
+// How dense the air is at `p`: the area's density, thinned with height and
+// wavering in the wind, and its pockets.
+fn density_at(p: vec3<f32>) -> f32 {
+    var d = fog.fog.x;
+    if fog.air_height.y > 0.0 {
+        d *= exp2(-max(p.y - fog.air_height.x, 0.0) * fog.air_height.y);
+    }
+    if fog.air_ambient.w > 0.0 {
+        let drift = p - fog.air_wind.xyz * fog.air_height.z;
+        let n = noise3(drift * 0.11) * 0.65 + noise3(drift * 0.29 + vec3<f32>(5.2, 1.3, 7.7)) * 0.35;
+        d *= max(1.0 + fog.air_ambient.w * (n * 2.0 - 1.0) * 1.6, 0.0);
+    }
+    let pockets = min(fog.counts.w, MAX_POCKETS);
+    for (var i = 0u; i < pockets; i++) {
+        let foot = fog.pockets[i * 2u];
+        let shape = fog.pockets[i * 2u + 1u];
+        let up = clamp(p.y - foot.y, 0.0, shape.x);
+        // A plume widens as it rises.
+        let r = foot.w * (1.0 + up / max(shape.x, 1e-3) * 0.8);
+        let q = p - (foot.xyz + vec3<f32>(0.0, up, 0.0));
+        let e = saturate(1.0 - dot(q, q) / (r * r));
+        d += shape.y * e * e;
+    }
+    return d;
 }
 
 // Henyey-Greenstein, times 4 pi so that air scattering the same every way gives 1.
@@ -180,7 +259,19 @@ fn inject(
         }
         light_in += light.colour_core.rgb * (atten * cone * phase(dot(d * inv_d, to_cam), g));
     }
-    var scatter = sanitize(light_in * fog.fog.y);
+    // The sky's and the sun's light, where the sky is open.
+    let open_light = fog.air_ambient.rgb + fog.air_sun.rgb * phase(dot(-fog.air_sun_way.xyz, to_cam), g);
+    if any(open_light > vec3<f32>(0.0)) {
+        light_in += open_light * sky_open(world);
+    }
+    // The air here against the area's own density. Where they are the
+    // same the grid scatters as it always has.
+    let here = density_at(world);
+    var share = fog.fog.y * (here / fog.fog.x);
+    if fog.fog.x <= 0.0 {
+        share = fog.halo.w * here;
+    }
+    var scatter = sanitize(light_in * fog.air_colour.rgb * share);
 
     // The previous frame's grid at the same place in the world.
     if fog.cam_pos.w > 0.5 && fog.fog.w > 0.0 {
@@ -198,7 +289,7 @@ fn inject(
             }
         }
     }
-    textureStore(out_tex, cell, vec4<f32>(scatter, fog.fog.x));
+    textureStore(out_tex, cell, vec4<f32>(scatter, here));
 }
 }
 

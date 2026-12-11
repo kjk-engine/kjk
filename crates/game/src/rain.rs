@@ -75,6 +75,25 @@ pub struct RainMapParams {
     pub info: Vec4,
     /// `(cover_bias, soft_edge, 0, 0)`.
     pub extra: Vec4,
+    /// The weather now against what the surfaces were made with
+    /// (`weather_air::AirNow::surfaces`): how wet, how full the puddles, the
+    /// rain amount now, and 1 while the weather sets them.
+    pub weather: Vec4,
+    /// The fog's near and far distances and the height fog against then.
+    pub fog: Vec4,
+    /// What the fog colour now adds to the one the surfaces were made with.
+    pub fog_shift: Vec4,
+}
+
+impl RainMapParams {
+    /// No map, and no weather setting the surfaces.
+    pub fn unweathered() -> Self {
+        Self {
+            fog: Vec4::new(1.0, 1.0, 1.0, 0.0),
+            weather: Vec4::new(1.0, 1.0, 0.0, 0.0),
+            ..Self::default()
+        }
+    }
 }
 
 impl RainMap {
@@ -123,6 +142,7 @@ impl RainMap {
                 if debug_view() { 1.0 } else { 0.0 },
             ),
             extra: Vec4::new(COVER_BIAS_M, SOFT_EDGE_M, 0.0, 0.0),
+            ..RainMapParams::unweathered()
         }
     }
 
@@ -146,6 +166,11 @@ impl RainMap {
 fn debug_view() -> bool {
     std::env::var("KJK_RAIN_EXPOSURE_DEBUG").is_ok_and(|v| v != "0" && !v.is_empty())
 }
+
+/// The rain map's params as last uploaded to `RAIN_MAP_PARAMS`, so the
+/// weather (`weather_air.rs`) can change its own fields and keep the map's.
+#[derive(Resource, Default, Clone, Copy)]
+pub struct MapParams(pub RainMapParams);
 
 /// What the CPU asks before it places rain, a splash or a drip.
 #[derive(Resource, Default)]
@@ -333,18 +358,20 @@ pub(crate) fn update_rain_map(
     scene: Res<crate::scene::SceneContent>,
     mut exposure: ResMut<RainExposure>,
     mut intensity: ResMut<RainIntensity>,
+    mut map_params: ResMut<MapParams>,
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     let map = scene.0.rain_map.clone().or_else(|| build(&scene.0));
     let (image, params) = match &map {
         Some(map) => (map.image(), map.params()),
-        None => (empty_image(), RainMapParams::default()),
+        None => (empty_image(), RainMapParams::unweathered()),
     };
     let _ = images.insert(&RAIN_MAP, image);
     if let Some(mut buffer) = buffers.get_mut(&RAIN_MAP_PARAMS) {
         crate::shader_data::set(&mut buffer, &params);
     }
+    map_params.0 = params;
     exposure.0 = map;
     let module = crate::warmup::module_of(&scene.0.name);
     intensity.0 = crate::remaster::load_look(&module)
@@ -357,12 +384,19 @@ pub struct RainPlugin;
 impl Plugin for RainPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "rain_map.wesl", crate::shader_checks::wesl);
-        load_internal_asset!(app, RIPPLES_SHADER, "rain_ripples.wesl", crate::shader_checks::wesl);
+        load_internal_asset!(
+            app,
+            RIPPLES_SHADER,
+            "rain_ripples.wesl",
+            crate::shader_checks::wesl
+        );
         app.init_resource::<RainExposure>()
             .init_resource::<RainIntensity>()
-            .add_plugins(ExtractResourcePlugin::<RainIntensity>::default()).add_systems(
-            Update,
-            update_rain_map.run_if(resource_exists_and_changed::<crate::scene::SceneContent>),
-        );
+            .init_resource::<MapParams>()
+            .add_plugins(ExtractResourcePlugin::<RainIntensity>::default())
+            .add_systems(
+                Update,
+                update_rain_map.run_if(resource_exists_and_changed::<crate::scene::SceneContent>),
+            );
     }
 }

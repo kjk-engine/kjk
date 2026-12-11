@@ -427,6 +427,15 @@ struct WaterSdfParams {
 fn rain_map_exposure(world_pos: vec3<f32>) -> f32 {
     return rain_map::exposure(rain_map_texture, rain_map_params, world_pos);
 }
+// The fog's near and far distances now: the material's, as the weather
+// (`weather_air.rs`) moves them.
+fn fog_range_now() -> vec2<f32> {
+    return rain_map::fog_range_now(rain_map_params, params.fog_range.xy);
+}
+// The fog's colour now, as the weather shifts it.
+fn fog_colour_now() -> vec3<f32> {
+    return params.fog_color.rgb + select(vec3<f32>(0.0), rain_map_params.fog_shift.rgb, rain_map_params.weather.w > 0.5);
+}
 // The fitted lights' grid (`fitted_lights::grid`, `GRID_WORDS` / 4 long),
 // or one `vec4` of zeros where no area has had fitted lights yet
 // (`fitted_lights::NO_GRID`). A grid whose first word is 0 holds no light,
@@ -4570,15 +4579,16 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u)
     {
         let fog_dist = length(in.world_position.xyz - view.world_position);
-        let fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
+        let fog_range = fog_range_now();
+        let fog_amount = 1.0 - clamp((fog_range.y - fog_dist) / max(fog_range.y - fog_range.x, 1e-4), 0.0, 1.0);
         if fog_amount > 0.0 {
             if linear_output {
                 let base_lin = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
                 let over_lin = max(colour - vec3<f32>(1.0), vec3<f32>(0.0));
-                let fogged_gamma = mix(encode_22(base_lin), params.fog_color.rgb, fog_amount);
+                let fogged_gamma = mix(encode_22(base_lin), fog_colour_now(), fog_amount);
                 colour = decode_22(fogged_gamma) + over_lin * (1.0 - fog_amount);
             } else {
-                colour = mix(colour, params.fog_color.rgb, fog_amount);
+                colour = mix(colour, fog_colour_now(), fog_amount);
             }
         }
     }
@@ -4776,7 +4786,7 @@ fn remaster_wet(
     normal_px: f32,
 ) -> WetSurface {
     var out = WetSurface(vec3<f32>(1.0), pbr.roughness, 0.0, 0.3, shade_normal);
-    let wet = params.wet.x * rain_exposure(world_pos);
+    let wet = rain_map::wet_now(rain_map_params, params.wet.x) * rain_exposure(world_pos);
     if wet < 0.002 {
         return out;
     }
@@ -4851,7 +4861,7 @@ fn remaster_wet(
     // Drops landing on the ground's film make small rings.
     let ring_near = (1.0 - smoothstep(WET_DROPS_FAR * 0.5, WET_DROPS_FAR, cam_d)) * top * wet;
     if ring_near > 0.01 {
-        let drops = select(1.0, params.rain.x, params.rain.y > 0.5);
+        let drops = rain_map::drops_now(rain_map_params, params.rain.xy);
         let r1 = rain_ripples::ring_layer(world_pos.xz * 5.5, globals.time * 1.7, 2.3, drops);
         let r2 = rain_ripples::ring_layer(world_pos.xz * 7.9 + vec2<f32>(3.1, 7.7), globals.time * 1.9, 8.1, drops);
         let rip = (r1 + r2 * 0.8) * ring_near;
@@ -4900,13 +4910,14 @@ fn finish_surface(
         && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u);
     if fog_active {
         let fog_dist = length(in.world_position.xyz - view.world_position);
-        var fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
+        let fog_range = fog_range_now();
+        var fog_amount = 1.0 - clamp((fog_range.y - fog_dist) / max(fog_range.y - fog_range.x, 1e-4), 0.0, 1.0);
         if linear_output && params.remaster.z > 0.001 {
             let sky_t = smoothstep(220.0, 320.0, fog_dist);
             let pit_depth = max(params.remaster.w - in.world_position.y, 0.0);
             let pit_t = clamp(pit_depth / 14.0, 0.0, 1.0);
             let dist_t = smoothstep(24.0, 160.0, fog_dist);
-            let hf = 1.0 - exp(-params.remaster.z * (pit_t * pit_t * 2.6 + dist_t * 0.52));
+            let hf = 1.0 - exp(-params.remaster.z * select(1.0, rain_map_params.fog.z, rain_map_params.weather.w > 0.5) * (pit_t * pit_t * 2.6 + dist_t * 0.52));
             let near_fog = max(fog_amount, clamp(hf, 0.0, 0.82));
             let sky_fog = min(fog_amount, 0.24);
             fog_amount = mix(near_fog, sky_fog, sky_t);
@@ -4917,7 +4928,7 @@ fn finish_surface(
                 // instead of washing out shadow detail in linear light.
                 let base_lin = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
                 let over_lin = max(colour - vec3<f32>(1.0), vec3<f32>(0.0));
-                let fogged_gamma = mix(encode_22(base_lin), params.fog_color.rgb, fog_amount);
+                let fogged_gamma = mix(encode_22(base_lin), fog_colour_now(), fog_amount);
                 let sky_t_hdr = smoothstep(220.0, 320.0, fog_dist);
                 let hdr_keep = select(
                     1.0 - fog_amount,
@@ -4926,7 +4937,7 @@ fn finish_surface(
                 );
                 colour = decode_22(fogged_gamma) + over_lin * hdr_keep;
             } else {
-                colour = mix(colour, params.fog_color.rgb, fog_amount);
+                colour = mix(colour, fog_colour_now(), fog_amount);
             }
         }
     }
@@ -5299,7 +5310,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             // puddle edges naturally instead of looking plastered across material boundaries.
             let surf_luma = dot(base.rgb, LUMA);
             let relief = clamp(pbr.cavity * 0.60 + smoothstep(0.28, 0.72, surf_luma) * 0.40, 0.0, 1.0);
-            let pd = remaster_puddle(in.world_position.xz, relief, params.remaster.x) * deck_band * rain_exposure(in.world_position.xyz);
+            let pd = remaster_puddle(in.world_position.xz, relief, rain_map::puddles_now(rain_map_params, params.remaster.x)) * deck_band * rain_exposure(in.world_position.xyz);
             // Rain fills the joints, slots and pits (low cavity) first, even between the pools.
             let groove = (1.0 - smoothstep(0.38, 0.55, pbr.cavity)) * deck_band;
             puddle_mask = max(pd.x, groove * mix(0.7, 1.0, pd.y)) * rain_exposure(in.world_position.xyz);
@@ -5312,7 +5323,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             let cam_d = length(view.world_position - in.world_position.xyz);
             let ripple_fade = (1.0 - smoothstep(9.0, 22.0, cam_d)) * puddle_mask * smoothstep(0.15, 0.55, puddle_mask);
             if ripple_fade > 0.005 {
-                let drops = select(1.0, params.rain.x, params.rain.y > 0.5);
+                let drops = rain_map::drops_now(rain_map_params, params.rain.xy);
                 let rip = rain_ripples::rings(in.world_position.xz, globals.time, drops) * ripple_fade;
                 pool_n = normalize(pool_n + vec3<f32>(rip.x, 0.0, rip.y));
             }
@@ -6802,7 +6813,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                     // Floored above water's true 0.02 so a puddle seen from above still mirrors the lights.
                     let pd_fresnel = 0.20 + 0.80 * pow(1.0 - pd_ndotv, 3.4);
                     // Rain roughens the water, which scatters part of what it mirrors.
-                    let unrest = 1.0 - 0.3 * min(select(0.0, params.rain.x, params.rain.y > 0.5), 1.0);
+                    let unrest = 1.0 - 0.3 * min(select(0.0, rain_map::drops_now(rain_map_params, params.rain.xy), params.rain.y > 0.5), 1.0);
                     ssr_refl = clamp(puddle_mask * pd_fresnel * 0.86 * unrest, 0.0, 0.84);
                 }
                 // The wet film between the puddles gives a dimmer, blurred

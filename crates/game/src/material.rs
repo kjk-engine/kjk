@@ -1145,7 +1145,7 @@ impl Plugin for OdysseyMaterialPlugin {
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
                 &crate::rain::RAIN_MAP_PARAMS,
-                crate::shader_data::buffer_of(&crate::rain::RainMapParams::default()),
+                crate::shader_data::buffer_of(&crate::rain::RainMapParams::unweathered()),
             );
         crate::dangly::init_sway(app);
         app.init_resource::<AreaLights>()

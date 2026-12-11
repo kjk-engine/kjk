@@ -42,6 +42,9 @@ struct RainCone {
 
 struct Rain {
     counts: vec4<u32>,
+    extra: vec4<u32>,
+    live: vec4<u32>,
+    per_amount: vec4<f32>,
     fall: vec4<f32>,
     look: vec4<f32>,
     ambient: vec4<f32>,
@@ -220,11 +223,33 @@ fn vertex(vertex: Vertex) -> Out {
     let corner = vertex.position.xy;
     let near = rain.counts.x;
     let middle = near + rain.counts.y;
+    let all = middle + rain.counts.z;
     var layer = 2u;
+    // The drop's place in its layer: the look file's drops first, then
+    // the extra ones the heavier rain lets fall.
+    var place = 0u;
     if id < near {
         layer = 0u;
+        place = id;
     } else if id < middle {
         layer = 1u;
+        place = id - near;
+    } else if id < all {
+        place = id - middle;
+    } else {
+        let e = id - all;
+        if e < rain.extra.x {
+            layer = 0u;
+            place = rain.counts.x + e;
+        } else if e < rain.extra.x + rain.extra.y {
+            layer = 1u;
+            place = rain.counts.y + e - rain.extra.x;
+        } else {
+            place = rain.counts.z + e - rain.extra.x - rain.extra.y;
+        }
+    }
+    if place >= rain.live[layer] {
+        return out;
     }
     let shape = rain.layers[layer * 3u];
     let fade = rain.layers[layer * 3u + 1u];

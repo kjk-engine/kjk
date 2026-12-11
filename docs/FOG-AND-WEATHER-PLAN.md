@@ -80,6 +80,16 @@ The rain intensity joins the two weather systems. When the game's own roll makes
 
 - **What David sees:** the same area clear, in light rain and in a downpour. Then a Tatooine area with dusty air.
 
+Built on 2026-12-11 (`crates/game/src/weather_air.rs`). The profile lives in the area's look file, as a `[weather]` table. The look file already holds the area's fog, rain and fog grid, so all of an area's weather is tuned in one file. An area without a `[weather]` table takes its values from the area file and from the rest of its look file.
+
+- A value that follows the rain can be given as three values. They are its values in clear weather, at the profile's `rain`, and in a downpour (rain 1). Between them it changes in a straight line. The middle values are the look file's own, so an area looks exactly as its look file made it when it rains as hard as the look file says.
+- Each frame the rain intensity moves toward the weather the roll gives, over `rise` seconds. It sets how many drops fall, how many splashes land, how wet surfaces are, how full the puddles are, how many rings the drops make, how much water runs off, the distance fog and the height fog, and the fog grid's air. The surfaces read it from the rain map's buffer, so no material is rebuilt.
+- The drops for a downpour are made with the area but stay hidden until the rain needs them. At the look file's own rain, the same drops fall as before.
+- The fog grid's air has a density that thins with height, pockets of denser air, and the steam plumes when `steam` is set. The air gives its colour to the lamps' light and to the sun's shafts. Under open sky it also scatters the sky's light and the sun's light, which is what makes dust glow. The rain map tells the grid where the sky is open.
+- In a room the area keeps dry, the air loses the rain's mist over the same `rise` seconds. Wet surfaces and splashes already keep to the open sky through the rain map.
+- A look file with its own rain makes it rain in every roll unless its profile gives a chance of rain. `KJK_RAIN_INTENSITY` sets how hard it rains, `KJK_WEATHER=rain` or `clear` forces the roll, `KJK_WEATHER_ROLL_S` shortens the 300 s between rolls, and `KJK_WEATHER_AIR=off` turns the weather's control off.
+- Not done: the cloth does not take the wind yet. The runoff is made for the look file's rain, so it fades when it rains less but does not grow in a downpour.
+
 ### 4. Rain, steam and particles lit by the air
 
 The rain streaks, the steam and the game's particles read their light from the fog grid, and are fogged like the rest of the scene. This may replace the lit rain's screen-space light, which misses lights just off screen. It replaces it only if David prefers the result in clips.

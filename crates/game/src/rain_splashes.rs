@@ -27,32 +27,35 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
-use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::camera::Hdr;
 use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
-    sampler, storage_buffer_read_only, storage_buffer_read_only_sized, storage_buffer_sized, texture_2d,
-    texture_depth_2d, uniform_buffer, uniform_buffer_sized,
+    sampler, storage_buffer_read_only, storage_buffer_read_only_sized, storage_buffer_sized,
+    texture_2d, texture_depth_2d, uniform_buffer, uniform_buffer_sized,
 };
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
-    BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer, BufferDescriptor,
-    BufferUsages, CachedComputePipelineId, CachedRenderPipelineId, ColorTargetState, ColorWrites,
-    ComputePassDescriptor, ComputePipelineDescriptor, FragmentState, LoadOp, Operations, PipelineCache,
-    Extent3d, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType,
-    ShaderStages, StoreOp, TextureDimension, TextureFormat, TextureSampleType, TextureViewId, VertexState,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, Buffer, BufferDescriptor, BufferUsages,
+    CachedComputePipelineId, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    ComputePassDescriptor, ComputePipelineDescriptor, Extent3d, FragmentState, LoadOp, Operations,
+    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
+    SamplerBindingType, ShaderStages, StoreOp, TextureDimension, TextureFormat, TextureSampleType,
+    TextureViewId, VertexState,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
-use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms};
-use bevy::render::render_asset::RenderAssets;
 use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::GpuImage;
+use bevy::render::view::{
+    ExtractedView, RetainedViewEntity, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms,
+};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 
@@ -105,8 +108,13 @@ pub struct ExtraSplash {
 #[extract_app(bevy::render::RenderApp)]
 pub struct SplashLook {
     pub on: bool,
-    /// Splashes per square metre per second on open ground.
+    /// Splashes per square metre per second on open ground in a downpour.
+    /// The weather (`weather_air.rs`) lets a share of them land, as
+    /// `rain::RainIntensity` says.
     pub rate: f32,
+    /// The rain amount the look file is tuned for, against which the
+    /// runoff's drips splash.
+    pub made_amount: f32,
     /// Splashes fall within this many metres of the camera.
     pub radius: f32,
     /// How long a splash lasts, in seconds.
@@ -184,12 +192,15 @@ fn read_look(module: &str) -> Option<SplashLook> {
     let look = SplashLook {
         on: true,
         rate: get_f32(own, "rate").unwrap_or(22.0).clamp(0.0, 200.0)
-            * crate::remaster::load_look(module).map_or(1.0, |look| look.rain_amount()),
+            * crate::weather_air::rain_amount(1.0),
+        made_amount: crate::remaster::load_look(module).map_or(1.0, |look| look.rain_amount()),
         radius: get_f32(own, "radius").unwrap_or(14.0).clamp(4.0, 40.0),
         life: get_f32(own, "life").unwrap_or(0.24).clamp(0.05, 1.0),
         height: [
             get_f32(own, "height").unwrap_or(0.07).clamp(0.01, 0.5),
-            get_f32(own, "puddle_height").unwrap_or(0.10).clamp(0.01, 0.5),
+            get_f32(own, "puddle_height")
+                .unwrap_or(0.10)
+                .clamp(0.01, 0.5),
         ],
         ring: get_f32(own, "puddle_ring").unwrap_or(0.16).clamp(0.02, 1.0),
         brightness: get_f32(own, "brightness").unwrap_or(6.0).clamp(0.0, 40.0),
@@ -230,7 +241,8 @@ fn load_sheet(mut images: ResMut<Assets<Image>>) {
 /// coverage, so the clear texels around the water do not darken its edge or
 /// pull its normals flat.
 fn sheet_image() -> Result<Image, image::ImageError> {
-    let level0 = image::load_from_memory_with_format(SHEET_PNG, image::ImageFormat::Png)?.into_rgba8();
+    let level0 =
+        image::load_from_memory_with_format(SHEET_PNG, image::ImageFormat::Png)?.into_rgba8();
     let (width, height) = level0.dimensions();
     let mut data = level0.as_raw().clone();
     let mut level = level0.into_raw();
@@ -251,7 +263,11 @@ fn sheet_image() -> Result<Image, image::ImageError> {
                 }
                 let at = (y * nw + x) * 4;
                 for c in 0..3 {
-                    next[at + c] = if sum[3] > 0.0 { (sum[c] / sum[3]).round() as u8 } else { 0 };
+                    next[at + c] = if sum[3] > 0.0 {
+                        (sum[c] / sum[3]).round() as u8
+                    } else {
+                        0
+                    };
                 }
                 next[at + 3] = (sum[3] / 4.0).round() as u8;
             }
@@ -323,7 +339,12 @@ pub struct RainSplashesPlugin;
 
 impl Plugin for RainSplashesPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "rain_splashes.wesl", crate::shader_checks::wesl);
+        load_internal_asset!(
+            app,
+            SHADER,
+            "rain_splashes.wesl",
+            crate::shader_checks::wesl
+        );
         app.init_resource::<SplashLook>()
             .init_resource::<ExtraSplashes>()
             .add_plugins((
@@ -500,6 +521,7 @@ fn pass(
     >,
     pipeline: Option<Res<Pipeline>>,
     look: Res<SplashLook>,
+    rain: Option<Res<crate::rain::RainIntensity>>,
     extra_splashes: Res<ExtraSplashes>,
     view_uniforms: Res<ViewUniforms>,
     time: Res<Time>,
@@ -628,7 +650,17 @@ fn pass(
     let zone_count = look.zones.len().min(MAX_ZONES) as u32;
     bytes[64..68].copy_from_slice(&zone_count.to_le_bytes());
     bytes[68..72].copy_from_slice(&extra_count.to_le_bytes());
-    bytes[72..80].fill(0);
+    // The share of the slots that land now: the rain now against a
+    // downpour, and the runoff's drips against the look file's rain.
+    let amount = rain.map_or(look.made_amount, |r| r.0);
+    let own_share = amount / crate::weather_air::rain_amount(1.0);
+    let drip_share = if look.made_amount > 0.0 {
+        (amount / look.made_amount).min(1.0)
+    } else {
+        1.0
+    };
+    bytes[72..76].copy_from_slice(&own_share.to_le_bytes());
+    bytes[76..80].copy_from_slice(&drip_share.to_le_bytes());
     queue.write_buffer(&entry.params, 0, &bytes);
 
     let scene = target.main_texture_view();
@@ -688,11 +720,13 @@ fn pass(
             .command_encoder()
             .begin_compute_pass(&ComputePassDescriptor {
                 label: Some("rain_splashes_place"),
-                timestamp_writes: pairs.as_ref().map(|pairs| wgpu::ComputePassTimestampWrites {
-                    query_set: &pairs.set,
-                    beginning_of_pass_write_index: Some(pairs.first),
-                    end_of_pass_write_index: Some(pairs.first + 1),
-                }),
+                timestamp_writes: pairs
+                    .as_ref()
+                    .map(|pairs| wgpu::ComputePassTimestampWrites {
+                        query_set: &pairs.set,
+                        beginning_of_pass_write_index: Some(pairs.first),
+                        end_of_pass_write_index: Some(pairs.first + 1),
+                    }),
             });
         cpass.set_pipeline(place);
         cpass.set_bind_group(0, &place_group, &[view_offset.offset]);

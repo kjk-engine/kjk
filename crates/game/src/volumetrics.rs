@@ -188,6 +188,7 @@ fn gather_volumetric_lights(
     scene_lights: Option<Res<SceneLights>>,
     blades: Option<Res<BladeLights>>,
     fog_grid: Res<crate::fog_grid::FogGridArea>,
+    air: Option<Res<crate::weather_air::AirNow>>,
     cameras: Query<(&GlobalTransform, Has<VolumetricsEnabled>), SceneCamera>,
     mut candidates: Local<Vec<(f32, VolLight)>>,
     mut state: ResMut<VolumetricState>,
@@ -208,6 +209,11 @@ fn gather_volumetric_lights(
         (xf.translation(), xf.forward().as_vec3())
     });
 
+    // The area's air (`weather_air.rs`) gives the sun's shafts its colour.
+    let air_colour = air
+        .as_ref()
+        .and_then(|air| air.air.as_ref())
+        .map_or(Vec3::ONE, |air| air.colour);
     let (sun_dir, sun_color, sun2_dir, sun2_color) = if let Some(loaded) = scene.as_ref() {
         let has_both = loaded.0.probes.sun.is_some() && loaded.0.probes.sun2.is_some();
         let sun_scale = if has_both { 0.62 } else { 1.0 };
@@ -216,7 +222,7 @@ fn gather_volumetric_lights(
             if luma <= 1e-4 {
                 Vec4::ZERO
             } else {
-                (rgb * (sun_scale / (1.0 + luma * 0.85))).extend(0.0)
+                (rgb * (sun_scale / (1.0 + luma * 0.85)) * air_colour).extend(0.0)
             }
         };
         let s1 = loaded.0.probes.sun.map_or((Vec4::ZERO, Vec4::ZERO), |sun| {

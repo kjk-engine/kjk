@@ -47,7 +47,8 @@ struct Runoff {
     ambient: vec4<f32>,
     tint: vec4<f32>,
     // x the splash pass's clock (seconds), so the drops land with their
-    // splashes.
+    // splashes; y how much of the water runs now, against the look file's
+    // rain (`weather_air.rs`).
     clock: vec4<f32>,
     cones: array<RunoffCone, 8>,
 }
@@ -271,7 +272,7 @@ fn vertex(vertex: Vertex) -> Out {
     }
 
     let to_eye_o = eye - origin;
-    let light = water_light(origin, to_eye_o / max(length(to_eye_o), 0.05)) * runoff.tint.rgb * runoff.look.x;
+    let light = water_light(origin, to_eye_o / max(length(to_eye_o), 0.05)) * runoff.tint.rgb * runoff.look.x * runoff.clock.y;
     let drop_w = runoff.shape.x;
     // Drops near the camera are drawn brighter, so light rain still shows
     // close up where the standard view shows none.
@@ -527,7 +528,7 @@ fn sheet_fragment(in: SheetOut) -> @location(0) vec4<f32> {
     let air = mix(0.25, 0.6, far) * streaks + rope * 0.9 + lip * 0.8;
     let bend = (0.002 + 0.006 * rope) * vec2<f32>(coarse * 2.0 - 1.0, 0.0) * (1.0 - far);
     let behind = frame_at(on_frame(in.clip.xy) + bend).rgb;
-    let glint = in.light * runoff.look.x * 0.12 * air;
+    let glint = in.light * runoff.look.x * 0.12 * air * runoff.clock.y;
     let clear = mix(0.95, 0.8, rope);
-    return vec4<f32>(behind * clear * mix(vec3<f32>(1.0), runoff.tint.rgb, 0.2) + glint, cover);
+    return vec4<f32>(behind * clear * mix(vec3<f32>(1.0), runoff.tint.rgb, 0.2) + glint, cover * runoff.clock.y);
 }

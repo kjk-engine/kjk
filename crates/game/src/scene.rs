@@ -383,6 +383,7 @@ impl Plugin for ScenePlugin {
         app.add_plugins(crate::visual_settings::VisualSettingsPlugin)
             .add_plugins(crate::shader_checks::ShaderDiskPlugin)
             .add_plugins(crate::remaster::RemasterPlugin)
+            .add_plugins(crate::weather_air::WeatherAirPlugin)
             .add_plugins((
                 OdysseyMaterialPlugin,
                 crate::shell::ShellPlugin,

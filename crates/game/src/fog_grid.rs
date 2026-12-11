@@ -16,6 +16,11 @@
 //! The cost depends on the grid's size and on how many lights reach each
 //! block, not on how many lights the area has.
 //!
+//! The area's weather profile (`weather_air.rs`) sets the air: how dense
+//! it is now, how it thins with height, its pockets and steam, the colour
+//! it gives to light, and the sky's and the sun's light it scatters under
+//! open sky (the rain map, `rain.rs`, says where the sky is open).
+//!
 //! It replaces the local lights of the volumetrics pass (`volumetrics.rs`),
 //! which keeps drawing the sun's shafts. `KJK_FOG_GRID` chooses: `on` runs it
 //! in every area, `off` keeps the old pass everywhere, and `auto` (the default)
@@ -68,7 +73,9 @@ const BLOCK: UVec3 = UVec3::new(5, 5, 4);
 /// to the camera are left out first.
 const MAX_GRID_LIGHTS: usize = 4096;
 const LIGHT_BYTES: usize = 64;
-const UNIFORM_BYTES: usize = 336;
+/// The uniform: 336 bytes of the grid's own, then the air's six vectors
+/// and its pockets, two vectors each.
+const UNIFORM_BYTES: usize = 336 + 6 * 16 + crate::weather_air::MAX_POCKETS * 32;
 /// Where the grid starts, in metres from the camera.
 const NEAR: f32 = 0.5;
 /// A lamp within this many metres of a hand-placed cone in the look file is
@@ -261,6 +268,8 @@ struct FogLight {
 #[extract_app(bevy::render::RenderApp)]
 pub(crate) struct FogGridFrame {
     tuning: Option<FogGridLook>,
+    air: Option<crate::weather_air::Air>,
+    time: f32,
     strength: f32,
     generation: u32,
     lights: Vec<FogLight>,
@@ -303,13 +312,21 @@ fn gather(
     area: Res<FogGridArea>,
     fitted: Res<FittedVolumeLights>,
     blades: Option<Res<BladeLights>>,
+    air: Option<Res<crate::weather_air::AirNow>>,
+    time: Res<Time>,
     cameras: Query<(&GlobalTransform, Has<VolumetricsEnabled>), SceneCamera>,
     mut scored: Local<Vec<(f32, FogLight)>>,
     mut logged: Local<Option<(u32, usize)>>,
     mut frame: ResMut<FogGridFrame>,
 ) {
     let visual = crate::visual_settings::active(visual.as_deref());
-    let tuning = area.tuning();
+    let air = air.and_then(|air| air.air.clone());
+    let tuning = area.tuning().map(|mut tuning| {
+        if let Some(air) = &air {
+            tuning.density = air.density;
+        }
+        tuning
+    });
     let cam = cameras.iter().find(|(_, has)| *has).map(|(xf, _)| xf);
     let (Some(tuning), Some(cam), true) = (
         tuning,
@@ -413,6 +430,8 @@ fn gather(
     frame.strength = visual.volumetrics_strength;
     frame.generation = area.generation;
     frame.tuning = Some(tuning);
+    frame.air = air;
+    frame.time = time.elapsed_secs_wrapped();
     let report = (area.generation, fitted.0.len());
     if *logged != Some(report) {
         *logged = Some(report);
@@ -427,6 +446,7 @@ fn gather(
 #[derive(Resource)]
 struct Pipeline {
     inject_layout: BindGroupLayoutDescriptor,
+    empty_map: (bevy::render::render_resource::Texture, TextureView),
     integrate_layout: BindGroupLayoutDescriptor,
     composite_layout: BindGroupLayoutDescriptor,
     fullscreen: FullscreenShader,
@@ -459,6 +479,12 @@ fn init(
                 texture_3d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
                 texture_storage_3d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
+                bevy::render::render_resource::binding_types::texture_2d(
+                    TextureSampleType::Float { filterable: false },
+                ),
+                bevy::render::render_resource::binding_types::storage_buffer_read_only::<
+                    crate::rain::RainMapParams,
+                >(false),
             ),
         ),
     );
@@ -507,7 +533,23 @@ fn init(
         min_filter: FilterMode::Linear,
         ..default()
     });
+    let empty_map = device.create_texture(&TextureDescriptor {
+        label: Some("fog_grid_no_rain_map"),
+        size: Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::R32Float,
+        usage: TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let empty_view = empty_map.create_view(&TextureViewDescriptor::default());
     commands.insert_resource(Pipeline {
+        empty_map: (empty_map, empty_view),
         inject_layout,
         integrate_layout,
         composite_layout,
@@ -612,6 +654,8 @@ fn pack_uniform(
     clip_from_view: Mat4,
     previous: Option<(Mat4, Vec4)>,
     tuning: &FogGridLook,
+    air: Option<&crate::weather_air::Air>,
+    time: f32,
     strength: f32,
     light_count: u32,
     frame: u32,
@@ -648,15 +692,46 @@ fn pack_uniform(
     floats.extend_from_slice(&[NEAR, far, (far / NEAR).ln(), jitter_z]);
     let scatter = tuning.density * tuning.gain * strength;
     floats.extend_from_slice(&[tuning.density, scatter, tuning.anisotropy, tuning.history]);
-    floats.extend_from_slice(&[tuning.core, jitter_x, jitter_y, 0.0]);
+    floats.extend_from_slice(&[tuning.core, jitter_x, jitter_y, tuning.gain * strength]);
     let mut bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
     for word in bounds.to_array() {
         bytes.extend_from_slice(&word.to_le_bytes());
     }
-    for word in [light_count, frame, debug_mode(), 0] {
+    let pockets = air.map_or(&[][..], |air| &air.pockets[..]);
+    for word in [light_count, frame, debug_mode(), pockets.len() as u32] {
         bytes.extend_from_slice(&word.to_le_bytes());
     }
-    debug_assert_eq!(bytes.len(), UNIFORM_BYTES);
+    // The air (`fog_grid.wesl`'s `air_*`): its colour, its glow and wisps,
+    // the sun's way and light, its thinning with height and the time, the
+    // wind, and its pockets.
+    let mut air_floats: Vec<f32> = Vec::with_capacity(6 * 4 + pockets.len() * 8);
+    match air {
+        Some(air) => {
+            let inv_scale = if air.height_scale > 0.0 {
+                1.0 / air.height_scale
+            } else {
+                0.0
+            };
+            air_floats.extend_from_slice(&air.colour.extend(1.0).to_array());
+            air_floats.extend_from_slice(&air.ambient.extend(air.wisps).to_array());
+            air_floats.extend_from_slice(&air.sun_way.extend(0.0).to_array());
+            air_floats.extend_from_slice(&air.sun.extend(0.0).to_array());
+            air_floats.extend_from_slice(&[air.height_floor, inv_scale, time, 0.0]);
+            air_floats.extend_from_slice(&air.wind.extend(0.0).to_array());
+        }
+        None => {
+            air_floats.extend_from_slice(&[1.0, 1.0, 1.0, 1.0]);
+            air_floats.extend_from_slice(&[0.0; 4 * 5]);
+        }
+    }
+    for pocket in pockets {
+        air_floats.extend_from_slice(&pocket.at.extend(pocket.radius).to_array());
+        air_floats.extend_from_slice(&[pocket.height, pocket.density, 0.0, 0.0]);
+    }
+    for f in air_floats {
+        bytes.extend_from_slice(&f.to_le_bytes());
+    }
+    debug_assert!(bytes.len() <= UNIFORM_BYTES);
     bytes.resize(UNIFORM_BYTES, 0);
     bytes
 }
@@ -681,6 +756,10 @@ fn pass(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     pass_times: Option<Res<crate::pass_times::PassTimes>>,
+    images: Res<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>,
+    shader_buffers: Res<
+        bevy::render::render_asset::RenderAssets<bevy::render::storage::GpuShaderBuffer>,
+    >,
     mut grids: Local<HashMap<RetainedViewEntity, ViewGrid>>,
     mut ctx: RenderContext,
 ) {
@@ -760,6 +839,8 @@ fn pass(
         clip_from_view,
         grid.previous,
         tuning,
+        frame_data.air.as_ref(),
+        frame_data.time,
         frame_data.strength,
         lights.len() as u32,
         frame.0,
@@ -780,6 +861,13 @@ fn pass(
     let history = 1 - current;
     grid.parity = history;
 
+    let Some(rain_params) = shader_buffers.get(&crate::rain::RAIN_MAP_PARAMS) else {
+        return;
+    };
+    let rain_map = images
+        .get(&crate::rain::RAIN_MAP)
+        .filter(|image| image.texture_descriptor.format == TextureFormat::R32Float)
+        .map_or(&pipeline.empty_map.1, |image| &image.texture_view);
     let inject_bg = device.create_bind_group(
         "fog_grid_inject",
         &cache.get_bind_group_layout(&pipeline.inject_layout),
@@ -789,6 +877,8 @@ fn pass(
             &grid.injected[history].view,
             &pipeline.sampler,
             &grid.injected[current].view,
+            rain_map,
+            rain_params.buffer.as_entire_binding(),
         )),
     );
     let integrate_bg = device.create_bind_group(

@@ -300,6 +300,7 @@ mod weapon_set_view;
 mod weapon_sounds;
 pub mod weapons;
 pub mod weather;
+pub mod weather_air;
 pub mod wheel_view;
 mod wind;
 mod window_icon;

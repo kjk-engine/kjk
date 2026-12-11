@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use asset_odyssey::module::AreaWeather;
 use asset_odyssey::msvc_rand::MsvcRand;
-use asset_odyssey::weather::{Fall, ROLL_MS, Weather, area_key, draw, weather};
+use asset_odyssey::weather::{Fall, Weather, area_key, draw, weather};
 use audio::{Clip, Falloff};
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
@@ -97,7 +97,7 @@ impl Plugin for WeatherPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    now,
+                    now.in_set(WeatherNowSet),
                     storm,
                     light.run_if(resource_changed::<Flash>),
                     keep,
@@ -110,12 +110,19 @@ impl Plugin for WeatherPlugin {
     }
 }
 
+/// The system that sets `WeatherNow`, which the area's air
+/// (`weather_air.rs`) follows.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct WeatherNowSet;
+
 /// The weather now: what falls, the lightning's chance and the wind
 /// (`asset_odyssey::weather::Weather`), whether the controlled character stands in a room
 /// kept dry, and the lightning flashes so far.
 #[derive(Resource, Default, Debug)]
 pub(crate) struct WeatherNow {
     pub weather: Weather,
+    /// The clock the weather goes by, in seconds.
+    pub clock_s: f64,
     pub indoors: bool,
     pub flashes: u32,
 }
@@ -513,10 +520,12 @@ fn light(
     }
 }
 
-/// The weather the area's roll gives for the 300 s the clock is in, and
+/// The weather the area's roll gives for the 300 s the clock is in, under
+/// the chances of the area's weather profile (`weather_air.rs`), and
 /// whether the controlled character stands in a room the area keeps dry.
 fn now(
     scene: Option<Res<SceneContent>>,
+    profile: Option<Res<crate::weather_air::AreaProfile>>,
     presented: Option<Res<PresentedSnapshot>>,
     room: Res<ControlledRoom>,
     (time, animation): (Res<Time>, Res<AnimationTime>),
@@ -524,8 +533,22 @@ fn now(
 ) {
     let Some(scene) = scene else { return };
     held.ms = clock_ms(presented.as_deref(), &time, &animation);
-    let epoch = held.ms as u64 / ROLL_MS;
-    now.weather = weather(&scene.0.weather.area, draw(&scene.0.weather.resref, epoch));
+    let chances = profile
+        .as_ref()
+        .and_then(|p| p.profile.as_ref())
+        .map_or(scene.0.weather.area, |p| p.chances);
+    let epoch = held.ms as u64 / crate::weather_air::roll_ms();
+    let mut rolled = weather(&chances, draw(&scene.0.weather.resref, epoch));
+    if let Some(fall) = crate::weather_air::forced() {
+        rolled.fall = fall;
+        rolled.lightning = if fall == Fall::None {
+            0
+        } else {
+            chances.lightning
+        };
+    }
+    now.weather = rolled;
+    now.clock_s = held.ms / 1000.0;
     now.indoors = room
         .0
         .is_some_and(|room| scene.0.weather.dry_rooms.get(room) == Some(&true));
@@ -581,6 +604,7 @@ fn keep(
 fn hold(
     mut held: ResMut<Held>,
     (now, at, room): (Res<WeatherNow>, Res<ControlledAt>, Res<ControlledRoom>),
+    profile: Option<Res<crate::weather_air::AreaProfile>>,
     cameras: Query<Entity, SceneCamera>,
     mut posing: ParamSet<(Query<&mut Transform>, Drawing)>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
@@ -610,7 +634,11 @@ fn hold(
             )
         });
         let base = centre.extend(at.0.map_or(0.0, |feet| feet.z) + LIFT_M);
-        let wind = Vec2::ONE.normalize() * now.weather.wind as f32;
+        // The profile's wind, which the look file's rain and the air share.
+        let wind = profile
+            .as_ref()
+            .and_then(|p| p.wind_game())
+            .unwrap_or(Vec2::ONE.normalize() * now.weather.wind as f32);
         for (copy, offset) in out.copies.iter_mut().zip(rig_offsets(yaw)) {
             if let Ok(mut transform) = transforms.get_mut(copy.root) {
                 transform.translation = base + offset;
@@ -872,6 +900,7 @@ fn stepped(indoors: bool) -> Stepped {
             },
             indoors,
             flashes: 0,
+            ..WeatherNow::default()
         })
         .insert_resource(SceneContent(Box::new(crate::viewer::LoadedScene {
             weather: crate::viewer::SceneWeather {

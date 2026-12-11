@@ -95,6 +95,9 @@ pub struct LightCone {
 /// The falling rain (`rain_fall`), drawn only inside `zones`.
 #[derive(Clone, Debug)]
 pub struct RainConfig {
+    /// The drops of the middle, near and far layers at a rain amount of 1
+    /// (`[rain]`'s `count`, `near_count` and `far_count`).
+    pub per_amount: [usize; 3],
     /// Drops in the middle layer, the near layer and the far haze.
     pub count: usize,
     pub near_count: usize,
@@ -178,13 +181,11 @@ pub struct LookFile {
     /// in streaks on walls and hulls. x is 1 when the look has rain and 0
     /// otherwise, unless `wetness` sets it.
     pub wet: Vec4,
-    /// How hard it rains (`[rain]`'s `rain_intensity`), from 0 (stopped) to
-    /// 1 (a downpour, `rain_amount`): the one
-    /// setting that scales the falling drops, the splashes, the puddle
-    /// rings, how wet surfaces look and how full the puddles are. 1 when
-    /// unset. `load_look` applies it to the rain's counts, `wet` and
-    /// `water_amount`; the splashes and the reflections read it through
-    /// `rain::RainIntensity`.
+    /// The rain the look file is tuned for (`[rain]`'s `rain_intensity`),
+    /// from 0 (stopped) to 1 (a downpour, `rain_amount`). 1 when unset.
+    /// `load_look` makes the rain's counts, `wet` and `water_amount` for
+    /// it. How hard it rains now is the weather's (`weather_air.rs`), which
+    /// scales all of them from these.
     pub rain_intensity: f32,
     pub steam: Vec<SteamPlume>,
     pub traffic: Vec<TrafficLane>,
@@ -323,7 +324,7 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         rain_intensity: table
             .get("rain")
             .and_then(|v| v.as_table())
-            .and_then(|rain| tuned(rain, "rain_intensity", "KJK_RAIN_INTENSITY"))
+            .and_then(|rain| get_f32(rain, "rain_intensity"))
             .unwrap_or(1.0)
             .clamp(0.0, 1.0),
         steam: Vec::new(),
@@ -424,6 +425,11 @@ pub fn load_look(module: &str) -> Option<LookFile> {
                 })
                 .unwrap_or([1.4, 0.8]);
             look.rain = Some(RainConfig {
+                per_amount: [
+                    count,
+                    get_count("near_count", 1_500),
+                    get_count("far_count", 8_000),
+                ],
                 count,
                 near_count: get_count("near_count", 1_500),
                 far_count: get_count("far_count", 8_000),
@@ -431,8 +437,12 @@ pub fn load_look(module: &str) -> Option<LookFile> {
                 height: get_f32(rain_tbl, "height").unwrap_or(24.0).max(4.0),
                 speed: get_f32(rain_tbl, "speed").unwrap_or(15.0).max(2.0),
                 wind,
-                streak: get_f32(rain_tbl, "streak").unwrap_or(1.0 / 30.0).clamp(0.002, 0.2),
-                width: get_f32(rain_tbl, "width").unwrap_or(0.004).clamp(0.0005, 0.05),
+                streak: get_f32(rain_tbl, "streak")
+                    .unwrap_or(1.0 / 30.0)
+                    .clamp(0.002, 0.2),
+                width: get_f32(rain_tbl, "width")
+                    .unwrap_or(0.004)
+                    .clamp(0.0005, 0.05),
                 alpha: get_f32(rain_tbl, "alpha").unwrap_or(0.18).clamp(0.0, 20.0),
                 tint: get_vec3(rain_tbl, "tint").unwrap_or([0.65, 0.78, 0.86]),
                 ambient: get_vec3(rain_tbl, "ambient").unwrap_or([0.02, 0.022, 0.026]),
@@ -460,6 +470,23 @@ pub fn load_look(module: &str) -> Option<LookFile> {
                 zones,
             });
         }
+    }
+    // The weather profile's wind (`weather_air.rs`) is the rain's too.
+    if let Some(rain) = look.rain.as_mut()
+        && let Some(wind) = table
+            .get("weather")
+            .and_then(|v| v.as_table())
+            .and_then(|w| w.get("wind"))
+            .and_then(|v| v.as_array())
+            .and_then(|a| {
+                let val = |i: usize| {
+                    let v = a.get(i)?;
+                    v.as_float().or_else(|| v.as_integer().map(|n| n as f64))
+                };
+                Some([val(0)? as f32, val(1)? as f32])
+            })
+    {
+        rain.wind = wind;
     }
     let amount = look.rain_amount();
     if let Some(rain) = look.rain.as_mut() {
@@ -1182,10 +1209,22 @@ fn apply_remaster_on_scene(
                 (at, way, cone.length, half_angle.cos(), colour)
             })
             .collect();
+        // Room for a downpour's drops beyond the look file's own.
+        let most = crate::weather_air::rain_amount(1.0);
+        let extra = |base: usize, now: usize| {
+            ((base as f32 * most).round() as usize).saturating_sub(now) as u32
+        };
+        let [mid, near, far] = rain.per_amount;
         let setup = RainSetup {
             near_count: rain.near_count as u32,
             count: rain.count as u32,
             far_count: rain.far_count as u32,
+            per_amount: Vec3::new(near as f32, mid as f32, far as f32),
+            extra: UVec3::new(
+                extra(near, rain.near_count),
+                extra(mid, rain.count),
+                extra(far, rain.far_count),
+            ),
             radius: rain.radius,
             height: rain.height,
             speed: rain.speed,
@@ -1216,24 +1255,15 @@ fn animate_remaster_atmosphere(
     cameras: Query<&GlobalTransform, SceneCamera>,
     mut puffs: Query<
         (&RemasterSteamPuff, &mut Transform),
-        (
-            Without<RemasterTrafficStreak>,
-            Without<RemasterLightBeam>,
-        ),
+        (Without<RemasterTrafficStreak>, Without<RemasterLightBeam>),
     >,
     mut streaks: Query<
         (&RemasterTrafficStreak, &mut Transform),
-        (
-            Without<RemasterSteamPuff>,
-            Without<RemasterLightBeam>,
-        ),
+        (Without<RemasterSteamPuff>, Without<RemasterLightBeam>),
     >,
     mut beams: Query<
         (&RemasterLightBeam, &mut Transform),
-        (
-            Without<RemasterSteamPuff>,
-            Without<RemasterTrafficStreak>,
-        ),
+        (Without<RemasterSteamPuff>, Without<RemasterTrafficStreak>),
     >,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
 ) {
@@ -1322,12 +1352,15 @@ impl Plugin for RemasterPlugin {
         if !is_active() {
             return;
         }
-        app.add_plugins((crate::rain_fall::RainFallPlugin, crate::rain_runoff::RainRunoffPlugin))
-            .init_resource::<RemasterSteamAssets>()
-            .add_systems(
-                Update,
-                (apply_remaster_on_scene, animate_remaster_atmosphere).chain(),
-            );
+        app.add_plugins((
+            crate::rain_fall::RainFallPlugin,
+            crate::rain_runoff::RainRunoffPlugin,
+        ))
+        .init_resource::<RemasterSteamAssets>()
+        .add_systems(
+            Update,
+            (apply_remaster_on_scene, animate_remaster_atmosphere).chain(),
+        );
     }
 }
 

@@ -33,7 +33,8 @@ struct SplashParams {
     // rgb: the water's own tint, w: the least light a splash keeps in the dark.
     tint: vec4<f32>,
     // x: the rain zones in use (0: rain everywhere), y: the extra slots
-    // after the own ones (`ExtraSplashes`).
+    // after the own ones (`ExtraSplashes`), z and w (f32 bits): the share
+    // of the own slots and of the extra ones that land now.
     zone_count: vec4<u32>,
     // Each rain zone as min, then max (Bevy world space).
     zones: array<vec4<f32>, 16>,
@@ -138,8 +139,15 @@ fn place(@builtin(global_invocation_id) id: vec3<u32>) {
     out.normal = vec4<f32>(0.0, 1.0, 0.0, 0.0);
     out.light = vec4<f32>(0.0);
     splashes[min(slot, arrayLength(&splashes) - 1u)] = out;
+    // The weather lets a share of the slots land (`zone_count.z` for the
+    // rain's, `w` for the runoff's drips).
     if slot >= count {
-        place_extra(slot, slot - count);
+        if hash11(slot * 5u + 3u) < bitcast<f32>(params.zone_count.w) {
+            place_extra(slot, slot - count);
+        }
+        return;
+    }
+    if hash11(slot * 5u + 3u) >= bitcast<f32>(params.zone_count.z) {
         return;
     }
 
