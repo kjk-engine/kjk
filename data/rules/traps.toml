@@ -180,11 +180,16 @@ applies = ["kind:mine", "skill:Demolitions"]
 [lay]
 title = "Set Mine"
 summary = """
-Set Mine places the most powerful mine in the party's inventory. Setting a
-mine takes {traps.lay.ms:s}, and the character must stand still. The check
-is made the same way as for disarming, against the mine's set DC. A
-character with {traps.lay.ranks_for_bonus:bare} or more ranks in
-Demolitions gains a +{traps.lay.ranks_bonus:bare} bonus. The total of the
+Set Mine places the most powerful mine in the party's inventory that the
+character can set. Setting a mine takes {traps.lay.ms:s}, and the character
+must stand still. The check is made the same way as for disarming, against
+the mine's set DC. A character with {traps.lay.ranks_for_bonus:bare} or more
+ranks in Demolitions gains a +{traps.lay.ranks_bonus:bare} bonus. A character
+can set a mine when the check could reach the mine's set DC with the best
+possible roll. Out of combat, that roll is {interaction.checks.taken:bare}.
+In combat, it is {interaction.checks.die:bare}, the highest face of the die.
+If the character can set none of the party's mines, Set Mine tries the most
+powerful one. The total of the
 check is added to the mine's own detection and disarm DCs, so a well-set
 mine is harder to find and to disarm. The party may have at most
 {traps.lay.most:bare} mines set in one area.

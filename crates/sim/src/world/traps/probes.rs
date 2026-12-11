@@ -238,6 +238,11 @@ fn library() -> crate::script::Library {
             stacking: 99,
             ..crate::world::containers::plain("g_i_trapkit004")
         },
+        crate::inventory::ItemFacts {
+            trap: Some(DEADLY_ROW),
+            stacking: 99,
+            ..crate::world::containers::plain(DEADLY_KIT)
+        },
     ]))
 }
 
@@ -1216,15 +1221,56 @@ const LAY_AT: [f32; 2] = [-8.0, 0.0];
 
 /// Gives the party `count` minor frag kits.
 fn give_kits(world: &mut crate::world::SimWorld, count: u16) {
+    give(world, "g_i_trapkit004", count);
+}
+
+/// Gives the party `count` items of `template`.
+fn give(world: &mut crate::world::SimWorld, template: &str, count: u16) {
     let mut state = world.script_state().clone();
     let catalog = world
         .level()
         .scripts()
         .map(|library| library.items().clone());
     if let Some(catalog) = catalog {
-        state.make_item(&catalog, "g_i_trapkit004", PARTY, count, None);
+        state.make_item(&catalog, template, PARTY, count, None);
     }
     world.set_script_state(state);
+}
+
+/// A deadlier kit than the probe's minor frag kit, of `traps.2da` row
+/// `DEADLY_ROW`, which `with_deadly_row` adds.
+const DEADLY_KIT: &str = "probe_deadly_kit";
+const DEADLY_ROW: u8 = 5;
+
+/// Adds `DEADLY_ROW` to the probe's `traps.2da`, set against 25.
+fn with_deadly_row(data: &mut crate::module::ModuleData) {
+    let minor = data.traps[3].clone();
+    data.traps
+        .resize(usize::from(DEADLY_ROW) + 1, TrapRow::default());
+    data.traps[usize::from(DEADLY_ROW)] = TrapRow {
+        label: "PROBE_DEADLY".into(),
+        set_dc: 25,
+        kit: DEADLY_KIT.into(),
+        ..minor
+    };
+}
+
+/// The kit the power wheel shows for the player's character in `snapshot`,
+/// as the HUD reads it (`game::hud::laid_kit`).
+fn shown_kit(
+    world: &crate::world::SimWorld,
+    snapshot: &crate::Snapshot,
+) -> Option<crate::traps::LaidKit> {
+    let level = world.level();
+    let (library, module) = level.scripts().zip(level.module())?;
+    let me =
+        (snapshot.entities.iter()).find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))?;
+    let (worn, fighter) = (me.sheet?, me.fighter.as_ref()?);
+    let now = crate::combat::effects::sheet_now(worn, fighter, snapshot.time_ms);
+    let in_combat = fighter.in_combat(snapshot.time_ms);
+    let reach =
+        crate::traps::character_reach(Some(library), (&worn, &now), in_combat, &rules::DEFAULTS);
+    crate::traps::laid_kit(&snapshot.goods, library.items(), &module.traps, reach)
 }
 
 /// `steps` steps at `at`, the lay key pressed on the first (held one step);
@@ -1446,6 +1492,49 @@ pub(crate) fn laying() -> Vec<(&'static str, Result<String, String>)> {
         Ok((
             laid(&world, &done.last).is_empty() && kept && line == Some((None, false)),
             format!("kit kept {kept}, {line:?}"),
+        ))
+    });
+    // Demolitions 4 out of combat takes 20 to 24. The party carries the
+    // minor kit (set against 15) and a deadly one (set against 25). The
+    // wheel shows the minor kit, the lay sets it, and the deadly kit is
+    // kept.
+    run("lay_deadliest_settable", &|| {
+        let mut world = world_shaped("probe_sprung", skilled(0, 4), 1, 15, with_deadly_row)?;
+        give_kits(&mut world, 1);
+        give(&mut world, DEADLY_KIT, 1);
+        let before = stretch(&mut world, 1, 1, LAY_AT, &[]).last;
+        let shown = shown_kit(&world, &before).map(|kit| kit.template);
+        let done = lay_stretch(&mut world, 2, lay_ms, LAY_AT, ALLY_AT);
+        let left = |template: &str| {
+            (world.script_state().items.values()).any(|item| item.template == template)
+        };
+        let (minor_left, deadly_left) = (left("g_i_trapkit004"), left(DEADLY_KIT));
+        let line = checked(&done.notices, lines::SET_MINE);
+        Ok((
+            shown.as_deref() == Some("g_i_trapkit004")
+                && laid(&world, &done.last).len() == 1
+                && !minor_left
+                && deadly_left
+                && line == Some((None, true)),
+            format!(
+                "shown {shown:?}, minor left {minor_left}, deadly left {deadly_left}, {line:?}"
+            ),
+        ))
+    });
+    // With Demolitions 4, the party carrying only the deadly kit: the wheel
+    // shows it, and the lay tries it and fails, the kit kept.
+    run("lay_none_settable", &|| {
+        let mut world = world_shaped("probe_sprung", skilled(0, 4), 1, 15, with_deadly_row)?;
+        give(&mut world, DEADLY_KIT, 1);
+        let before = stretch(&mut world, 1, 1, LAY_AT, &[]).last;
+        let shown = shown_kit(&world, &before).map(|kit| kit.template);
+        let done = lay_stretch(&mut world, 2, lay_ms, LAY_AT, ALLY_AT);
+        let line = checked(&done.notices, lines::SET_MINE);
+        Ok((
+            shown.as_deref() == Some(DEADLY_KIT)
+                && laid(&world, &done.last).is_empty()
+                && line == Some((None, false)),
+            format!("shown {shown:?}, {line:?}"),
         ))
     });
     // No kit: refused, nothing laid.

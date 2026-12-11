@@ -67,16 +67,20 @@ pub struct LaidKit {
 
 /// The kit the party's next lay sets, as every seat sees the party's items:
 /// the best of the kits it carries (`best_kit`), the first in id order of
-/// that row, as the lay picks it. `catalog` is the module's.
+/// that row, as the lay picks it. `catalog` is the module's item catalog,
+/// and `traps` is the module's `traps.2da`. `reach` is the layer's best
+/// possible check (`lay_reach`).
 pub fn laid_kit(
     goods: &crate::inventory::Goods,
     catalog: &crate::inventory::Catalog,
+    traps: &[TrapRow],
+    reach: Option<i16>,
 ) -> Option<LaidKit> {
     let kits: Vec<(&crate::inventory::Item, u8)> = goods
         .carried(crate::inventory::PARTY)
         .filter_map(|(_, item)| Some((item, goods.facts(catalog, &item.template)?.trap?)))
         .collect();
-    let row = best_kit(kits.iter().map(|(_, row)| *row))?;
+    let row = best_kit(traps, kits.iter().map(|(_, row)| *row), reach)?;
     let of_row = || kits.iter().filter(move |(_, at)| *at == row);
     let template = of_row().next()?.0.template.clone();
     let left = of_row().map(|(item, _)| u32::from(item.stack)).sum();
@@ -242,12 +246,7 @@ pub fn lay_with_rules(
     book: &rules::RuleBook,
 ) -> (i16, Option<Laid>) {
     let lay = &book.traps.lay;
-    let got = sum(total, roll, book)
-        + if base_ranks >= lay.ranks_for_bonus {
-            lay.ranks_bonus
-        } else {
-            0
-        };
+    let got = lay_sum(total, base_ranks, roll, book);
     let set = i16::from(row.set_dc);
     let laid = got >= set || (roll.is_some() && got < set - lay.lays_anyway_short_by);
     let dc = |modifier: u8| (i16::from(modifier) + got).clamp(0, 255) as u8;
@@ -258,6 +257,56 @@ pub fn lay_with_rules(
             disarm_dc: dc(row.disarm_mod),
         }),
     )
+}
+
+/// The sum of a lay's check, as `lay` adds it up.
+fn lay_sum(total: i16, base_ranks: u8, roll: Option<u8>, book: &rules::RuleBook) -> i16 {
+    let lay = &book.traps.lay;
+    sum(total, roll, book)
+        + if base_ranks >= lay.ranks_for_bonus {
+            lay.ranks_bonus
+        } else {
+            0
+        }
+}
+
+/// The best check a character can make to lay a mine, as `lay` adds it up.
+/// `total` is the character's Demolitions total and `base_ranks` its own
+/// Demolitions ranks. Out of combat the roll is the one a check takes
+/// (`checks.taken`). In combat it is the die's highest face. A kit whose
+/// `setdc` is at most this sum can be set.
+pub fn lay_reach(total: i16, base_ranks: u8, in_combat: bool) -> i16 {
+    lay_reach_with_rules(total, base_ranks, in_combat, &rules::DEFAULTS)
+}
+
+/// [`lay_reach`] reading a live [`rules::RuleBook`].
+pub fn lay_reach_with_rules(
+    total: i16,
+    base_ranks: u8,
+    in_combat: bool,
+    book: &rules::RuleBook,
+) -> i16 {
+    let best_roll = in_combat.then(|| book.interaction.checks.die.min(255) as u8);
+    lay_sum(total, base_ranks, best_roll, book)
+}
+
+/// A character's best check to lay a mine (`lay_reach`), or none when it
+/// cannot use Demolitions (`stealth::total`). `worn` is the character's own
+/// sheet, and `now` is the sheet as its effects and items leave it.
+pub fn character_reach(
+    library: Option<&crate::script::Library>,
+    (worn, now): (&crate::combat::sheet::Sheet, &crate::combat::sheet::Sheet),
+    in_combat: bool,
+    book: &rules::RuleBook,
+) -> Option<i16> {
+    use crate::combat::sheet::skills::DEMOLITIONS;
+    let total = crate::stealth::total(library, worn, now, DEMOLITIONS)?;
+    Some(lay_reach_with_rules(
+        total,
+        worn.skills[DEMOLITIONS],
+        in_combat,
+        book,
+    ))
 }
 
 /// Whether a creature walking in springs a trap: hostile (`standing`
@@ -277,13 +326,29 @@ pub fn springs_with_rules(
     standing <= book.world.factions.hostile_at_most && !same_faction && !immune
 }
 
-/// Of kits' `traps.2da` rows, the one laid first: the deadliest tier (a
-/// row's tier is its place in its type's three), then the later row. The
-/// rock falls (12, 13) have no kit.
-pub fn best_kit(rows: impl IntoIterator<Item = u8>) -> Option<u8> {
+/// Of the kits' rows in `traps` (the module's `traps.2da`), the row that is
+/// laid first. A kit the layer can set comes before one it cannot: its
+/// `setdc` is at most `reach`, the layer's best possible check
+/// (`lay_reach`). A layer with no `reach` can set none. Then the kit with
+/// the highest `setdc` comes first, and the later row wins a tie. When the
+/// layer can set no kit, the deadliest is chosen all the same, and the lay
+/// is refused or fails. A row whose `resref` is empty, such as a rock
+/// fall, is not a kit.
+pub fn best_kit(
+    traps: &[TrapRow],
+    rows: impl IntoIterator<Item = u8>,
+    reach: Option<i16>,
+) -> Option<u8> {
     rows.into_iter()
-        .filter(|row| *row < 12)
-        .max_by_key(|row| (row % 3, *row))
+        .filter_map(|row| {
+            let trap = traps
+                .get(usize::from(row))
+                .filter(|trap| !trap.kit.is_empty())?;
+            let settable = reach.is_some_and(|reach| i16::from(trap.set_dc) <= reach);
+            Some((settable, trap.set_dc, row))
+        })
+        .max()
+        .map(|(.., row)| row)
 }
 
 /// TSL's mine on a lock (its exe's set-mine action and door and placeable

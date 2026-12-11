@@ -636,8 +636,9 @@ kjk play --stage end_m01aa --arrive end_door02 --skill security=2 --headless \
   (Security likewise, `*Impossible*` from DC 60, nothing on a success).
   A failure may be tried again. In TSL a success gives the party XP
   (Experience, below); in K1 it gives none.
-- **Laying** (O, `buttons::LAY_MINE`): the deadliest kit carried
-  (`traps::best_kit`) set at the feet in 2 s, against the row's `setdc`
+- **Laying** (O, `buttons::LAY_MINE`): the deadliest kit carried that
+  the layer can set, else the deadliest kit carried (`traps::best_kit`),
+  set at the feet in 2 s, against the row's `setdc`
   (1530), a failure keeping the kit; the mine the layer's and its faction's, its DCs from the check,
   seen by the party, at most 15 of the party's in an area; kept through
   saves.

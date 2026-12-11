@@ -1,7 +1,7 @@
 //! The probes of `traps` (`kjk sim probes`; the approved test
 //! `traps_lifecycle`).
 
-use super::{Laid, Outcome, TrapRow, blast_strength, blastable, blasts, lock_kit};
+use super::{Laid, Outcome, TrapRow, best_kit, blast_strength, blastable, blasts, lock_kit};
 
 fn check(ok: bool, what: String) -> Result<String, String> {
     if ok { Ok(what) } else { Err(what) }
@@ -22,15 +22,132 @@ fn frag_minor() -> TrapRow {
     }
 }
 
+/// A layer that can set every kit.
+const ALL: Option<i16> = Some(i16::MAX);
+
+/// A made-up `traps.2da` shaped like K1's. Four mine types each have three
+/// tiers, whose `setdc` values are `tiers`. Two rows without a kit follow.
+fn three_tiers(tiers: [u8; 3]) -> Vec<TrapRow> {
+    let kit = |set_dc: u8, kit: String| TrapRow {
+        set_dc,
+        kit,
+        ..TrapRow::default()
+    };
+    let mut rows: Vec<TrapRow> = (0..12)
+        .map(|row| kit(tiers[row % 3], format!("kit{row}")))
+        .collect();
+    rows.extend([kit(100, String::new()), kit(100, String::new())]);
+    rows
+}
+
+/// A made-up `traps.2da` shaped like TSL's. It starts as `three_tiers`, and
+/// rows 14 to 26 follow. Rows 14 to 16 are a fifth type's three tiers.
+/// Rows 17 to 26 add a stronger and a strongest tier to each of the five
+/// types, in turn.
+fn five_tiers() -> Vec<TrapRow> {
+    let mut rows = three_tiers([11, 16, 26]);
+    let more = [11, 16, 26].into_iter().chain([21, 31].repeat(5));
+    rows.extend(more.enumerate().map(|(at, set_dc)| TrapRow {
+        set_dc,
+        kit: format!("kit{}", 14 + at),
+        ..TrapRow::default()
+    }));
+    rows
+}
+
+/// The kit a lay picks. In a table shaped like K1's, the pick is the same
+/// as the old rule's for every set of rows. The old rule kept only rows 0
+/// to 11 and chose the deadliest tier of three, then the later row. In a
+/// table shaped like TSL's, every row from 14 to 26 is a kit. The highest
+/// `setdc` wins there, then the later row.
+fn best_kits() -> Vec<(&'static str, Result<String, String>)> {
+    let (k1, tsl) = (three_tiers([12, 18, 24]), five_tiers());
+    let old_rule = |rows: &[u8]| {
+        rows.iter()
+            .copied()
+            .filter(|row| *row < 12)
+            .max_by_key(|row| (row % 3, *row))
+    };
+    let k1_differs = (0u32..1 << k1.len())
+        .map(|mask| {
+            (0..k1.len() as u8)
+                .filter(|row| mask & 1 << row != 0)
+                .collect::<Vec<u8>>()
+        })
+        .find(|rows| best_kit(&k1, rows.iter().copied(), ALL) != old_rule(rows));
+    let tsl_alone: Vec<(u8, Option<u8>)> = (12..27)
+        .map(|row| (row, best_kit(&tsl, [row], ALL)))
+        .collect();
+    let alone_ok = tsl_alone
+        .iter()
+        .all(|&(row, best)| best == (row >= 14).then_some(row));
+    let sonic = best_kit(&tsl, [14, 16], ALL);
+    let deadly_over_strong = best_kit(&tsl, [25, 5], ALL);
+    let tie = best_kit(&tsl, [16, 2], ALL);
+    let every = best_kit(&tsl, 0..27, ALL);
+    // Demolitions 4 takes 20 out of combat to 24, which sets the minor
+    // fifth-type kit (11) and not the deadly one (26). With no Demolitions
+    // the deadliest is kept. Demolitions 3 with 5 ranks gains 2: 25.
+    let reach = super::lay_reach(4, 4, false);
+    let settable = best_kit(&tsl, [14, 16], Some(reach));
+    let unsettable = (
+        best_kit(&tsl, [16], Some(reach)),
+        best_kit(&tsl, [14, 16], None),
+    );
+    let reaches = (
+        reach,
+        super::lay_reach(4, 4, true),
+        super::lay_reach(3, 5, false),
+    );
+    vec![
+        (
+            "best_kit_settable",
+            check(
+                settable == Some(14) && unsettable == (Some(16), Some(16)),
+                format!("{settable:?} {unsettable:?}"),
+            ),
+        ),
+        (
+            "lay_reach",
+            check(reaches == (24, 24, 25), format!("{reaches:?}")),
+        ),
+        (
+            "best_kit_k1_unchanged",
+            check(
+                k1_differs.is_none(),
+                format!("first differing rows {k1_differs:?}"),
+            ),
+        ),
+        (
+            "best_kit_tsl_new_rows",
+            check(alone_ok, format!("{tsl_alone:?}")),
+        ),
+        (
+            "best_kit_tsl_sonic",
+            check(
+                sonic == Some(16),
+                format!("minor and deadly sonic: {sonic:?}"),
+            ),
+        ),
+        (
+            "best_kit_tsl_by_setdc",
+            check(
+                deadly_over_strong == Some(5) && tie == Some(16) && every == Some(26),
+                format!("{deadly_over_strong:?} {tie:?} {every:?}"),
+            ),
+        ),
+    ]
+}
+
 /// KOTOR's numbers at fixed rolls (the spec's appendix).
 fn rules() -> Vec<(&'static str, Result<String, String>)> {
-    use super::{best_kit, detects, disarm, laid_row, laid_template, lay, recover, springs};
+    use super::{detects, disarm, laid_row, laid_template, lay, recover, springs};
     let row = frag_minor();
     let laid = lay(3, 3, None, &row);
     let ranked = lay(3, 5, None, &row);
     let quirk = lay(-10, 0, Some(1), &row);
     let failed = lay(-1, 0, Some(10), &row);
-    let best = best_kit([0, 4, 3, 9]);
+    let best = best_kit(&three_tiers([12, 18, 24]), [0, 4, 3, 9], ALL);
     vec![
         // Awareness 4 + d10 6 + 10 = 20 meets DC 20; running loses 5.
         (
@@ -154,7 +271,6 @@ fn rules() -> Vec<(&'static str, Result<String, String>)> {
             "springs_not_immune",
             check(!springs(0, false, true), "immune".into()),
         ),
-        // The best kit: the deadliest tier, then the later row.
         ("best_kit", check(best == Some(4), format!("{best:?}"))),
         (
             "laid_template",
@@ -426,6 +542,7 @@ fn shooting_rules() -> Vec<(&'static str, Result<String, String>)> {
 
 pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     let mut all = rules();
+    all.extend(best_kits());
     all.extend(shooting_rules());
     all.extend(door_mines());
     all.extend(facts());
