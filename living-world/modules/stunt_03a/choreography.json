@@ -1,0 +1,189 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "stunt_03a",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_darthmalak",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c01_admrlsaulkar"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Darth Malak confronts Admiral Saul Kar on the bridge about the order to destroy Taris."
+                        },
+                        {
+                            "npc_id":  "c01_admrlsaulkar",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c00_darthmalak"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Admiral Saul Kar answers Darth Malak\u0027s order to destroy Taris and protests the cost to the civilians."
+                        },
+                        {
+                            "npc_id":  "c02_g_sithcomm01",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "An armed Sith Lieutenant stands posted near the captains\u0027 cluster on the bridge."
+                        },
+                        {
+                            "npc_id":  "c03_g_sithcomm01",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "An armed Sith Lieutenant keeps watch at a lone post in the far corner of the bridge room."
+                        },
+                        {
+                            "npc_id":  "c04_g_sithcomm01",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "An armed Sith Lieutenant stands his post at the opposite side of the bridge room."
+                        },
+                        {
+                            "npc_id":  "c05_g_sithcomm01",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "An armed Sith Lieutenant watches quietly from a post along the bridge room\u0027s edge."
+                        },
+                        {
+                            "npc_id":  "c06_sithcomf1",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Sith commoner stands quietly among the posted officers on the bridge."
+                        },
+                        {
+                            "npc_id":  "c07_sithcomm1",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Sith commoner waits among the officers without drawing attention."
+                        },
+                        {
+                            "npc_id":  "c08_sithlieutenant1",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "An armed Sith Lieutenant stands posted beside the captains in the bridge cluster."
+                        },
+                        {
+                            "npc_id":  "c09_sithlieutenant2",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "An armed Sith Lieutenant keeps his post quietly inside the officers\u0027 cluster."
+                        },
+                        {
+                            "npc_id":  "c10_sithcaptain1",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Sith Captain1 stands armed at the head of the officers\u0027 cluster on the bridge."
+                        },
+                        {
+                            "npc_id":  "c11_sithcaptain2",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Sith Captain2 stands armed beside Captain1 and watches the bridge."
+                        },
+                        {
+                            "npc_id":  "c12_sithcommoner4",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Sith commoner stands quietly at the edge of the officers\u0027 cluster."
+                        }
+                    ]
+}

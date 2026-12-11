@@ -1,0 +1,119 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "tar_m03af",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_tar03_mechanic",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "The Ithorian mechanic tends his swoop bike at the platform and sends riders off to the race announcer."
+                        },
+                        {
+                            "npc_id":  "c01_tar03_doba",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c04_redros"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Doba and Redros, two swoop riders, stand face to face and compare notes on the rookie\u0027s run."
+                        },
+                        {
+                            "npc_id":  "c02_anglu",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c03_tar03_phirk"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Anglu and Phirk, two veteran riders, stand face to face and trade dry remarks about first-year racers."
+                        },
+                        {
+                            "npc_id":  "c03_tar03_phirk",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c02_anglu"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Phirk warns the rookie about the track\u0027s dangers while he and Anglu stand face to face."
+                        },
+                        {
+                            "npc_id":  "c04_redros",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c01_tar03_doba"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Redros mocks the rookie\u0027s run while he and Doba stand face to face on the platform."
+                        },
+                        {
+                            "npc_id":  "c05_raceannoun031",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The race announcer hosts the swoop platform\u0027s business post, checks sponsors, and sends riders to the track."
+                        },
+                        {
+                            "npc_id":  "c06_bastilla03",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c07_tar03_bastguard",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Vulkar Guard stands armed beside the holding cage and keeps visitors away from the prisoner."
+                        }
+                    ]
+}
