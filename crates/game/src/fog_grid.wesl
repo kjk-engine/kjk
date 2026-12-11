@@ -42,7 +42,7 @@ struct FogGrid {
     grid: vec4<f32>,
     // density (extinction per metre), scattering scale, anisotropy, history weight.
     fog: vec4<f32>,
-    // core share (unused here), jitter x, jitter y, the scattering's
+    // a plain lamp's core in metres (`drop_light`), jitter x, jitter y, the scattering's
     // gain times the Volumetric Strength.
     halo: vec4<f32>,
     bounds: vec4<u32>,
@@ -371,7 +371,7 @@ fn inject(
         let d = rel - light.way.xyz * along;
         let d2 = dot(d, d);
         let r2 = light.pos_radius.w * light.pos_radius.w;
-        var on_this_drop = drop_light(light, middle, r2, drop_core2);
+        var on_this_drop = drop_light(light, middle, r2, drop_core2, fog.halo.x);
         // A light with maps lights a drop only where it reaches it
         // (`fog_beams.rs`), as it lights the air.
         if block_lights[k] < beams.counts.x && any(on_this_drop > vec3<f32>(0.0)) {
@@ -471,13 +471,16 @@ fn inject(
 }
 }
 
-// The light `light` shines on a drop at `p`: the light's own strength in
-// the air (its colour times its core squared) spread over a core of
+// The light `light` shines on a drop at `p`: the light's own strength (a
+// plain lamp's colour times its core squared) spread over a core of
 // `drop_core2` square metres instead, so it is the same as the air's away
-// from the lamp. A light whose own core is wider, such as a floodlight's
-// beam, keeps its own core, so a drop in the beam is lit as the air there
-// is and not many times more.
-fn drop_light(light: FogLight, p: vec3<f32>, r2: f32, drop_core2: f32) -> vec3<f32> {
+// from the lamp. An aimed lamp's core in the air is wider and its colour
+// dimmer by as much (`fog_grid.rs`'s `gather`), which keeps the light that a
+// line of sight through its beam gathers. A drop is lit at one point, so it
+// takes the lamp's own strength back: its colour times its core times
+// `plain_core`, the core of a plain lamp. Its core squared would light a
+// drop far from the lamp as many times too brightly as the core is wider.
+fn drop_light(light: FogLight, p: vec3<f32>, r2: f32, drop_core2: f32, plain_core: f32) -> vec3<f32> {
     let rel = p - light.pos_radius.xyz;
     let along = clamp(dot(rel, light.way.xyz), -light.way.w, light.way.w);
     let d = rel - light.way.xyz * along;
@@ -493,7 +496,7 @@ fn drop_light(light: FogLight, p: vec3<f32>, r2: f32, drop_core2: f32) -> vec3<f
         let out_cos = dot(light.aim.xyz, d * inverseSqrt(max(d2, 1e-6)));
         cone = smoothstep(light.aim.w - 0.2, light.aim.w + 0.08, out_cos);
     }
-    return light.colour_core.rgb * (window * window * cone * core * core / (max(drop_core2, core * core) + d2));
+    return light.colour_core.rgb * (window * window * cone * core * min(core, plain_core) / (drop_core2 + d2));
 }
 }
 
