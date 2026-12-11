@@ -119,6 +119,10 @@ pub(crate) struct HostArgs {
     /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
     #[arg(long)]
     profile: Option<std::path::PathBuf>,
+    /// Allow client-only mods (`true` or `false`). Defaults to `false` on duel
+    /// and other player-against-player stages, and `true` on co-op stages
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    allow_client_mods: Option<bool>,
 }
 
 pub(crate) fn parse_seats(text: &str) -> Result<u8, String> {
@@ -227,6 +231,7 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
             aim: args.aim.as_deref(),
             password: args.password.as_deref(),
             profile,
+            allow_client_mods: args.allow_client_mods,
         });
     }
     let spec = HostSpec {
@@ -256,6 +261,7 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
         // The command line hosts straight into the game, with no lobby.
         lobby: None,
         profile,
+        allow_client_mods: args.allow_client_mods,
     };
     let (lobby, id, port) = (args.lobby, args.load.clone(), args.port);
     launch(
@@ -266,8 +272,15 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
         move || match (lobby, id) {
             (Some(guests), Some(id)) => {
                 let discovery = discover();
-                let started =
-                    kjk_game::lobby_host::headless(&discovery, &id, port, guests, &|_| {})?;
+                let started = kjk_game::lobby_host::headless_with_profile(
+                    &discovery,
+                    &id,
+                    port,
+                    guests,
+                    spec.profile.as_deref(),
+                    spec.allow_client_mods.unwrap_or(true),
+                    &|_| {},
+                )?;
                 host_session(
                     &discovery,
                     HostSpec {

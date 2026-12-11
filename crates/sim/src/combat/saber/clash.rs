@@ -206,12 +206,12 @@ fn half_up(steps: i32) -> i32 {
 }
 
 /// Whether `torso` is `base` or its counterpart in one of the other style
-/// groups.
+/// groups (including appended Desann and Tavion groups).
 pub fn attack_anim(torso: Anim, base: Anim) -> bool {
-    let first = Anim::BOTH_A1_T__B_.index();
-    let group = i32::from(Anim::BOTH_A2_T__B_.index() - first);
-    let groups = (i32::from(Anim::BOTH_D7_B____.index() - first) + 1) / group;
-    (0..groups).any(|k| torso == base.offset(group * k))
+    let delta = i32::from(base.index()) - i32::from(Anim::BOTH_A1_T__B_.index());
+    super::Style::ALL
+        .into_iter()
+        .any(|style| torso == style.anim_base().offset(delta))
 }
 
 /// Parrying, beaten, in a special or knocked off its line: in no state
@@ -397,9 +397,11 @@ impl Clash {
         };
         if !d.attacking {
             parry(d, self.point);
-            let overwhelms =
-                a.anim_power + a.offence > power::style_level_with_rules(d.style, book) + d.defence;
-            if self.met && overwhelms {
+            let margin = (a.anim_power + a.offence)
+                - (power::style_level_with_rules(d.style, book) + d.defence);
+            let strong_crush = matches!(a.style, Style::Strong | Style::Desann)
+                && margin >= book.sabers.clash.state_crush_margin;
+            if (self.met && margin > 0) || strong_crush {
                 crush = true;
             } else {
                 retry = true;

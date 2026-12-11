@@ -20,6 +20,7 @@
 
 #![no_std]
 
+pub mod view;
 pub mod wasm;
 
 /// The ID that stands for "no character" in a hook's value.
@@ -246,24 +247,25 @@ pub unsafe fn damage_comp<'a>(
     unsafe { find_comp(input, offset, input_len as usize, entity, comp_index) }
 }
 
-/// Appends a target component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
-/// to the `kjk_on_damage` output trailer (after `DamageMod`). Returns `true`
-/// if the write fit within `output_len`.
+/// Appends a component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`) to an
+/// output trailer starting at `count_off` (e.g. `size_of::<DamageMod>()`,
+/// `size_of::<EffectCmds>()`, or `size_of::<MotionOut>()`). Returns `Some(end)`
+/// with the byte offset immediately after the appended write on success, or
+/// `None` if it did not fit within `output_len`.
 ///
 /// # Safety
-/// `output` must be the pointer and `output_len` the capacity passed by the
-/// host to `kjk_on_damage`.
-pub unsafe fn push_damage_comp_write(
+/// `output` must point to at least `output_len` writable bytes.
+pub unsafe fn push_comp_write_at_end(
     output: *mut u8,
     output_len: u32,
+    count_off: usize,
     comp_index: u16,
     op: u8,
     bytes: &[u8],
-) -> bool {
+) -> Option<usize> {
     let cap = output_len as usize;
-    let count_off = core::mem::size_of::<DamageMod>();
     if count_off + 4 > cap {
-        return false;
+        return None;
     }
     // SAFETY: `count_off + 4 <= cap`.
     let count = unsafe { output.add(count_off).cast::<u32>().read_unaligned() };
@@ -271,7 +273,7 @@ pub unsafe fn push_damage_comp_write(
     let hdr_size = core::mem::size_of::<CompWriteHeader>();
     for _ in 0..count {
         if pos + hdr_size > cap {
-            return false;
+            return None;
         }
         let hdr = unsafe { output.add(pos).cast::<CompWriteHeader>().read_unaligned() };
         pos += hdr_size + wasm::align4(usize::from(hdr.len));
@@ -283,7 +285,7 @@ pub unsafe fn push_damage_comp_write(
     };
     let padded = wasm::align4(payload_len);
     if pos + hdr_size + padded > cap {
-        return false;
+        return None;
     }
     let hdr = CompWriteHeader {
         comp_index,
@@ -309,7 +311,153 @@ pub unsafe fn push_damage_comp_write(
             .cast::<u32>()
             .write_unaligned(count + 1);
     }
+    Some(pos + padded)
+}
+
+/// Appends a component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`) to an
+/// output trailer starting at `count_off` (e.g. `size_of::<DamageMod>()`,
+/// `size_of::<EffectCmds>()`, or `size_of::<MotionOut>()`). Returns `true` if
+/// the write fit within `output_len`.
+///
+/// # Safety
+/// `output` must point to at least `output_len` writable bytes.
+pub unsafe fn push_comp_write_at(
+    output: *mut u8,
+    output_len: u32,
+    count_off: usize,
+    comp_index: u16,
+    op: u8,
+    bytes: &[u8],
+) -> bool {
+    unsafe {
+        push_comp_write_at_end(output, output_len, count_off, comp_index, op, bytes).is_some()
+    }
+}
+
+/// Appends a target component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
+/// to the `kjk_on_damage` output trailer (after `DamageMod`). Returns `true`
+/// if the write fit within `output_len`.
+///
+/// # Safety
+/// `output` must be the pointer and `output_len` the capacity passed by the
+/// host to `kjk_on_damage`.
+pub unsafe fn push_damage_comp_write(
+    output: *mut u8,
+    output_len: u32,
+    comp_index: u16,
+    op: u8,
+    bytes: &[u8],
+) -> bool {
+    unsafe {
+        push_comp_write_at(
+            output,
+            output_len,
+            core::mem::size_of::<DamageMod>(),
+            comp_index,
+            op,
+            bytes,
+        )
+    }
+}
+
+/// Appends an actor component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
+/// to the `kjk_move_tick` output trailer (at `MotionOut::writes_offset`,
+/// falling back to `size_of::<MotionOut>()`), returning the byte offset
+/// immediately after the appended write so a trailing notice block can be
+/// placed without manual size arithmetic.
+///
+/// # Safety
+/// `output` must be the pointer and `output_len` the capacity passed by the
+/// host to `kjk_move_tick`.
+pub unsafe fn push_motion_comp_write_end(
+    output: *mut u8,
+    output_len: u32,
+    comp_index: u16,
+    op: u8,
+    bytes: &[u8],
+) -> Option<usize> {
+    let cap = output_len as usize;
+    let count_off = if cap >= 4 {
+        let off = usize::from(unsafe { output.add(2).cast::<u16>().read_unaligned() });
+        if off >= core::mem::size_of::<MotionOut>() && off.is_multiple_of(4) {
+            off
+        } else {
+            core::mem::size_of::<MotionOut>()
+        }
+    } else {
+        core::mem::size_of::<MotionOut>()
+    };
+    unsafe { push_comp_write_at_end(output, output_len, count_off, comp_index, op, bytes) }
+}
+
+/// Appends an actor component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
+/// to the `kjk_move_tick` output trailer (after `MotionOut`).
+///
+/// # Safety
+/// `output` must be the pointer and `output_len` the capacity passed by the
+/// host to `kjk_move_tick`.
+pub unsafe fn push_motion_comp_write(
+    output: *mut u8,
+    output_len: u32,
+    comp_index: u16,
+    op: u8,
+    bytes: &[u8],
+) -> bool {
+    unsafe { push_motion_comp_write_end(output, output_len, comp_index, op, bytes).is_some() }
+}
+
+/// Appends an actor component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
+/// to the `kjk_on_action` output trailer (after `EffectCmds`).
+///
+/// # Safety
+/// `output` must be the pointer and `output_len` the capacity passed by the
+/// host to `kjk_on_action`.
+pub unsafe fn push_action_comp_write(
+    output: *mut u8,
+    output_len: u32,
+    comp_index: u16,
+    op: u8,
+    bytes: &[u8],
+) -> bool {
+    unsafe {
+        push_comp_write_at(
+            output,
+            output_len,
+            core::mem::size_of::<EffectCmds>(),
+            comp_index,
+            op,
+            bytes,
+        )
+    }
+}
+
+/// Reads a little-endian `u16` at `offset` from a fixed component row slice.
+#[inline]
+pub fn read_u16_le(row: &[u8], offset: usize) -> Option<u16> {
+    let slice = row.get(offset..offset + 2)?;
+    Some(u16::from_le_bytes([slice[0], slice[1]]))
+}
+
+/// Writes a little-endian `u16` at `offset` into a fixed component row slice.
+#[inline]
+pub fn write_u16_le(row: &mut [u8], offset: usize, val: u16) -> bool {
+    let Some(dst) = row.get_mut(offset..offset + 2) else {
+        return false;
+    };
+    dst.copy_from_slice(&val.to_le_bytes());
     true
+}
+
+/// Reads a little-endian `i16` at `offset` from a fixed component row slice.
+#[inline]
+pub fn read_i16_le(row: &[u8], offset: usize) -> Option<i16> {
+    read_u16_le(row, offset).map(|v| v as i16)
+}
+
+/// Writes a little-endian `i16` at `offset` into a fixed component row slice.
+#[inline]
+pub fn write_i16_le(row: &mut [u8], offset: usize, val: i16) -> bool {
+    write_u16_le(row, offset, val as u16)
 }
 
 /// Reads a little-endian `u32` at `offset` from a fixed component row slice.
@@ -327,6 +475,18 @@ pub fn write_u32_le(row: &mut [u8], offset: usize, val: u32) -> bool {
     };
     dst.copy_from_slice(&val.to_le_bytes());
     true
+}
+
+/// Reads a little-endian `f32` at `offset` from a fixed component row slice.
+#[inline]
+pub fn read_f32_le(row: &[u8], offset: usize) -> Option<f32> {
+    read_u32_le(row, offset).map(f32::from_bits)
+}
+
+/// Writes a little-endian `f32` at `offset` into a fixed component row slice.
+#[inline]
+pub fn write_f32_le(row: &mut [u8], offset: usize, val: f32) -> bool {
+    write_u32_le(row, offset, val.to_bits())
 }
 
 /// Reads a little-endian `i32` at `offset` from a fixed component row slice.
@@ -836,4 +996,884 @@ impl MoveMod {
     pub fn apply(amount: i64, permille: u32) -> i64 {
         amount.saturating_mul(i64::from(permille)) / 1000
     }
+}
+
+/// Clamping bounds for [`MotionOut`].
+pub const MAX_MOTION_ACCEL: f32 = 4000.0;
+pub const MAX_MOTION_IMPULSE: f32 = 1500.0;
+pub const MIN_GRAVITY_PERMILLE: i32 = -2000;
+pub const MAX_GRAVITY_PERMILLE: i32 = 2000;
+pub const MIN_AIR_ACCEL_PERMILLE: u32 = 0;
+pub const MAX_AIR_ACCEL_PERMILLE: u32 = 10_000;
+pub const MIN_MAX_SPEED_PERMILLE: u32 = 250;
+pub const MAX_MAX_SPEED_PERMILLE: u32 = 3000;
+
+/// Flag bits in [`MotionOut::flags`].
+pub mod motion_out_flags {
+    /// Detaches the actor from walkable ground before locomotion runs (liftoff).
+    pub const LEAVE_GROUND: u32 = 1 << 0;
+    /// Skips `force_jump()` for this tick so Jump-driven mods do not clash with Force Jump.
+    pub const SUPPRESS_FORCE_JUMP: u32 = 1 << 1;
+    /// Skips the 250 ms hard-landing movement hold (`LAND_HOLD`) on touchdown.
+    pub const SUPPRESS_FALL_HOLD: u32 = 1 << 2;
+    /// Downgrades `events::FALL` to `events::LAND` on touchdown.
+    pub const SUPPRESS_FALL_EVENT: u32 = 1 << 3;
+    /// Applies `MotionOut::legs_anim` if valid.
+    pub const SET_LEGS_ANIM: u32 = 1 << 4;
+    /// Applies `MotionOut::torso_anim` if valid.
+    pub const SET_TORSO_ANIM: u32 = 1 << 5;
+    /// Skips the engine's `footsteps()` gait pass on this tick.
+    pub const SUPPRESS_FOOTSTEPS: u32 = 1 << 6;
+}
+
+/// Crowd-control and traversal restriction flags in [`MotionCtx::cc_flags`].
+pub mod motion_cc_flags {
+    /// Actor is stunned or immobilized by a Force power or script status.
+    pub const STUNNED: u16 = 1 << 0;
+    /// Actor is knocked down or getting up (`SaberState::floored`).
+    pub const FLOORED: u16 = 1 << 1;
+    /// Actor is held by Force Grip (`ForceState::gripped_by`).
+    pub const GRIPPED: u16 = 1 << 2;
+    /// Actor is in a restricted/non-combat traversal zone (e.g. spacesuit/seafloor) or scene-held.
+    pub const RESTRICTED: u16 = 1 << 3;
+}
+
+/// Input to the predicted per-tick motion hook `kjk_move_tick` (120 bytes,
+/// align 8). Starts with a self-describing `(struct_size, comp_offset)` header
+/// so future fields can be appended without breaking existing guests. Followed
+/// at `comp_offset` by `comp_count` packed `CompHeader` + 4-byte-aligned
+/// `all_peers` component rows for `entity`.
+///
+/// Guests are never told whether the host is executing on authority or client
+/// prediction so prediction and authority remain bit-identical.
+///
+/// Note: `sim::motion` rounds entity velocity with `f32::round_ties_even` at
+/// the end of every 125 Hz tick (`8 ms`). Accelerations below ~62 units/s²
+/// round to 0; use `gravity_permille` (e.g. `0..=150`) to hover cleanly.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionCtx {
+    pub struct_size: u16,
+    pub comp_offset: u16,
+    pub cc_flags: u16,
+    pub motion_flags: u16,
+    pub now_ms: u64,
+    pub mod_inputs: u64,
+    pub feat_mask: u64,
+    pub origin: [f32; 3],
+    pub velocity: [f32; 3],
+    pub view: [f32; 3],
+    pub ground_normal: [f32; 3],
+    pub takeoff_z: f32,
+    pub gravity: f32,
+    pub run_speed: f32,
+    pub dt_ms: u32,
+    pub entity: u32,
+    pub fp: i32,
+    pub max_fp: i32,
+    pub buttons: u16,
+    pub holds: u8,
+    pub grounded: u8,
+    pub forward: i8,
+    pub right: i8,
+    pub up: i8,
+    pub comp_count: u8,
+    pub pad: u32,
+}
+
+impl Default for MotionCtx {
+    #[inline]
+    fn default() -> Self {
+        let size = core::mem::size_of::<MotionCtx>() as u16;
+        MotionCtx {
+            struct_size: size,
+            comp_offset: size,
+            cc_flags: 0,
+            motion_flags: 0,
+            now_ms: 0,
+            mod_inputs: 0,
+            feat_mask: 0,
+            origin: [0.0; 3],
+            velocity: [0.0; 3],
+            view: [0.0; 3],
+            ground_normal: [0.0; 3],
+            takeoff_z: 0.0,
+            gravity: 0.0,
+            run_speed: 0.0,
+            dt_ms: 0,
+            entity: 0,
+            fp: 0,
+            max_fp: 0,
+            buttons: 0,
+            holds: 0,
+            grounded: 0,
+            forward: 0,
+            right: 0,
+            up: 0,
+            comp_count: 0,
+            pad: 0,
+        }
+    }
+}
+
+/// Output of the predicted per-tick motion hook `kjk_move_tick` (56 bytes,
+/// align 4). Starts with a self-describing header (`struct_size`,
+/// `writes_offset`, `notices_offset`, `claim_priority`). May be followed at
+/// `writes_offset` by a `u32` component write count + `CompWriteHeader`
+/// records and/or an ABI v4+ `NOTICE_TRAILER_MAGIC` block (notices are emitted
+/// only on authority steps and dropped automatically by the host during
+/// prediction).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionOut {
+    pub struct_size: u16,
+    pub writes_offset: u16,
+    pub notices_offset: u16,
+    pub claim_priority: u8,
+    pub pad_hdr: u8,
+    pub accel: [f32; 3],
+    pub impulse: [f32; 3],
+    pub gravity_permille: i32,
+    pub air_accel_permille: u32,
+    pub max_speed_permille: u32,
+    pub flags: u32,
+    pub legs_anim: u16,
+    pub torso_anim: u16,
+    pub pad: u32,
+}
+
+impl Default for MotionOut {
+    #[inline]
+    fn default() -> Self {
+        let size = core::mem::size_of::<MotionOut>() as u16;
+        MotionOut {
+            struct_size: size,
+            writes_offset: size,
+            notices_offset: 0,
+            claim_priority: 0,
+            pad_hdr: 0,
+            accel: [0.0; 3],
+            impulse: [0.0; 3],
+            gravity_permille: 1000,
+            air_accel_permille: 1000,
+            max_speed_permille: 1000,
+            flags: 0,
+            legs_anim: 0,
+            torso_anim: 0,
+            pad: 0,
+        }
+    }
+}
+
+impl MotionOut {
+    /// Clamps every field into safe deterministic bounds and sanitizes NaN/Inf.
+    #[inline]
+    pub fn bounded(self) -> MotionOut {
+        let clamp_f = |v: f32, lim: f32| {
+            if v.is_finite() {
+                v.clamp(-lim, lim)
+            } else {
+                0.0
+            }
+        };
+        let size = core::mem::size_of::<MotionOut>() as u16;
+        MotionOut {
+            struct_size: size,
+            writes_offset: if self.writes_offset >= size {
+                self.writes_offset
+            } else {
+                size
+            },
+            notices_offset: self.notices_offset,
+            claim_priority: self.claim_priority,
+            pad_hdr: 0,
+            accel: [
+                clamp_f(self.accel[0], MAX_MOTION_ACCEL),
+                clamp_f(self.accel[1], MAX_MOTION_ACCEL),
+                clamp_f(self.accel[2], MAX_MOTION_ACCEL),
+            ],
+            impulse: [
+                clamp_f(self.impulse[0], MAX_MOTION_IMPULSE),
+                clamp_f(self.impulse[1], MAX_MOTION_IMPULSE),
+                clamp_f(self.impulse[2], MAX_MOTION_IMPULSE),
+            ],
+            gravity_permille: self
+                .gravity_permille
+                .clamp(MIN_GRAVITY_PERMILLE, MAX_GRAVITY_PERMILLE),
+            air_accel_permille: self
+                .air_accel_permille
+                .clamp(MIN_AIR_ACCEL_PERMILLE, MAX_AIR_ACCEL_PERMILLE),
+            max_speed_permille: self
+                .max_speed_permille
+                .clamp(MIN_MAX_SPEED_PERMILLE, MAX_MAX_SPEED_PERMILLE),
+            flags: self.flags & 0x7F,
+            legs_anim: self.legs_anim,
+            torso_anim: self.torso_anim,
+            pad: 0,
+        }
+    }
+
+    /// Whether this output leaves movement completely unchanged.
+    #[inline]
+    pub fn is_plain(&self) -> bool {
+        self.accel == [0.0; 3]
+            && self.impulse == [0.0; 3]
+            && self.gravity_permille == 1000
+            && self.air_accel_permille == 1000
+            && self.max_speed_permille == 1000
+            && self.flags == 0
+    }
+}
+
+/// Finds a read-only component row for `(entity, comp_index)` in a
+/// `kjk_move_tick` input buffer, respecting `MotionCtx::comp_offset` so guests
+/// remain forward-compatible with future `MotionCtx` extensions.
+///
+/// # Safety
+/// `input` must be the pointer and `input_len` the length passed by the host
+/// to `kjk_move_tick`.
+pub unsafe fn motion_comp<'a>(
+    input: *const u8,
+    input_len: u32,
+    entity: u32,
+    comp_index: u16,
+) -> Option<&'a [u8]> {
+    let total = input_len as usize;
+    let offset = if total >= 4 {
+        let hdr_off = usize::from(unsafe { input.add(2).cast::<u16>().read_unaligned() });
+        if hdr_off > 0 && hdr_off <= total {
+            hdr_off
+        } else {
+            core::mem::size_of::<MotionCtx>()
+        }
+    } else {
+        core::mem::size_of::<MotionCtx>()
+    };
+    unsafe { find_comp(input, offset, total, entity, comp_index) }
+}
+
+const _: () = assert!(size_of::<MotionCtx>() == 120 && align_of::<MotionCtx>() == 8);
+const _: () = assert!(size_of::<MotionOut>() == 56 && align_of::<MotionOut>() == 4);
+
+// ============================================================================
+// SDK v0.2 — Zero-Alloc Sim Hook Wrappers & TrailerWriter
+// ============================================================================
+
+impl MotionCtx {
+    #[inline(always)]
+    pub const fn has_feat(&self, bit: u8) -> bool {
+        bit < 64 && (self.feat_mask & (1u64 << bit)) != 0
+    }
+
+    #[inline(always)]
+    pub const fn has_input(&self, bit: u8) -> bool {
+        bit < 64 && (self.mod_inputs & (1u64 << bit)) != 0
+    }
+
+    #[inline(always)]
+    pub const fn is_grounded(&self) -> bool {
+        self.grounded != 0
+    }
+
+    #[inline(always)]
+    pub const fn is_stunned(&self) -> bool {
+        (self.cc_flags & motion_cc_flags::STUNNED) != 0
+    }
+
+    #[inline(always)]
+    pub const fn is_floored(&self) -> bool {
+        (self.cc_flags & motion_cc_flags::FLOORED) != 0
+    }
+
+    #[inline(always)]
+    pub const fn is_gripped(&self) -> bool {
+        (self.cc_flags & motion_cc_flags::GRIPPED) != 0
+    }
+
+    #[inline(always)]
+    pub const fn is_restricted(&self) -> bool {
+        (self.cc_flags & motion_cc_flags::RESTRICTED) != 0
+    }
+
+    #[inline(always)]
+    pub const fn is_incapacitated(&self) -> bool {
+        self.cc_flags != 0
+    }
+}
+
+impl MotionOut {
+    #[inline(always)]
+    pub fn set_flag(&mut self, flag: u32) -> &mut Self {
+        self.flags |= flag;
+        self
+    }
+
+    #[inline(always)]
+    pub fn set_legs_anim(&mut self, anim: u16) -> &mut Self {
+        self.legs_anim = anim;
+        self.flags |= motion_out_flags::SET_LEGS_ANIM;
+        self
+    }
+
+    #[inline(always)]
+    pub fn set_torso_anim(&mut self, anim: u16) -> &mut Self {
+        self.torso_anim = anim;
+        self.flags |= motion_out_flags::SET_TORSO_ANIM;
+        self
+    }
+}
+
+/// Unified zero-allocation builder for hook output trailers (`kjk_on_damage`,
+/// `kjk_on_action`, `kjk_move_tick`), eliminating manual `CompWriteHeader`
+/// offset arithmetic between component writes and ABI v4+ notice trailers.
+pub struct TrailerWriter<'a> {
+    buf: &'a mut [u8],
+    write_count: u32,
+    pos: usize,
+}
+
+impl<'a> TrailerWriter<'a> {
+    #[inline(always)]
+    pub fn new(buf: &'a mut [u8]) -> Self {
+        Self {
+            buf,
+            write_count: 0,
+            pos: 0,
+        }
+    }
+
+    #[inline]
+    fn push_write(&mut self, comp_index: u16, op: u8, bytes: &[u8]) -> bool {
+        let payload_len = if op == COMP_WRITE_REMOVE {
+            0
+        } else {
+            bytes.len()
+        };
+        let padded = wasm::align4(payload_len);
+        let hdr_size = core::mem::size_of::<CompWriteHeader>();
+        let start = if self.write_count == 0 { 4 } else { self.pos };
+        if start + hdr_size + padded > self.buf.len() {
+            return false;
+        }
+        let hdr = CompWriteHeader {
+            comp_index,
+            len: payload_len as u16,
+            op,
+            pad: [0; 3],
+        };
+        // SAFETY: `start + hdr_size + padded <= self.buf.len()`.
+        unsafe {
+            self.buf
+                .as_mut_ptr()
+                .add(start)
+                .cast::<CompWriteHeader>()
+                .write_unaligned(hdr);
+        }
+        let data = start + hdr_size;
+        if payload_len > 0 {
+            self.buf[data..data + payload_len].copy_from_slice(bytes);
+        }
+        for b in &mut self.buf[data + payload_len..data + padded] {
+            *b = 0;
+        }
+        self.write_count += 1;
+        self.buf[0..4].copy_from_slice(&self.write_count.to_le_bytes());
+        self.pos = data + padded;
+        true
+    }
+
+    /// Appends a `COMP_WRITE_SET` record for `comp_index`.
+    #[inline(always)]
+    pub fn set_comp(&mut self, comp_index: u16, bytes: &[u8]) -> bool {
+        self.push_write(comp_index, COMP_WRITE_SET, bytes)
+    }
+
+    /// Appends a `COMP_WRITE_REMOVE` record for `comp_index`.
+    #[inline(always)]
+    pub fn remove_comp(&mut self, comp_index: u16) -> bool {
+        self.push_write(comp_index, COMP_WRITE_REMOVE, &[])
+    }
+
+    /// Number of component writes pushed so far.
+    #[inline(always)]
+    pub fn write_count(&self) -> u32 {
+        self.write_count
+    }
+
+    /// Transitions into a [`wasm::NoticeWriter`] starting immediately after the
+    /// last component write (or at byte `0` when zero writes were pushed).
+    /// Returns `(notices_rel_offset, NoticeWriter)`.
+    #[inline]
+    pub fn into_notices(self) -> (usize, wasm::NoticeWriter<'a>) {
+        let off = self.pos;
+        let tail = if off <= self.buf.len() {
+            &mut self.buf[off..]
+        } else {
+            &mut self.buf[0..0]
+        };
+        (off, wasm::NoticeWriter::new(tail))
+    }
+}
+
+/// Returns the `LastingView` slice appended after `DamageCtx` in a `kjk_on_damage` input.
+///
+/// # Safety
+/// `input` and `input_len` must be the arguments passed by the host to `kjk_on_damage`.
+#[inline]
+pub unsafe fn damage_lasting<'a>(
+    input: *const u8,
+    input_len: u32,
+    ctx: &DamageCtx,
+) -> &'a [LastingView] {
+    let base = core::mem::size_of::<DamageCtx>();
+    let avail = (input_len as usize).saturating_sub(base) / core::mem::size_of::<LastingView>();
+    let count = usize::from(ctx.lasting_count).min(avail);
+    if count == 0 {
+        return &[];
+    }
+    // SAFETY: host lays out `DamageCtx` followed immediately by `LastingView`s, aligned to 4.
+    unsafe { core::slice::from_raw_parts(input.add(base).cast::<LastingView>(), count) }
+}
+
+/// Finds a read-only component row for `(entity, comp_index)` in a `kjk_eval_move` input.
+///
+/// # Safety
+/// `input` and `input_len` must be the arguments passed by the host to `kjk_eval_move`.
+#[inline]
+pub unsafe fn move_comp<'a>(
+    input: *const u8,
+    input_len: u32,
+    entity: u32,
+    comp_index: u16,
+) -> Option<&'a [u8]> {
+    unsafe {
+        find_comp(
+            input,
+            core::mem::size_of::<MoveActor>(),
+            input_len as usize,
+            entity,
+            comp_index,
+        )
+    }
+}
+
+/// Typed wrapper for one `kjk_on_damage` invocation.
+pub struct DamageCall<'a> {
+    input: *const u8,
+    input_len: u32,
+    ctx: DamageCtx,
+    out_ptr: *mut DamageMod,
+    out: DamageMod,
+    trailer_buf: &'a mut [u8],
+}
+
+impl<'a> DamageCall<'a> {
+    #[inline(always)]
+    pub fn ctx(&self) -> &DamageCtx {
+        &self.ctx
+    }
+
+    #[inline(always)]
+    pub fn lasting(&self) -> &'a [LastingView] {
+        unsafe { damage_lasting(self.input, self.input_len, &self.ctx) }
+    }
+
+    #[inline(always)]
+    pub fn comp(&self, entity: u32, comp_index: u16) -> Option<&'a [u8]> {
+        unsafe { damage_comp(self.input, self.input_len, &self.ctx, entity, comp_index) }
+    }
+
+    #[inline(always)]
+    pub fn out_mut(&mut self) -> &mut DamageMod {
+        &mut self.out
+    }
+
+    #[inline(always)]
+    pub fn finish(self) -> i32 {
+        unsafe { self.out_ptr.write_unaligned(self.out) };
+        0
+    }
+
+    /// Commits `DamageMod` and returns a [`TrailerWriter`] for target component writes & notices.
+    #[inline(always)]
+    pub fn finish_with_trailer(self) -> TrailerWriter<'a> {
+        unsafe { self.out_ptr.write_unaligned(self.out) };
+        TrailerWriter::new(self.trailer_buf)
+    }
+}
+
+/// Begins a typed `kjk_on_damage` call.
+///
+/// # Safety
+/// `input`, `input_len`, `output`, `output_len` must be the host-provided hook arguments.
+#[inline]
+pub unsafe fn damage_call<'a>(
+    input: *const u8,
+    input_len: u32,
+    output: *mut u8,
+    output_len: u32,
+) -> Option<DamageCall<'a>> {
+    let in_min = core::mem::size_of::<DamageCtx>();
+    let out_min = core::mem::size_of::<DamageMod>();
+    if (input_len as usize) < in_min || (output_len as usize) < out_min {
+        return None;
+    }
+    let ctx = unsafe { input.cast::<DamageCtx>().read_unaligned() };
+    let out_ptr = output.cast::<DamageMod>();
+    let out = unsafe { out_ptr.read_unaligned() };
+    let trailer_buf = unsafe {
+        core::slice::from_raw_parts_mut(output.add(out_min), (output_len as usize) - out_min)
+    };
+    Some(DamageCall {
+        input,
+        input_len,
+        ctx,
+        out_ptr,
+        out,
+        trailer_buf,
+    })
+}
+
+/// Typed wrapper for one `kjk_on_action` invocation.
+pub struct ActionCall<'a> {
+    input: *const u8,
+    input_len: u32,
+    ctx: ActionCtx,
+    out_ptr: *mut EffectCmds,
+    out: EffectCmds,
+    trailer_buf: &'a mut [u8],
+}
+
+impl<'a> ActionCall<'a> {
+    #[inline(always)]
+    pub fn ctx(&self) -> &ActionCtx {
+        &self.ctx
+    }
+
+    #[inline]
+    pub fn payload(&self) -> &'a [u8] {
+        let base = core::mem::size_of::<ActionCtx>();
+        let len =
+            usize::from(self.ctx.payload_len).min((self.input_len as usize).saturating_sub(base));
+        if len == 0 {
+            return &[];
+        }
+        unsafe { core::slice::from_raw_parts(self.input.add(base), len) }
+    }
+
+    #[inline]
+    pub fn comp(&self, entity: u32, comp_index: u16) -> Option<&'a [u8]> {
+        let off =
+            core::mem::size_of::<ActionCtx>() + wasm::align4(usize::from(self.ctx.payload_len));
+        unsafe { find_comp(self.input, off, self.input_len as usize, entity, comp_index) }
+    }
+
+    #[inline(always)]
+    pub fn out_mut(&mut self) -> &mut EffectCmds {
+        &mut self.out
+    }
+
+    #[inline(always)]
+    pub fn finish(self) -> i32 {
+        unsafe { self.out_ptr.write_unaligned(self.out) };
+        0
+    }
+
+    /// Commits `EffectCmds` and returns a [`TrailerWriter`] for component writes & notices.
+    #[inline(always)]
+    pub fn finish_with_trailer(self) -> TrailerWriter<'a> {
+        unsafe { self.out_ptr.write_unaligned(self.out) };
+        TrailerWriter::new(self.trailer_buf)
+    }
+}
+
+/// Begins a typed `kjk_on_action` call.
+///
+/// # Safety
+/// `input`, `input_len`, `output`, `output_len` must be the host-provided hook arguments.
+#[inline]
+pub unsafe fn action_call<'a>(
+    input: *const u8,
+    input_len: u32,
+    output: *mut u8,
+    output_len: u32,
+) -> Option<ActionCall<'a>> {
+    let in_min = core::mem::size_of::<ActionCtx>();
+    let out_min = core::mem::size_of::<EffectCmds>();
+    if (input_len as usize) < in_min || (output_len as usize) < out_min {
+        return None;
+    }
+    let ctx = unsafe { input.cast::<ActionCtx>().read_unaligned() };
+    let out_ptr = output.cast::<EffectCmds>();
+    let out = unsafe { out_ptr.read_unaligned() };
+    let trailer_buf = unsafe {
+        core::slice::from_raw_parts_mut(output.add(out_min), (output_len as usize) - out_min)
+    };
+    Some(ActionCall {
+        input,
+        input_len,
+        ctx,
+        out_ptr,
+        out,
+        trailer_buf,
+    })
+}
+
+/// Typed wrapper for one `kjk_move_tick` invocation (Sim ABI v5).
+/// Honors self-describing `MotionCtx::comp_offset`, `MotionOut::writes_offset`,
+/// and automatically stamps `MotionOut::notices_offset` when notices are emitted.
+pub struct MotionCall<'a> {
+    input: *const u8,
+    input_len: u32,
+    ctx: MotionCtx,
+    out_ptr: *mut MotionOut,
+    out: MotionOut,
+    writes_off: usize,
+    trailer: TrailerWriter<'a>,
+    notices_started: Option<usize>,
+}
+
+impl<'a> MotionCall<'a> {
+    #[inline(always)]
+    pub fn ctx(&self) -> &MotionCtx {
+        &self.ctx
+    }
+
+    #[inline(always)]
+    pub fn comp(&self, comp_index: u16) -> Option<&'a [u8]> {
+        unsafe { motion_comp(self.input, self.input_len, self.ctx.entity, comp_index) }
+    }
+
+    #[inline(always)]
+    pub fn out_mut(&mut self) -> &mut MotionOut {
+        &mut self.out
+    }
+
+    /// Appends an `all_peers` component write (must be called before `emit_notice`).
+    #[inline]
+    pub fn write_comp(&mut self, comp_index: u16, bytes: &[u8]) -> bool {
+        if self.notices_started.is_some() {
+            return false;
+        }
+        self.trailer.set_comp(comp_index, bytes)
+    }
+
+    /// Appends an `all_peers` component removal (must be called before `emit_notice`).
+    #[inline]
+    pub fn remove_comp(&mut self, comp_index: u16) -> bool {
+        if self.notices_started.is_some() {
+            return false;
+        }
+        self.trailer.remove_comp(comp_index)
+    }
+
+    /// Emits a discrete notice (authority-only; automatically dropped by host on prediction).
+    /// Stamps `MotionOut::notices_offset` automatically.
+    #[inline]
+    pub fn emit_notice(&mut self, seat: u8, tag: u16, payload: &[u8]) -> bool {
+        if payload.len() > wasm::MAX_MOD_NOTICE_PAYLOAD {
+            return false;
+        }
+        let aligned = wasm::align4(payload.len());
+        let rel_start = match self.notices_started {
+            Some(off) => off,
+            None => {
+                let off = self.trailer.pos;
+                if off + 8 > self.trailer.buf.len() {
+                    return false;
+                }
+                self.trailer.buf[off..off + 4]
+                    .copy_from_slice(&wasm::NOTICE_TRAILER_MAGIC.to_le_bytes());
+                self.trailer.buf[off + 4..off + 8].copy_from_slice(&0u32.to_le_bytes());
+                self.trailer.pos = off + 8;
+                self.notices_started = Some(off);
+                self.out.notices_offset = (self.writes_off + off) as u16;
+                off
+            }
+        };
+        let count = u32::from_le_bytes([
+            self.trailer.buf[rel_start + 4],
+            self.trailer.buf[rel_start + 5],
+            self.trailer.buf[rel_start + 6],
+            self.trailer.buf[rel_start + 7],
+        ]);
+        if count as usize >= wasm::MAX_MOD_NOTICES_PER_MOD_TICK {
+            return false;
+        }
+        let p = self.trailer.pos;
+        if p + 8 + aligned > self.trailer.buf.len() {
+            return false;
+        }
+        self.trailer.buf[p] = seat;
+        self.trailer.buf[p + 1] = 0;
+        self.trailer.buf[p + 2..p + 4].copy_from_slice(&tag.to_le_bytes());
+        self.trailer.buf[p + 4..p + 6].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+        self.trailer.buf[p + 6..p + 8].copy_from_slice(&0u16.to_le_bytes());
+        let data = p + 8;
+        self.trailer.buf[data..data + payload.len()].copy_from_slice(payload);
+        for b in &mut self.trailer.buf[data + payload.len()..data + aligned] {
+            *b = 0;
+        }
+        self.trailer.pos = data + aligned;
+        self.trailer.buf[rel_start + 4..rel_start + 8].copy_from_slice(&(count + 1).to_le_bytes());
+        true
+    }
+
+    /// Writes `MotionOut` back to the output buffer and returns `0`.
+    #[inline(always)]
+    pub fn finish(self) -> i32 {
+        unsafe { self.out_ptr.write_unaligned(self.out) };
+        0
+    }
+}
+
+/// Begins a typed `kjk_move_tick` call (Sim ABI v5).
+///
+/// # Safety
+/// `input`, `input_len`, `output`, `output_len` must be the host-provided hook arguments.
+#[inline]
+pub unsafe fn motion_call<'a>(
+    input: *const u8,
+    input_len: u32,
+    output: *mut u8,
+    output_len: u32,
+) -> Option<MotionCall<'a>> {
+    let in_min = core::mem::size_of::<MotionCtx>();
+    let out_min = core::mem::size_of::<MotionOut>();
+    if (input_len as usize) < in_min || (output_len as usize) < out_min {
+        return None;
+    }
+    let ctx = unsafe { input.cast::<MotionCtx>().read_unaligned() };
+    let out_ptr = output.cast::<MotionOut>();
+    let mut out = MotionOut::default();
+    let cap = output_len as usize;
+    let writes_off =
+        if usize::from(out.writes_offset) >= out_min && usize::from(out.writes_offset) <= cap {
+            usize::from(out.writes_offset)
+        } else {
+            out.writes_offset = out_min as u16;
+            out_min
+        };
+    let trailer_buf =
+        unsafe { core::slice::from_raw_parts_mut(output.add(writes_off), cap - writes_off) };
+    Some(MotionCall {
+        input,
+        input_len,
+        ctx,
+        out_ptr,
+        out,
+        writes_off,
+        trailer: TrailerWriter::new(trailer_buf),
+        notices_started: None,
+    })
+}
+
+/// Typed wrapper for one `kjk_component_tick` batch invocation.
+pub struct ComponentTickCall<'a> {
+    step: wasm::ComponentStep,
+    output: &'a mut [u8],
+}
+
+impl<'a> ComponentTickCall<'a> {
+    #[inline(always)]
+    pub fn step(&self) -> &wasm::ComponentStep {
+        &self.step
+    }
+
+    /// Visits every row in the batch with `(entity_id, row_bytes, len_mut, remove_flag_mut, delta_mut)`.
+    #[inline]
+    pub fn for_each_row(
+        &mut self,
+        mut visit: impl FnMut(u32, &mut [u8], &mut u16, &mut bool, &mut StatDelta),
+    ) {
+        let count = usize::from(self.step.count);
+        let stride = usize::from(self.step.stride);
+        let hdr_size = core::mem::size_of::<wasm::ComponentRowHeader>();
+        let slot = hdr_size + stride;
+        let deltas_off = wasm::component_deltas_offset(count, stride);
+        let delta_size = core::mem::size_of::<StatDelta>();
+        if deltas_off + count * delta_size > self.output.len() {
+            return;
+        }
+        let (rows_region, deltas_region) = self.output.split_at_mut(deltas_off);
+        for i in 0..count {
+            let row_slot = &mut rows_region[i * slot..(i + 1) * slot];
+            // SAFETY: `row_slot.len() >= hdr_size`.
+            let mut hdr = unsafe {
+                row_slot
+                    .as_ptr()
+                    .cast::<wasm::ComponentRowHeader>()
+                    .read_unaligned()
+            };
+            let mut remove = (hdr.flags & wasm::COMP_FLAG_REMOVE) != 0;
+            let mut delta = unsafe {
+                deltas_region
+                    .as_ptr()
+                    .add(i * delta_size)
+                    .cast::<StatDelta>()
+                    .read_unaligned()
+            };
+            visit(
+                hdr.entity,
+                &mut row_slot[hdr_size..],
+                &mut hdr.len,
+                &mut remove,
+                &mut delta,
+            );
+            if remove {
+                hdr.flags |= wasm::COMP_FLAG_REMOVE;
+            } else {
+                hdr.flags &= !wasm::COMP_FLAG_REMOVE;
+            }
+            unsafe {
+                row_slot
+                    .as_mut_ptr()
+                    .cast::<wasm::ComponentRowHeader>()
+                    .write_unaligned(hdr);
+                deltas_region
+                    .as_mut_ptr()
+                    .add(i * delta_size)
+                    .cast::<StatDelta>()
+                    .write_unaligned(delta);
+            }
+        }
+    }
+
+    /// Returns a [`wasm::NoticeWriter`] over the reserved notice trailer region
+    /// immediately following the `StatDelta` array.
+    #[inline]
+    pub fn notices(self) -> wasm::NoticeWriter<'a> {
+        let count = usize::from(self.step.count);
+        let stride = usize::from(self.step.stride);
+        let end = wasm::component_deltas_offset(count, stride)
+            + count * core::mem::size_of::<StatDelta>();
+        let tail = if end <= self.output.len() {
+            &mut self.output[end..]
+        } else {
+            &mut self.output[0..0]
+        };
+        wasm::NoticeWriter::new(tail)
+    }
+}
+
+/// Begins a typed `kjk_component_tick` batch call.
+///
+/// # Safety
+/// `input`, `input_len`, `output`, `output_len` must be the host-provided hook arguments.
+#[inline]
+pub unsafe fn component_tick_call<'a>(
+    input: *const u8,
+    input_len: u32,
+    output: *mut u8,
+    output_len: u32,
+) -> Option<ComponentTickCall<'a>> {
+    if (input_len as usize) < core::mem::size_of::<wasm::ComponentStep>() {
+        return None;
+    }
+    let step = unsafe { input.cast::<wasm::ComponentStep>().read_unaligned() };
+    let out_slice = unsafe { core::slice::from_raw_parts_mut(output, output_len as usize) };
+    Some(ComponentTickCall {
+        step,
+        output: out_slice,
+    })
 }

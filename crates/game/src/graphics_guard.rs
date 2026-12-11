@@ -238,7 +238,10 @@ pub fn is_graphics_change(key: &str, value: &str) -> bool {
 /// Whether setting `key` changes how often frames are drawn, after which
 /// the frames timed before the change no longer compare.
 fn is_pacing_change(key: &str) -> bool {
-    matches!(key, "display.frame_limit" | "display.vsync")
+    matches!(
+        key,
+        "display.frame_limit" | "display.vsync" | "display.frame_gen"
+    )
 }
 
 /// Every setting of the graphics menu as `settings` holds it.

@@ -362,14 +362,41 @@ pub fn open(
     port: u16,
     status: &dyn Fn(String),
 ) -> Result<LobbyHost, String> {
+    open_with_profile(discovery, chosen, port, None, true, status)
+}
+
+/// Like [`open`], staging `profile` (for runtime rules and client-only mod
+/// metadata) and enforcing `allow_client_mods` on joining players.
+pub fn open_with_profile(
+    discovery: &vfs::Discovery,
+    chosen: Chosen,
+    port: u16,
+    profile: Option<&crate::profile::LoadedProfile>,
+    allow_client_mods: bool,
+    status: &dyn Fn(String),
+) -> Result<LobbyHost, String> {
+    let active_rules = profile
+        .map(|loaded| std::sync::Arc::clone(&loaded.rules))
+        .unwrap_or_else(|| std::sync::Arc::new(rules::RuleBook::defaults()));
     let games = [Install::JediAcademy, chosen.game];
-    let data = crate::world_data(discovery, &games, status)?;
-    let credentials = crate::solo::credentials("host", data);
+    let (data, client_only_mods) =
+        crate::world_data_and_client_mods(discovery, &games, profile, status)?;
+    let advertised = if allow_client_mods {
+        client_only_mods.as_slice()
+    } else {
+        &[]
+    };
+    let credentials = crate::solo::credentials_with_rules_and_client_mods(
+        "host",
+        data,
+        &active_rules,
+        advertised,
+    );
     status(format!("Hosting on port {port}"));
     let address = std::net::SocketAddr::new(std::net::Ipv6Addr::UNSPECIFIED.into(), port);
     let socket = crate::listen_socket(address, true)?;
     let socket = net::netem::Netem::new(socket, crate::netem_conditions(None)?);
-    let net = OpenNet::open(socket, SLOTS as u8, credentials, None)?;
+    let net = OpenNet::open_with_policy(socket, SLOTS as u8, credentials, None, allow_client_mods)?;
     let steam = net.steam();
     let port = net.address().map_or(port, |address| address.port());
     let address =
@@ -380,7 +407,9 @@ pub fn open(
         companions = ?chosen.companions.iter().map(|c| (c.npc, c.choice)).collect::<Vec<_>>(),
         "the lobby opened"
     );
-    let lobby = lobby_of(&chosen);
+    let mut lobby = lobby_of(&chosen);
+    lobby.allow_client_mods = allow_client_mods;
+    lobby.set_client_mods(0, advertised.to_vec());
     Ok(LobbyHost {
         lobby,
         chosen,
@@ -463,9 +492,15 @@ impl LobbyHost {
         use net::session::ServerEvent as Event;
         match event {
             Event::LobbyJoined { slot, name } => {
-                self.lobby.join_at(slot, name.clone());
+                let mods = self.net.as_ref().map_or_else(Vec::new, |net| {
+                    net.with_server(|server| server.slot_client_mods(slot))
+                });
+                self.lobby.join_at_with_mods(slot, name.clone(), mods);
                 let playing = self.lobby.playing(slot);
                 info!(target: "lobby", slot, name, ?playing, "a player joined the lobby");
+            }
+            Event::LobbyClientMods { slot, mods } => {
+                self.lobby.set_client_mods(slot, mods);
             }
             Event::LobbyLeft { slot } => {
                 info!(target: "lobby", slot, "a player left the lobby");
@@ -896,8 +931,21 @@ pub fn headless(
     guests: usize,
     status: &dyn Fn(String),
 ) -> Result<Started, String> {
+    headless_with_profile(discovery, id, port, guests, None, true, status)
+}
+
+/// Like [`headless`], passing `profile` and `allow_client_mods` to the lobby.
+pub fn headless_with_profile(
+    discovery: &vfs::Discovery,
+    id: &str,
+    port: u16,
+    guests: usize,
+    profile: Option<&crate::profile::LoadedProfile>,
+    allow_client_mods: bool,
+    status: &dyn Fn(String),
+) -> Result<Started, String> {
     let chosen = choose(discovery, Some(id.to_string()), None, None)?;
-    let mut host = open(discovery, chosen, port, status)?;
+    let mut host = open_with_profile(discovery, chosen, port, profile, allow_client_mods, status)?;
     outln!("lobby open on {}", host.address);
     let started = std::time::Instant::now();
     loop {

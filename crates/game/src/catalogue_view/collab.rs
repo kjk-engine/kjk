@@ -518,6 +518,7 @@ fn tree(cat: &mut Catalogue) -> bool {
         let size = cat.size();
         let layers: Vec<ui::over_play::Shown> = (cat.names.iter().zip(&cat.layers))
             .map(|((screen, layout), list)| ui::over_play::Shown {
+                role: ui::over_play::LayerRole::Screen,
                 screen: screen.clone(),
                 layout: layout.clone(),
                 list: list.clone(),

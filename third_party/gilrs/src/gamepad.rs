@@ -45,24 +45,41 @@ use serde::{Deserialize, Serialize};
 
 const DEFAULT_DEADZONE: f32 = 0.1;
 
-/// Device filter parsed from SDL's `SDL_GAMECONTROLLER_IGNORE_DEVICES` and
-/// `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT` environment variables.
-/// Steam sets these when Steam Input exposes a virtual gamepad (`28de:11ff`)
-/// so games ignore the underlying physical controller.
+/// Device filter parsed from SDL's `SDL_GAMECONTROLLER_IGNORE_DEVICES`,
+/// `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT` and
+/// `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD` environment variables.
+/// Steam sets them for a game it starts with Steam Input turned on. The two
+/// lists name the physical controllers that Steam reads itself. The third
+/// variable tells the game to keep Steam's virtual gamepad even when a list
+/// names it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct IgnoredDevices {
     ignore: Vec<(u16, u16)>,
     except: Option<Vec<(u16, u16)>>,
+    allow_steam_virtual_gamepad: bool,
 }
 
 impl IgnoredDevices {
     fn from_env() -> Self {
         let ignore = env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES").ok();
         let except = env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT").ok();
-        Self::from_env_strings(ignore.as_deref(), except.as_deref())
+        let allow = env::var("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD").ok();
+        if ignore.is_some() || except.is_some() || allow.is_some() {
+            info!(
+                "SDL_GAMECONTROLLER_IGNORE_DEVICES={:?}, \
+                 SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT={:?}, \
+                 SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD={:?}",
+                ignore, except, allow
+            );
+        }
+        Self::from_env_strings(ignore.as_deref(), except.as_deref(), allow.as_deref())
     }
 
-    pub(crate) fn from_env_strings(ignore: Option<&str>, except: Option<&str>) -> Self {
+    pub(crate) fn from_env_strings(
+        ignore: Option<&str>,
+        except: Option<&str>,
+        allow_steam_virtual_gamepad: Option<&str>,
+    ) -> Self {
         let ignore_list = ignore.map(Self::parse_list).unwrap_or_default();
         // Match SDL: if `EXCEPT` parses to no valid pairs (empty, malformed, or
         // unreadable `@file`), do not lock out all controllers.
@@ -77,7 +94,17 @@ impl IgnoredDevices {
         Self {
             ignore: ignore_list,
             except: except_list,
+            allow_steam_virtual_gamepad: Self::parse_bool(allow_steam_virtual_gamepad),
         }
+    }
+
+    /// Reads a boolean the way SDL's `SDL_GetStringBoolean` does. A missing or
+    /// empty value is false. A value that starts with `0`, or that is `false`
+    /// in any letter case, is false. Every other value is true.
+    fn parse_bool(raw: Option<&str>) -> bool {
+        raw.is_some_and(|v| {
+            !(v.is_empty() || v.starts_with('0') || v.eq_ignore_ascii_case("false"))
+        })
     }
 
     fn parse_list(raw: &str) -> Vec<(u16, u16)> {
@@ -114,27 +141,66 @@ impl IgnoredDevices {
         }
     }
 
-    fn matches(list: &[(u16, u16)], vid: u16, pid: u16) -> bool {
-        list.iter()
-            .any(|&(v, p)| (v == 0 || v == vid) && (p == 0 || p == pid))
+    /// Whether gilrs hides this gamepad, by the rules of SDL's
+    /// `SDL_ShouldIgnoreGamepad`.
+    pub(crate) fn should_ignore(&self, gamepad: &gilrs_core::Gamepad) -> bool {
+        // An SDL-style GUID stores the device's version in bytes 12 and 13,
+        // little endian.
+        let uuid = gamepad.uuid();
+        let version = u16::from_le_bytes([uuid[12], uuid[13]]);
+        self.should_ignore_ids(
+            gamepad.vendor_id(),
+            gamepad.product_id(),
+            version,
+            cfg!(target_os = "macos"),
+        )
     }
 
-    pub(crate) fn should_ignore(&self, vendor: Option<u16>, product: Option<u16>) -> bool {
+    fn should_ignore_ids(
+        &self,
+        vendor: Option<u16>,
+        product: Option<u16>,
+        version: u16,
+        macos: bool,
+    ) -> bool {
         if self.ignore.is_empty() && self.except.is_none() {
             return false;
         }
         let (Some(vid), Some(pid)) = (vendor, product) else {
             return false;
         };
+        // Steam's lists can name its own virtual gamepad, or leave it out of
+        // `EXCEPT`. SDL keeps the virtual gamepad anyway when Steam also sets
+        // `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD`. On a Steam Deck in
+        // Game Mode the virtual gamepad is the only controller a game can see.
+        if self.allow_steam_virtual_gamepad && is_steam_virtual_gamepad(vid, pid, version, macos) {
+            return false;
+        }
+        // A device whose ids are both 0 did not report real ids. `EXCEPT`
+        // never hides it, and `IGNORE` hides it only when it names
+        // `0x0000/0x0000`.
         if vid == 0 && pid == 0 {
-            return Self::matches(&self.ignore, 0, 0);
+            return self.ignore.contains(&(0, 0));
         }
-        // Match SDL (`SDL_ShouldIgnoreJoystick`): when `EXCEPT` is active, it
-        // takes precedence and `IGNORE` is not consulted.
+        // Match SDL: when `EXCEPT` is active, it takes precedence and `IGNORE`
+        // is not consulted. SDL compares ids exactly, so an id of `0x0000` in
+        // a list matches only a device whose id is 0.
         if let Some(ref except) = self.except {
-            return !Self::matches(except, vid, pid);
+            return !except.contains(&(vid, pid));
         }
-        Self::matches(&self.ignore, vid, pid)
+        self.ignore.contains(&(vid, pid))
+    }
+}
+
+/// Whether a device is Steam's virtual gamepad, by SDL's
+/// `SDL_IsJoystickSteamVirtualGamepad`. On macOS the virtual gamepad has the
+/// ids of a wired Xbox 360 controller (`045e:028e`) and version 0. On other
+/// systems it has Valve's vendor id and product id `0x11ff` (`28de:11ff`).
+fn is_steam_virtual_gamepad(vid: u16, pid: u16, version: u16, macos: bool) -> bool {
+    if macos {
+        (vid, pid, version) == (0x045e, 0x028e, 0)
+    } else {
+        (vid, pid) == (0x28de, 0x11ff)
     }
 }
 
@@ -477,9 +543,7 @@ impl Gilrs {
                 }
                 RawEventType::Connected => {
                     let inner_gp = self.inner.gamepad(id.0).unwrap();
-                    let ignored = self
-                        .ignored_devices
-                        .should_ignore(inner_gp.vendor_id(), inner_gp.product_id());
+                    let ignored = self.ignored_devices.should_ignore(inner_gp);
                     let data =
                         GamepadData::new(id, self.tx.clone(), inner_gp, &self.mappings, ignored);
                     match id.0.cmp(&self.gamepads_data.len()) {
@@ -581,9 +645,7 @@ impl Gilrs {
         let tx = self.tx.clone();
         for id in 0..self.inner.last_gamepad_hint() {
             let gamepad = self.inner.gamepad(id).unwrap();
-            let ignored = self
-                .ignored_devices
-                .should_ignore(gamepad.vendor_id(), gamepad.product_id());
+            let ignored = self.ignored_devices.should_ignore(gamepad);
             self.gamepads_data.push(GamepadData::new(
                 GamepadId(id),
                 tx.clone(),
@@ -1808,30 +1870,86 @@ mod tests {
 
     #[test]
     fn ignored_devices_env_parsing() {
-        // Steam Input hides physical Steam Deck (28de:1205) and Stadia (18d1:9400)
-        // while keeping Steam Virtual Gamepad (28de:11ff).
-        let ignore = IgnoredDevices::from_env_strings(Some("0x28DE/0x1205, 0x18D1/0x9400"), None);
-        assert!(ignore.should_ignore(Some(0x28de), Some(0x1205)));
-        assert!(ignore.should_ignore(Some(0x18d1), Some(0x9400)));
-        assert!(!ignore.should_ignore(Some(0x28de), Some(0x11ff)));
-        assert!(!ignore.should_ignore(Some(0x054c), Some(0x09cc)));
-        assert!(!ignore.should_ignore(None, None));
+        // Steam Input hides the physical Steam Deck (28de:1205) and Stadia (18d1:9400)
+        // controllers while keeping Steam Virtual Gamepad (28de:11ff).
+        let ignore =
+            IgnoredDevices::from_env_strings(Some("0x28DE/0x1205, 0x18D1/0x9400"), None, None);
+        // `EXCEPT` keeps only Steam Virtual Gamepad and takes precedence over `IGNORE`, as in SDL.
+        let except =
+            IgnoredDevices::from_env_strings(Some("0x28DE/0x11FF"), Some("0x28DE/0x11FF"), None);
+        // A malformed or missing `@file` in `EXCEPT` must not lock out all controllers.
+        let bad_except = IgnoredDevices::from_env_strings(None, Some("@/nonexistent/file"), None);
+        // SDL has no wildcard. An id of `0x0000` matches only a device whose id is 0.
+        let zero =
+            IgnoredDevices::from_env_strings(Some("0x18D1/0x0000, 0x0000/0x0000"), None, None);
 
-        // Allowlist (`SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT`) keeps only Steam Virtual Gamepad
-        // and takes precedence over `IGNORE` (matching SDL).
-        let except = IgnoredDevices::from_env_strings(Some("0x28DE/0x11FF"), Some("0x28DE/0x11FF"));
-        assert!(!except.should_ignore(Some(0x28de), Some(0x11ff)));
-        assert!(except.should_ignore(Some(0x28de), Some(0x1205)));
-        assert!(except.should_ignore(Some(0x18d1), Some(0x9400)));
+        let cases = [
+            (&ignore, 0x28de, 0x1205, true),
+            (&ignore, 0x18d1, 0x9400, true),
+            (&ignore, 0x28de, 0x11ff, false),
+            (&ignore, 0x054c, 0x09cc, false),
+            (&except, 0x28de, 0x11ff, false),
+            (&except, 0x28de, 0x1205, true),
+            (&except, 0x18d1, 0x9400, true),
+            (&bad_except, 0x28de, 0x1205, false),
+            (&zero, 0x18d1, 0x9400, false),
+            (&zero, 0x28de, 0x11ff, false),
+            (&zero, 0x18d1, 0x0000, true),
+            (&zero, 0x0000, 0x0000, true),
+        ];
+        for (devices, vid, pid, hidden) in cases {
+            assert_eq!(
+                devices.should_ignore_ids(Some(vid), Some(pid), 0, false),
+                hidden,
+                "{vid:04x}:{pid:04x} with {devices:?}"
+            );
+        }
+        assert!(!ignore.should_ignore_ids(None, None, 0, false));
+    }
 
-        // Malformed / missing `@file` in `EXCEPT` must not lock out all controllers.
-        let bad_except = IgnoredDevices::from_env_strings(None, Some("@/nonexistent/file"));
-        assert!(!bad_except.should_ignore(Some(0x28de), Some(0x1205)));
-
-        // Wildcard product ID (`0x0000`) ignores all devices from a vendor.
-        let wildcard = IgnoredDevices::from_env_strings(Some("0x18D1/0x0000"), None);
-        assert!(wildcard.should_ignore(Some(0x18d1), Some(0x9400)));
-        assert!(wildcard.should_ignore(Some(0x18d1), Some(0x1234)));
-        assert!(!wildcard.should_ignore(Some(0x28de), Some(0x11ff)));
+    #[test]
+    fn steam_virtual_gamepad_kept_when_steam_allows_it() {
+        // Steam can name its own virtual gamepad in `IGNORE`, or leave it out
+        // of `EXCEPT`. Each list below hides every device in `devices` unless
+        // the allow variable keeps it.
+        let lists = [
+            (Some("0x28DE/0x11FF, 0x28DE/0x1205, 0x045E/0x028E"), None),
+            (None, Some("0x054C/0x0CE6")),
+        ];
+        // Vendor id, product id, version, whether the game runs on macOS, and
+        // whether the allow variable keeps the device.
+        let devices = [
+            // Steam Virtual Gamepad on Linux and Windows.
+            (0x28de, 0x11ff, 0x0001, false, true),
+            // The Steam Deck's physical controls.
+            (0x28de, 0x1205, 0x0001, false, false),
+            // Steam Virtual Gamepad on macOS.
+            (0x045e, 0x028e, 0x0000, true, true),
+            // A physical wired Xbox 360 controller on macOS.
+            (0x045e, 0x028e, 0x0114, true, false),
+            // On macOS, Valve's Linux and Windows ids are an ordinary device.
+            (0x28de, 0x11ff, 0x0001, true, false),
+        ];
+        for (ignore, except) in lists {
+            for allow in ["1", "true", "TRUE"] {
+                let allowed = IgnoredDevices::from_env_strings(ignore, except, Some(allow));
+                for (vid, pid, version, macos, kept) in devices {
+                    assert_eq!(
+                        allowed.should_ignore_ids(Some(vid), Some(pid), version, macos),
+                        !kept,
+                        "{vid:04x}:{pid:04x} v{version:04x} macos={macos} with {allowed:?}"
+                    );
+                }
+            }
+            // Without the allow variable, the lists hide the virtual gamepad
+            // like any other device.
+            for allow in [None, Some(""), Some("0"), Some("false"), Some("FALSE")] {
+                let devices = IgnoredDevices::from_env_strings(ignore, except, allow);
+                assert!(
+                    devices.should_ignore_ids(Some(0x28de), Some(0x11ff), 0x0001, false),
+                    "allow={allow:?}"
+                );
+            }
+        }
     }
 }

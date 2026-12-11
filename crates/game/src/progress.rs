@@ -480,7 +480,7 @@ pub(crate) fn marks(
             .journal
             .iter()
             .filter(|quest| !before.contains(quest));
-        let mut sound = None;
+        let mut sound_ended = None;
         for (tag, state) in moved {
             let quest = library.and_then(|library| library.quests().get(tag));
             let name = quest.map_or_else(|| tag.clone(), |quest| words(&quest.name));
@@ -492,15 +492,17 @@ pub(crate) fn marks(
             let ended = quest
                 .and_then(|quest| quest.entry(u32::try_from(*state).ok()?))
                 .is_some_and(|entry| entry.end);
-            if ended || sound.is_none() {
-                sound = Some(if ended {
-                    crate::ui_sounds::QUEST_COMPLETE
-                } else {
-                    crate::ui_sounds::QUEST_NEW
-                });
+            if ended || sound_ended.is_none() {
+                sound_ended = Some(ended);
             }
         }
-        if let (Some(sound), Some(mut cues)) = (sound, cues) {
+        if let (Some(ended), Some(mut cues)) = (sound_ended, cues) {
+            let tokens = crate::ui_sounds::active_tokens(Some(ui));
+            let sound = if ended {
+                crate::ui_sounds::quest_complete(tokens)
+            } else {
+                crate::ui_sounds::quest_new(tokens)
+            };
             cues.0.push(crate::ui_sounds::cue(&presented.0, sound));
         }
     }

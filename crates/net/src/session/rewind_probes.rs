@@ -90,15 +90,18 @@ fn job(base: &Arc<Snapshot>, level: &Level, full_from: u64, generation: u64) -> 
             .collect(),
         to: base.tick + DEPTH,
         rate,
+        predicted_motion_mods: Arc::from([]),
         full_from,
         spare: None,
         die: false,
     }
 }
 
+type HistoryEntry = (u64, sim::EntityState, Bolts, u64);
+
 /// The same ticks stepped directly: this seat's body and bolts at each,
 /// and the world's hash at the end.
-fn direct(job: &Job) -> (Vec<(u64, sim::EntityState, Bolts)>, sim::SnapshotHash) {
+fn direct(job: &Job) -> (Vec<HistoryEntry>, sim::SnapshotHash) {
     let mut world = SimWorld::from_snapshot(&job.base, job.level.clone())
         .unwrap_or_else(|error| panic!("the base: {error}"));
     let mut history = Vec::new();
@@ -117,8 +120,15 @@ fn direct(job: &Job) -> (Vec<(u64, sim::EntityState, Bolts)>, sim::SnapshotHash)
             job.rate.msec(tick),
             StepReason::Predict,
         );
-        if let Some(entity) = job.own_id.and_then(|id| last.get(id)) {
-            history.push((tick, *entity, Bolts::of(&last)));
+        if let Some(id) = job.own_id
+            && let Some(entity) = last.get(id)
+        {
+            let comp_hash = sim::components::hash_entity_sections(
+                &last.mod_components,
+                id,
+                &job.predicted_motion_mods,
+            );
+            history.push((tick, *entity, Bolts::of(&last), comp_hash));
         }
     }
     (history, last.hash())
@@ -126,13 +136,7 @@ fn direct(job: &Job) -> (Vec<(u64, sim::EntityState, Bolts)>, sim::SnapshotHash)
 
 /// What a rewind left: this seat's body and bolts, the world's hash, and
 /// the ticks it made whole.
-fn made(
-    done: &mut Done,
-) -> (
-    Vec<(u64, sim::EntityState, Bolts)>,
-    sim::SnapshotHash,
-    Vec<u64>,
-) {
+fn made(done: &mut Done) -> (Vec<HistoryEntry>, sim::SnapshotHash, Vec<u64>) {
     let hash = done.world.snapshot().hash();
     let whole = done
         .snapshots
@@ -328,7 +332,7 @@ fn beside(base: &Arc<Snapshot>, level: &Level) -> Probes {
 fn dying(
     base: &Arc<Snapshot>,
     level: &Level,
-    direct_history: &[(u64, sim::EntityState, Bolts)],
+    direct_history: &[HistoryEntry],
     direct_hash: sim::SnapshotHash,
 ) -> Probes {
     let mut probes = Probes::default();

@@ -140,6 +140,7 @@ rows = ["spells.SITH_BLEED"]
 
 [wasm.hooks]
 kjk_on_damage = 0
+kjk_component_tick = 0
 ```
 
 `rules` names numbers from the mod's rule files, and `rows` names rows of
@@ -359,19 +360,68 @@ scripts must appear in `kjkconsole.2da` to be loadable.
 
 ## Playing together
 
-Co-op needs the same mods, installed in the same order, on both
-computers. kjk compares the game data of both computers, and a computer
-with other mods cannot join.
+Co-op compares only simulation-affecting game data, records, scripts, rules,
+mod inputs, components, and `[wasm]` modules between peers. Presentation-only
+assets (such as retextures whose effective additive `.txi` flag matches stock,
+audio, pure-LIP `lips/*.mod` archives, UI layouts, UI token overrides, and
+`[view_wasm]` modules) do not alter the join fingerprint.
 
-A mod with a WebAssembly module must have the same module on both
-computers, byte for byte. A computer with another build of the module
-cannot join. The message says that the WASM code of the profile's mods
-differs. It does not name the mod, so check every mod with a WebAssembly
-module. A replay
-of a recording also needs the profile the recording was made with.
-`kjk sim replay --profile <file>` replays a recording with a profile.
-A replay without that profile, or with another one, stops before the first
-tick. Its message names the two profiles' digests.
+- Stacked module archives (`modules/*.mod` and `modules/*_dlg.erf`) are hashed
+  across every overlay copy in load order, while `.rim` and `_s.rim` archives
+  keep last-wins hashing because the resolver loads one copy. A `lips/*.mod`
+  archive is hashed only when its resource table includes a simulation-affecting
+  resource type.
+- Texture `.txi` and `.tpc` files in `override/` and mod overlays are compared
+  against the open install's stock layers. A recolour that keeps a stock
+  `blending additive` flag stays `client-only`. A `.txi` or `.tpc` that adds or
+  removes `blending additive` relative to stock is `sim-affecting` because
+  room collision skips additive meshes.
+- Mod talk-table lines (`text/*.toml`) are numbered for sim-affecting mods first
+  in `sim_mod_index` order, followed by any text-only mod referenced by a sim
+  mod's records, followed by remaining client-only mods. Adding or reordering a
+  client-only text mod never shifts sim strrefs.
+- Mod `streamwaves/` and `streamvoice/` folders are left out of the join digest,
+  matching the base install and Steam Workshop items. Voice duration differences
+  are caught at area entry by `Mismatch::Voices`.
+- A guest with client-only mods (for example `samples/mods/sith-bleed-hud`,
+  even when ordered before sim mods in the guest's profile) can join a co-op
+  host that does not have those mods installed, as long as both peers agree on
+  every sim-affecting mod in the same order.
+- Duel and other player-against-player stages (`FriendlyFire::Full`) default to
+  `allow_client_mods = false`. Co-op stages (`FriendlyFire::Off` and
+  `FriendlyFire::Area`) default to `allow_client_mods = true`. A host can
+  override the default with `kjk host --allow-client-mods=true` or
+  `--allow-client-mods=false`. When `allow_client_mods` is `false`, the host
+  refuses any guest that has active client-only mods (`Refusal::ClientMods`),
+  the refused guest lists its own client-only mods in the error message, and
+  the host does not mount its own `[view_wasm]` mods.
+- `kjk mod check` prints whether each mod is `sim-affecting` or `client-only`
+  and validates `[view_wasm]` modules (including `[view_wasm].notices`
+  subscriptions), `ui/tokens.json`, and `ui/*.toml`. For TSLPatcher mods that
+  use `namespaces.ini`, it inspects every named option folder and defaults to
+  `sim-affecting` if parsing or walking fails. When no game install is found,
+  `kjk mod check` stays conservative on `.txi` and `.tpc` files and prints a
+  warning.
+- A replay of a recording needs the same sim-affecting profile digest
+  (`PRF2` tag) that the recording was made with. `kjk sim replay --profile <file>`
+  replays a recording with a profile and stops before tick 1 if the sim digest
+  differs.
+- Local disk caches (area collision bakes, templates, and TSLPatcher outputs)
+  remain keyed by the full content digest of every active layer, including
+  `ModFolder`, materialized `TslPatch`, and `override/` layers.
+
+## Client-only UI and view mods
+
+A mod can override UI tokens (`ui/tokens.json`), layer or replace UI layouts
+(`ui/<layout>.toml`), bind controls to the runtime `UiDataBus` (`core.*` and
+`mod:<mod_id>:<key>`), trigger declared sim mod action inputs (`on_press`), replace
+the stock HUD (`replaces = ["ui.hud"]` with `ui/hud.toml`), and run a
+client-side presentation WASM module (`capabilities.view_wasm = true`,
+`[view_wasm]`). View mods subscribe to discrete sim notices by listing sim mod
+IDs in `[view_wasm].notices` and receive them numbered from 0 in that list's
+order. `samples/mods/sith-bleed-hud` shows a complete client-only companion mod
+that paginates `sith-bleed:bleed` timestamps and updates a crimson HUD timer
+bar, light pulse, directional particle burst, and spatial audio cue.
 
 ## Saves
 

@@ -11,7 +11,7 @@ use fmt_odyssey::txi::Txi;
 use super::paint::{Fake, button};
 use super::{Check, check, expect};
 use crate::draw::{DrawList, Quad};
-use crate::paint::{Painter, Palette, RED};
+use crate::paint::{Painter, Palette, red};
 use crate::screens::console::{FONT, choice_at, draw};
 use crate::vm::{ConsoleChoice, ConsoleLine, ConsoleView};
 
@@ -45,7 +45,7 @@ fn bar() -> Control {
 }
 
 fn drawn(fake: &mut Fake, view: &ConsoleView, bar: Option<&Control>) -> DrawList {
-    draw(&mut Painter::new(fake, Palette::TSL), view, WINDOW, bar)
+    draw(&mut Painter::new(fake, Palette::tsl()), view, WINDOW, bar)
 }
 
 /// How many of `out`'s quads are drawn in `rgb`.
@@ -82,7 +82,7 @@ pub(super) fn all() -> Vec<Check> {
         fake.named(quad.texture)
             .is_some_and(|name| name.starts_with("uibit_brdr_16w"))
     });
-    let red = coloured(&still, RED);
+    let red = coloured(&still, red());
     let caret = blinking.quads.len() - still.quads.len();
     let hinted = drawn(
         &mut fake,
@@ -92,7 +92,8 @@ pub(super) fn all() -> Vec<Check> {
         },
         None,
     );
-    let dim = coloured(&hinted, Palette::TSL.disabled) - coloured(&still, Palette::TSL.disabled);
+    let dim =
+        coloured(&hinted, Palette::tsl().disabled) - coloured(&still, Palette::tsl().disabled);
     let choosing = ConsoleView {
         candidates: ["giveitem", "giveitems", "givecredits"]
             .map(|word| ConsoleChoice {
@@ -104,9 +105,9 @@ pub(super) fn all() -> Vec<Check> {
         ..view.clone()
     };
     let chosen = drawn(&mut fake, &choosing, None);
-    let lit = coloured(&chosen, Palette::TSL.hilight) - coloured(&still, Palette::TSL.hilight);
+    let lit = coloured(&chosen, Palette::tsl().hilight) - coloured(&still, Palette::tsl().hilight);
     // The pointer on each of the three rows, then far below the console.
-    let mut painter = Painter::new(&mut fake, Palette::TSL);
+    let mut painter = Painter::new(&mut fake, Palette::tsl());
     let mut found = Vec::new();
     for y in 0..WINDOW.1 as i32 {
         if let Some(row) = choice_at(&mut painter, &choosing, WINDOW, [40.0, y as f32])

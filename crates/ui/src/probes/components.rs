@@ -17,7 +17,7 @@ use crate::paint::{ControlState, Painter, Palette};
 /// component leaves alone.
 pub(super) fn slider() -> Vec<Check> {
     let mut fake = Fake::new();
-    let mut painter = Painter::new(&mut fake, Palette::K1);
+    let mut painter = Painter::new(&mut fake, Palette::k1());
     let greyed_colour = painter.palette.disabled;
     let slider = |look: Option<&str>| Control {
         kind: Kind::Slider,

@@ -306,6 +306,16 @@ impl Engine<'_> {
                 {
                     return Value::Int(0);
                 }
+                // TSL's routine takes a fifteenth argument,
+                // `bDontClearAllActions`. Unless it is TRUE, TSL's executable
+                // clears the caller's actions as `ClearAllActions` does, at
+                // the call and before it queues the conversation. A walk, a
+                // jump or a wait the script queued on the caller just before
+                // is dropped, and the conversation begins at once. K1's
+                // routine takes eleven arguments and clears nothing here.
+                if args.len() > 14 && int(args, 14) == 0 {
+                    self.clear_all(caller);
+                }
                 let with = object(args, 0);
                 self.queue(
                     caller,

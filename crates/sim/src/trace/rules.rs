@@ -141,8 +141,8 @@ impl Maker {
             0 => Anim::ALL[self.g.below(Anim::ALL.len() as u32) as usize],
             1 | 2 => {
                 let base = self.saber_move().data().anim;
-                let group = self.g.below(5) as u16;
-                Anim::from_index(base.index() + group * 77).unwrap_or(base)
+                let style = Style::ALL[self.g.below(Style::ALL.len() as u32) as usize];
+                base.offset(style.anim_offset())
             }
             _ => {
                 let names = [

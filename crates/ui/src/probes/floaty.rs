@@ -21,7 +21,7 @@ pub(super) fn all() -> Vec<Check> {
         stacked,
     };
     let quads = draw(
-        &mut Painter::new(&mut fake, Palette::K1),
+        &mut Painter::new(&mut fake, Palette::k1()),
         &[floaty(1), floaty(0)],
         (1280.0, 720.0),
     )

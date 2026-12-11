@@ -462,9 +462,12 @@ impl CoopSession {
                 join_key: None,
                 credentials: Credentials {
                     build: "coop-playthrough".into(),
+        rules_edition: 0,
+        sync_capable: false,
                     games: Vec::new(),
                     name: "host".into(),
                     reconnect: None,
+                    client_mods: net::handshake::ClientModsSummary::default(),
                 },
                 stances: world.stance_ids(),
                 collision: ::session::collision().code(),
@@ -482,9 +485,12 @@ impl CoopSession {
         let client = Client::connect(
             Credentials {
                 build: "coop-playthrough".into(),
+        rules_edition: 0,
+        sync_capable: false,
                 games: Vec::new(),
                 name: "guest".into(),
                 reconnect: None,
+                client_mods: net::handshake::ClientModsSummary::default(),
             },
             host_peer,
             0x4242,

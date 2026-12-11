@@ -421,6 +421,7 @@ fn as_loaded(save: &Save, level: &Level) -> Save {
             stances: world.stance_ids(),
             power_labels: world.power_labels(),
             feat_labels: world.feat_labels(),
+            mods: world.saved_mods(),
         },
         Err(_) => save.clone(),
     }
@@ -478,6 +479,7 @@ fn story_round_trip(
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let (differ, off) = story.compare(&Story::of(&again, level));
     let far = off > PLACE_SLACK_M;

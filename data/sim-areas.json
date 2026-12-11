@@ -77,6 +77,8 @@
       "lib",
       "hooks",
       "components",
+      "kv",
+      "events",
       "world",
       "world/state",
       "world/level",

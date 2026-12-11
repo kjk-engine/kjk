@@ -34,7 +34,9 @@ asset_ja.workspace = true
 blake3.workspace = true
 commands.workspace = true
 console.workspace = true
+mod_abi.workspace = true
 sim.workspace = true
+wasm_host = { workspace = true, optional = true }
 collision.workspace = true
 collision_odyssey.workspace = true
 ragdoll.workspace = true
@@ -60,11 +62,12 @@ lz4_flex.workspace = true
 winit = { version = "0.30", default-features = false }
 tracing-chrome.workspace = true
 rfd.workspace = true
-# AMD FSR 3.1 upscaling (`src/fsr_pass.rs`), a Rust and WGSL port of the
-# FidelityFX SDK and its wgpu backend. Pinned exactly, so that a new release
-# never changes the picture without a review.
-sp-fidelity = { version = "=0.3.4", optional = true }
-sp-fidelity-wgpu = { version = "=0.3.4", optional = true }
+# AMD FSR 3.1 upscaling and frame generation (`src/fsr_pass.rs`,
+# `src/frame_gen`), a Rust and WGSL port of the FidelityFX SDK and its wgpu
+# backend. Pinned exactly, so that a new release never changes the picture
+# without a review.
+sp-fidelity = { version = "=0.3.4", features = ["frame-generation"], optional = true }
+sp-fidelity-wgpu = { version = "=0.3.4", features = ["frame-generation"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
@@ -101,7 +104,7 @@ windows = { version = "0.62", default-features = false, features = [
 # Wasmtime enters the game's build. `launcher` turns it on by default and
 # for the players' build. Without it the game refuses a profile with a WASM
 # mod (`mod_hooks::unsupported`).
-wasm-mods = ["session/wasm-mods"]
+wasm-mods = ["session/wasm-mods", "dep:wasm_host"]
 # Hosting and joining through Steam as well as by address (`net/steam`).
 steam = ["net/steam"]
 # NVIDIA DLSS as an anti-aliasing choice (`temporal`): Vulkan on Windows and

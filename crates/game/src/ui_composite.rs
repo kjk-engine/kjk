@@ -74,6 +74,23 @@ pub struct UiComposite {
     /// A menu is docked beside the world. The still is kept for as long, and
     /// freed once no menu is docked.
     pub docked: bool,
+    /// How far the low health vignette has crept in, from 0 (none) to 1
+    /// (in full): the world under the screens reddens at its edges
+    /// (`low_health`).
+    pub vignette: f32,
+    /// The target glow's mask (`target_glow`): the outline of the target
+    /// whose glow fades in or out, in its red channel or its green one.
+    /// `None` until a glow has shown.
+    pub glow_mask: Option<Handle<Image>>,
+    /// The two glows of `glow_mask`'s red and green channels: each one's
+    /// colour, in stored values, and how far it has faded in (0 to 1).
+    pub glows: [[f32; 4]; 2],
+    /// The medpac and stim effect's weights this frame (`stim_fx::Weights::words`):
+    /// the cyan vignette, its pulse, the colour split, the lens punch, the
+    /// corner blur, the contrast, the highlights' lift, and the seconds into
+    /// the run; then the Force Heal's sparkles and their own seconds, and two
+    /// unused values. All 0 while it does not show.
+    pub stim: [f32; 12],
 }
 
 impl UiComposite {
@@ -93,6 +110,17 @@ impl UiComposite {
     /// can do either, so an earlier pass must not draw the screens.
     pub(crate) fn uses_still(&self) -> bool {
         self.keep_world || self.show_still
+    }
+
+    /// Whether the composite draws more than the screens this frame: the low
+    /// health vignette, a target glow or the medpac and stim effect, which only its own pass draws
+    /// (`ui_composite.wesl`). A pass before it then leaves the screens to it
+    /// (`merge_choice`).
+    pub(crate) fn draws_more(&self) -> bool {
+        self.vignette > 0.0
+            || self.glows.iter().any(|glow| glow[3] > 0.0)
+            || self.stim[..7].iter().any(|weight| *weight != 0.0)
+            || self.stim[8] != 0.0
     }
 
     /// The settings as the shaders read them (`ui_over::screens_over`). They
@@ -126,9 +154,16 @@ impl UiComposite {
             keep_world: false,
             show_still: false,
             docked: false,
+            vignette: 0.0,
+            glow_mask: None,
+            glows: [[0.0; 4]; 2],
+            stim: [0.0; 12],
         }
     }
 }
+
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct UiCompositePass;
 
 pub struct UiCompositePlugin;
 
@@ -146,6 +181,7 @@ impl Plugin for UiCompositePlugin {
             .add_systems(
                 Core3d,
                 composite
+                    .in_set(UiCompositePass)
                     .in_set(Core3dSystems::PostProcess)
                     .after(crate::video_effect::VideoEffectPass),
             );
@@ -158,6 +194,8 @@ impl Plugin for UiCompositePlugin {
 struct Pipeline {
     layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
+    /// The glow's mask: read smoothly between its pixels.
+    smooth: Sampler,
     fullscreen: FullscreenShader,
     ids: HashMap<TextureFormat, CachedRenderPipelineId>,
 }
@@ -176,6 +214,8 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
                 uniform_buffer_sized(false, None),
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
             ),
         ),
     );
@@ -185,9 +225,15 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         min_filter: FilterMode::Nearest,
         ..SamplerDescriptor::default()
     });
+    let smooth = device.create_sampler(&SamplerDescriptor {
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        ..SamplerDescriptor::default()
+    });
     commands.insert_resource(Pipeline {
         layout,
         sampler,
+        smooth,
         fullscreen: fullscreen.clone(),
         ids: HashMap::new(),
     });
@@ -236,11 +282,12 @@ pub(crate) enum Merge {
 }
 
 /// Whether a pass that runs before the screens' composite may draw the
-/// screens itself. It may not when `KJK_FUSE_POST=off`. It also may not when
-/// another pass runs between the two, which Video Grade and ReShade's depth
-/// view do.
-pub(crate) fn merge_allowed(has_video_grade: bool) -> bool {
+/// screens itself. It may not when `KJK_FUSE_POST=off`, when frame generation
+/// needs a HUD-less scene frame, or when another pass runs between the two
+/// (Video Grade or ReShade's depth view).
+pub(crate) fn merge_allowed(has_video_grade: bool, fg_hudless: bool) -> bool {
     crate::material::fuse_post_enabled()
+        && !fg_hudless
         && !has_video_grade
         && !crate::reshade::depth_debug_enabled()
 }
@@ -252,7 +299,9 @@ pub(crate) fn merge_allowed(has_video_grade: bool) -> bool {
 /// shows the world's still is also left to the composite's own pass.
 pub(crate) fn merge_choice(allowed: bool, composite: Option<&UiComposite>) -> Merge {
     match composite {
-        Some(composite) if allowed && !composite.held && !composite.uses_still() => {
+        Some(composite)
+            if allowed && !composite.held && !composite.uses_still() && !composite.draws_more() =>
+        {
             if composite.changes_nothing() {
                 Merge::Nothing
             } else {
@@ -338,10 +387,10 @@ pub(crate) fn settings_buffer(device: &RenderDevice, label: &'static str, size: 
     })
 }
 
-/// Writes `words`, at most 16 of them, into the start of `buffer` as
+/// Writes `words`, at most 28 of them, into the start of `buffer` as
 /// little-endian 32-bit values.
 pub(crate) fn write_words(queue: &RenderQueue, buffer: &Buffer, words: &[u32]) {
-    let mut bytes = [0u8; 64];
+    let mut bytes = [0u8; 112];
     let used = &mut bytes[..words.len() * 4];
     let (chunks, _) = used.as_chunks_mut::<4>();
     for (chunk, word) in chunks.iter_mut().zip(words) {
@@ -352,7 +401,9 @@ pub(crate) fn write_words(queue: &RenderQueue, buffer: &Buffer, words: &[u32]) {
 
 struct ViewUiCompositeCache {
     settings_buf: Buffer,
-    bind_groups: Vec<([TextureViewId; 3], BindGroup)>,
+    /// Each keyed by the world, the screens, the previous screens and the
+    /// glow's mask it reads.
+    bind_groups: Vec<(([TextureViewId; 3], TextureViewId), BindGroup)>,
     still: Option<Still>,
 }
 
@@ -369,6 +420,8 @@ fn composite(
     view: ViewQuery<(&ExtractedView, &ViewTarget, &UiComposite, &PipelineId)>,
     pipeline: Res<Pipeline>,
     mut fused: Option<ResMut<crate::rolloff::FusedPostViews>>,
+    #[cfg(feature = "fsr")] active_fg: Option<Res<crate::frame_gen::ActiveFrameGen>>,
+    #[cfg(feature = "fsr")] fg_ui: Option<Res<crate::frame_gen::FgComposeSnapshot>>,
     cache: Res<PipelineCache>,
     compiled: Res<crate::warmup::Compiled>,
     images: Res<RenderAssets<GpuImage>>,
@@ -379,6 +432,8 @@ fn composite(
 ) {
     let (extracted, target, composite, id) = view.into_inner();
     let view_key = extracted.retained_view_entity;
+    #[cfg(feature = "fsr")]
+    let fg_hudless = active_fg.as_deref().is_some_and(|fg| fg.hudless());
     // The pass before this one has drawn the screens already.
     if fused
         .as_deref_mut()
@@ -387,6 +442,10 @@ fn composite(
         return;
     }
     if composite.held || composite.changes_nothing() {
+        #[cfg(feature = "fsr")]
+        if fg_hudless && let Some(fg_ui) = fg_ui.as_deref() {
+            fg_ui.set(None);
+        }
         return;
     }
     let (Some(render), Some(drawn)) = (
@@ -399,7 +458,7 @@ fn composite(
     let entry = view_cache
         .entry(view_key)
         .or_insert_with(|| ViewUiCompositeCache {
-            settings_buf: settings_buffer(&device, "ui_composite", 32),
+            settings_buf: settings_buffer(&device, "ui_composite", 112),
             bind_groups: Vec::with_capacity(4),
             still: None,
         });
@@ -441,17 +500,45 @@ fn composite(
     } else {
         entry.still = None;
     }
+    #[cfg(feature = "fsr")]
+    if fg_hudless {
+        if let Some(fg_ui) = fg_ui.as_deref() {
+            fg_ui.set(Some(crate::frame_gen::ComposeUiInputs {
+                screens: wgpu::Texture::clone(&drawn.screens.texture),
+                previous: wgpu::Texture::clone(&drawn.previous.texture),
+                settings: composite.settings(0.0),
+            }));
+        }
+        return;
+    }
     let post = target.post_process_write();
     let world = match entry.still.as_ref() {
         Some(still) if composite.show_still && still.filled => &still.view,
         _ => post.source,
     };
-    write_words(
-        &queue,
-        &entry.settings_buf,
-        &composite.settings(0.0).map(f32::to_bits),
-    );
-    let bindings = cached_bind_group(&mut entry.bind_groups, drawn.key(world.id()), || {
+    // The target glow's colours and mask (`target_glow`). Until the mask is
+    // on the GPU the screens stand in for it, and no glow is drawn.
+    let mask = composite
+        .glow_mask
+        .as_ref()
+        .and_then(|mask| images.get(mask));
+    let mut glows = composite.glows;
+    if mask.is_none() {
+        glows[0][3] = 0.0;
+        glows[1][3] = 0.0;
+    }
+    let mask_view = mask.map_or(&drawn.screens.texture_view, |mask| &mask.texture_view);
+    // The screens' settings, the vignette in their eighth value, then the
+    // two glows and the medpac and stim effect (`ui_composite.wesl`'s
+    // `CompositeSettings`).
+    let mut words = [0.0f32; 28];
+    words[..8].copy_from_slice(&composite.settings(composite.vignette));
+    words[8..12].copy_from_slice(&glows[0]);
+    words[12..16].copy_from_slice(&glows[1]);
+    words[16..].copy_from_slice(&composite.stim);
+    write_words(&queue, &entry.settings_buf, &words.map(f32::to_bits));
+    let key = (drawn.key(world.id()), mask_view.id());
+    let bindings = cached_bind_group(&mut entry.bind_groups, key, || {
         device.create_bind_group(
             "ui_composite",
             &cache.get_bind_group_layout(&pipeline.layout),
@@ -461,6 +548,8 @@ fn composite(
                 &drawn.previous.texture_view,
                 &pipeline.sampler,
                 entry.settings_buf.as_entire_binding(),
+                mask_view,
+                &pipeline.smooth,
             )),
         )
     });

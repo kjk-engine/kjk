@@ -1179,6 +1179,21 @@ pub fn ground_tilt(source: &dyn Source, appearance: u32, tables: &mut Tables) ->
         .unwrap_or(0.0)
 }
 
+/// How far (degrees) a body of `appearance.2da` row `row` turns its head to
+/// the left or right to look at someone: its `head_arc_h`, 0 where blank.
+/// A row whose `headtrack` is 0 turns no head, whatever its arc. In both
+/// games that is every row but the players', the party's and a few named
+/// characters'. Their heads are often not made to turn: a Twi'lek's lekku,
+/// skinned to the head and to the neck below it, stretch flat across the
+/// chest when the head turns. A body whose head turns not at all turns
+/// itself to face whom it talks to (`sim::script::dialogue`).
+pub fn head_arc_h(appearances: &TwoDa, row: usize) -> f32 {
+    match appearances.int(row, "headtrack") {
+        Some(0) => 0.0,
+        _ => appearances.float(row, "head_arc_h").unwrap_or(0.0),
+    }
+}
+
 /// How far (degrees) a body of `appearance.2da` row `appearance` turns its
 /// head up or down as it looks at someone (`head_arc_v`); none where blank.
 /// Read by the views alone (`game::head_look`); the sim turns no head.

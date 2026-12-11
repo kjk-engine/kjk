@@ -1874,6 +1874,8 @@ pub struct Hold {
     pub dual: bool,
     /// A pistol in each hand, both out (`sim::combat::pair`).
     pub pair: bool,
+    /// Hybrid stance: single lightsaber in right hand, blaster pistol in left.
+    pub hybrid: bool,
     /// A weapon in the left hand and none in the right: held in the left
     /// hand whatever the right does, as reone hangs the left slot's model
     /// on `lhand` whatever it wields (the wield is the right hand's: fists).
@@ -1886,6 +1888,7 @@ impl Hold {
         Hold {
             dual: kit.blade(0).is_some() && kit.blade(1).is_some(),
             pair: sheet.pistol_pair(),
+            hybrid: sheet.hybrid_offhand_blaster().is_some(),
             left_only: sheet.weapons[0].is_none() && sheet.weapons[1].is_some(),
         }
     }
@@ -1903,7 +1906,7 @@ impl Hold {
         hidden: Hide,
     ) -> (Place, bool) {
         let resting = held && !lowering && out == 0 && rest && (self.left_only || !armed);
-        let in_hand = self.dual || self.pair || slot == out || resting;
+        let in_hand = self.dual || self.pair || self.hybrid || slot == out || resting;
         (place(hidden, in_hand, held), resting)
     }
 }
@@ -1972,12 +1975,14 @@ impl Wielded {
     ) -> Wielded {
         let kit = Kit::of(sheet);
         let hold = Hold::of(sheet);
-        let Hold { dual, pair, .. } = hold;
+        let Hold {
+            dual, pair, hybrid, ..
+        } = hold;
         let mut arms = arms.map(Some);
         let mut unhung = [None, None];
         let slots = std::array::from_fn(|slot| {
             let armed = arms[slot].take().flatten()?;
-            let side = usize::from((dual || pair) && slot == 1);
+            let side = usize::from((dual || pair || hybrid) && slot == 1);
             let Some((hand, local)) = hands.held[side] else {
                 hide(commands, armed.root);
                 unhung[slot] = Some(armed);
@@ -2014,7 +2019,7 @@ impl Wielded {
             let holster =
                 hands.holsters[usize::from(slot == 1)].filter(|_| stow == Some(Stow::Thigh));
             let rest = hands.held[1]
-                .filter(|_| !dual && !pair && slot == 1)
+                .filter(|_| !dual && !pair && !hybrid && slot == 1)
                 .map(|(node, place)| (node, place * Transform::from_translation(-middle)));
             Some(Wield {
                 root: armed.root,
@@ -2064,6 +2069,11 @@ impl Wielded {
     /// A pistol in each hand, both held up (`sim::combat::pair`).
     pub fn pair(&self) -> bool {
         self.hold.pair
+    }
+
+    /// Hybrid stance: single lightsaber in right hand, blaster pistol in left.
+    pub fn hybrid(&self) -> bool {
+        self.hold.hybrid
     }
 
     /// Puts the weapons away for good: their models despawned; their
@@ -2121,16 +2131,22 @@ impl Wielded {
     }
 
     /// The guns its shots leave, by the hand a shot names
-    /// (`Shooting::hands`): a pair's right and left; else the gun in the
-    /// hand out first.
+    /// (`Shooting::hands`): a pair's right and left; hybrid's left-hand
+    /// blaster; else the gun in the hand out first.
     pub fn guns(&self) -> [Option<(Entity, Vec3)>; 2] {
-        if !self.hold.pair {
-            return [self.gun(), None];
+        if self.hold.pair {
+            return std::array::from_fn(|slot| {
+                let wield = self.slots[slot].as_ref()?;
+                Some((wield.root, wield.gun.as_ref()?.muzzle))
+            });
         }
-        std::array::from_fn(|slot| {
-            let wield = self.slots[slot].as_ref()?;
-            Some((wield.root, wield.gun.as_ref()?.muzzle))
-        })
+        if self.hold.hybrid {
+            let left = self.slots[1]
+                .as_ref()
+                .and_then(|wield| Some((wield.root, wield.gun.as_ref()?.muzzle)));
+            return [None, left];
+        }
+        [self.gun(), None]
     }
 
     /// The gun in the hand out as last drawn, if it is one with a muzzle:
@@ -2159,24 +2175,36 @@ impl Wielded {
         let slot = |slot: usize| self.slots[slot].as_ref().and_then(|wield| wield.holster);
         if self.hold.pair {
             [slot(0), slot(1)]
+        } else if self.hold.hybrid {
+            [None, slot(1)]
         } else {
             [slot(self.out), None]
         }
     }
 
-    /// What each hand holds up (right, left): a pair's two guns, else the
-    /// hand out's (`held_up`) first.
+    /// What each hand holds up (right, left): a pair's two guns, a hybrid's
+    /// left-hand pistol, else the hand out's (`held_up`) first.
     pub fn held_ups(&self) -> [Option<(Option<Gun>, &GunShape)>; 2] {
-        if !self.hold.pair {
-            return [self.held_up(), None];
+        if self.hold.pair {
+            return std::array::from_fn(|slot| {
+                let gun = match self.kit.hands[slot] {
+                    sim::combat::saber::Held::Blaster(gun) => gun,
+                    _ => return None,
+                };
+                Some((Some(gun), self.slots[slot].as_ref()?.gun.as_ref()?))
+            });
         }
-        std::array::from_fn(|slot| {
-            let gun = match self.kit.hands[slot] {
-                sim::combat::saber::Held::Blaster(gun) => gun,
-                _ => return None,
+        if self.hold.hybrid {
+            let left = match self.kit.hands[1] {
+                sim::combat::saber::Held::Blaster(gun) => self.slots[1]
+                    .as_ref()
+                    .and_then(|w| w.gun.as_ref())
+                    .map(|shape| (Some(gun), shape)),
+                _ => None,
             };
-            Some((Some(gun), self.slots[slot].as_ref()?.gun.as_ref()?))
-        })
+            return [None, left];
+        }
+        [self.held_up(), None]
     }
 
     pub fn drawn(&self) -> &Drawn {
@@ -2533,6 +2561,7 @@ pub fn view_probes() -> sim::probe::Checks {
         let hold = Hold {
             dual: false,
             pair: false,
+            hybrid: false,
             left_only,
         };
         hold.place((1, 0), (true, true, false, true), Hide::None)

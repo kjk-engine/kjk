@@ -28,16 +28,24 @@ mod fault;
 mod flat;
 mod guest;
 mod host;
+pub mod rpc;
 mod validate;
+pub mod view;
 
 pub use adapters::{
-    GuestHandle, WasmAiTactic, WasmComponentTick, WasmDamageHook, WasmModAction, WasmPowerEffect,
-    WasmSaberMove, WasmStatusEffect,
+    GuestHandle, WasmAiTactic, WasmComponentTick, WasmDamageHook, WasmModAction, WasmMotionHook,
+    WasmPowerEffect, WasmSaberMove, WasmStatusEffect,
 };
 pub use fault::ModFault;
 pub use guest::{CALL_FUEL, Compiled, Guest, INIT_FUEL};
 pub use host::{CACHE_KIND, Host, WASM_STACK_BYTES, WASMTIME_VERSION};
+pub use rpc::{RpcCallOutcome, RpcHub, RpcProvider, RpcRequest, WasmServiceProvider};
 pub use validate::{
     FEATURES, MOST_EXPORTED_MUTABLE_GLOBALS, MOST_FUNCTIONS, MOST_MEMORY_PAGES, MOST_TABLE_SLOTS,
     MOST_TABLES, Validated, validate,
+};
+pub use view::{
+    CompiledView, LosChecker, ValidatedView, ViewAudioLoop, ViewAudioTrigger, ViewBusValue,
+    ViewCameraOutput, ViewFrameInput, ViewFrameOutput, ViewGuest, ViewGuestConfig, ViewLookSteer,
+    ViewModActionCall, ViewStepResult, ViewVfxCommand, ViewWorldMarker, validate_view,
 };

@@ -460,7 +460,11 @@ pub fn step(
 /// power wheel is open), no slot key counts. A slot key held meanwhile then
 /// does nothing until it is let go and pressed again (`pad::gate_keys`,
 /// `kept`), so the key held as the wheel closes uses no slot.
-fn held_back(closed: bool, kept: &mut u64, actions: &Actions) -> ([bool; SLOTS], [bool; SLOTS]) {
+fn held_back(
+    closed: bool,
+    kept: &mut crate::pad::Bits,
+    actions: &Actions,
+) -> ([bool; SLOTS], [bool; SLOTS]) {
     let bits = |on: fn(&Actions, Key) -> bool| {
         BAR.iter()
             .filter(|key| on(actions, **key))
@@ -472,7 +476,7 @@ fn held_back(closed: bool, kept: &mut u64, actions: &Actions) -> ([bool; SLOTS],
         bits(Actions::held),
         bits(Actions::pressed),
     );
-    let slots = |bits: u64| BAR.map(|key| bits & crate::pad::bit(key) != 0);
+    let slots = |bits: crate::pad::Bits| BAR.map(|key| bits & crate::pad::bit(key) != 0);
     (slots(held), slots(pressed))
 }
 
@@ -519,7 +523,7 @@ fn use_bar(
     mut bar_use: ResMut<BarUse>,
     (mut was, mut kept, mut watched, mut queued, mut queued_mod): (
         Local<Option<usize>>,
-        Local<u64>,
+        Local<crate::pad::Bits>,
         Local<bool>,
         Local<Option<usize>>,
         Local<Option<usize>>,
@@ -960,7 +964,7 @@ pub mod probes {
     /// Slot 3's keys this frame after a gate: whether something else has
     /// the keys, what the gate keeps held back, and the key down and gone
     /// down.
-    type Gate = dyn Fn(bool, &mut u64, bool, bool) -> ([bool; SLOTS], [bool; SLOTS]);
+    type Gate = dyn Fn(bool, &mut crate::pad::Bits, bool, bool) -> ([bool; SLOTS], [bool; SLOTS]);
 
     /// `frames` through `gate` and then the bar (`step`, `slot_use`), with
     /// slot 3 holding medpacs and then a friendly power the force button
@@ -989,13 +993,13 @@ pub mod probes {
     /// still held as play resumes. Let go and pressed again, it uses the
     /// slot.
     fn reply_keys() -> Result<String, String> {
-        let gate = |talk: bool, kept: &mut u64, down: bool, went: bool| {
+        let gate = |talk: bool, kept: &mut crate::pad::Bits, down: bool, went: bool| {
             let key = crate::pad::bit(BAR[2]);
             let bits = |on: bool| if on { key } else { 0 };
             let taken = if talk { Taken::Talk } else { Taken::Play };
             let open = crate::pad::open_keys(taken, KeyMap::defaults());
             let (held, pressed) = crate::pad::gate_keys(open, kept, bits(down), bits(went));
-            let slots = |bits: u64| BAR.map(|key| bits & crate::pad::bit(key) != 0);
+            let slots = |bits: crate::pad::Bits| BAR.map(|key| bits & crate::pad::bit(key) != 0);
             (slots(held), slots(pressed))
         };
         let wrong = run_frames(&REPLY_FRAMES, &gate);
@@ -1011,7 +1015,7 @@ pub mod probes {
     /// A slot key held while the power wheel is open (`held_back`) uses no
     /// slot as the wheel closes. Let go and pressed again, it uses the slot.
     fn wheel_keys() -> Result<String, String> {
-        let gate = |wheel: bool, kept: &mut u64, down: bool, went: bool| {
+        let gate = |wheel: bool, kept: &mut crate::pad::Bits, down: bool, went: bool| {
             let mut actions = Actions::default();
             actions.set_held(BAR[2], down);
             if went {

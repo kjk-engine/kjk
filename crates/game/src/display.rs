@@ -98,6 +98,8 @@ pub struct Display {
     pub gamma: f32,
     /// The area's grass is drawn (`grass::option`).
     pub grass: bool,
+    /// Frame generation mode (`frame_gen`).
+    pub frame_gen: crate::frame_gen::FrameGenMode,
 }
 
 impl Default for Display {
@@ -111,6 +113,7 @@ impl Default for Display {
             sharpening: crate::sharpen::MEDIUM,
             gamma: 1.0,
             grass: true,
+            frame_gen: crate::frame_gen::FrameGenMode::Off,
         }
     }
 }
@@ -309,7 +312,7 @@ impl Plugin for DisplayPlugin {
                 PostUpdate,
                 cameras_in_step.before(bevy::camera::CameraUpdateSystems),
             )
-            .add_systems(Last, (show, trial_settles, brightness, facts))
+            .add_systems(Last, (show, trial_settles, brightness, low_health, facts))
             .add_systems(Pace, pace);
         if cfg!(windows) {
             app.add_systems(Last, fill_screen.after(show));
@@ -366,6 +369,23 @@ fn paced_rate(display: &Display, resting: bool, ceilings: bool) -> Option<u32> {
     play
 }
 
+/// Effective real-frame pacer target when `fg_generating` is active: halves
+/// the play ceiling so the player's `frame_limit` (and `PLAY_CEILING`) caps
+/// **presented** output frames rather than real frames alone.
+pub fn paced_rate_for_fg(
+    display: &Display,
+    resting: bool,
+    ceilings: bool,
+    fg_generating: bool,
+) -> Option<u32> {
+    let base = paced_rate(display, resting, ceilings)?;
+    if fg_generating && !resting {
+        Some(base.div_ceil(2).max(1))
+    } else {
+        Some(base)
+    }
+}
+
 /// The most frames a second `pace` lets the game draw in this run, as the
 /// bug report tells them: in play, then while a screen is open or the window
 /// is in the background. None means no limit. `window` says whether the run has a
@@ -389,6 +409,7 @@ fn pace(
     display: Res<Display>,
     windows: Query<&Window, With<PrimaryWindow>>,
     screens: Option<Res<crate::ui_view::UiOpen>>,
+    fg_status: Option<Res<crate::frame_gen::FrameGenStatus>>,
     mut ceilings: Local<Option<bool>>,
     mut next: Local<Option<Instant>>,
 ) {
@@ -396,7 +417,10 @@ fn pace(
     let resting =
         window.is_some_and(|window| !window.focused) || screens.is_some_and(|open| open.0);
     let ceilings = window.is_some() && *ceilings.get_or_insert_with(|| !uncapped());
-    let Some(fps) = paced_rate(&display, resting, ceilings) else {
+    let fg_generating = fg_status
+        .as_deref()
+        .is_some_and(crate::frame_gen::FrameGenStatus::is_actively_generating);
+    let Some(fps) = paced_rate_for_fg(&display, resting, ceilings, fg_generating) else {
         *next = None;
         return;
     };
@@ -457,6 +481,7 @@ fn cameras_in_step(
 #[cfg(feature = "probes")]
 pub fn probes() -> sim::probe::Checks {
     vec![
+        ("low_health_vignette_fades", vignette_fades()),
         ("cameras_share_a_resize", cameras_share_a_resize()),
         ("smallest_window_draws", smallest_window_draws()),
         ("minimized_window_keeps_screens", minimized_keeps_screens()),
@@ -1588,6 +1613,105 @@ fn brightness(display: Res<Display>, mut composites: Query<&mut UiComposite>) {
     }
 }
 
+/// The share of the player's most health at or under which the low health
+/// vignette creeps in.
+const LOW_HEALTH: f32 = 0.25;
+
+/// How long the low health vignette takes to come all the way in (seconds).
+const LOW_HEALTH_IN_SECONDS: f32 = 0.25;
+
+/// How long the low health vignette takes to fade all the way out
+/// (seconds).
+const LOW_HEALTH_OUT_SECONDS: f32 = 1.5;
+
+/// Where the low health vignette's fade stands: whether it is heading in,
+/// how far in it was when it last turned, and how far along the turn's
+/// fade it is (0 to 1).
+#[derive(Default)]
+struct VignetteFade {
+    low: bool,
+    from: f32,
+    along: f32,
+    shown: f32,
+}
+
+impl VignetteFade {
+    /// The fade `seconds` later, heading in while `low`. A change of way
+    /// starts a new fade from where the vignette stands, so it never jumps.
+    /// A fade that has only part of the way to go takes that part of the
+    /// full time. Coming in, it starts fast and slows (a cubic ease out).
+    /// Fading out, it eases in and out (smoothstep).
+    fn step(&mut self, low: bool, seconds: f32) -> f32 {
+        if low != self.low {
+            self.low = low;
+            self.from = self.shown;
+            self.along = 0.0;
+        }
+        let (to, full) = if low {
+            (1.0, LOW_HEALTH_IN_SECONDS)
+        } else {
+            (0.0, LOW_HEALTH_OUT_SECONDS)
+        };
+        let length = full * (to - self.from).abs();
+        self.along = if length > 0.0 {
+            (self.along + seconds / length).min(1.0)
+        } else {
+            1.0
+        };
+        let t = self.along;
+        let curve = if low {
+            1.0 - (1.0 - t).powi(3)
+        } else {
+            t * t * (3.0 - 2.0 * t)
+        };
+        self.shown = self.from + (to - self.from) * curve;
+        self.shown
+    }
+}
+
+/// The low health vignette (`UiComposite::vignette`, drawn by
+/// `ui_composite.wgsl` under every screen). It comes in while the HUD shows
+/// the player's health at a quarter of its most or less, and the camera
+/// page's "Low Health Vignette" is on (`ui::draw::low_health_vignette`).
+/// It comes in from the screen's edges over a quarter of a second
+/// (`LOW_HEALTH_IN_SECONDS`), starting fast. Above a quarter it fades back
+/// out over a second and a half (`LOW_HEALTH_OUT_SECONDS`), easing in and
+/// out (`VignetteFade`). A run's `dump` writes how far it is in
+/// (`low_health`).
+fn low_health(
+    time: Res<Time>,
+    (ui, photo): (Option<Res<Ui>>, Option<Res<crate::photo_mode::PhotoMode>>),
+    mut composites: Query<&mut UiComposite>,
+    (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
+    mut fade: Local<VignetteFade>,
+) {
+    let photo_on = photo
+        .as_deref()
+        .is_some_and(crate::photo_mode::PhotoMode::is_on);
+    let low = !photo_on
+        && ui.as_deref().is_some_and(|ui| {
+            !ui.stack.is_open()
+                && ui.vm.dialog.is_none()
+                && ui::draw::low_health_vignette(&ui.vm.settings)
+                && ui.vm.hud.as_ref().is_some_and(|hud| {
+                    let (hp, most) = hud.hp;
+                    hp > 0 && most > 0 && (hp as f32) <= LOW_HEALTH * most as f32
+                })
+        });
+    let now = fade.step(low, time.delta_secs());
+    for mut composite in &mut composites {
+        if composite.vignette != now {
+            composite.vignette = now;
+        }
+        if dump_due.0 {
+            facts.0.insert(
+                "low_health".into(),
+                serde_json::json!({ "low": low, "vignette": composite.vignette }),
+            );
+        }
+    }
+}
+
 /// `dump`'s `display`: the window as it is, and what the options ask.
 fn facts(
     display: Res<Display>,
@@ -1623,4 +1747,46 @@ fn facts(
             }),
         );
     }
+}
+
+/// The low health vignette's fade (`VignetteFade`), stepped 1 ms at a time.
+/// Coming in, it is fully in after 0.25 s and nearly half in after a
+/// fifth of that, because it starts fast. Fading out, it is fully out after
+/// 1.5 s and near half way at the middle. Health that drops again halfway
+/// through the fade out turns it back in from where it stands, so no step
+/// moves it more than a little.
+#[cfg(feature = "probes")]
+fn vignette_fades() -> Result<String, String> {
+    let ms = 0.001;
+    let run = |fade: &mut VignetteFade, low: bool, steps: u32| {
+        let mut most = 0.0f32;
+        for _ in 0..steps {
+            let was = fade.shown;
+            most = most.max((fade.step(low, ms) - was).abs());
+        }
+        most
+    };
+    let mut fade = VignetteFade::default();
+    run(&mut fade, true, 50);
+    let early = fade.shown;
+    run(&mut fade, true, 200);
+    let full = fade.shown;
+    run(&mut fade, false, 750);
+    let middle = fade.shown;
+    let turn = run(&mut fade, true, 1);
+    run(&mut fade, true, 1000);
+    let back = fade.shown;
+    run(&mut fade, false, 1500);
+    let out = fade.shown;
+    let ok = early > 0.45
+        && (full - 1.0).abs() < 1e-3
+        && (middle - 0.5).abs() < 0.05
+        && turn < 0.02
+        && (back - 1.0).abs() < 1e-3
+        && out.abs() < 1e-3;
+    let seen = format!(
+        "in after 0.05 s {early:.3}, after 0.25 s {full:.3}, out half way {middle:.3}, \
+         turning back moved {turn:.4}, back in {back:.3}, out after 1.5 s {out:.3}"
+    );
+    if ok { Ok(seen) } else { Err(seen) }
 }

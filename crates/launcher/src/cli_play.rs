@@ -54,7 +54,12 @@ pub(crate) struct PlayArgs {
     /// same Jedi, who also throws its saber: Advanced Throw
     /// Lightsaber); `:N` sets its Jedi Defense tier (0
     /// to 3), e.g. `jedi:3`; `@ROW` puts the blaster of that
-    /// `baseitems.2da` row in its first hand, e.g. `soldier@77`
+    /// `baseitems.2da` row in its first hand, e.g. `soldier@77`.
+    /// A `soldier`, `jedi` or `master` without `@ROW` and without
+    /// `--made` plays the test character, except on an arena. The test
+    /// character has the face with long swept-back hair and wears a Jedi
+    /// robe. It holds a lightsaber, and a blaster pistol waits in its
+    /// second weapon set (B swaps to it)
     #[arg(long, default_value = "soldier")]
     class: String,
     /// Commands to run, e.g. 'anim 2.5; screenshot run; quit'
@@ -338,6 +343,15 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let arena = stage == "arena"
+        || stage == "floors"
+        || stage == kjk_game::arena::SANDBOX
+        || stage.starts_with("arena:")
+        || stage.starts_with("arena@");
+    // The player is the test character (`persona::Made::Kit`) unless a
+    // character was made, the stage is an arena, `--class` is a droid, or
+    // `@ROW` picked the weapon in hand.
+    let kit = !arena && made.is_none() && kit_class(&class);
     let options = play::Options {
         aim: aim.as_deref(),
         stage: &stage,
@@ -352,15 +366,10 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
         seats: 1,
         guests: sim::Guests::Avatars,
         // The arena's own Jedi unless another class is asked for.
-        sheet: match if stage == "arena"
-            || stage == "floors"
-            || stage == kjk_game::arena::SANDBOX
-            || stage.starts_with("arena:")
-            || stage.starts_with("arena@")
-        {
+        sheet: match if arena {
             arena_sheet(&class)
         } else {
-            player_sheet(&class)
+            player_sheet(&class).map(|sheet| if kit { kit_sheet(sheet) } else { sheet })
         } {
             Ok(sheet) => sim::combat::Sheet {
                 good_evil: alignment.unwrap_or(sheet.good_evil),
@@ -398,7 +407,8 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
                 class: *class,
                 portrait,
                 name,
-            }),
+            })
+            .or(kit.then_some(persona::Made::Kit)),
         profile,
     };
     runtime::open_screens(installs::game_of_module_for(
@@ -483,6 +493,25 @@ fn arena_sheet(class: &str) -> Result<sim::combat::Sheet, String> {
         sim::combat::picks::Picks::choose(&mut sheet, 0, row);
     }
     Ok(sheet)
+}
+
+/// Whether `--class` names a sheet the test character can play: `soldier`,
+/// `jedi` or `master`, with or without a Jedi Defense tier, and with no
+/// weapon picked by `@ROW`.
+fn kit_class(class: &str) -> bool {
+    !class.contains('@') && matches!(class.split(':').next(), Some("soldier" | "jedi" | "master"))
+}
+
+/// `sheet` holding what the test character holds (`persona::Made::Kit`):
+/// the Jedi's lightsaber in the right hand and nothing in the left. The
+/// sheet's own weapons are a pair the game refuses, such as a blaster
+/// pistol beside a vibroblade. The items the character is given replace
+/// these weapons once the world is made.
+fn kit_sheet(sheet: sim::combat::Sheet) -> sim::combat::Sheet {
+    sim::combat::Sheet {
+        weapons: [sim::combat::Sheet::dev_jedi().weapons[0], None],
+        ..sheet
+    }
 }
 
 /// The sheet `--class` names: `soldier`, `jedi` or `master`, after a colon

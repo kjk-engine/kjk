@@ -10,8 +10,10 @@
 //! clears the character's actions and uses the medpac again. Its end of
 //! round does the same with no test.
 //!
-//! - An enemy's medpac lands once its use is over. The hits do not break the
-//!   use off, because the scripts see the use as the enemy's current action.
+//! - An enemy's medpac lands as the injector reaches the thigh
+//!   (`items::impact_ms`), well before its use is over. The hits do not break
+//!   the use off, because the scripts see the use as the enemy's current
+//!   action.
 //! - A companion's medpac lands the same way.
 //! - An enemy whose first hit comes late in a combat round still heals. Its
 //!   round ends only once the use is over, so the round's own
@@ -25,7 +27,7 @@ use script_ncs::catalog::Catalog as Routines;
 
 use super::{Clock, Fighting, Id, SimWorld};
 use crate::combat::Sheet;
-use crate::combat::items::heal_ms;
+use crate::combat::items::{heal_ms, impact_ms};
 use crate::combat::sheet::{factions, skills};
 use crate::combat::spells::ITEM_ABILITY_MED_PACK;
 use crate::input::{Command, Seat, TickInput};
@@ -352,10 +354,10 @@ fn run(case: Case) -> Result<Seen, String> {
     Ok(seen)
 }
 
-/// Whether the first use landed once its wind-up was over, no hit or round
-/// having broken it off. Only one use began before the heal. The heal came
-/// between the use's time and two steps more after the use began. One
-/// medpac was spent.
+/// Whether the first use landed as its injector reached the thigh, no hit or
+/// round having broken it off. Only one use began before the heal. The heal
+/// came between the impact (`impact_ms`) and two steps more after the use
+/// began, before the use's time was over. One medpac was spent.
 fn healed_once(seen: &Seen) -> bool {
     let first = seen.begun.first().copied();
     let before_heal = |at: u64| seen.begun.iter().filter(|began| **began < at).count();
@@ -363,8 +365,9 @@ fn healed_once(seen: &Seen) -> bool {
         (Some(began), Some(at)) => {
             let took = at - began;
             before_heal(at) == 1
-                && took >= seen.use_ms
-                && took <= seen.use_ms + 2 * STEP_MS
+                && took >= impact_ms()
+                && took <= impact_ms() + 2 * STEP_MS
+                && took < seen.use_ms
                 && seen.left == MEDPACS - 1
         }
         _ => false,

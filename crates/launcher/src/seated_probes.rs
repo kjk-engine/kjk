@@ -18,7 +18,9 @@
 //! `KJK_SEATED_LIST` names `game:module` pairs, or `game:all` for every module
 //! of a game. A census check then lists every creature of those modules that
 //! stands off its place, with how far the first tick and the whole run moved
-//! it.
+//! it. It also lists every creature whose soles stand more than `STAYS_M`
+//! over the walkmesh under its place, as a body lifted onto a chair's seat
+//! does.
 
 use std::collections::BTreeSet;
 
@@ -63,6 +65,17 @@ impl Drift {
     /// How far (metres, across the floor) its place is from the list's.
     fn placed_m(&self) -> f32 {
         flat(self.placed, self.listed)
+    }
+
+    /// How high (metres) its soles stood over the walkmesh under its place
+    /// at placement; 0 where `level` has no walkmesh there.
+    fn lifted_m(&self, level: &sim::Level) -> f32 {
+        let [x, y, z] = self.placed;
+        let soles = [x, y, z + sim::motion::SOLE_Z * collision::UNIT];
+        level
+            .nav()
+            .and_then(|nav| nav.height(soles, f32::INFINITY, f32::INFINITY))
+            .map_or(0.0, |floor| soles[2] - floor)
     }
 }
 
@@ -272,7 +285,7 @@ fn census(game: &str, modules: Option<Vec<String>>) -> Result<String, String> {
             vfs::resolver::Resolver::modules(&index)
         }
     };
-    let (mut total, mut placed, mut first, mut last, mut party) = (0, 0, 0, 0, 0);
+    let (mut total, mut placed, mut first, mut last, mut party, mut lifted) = (0, 0, 0, 0, 0, 0);
     let mut lines = Vec::new();
     let mut seen = BTreeSet::new();
     for module in &modules {
@@ -292,13 +305,16 @@ fn census(game: &str, modules: Option<Vec<String>>) -> Result<String, String> {
                 row.last_m() > STAYS_M,
             );
             let sent = party_off(&level, row.listed);
+            let rise = row.lifted_m(&level);
+            let up = rise > STAYS_M;
             placed += usize::from(a);
             first += usize::from(b);
             last += usize::from(c);
             party += usize::from(sent);
-            if a || b || c || sent {
+            lifted += usize::from(up);
+            if a || b || c || sent || up {
                 lines.push(format!(
-                    "{module} {} at {:.2},{:.2}: placement {:.2} m, tick 1 {:.2} m, tick {TICKS} {:.2} m{}",
+                    "{module} {} at {:.2},{:.2}: placement {:.2} m, tick 1 {:.2} m, tick {TICKS} {:.2} m, soles {rise:.2} m over the walkmesh{}",
                     row.tag,
                     row.listed[0],
                     row.listed[1],
@@ -311,7 +327,7 @@ fn census(game: &str, modules: Option<Vec<String>>) -> Result<String, String> {
         }
     }
     lines.push(format!(
-        "{game}: {total} creatures; off their place at placement {placed}, after the first tick {first}, after {TICKS} ticks {last}; party arrival off their spot {party}"
+        "{game}: {total} creatures; off their place at placement {placed}, after the first tick {first}, after {TICKS} ticks {last}; over the walkmesh at placement {lifted}; party arrival off their spot {party}"
     ));
     Ok(lines.join("\n"))
 }

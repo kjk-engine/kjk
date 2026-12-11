@@ -34,6 +34,7 @@ audio = { path = "crates/audio" }
 movie = { path = "crates/movie" }
 bink = { path = "crates/bink" }
 script_ncs = { path = "crates/script_ncs" }
+script_host = { path = "crates/script_host" }
 store = { path = "crates/store" }
 patcher = { path = "crates/patcher" }
 record = { path = "crates/record" }
@@ -62,7 +63,10 @@ kira = { version = "0.12.5", default-features = false, features = ["cpal", "cpal
 symphonia = { version = "0.6.1", default-features = false, features = ["wav", "pcm", "mp3", "flac"] }
 miniz_oxide = "0.9.1"
 lz4_flex = "0.14.0"
-blake3 = "1"
+blake3 = "=1.8.7"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast", "zeroize", "std"] }
+rhai = { version = "=1.27.0", default-features = false, features = ["std", "sync", "only_i64", "f32_float", "no_time", "no_module", "no_closure", "no_custom_syntax"] }
+getrandom = "0.3"
 libc = "0.2"
 # The setup's folder picker: the platform's own dialog (Windows, macOS; the
 # XDG portal on Linux and the Steam Deck).
@@ -124,6 +128,10 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_picking",
     "ui_picking",
     "bevy_gilrs",
+    # The aim assist's debug drawing of its cones and target
+    # (`game::aim_assist`), off unless the player turns it on.
+    "bevy_gizmos",
+    "bevy_gizmos_render",
     "bevy_log",
     "png",
     "trace",
@@ -187,7 +195,8 @@ codegen-units = 16
 # them to SPIR-V for Vulkan, sp-fidelity-wgpu 0.3.4 without wgpu's OpenGL
 # and WebGPU backends and with a persistent wgpu::PipelineCache,
 # bevy_render / bevy_shader 0.20.1 with parallel shader compilation and a
-# persistent wgpu::PipelineCache, and gilrs 0.11.2 / gilrs-core 0.6.8 with
+# persistent wgpu::PipelineCache, wgpu-core 30.0.1 with deduplicated TLAS use
+# tracking per render/compute pass, and gilrs 0.11.2 / gilrs-core 0.6.8 with
 # inverted-axis SDL mappings, updated gamecontrollerdb.txt, Windows WGI
 # unfocused-reading / NonRoamableId fixes, and macOS D-pad fixes
 # (third_party/README.md).
@@ -196,5 +205,6 @@ sp-fidelity = { path = "third_party/sp-fidelity" }
 sp-fidelity-wgpu = { path = "third_party/sp-fidelity-wgpu" }
 bevy_render = { path = "third_party/bevy_render" }
 bevy_shader = { path = "third_party/bevy_shader" }
+wgpu-core = { path = "third_party/wgpu-core" }
 gilrs = { path = "third_party/gilrs" }
 gilrs-core = { path = "third_party/gilrs-core" }

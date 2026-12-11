@@ -12,7 +12,8 @@ use mod_abi::wasm::{ComponentRowHeader, ComponentStep, StatusStep};
 use mod_abi::{
     ActionCtx, AiSeen, AiView, CastCtx, CompHeader, CompWriteHeader, DamageCtx, DamageMod,
     DeliveryKind, EffectCmd, EffectCmds, LastingView, MOST_EFFECT_CMDS, MOST_TACTIC_BIDS,
-    MoveActor, MoveMod, SourceKind, StatDelta, StatusEntry, StatusRequest, TacticBid, TacticBids,
+    MotionCtx, MotionOut, MoveActor, MoveMod, SourceKind, StatDelta, StatusEntry, StatusRequest,
+    TacticBid, TacticBids,
 };
 
 /// A value the host writes into a guest's memory.
@@ -61,7 +62,7 @@ macro_rules! numbers {
     )*};
 }
 
-numbers!(u8, u16, i16, u32, i32, u64, f32);
+numbers!(u8, i8, u16, i16, u32, i32, u64, f32);
 
 impl Put for SourceKind {
     fn size(&self) -> usize {
@@ -260,6 +261,91 @@ flat!(MoveMod {
     swing_time_permille,
     block_cost_permille
 });
+flat!(put MotionCtx {
+    struct_size,
+    comp_offset,
+    cc_flags,
+    motion_flags,
+    now_ms,
+    mod_inputs,
+    feat_mask,
+    origin,
+    velocity,
+    view,
+    ground_normal,
+    takeoff_z,
+    gravity,
+    run_speed,
+    dt_ms,
+    entity,
+    fp,
+    max_fp,
+    buttons,
+    holds,
+    grounded,
+    forward,
+    right,
+    up,
+    comp_count,
+    pad
+});
+flat!(put MotionOut {
+    struct_size,
+    writes_offset,
+    notices_offset,
+    claim_priority,
+    pad_hdr,
+    accel,
+    impulse,
+    gravity_permille,
+    air_accel_permille,
+    max_speed_permille,
+    flags,
+    legs_anim,
+    torso_anim,
+    pad
+});
+
+impl Take for MotionOut {
+    fn take(bytes: &[u8]) -> Self {
+        let mut out = MotionOut::default();
+        let raw_size = if bytes.len() >= 2 {
+            usize::from(u16::take(bytes))
+        } else {
+            0
+        };
+        let limit = if raw_size == 0 {
+            size_of::<MotionOut>()
+        } else {
+            raw_size.min(size_of::<MotionOut>())
+        }
+        .min(bytes.len());
+        macro_rules! read_field {
+            ($field:ident) => {
+                let off = offset_of!(MotionOut, $field);
+                let sz = size_of_val(&out.$field);
+                if off + sz <= limit {
+                    out.$field = Take::take(&bytes[off..]);
+                }
+            };
+        }
+        read_field!(struct_size);
+        read_field!(writes_offset);
+        read_field!(notices_offset);
+        read_field!(claim_priority);
+        read_field!(pad_hdr);
+        read_field!(accel);
+        read_field!(impulse);
+        read_field!(gravity_permille);
+        read_field!(air_accel_permille);
+        read_field!(max_speed_permille);
+        read_field!(flags);
+        read_field!(legs_anim);
+        read_field!(torso_anim);
+        read_field!(pad);
+        out
+    }
+}
 
 /// The host writes an entry's slot and bearer. `reserved` stays 0 whatever
 /// the entry holds.
@@ -298,6 +384,12 @@ impl Output for TacticBids {
     fn valid(&self) -> bool {
         self.len as usize <= MOST_TACTIC_BIDS
     }
+    fn settled(self) -> Self {
+        self.bounded()
+    }
+}
+
+impl Output for MotionOut {
     fn settled(self) -> Self {
         self.bounded()
     }

@@ -18,7 +18,9 @@
 //! each frame (`floated`), and the chosen action is spelt out where KOTOR
 //! 2's layout puts its action words. With kjk's Interface option "Target
 //! block at the top centre", the block stands at the top centre instead,
-//! its action spelt out beneath it (`to_top`, `docs/UI.md`). There is also
+//! its action spelt out beneath it (`to_top`, `docs/UI.md`). A reticle is
+//! drawn round the target, centred on it: KOTOR 1's ring or KOTOR 2's
+//! square with a gap in each side (`interaction_reticle`). There is also
 //! a crosshair dot at the middle in play; a downed party member's block
 //! offers Revive, and while one is revived (I30 P11) its bar is how far
 //! along, "Reviving" beneath (the downed player's own block too, its
@@ -65,8 +67,8 @@ use crate::screen::{is_picture, stretched};
 use crate::screens::tab::hidden;
 use crate::skin::Source;
 use crate::vm::{
-    Bar, BarSlot, BlockReticleView, Busy, HudView, KeyLabel, MemberView, MinimapView, Swing,
-    TargetView, ViewModel,
+    Bar, BarSlot, BlockReticleView, Busy, HudView, KeyLabel, MemberView, MinimapView, ReticleStyle,
+    Swing, TargetArrow, TargetReticle, TargetView, ViewModel,
 };
 // The side of an enemy that a swing comes from or that the crosshair is on.
 use crate::vm::Side as EnemySide;
@@ -119,7 +121,7 @@ const FLOAT_GAP: f32 = 32.0;
 const FLOAT_AREA: [&str; 3] = ["LBL_ARROW_MARGIN", "LBL_MENUBG", "TB_PAUSE"];
 
 /// A foe's name, its backing and its vitality bar (KOTOR's red).
-const HOSTILE: [f32; 3] = [0.86, 0.16, 0.12];
+pub const HOSTILE: [f32; 3] = [0.86, 0.16, 0.12];
 
 /// A portrait's vitality bar as both games' executables colour it, over
 /// the layout's red: their own red, green while a poison runs.
@@ -717,6 +719,426 @@ const RETICLE_DOT_RADIUS: f32 = 1.0;
 /// pixels (`draw::Sizing::pixel`).
 pub fn crosshair(gui: &Gui, pixel: f32, tint: [f32; 3]) -> Vec<Quad> {
     dot(gui.frame(), DOT_RADIUS, pixel, tint)
+}
+
+/// The smallest and the largest side of the interaction reticle, in pixels
+/// at a 1080-high layout, so at any resolution the same share of the
+/// screen's height. A target far away keeps a reticle large enough to
+/// see, and one close by does not cover the screen.
+pub const INTERACTION_RETICLE: (f32, f32) = (20.0, 120.0);
+
+/// The interaction reticle's side as a share of the target's width as it
+/// looks on the screen.
+pub const INTERACTION_RETICLE_SHARE: f32 = 0.5;
+
+/// The texture of the reticle drawn round the target in `game`, from the
+/// campaign's own interface textures. Both games name the same four. The
+/// ones ending in 2 are a whole ring, which KOTOR 1 draws round a target.
+/// The others are four corner pieces that make a square with a gap in each
+/// side, which KOTOR 2 draws. Any target but a hostile one takes the one in
+/// the interface colour. A hostile target has a reticle only while the
+/// Reticle option "Reticle on enemies" is on
+/// (`draw::ENEMY_RETICLE`), and takes the games' own combat reticle in both:
+/// four red arrows on the diagonals, pointing in (`combatreticle`; owner,
+/// 2026-12-03).
+pub fn interaction_reticle_texture(game: vfs::Game, hostile: bool) -> &'static str {
+    match (game, hostile) {
+        (vfs::Game::Kotor1, false) => "friendlyreticle2",
+        (_, true) => "combatreticle",
+        (_, false) => "friendlyreticle",
+    }
+}
+
+/// The reticle round the target in a layout `frame` (width, height) big:
+/// `texture` as a square centred on the target's middle (`reticle.at`).
+/// Its side is half the target's width as it looks on the screen
+/// (`reticle.tall`, `INTERACTION_RETICLE_SHARE`), kept between the two
+/// sides of `INTERACTION_RETICLE`. Both are shares of the layout's height,
+/// so the reticle looks the same size at 720p, 4K or an ultrawide screen.
+/// It is drawn adding when the texture's TXI asks for it (`additive`), as
+/// the games' reticles do.
+pub fn interaction_reticle(
+    frame: (i32, i32),
+    reticle: TargetReticle,
+    texture: TextureId,
+    additive: bool,
+) -> Quad {
+    let (width, height) = (frame.0 as f32, frame.1 as f32);
+    let scale = height / 1080.0;
+    let (least, most) = INTERACTION_RETICLE;
+    let side =
+        (INTERACTION_RETICLE_SHARE * reticle.tall * height).clamp(least * scale, most * scale);
+    let [x, y] = [reticle.at[0] * width, reticle.at[1] * height];
+    Quad {
+        additive,
+        ..Quad::image(
+            [x - side / 2.0, y - side / 2.0, side, side],
+            texture,
+            [1.0; 4],
+        )
+    }
+}
+
+/// The side of the square the off-screen arrow's chevron texture is drawn
+/// in, in pixels at a 1080-high layout (`offscreen_arrow`). The chevron
+/// itself fills about three quarters of its height
+/// (`icons::chevron_icon`).
+pub const OFFSCREEN_ARROW_SIDE: f32 = 36.0;
+
+/// How far the off-screen arrow's tip stays in from the left or right edge
+/// of the screen, in pixels at a 1080-high layout. The arrow never touches
+/// the edge.
+pub const OFFSCREEN_ARROW_MARGIN: f32 = 40.0;
+
+/// How far up or down from the middle of the screen the off-screen arrow
+/// may move, as a share of half the layout's height. A target far above or
+/// below the view keeps the arrow at this height, pointing toward it. At
+/// half the way, the arrow stays clear of the HUD in the corners: the
+/// minimap, the menu buttons, the action bar and the portraits.
+pub const OFFSCREEN_ARROW_RISE: f32 = 0.5;
+
+/// The colour the interaction reticle is drawn with most strongly: its
+/// brightest and most opaque texel in `pixels`, from 0 to 1. The off-screen
+/// arrow is tinted with it, so it has the reticle's own colour and opacity
+/// (`offscreen_arrow`).
+pub fn reticle_ink(pixels: &crate::raster::Pixels) -> Option<[f32; 4]> {
+    let (_, p) = pixels
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .map(|(at, p)| {
+            let bright = u32::from(p[0].max(p[1]).max(p[2]));
+            ((bright * u32::from(p[3]), std::cmp::Reverse(at)), p)
+        })
+        .filter(|((strength, _), _)| *strength > 0)
+        .max_by_key(|(key, _)| *key)?;
+    Some(p.map(|c| f32::from(c) / 255.0))
+}
+
+/// The off-screen arrow in a layout `frame` (width, height) big: the
+/// chevron texture (">", `icons::chevron_icon`) near the left or right edge
+/// of the screen, on the side the target is on. It always points straight
+/// out from the middle of the screen through itself, toward the edge, as
+/// along a line from the middle. Where it stands on the edge follows the
+/// way to the target (`arrow.toward`): it moves up or down with it, never
+/// further than `OFFSCREEN_ARROW_RISE` from the middle, and its tip stays
+/// `OFFSCREEN_ARROW_MARGIN` in from the edge. It is tinted with the
+/// interaction reticle's colour (`ink`, from `reticle_ink`) and adds when
+/// the reticle does. So the arrow has the reticle's blue on a target that
+/// is not hostile, and the combat reticle's red on an enemy. The chevron is
+/// drawn smooth, from a texture far larger than it shows.
+pub fn offscreen_arrow(
+    frame: (i32, i32),
+    arrow: TargetArrow,
+    texture: TextureId,
+    ink: [f32; 4],
+    additive: bool,
+) -> Quad {
+    let (width, height) = (frame.0 as f32, frame.1 as f32);
+    let scale = height / 1080.0;
+    let [mut x, mut y] = arrow.toward;
+    let length = (x * x + y * y).sqrt();
+    if length < 1e-6 {
+        (x, y) = (1.0, 0.0);
+    } else {
+        (x, y) = (x / length, y / length);
+    }
+    let side = if x < 0.0 { -1.0 } else { 1.0 };
+    let reach = width / 2.0 - OFFSCREEN_ARROW_MARGIN * scale;
+    let rise = OFFSCREEN_ARROW_RISE * height / 2.0;
+    let up = if x.abs() > 1e-6 {
+        (y / x.abs() * reach).clamp(-rise, rise)
+    } else {
+        rise * y.signum()
+    };
+    let tip = [width / 2.0 + side * reach, height / 2.0 + up];
+    // The arrow points straight out from the middle of the screen through
+    // its tip, toward the edge, as along a line drawn from the middle. The
+    // way to the target only chooses where on the edge it stands.
+    let (out_x, out_y) = (tip[0] - width / 2.0, tip[1] - height / 2.0);
+    let out = (out_x * out_x + out_y * out_y).sqrt().max(1e-6);
+    let (x, y) = (out_x / out, out_y / out);
+    let angle = y.atan2(x);
+    let square = OFFSCREEN_ARROW_SIDE * scale;
+    // The square's middle lies behind the tip, the way the arrow points.
+    let behind = (crate::icons::CHEVRON_TIP - 0.5) * square;
+    let middle = [tip[0] - behind * x, tip[1] - behind * y];
+    Quad {
+        additive,
+        spin: angle,
+        ..Quad::image(
+            [
+                middle[0] - square / 2.0,
+                middle[1] - square / 2.0,
+                square,
+                square,
+            ],
+            texture,
+            ink,
+        )
+    }
+}
+
+/// How far the off-screen arrow keeps from a piece of the HUD, in pixels at
+/// a 1080-high layout (`arrow_clear_of`).
+pub const OFFSCREEN_ARROW_GAP: f32 = 8.0;
+
+/// The places on the screen that the HUD's `quads` cover, which the
+/// off-screen arrow treats as part of the screen's edge
+/// (`arrow_clear_of`): the box round each quad that shows (one turned is
+/// boxed with its corners turned too), cut to its clip. Quads that cover
+/// half the layout's width or height or more, such as a tint over the whole
+/// screen, are left out, since they are not pieces of the HUD's edge.
+pub fn hud_edges(quads: &[Quad], frame: (i32, i32)) -> Vec<[f32; 4]> {
+    let (width, height) = (frame.0 as f32, frame.1 as f32);
+    quads
+        .iter()
+        .filter(|quad| quad.color[3] > 0.02 && quad.rect[2] > 0.0 && quad.rect[3] > 0.0)
+        .filter_map(|quad| {
+            let [left, top, w, h] = quad.rect;
+            let [mut left, mut top, mut right, mut bottom] = if quad.spin == 0.0 {
+                [left, top, left + w, top + h]
+            } else {
+                let middle = [left + w / 2.0, top + h / 2.0];
+                let half = (w * w + h * h).sqrt() / 2.0;
+                [
+                    middle[0] - half,
+                    middle[1] - half,
+                    middle[0] + half,
+                    middle[1] + half,
+                ]
+            };
+            if let Some([cx, cy, cw, ch]) = quad.clip {
+                left = left.max(cx);
+                top = top.max(cy);
+                right = right.min(cx + cw);
+                bottom = bottom.min(cy + ch);
+            }
+            let (w, h) = (right - left, bottom - top);
+            (w > 0.0 && h > 0.0 && w < width / 2.0 && h < height / 2.0).then_some([left, top, w, h])
+        })
+        .collect()
+}
+
+/// The off-screen arrow `arrow` (`offscreen_arrow`) moved off the HUD's
+/// pieces (`edges`, from `hud_edges`), in a layout `frame` big. A piece of
+/// the HUD counts as part of the screen's edge. The arrow keeps
+/// `OFFSCREEN_ARROW_GAP` from it, the way the arrow keeps its margin from
+/// the screen's own edge. Where its square would touch a piece, the arrow
+/// moves in from the side past the piece, or toward the middle of the
+/// screen past it, whichever is the shorter move, and again for any piece
+/// it then touches. It then points straight out from the middle of the
+/// screen from where it stands.
+pub fn arrow_clear_of(arrow: Quad, edges: &[[f32; 4]], frame: (i32, i32)) -> Quad {
+    let (width, height) = (frame.0 as f32, frame.1 as f32);
+    let gap = OFFSCREEN_ARROW_GAP * height / 1080.0;
+    let [mut left, mut top, side, _] = arrow.rect;
+    let right_side = left + side / 2.0 > width / 2.0;
+    for _ in 0..16 {
+        let touched = edges.iter().copied().find(|&[x, y, w, h]| {
+            left < x + w + gap && left + side > x - gap && top < y + h + gap && top + side > y - gap
+        });
+        let Some([x, y, w, h]) = touched else {
+            break;
+        };
+        // In from the side, past the piece.
+        let across = if right_side {
+            x - gap - side - left
+        } else {
+            x + w + gap - left
+        };
+        // Toward the middle, past the piece.
+        let upper = top + side / 2.0 < height / 2.0;
+        let down = if upper {
+            y + h + gap - top
+        } else {
+            y - gap - side - top
+        };
+        if across.abs() <= down.abs() {
+            left += across;
+        } else {
+            top += down;
+        }
+    }
+    // Where it stands now, it points straight out from the middle of the
+    // screen again, as `offscreen_arrow` turns it.
+    let (out_x, out_y) = (
+        left + side / 2.0 - width / 2.0,
+        top + side / 2.0 - height / 2.0,
+    );
+    Quad {
+        rect: [left, top, side, side],
+        spin: out_y.atan2(out_x),
+        ..arrow
+    }
+}
+
+/// How far out the thin white glow of the enemy reticle's Dot style
+/// reaches past the dot, in pixels at a 1080-high layout
+/// (`styled_reticle`).
+pub const RETICLE_GLOW_REACH: f32 = 2.0;
+
+/// The colour of that glow: white, mostly see-through.
+const RETICLE_GLOW: [f32; 4] = [1.0, 1.0, 1.0, 0.45];
+
+/// How much wider the Dot style's ring grows at the height of its pulse,
+/// as a share of the dot's edge (`TargetReticle::pulse`): its hole then lies
+/// well clear of the dot, a ripple going out.
+pub const PULSE_SWELL: f32 = 1.2;
+
+/// How much of its opacity the ring loses at the height of its pulse.
+const PULSE_FADE: f32 = 0.35;
+
+/// The reticle round a hostile target in the style `reticle.style` asks for
+/// (`vm::ReticleStyle`), in a layout `frame` (width, height) big. `pixel` is
+/// one of the display's physical pixels in layout pixels, and `tint` the
+/// interface colour.
+///
+/// - Vanilla is the games' combat reticle alone (`interaction_reticle`).
+/// - Glow has no reticle: the game paints a red glow round the enemy's
+///   outline in its place (`game::target_glow`) and gives no reticle.
+///   One given anyway is drawn as Vanilla.
+/// - Dot, from `smooth` (the disc and ring textures, `icons::DISC` and
+///   `icons::RING`), is a smooth dot of `DOT_RADIUS` in the interface colour
+///   with a dark edge and a thin white ring round it. Without them it falls
+///   back to the crosshair's stepped one:
+/// - Dot is the crosshair's dot (`dot_at`: `DOT_RADIUS`, the interface
+///   colour, its dark edge) centred on `reticle.at`, which the game puts on
+///   the target's chest. A thin white ring `RETICLE_GLOW_REACH` wide lies
+///   round the dot's dark edge. Nothing is drawn round the enemy itself.
+pub fn styled_reticle(
+    frame: (i32, i32),
+    reticle: TargetReticle,
+    (texture, additive): (TextureId, bool),
+    smooth: Option<(TextureId, TextureId)>,
+    pixel: f32,
+    tint: [f32; 3],
+) -> Vec<Quad> {
+    // The Dot on a target that is not an enemy is white; on an enemy looked
+    // at without the lock it is in the HUD's enemy red, as the target glow
+    // is; the lock's keeps the interface colour.
+    let tint = if reticle.style != ReticleStyle::Dot || reticle.locked {
+        tint
+    } else if reticle.friendly {
+        [1.0; 3]
+    } else {
+        HOSTILE
+    };
+    let shown = 1.0 - reticle.faded.clamp(0.0, 1.0);
+    let mut quads = styled_quads(frame, reticle, (texture, additive), smooth, pixel, tint);
+    // Faded in or out (`TargetReticle::faded`): its opacity, and the light
+    // it adds for an added texture.
+    if shown < 1.0 {
+        for quad in &mut quads {
+            quad.color[3] *= shown;
+            if quad.additive {
+                for channel in &mut quad.color[..3] {
+                    *channel *= shown;
+                }
+            }
+        }
+    }
+    quads
+}
+
+/// The quads of `styled_reticle`, drawn in full.
+fn styled_quads(
+    frame: (i32, i32),
+    reticle: TargetReticle,
+    (texture, additive): (TextureId, bool),
+    smooth: Option<(TextureId, TextureId)>,
+    pixel: f32,
+    tint: [f32; 3],
+) -> Vec<Quad> {
+    let height = frame.1 as f32;
+    let scale = height / 1080.0;
+    match reticle.style {
+        // The game draws the Glow style as a glow round the enemy instead
+        // (`game::target_glow`), so this only meets it by mistake.
+        ReticleStyle::Vanilla | ReticleStyle::Glow => {
+            vec![interaction_reticle(frame, reticle, texture, additive)]
+        }
+        ReticleStyle::Dot => {
+            let middle = [reticle.at[0] * frame.0 as f32, reticle.at[1] * height];
+            // Drawn from the smooth disc and ring (`icons::DISC`, `icons::RING`):
+            // the ring, the dark edge, then the dot, each a square round the
+            // middle, with soft edges at any size.
+            if let Some((disc, ring_texture)) = smooth {
+                let core = DOT_RADIUS * scale;
+                let edge = (DOT_RADIUS + 1.0) * scale;
+                // Just after the lock goes to another enemy the ring swells out
+                // and eases back in (`TargetReticle::pulse`), its hole with it,
+                // fading a little as it goes out.
+                let pulse = reticle.pulse.clamp(0.0, 1.0);
+                let outer = edge * (1.0 + PULSE_SWELL * pulse) + RETICLE_GLOW_REACH * scale;
+                let mut glow = RETICLE_GLOW;
+                glow[3] *= 1.0 - PULSE_FADE * pulse;
+                let square = |radius: f32, texture, color| {
+                    Quad::image(
+                        [
+                            middle[0] - radius,
+                            middle[1] - radius,
+                            radius * 2.0,
+                            radius * 2.0,
+                        ],
+                        texture,
+                        color,
+                    )
+                };
+                return vec![
+                    square(outer, ring_texture, glow),
+                    square(edge, disc, RETICLE_EDGE),
+                    square(core, disc, tinted(tint)),
+                ];
+            }
+            let whole = |layout: f32| (layout * scale / pixel).round().max(1.0);
+            // The dot's outer edge (`dot_at`), and the glow's ring round it.
+            let edge = whole(DOT_RADIUS) + whole(1.0);
+            let mut quads = ring(
+                middle,
+                (edge, edge + whole(RETICLE_GLOW_REACH)),
+                pixel,
+                RETICLE_GLOW,
+            );
+            quads.extend(dot_at(middle, height, DOT_RADIUS, pixel, tint));
+            quads
+        }
+    }
+}
+
+/// A ring around `middle` in `color`, from `inner` to `outer` physical
+/// pixels out (whole numbers). `pixel` is one physical pixel in layout
+/// pixels. It is built from rows one physical pixel high, as `disc` builds
+/// a circle. A row that crosses the hole is two pieces, one each side of
+/// it, so the ring covers nothing inside `inner`.
+fn ring(middle: [f32; 2], (inner, outer): (f32, f32), pixel: f32, color: [f32; 4]) -> Vec<Quad> {
+    let half_of = |radius: f32, y: f32| (radius * radius - y * y).max(0.0).sqrt().round();
+    (0..(2.0 * outer) as usize)
+        .flat_map(|row| {
+            let y = row as f32 + 0.5 - outer;
+            let top = middle[1] + (y - 0.5) * pixel;
+            let out = half_of(outer, y);
+            let hole = if y.abs() < inner {
+                half_of(inner, y)
+            } else {
+                0.0
+            };
+            let piece = |from: f32, to: f32| {
+                Quad::solid(
+                    [middle[0] + from * pixel, top, (to - from) * pixel, pixel],
+                    color,
+                )
+            };
+            if hole <= 0.0 {
+                vec![piece(-out, out)]
+            } else {
+                vec![piece(-out, -hole), piece(hole, out)]
+            }
+        })
+        .filter(|quad| quad.rect[2] > 0.0)
+        .collect()
 }
 
 /// A filled circle around `middle` in `color`, `radius` physical pixels in

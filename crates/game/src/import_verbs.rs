@@ -355,6 +355,11 @@ pub fn voices_key_probes() -> sim::probe::Checks {
             files: 0,
             bytes: 0,
             groups,
+            sim_groups: BTreeMap::new(),
+            sim_beneath: BTreeMap::new(),
+            override_txi_flags: BTreeMap::new(),
+            override_tpc_flags: BTreeMap::new(),
+            additive_txi_diffs: BTreeMap::new(),
             hashed: 0,
             cached: 0,
         }

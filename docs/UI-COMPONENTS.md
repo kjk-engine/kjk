@@ -48,6 +48,13 @@ a new control goes"). The components are these.
   the game and resampled to the window's height. The screen effects are
   made textures (`icons::MADE`, the `kjk_datapad_` family). A KOTOR 1
   campaign gets the blue render and a KOTOR 2 campaign the brown one.
+- `radial_wheel` draws a polar choice wheel driven by `UiDataBus` under
+  `bind_prefix` (default `core.dialog`). Its options are `bind_prefix`,
+  `slots` (2 to 8 wedges per page, default 6), `inner_radius`,
+  `fill_color`, and `highlight_color`. It supports turning-ring
+  pagination for long choice lists, tone tinting for dialogue tags,
+  co-op `host_only` dimming and peer marks, and polar pointer
+  hit-testing via `Component::hit_test`.
 
 ## What a component's paint can use
 

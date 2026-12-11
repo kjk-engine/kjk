@@ -296,6 +296,8 @@ pub struct SimSetup {
     pub rules: Arc<rules::RuleBook>,
     /// Resolved mod inputs of the active profile, if any.
     pub mod_inputs: session::mod_hooks::ModInputs,
+    /// Loaded mod profile for mounting client-side `[view_wasm]` guests and UI overlays.
+    pub view_profile: Option<Arc<crate::profile::LoadedProfile>>,
 }
 
 /// The network role of a run (`kjk play`, `kjk host`, `kjk join`).
@@ -312,6 +314,12 @@ pub enum Net {
 /// `save_view`): planned as an install, which every player follows.
 #[derive(Resource, Default)]
 pub struct ReloadRequest(pub Option<String>);
+
+/// The rule book the session plays by: the host's world's, or a joined
+/// client's (`Client::rules`). The view reads it where it must agree with
+/// the simulation (an injection's impact, `items::lands_at_with_rules`).
+#[derive(Resource, Clone)]
+pub struct LiveRules(pub Arc<rules::RuleBook>);
 
 /// The player's own seat: its avatar is the camera's.
 #[derive(Resource, Clone, Copy)]
@@ -629,6 +637,93 @@ pub fn held_pitch(snapshot: &Snapshot, seat: Seat) -> f32 {
         .map_or(0.0, |player| {
             sim::math::short_to_degrees(player.view_offset[0])
         })
+}
+
+/// The body's `[pitch, yaw]` view offset in degrees (added by the sim to
+/// `Command::angles`).
+pub fn view_offset_deg(snapshot: &Snapshot, seat: Seat) -> [f32; 2] {
+    snapshot
+        .body(seat)
+        .and_then(|entity| entity.player.as_ref())
+        .map_or([0.0; 2], |player| {
+            [
+                sim::math::short_to_degrees(player.view_offset[0]),
+                sim::math::short_to_degrees(player.view_offset[1]),
+            ]
+        })
+}
+
+/// Shared protection check deciding when `[view_wasm]` look steering and
+/// `SUPPRESS_LOOK` must yield immediately (photo mode, dialogue, open UI,
+/// cutscene/fixed script camera, spectator mode, loading screen, or PvP
+/// `FriendlyFire::Full`).
+pub const fn steer_protected(
+    photo: bool,
+    talk: bool,
+    ui_open: bool,
+    camera_taken: bool,
+    watching: bool,
+    loading: bool,
+    full_ff: bool,
+) -> bool {
+    photo || talk || ui_open || camera_taken || watching || loading || full_ff
+}
+
+/// Applies a `[view_wasm]` look-steering request (`set_look_steer`) onto `look`
+/// before `player_command` builds the tick's `Command`.
+///
+/// - Yields to `Autopilot`, dialogue, photo mode, cutscenes, spectator, loading,
+///   PvP full friendly fire, or open UI.
+/// - Subtracts `view_offset` (`[pitch, yaw]` in degrees) so the final world
+///   view matches the target angles even when `view_offset != 0`.
+/// - Uses framerate-independent exponential smoothing (`1 - exp(-rate * dt)`)
+///   so lock-on convergence speed is consistent across 60 / 144 / 240 Hz,
+///   clamped to 540°/s yaw and 360°/s pitch.
+pub fn steer_look(
+    look: &mut Look,
+    steer: Option<crate::view_mods::ModLookSteerPose>,
+    view_offset: [f32; 2],
+    dt: f32,
+    autopilot_active: bool,
+    protected: bool,
+) {
+    if autopilot_active || protected {
+        return;
+    }
+    let Some(steer) = steer else {
+        return;
+    };
+    if dt <= 0.0 || !dt.is_finite() {
+        return;
+    }
+    let blend = steer.blend.clamp(0.0, 1.0);
+    if blend <= 0.0 {
+        return;
+    }
+    // Framerate-independent smoothing: `blend == 1.0` snaps up to slew limit;
+    // intermediate values map to an exponential time constant (`rate = blend * 24/s`).
+    const STEER_EXP_RATE_HZ: f32 = 24.0;
+    let alpha = if blend >= 1.0 {
+        1.0
+    } else {
+        1.0 - (-(blend * STEER_EXP_RATE_HZ) * dt).exp()
+    };
+    const MAX_STEER_YAW_DEG_S: f32 = 540.0;
+    const MAX_STEER_PITCH_DEG_S: f32 = 360.0;
+    let target_yaw_cmd = steer.yaw_deg - view_offset[1];
+    let yaw_delta = sim::combat::mind::turn(target_yaw_cmd, look.yaw) * alpha;
+    let max_yaw = MAX_STEER_YAW_DEG_S * dt;
+    look.yaw += yaw_delta.clamp(-max_yaw, max_yaw);
+
+    if (steer.flags & mod_abi::view::look_steer_flags::STEER_PITCH) != 0 {
+        let held = view_offset[0];
+        let most = pitch_limit();
+        let target_pitch_cmd = (steer.pitch_deg - held).clamp(-most - held, most - held);
+        let pitch_delta = (target_pitch_cmd - look.pitch) * alpha;
+        let max_pitch = MAX_STEER_PITCH_DEG_S * dt;
+        look.pitch = (look.pitch + pitch_delta.clamp(-max_pitch, max_pitch))
+            .clamp(-most - held, most - held);
+    }
 }
 
 /// How far a view pitches up or down (degrees): the sim's limit
@@ -1127,6 +1222,7 @@ impl Plugin for SimHostPlugin {
         // The keys and the pads play reads (`pad::Actions`), with or
         // without the screens (`kjk sim view` drives seat 0 by them).
         app.add_plugins((crate::pad::PadPlugin, crate::camera_tune::CameraTunePlugin))
+            .add_plugins(crate::aim_assist::AimAssistPlugin)
             .init_resource::<Waited>()
             .init_resource::<CameraAim>()
             .init_resource::<ReloadRequest>()
@@ -1155,6 +1251,9 @@ impl Plugin for SimHostPlugin {
                     )
                         .after(crate::pad::Sampled)
                         .after(crate::pick_view::Picked)
+                        // The camera's input (and the lock's, before it) is read first,
+                        // so the command takes its run and its turn once a frame.
+                        .after(crate::camera_tune::Steered)
                         .after(crate::bar_view::Used)
                         .after(crate::wheel_view::Released),
                     note_doors,
@@ -1198,8 +1297,50 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             step_policy,
             rules: rulebook,
             mod_inputs,
+            view_profile,
         } = setup;
         app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
+        app.insert_resource(LiveRules(Arc::clone(&rulebook)));
+        app.insert_resource(crate::profile::ActiveRules(Arc::clone(&rulebook)));
+        if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>() {
+            ui.vm.bus.clear_all_mods();
+        }
+        if let Some(mut notices) = app.get_resource_mut::<crate::view_mods::IncomingModNotices>() {
+            notices.clear();
+        }
+        if let Some(mut mod_cam) = app.get_resource_mut::<crate::view_mods::ModCameraCommand>() {
+            mod_cam.0 = None;
+        }
+        if let Some(mut mod_cam_active) =
+            app.get_resource_mut::<crate::view_mods::ModCameraActive>()
+        {
+            mod_cam_active.0 = false;
+        }
+        if let Some(mut mod_steer) = app.get_resource_mut::<crate::view_mods::ModLookSteer>() {
+            mod_steer.0 = None;
+        }
+        if let Some(mut mod_markers) = app.get_resource_mut::<crate::view_mods::ModWorldMarkers>() {
+            mod_markers.0.clear();
+        }
+        let allow_client_mods = match &net {
+            Net::Solo => true,
+            Net::Host(listen) => listen.allow_client_mods,
+            Net::Join(joining) => joining.allow_client_mods,
+        };
+        if let Some(mut view_rt) = app.get_resource_mut::<crate::view_mods::ViewModRuntime>()
+            && let Err(err) = view_rt.apply_policy(view_profile.as_deref(), allow_client_mods)
+        {
+            warn!(target: "mods", "failed to mount view_wasm mods: {err}");
+        }
+        let campaign = level
+            .module()
+            .and_then(|module| vfs::Game::from_key(&module.game))
+            .or_else(|| view_profile.as_deref().map(|loaded| loaded.profile.game));
+        if let (Some(campaign), Some(mut ui)) =
+            (campaign, app.get_resource_mut::<crate::ui_view::Ui>())
+        {
+            crate::runtime::set_campaign_with_profile(&mut ui, campaign, view_profile.as_deref());
+        }
         let player = matches!(driver, Driver::Player(_));
         if player {
             app.insert_resource(PlayerCursor);
@@ -1399,9 +1540,20 @@ pub(crate) struct PlayerInput<'w, 's> {
     feel: Option<Res<'w, MouseFeel>>,
     picking: Option<Res<'w, crate::pick_view::Picking>>,
     orbit: Option<Res<'w, crate::camera_tune::Orbit>>,
+    /// The guns camera's field of view, which the aimed turn follows
+    /// (`camera_tune::aimed_zoom`).
+    camera: Option<Res<'w, crate::camera_tune::CameraTune>>,
     summary: Option<Res<'w, crate::progress::SummaryHold>>,
     wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
     photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    pad_feel: Option<Res<'w, crate::pad::PadFeel>>,
+    lock: Option<Res<'w, crate::lock_on::LockOn>>,
+    time: Option<Res<'w, Time>>,
+    /// Aim assist for a controller with a gun in hand (`aim_assist`).
+    aim: (
+        Option<Res<'w, crate::aim_assist::AimLock>>,
+        Option<Res<'w, crate::aim_assist::AimAssistTune>>,
+    ),
 }
 
 /// A frame's `PlayerInput`.
@@ -1428,7 +1580,43 @@ impl PlayerInput<'_, '_> {
         self.photo.as_deref().filter(|photo| photo.is_on())
     }
 
-    pub(crate) fn read(&self, snapshot: &Snapshot, seat: Seat) -> Read {
+    /// The right stick's turn `pad` with aim assist applied
+    /// (`aim_assist::assist`). Aim assist helps a controller alone: never
+    /// while the mouse turns the view, the keys and the mouse were played
+    /// with last, or the run has no window. It moves the view only while
+    /// the player pushes a stick.
+    fn assisted(
+        &self,
+        pad: Vec2,
+        actions: Option<&Actions>,
+        (mouse, look): (Vec2, Look),
+        headless: bool,
+    ) -> Vec2 {
+        let (Some(actions), (Some(aim), Some(tune)), Some(time)) = (actions, &self.aim, &self.time)
+        else {
+            return pad;
+        };
+        if headless
+            || !tune.on
+            || mouse != Vec2::ZERO
+            || !matches!(actions.device, crate::pad::Device::Pad(_))
+        {
+            return pad;
+        }
+        crate::aim_assist::assist(
+            pad,
+            actions.aim.length(),
+            actions.stick.length(),
+            &aim.seen_from(look.pitch, look.yaw),
+            tune,
+            time.delta_secs(),
+        )
+    }
+
+    /// The frame's actions and the view's turn for the body `seat` plays
+    /// in `snapshot`, whose look is `look` (the angles its next command
+    /// sends): where the player looks now, before this frame's turn.
+    pub(crate) fn read(&self, snapshot: &Snapshot, seat: Seat, look: Look) -> Read {
         // In walk mode the keys and the mouse move the camera, never the
         // player.
         if crate::walk::on() {
@@ -1454,6 +1642,17 @@ impl PlayerInput<'_, '_> {
                         .is_some_and(|picking| picking.keys_scripted())
             })
             .map(|actions| if held { Actions::default() } else { *actions });
+        // Running with Always Face Forward off, the character faces the way
+        // the keys point (`camera_tune::Orbit::running`), so it runs that
+        // way forward: never backward or aside.
+        let running = !held && self.orbit.as_ref().is_some_and(|orbit| orbit.running);
+        let actions = actions.map(|actions| {
+            if running {
+                forward_only(actions)
+            } else {
+                actions
+            }
+        });
         let mouse = mouse_look(self.motion.as_deref(), self.feel.as_deref(), grabbed);
         let pad = actions.map_or(Vec2::ZERO, |actions| actions.turn);
         let pad = if headless || pad == Vec2::ZERO {
@@ -1464,10 +1663,20 @@ impl PlayerInput<'_, '_> {
                 .and_then(|entity| entity.fighter.as_ref())
                 .filter(|fighter| fighter.alive())
                 .map_or(0.0, |fighter| fighter.shooting.aim_share());
-            crate::pad::aimed_turn(pad, raised)
+            let ads = self.pad_feel.as_deref().map_or(1.0, |feel| feel.ads);
+            let zoom = crate::camera_tune::aimed_zoom(self.camera.as_deref());
+            crate::pad::aimed_turn(pad, raised, ads, zoom)
         };
-        // The orbit held turns the camera, not the player (`camera_tune`).
-        let orbiting = self.orbit.as_ref().is_some_and(|orbit| orbit.held);
+        let pad = self.assisted(pad, actions.as_ref(), (mouse, look), headless);
+        let direct = actions.map_or(Vec2::ZERO, |actions| actions.look);
+        let stick = pad + direct;
+        // The orbit held, or the player standing with Always Face Forward
+        // off, turns the camera, not the player (`camera_tune`). As the
+        // player moves, it turns to face where the camera looks (`hand`).
+        let orbit = self.orbit.as_deref();
+        let standing = orbit.is_some_and(|orbit| orbit.standing);
+        let orbiting = orbit.is_some_and(|orbit| orbit.held) || standing;
+        let hand = orbit.map_or(Vec2::ZERO, |orbit| orbit.hand);
         // The power wheel open takes the mouse and the right stick for its
         // pointer (`wheel_view`).
         let wheeling = self.wheel.as_ref().is_some_and(|wheel| wheel.open);
@@ -1475,13 +1684,72 @@ impl PlayerInput<'_, '_> {
             !headless && !self.movie_up() && !orbiting && !wheeling && self.photo().is_none();
         // A headless run's commands turn the view (`ui look`) through the
         // stick's turn.
-        let scripted = headless && pad != Vec2::ZERO;
+        let scripted = headless && stick != Vec2::ZERO && !standing;
+        // The mouse while it holds the cursor, the stick while it turns.
+        let turn =
+            (turning && (grabbed || stick != Vec2::ZERO) || scripted).then_some(mouse + stick);
+        // Locked on, the view follows the enemy (`lock_on::follow`), and
+        // neither the mouse nor the stick turns it. A headless run locks on
+        // only by its commands (`ui key hold lock_on`), and follows too.
+        let locked = (self.lock.as_deref())
+            .and_then(|lock| lock.aim)
+            .filter(|_| !self.movie_up() && !wheeling && self.photo().is_none())
+            .and_then(|aim| {
+                let view = locked_view(snapshot, seat, look)?;
+                Some(crate::lock_on::follow(
+                    view,
+                    aim,
+                    self.time.as_deref().map_or(0.0, Time::delta_secs),
+                ))
+            });
+        let turn = match locked {
+            Some(follow) if !held => Some(follow),
+            Some(_) => None,
+            None => turn,
+        };
         Read {
-            // The mouse while it holds the cursor, the stick while it turns.
-            turn: (turning && (grabbed || pad != Vec2::ZERO) || scripted).then_some(mouse + pad),
+            turn: match (turn, hand != Vec2::ZERO) {
+                (Some(turn), _) => Some(turn + hand),
+                (None, true) => Some(hand),
+                (None, false) => None,
+            },
             actions,
         }
     }
+}
+
+/// The view (degrees: pitch down, yaw) that `look` gives the body `seat`
+/// plays in `snapshot`: the look's angles with the offset the sim adds to
+/// them (a saber move holding the view, a script's facing), as the body's
+/// view and command angles in `snapshot` differ. Lock-on turns the view from
+/// here, not from the presented view, which lags the look by the frames the
+/// sim has not shown yet.
+fn locked_view(snapshot: &Snapshot, seat: Seat, look: Look) -> Option<Vec2> {
+    let player = snapshot.body(seat)?.player?;
+    let [pitch, yaw, _] = player.command_angles.map(sim::math::short_to_degrees);
+    let offset_pitch = sim::combat::mind::turn(player.view[0], pitch);
+    let offset_yaw = sim::combat::mind::turn(player.view[1], yaw);
+    Some(Vec2::new(look.pitch + offset_pitch, look.yaw + offset_yaw))
+}
+
+/// `actions` with their movement turned straight ahead: the movement keys
+/// as [Forward] alone, the left stick pushed as far forward as it was
+/// pushed any way.
+fn forward_only(mut actions: Actions) -> Actions {
+    let keyed = [
+        Action::Forward,
+        Action::Backward,
+        Action::Left,
+        Action::Right,
+    ]
+    .into_iter()
+    .any(|key| actions.held(key));
+    for key in [Action::Backward, Action::Left, Action::Right] {
+        actions.set_held(key, false);
+    }
+    actions.set_held(Action::Forward, keyed && actions.stick == Vec2::ZERO);
+    actions.stick = Vec2::new(0.0, actions.stick.length().min(1.0));
+    actions
 }
 
 /// What photo mode does to the cursor this frame: holds and hides it while
@@ -1663,7 +1931,7 @@ pub struct CameraAim(pub [i8; 3]);
 
 /// The player's command in `kjk play`: the mouse looks, WASD moves (or the
 /// pad's stick, as far as it is pushed: `pad::step`), space
-/// jumps, C or Ctrl crouches, Shift walks (JA's client sends 64 for a
+/// jumps, C crouches, Shift walks (JA's client sends 64 for a
 /// walk); E is the target's (`target_view`: its chosen action, a revive
 /// among them), not the use bit; the left mouse button attacks, the right
 /// one (each rebinds as a key does) is the weapon's other mode (a throw or
@@ -1739,7 +2007,7 @@ pub(crate) fn player_command(
     };
     let mut command = share_button(command, actions.block_shared, || *hand);
     let own_key = held(Action::DuelAltAttack);
-    if (own_key || actions.feat_under_block) && hand.blaster {
+    if (own_key || actions.feat_under_block) && (hand.blaster || hand.off_blaster) {
         command.holds |= sim::holds::FEAT;
     } else if (own_key || actions.feat_under_block) && hand.bare {
         command.holds |= sim::holds::GRAB;
@@ -1768,6 +2036,10 @@ pub(crate) struct InHand {
     /// What it holds is a blaster, which aims with the alternate attack's
     /// button (`pad::step`).
     pub blaster: bool,
+    /// Hybrid stance: single lightsaber in right hand with an off-hand blaster
+    /// pistol in the left. R (`DuelAltAttack`) emits `holds::FEAT` to fire the
+    /// off-hand pistol while RMB keeps blocking.
+    pub off_blaster: bool,
     /// Bare hands (`Delivery::Unarmed`). Under the Advanced rules, the shared
     /// right mouse button stays reserved for Block (`share_button`) so players
     /// kick with `G` on keyboard/mouse and `LT` on pad, and grab with `R` or
@@ -1796,14 +2068,18 @@ impl InHand {
         let delivery = body.map(|entity| {
             crate::cast::weapon(entity, &sim::Instances::in_snapshot(level, last)).delivery
         });
-        let single_blade = body.is_some_and(|entity| {
+        let (single_blade, off_blaster) = body.map_or((false, false), |entity| {
             let sheet = crate::cast::worn_sheet(last, entity, level);
-            (entity.fighter).is_some_and(|f| sim::combat::picks::single_blade(&sheet, f.hand))
+            let single =
+                (entity.fighter).is_some_and(|f| sim::combat::picks::single_blade(&sheet, f.hand));
+            let off = sheet.hybrid_offhand_blaster().is_some();
+            (single, off)
         });
         InHand {
             rules: last.saber_rules,
             blade: matches!(delivery, Some(Delivery::Saber(_) | Delivery::Melee)),
             blaster: matches!(delivery, Some(Delivery::Blaster(_))),
+            off_blaster,
             bare: matches!(delivery, Some(Delivery::Unarmed)),
             single_blade,
         }
@@ -2246,6 +2522,7 @@ pub(crate) fn current_save(world: &mut World) -> Option<Vec<u8>> {
         stances: authority.world.stance_ids(),
         power_labels: authority.world.power_labels(),
         feat_labels: authority.world.feat_labels(),
+        mods: authority.world.saved_mods(),
     };
     Some(save.encode())
 }
@@ -2305,6 +2582,12 @@ fn store(
             story: saves::STORY_SCHEMA,
         }),
         cheats: snapshot.cheats.used,
+        mods: authority
+            .world
+            .saved_mods()
+            .iter()
+            .map(saves::SavedModMeta::from_record)
+            .collect(),
         ..saves::Meta::default()
     };
     let tick = snapshot.tick;
@@ -2316,6 +2599,7 @@ fn store(
         stances: authority.world.stance_ids(),
         power_labels: authority.world.power_labels(),
         feat_labels: authority.world.feat_labels(),
+        mods: authority.world.saved_mods(),
     };
     let world = save.encode();
     let copy_world = save.encode_without_authority();
@@ -2496,6 +2780,7 @@ fn probe_host_clock_offset(
         },
         rules: Arc::new(rules::RuleBook::defaults()),
         mod_inputs: session::mod_hooks::ModInputs::default(),
+        view_profile: None,
     };
     install(app.world_mut(), setup)?;
     app.add_systems(Update, advance);
@@ -2831,6 +3116,9 @@ fn ingest_landed(
                 sim::notice::Notice::Explosion(explosion) => {
                     authority.solo.record_explosion(seat, explosion)
                 }
+                sim::notice::Notice::Mod(mod_notice) => {
+                    authority.solo.record_mod_notice(seat, mod_notice)
+                }
                 notice => {
                     let text = crate::loot::words(&notice, ui.as_deref_mut());
                     authority.solo.record_notice(seat, &text);
@@ -2921,13 +3209,25 @@ fn advance(
         ResMut<ReloadRequest>,
         Res<RunFolder>,
     ),
-    (mut outgoing, mut told, mut shown, (mut heard, mut exploded), mut ui, camera_aim, picture): (
+    (
+        mut outgoing,
+        mut told,
+        mut shown,
+        (mut heard, mut exploded, mut mod_notices, mut mod_look_steer, camera_taken, watching),
+        mut ui,
+        camera_aim,
+        picture,
+    ): (
         Option<ResMut<crate::loot::Outgoing>>,
         Option<ResMut<crate::loot::Told>>,
         Option<ResMut<crate::script_screens::Shown>>,
         (
             Option<ResMut<crate::ambience::Heard>>,
             Option<ResMut<crate::made::Exploded>>,
+            Option<ResMut<crate::view_mods::IncomingModNotices>>,
+            Option<ResMut<crate::view_mods::ModLookSteer>>,
+            Option<Res<crate::play_view::CameraTaken>>,
+            Option<Res<crate::dialogue_view::Watching>>,
         ),
         Option<ResMut<crate::ui_view::Ui>>,
         Res<CameraAim>,
@@ -3449,10 +3749,41 @@ fn advance(
             _ => due,
         }
     };
-    let Read { actions, turn } = input.read(&authority.last, own_seat);
-    if let (Some(degrees), Driver::Player(_)) = (turn, &authority.driver) {
+    let Read { actions, turn } = input.read(&authority.last, own_seat, authority.look);
+    let autopilot_active = autopilot.as_ref().is_some_and(|p| p.command.is_some());
+    let is_steer_protected = steer_protected(
+        input.photo().is_some(),
+        authority.last.talk_for(own_seat).is_some(),
+        ui.as_deref().is_some_and(|u| u.stack.is_open()),
+        camera_taken.as_deref().is_some_and(|c| c.0),
+        watching.as_deref().is_some_and(|w| w.0.is_some()),
+        loading.active,
+        authority.world.level().friendly_fire() == sim::combat::FriendlyFire::Full,
+    );
+    if is_steer_protected && let Some(steer) = mod_look_steer.as_deref_mut() {
+        steer.0 = None;
+    }
+    let mod_steer = mod_look_steer.as_deref().and_then(|s| s.0);
+    let suppress_look = matches!(authority.driver, Driver::Player(None))
+        && !autopilot_active
+        && !is_steer_protected
+        && mod_steer
+            .is_some_and(|s| (s.flags & mod_abi::view::look_steer_flags::SUPPRESS_LOOK) != 0);
+    if let (Some(degrees), Driver::Player(_)) = (turn, &authority.driver)
+        && !suppress_look
+    {
         let held = held_pitch(&authority.last, own_seat);
         authority.look.turn(degrees, held);
+    }
+    if matches!(authority.driver, Driver::Player(None)) {
+        steer_look(
+            &mut authority.look,
+            mod_steer,
+            view_offset_deg(&authority.last, own_seat),
+            time.delta_secs(),
+            autopilot_active,
+            is_steer_protected,
+        );
     }
     let picked = replies.as_deref_mut().and_then(|input| input.pick.take());
     let scripted = matches!(authority.driver, Driver::Player(Some(_))) || actions.is_none();
@@ -3488,6 +3819,12 @@ fn advance(
     }
     if let Some(exploded) = exploded.as_deref_mut() {
         exploded.0.extend(authority.solo.take_explosions());
+    }
+    if let Some(mod_notices) = mod_notices.as_deref_mut() {
+        mod_notices.set_epoch(authority.solo.epoch());
+        for batch in authority.solo.take_mod_notices() {
+            mod_notices.push_batch(batch);
+        }
     }
     let mut orders = Vec::new();
     let due_len = due.len();
@@ -3670,6 +4007,9 @@ fn advance(
                         sim::notice::Notice::Explosion(explosion) => {
                             authority.solo.explosion(seat, explosion)
                         }
+                        sim::notice::Notice::Mod(mod_notice) => {
+                            authority.solo.record_mod_notice(seat, mod_notice)
+                        }
                         notice => {
                             let text = crate::loot::words(&notice, ui.as_deref_mut());
                             authority.solo.notice(seat, &text);
@@ -3711,6 +4051,9 @@ fn advance(
                         sim::notice::Notice::Sound(sound) => authority.solo.sound(seat, sound),
                         sim::notice::Notice::Explosion(explosion) => {
                             authority.solo.explosion(seat, explosion)
+                        }
+                        sim::notice::Notice::Mod(mod_notice) => {
+                            authority.solo.record_mod_notice(seat, mod_notice)
                         }
                         _ => {}
                     }
@@ -4093,6 +4436,7 @@ fn write_session(
         stances: authority.world.stance_ids(),
         power_labels: authority.world.power_labels(),
         feat_labels: authority.world.feat_labels(),
+        mods: authority.world.saved_mods(),
     };
     for (name, bytes) in [("inputs.kjkr", recording), ("end.kjkv", save.encode())] {
         let path = folder.0.join(name);

@@ -70,6 +70,7 @@ fn phase2b_cell_ids_assign_reuse_save_and_migrate() {
         stances: world.stance_ids(),
         power_labels: level_c.power_labels(),
         feat_labels: level_c.feat_labels(),
+        mods: Vec::new(),
     };
     let decoded = Save::decode(&save.encode()).expect("decode save");
     assert_eq!(decoded.snapshot.next_cell, 3);

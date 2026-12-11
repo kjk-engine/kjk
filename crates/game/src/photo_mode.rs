@@ -399,6 +399,11 @@ impl PhotoMode {
         self.on.is_some()
     }
 
+    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.on.as_ref().is_some_and(|p| p.speed == Speed::Stopped)
+    }
+
     #[cfg(feature = "probes")]
     pub(crate) fn set_probe_on(&mut self, on: bool) {
         self.on = on.then(|| Photo {

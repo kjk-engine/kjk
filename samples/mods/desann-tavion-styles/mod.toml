@@ -1,0 +1,13 @@
+[mod]
+id = "desann-tavion-styles"
+name = "Desann and Tavion Styles"
+version = "0.1.0"
+game = "tsl"
+tier = 1
+engine_api = "0.1"
+description = "Adds the Desann (purple) and Tavion (cyan) single-blade lightsaber styles as three-tier melee feat lines with full animation, kata, special attack, and HUD parity."
+
+[capabilities]
+records = true
+styles = true
+ui = true

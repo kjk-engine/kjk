@@ -536,6 +536,7 @@ pub(crate) fn host_from_lobby(
                     status: &status,
                     lobby: Some(net),
                     profile: None,
+                    allow_client_mods: None,
                 },
             )
         });
@@ -770,9 +771,19 @@ fn finish(world: &mut World) {
             if let Some(mut mark) = world.get_resource_mut::<crate::console_view::WarpMark>() {
                 mark.0 = false;
             }
+            if let Some(mut view_rt) = world.get_resource_mut::<crate::view_mods::ViewModRuntime>()
+            {
+                view_rt.unmount();
+            }
+            if let Some(mut notices) =
+                world.get_resource_mut::<crate::view_mods::IncomingModNotices>()
+            {
+                notices.clear();
+            }
             info!(target: "session", "left the co-op lobby");
             let mut ui = world.resource_mut::<Ui>();
             let ui = &mut *ui;
+            ui.vm.bus.clear_all_mods();
             ui.vm.lobby = None;
             ui.stack.clear();
             ui.stack.open("main_menu", &ui.vm);
@@ -781,9 +792,19 @@ fn finish(world: &mut World) {
             if let Some(mut mark) = world.get_resource_mut::<crate::console_view::WarpMark>() {
                 mark.0 = false;
             }
+            if let Some(mut view_rt) = world.get_resource_mut::<crate::view_mods::ViewModRuntime>()
+            {
+                view_rt.unmount();
+            }
+            if let Some(mut notices) =
+                world.get_resource_mut::<crate::view_mods::IncomingModNotices>()
+            {
+                notices.clear();
+            }
             warn!(target: "session", %why, "the session did not start");
             let mut ui = world.resource_mut::<Ui>();
             let ui = &mut *ui;
+            ui.vm.bus.clear_all_mods();
             ui.vm.lobby = None;
             ui.stack.clear();
             ui.stack.open("main_menu", &ui.vm);
@@ -821,16 +842,9 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
     } = loaded;
     info!(target: "session", "installed");
     crate::sim_host::log_undeclared_globals(&sim.level);
-    // The screens read the session's campaign: a TSL save loaded from the
-    // menu, a TSL host joined, as a TSL new game does.
-    let module = sim.level.module();
     // What is played here, for the main menu, whoever's game it is.
-    if let Some(module) = module {
+    if let Some(module) = sim.level.module() {
         crate::menu_figure::note_played(&module.game, &module.name);
-    }
-    let campaign = module.and_then(|module| vfs::Game::from_key(&module.game));
-    if let Some(campaign) = campaign {
-        crate::runtime::set_campaign(&mut world.resource_mut::<Ui>(), campaign);
     }
     crate::scene::replace_camera(world, &scene);
     world.insert_resource(SceneContent(Box::new(scene)));

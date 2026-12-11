@@ -24,7 +24,8 @@
 //!   its sound (a stun's `VFX_DUR_STUN`) are the script effects' view's
 //!   (`script_fx`), as the state it stands for shows it.
 //! - Items used: medpacs, antidotes and stims KOTOR's `gui_inject`, repair
-//!   kits `gui_upgrade` (`castsound`). A shield its script applied
+//!   kits `gui_upgrade` (`castsound`), heard as the use lands: a medpac's
+//!   or a stim's as the injector reaches the thigh, with its healing. A shield its script applied
 //!   (`EffectForceShield`) sounds as its look (`script_fx`); one an item
 //!   put up with no script its visual effect's on sound, its loop while it
 //!   lasts, its off sound when it ends (red for the Sith and Mandalorian
@@ -174,6 +175,11 @@ struct Seen {
     force: ForceState,
     fp: i32,
     last_use: (u16, u64),
+    /// The use under way (`Pack::using`): its row and when it ends.
+    using: Option<(u16, u64)>,
+    /// When that use lands (`items::lands_at`), and the snapshot's time.
+    lands: Option<u64>,
+    at: u64,
     charging_from: Option<u64>,
     /// A grenade readied (`Pack::readied`).
     readied: bool,
@@ -183,25 +189,61 @@ struct Seen {
     grip_sounded: u64,
 }
 
+/// The latest Heal cast heard (sim ms), by anyone: the screen's Force
+/// vignette starts when the player's health rises close to it
+/// (`stim_fx::StimFx`).
+#[derive(Resource, Default, Debug)]
+pub(crate) struct HealsCast {
+    pub last: Option<u64>,
+    /// When each character last cast a Force power on itself (sim ms). That
+    /// is a toggled power started (Force Speed, Force Aura and its line,
+    /// Resist Force and its line, Fury, Force Sight), or one of these paid
+    /// for: Force Valor, Energy Resistance, or a power from its own menu that
+    /// only a script casts (Battle Meditation, the barriers, Breath Control,
+    /// Revitalize). The screen's Force vignette shows when the player casts
+    /// one (`stim_fx::StimFx`).
+    pub buffs: BTreeMap<SimId, u64>,
+}
+
+/// The characters that cast a Force power in the snapshots presented this
+/// frame, as `changes` heard each cast: the pad shakes as the player's own
+/// character casts (`pad::forced`). It holds only the latest frame's.
+#[derive(Resource, Default)]
+pub struct ForceCasts(pub Vec<SimId>);
+
 #[derive(Resource, Default)]
 struct Powers {
     seen: BTreeMap<SimId, Seen>,
+    /// A Heal cast heard this frame (sim ms), for `HealsCast`.
+    heal_cast: Option<u64>,
+    /// The powers cast on themselves heard this frame, for
+    /// `HealsCast::buffs`.
+    buffs: BTreeMap<SimId, u64>,
+    /// The characters that cast a Force power this frame, for `ForceCasts`.
+    casts: Vec<SimId>,
     /// Grenades in flight as last seen, and when.
     lobs: BTreeMap<SimId, Missile>,
     lobs_ms: u64,
     generation: u32,
+    /// The session's rule book (`sim_host::LiveRules`), so a use sounds as
+    /// the simulation lands it (`items::lands_at_with_rules`). `None` reads
+    /// the defaults.
+    rules: Option<std::sync::Arc<rules::RuleBook>>,
 }
 
 impl Plugin for PowerFxPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Powers>().add_systems(
-            PostUpdate,
-            sound
+        app.init_resource::<Powers>()
+            .init_resource::<HealsCast>()
+            .init_resource::<ForceCasts>()
+            .add_systems(
+                PostUpdate,
+                sound
                 // Only in a session (the menu waits without one).
                 .run_if(resource_exists::<crate::sim_host::PresentedSnapshot>)
                 .after(bevy::transform::TransformSystems::Propagate)
                 .before(FightDrawn),
-        );
+            );
     }
 }
 
@@ -209,7 +251,9 @@ fn sound(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
     mut powers: ResMut<Powers>,
-    (mut cues, mut loops): (ResMut<Cues>, ResMut<Loops>),
+    live: Option<Res<crate::sim_host::LiveRules>>,
+    (mut cues, mut loops, mut heals): (ResMut<Cues>, ResMut<Loops>, ResMut<HealsCast>),
+    mut casts: ResMut<ForceCasts>,
     tables: Option<Res<WeaponSounds>>,
 ) {
     let powers = &mut *powers;
@@ -218,16 +262,26 @@ fn sound(
             generation: swap.generation,
             ..Powers::default()
         };
+        heals.last = None;
+        heals.buffs.clear();
     }
+    powers.rules = live.map(|live| std::sync::Arc::clone(&live.0));
     for snapshot in &presented.1 {
         let channels: BTreeMap<SimId, Power> = snapshot
             .entities
             .iter()
             .filter_map(|e| Some((e.id, e.fighter.as_ref()?.force.channel?.power)))
             .collect();
-        let shapes = Shapes::of(swap.level.scripts().map(|library| &**library));
+        let library = swap.level.scripts().map(|library| &**library);
+        let shapes = Shapes::of(library);
         for entity in &snapshot.entities {
-            changes(powers, entity, (snapshot, shapes), &channels, &mut cues.0);
+            changes(
+                powers,
+                entity,
+                (snapshot, shapes, library),
+                &channels,
+                &mut cues.0,
+            );
         }
         grenades(
             powers,
@@ -236,6 +290,11 @@ fn sound(
             &mut cues.0,
         );
     }
+    if let Some(cast) = powers.heal_cast.take() {
+        heals.last = Some(cast);
+    }
+    heals.buffs.append(&mut powers.buffs);
+    casts.0 = std::mem::take(&mut powers.casts);
     let current = presented.0.current();
     for entity in &current.entities {
         if let Some(missile) = entity.missile.filter(|m| m.lob.is_some()) {
@@ -317,7 +376,7 @@ fn started(until: u64, before: u64, now: u64) -> bool {
 fn changes(
     powers: &mut Powers,
     entity: &EntityState,
-    (snapshot, shapes): (&Snapshot, &Shapes),
+    (snapshot, shapes, library): (&Snapshot, &Shapes, Option<&sim::script::Library>),
     channels: &BTreeMap<SimId, Power>,
     cues: &mut Vec<Cue>,
 ) {
@@ -331,6 +390,12 @@ fn changes(
         force,
         fp: f.fp,
         last_use: f.pack.last,
+        using: f.pack.using,
+        lands: sim::combat::items::lands_at_with_rules(
+            &f.pack,
+            powers.rules.as_deref().unwrap_or(&rules::DEFAULTS),
+        ),
+        at: now,
         charging_from: f.pack.charging_from,
         readied: f.pack.readied == sim::combat::items::Readied::On,
         shield: f.pack.shield.filter(|s| s.until > now).map(|s| s.row),
@@ -428,6 +493,36 @@ fn changes(
         .is_some_and(|(power, _)| power == Power::Heal);
     if f.fp < before.fp && pressed && healing && !cast {
         cues.push(on(entity, ja("heal.wav"), Channel::Item, ms));
+        cast = true;
+    }
+    // A Heal cast, for the screen's Force Heal effect (`HealsCast`): paid
+    // with a heal selected, as its hand goes out or its button is pressed.
+    // Taken whichever sound it made: a Heal puts its hand out, so the
+    // KOTOR cast above usually claims it first. Only the party's Heal can
+    // land on the player: an enemy healing itself is not taken.
+    if f.fp < before.fp && healing && (hand_new || pressed) && sim::party_member(entity) {
+        powers.heal_cast = Some(now);
+    }
+    // A power cast on itself, for the screen's Force vignette
+    // (`HealsCast::buffs`). A toggled power counts as it starts, or as it is
+    // cast again at another rank, but not as it is turned off. Force Valor,
+    // Energy Resistance and a power from its own menu that only a script
+    // casts count once paid for, as a Heal does. Mind Trick is left out,
+    // because it works on others.
+    let raised = |until: u64, before: u64| until > now && until > before;
+    let toggled = raised(force.speed_until, was.speed_until)
+        || raised(force.protect_until, was.protect_until)
+        || raised(force.absorb_until, was.absorb_until)
+        || raised(force.rage_until, was.rage_until)
+        || raised(force.sight_until, was.sight_until);
+    let row = f.last_command.force;
+    let blessing = match shapes.of_row(row) {
+        Some((power, _)) => matches!(power, Power::Valor | Power::Resist),
+        None => library.is_some_and(|library| library.offered(row) == sim::script::Menu::Friendly),
+    };
+    if toggled || (f.fp < before.fp && blessing && (hand_new || pressed)) {
+        powers.buffs.insert(entity.id, now);
+        cast = true;
     }
     // Hits on it: lightning, drain, protect.
     let fresh = f.next_event.wrapping_sub(before.next_event);
@@ -471,19 +566,32 @@ fn changes(
         if grenades::is_grenade(row) && !grenades::homing(row) {
             cues.push(on(entity, THROW.to_string(), Channel::Weapon, ms));
         }
-        match item_sound(seen.last_use.0) {
-            ItemSound::Cast(resref) => cues.push(on(entity, kotor(resref), Channel::Item, ms)),
-            ItemSound::Shield([on_sound, ..]) => {
-                cues.push(on(entity, kotor(on_sound), Channel::Item, ms));
-            }
-            ItemSound::None => {}
+        if let ItemSound::Shield([on_sound, ..]) = item_sound(seen.last_use.0) {
+            cues.push(on(entity, kotor(on_sound), Channel::Item, ms));
         }
+    }
+    // An injection or a repair kit sounds as it lands, not as it begins: a
+    // medpac's or a stim's as the hand drives the injector into the thigh
+    // (`sim::combat::items::impact_ms`), with its healing or its effect. A
+    // use broken off before then is not heard.
+    if let Some((row, until)) = before.using
+        && let Some(lands) = before.lands
+        && before.at < lands
+        && now >= lands
+        && f.alive()
+        && (seen.using == before.using || (seen.using.is_none() && until <= now))
+        && let ItemSound::Cast(resref) = item_sound(row)
+    {
+        cues.push(on(entity, kotor(resref), Channel::Item, ms));
     }
     if let Some(row) = before.shield
         && seen.shield.is_none()
         && let ItemSound::Shield([.., off]) = item_sound(row)
     {
         cues.push(on(entity, kotor(off), Channel::Item, ms));
+    }
+    if cast {
+        powers.casts.push(entity.id);
     }
     powers.seen.insert(entity.id, seen);
 }
@@ -550,4 +658,188 @@ fn grenades(
     }
     powers.lobs = flying;
     powers.lobs_ms = now;
+}
+
+/// Which Heal casts the screen's Force Heal effect hears (`HealsCast`),
+/// one case each, as (case, heard). A companion's Heal must be heard as
+/// the player's own is, because a party member's Heal also heals the
+/// player. The companion here is the arena's body under another id,
+/// casting the way its mind casts (`world::minds::cast_into`): the power
+/// button pressed with Heal's row chosen, its Force points paid. A Force
+/// point fall with another power chosen, and a press of Heal that is not
+/// paid, are not heard. Neither is an enemy's Heal, which heals only the
+/// enemy: the same body cast as an area's creature led by no one.
+#[cfg(feature = "probes")]
+pub(crate) fn heals_heard() -> Result<Vec<(&'static str, bool)>, String> {
+    use sim::combat::spells::FORCE_POWER_HEAL;
+    let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|error| error.to_string())?;
+    let first = world.snapshot();
+    let body = *first.body(sim::Seat(0)).ok_or("the arena has no body")?;
+    // The body as an area's creature, not a seat's player: led by the
+    // player's seat it is a companion, and led by no one an enemy.
+    let mut creature = body;
+    creature.id = SimId(body.id.0 + 1000);
+    creature.player = None;
+    creature.kind = sim::Kind::Object(sim::module::ObjectKind::Creature, 0);
+    let mut fighter = creature.fighter.ok_or("the arena's body is no fighter")?;
+    fighter.fp = 5000;
+    fighter.force.held = 0;
+    fighter.last_command = sim::Command::default();
+    // (case, row, Force points paid, a companion, heard)
+    let cases: [(&'static str, u16, i32, bool, bool); 4] = [
+        ("companion casts Heal", FORCE_POWER_HEAL, 1000, true, true),
+        ("companion pays for another power", 0, 1000, true, false),
+        (
+            "companion presses Heal, unpaid",
+            FORCE_POWER_HEAL,
+            0,
+            true,
+            false,
+        ),
+        (
+            "enemy casts Heal on itself",
+            FORCE_POWER_HEAL,
+            1000,
+            false,
+            false,
+        ),
+    ];
+    let shapes = Shapes::of(None);
+    let mut heard = Vec::new();
+    for (case, row, paid, party, _) in cases {
+        let mut powers = Powers::default();
+        let mut cues = Vec::new();
+        let channels = BTreeMap::new();
+        let mut snapshot = first.clone();
+        let mut fighter = fighter;
+        fighter.mind.leader = party.then_some(sim::Seat(0));
+        let mut before = creature;
+        before.fighter = Some(fighter);
+        snapshot.entities = vec![before];
+        changes(
+            &mut powers,
+            &before,
+            (&snapshot, shapes, None),
+            &channels,
+            &mut cues,
+        );
+        let mut after = before;
+        let mut cast = fighter;
+        cast.fp -= paid;
+        cast.force.held = buttons::FORCE_POWER;
+        cast.last_command.force = row;
+        cast.last_command.buttons |= buttons::FORCE_POWER;
+        after.fighter = Some(cast);
+        snapshot.time_ms += 50;
+        snapshot.entities = vec![after];
+        changes(
+            &mut powers,
+            &after,
+            (&snapshot, shapes, None),
+            &channels,
+            &mut cues,
+        );
+        heard.push((case, powers.heal_cast.is_some()));
+    }
+    let wanted: Vec<_> = cases
+        .iter()
+        .map(|(case, .., heard)| (*case, *heard))
+        .collect();
+    if heard == wanted {
+        Ok(heard)
+    } else {
+        Err(format!("heard {heard:?}, wanted {wanted:?}"))
+    }
+}
+
+/// Which casts the screen's Force Vignette hears as a Force power cast on
+/// oneself (`HealsCast::buffs`), one case each, as (case, heard). Force
+/// Speed started and Force Valor paid for are heard. Force Speed turned
+/// off, Drain Life paid for (it works on the one drained, though it heals
+/// the caster) and a Heal (heard as a Heal instead) are not.
+#[cfg(feature = "probes")]
+pub(crate) fn buffs_heard() -> Result<Vec<(&'static str, bool)>, String> {
+    use sim::combat::spells::{FORCE_POWER_DRAIN_LIFE, FORCE_POWER_FORCE_VALOR, FORCE_POWER_HEAL};
+    let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|error| error.to_string())?;
+    let first = world.snapshot();
+    let body = *first.body(sim::Seat(0)).ok_or("the arena has no body")?;
+    let mut fighter = body.fighter.ok_or("the arena's body is no fighter")?;
+    fighter.fp = 5000;
+    fighter.force.held = 0;
+    fighter.force.speed_until = 0;
+    fighter.last_command = sim::Command::default();
+    let now = first.time_ms + 50;
+    // (case, row, Force points paid, Force Speed's end before and after,
+    // heard)
+    type Case = (&'static str, u16, i32, (u64, u64), bool);
+    let cases: [Case; 5] = [
+        ("Force Speed started", 0, 0, (0, now + 5000), true),
+        ("Force Speed turned off", 0, 0, (now + 5000, 0), false),
+        (
+            "Force Valor paid for",
+            FORCE_POWER_FORCE_VALOR,
+            1000,
+            (0, 0),
+            true,
+        ),
+        (
+            "Drain Life paid for",
+            FORCE_POWER_DRAIN_LIFE,
+            1000,
+            (0, 0),
+            false,
+        ),
+        ("Heal paid for", FORCE_POWER_HEAL, 1000, (0, 0), false),
+    ];
+    let shapes = Shapes::of(None);
+    let mut heard = Vec::new();
+    for (case, row, paid, (speed_before, speed_after), _) in cases {
+        let mut powers = Powers::default();
+        let mut cues = Vec::new();
+        let channels = BTreeMap::new();
+        let mut snapshot = first.clone();
+        let mut before = body;
+        let mut was = fighter;
+        was.force.speed_until = speed_before;
+        before.fighter = Some(was);
+        snapshot.entities = vec![before];
+        changes(
+            &mut powers,
+            &before,
+            (&snapshot, shapes, None),
+            &channels,
+            &mut cues,
+        );
+        let mut after = before;
+        let mut cast = was;
+        cast.fp -= paid;
+        cast.force.speed_until = speed_after;
+        if row != 0 {
+            cast.force.held = buttons::FORCE_POWER;
+            cast.last_command.force = row;
+            cast.last_command.buttons |= buttons::FORCE_POWER;
+        }
+        after.fighter = Some(cast);
+        snapshot.time_ms = now;
+        snapshot.entities = vec![after];
+        changes(
+            &mut powers,
+            &after,
+            (&snapshot, shapes, None),
+            &channels,
+            &mut cues,
+        );
+        heard.push((case, powers.buffs.contains_key(&body.id)));
+    }
+    let wanted: Vec<_> = cases
+        .iter()
+        .map(|(case, .., heard)| (*case, *heard))
+        .collect();
+    if heard == wanted {
+        Ok(heard)
+    } else {
+        Err(format!("heard {heard:?}, wanted {wanted:?}"))
+    }
 }

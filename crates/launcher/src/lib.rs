@@ -18,9 +18,11 @@ pub mod anim_audit;
 mod cli_host;
 mod cli_join;
 pub mod cli_mod;
+pub mod cli_mod_pkg;
 pub mod cli_mod_wasm;
 mod cli_play;
 mod cli_profile;
+pub mod cli_save;
 mod commands_verb;
 mod headless_net;
 mod installs_report;
@@ -267,10 +269,15 @@ enum Command {
         #[arg(long, num_args = 2, value_names = ["GAME", "FOLDER"])]
         check: Option<Vec<String>>,
     },
-    /// Scaffold, validate, and parity-check Tier-1 mods. Opens no window.
+    /// Scaffold, validate, pack, sign, verify, and test mods. Opens no window.
     Mod {
         #[command(subcommand)]
         cmd: cli_mod::ModCommand,
+    },
+    /// Inspect and migrate `.kjkv` save files. Opens no window.
+    Save {
+        #[command(subcommand)]
+        cmd: cli_save::SaveCommand,
     },
     /// Inspect and verify mod profiles and install purity. Opens no window.
     Profile {
@@ -526,7 +533,7 @@ enum Command {
     },
     /// Play: a KOTOR character on a stage, moving as a JA player,
     /// with JA's third-person camera. Mouse to look, WASD to move, space to
-    /// jump, C or Ctrl to crouch (while running: roll), Shift to walk, E to
+    /// jump, C to crouch (while running: roll), Shift to walk, E to
     /// use (open a door), the left button to attack, the right one for the
     /// weapon's other mode (a blaster's feat special), ] and [ to pick the
     /// hand, L to cycle the saber style, 1 to 9 and 0 to use the ten slots of the
@@ -976,7 +983,10 @@ pub fn run() -> ExitCode {
         } {
             Ok(loaded) => {
                 if let Some(clip) = loaded.models.first().and_then(|model| model.clip.as_ref()) {
-                    eprintln!("clip {} is {:.2} s long", clip.name, clip.length);
+                    eprintln!(
+                        "clip {} is {:.2} s long, its events {:?}",
+                        clip.name, clip.length, clip.events
+                    );
                 }
                 play(
                     cmds.as_deref().unwrap_or(""),
@@ -1047,6 +1057,7 @@ pub fn run() -> ExitCode {
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
         Some(Command::Mod { cmd }) => cli_mod::run(cmd),
+        Some(Command::Save { cmd }) => cli_save::run(cmd),
         Some(Command::Profile { cmd }) => cli_profile::run(cmd),
         Some(Command::Modules { game, module }) => {
             modules::run(&discover(), &game, module.as_deref())

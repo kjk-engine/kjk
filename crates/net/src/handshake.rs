@@ -60,7 +60,7 @@
 //! with `Refusal::Timeout` after `GIVE_UP_US`.
 
 use crate::wire::{COOKIE_LEN, Handshake, PROOF_LEN, PROTOCOL_VERSION, WireError, peek_prefix};
-pub use crate::wire::{Credentials, GameFingerprint, Refusal};
+pub use crate::wire::{ClientModsSummary, Credentials, GameFingerprint, Refusal};
 use crate::{MAX_DATAGRAM, NetTime, Peer};
 use std::net::{IpAddr, SocketAddr};
 

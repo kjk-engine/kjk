@@ -183,6 +183,10 @@ stages! {
     StoryFreeShutIn => ("story.free_shut_in", ScriptAndStory, true),
     /// `bars::settle`.
     StoryBars => ("story.bars", ScriptAndStory, true),
+    /// `mod_events`: lossless bounded-wave authority-only `ModEventBus` dispatch (PR 4.5).
+    ModEvents => ("story.mod_events", ScriptAndStory, true),
+    /// `mod_mirror`: deterministic authority-to-`all_peers` component mirroring.
+    ModMirror => ("story.mod_mirror", ScriptAndStory, true),
 }
 
 impl Stage {

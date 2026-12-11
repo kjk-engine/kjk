@@ -953,6 +953,7 @@ fn held(name: &str, restype: ResType, bytes: Arc<[u8]>) -> Location {
         offset: 0,
         size: bytes.len() as u64,
         held: Some(bytes),
+        kjkm: None,
     }
 }
 

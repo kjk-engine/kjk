@@ -75,6 +75,7 @@ use fmt_odyssey::ResType;
 use kjk_game::play_view::{LineShots, ShotKind};
 use kjk_game::viewer::{self, ResolverSource};
 use serde_json::{Value, json};
+use sim::combat::gesture::lying;
 use sim::combat::idle::Acting;
 use sim::module::ObjectData;
 use sim::script::Library;
@@ -127,8 +128,6 @@ const INSIDE_M: f32 = 0.3;
 const LOOKED_AT_M: [f32; 2] = [1.6, 1.0];
 /// The screen's width to its height.
 const ASPECT: f32 = 16.0 / 9.0;
-/// `ANIMATION_LOOPING_*` poses a body lies in: dead, dead3, sleep, prone.
-const LYING: [u16; 4] = [26, 30, 22, 23];
 /// How far (m) from a line's speaker bodies' weapons are checked.
 const WEAPONS_NEAR_M: f32 = 15.0;
 /// How long past a scene its bodies are watched (ms): a body stopped by its
@@ -1221,7 +1220,7 @@ impl Checker<'_> {
                 self.judged_end("a living body is off the floor", &last, who.clone());
             }
             if fighter.alive()
-                && let Some(acting) = fighter.acting.filter(|a| a.ms == u32::MAX && !LYING.contains(&a.animation))
+                && let Some(acting) = fighter.acting.filter(|a| a.ms == u32::MAX && !lying(a.animation))
             {
                 let name = self.assets.animation_name(acting.animation);
                 self.note(21, format!("a looping clip goes on past the scene: {name}"), &last, who.clone());
@@ -1386,7 +1385,7 @@ impl Checker<'_> {
             self.fail(6, "the dead rose", &at, self.name(id));
         }
         match fighter.acting.filter(|a| a.playing(now)) {
-            Some(acting) if LYING.contains(&acting.animation) && acting.ms == u32::MAX => {
+            Some(acting) if lying(acting.animation) && acting.ms == u32::MAX => {
                 self.watch.lying.insert(id, (acting.animation, soles(entity)));
             }
             Some(_) => {}

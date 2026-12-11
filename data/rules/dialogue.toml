@@ -108,6 +108,11 @@ sequence. The conversation's name decides where in the sequence it starts.
 Angle 1 is a close-up of the speaker. Angle 2 is a shot over the listener's
 shoulder. Angle 3 is a wide shot of both. A speaker turns its head toward the
 listener. It turns its body only as far as its head cannot turn.
+
+Only some characters can turn their heads: the player, the party and a few
+named characters. Their row in `appearance.2da` sets `headtrack` to 1. Every
+other character keeps its head still and turns its whole body to face the
+listener.
 """
 
 [cameras.default_angles]

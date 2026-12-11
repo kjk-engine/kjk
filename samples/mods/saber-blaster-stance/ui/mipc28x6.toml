@@ -1,0 +1,15 @@
+override = "mipc28x6"
+
+[[control]]
+tag = "LBL_WEAVE_STATUS"
+kind = "label"
+left = 610
+top = 510
+width = 176
+height = 24
+font = "font.small"
+align = "centre middle"
+text_color = "color.tsl-layout.hilight"
+bind_text = "mod:saber-blaster-stance:weave_label"
+bind_visible = "mod:saber-blaster-stance:weave_active"
+bind_color = "mod:saber-blaster-stance:weave_color"

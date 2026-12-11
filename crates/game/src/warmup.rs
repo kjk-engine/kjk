@@ -53,6 +53,7 @@ use bevy::shader::ShaderCacheError;
 
 use crate::glow_shell::GlowMaterial;
 use crate::grass::{GrassMaterial, GrassParams};
+use crate::heat_haze::HeatHazeMaterial;
 use crate::material::{OdysseyMaterial, Surface, WarmupSpec};
 use crate::scene_fx::RefractionMaterial;
 use crate::ui_material::{UiMaterial, UiParams};
@@ -338,6 +339,7 @@ pub(crate) struct WarmMaterials<'w> {
     grass: ResMut<'w, Assets<GrassMaterial>>,
     glow: ResMut<'w, Assets<GlowMaterial>>,
     capsule: ResMut<'w, Assets<crate::saber_capsule::CapsuleMaterial>>,
+    heat_haze: Option<ResMut<'w, Assets<HeatHazeMaterial>>>,
     /// None in a run without the game's screens (`kjk view`, `kjk module`).
     ui: Option<ResMut<'w, Assets<UiMaterial>>>,
 }
@@ -494,6 +496,7 @@ fn spawn_pair_stand_ins(
     let mut glow_templates: Option<Vec<GlowMaterial>> = None;
     let mut glow_cache: HashMap<usize, Handle<GlowMaterial>> = HashMap::new();
     let mut refraction_handle: Option<Handle<RefractionMaterial>> = None;
+    let mut heat_haze_handle: Option<Handle<HeatHazeMaterial>> = None;
     let mut grass_cache: HashMap<bool, Handle<GrassMaterial>> = HashMap::new();
 
     for pair in pairs {
@@ -530,6 +533,18 @@ fn spawn_pair_stand_ins(
                 };
                 let handle = refraction_handle
                     .get_or_insert_with(|| materials.refraction.add(RefractionMaterial::default()))
+                    .clone();
+                spawned.push(spawn_one_stand_in(commands, &sample, handle));
+            }
+            ["heat_haze", topo, skinned, attrs] => {
+                let (Some(hazes), Some(sample)) = (
+                    materials.heat_haze.as_mut(),
+                    get_shape(topo, skinned, attrs),
+                ) else {
+                    continue;
+                };
+                let handle = heat_haze_handle
+                    .get_or_insert_with(|| hazes.add(HeatHazeMaterial::new(None)))
                     .clone();
                 spawned.push(spawn_one_stand_in(commands, &sample, handle));
             }
@@ -666,6 +681,9 @@ fn collect_pairs<'a>(
             out.push(pair);
         }
     };
+    let mut has_skinned = false;
+    let lighten_glow = Surface::ALL.iter().position(|&s| s == Surface::Lighten);
+    const RIGID_CHARACTER_SHAPE: &str = "triangles rigid position,normal,uv0,uv1,colour";
     for (mesh, mat_handle, skin, layers) in odyssey {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {
             continue;
@@ -688,6 +706,48 @@ fn collect_pairs<'a>(
                 &shape,
             ));
         }
+        // Combat effects on characters (corpse/stealth alpha fade, Force/shield
+        // glow shells, saber/blaster body marks, and Force-wave heat haze)
+        // otherwise compile their first pipeline mid-fight.
+        if skin.is_some() {
+            has_skinned = true;
+            if matches!(
+                canonical_surface(spec.surface),
+                Surface::Opaque | Surface::OpaqueAlpha
+            ) && !spec.motion_only
+                && !spec.particles
+                && !spec.water
+                && !spec.plain_unlit
+            {
+                let fade = WarmupSpec {
+                    surface: Surface::Blend,
+                    cut: false,
+                    alpha_test: false,
+                    room_unlit: false,
+                    has_lightmap: false,
+                    has_dir_lightmap: false,
+                    ..spec
+                };
+                push(format_odyssey_pair(fade, &shape));
+                push(format_odyssey_pair(fade, RIGID_CHARACTER_SHAPE));
+            }
+            if let Some(index) = lighten_glow {
+                push(format!("glow {index} {shape}"));
+            }
+        }
+    }
+    if has_skinned {
+        if let Some(index) = lighten_glow {
+            push(format!("glow {index} {RIGID_CHARACTER_SHAPE}"));
+        }
+        for surface in [Surface::Blend, Surface::AddOne] {
+            if let Some(index) = Surface::ALL.iter().position(|&s| s == surface) {
+                push(format!(
+                    "glow {index} triangles skinned position,normal,uv0,joints,weights"
+                ));
+            }
+        }
+        push(format!("heat_haze {RIGID_CHARACTER_SHAPE}"));
     }
     for (mesh, mat_handle, skin, layers) in glow {
         if layers.is_some_and(|layers| !layers.intersects(&scene)) {

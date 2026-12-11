@@ -362,9 +362,12 @@ const SAMPLE_TICKS: usize = 25;
 fn credentials(name: &str) -> Credentials {
     Credentials {
         build: "session-probe".to_string(),
+        rules_edition: 0,
+        sync_capable: false,
         games: Vec::new(),
         name: name.to_string(),
         reconnect: None,
+        client_mods: crate::wire::ClientModsSummary::default(),
     }
 }
 
@@ -811,6 +814,17 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                         ms(now)
                     ));
                 }
+                ServerEvent::ModNoticesDropped {
+                    peer,
+                    seat,
+                    dropped,
+                } => {
+                    events.push(format!(
+                        "{:.0} ms: dropped {dropped} mod notices for seat {} ({peer})",
+                        ms(now),
+                        seat.0
+                    ));
+                }
                 // This harness has no lobby, so its host never moves seat.
                 ServerEvent::Loaded { .. }
                 | ServerEvent::Asked { .. }
@@ -818,6 +832,7 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 | ServerEvent::LobbyLeft { .. }
                 | ServerEvent::LobbyChoose { .. }
                 | ServerEvent::LobbyReady { .. }
+                | ServerEvent::LobbyClientMods { .. }
                 | ServerEvent::Moved { .. } => {}
             }
         }
@@ -1372,6 +1387,7 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
             token: 99,
             stances: true,
             collision: 0,
+            allow_client_mods: true,
         }),
         Message::Level(LevelRequest::Stage(Level::arena().id())),
         Message::Snapshot(&payloads[0]),

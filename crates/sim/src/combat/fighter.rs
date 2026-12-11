@@ -8,6 +8,7 @@
 use crate::combat::ai::Mind;
 use crate::combat::effects::Effects;
 use crate::combat::force::ForceState;
+use crate::combat::gesture::Gesture;
 use crate::combat::grab::Grapple;
 use crate::combat::idle::{Acting, Rest};
 use crate::combat::items::Pack;
@@ -533,6 +534,9 @@ pub struct Fighter {
     pub rest: Rest,
     /// What a script has it play (`combat::idle::Acting`).
     pub acting: Option<Acting>,
+    /// The conversation line's gesture it plays in `acting`, and what it
+    /// goes back to when the gesture ends (`combat::gesture`).
+    pub gesture: Option<Gesture>,
     /// Down, if it is (`Life::Downed`, I30 P11): since when, and who
     /// revives it.
     pub fallen: Option<Fallen>,
@@ -761,6 +765,7 @@ impl Fighter {
             grace: [None; grace::HELD],
             rest: Rest::default(),
             acting: None,
+            gesture: None,
             fallen: None,
             covert: Covert::default(),
             sheath: Sheath::Fight,
@@ -1018,6 +1023,7 @@ impl Fighter {
         out.u8(u8::from(self.hidden));
         out.u8(u8::from(self.shield_breaker));
         self.unarmed.encode(out);
+        Gesture::encode_on(self.gesture.as_ref(), out);
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Fighter, DecodeError> {
@@ -1147,6 +1153,12 @@ impl Fighter {
         } else {
             Unarmed::default()
         };
+        // Older snapshots: no gesture told from the script's animation.
+        let gesture = if input.since(crate::since::snapshot::FIX_SEATED_LYING_SCENES) {
+            Gesture::decode_on(input)?
+        } else {
+            None
+        };
         Ok(Fighter {
             hp,
             fp,
@@ -1181,6 +1193,7 @@ impl Fighter {
             grace,
             rest,
             acting,
+            gesture,
             fallen,
             covert,
             sheath,

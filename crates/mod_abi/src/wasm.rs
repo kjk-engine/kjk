@@ -15,7 +15,12 @@
 //!
 //! What each hook receives and fills in:
 //! - `kjk_on_damage`: the input is a `DamageCtx` followed by the target's
-//!   running effects as `LastingView`s. The output is a `DamageMod`.
+//!   running effects as `LastingView`s and any read-only component rows packed
+//!   as `CompHeader` records. The output begins with a `DamageMod`. After
+//!   `DamageMod`, an ABI v4 guest may write either a `NOTICE_TRAILER_MAGIC`
+//!   notice block directly (when writing no component updates), or a `u32`
+//!   component write count (`0..=16`) followed by `CompWriteHeader` records
+//!   and an optional trailing `NOTICE_TRAILER_MAGIC` notice block.
 //! - `kjk_tick`: the input is a `StatusStep`, which names the step and the
 //!   number of entries `count`. The output is `count` `StatusEntry`s
 //!   followed by `count` `StatDelta`s, all zero. One call covers at most
@@ -24,7 +29,16 @@
 //!   call's values for a Rust mod.
 //! - `kjk_apply`: the input is a `CastCtx`. The output is an `EffectCmds`.
 //! - `kjk_score`: the input is an `AiView`. The output is a `TacticBids`.
-//! - `kjk_eval_move`: the input is a `MoveActor`. The output is a `MoveMod`.
+//! - `kjk_eval_move`: the input is a `MoveActor` (plus optional component
+//!   rows). The output is a `MoveMod`.
+//! - `kjk_on_action`: the input is an `ActionCtx` followed by `payload_len`
+//!   payload bytes. The output is an `EffectCmds` followed on ABI v4 by an
+//!   optional `NOTICE_TRAILER_MAGIC` notice block. Returning more than
+//!   `MOST_EFFECT_CMDS` commands faults with `BadOutput` and applies nothing.
+//! - `kjk_component_tick`: the input is a `ComponentStep`. The output is
+//!   `count` `ComponentRowHeader` + padded row slots followed by `count`
+//!   `StatDelta`s, plus `NOTICE_TRAILER_RESERVE` (640 bytes) reserved at the
+//!   end of every batch for an ABI v4 `NOTICE_TRAILER_MAGIC` notice block.
 //!
 //! The output starts at the first multiple of 8 bytes after the end of the
 //! input.
@@ -48,10 +62,255 @@ pub const IMPORT_SIN_COS: &str = "sin_cos";
 /// result is 0, as `sin_cos_deg` treats such an angle as 0.
 pub const IMPORT_ATAN2_DEG: &str = "atan2_deg";
 
-/// The current mod ABI version (Phase 2B.3: adds `kjk_component_tick`,
-/// `DamageCtx::spell`/`lasting_count`/`comp_count`, and component buffers).
-/// Every WASM mod must export `EXPORT_ABI_VERSION` returning this exact number.
-pub const ABI_VERSION: u32 = 3;
+/// Legacy Phase 2B.3 sim ABI version accepted for backwards compatibility.
+pub const ABI_VERSION_V3: u32 = 3;
+
+/// Phase 3 sim ABI version (discrete `ModNotice` trailers), accepted for backwards compatibility.
+pub const ABI_VERSION_V4: u32 = 4;
+
+/// Phase 3.5 / PR 4.1 sim ABI version (`kjk_move_tick`), accepted for backwards compatibility.
+pub const ABI_VERSION_V5: u32 = 5;
+
+/// Current sim mod ABI version (PR 4.5): adds `kjk_on_save_upgrade`,
+/// `kjk_service_call`, `kjk_on_event`, `service_io_buffer`, pure `record_get`,
+/// and cold-only `ColdCx` host imports.
+/// The host accepts `ABI_VERSION_V3` (3), `ABI_VERSION_V4` (4),
+/// `ABI_VERSION_V5` (5), and `ABI_VERSION` (6).
+pub const ABI_VERSION: u32 = 6;
+
+/// Pure import (available in both hot and cold hooks): read an immutable
+/// custom record pack entry by 64-bit `TagId` + key string.
+pub const IMPORT_RECORD_GET: &str = "record_get";
+/// Cold-only host import: synchronous read-only cross-mod service RPC.
+pub const IMPORT_SERVICE_CALL: &str = "service_call";
+/// Cold-only host import: check whether a service interface is provided.
+pub const IMPORT_SERVICE_HAS: &str = "service_has";
+/// Cold-only host import: read a key from this mod's `ModKvStore`.
+pub const IMPORT_KV_GET: &str = "kv_get";
+/// Cold-only host import: write a key into this mod's `ModKvStore`.
+pub const IMPORT_KV_SET: &str = "kv_set";
+/// Cold-only host import: remove a key from this mod's `ModKvStore`.
+pub const IMPORT_KV_REMOVE: &str = "kv_remove";
+/// Cold-only host import: read an entity component row owned by this mod.
+pub const IMPORT_COMP_GET: &str = "comp_get";
+/// Cold-only host import: write an entity component row owned by this mod.
+pub const IMPORT_COMP_SET: &str = "comp_set";
+/// Cold-only host import: remove an entity component row owned by this mod.
+pub const IMPORT_COMP_REMOVE: &str = "comp_remove";
+/// Cold-only host import: emit an event onto `ModEventBus`.
+pub const IMPORT_EVENT_EMIT: &str = "event_emit";
+/// Cold-only host import: draw a deterministic `u32` from this mod's isolated RNG.
+pub const IMPORT_RNG_U32: &str = "rng_u32";
+
+/// Maximum synchronous RPC call nesting depth (`active_mods: [u32; 4]`).
+pub const MAX_RPC_DEPTH: usize = 4;
+/// Maximum fuel granted to one synchronous `kjk_service_call` invocation.
+pub const RPC_CALL_FUEL_CAP: u64 = 250_000;
+/// Minimum fuel reserved for the caller when invoking `service_call`.
+pub const RPC_CALLER_FUEL_RESERVE: u64 = 2_000;
+/// Maximum post-init memory image size (128 KiB) for a service RPC provider.
+pub const MAX_PROVIDER_IMAGE_BYTES: usize = 131_072;
+/// Maximum event dispatch waves per tick before deferring overflow to the next tick.
+pub const MAX_EVENT_WAVES: usize = 4;
+/// Maximum events processed in a single wave.
+pub const MAX_EVENTS_PER_WAVE: usize = 256;
+
+/// RPC status codes returned by `service_call` / `ServiceRespHeader::status`.
+pub const RPC_OK: i32 = 0;
+pub const RPC_ERR_UNKNOWN_SERVICE: i32 = -1;
+pub const RPC_ERR_UNKNOWN_METHOD: i32 = -2;
+pub const RPC_ERR_DEPTH_LIMIT: i32 = -3;
+pub const RPC_ERR_CYCLE: i32 = -4;
+pub const RPC_ERR_PROVIDER_FAULT: i32 = -5;
+pub const RPC_ERR_INVALID_BUFFER: i32 = -6;
+pub const RPC_ERR_READ_ONLY: i32 = -7;
+pub const RPC_ERR_OUT_OF_FUEL: i32 = -8;
+
+/// Maximum payload bytes for a single `ModNotice`.
+pub const MAX_MOD_NOTICE_PAYLOAD: usize = 256;
+/// Maximum notices a single mod may emit in one tick.
+pub const MAX_MOD_NOTICES_PER_MOD_TICK: usize = 8;
+/// Maximum total payload bytes a single mod may emit in one tick.
+pub const MAX_MOD_NOTICE_BYTES_PER_MOD_TICK: usize = 512;
+/// Maximum notices any single seat may receive across all mods in one tick.
+pub const MAX_MOD_NOTICES_PER_SEAT_TICK: usize = 16;
+/// Maximum total payload bytes any single seat may receive across all mods in one tick.
+pub const MAX_MOD_NOTICE_BYTES_PER_SEAT_TICK: usize = 1024;
+/// Seat sentinel in `ModNoticeHeader::seat` meaning broadcast to all seats.
+pub const NOTICE_SEAT_BROADCAST: u8 = 0xFF;
+/// 4-byte magic prefix (`"NOTC"`) marking an ABI v4 trailing notice block.
+pub const NOTICE_TRAILER_MAGIC: u32 = 0x4E4F_5443;
+
+/// Header for one trailing mod notice record in an ABI v4 hook output buffer,
+/// followed by `align4(len)` payload bytes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModNoticeHeader {
+    /// Target seat (`0..MAX_SEATS`), or `NOTICE_SEAT_BROADCAST` (`0xFF`) for all seats.
+    pub seat: u8,
+    pub pad0: u8,
+    /// Mod-defined event tag.
+    pub tag: u16,
+    /// Payload byte length (`<= MAX_MOD_NOTICE_PAYLOAD`).
+    pub len: u16,
+    pub pad1: u16,
+}
+
+/// Writes an ABI v4 trailing notice block into `buf` (`magic`, `count`, then
+/// `(ModNoticeHeader, payload, zero-pad)` entries). Returns bytes written.
+pub fn write_notice_trailer(buf: &mut [u8], notices: &[(u8, u16, &[u8])]) -> usize {
+    if notices.is_empty() || buf.len() < 8 {
+        return 0;
+    }
+    let mut pos = 8usize;
+    let mut count = 0u32;
+    for &(seat, tag, payload) in notices {
+        if payload.len() > MAX_MOD_NOTICE_PAYLOAD {
+            continue;
+        }
+        let aligned = align4(payload.len());
+        if pos + 8 + aligned > buf.len() {
+            break;
+        }
+        buf[pos] = seat;
+        buf[pos + 1] = 0;
+        buf[pos + 2..pos + 4].copy_from_slice(&tag.to_le_bytes());
+        buf[pos + 4..pos + 6].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+        buf[pos + 6..pos + 8].copy_from_slice(&0u16.to_le_bytes());
+        pos += 8;
+        buf[pos..pos + payload.len()].copy_from_slice(payload);
+        for b in &mut buf[pos + payload.len()..pos + aligned] {
+            *b = 0;
+        }
+        pos += aligned;
+        count += 1;
+    }
+    if count == 0 {
+        return 0;
+    }
+    buf[0..4].copy_from_slice(&NOTICE_TRAILER_MAGIC.to_le_bytes());
+    buf[4..8].copy_from_slice(&count.to_le_bytes());
+    pos
+}
+
+/// Parses an ABI v4 trailing notice block starting at `buf`, calling `visit`
+/// with `(seat, tag, payload)` for each valid record. Does nothing if `buf`
+/// does not begin with `NOTICE_TRAILER_MAGIC`.
+pub fn parse_notice_trailer<'a>(buf: &'a [u8], mut visit: impl FnMut(u8, u16, &'a [u8])) {
+    if buf.len() < 8 {
+        return;
+    }
+    let magic = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    if magic != NOTICE_TRAILER_MAGIC {
+        return;
+    }
+    let count = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+    let mut pos = 8usize;
+    for _ in 0..count.min(MAX_MOD_NOTICES_PER_MOD_TICK) {
+        if pos + 8 > buf.len() {
+            break;
+        }
+        let seat = buf[pos];
+        let tag = u16::from_le_bytes([buf[pos + 2], buf[pos + 3]]);
+        let len = usize::from(u16::from_le_bytes([buf[pos + 4], buf[pos + 5]]));
+        pos += 8;
+        if len > MAX_MOD_NOTICE_PAYLOAD || pos + len > buf.len() {
+            break;
+        }
+        visit(seat, tag, &buf[pos..pos + len]);
+        pos += align4(len);
+    }
+}
+
+/// Incremental, zero-allocation ABI v4+ notice trailer builder over a caller's
+/// output trailer slice. Writes `NOTICE_TRAILER_MAGIC` and the count header
+/// automatically on `finish()` or `Drop` when at least one notice was pushed.
+pub struct NoticeWriter<'a> {
+    buf: &'a mut [u8],
+    pos: usize,
+    count: u32,
+    committed: bool,
+}
+
+impl<'a> NoticeWriter<'a> {
+    #[inline(always)]
+    pub fn new(buf: &'a mut [u8]) -> Self {
+        Self {
+            buf,
+            pos: 8,
+            count: 0,
+            committed: false,
+        }
+    }
+
+    /// Appends one discrete notice for `seat` (`NOTICE_SEAT_BROADCAST` for all peers).
+    #[inline]
+    pub fn push(&mut self, seat: u8, tag: u16, payload: &[u8]) -> bool {
+        if payload.len() > MAX_MOD_NOTICE_PAYLOAD
+            || self.count as usize >= MAX_MOD_NOTICES_PER_MOD_TICK
+            || self.buf.len() < 8
+        {
+            return false;
+        }
+        let aligned = align4(payload.len());
+        if self.pos + 8 + aligned > self.buf.len() {
+            return false;
+        }
+        let p = self.pos;
+        self.buf[p] = seat;
+        self.buf[p + 1] = 0;
+        self.buf[p + 2..p + 4].copy_from_slice(&tag.to_le_bytes());
+        self.buf[p + 4..p + 6].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+        self.buf[p + 6..p + 8].copy_from_slice(&0u16.to_le_bytes());
+        let data = p + 8;
+        self.buf[data..data + payload.len()].copy_from_slice(payload);
+        for b in &mut self.buf[data + payload.len()..data + aligned] {
+            *b = 0;
+        }
+        self.pos = data + aligned;
+        self.count += 1;
+        true
+    }
+
+    /// Appends a broadcast notice (`NOTICE_SEAT_BROADCAST`).
+    #[inline(always)]
+    pub fn broadcast(&mut self, tag: u16, payload: &[u8]) -> bool {
+        self.push(NOTICE_SEAT_BROADCAST, tag, payload)
+    }
+
+    /// Number of notices pushed so far.
+    #[inline(always)]
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    #[inline]
+    fn commit(&mut self) {
+        if !self.committed && self.count > 0 && self.buf.len() >= 8 {
+            self.buf[0..4].copy_from_slice(&NOTICE_TRAILER_MAGIC.to_le_bytes());
+            self.buf[4..8].copy_from_slice(&self.count.to_le_bytes());
+            self.committed = true;
+        }
+    }
+
+    /// Finalizes the trailer header and returns total bytes written (`0` if empty).
+    #[inline]
+    pub fn finish(mut self) -> usize {
+        if self.count == 0 {
+            self.committed = true;
+            return 0;
+        }
+        self.commit();
+        self.pos
+    }
+}
+
+impl Drop for NoticeWriter<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.commit();
+    }
+}
 
 /// The exported memory.
 pub const EXPORT_MEMORY: &str = "memory";
@@ -90,10 +349,95 @@ pub const EXPORT_ACTION: &str = "kjk_on_action";
 /// The component tick hook's function.
 pub const EXPORT_COMPONENT_TICK: &str = "kjk_component_tick";
 
+/// The predicted per-tick motion hook's function.
+pub const EXPORT_MOVE_TICK: &str = "kjk_move_tick";
+
+/// Authority-only save schema upgrade hook (`SaveUpgradeCtx` 48 B, ABI v6).
+pub const EXPORT_SAVE_UPGRADE: &str = "kjk_on_save_upgrade";
+
+/// Synchronous read-only cross-mod service RPC export (`ServiceCallCtx` 64 B, ABI v6).
+pub const EXPORT_SERVICE_CALL: &str = "kjk_service_call";
+
+/// Authority-only `ModEventBus` subscriber export (`EventCtx` 48 B, ABI v6).
+pub const EXPORT_ON_EVENT: &str = "kjk_on_event";
+
+/// Dedicated service RPC I/O buffer export returning `*mut u8` of `SERVICE_IO_BYTES` (8,320 B, ABI v6).
+pub const EXPORT_SERVICE_IO: &str = "service_io_buffer";
+
 /// The size of a mod's I/O buffer in bytes. A call of the enemy tactic hook
 /// takes 1,116 bytes, and a call of the status hook with
 /// `MOST_STATUS_ENTRIES` entries takes 4,096 bytes.
 pub const IO_BYTES: usize = 4096;
+
+/// Size of the ABI v6 service RPC I/O buffer (`64 B ServiceCallCtx + 4,096 B
+/// request payload + 64 B ServiceRespHeader + 4,096 B response payload`).
+pub const SERVICE_IO_BYTES: usize = 8_320;
+/// Maximum request or response payload bytes for one `kjk_service_call`.
+pub const MAX_SERVICE_PAYLOAD_BYTES: usize = 4_096;
+
+/// Input header for `kjk_on_save_upgrade` (48 bytes, 8-byte aligned, ABI v6).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SaveUpgradeCtx {
+    pub from_schema: u32,
+    pub to_schema: u32,
+    pub world_seed: u64,
+    pub entity_count: u32,
+    pub flags: u32,
+    pub reserved: [u64; 3],
+}
+
+/// Input header for `kjk_service_call` (64 bytes, 8-byte aligned, ABI v6).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ServiceCallCtx {
+    pub caller_mod_index: u32,
+    pub method_id: u32,
+    pub req_len: u32,
+    pub flags: u32,
+    pub now_ms: u64,
+    pub tick: u64,
+    pub interface_hash: [u8; 8],
+    pub reserved: [u64; 3],
+}
+
+/// Output header for `kjk_service_call` (64 bytes, 8-byte aligned, ABI v6).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ServiceRespHeader {
+    pub status: i32,
+    pub resp_len: u32,
+    pub reserved: [u64; 7],
+}
+
+/// Input header for `kjk_on_event` (48 bytes, 8-byte aligned, ABI v6).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EventCtx {
+    pub now_ms: u64,
+    pub tick: u64,
+    pub emitter_mod_index: u32,
+    pub sequence: u32,
+    pub topic_len: u16,
+    pub payload_len: u16,
+    pub wave: u16,
+    pub flags: u16,
+    pub reserved: [u64; 2],
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<SaveUpgradeCtx>() == 48);
+    assert!(core::mem::size_of::<ServiceCallCtx>() == 64);
+    assert!(core::mem::size_of::<ServiceRespHeader>() == 64);
+    assert!(core::mem::size_of::<EventCtx>() == 48);
+    assert!(
+        core::mem::size_of::<ServiceCallCtx>()
+            + MAX_SERVICE_PAYLOAD_BYTES
+            + core::mem::size_of::<ServiceRespHeader>()
+            + MAX_SERVICE_PAYLOAD_BYTES
+            == SERVICE_IO_BYTES
+    );
+};
 
 /// The input of one call of the status hook `kjk_tick`. The step is `dt_ms`
 /// long and ends at `now_ms`. `count` is the number of entries in the
@@ -150,12 +494,19 @@ pub const fn align4(n: usize) -> usize {
     n.div_ceil(4) * 4
 }
 
+/// Bytes reserved at the end of a `kjk_component_tick` output buffer so an ABI v4
+/// guest can append a full per-mod-tick notice trailer even on a full batch.
+/// Eight bytes for the trailer header, 64 bytes for up to 8 notice headers, and
+/// 512 bytes for payloads total 584 bytes, rounded up to 640 bytes.
+pub const NOTICE_TRAILER_RESERVE: usize = 640;
+
 /// Maximum number of rows that fit in one `kjk_component_tick` call for a
-/// component with padded `stride` bytes per row.
+/// component with padded `stride` bytes per row, leaving `NOTICE_TRAILER_RESERVE`
+/// bytes for trailing ABI v4 notices.
 #[inline]
 pub const fn most_component_rows(stride: usize) -> usize {
     let per_row = size_of::<ComponentRowHeader>() + stride + size_of::<StatDelta>();
-    let avail = IO_BYTES - output_offset(size_of::<ComponentStep>());
+    let avail = IO_BYTES - output_offset(size_of::<ComponentStep>()) - NOTICE_TRAILER_RESERVE;
     match avail.checked_div(per_row) {
         Some(n) => n,
         None => 0,

@@ -127,6 +127,9 @@ pub mod snapshot {
     pub const FIX_1052: crate::Since = crate::Since(crate::Stored::Snapshot, 134);
     pub const STREAMED_FORCE_CHANNELS: crate::Since = crate::Since(crate::Stored::Snapshot, 135);
     pub const POWER_REGISTRY_CHANNEL_ROW: crate::Since = crate::Since(crate::Stored::Snapshot, 136);
+    pub const FEAT_MODDING_PHASE_2B: crate::Since = crate::Since(crate::Stored::Snapshot, 137);
+    pub const FEAT_UNARMED_CONTROLS: crate::Since = crate::Since(crate::Stored::Snapshot, 138);
+    pub const FIX_SEATED_LYING_SCENES: crate::Since = crate::Since(crate::Stored::Snapshot, 139);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }
@@ -139,6 +142,7 @@ pub mod pack {
     pub const FEAT_POWER_ROWS: crate::Since = crate::Since(crate::Stored::Pack, 25);
     pub const FIX_1003_NOT_REORIENTING: crate::Since = crate::Since(crate::Stored::Pack, 26);
     pub const TRUE_SITH_ASSASSINS: crate::Since = crate::Since(crate::Stored::Pack, 27);
+    pub const FIX_HOOD_AND_LEKKU_CLOTH: crate::Since = crate::Since(crate::Stored::Pack, 28);
     #[allow(unused_imports)]
     pub use crate::pending::since::pack::*;
 }

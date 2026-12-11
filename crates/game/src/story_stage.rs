@@ -407,6 +407,7 @@ impl Staged {
         let screens = self.stack.screens().zip(self.stack.layouts());
         let screens = (screens.zip(frame.layers))
             .map(|((screen, layout), list)| Shown {
+                role: ui::over_play::LayerRole::Screen,
                 screen: screen.0.to_string(),
                 layout: layout.to_string(),
                 list,

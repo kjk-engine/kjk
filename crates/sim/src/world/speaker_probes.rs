@@ -23,6 +23,13 @@
 //! without its notes (TSL's `GetSpokenTimeEstimate` parses the line first):
 //! the note alone passes at once, the shortest line, and "{Grim}Go on. "
 //! reads as its 6 characters.
+//!
+//! A link whose condition script is missing, or returns no int, counts as
+//! FALSE before the link's `Not` is applied (TSL's executable:
+//! `CSWSDialog::CheckScript`, then the link's `Not`). A first start with
+//! such a condition and `Not` set is taken. The same start without `Not` is
+//! passed over for the second. Only TSL's DLG files have a `Not` flag on
+//! their links.
 
 use super::SimWorld;
 use super::talk_end_probes::{CATALOG, by_entry, call, id_of, step, told, world_with};
@@ -104,6 +111,33 @@ fn naming(speakers: &[&str]) -> Dlg {
     dlg
 }
 
+/// The two conditions that return no int, each after the DLG that tries
+/// it. `probe_nowhere` is a script no archive has. `probe_line` runs and
+/// returns nothing.
+const NO_INT: [(&str, &str); 2] = [
+    ("probe_missing", "probe_nowhere"),
+    ("probe_no_int", "probe_line"),
+];
+
+/// The name of `dialog`, one of `NO_INT`'s, with its first start's `Not`
+/// set or not.
+fn turned(dialog: &str, not: bool) -> String {
+    if not {
+        format!("{dialog}_not")
+    } else {
+        dialog.to_string()
+    }
+}
+
+/// A DLG with two starts, to E0 and E1, both said by the owner. The first
+/// start's condition is `script`, turned by `not`. The second has none.
+fn conditioned(script: &str, not: bool) -> Dlg {
+    let mut dlg = naming(&["", ""]);
+    dlg.starts[0].active.script = script.into();
+    dlg.starts[0].not = not;
+    dlg
+}
+
 /// The minefield vision's unvoiced note, 48 characters, with `delay`.
 const NOTE: &str = "{Mandalorians rush in the room ready for battle}";
 
@@ -133,7 +167,11 @@ fn library() -> crate::script::Library {
         }),
     ]
     .map(|(name, dlg)| (name.to_string(), dlg))
-    .into();
+    .into_iter()
+    .chain(NO_INT.iter().flat_map(|(dialog, script)| {
+        [false, true].map(|not| (turned(dialog, not), conditioned(script, not)))
+    }))
+    .collect();
     crate::probe::library(
         CATALOG,
         [("probe_asked", asked()), ("probe_line", says_line())],
@@ -235,6 +273,22 @@ fn replies_after_line() -> Result<(Vec<String>, bool), String> {
     Err(format!("no replies offered; told {said:?}"))
 }
 
+/// Starts each of `NO_INT`'s DLGs twice, once with its first start's `Not`
+/// set and once without it. The start taken must be E0 with `Not` set and
+/// E1 without it.
+fn not_turns_no_int() -> Result<String, String> {
+    let mut seen = Vec::new();
+    let mut right = true;
+    for (dialog, script) in NO_INT {
+        for not in [false, true] {
+            let (entry, _, _) = first_line(&turned(dialog, not))?;
+            right &= entry == u32::from(!not);
+            seen.push(format!("{script} with Not {not}: E{entry}"));
+        }
+    }
+    check(right, seen.join(", "))
+}
+
 pub fn probes() -> Checks {
     // The first start's condition ran (told "asked") where its speaker is
     // here, never where it is not.
@@ -267,6 +321,7 @@ pub fn probes() -> Checks {
                 )
             }),
         ),
+        ("missing_condition_not_passes", not_turns_no_int()),
         (
             "delayed_line_lasts_its_delay",
             first_line_ms("probe_delayed")

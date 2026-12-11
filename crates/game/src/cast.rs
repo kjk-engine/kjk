@@ -647,6 +647,21 @@ fn hung_camera(
     })
 }
 
+/// How far over the top of its own model KOTOR's dialog camera aims at a
+/// body that has no `camerahook` (metres) [verify].
+const TALK_RISE_M: f32 = 0.1;
+
+/// Where the dialog camera aims at body model `body` when it has no
+/// `camerahook`, over its root (metres): the top of the body model's own
+/// meshes at rest, raised by `TALK_RISE_M`, as KOTOR raises the body's
+/// position by 0.1 m and the model's own height [verify]. A head hung on
+/// the body is a model of its own and does not count, so a body of type B
+/// is aimed just over its neck, near its eyes, and not over its hair or
+/// ears. None without meshes.
+fn talk_height(body: usize, scene: &LoadedScene) -> Option<f32> {
+    mesh_top(scene.models.get(body)?, Mat4::IDENTITY).map(|top| top + TALK_RISE_M)
+}
+
 /// The top of body model `body`'s meshes and its head's (hung at the body's
 /// head hook), at rest, over its root (metres); none without meshes. What
 /// the body holds, hung at its hands, does not count.
@@ -999,6 +1014,10 @@ pub struct Figure {
     /// each hand's gun last fired (sim ms; right, left) and fired before
     /// that: its kick runs from there.
     shown_torso: Option<(Anim, bool)>,
+    /// Last seen `Shooting::shots` per-hand counters (`[right, left]`),
+    /// compared via wrap-safe `!=` so hybrid off-hand shots (which do not play
+    /// `BOTH_ATTACK2`/`BOTH_ATTACK3`) still trigger recoil and streak tracking.
+    last_shots: [u8; 2],
     shot_ms: [Option<f64>; 2],
     shot_before_ms: [Option<f64>; 2],
     /// Its run of shots, which leans the chest during sustained fire
@@ -1338,6 +1357,7 @@ impl Figure {
             frames: [None; 2],
             sounded: Default::default(),
             shown_torso: None,
+            last_shots: [0; 2],
             shot_ms: [None; 2],
             shot_before_ms: [None; 2],
             streak: crate::recoil::Streak::default(),
@@ -1658,11 +1678,27 @@ impl Figure {
         {
             self.rising = None;
         }
+        let shots_now = entity.fighter.map_or([0; 2], |f| f.shooting.shots);
         let torso = (p.torso.anim, p.torso.flip);
+        let mut fired_by_counter = false;
+        if shots_now != self.last_shots {
+            for (hand, &now) in shots_now.iter().enumerate() {
+                if now != self.last_shots[hand] {
+                    self.shot_before_ms[hand] = self.shot_ms[hand];
+                    self.shot_ms[hand] = Some(time_ms as f64);
+                    self.streak.shot(time_ms as f64);
+                    fired_by_counter = true;
+                }
+            }
+            self.last_shots = shots_now;
+        }
         if self.shown_torso != Some(torso) {
-            if matches!(torso.0, Anim::BOTH_ATTACK2 | Anim::BOTH_ATTACK3) {
-                // The hands the shot left (`Shooting::hands`; one gun's is
-                // the gun out's, the first).
+            if !fired_by_counter
+                && shots_now == [0; 2]
+                && matches!(torso.0, Anim::BOTH_ATTACK2 | Anim::BOTH_ATTACK3)
+            {
+                // Legacy fallback for pre-`HYBRID_SABER_BLASTER_SHOTS` snapshots
+                // where `Shooting::shots` is always `[0, 0]`.
                 let hands = entity.fighter.map_or(1, |f| f.shooting.hands);
                 for (hand, shot) in self.shot_ms.iter_mut().enumerate() {
                     if hands & 1 << hand != 0 || (hand == 0 && hands & 3 == 0) {
@@ -2417,7 +2453,7 @@ struct Body {
     doll: Option<Arc<Doll>>,
     /// Its `camerahook` node, its model's else the head's hung on it:
     /// where the dialog camera finds its head (`play_view::head_point`);
-    /// without one, how high its model stands (`model_height`).
+    /// without one, `talk_height`.
     camera: Option<CameraHook>,
     /// The yaw this body faces in game degrees (from +X, matching the root's
     /// `yaw - FRAC_PI_2` KOTOR model rotation), updated each frame as posed.
@@ -2429,6 +2465,9 @@ struct Body {
     /// `bullethook`.
     bullets: [Option<Entity>; 2],
     height: Option<f32>,
+    /// Where the dialog camera aims at it when it has no `camerahook`, over
+    /// its soles (metres; `talk_height`).
+    talk_height: Option<f32>,
     /// Its head hit location's node, and how far its model's top stands over
     /// it at rest (metres), where it has both.
     head_node: Option<Entity>,
@@ -3027,10 +3066,16 @@ impl Cast {
             .collect()
     }
 
+    /// Whether `id` has its weapons readied for a fight (a lightsaber lit,
+    /// a blade, baton or gun drawn, or the fists raised), not put away.
+    pub fn readied(&self, id: SimId) -> bool {
+        self.figure(id).is_some_and(|figure| figure.readied)
+    }
+
     /// Whether `id` has a gun readied: drawn for a fight, not only carried
     /// or holstered.
     pub fn gun_readied(&self, id: SimId) -> bool {
-        self.figure(id).is_some_and(|figure| figure.readied)
+        self.readied(id)
             && self
                 .holdings
                 .wielded(id)
@@ -3471,6 +3516,13 @@ impl Cast {
         self.members.get(&id)?.as_ref()?.body.height
     }
 
+    /// Where the dialog camera aims at `id`'s body when it has no
+    /// `camerahook`, over its soles (metres; `talk_height`), if it is drawn
+    /// with meshes.
+    pub fn talk_height(&self, id: SimId) -> Option<f32> {
+        self.members.get(&id)?.as_ref()?.body.talk_height
+    }
+
     /// Character `id` cast again in the next `cast` when nothing drew it
     /// so far: a creature made in play whose body came after it did
     /// (`made` loads it off the frame).
@@ -3750,6 +3802,7 @@ impl Cast {
             facing: None,
             bullets: [None; 2],
             height: None,
+            talk_height: None,
             head_node: None,
             head_rise: None,
             flinch_nodes: ([None; LOCATIONS], None),
@@ -3795,13 +3848,14 @@ impl Cast {
             .map(Animator::clip)
             .chain(gaits);
         let standing = gait.and_then(|gait| gait.clips[0].as_ref());
-        let dead = (scene.creature_views.iter())
-            .find(|view| view.body == model)
-            .and_then(|view| view.clips.dead.as_ref());
+        let view = scene.creature_views.iter().find(|view| view.body == model);
+        let dead = view.and_then(|view| view.clips.dead.as_ref());
+        let head_unsafe = view.and_then(|view| view.head_unsafe.as_deref());
         crate::face::Face::new(
             (placed, nodes),
             clips,
             [standing, dead],
+            head_unsafe,
             crate::stance::phase(root),
         )
     }
@@ -3854,6 +3908,7 @@ impl Cast {
         });
         body.bullets = BULLET_NODES.map(node);
         body.height = model_height(body.model, scene);
+        body.talk_height = talk_height(body.model, scene);
         let head = spot(Location::Head)
             .nodes
             .iter()
@@ -5291,11 +5346,18 @@ fn firing_of(
     let blasters = wielded
         .held_ups()
         .map(|held| held.and_then(|(gun, _)| gun).map(|gun| gun.blaster));
-    blasters[0]?;
+    if blasters.iter().all(Option::is_none) {
+        return None;
+    }
+    let wield = if wielded.hybrid() {
+        aim_pose::Wield::Pistol
+    } else {
+        aim_pose::wield_of(figure.breath.wield)
+    };
     Some(crate::recoil::Firing {
-        wield: Some(aim_pose::wield_of(figure.breath.wield)),
+        wield: Some(wield),
         blasters,
-        shots: hand_shots(figure, wielded.pair()),
+        shots: hand_shots(figure, wielded.pair() || wielded.hybrid()),
         streak: figure.streak,
         raise: figure.raise_share(ms),
         looked_through,
@@ -5370,24 +5432,33 @@ fn gun_aim(
     let guns = wielded.map_or([None, None], Wielded::held_ups);
     let guns = guns.map(|gun| gun.filter(|(gun, _)| gun.is_some() || eye.is_some()));
     let pair = wielded.is_some_and(Wielded::pair);
-    let up = armed && at.alive && guns[0].is_some() && under > 1.0 - WHOLE;
+    let hybrid = wielded.is_some_and(Wielded::hybrid);
+    let has_gun = guns.iter().any(Option::is_some);
+    let up = armed && at.alive && has_gun && under > 1.0 - WHOLE;
     // A gun ready or shooting; a stun baton's torso, following the legs
     // but for a punch (`motion::weapon`), between punches.
+    // In hybrid stance the left-hand pistol stays aimed independently while
+    // the right hand runs lightsaber animations (easing out during active
+    // swings).
     let torso = at.state.torso.anim;
     let holding = up
-        && match guns[0] {
-            Some((Some(_), _)) => matches!(
-                torso,
-                Anim::TORSO_WEAPONREADY2
-                    | Anim::TORSO_WEAPONREADY3
-                    | Anim::BOTH_ATTACK2
-                    | Anim::BOTH_ATTACK3
-            ),
-            _ => torso == at.state.legs.anim,
+        && if hybrid {
+            !sim::motion::is_saber_swing_anim(torso)
+        } else {
+            match guns[0] {
+                Some((Some(_), _)) => matches!(
+                    torso,
+                    Anim::TORSO_WEAPONREADY2
+                        | Anim::TORSO_WEAPONREADY3
+                        | Anim::BOTH_ATTACK2
+                        | Anim::BOTH_ATTACK3
+                ),
+                _ => torso == at.state.legs.anim,
+            }
         };
     let frame_ms = figure.aim_ms.map_or(0.0, |was| (ms - was).max(0.0)) as f32;
     figure.aim_ms = Some(ms);
-    let shots = up.then(|| hand_shots(figure, pair).last);
+    let shots = up.then(|| hand_shots(figure, pair || hybrid).last);
     let shooting = shots.is_some_and(|shots| {
         shots
             .iter()
@@ -5440,8 +5511,8 @@ fn gun_aim(
         }
         let handling = blaster.map_or(weapons::Handling::STILL, weapons::handling);
         // The other hand holds a gun only where both hands do: not a
-        // pistol, nor either gun of a pair.
-        let hand_alone = pair || gun.is_some_and(|gun| gun.one_handed);
+        // pistol, nor either gun of a pair, nor a hybrid off-hand pistol.
+        let hand_alone = pair || hybrid || gun.is_some_and(|gun| gun.one_handed);
         let push = firing.map_or_else(Default::default, |firing| {
             crate::recoil::push(&firing, hand, ms)
         });
@@ -6341,7 +6412,7 @@ fn place<T: Transforms>(
             }
             // The JA pose's share left under the clips laid over it in turn.
             let under: f32 = shown.iter().map(|&(_, _, weight)| 1.0 - weight).product();
-            let gun = wielded.filter(|_| gripping.is_none());
+            let gun = wielded.filter(|w| gripping.is_none() || w.hybrid());
             let aims = gun_aim(
                 figure,
                 at,

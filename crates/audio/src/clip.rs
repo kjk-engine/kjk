@@ -99,4 +99,9 @@ impl Clip {
     pub fn seconds(&self) -> f64 {
         self.0.duration().as_secs_f64()
     }
+
+    /// Approximate heap bytes of decoded stereo `f32` PCM frames.
+    pub fn decoded_bytes(&self) -> usize {
+        self.0.frames.len() * 8
+    }
 }

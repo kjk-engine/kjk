@@ -318,7 +318,7 @@ pub(super) fn sabers(
                     avatar.map(|avatar| avatar.0)
                 };
                 let sheet = sheet_of(*sheet, *object);
-                let mut kit = Kit::of_with_rules(&sheet, book);
+                let mut kit = Kit::of_with_styles(&sheet, book, level.0.style_unlocks());
                 // A throw the items worn bar is not thrown (both executables'
                 // cast action, `ModuleData::power_barred`).
                 let barred = kit.throw.as_ref().zip(level.0.module.as_ref()).is_some_and(
@@ -406,6 +406,7 @@ pub(super) fn sabers(
         moves: crate::hooks::MoveSite {
             hooks: &hooks.saber_move,
             styles: level.0.styles(),
+            unlocks: level.0.style_unlocks(),
             input_ranges: &hooks.input_ranges,
             components: Some(&mod_components),
         },
@@ -641,12 +642,13 @@ impl Step<'_> {
             // change per-blow damage on chained swings.
             let swing_time_permille = (mv.attack() || mv.start())
                 .then(|| {
-                    self.moves.eval(
+                    self.moves.eval_for_kit(
                         man.id,
                         man.f.saber.style,
                         man.f.stance_set,
                         mv,
                         man.f.last_command.extra,
+                        &man.kit,
                     )
                 })
                 .flatten()
@@ -757,12 +759,13 @@ impl Step<'_> {
         let paced = man
             .kit
             .paced_with_rules(blow.style, blow.cadence_ms, self.book);
-        let paced = match self.moves.eval(
+        let paced = match self.moves.eval_for_kit(
             blow.by,
             Some(blow.style),
             man.f.stance_set,
             blow.swung,
             man.f.last_command.extra,
+            &man.kit,
         ) {
             Some(moves) => MoveMod::apply(i64::from(paced), moves.damage_permille) as u32,
             None => paced,
@@ -827,10 +830,11 @@ impl Step<'_> {
                 let from = attacker.map_or(blow.point, |a| self.men[a].ps.origin);
                 let rules = attacker.map_or(self.own_rules(d), |a| self.pair_rules(a, d));
                 let by = attacker.map(|a| (a, blow.swung));
-                let guard = (saw && rules.block_button()).then(|| self.duel_guard(d, from, by));
+                let guard = (saw && rules.block_button())
+                    .then(|| self.duel_guard_blade(d, from, blow.point, blow.direction, by));
                 let blocking = match guard {
                     Some(guard) => guard != crate::combat::saber::duel::exchange::Guard::None,
-                    None => saw && self.blocks(d, from, Against::Blade),
+                    None => saw && self.blocks_blade(d, from, blow.point, blow.direction),
                 };
                 if !blocking && self.tick < blow.until() {
                     continue;
@@ -927,21 +931,32 @@ impl Step<'_> {
                 let (b1, d1) = (blade.now.muzzle, blade.now.direction);
                 let view = self.view(a);
                 // Blade against blade (a super-break's win cuts through, but
-                // under a duel mode, which decides it, `duel_turned`), unless
-                // the blow gets past it (`turned`). A meeting with one in a
-                // scene plays by JA's rules (`pair_rules`).
+                // under a duel mode, which decides it, `duel_turned`). Under
+                // JA rules, physical 3D blade meetings always clash unless
+                // the blow is assured (`EffectAssuredHit`) or already hurt
+                // the victim. A meeting with one in a scene plays by JA's
+                // rules (`pair_rules`).
                 let broke_through = power::final_break_won(torso.anim);
+                let assured = self.men[a]
+                    .f
+                    .effects
+                    .sum(crate::combat::effects::Modifies::AssuredHit, self.now)
+                    > 0;
                 let met = (self.own_rules(a).blade_exchange() || !broke_through)
                     .then(|| self.meets(a, &blade, view))
                     .flatten();
                 if let Some((d, point)) = met {
                     if self.pair_rules(a, d).blade_exchange() {
-                        if self.duel_turned(a, d, point, true) {
+                        if self.duel_turned(a, d, point, None, true) {
                             continue;
                         }
-                    } else if !broke_through && self.turned(a, d, point) {
-                        self.clash(a, d, point, true);
-                        continue;
+                    } else if !broke_through && !assured {
+                        let victim = self.men[d].id;
+                        if !self.men[a].f.swing.has_hurt(victim) {
+                            self.men[a].f.swing.turn(victim, point, self.now);
+                            self.clash(a, d, point, true);
+                            continue;
+                        }
                     }
                 }
                 let segments =
@@ -1135,13 +1150,16 @@ impl Step<'_> {
             // in a scene, JA's rules (`pair_rules`).
             if self.pair_rules(a, d).block_button() {
                 let blocking = self.men[a].f.saber.duel.block_held;
-                if blocking || (!assured && self.foes(a, d) && self.duel_turned(a, d, point, false))
+                if blocking
+                    || (!assured
+                        && self.foes(a, d)
+                        && self.duel_turned(a, d, point, Some(direction), false))
                 {
                     continue;
                 }
             } else if !mv.special()
                 && !assured
-                && self.turns(d, from, view)
+                && self.turns(d, from, point, direction, view)
                 && self.foes(a, d)
                 && self.turned(a, d, point)
             {
@@ -1234,22 +1252,41 @@ impl Step<'_> {
         )
     }
 
-    /// Whether `d` blocks by state a blade swung from `from` as an attacker
-    /// who saw it at `view` saw it (C18): its guard then, where the history
-    /// kept it; else as it stands.
-    fn turns(&self, d: usize, from: Vec3, view: Option<u64>) -> bool {
+    /// Whether `d` blocks a swinging blade from `from` entering at `point`
+    /// along `direction` by state (C6), using the hybrid torso-cylinder arc.
+    fn blocks_blade(&self, d: usize, from: Vec3, point: Vec3, direction: Vec3) -> bool {
+        let man = &self.men[d];
+        if !man.saber_out() || !man.f.can_defend(self.now) {
+            return false;
+        }
+        let level = self.block_level(d);
+        defence::can_block_blade_with_rules(
+            &man.guard(level, self.now),
+            from,
+            point,
+            direction,
+            self.now,
+            self.book,
+        )
+    }
+
+    /// Whether `d` blocks by state a blade swung from `from` entering at
+    /// `point` along `direction` as an attacker who saw it at `view` saw it
+    /// (C18): its guard then, where the history kept it; else as it stands.
+    fn turns(&self, d: usize, from: Vec3, point: Vec3, direction: Vec3, view: Option<u64>) -> bool {
         match self.seen(d, view) {
             Some(fence) => fence.guard.is_some_and(|guard| {
-                defence::in_arc_with_rules(
+                defence::blade_in_arc_with_rules(
                     guard.origin,
                     guard.yaw,
                     guard.level,
                     from,
-                    Against::Blade,
+                    point,
+                    direction,
                     self.book,
                 )
             }),
-            None => self.blocks(d, from, Against::Blade),
+            None => self.blocks_blade(d, from, point, direction),
         }
     }
 

@@ -1099,14 +1099,53 @@ impl Sheet {
             .all(|weapon| weapon.is_some_and(|w| matches!(w.delivery, Delivery::Blaster(_))))
     }
 
+    /// A hybrid saber-and-blaster loadout: a one-handed non-double blade or
+    /// lightsaber in the right hand paired with a one-handed blaster pistol in
+    /// the left hand.
+    pub fn hybrid_offhand_blaster(&self) -> Option<(Weapon, Blaster)> {
+        let right = self.weapons[0]?;
+        let left = self.weapons[1]?;
+        if right.build & build::ONE_HANDED == 0 || right.build & build::DOUBLE != 0 {
+            return None;
+        }
+        if !matches!(right.delivery, Delivery::Saber(_) | Delivery::Melee) {
+            return None;
+        }
+        if left.build & build::ONE_HANDED == 0 {
+            return None;
+        }
+        match left.delivery {
+            Delivery::Blaster(blaster) => Some((left, blaster)),
+            _ => None,
+        }
+    }
+
+    /// True when both hands are wielded simultaneously rather than switched
+    /// between (dual pistols or hybrid blade + off-hand blaster).
+    pub fn co_wielded(&self) -> bool {
+        self.pistol_pair() || self.hybrid_offhand_blaster().is_some()
+    }
+
+    /// Per-hand active ranged blaster slots (`[right, left]`).
+    pub fn ranged_hands(&self) -> [Option<Blaster>; 2] {
+        self.weapons.map(|weapon| match weapon?.delivery {
+            Delivery::Blaster(blaster) => Some(blaster),
+            _ => None,
+        })
+    }
+
     /// KOTOR's wield number of what it holds (as reone numbers it,
     /// the digit of its combat clips `c3a2`, `g3r1`, `b7a1`): 1 a stun
     /// baton, 3 a staff or double blade (`TWO_HANDED_MELEE`, a double
     /// lightsaber), 2 another blade, 8 bare hands; by `baseitems.2da`'s
     /// `weaponwield` for a gun, 5 a pistol, 7 a rifle, 9 a heavy weapon;
     /// with a weapon in each hand by the left one's, 4 a blade, 6 a pistol,
-    /// else 0.
+    /// else 0. A hybrid blade-and-pistol pair keeps the right blade's wield (2)
+    /// so KOTOR bodies do not play dual-pistol animations over a lightsaber.
     pub fn wield_number(&self) -> u8 {
+        if self.hybrid_offhand_blaster().is_some() {
+            return 2;
+        }
         // A weapon in each hand: by the left's kind, a blade (4), a pistol
         // (6), anything else 0, as K1's executable reads it.
         match self.weapons[1].map(|off| off.delivery) {

@@ -158,6 +158,7 @@ pub fn read(bytes: &[u8]) -> Result<Recording, DecodeError> {
         stances: None,
         // Nor does it carry the mod profile, which is not checked either.
         profile: None,
+        profile_legacy_v1: false,
     };
     while let Some((TICKS, payload)) = next_chunk(&mut input) {
         let Ok((ticks, at)) = read_ticks(payload) else {

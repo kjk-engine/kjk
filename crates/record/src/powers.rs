@@ -124,3 +124,17 @@ pub fn mod_power_shapes(mod_dir: &Path, by: &str) -> Result<Vec<PowerShape>, Str
     }
     Ok(shapes)
 }
+
+/// Deterministic BLAKE3 digest of all declared `powers/*.toml` power shapes.
+pub fn power_shapes_digest(shapes: &[PowerShape]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-power-shapes-v1\n");
+    for s in shapes {
+        for part in [s.by.as_str(), s.row.as_str(), s.shape.as_str()] {
+            hasher.update(&(part.len() as u64).to_le_bytes());
+            hasher.update(part.as_bytes());
+        }
+        hasher.update(&[s.level]);
+    }
+    *hasher.finalize().as_bytes()
+}

@@ -398,7 +398,9 @@ enum Class {
 impl Class {
     fn of(style: Style) -> Class {
         match style {
-            Style::Fast | Style::Medium | Style::Strong => Class::Single,
+            Style::Fast | Style::Medium | Style::Strong | Style::Desann | Style::Tavion => {
+                Class::Single
+            }
             Style::Dual => Class::Pair,
             Style::Staff => Class::Staff,
         }

@@ -19,6 +19,7 @@ use crate::script::{Delayed, last};
 use crate::snapshot::{EntityState, Kind, Snapshot};
 use crate::wire::{DecodeError, Prerelease, Reader, Stored, Versions, Writer};
 use crate::world::{Level, LevelId, SimWorld};
+use sim_core::cold_cx::{ColdCx, LEGACY_SCHEMA_VERSION, SavedModRecord};
 
 const MAGIC: &[u8; 4] = b"KJKV";
 /// 2: the level it was saved in (I14). 3: the scripts' action queues,
@@ -324,6 +325,115 @@ pub struct Save {
     pub power_labels: Vec<(u16, String)>,
     /// `feat.2da` `(row, lowercase label)` pairs active when saved.
     pub feat_labels: Vec<(u16, String)>,
+    /// Sim-affecting mods active when saved (client-only mods excluded, PR 4.3).
+    pub mods: Vec<SavedModRecord>,
+}
+
+/// Policy controlling how `Save::world_with_policy` responds when active mods
+/// differ from the mods recorded in the save (PR 4.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SaveLoadPolicy {
+    /// Default (`Fit`): allow adding/removing/upgrading mods, run
+    /// `on_save_upgrade` hooks in `sim_mod_index` order before
+    /// `fit_components()`, strip removed component sections, keep removed
+    /// mods' `authority_kv` dormant, and still strictly refuse schema downgrades.
+    #[default]
+    Fit,
+    /// Opt-in strict mode: refuse to load whenever any sim-affecting mod was
+    /// added, removed, upgraded, or downgraded relative to the save.
+    Strict,
+}
+
+/// One mod's schema version transition detected on save load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveModUpgrade {
+    pub mod_id: String,
+    pub from_schema: u32,
+    pub to_schema: u32,
+}
+
+/// Diff between a save's recorded sim-affecting mods and the active profile's
+/// sim-affecting mods (client-only mods are excluded).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaveModDiff {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub upgraded: Vec<SaveModUpgrade>,
+    pub downgraded: Vec<SaveModUpgrade>,
+    /// Mods whose semver string changed while `schema_version` remained equal
+    /// (`(mod_id, saved_version, active_version)`). Allowed under `Fit`.
+    pub version_changed: Vec<(String, String, String)>,
+}
+
+impl SaveModDiff {
+    /// True if any sim-affecting mod was added, removed, or changed schema version.
+    pub fn has_mod_changes(&self) -> bool {
+        !self.added.is_empty()
+            || !self.removed.is_empty()
+            || !self.upgraded.is_empty()
+            || !self.downgraded.is_empty()
+    }
+
+    /// True if loading under `Fit` will strip removed mod data or run schema
+    /// upgrades, requiring an automatic `save-backups/mod-strip-...` backup
+    /// before mutating or loading the save.
+    pub fn requires_backup(&self) -> bool {
+        !self.removed.is_empty() || !self.upgraded.is_empty()
+    }
+}
+
+/// Structured error returned by [`Save::world_with_policy`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveLoadError {
+    /// Refused under both `Fit` and `Strict`: an active mod's `schema_version`
+    /// is strictly lower than the save's recorded `schema_version`.
+    DowngradeRefused(SaveModDiff),
+    /// Refused under `SaveLoadPolicy::Strict`: active sim-affecting mods do not
+    /// match the save's mod manifest.
+    StrictPolicyRefused(SaveModDiff),
+    /// A mod's `on_save_upgrade` hook returned an error (its mutations were
+    /// rolled back atomically via `ColdCx`).
+    UpgradeHookFailed { mod_id: String, reason: String },
+    /// Any other save-load failure (level mismatch, install error, etc.).
+    Other(String),
+}
+
+impl std::fmt::Display for SaveLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SaveLoadError::DowngradeRefused(diff) => {
+                write!(f, "save refused due to mod schema downgrade: ")?;
+                for (i, d) in diff.downgraded.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(
+                        f,
+                        "{} (save v{} -> active v{})",
+                        d.mod_id, d.from_schema, d.to_schema
+                    )?;
+                }
+                Ok(())
+            }
+            SaveLoadError::StrictPolicyRefused(diff) => write!(
+                f,
+                "save refused under Strict mod policy (added={:?}, removed={:?}, upgraded={:?})",
+                diff.added, diff.removed, diff.upgraded
+            ),
+            SaveLoadError::UpgradeHookFailed { mod_id, reason } => {
+                write!(f, "mod {mod_id:?} save upgrade failed: {reason}")
+            }
+            SaveLoadError::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for SaveLoadError {}
+
+impl From<SaveLoadError> for String {
+    fn from(err: SaveLoadError) -> String {
+        err.to_string()
+    }
 }
 
 fn normalize_label(label: &str) -> Option<Cow<'_, str>> {
@@ -723,6 +833,81 @@ fn fit_powers_and_feats(
     )
 }
 
+fn write_saved_mods(out: &mut Writer, mods: &[SavedModRecord]) {
+    out.u32(u32::try_from(mods.len()).expect("fewer than 2^32 saved mods"));
+    for m in mods {
+        out.string(&m.id);
+        out.string(&m.version);
+        out.u32(m.schema_version);
+        out.bytes(&m.digest);
+    }
+}
+
+fn read_saved_mods(input: &mut Reader) -> Result<Vec<SavedModRecord>, DecodeError> {
+    let count = input.u32()? as usize;
+    if count > 4096 {
+        return Err(input.invalid("saved mod count", input.at()));
+    }
+    let mut mods = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        let id = input.string()?;
+        let version = input.string()?;
+        let schema_version = input.u32()?;
+        let digest: [u8; 32] = input.array()?;
+        mods.push(SavedModRecord {
+            id,
+            version,
+            schema_version,
+            digest,
+        });
+    }
+    Ok(mods)
+}
+
+fn snapshot_has_trace_of_mod(snapshot: &Snapshot, mod_id: &str) -> bool {
+    snapshot
+        .mod_components
+        .iter()
+        .chain(&snapshot.authority_components)
+        .any(|s| s.mod_id == mod_id && !s.rows.is_empty())
+        || snapshot.stash.iter().any(|stashed| {
+            stashed
+                .mod_components
+                .iter()
+                .chain(&stashed.authority_components)
+                .any(|s| s.mod_id == mod_id && !s.rows.is_empty())
+        })
+        || snapshot
+            .mod_kv
+            .iter()
+            .chain(&snapshot.authority_kv)
+            .any(|s| s.mod_id == mod_id && (!s.entries.is_empty() || s.rng_counter != 0))
+}
+
+fn snapshot_referenced_mod_ids(snapshot: &Snapshot) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    for s in snapshot
+        .mod_components
+        .iter()
+        .chain(&snapshot.authority_components)
+    {
+        ids.insert(s.mod_id.clone());
+    }
+    for stashed in snapshot.stash.iter() {
+        for s in stashed
+            .mod_components
+            .iter()
+            .chain(&stashed.authority_components)
+        {
+            ids.insert(s.mod_id.clone());
+        }
+    }
+    for s in snapshot.mod_kv.iter().chain(&snapshot.authority_kv) {
+        ids.insert(s.mod_id.clone());
+    }
+    ids
+}
+
 fn write_row_labels(out: &mut Writer, labels: &[(u16, String)]) {
     out.u32(labels.len() as u32);
     for (row, label) in labels {
@@ -941,8 +1126,90 @@ impl Save {
         self.world_with_rules(level, seats, tick, Arc::new(rules::RuleBook::defaults()))
     }
 
-    /// Rebuilds the world from this save in `level` using `rules` while the
-    /// world is constructed.
+    /// Computes the sim-affecting mod diff between this save and `level`'s
+    /// active mod profile (client-only mods are ignored).
+    pub fn diff_mods(&self, level: &Level) -> SaveModDiff {
+        let active: &[SavedModRecord] = level.mods().map_or(&[][..], |m| m.mod_records());
+        let mut diff = SaveModDiff::default();
+        if self.mods.is_empty() {
+            let active_ids: BTreeSet<&str> = active.iter().map(|m| m.id.as_str()).collect();
+            for active_mod in active {
+                let has_trace = snapshot_has_trace_of_mod(&self.snapshot, &active_mod.id);
+                if has_trace {
+                    if active_mod.schema_version > 0 {
+                        diff.upgraded.push(SaveModUpgrade {
+                            mod_id: active_mod.id.clone(),
+                            from_schema: LEGACY_SCHEMA_VERSION,
+                            to_schema: active_mod.schema_version,
+                        });
+                    }
+                } else {
+                    diff.added.push(active_mod.id.clone());
+                    if active_mod.schema_version > 0 {
+                        diff.upgraded.push(SaveModUpgrade {
+                            mod_id: active_mod.id.clone(),
+                            from_schema: 0,
+                            to_schema: active_mod.schema_version,
+                        });
+                    }
+                }
+            }
+            for saved_mod_id in snapshot_referenced_mod_ids(&self.snapshot) {
+                if !active_ids.contains(saved_mod_id.as_str()) {
+                    diff.removed.push(saved_mod_id);
+                }
+            }
+            return diff;
+        }
+
+        let active_by_id: BTreeMap<&str, &SavedModRecord> =
+            active.iter().map(|m| (m.id.as_str(), m)).collect();
+        let saved_by_id: BTreeMap<&str, &SavedModRecord> =
+            self.mods.iter().map(|m| (m.id.as_str(), m)).collect();
+
+        for saved_mod in &self.mods {
+            match active_by_id.get(saved_mod.id.as_str()) {
+                None => diff.removed.push(saved_mod.id.clone()),
+                Some(active_mod) => {
+                    if active_mod.schema_version < saved_mod.schema_version {
+                        diff.downgraded.push(SaveModUpgrade {
+                            mod_id: saved_mod.id.clone(),
+                            from_schema: saved_mod.schema_version,
+                            to_schema: active_mod.schema_version,
+                        });
+                    } else if active_mod.schema_version > saved_mod.schema_version {
+                        diff.upgraded.push(SaveModUpgrade {
+                            mod_id: saved_mod.id.clone(),
+                            from_schema: saved_mod.schema_version,
+                            to_schema: active_mod.schema_version,
+                        });
+                    } else if active_mod.version != saved_mod.version {
+                        diff.version_changed.push((
+                            saved_mod.id.clone(),
+                            saved_mod.version.clone(),
+                            active_mod.version.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+        for active_mod in active {
+            if !saved_by_id.contains_key(active_mod.id.as_str()) {
+                diff.added.push(active_mod.id.clone());
+                if active_mod.schema_version > 0 {
+                    diff.upgraded.push(SaveModUpgrade {
+                        mod_id: active_mod.id.clone(),
+                        from_schema: 0,
+                        to_schema: active_mod.schema_version,
+                    });
+                }
+            }
+        }
+        diff
+    }
+
+    /// Rebuilds the world from this save in `level` using `rules` and
+    /// `SaveLoadPolicy::Fit` (the default mid-save mod lifecycle policy).
     pub fn world_with_rules(
         &self,
         level: &Level,
@@ -950,8 +1217,109 @@ impl Save {
         tick: Option<u64>,
         rules: Arc<rules::RuleBook>,
     ) -> Result<SimWorld, String> {
-        let restamp = self.restamp(level)?;
+        self.world_with_policy(level, seats, tick, rules, SaveLoadPolicy::Fit)
+            .map_err(String::from)
+    }
+
+    /// Rebuilds the world from this save in `level` under `policy` (`Fit` or
+    /// `Strict`). Always refuses schema downgrades (`active.schema_version <
+    /// saved.schema_version`), runs `on_save_upgrade` hooks atomically via
+    /// [`ColdCx`] in `sim_mod_index` order BEFORE `fit_components()`, strips
+    /// removed component sections, and keeps removed mods' `authority_kv`
+    /// dormant on disk.
+    pub fn world_with_policy(
+        &self,
+        level: &Level,
+        seats: u8,
+        tick: Option<u64>,
+        rules: Arc<rules::RuleBook>,
+        policy: SaveLoadPolicy,
+    ) -> Result<SimWorld, SaveLoadError> {
+        let diff = self.diff_mods(level);
+        if !diff.downgraded.is_empty() {
+            return Err(SaveLoadError::DowngradeRefused(diff));
+        }
+        if policy == SaveLoadPolicy::Strict && diff.has_mod_changes() {
+            return Err(SaveLoadError::StrictPolicyRefused(diff));
+        }
+        let restamp = self.restamp(level).map_err(SaveLoadError::Other)?;
         let mut snapshot = self.snapshot.clone();
+        // Run `on_save_upgrade` hooks in strict `sim_mod_index` order BEFORE
+        // `fit_components()`, each inside its own atomic `ColdCx` savepoint.
+        if !diff.upgraded.is_empty()
+            && let Some(mods) = level.mods()
+        {
+            let hooks = mods.hooks();
+            if !hooks.save_upgrades.is_empty() {
+                let upgrades_by_mod: BTreeMap<&str, &SaveModUpgrade> = diff
+                    .upgraded
+                    .iter()
+                    .map(|u| (u.mod_id.as_str(), u))
+                    .collect();
+                let mut kv =
+                    crate::kv::ModKvStore::new(snapshot.shared.stream_seed(), hooks.kv_specs);
+                kv.replace_from_snapshot(&snapshot.mod_kv, &snapshot.authority_kv);
+                let mut components = crate::components::ModComponentTables::new(hooks.components);
+                components.replace_from_snapshot(
+                    &snapshot.mod_components,
+                    &snapshot.authority_components,
+                );
+                let mut events = snapshot.deferred_mod_events.clone();
+                let mut notices = Vec::new();
+                for (&sim_mod_index, (mod_id, hook)) in &hooks.save_upgrades {
+                    let Some(upg) = upgrades_by_mod.get(mod_id.as_str()) else {
+                        continue;
+                    };
+                    let mut backend = crate::kv::WorldColdBackend {
+                        kv: &mut kv,
+                        components: &mut components,
+                        events: &mut events,
+                        notices: &mut notices,
+                    };
+                    let mut cx = ColdCx::new(mod_id.clone(), sim_mod_index, 0, false, &mut backend);
+                    match hook.on_save_upgrade(upg.from_schema, upg.to_schema, &mut cx) {
+                        Ok(()) => cx.commit(),
+                        Err(reason) => {
+                            cx.rollback();
+                            return Err(SaveLoadError::UpgradeHookFailed {
+                                mod_id: mod_id.clone(),
+                                reason,
+                            });
+                        }
+                    }
+                }
+                let (mod_kv, authority_kv) = kv.to_sections();
+                snapshot.mod_kv = mod_kv;
+                snapshot.authority_kv = authority_kv;
+                let (mod_comp, auth_comp) = components.to_sections();
+                // Preserve any sections belonging to removed/other mods until
+                // `fit_components()` strips them cleanly so `components_gone`
+                // accurately reports every removed section.
+                let active_keys: BTreeSet<(String, String)> = components
+                    .descriptors()
+                    .iter()
+                    .map(|d| (d.mod_id.clone(), d.component_id.clone()))
+                    .collect();
+                snapshot
+                    .mod_components
+                    .retain(|s| !active_keys.contains(&(s.mod_id.clone(), s.component_id.clone())));
+                snapshot.mod_components.extend(mod_comp);
+                snapshot
+                    .authority_components
+                    .retain(|s| !active_keys.contains(&(s.mod_id.clone(), s.component_id.clone())));
+                snapshot.authority_components.extend(auth_comp);
+                snapshot.deferred_mod_events = events;
+            }
+        }
+        // Under `Fit`, strip removed mods' replicated `all_peers` KV sections
+        // (so dead keys are not broadcast to co-op clients) while preserving
+        // removed mods' `authority_kv` namespaces dormant on disk.
+        if !diff.removed.is_empty() {
+            let removed_set: BTreeSet<&str> = diff.removed.iter().map(String::as_str).collect();
+            snapshot
+                .mod_kv
+                .retain(|sec| !removed_set.contains(sec.mod_id.as_str()));
+        }
         let (_, stances_gone) = fit_snapshot(&mut snapshot, &self.stances, level);
         let mut script = self.script.clone();
         let (powers_gone, feats_gone) = fit_powers_and_feats(
@@ -1085,7 +1453,7 @@ impl Save {
             },
             rules,
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| SaveLoadError::Other(error.to_string()))?;
         if let Some(report) = reconciled {
             world.reconciled_with(report);
         }
@@ -1221,6 +1589,7 @@ impl Save {
         crate::world::stances::write_ids(&mut out, &self.stances);
         write_row_labels(&mut out, &self.power_labels);
         write_row_labels(&mut out, &self.feat_labels);
+        write_saved_mods(&mut out, &self.mods);
         // A save holds no droid (`crate::remote`).
         let snapshot = if self.snapshot.remotes.is_empty() {
             self.snapshot.encode()
@@ -1236,21 +1605,26 @@ impl Save {
         out.0
     }
 
-    /// Encodes the save without any `authority_only` mod component rows
-    /// (neither active nor stashed), for co-op save copies sent to peers so
-    /// `authority_only` rows never leave the host.
+    /// Encodes the save without any `authority_only` mod state (neither active
+    /// nor stashed `authority_components`, `authority_kv`, or
+    /// `deferred_mod_events`), for co-op save copies sent to peers so
+    /// host-only state never leaves the host.
     pub fn encode_without_authority(&self) -> Vec<u8> {
-        let has_active = !self.snapshot.authority_components.is_empty();
+        let has_active_comp = !self.snapshot.authority_components.is_empty();
+        let has_active_kv = !self.snapshot.authority_kv.is_empty();
+        let has_deferred = !self.snapshot.deferred_mod_events.is_empty();
         let has_stashed = self
             .snapshot
             .stash
             .iter()
             .any(|m| !m.authority_components.is_empty());
-        if !has_active && !has_stashed {
+        if !has_active_comp && !has_active_kv && !has_deferred && !has_stashed {
             return self.encode();
         }
         let mut shared = self.clone();
         shared.snapshot.authority_components.clear();
+        shared.snapshot.authority_kv.clear();
+        shared.snapshot.deferred_mod_events.clear();
         if has_stashed {
             let mut stripped = shared.snapshot.stash.to_vec();
             for stashed in &mut stripped {
@@ -1306,6 +1680,11 @@ impl Save {
         } else {
             (Vec::new(), Vec::new())
         };
+        let mods = if input.since(crate::since::save::PHASE4_MOD_STATE_AND_MANIFEST) {
+            read_saved_mods(&mut input)?
+        } else {
+            Vec::new()
+        };
         let mut versions = input.versions();
         versions.pack = pack;
         let snapshot = Snapshot::decode_stored(input.section()?, &mut versions)?;
@@ -1330,6 +1709,7 @@ impl Save {
             stances,
             power_labels,
             feat_labels,
+            mods,
         };
         crate::migrate::save(&mut save, versions)?;
         let found = StoredVersions {

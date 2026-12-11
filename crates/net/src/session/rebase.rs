@@ -110,6 +110,9 @@ pub(super) struct Job {
     pub own: Vec<(u64, Command, u16)>,
     pub to: u64,
     pub rate: TickRate,
+    /// Mod IDs that export `kjk_move_tick` and declare `AllPeers` components;
+    /// used to hash only predicted-written component rows into `history`.
+    pub predicted_motion_mods: Arc<[String]>,
     /// Ticks from this one on get whole snapshots.
     pub full_from: u64,
     /// The probes' way to make the thread making it die, as a panic in a
@@ -127,8 +130,8 @@ pub(super) struct Done {
     pub world: Box<SimWorld>,
     /// The tick the world stands at: `to`, or the base's when it was newer.
     pub made: u64,
-    /// This seat's body and the bolts at each tick stepped.
-    pub history: Vec<(u64, EntityState, Bolts)>,
+    /// This seat's body, the bolts, and the predicted-component hash at each tick stepped.
+    pub history: Vec<(u64, EntityState, Bolts, u64)>,
     /// The ticks from `full_from` on, in order.
     pub snapshots: Vec<Arc<Snapshot>>,
 }
@@ -165,14 +168,26 @@ pub(super) fn run(job: Job) -> Option<Done> {
         let msec = job.rate.msec(tick);
         if tick >= job.full_from {
             let snapshot = step(&mut world, tick, &input, msec, StepReason::Predict);
-            if let Some(entity) = job.own_id.and_then(|id| snapshot.get(id)) {
-                history.push((tick, *entity, Bolts::of(&snapshot)));
+            if let Some(id) = job.own_id
+                && let Some(entity) = snapshot.get(id)
+            {
+                let comp_hash = sim::components::hash_entity_sections(
+                    &snapshot.mod_components,
+                    id,
+                    &job.predicted_motion_mods,
+                );
+                history.push((tick, *entity, Bolts::of(&snapshot), comp_hash));
             }
             snapshots.push(Arc::new(snapshot));
         } else {
             world.advance_only(tick, &input, msec, StepReason::Predict);
-            if let Some(entity) = job.own_id.and_then(|id| world.entity_state(id)) {
-                history.push((tick, entity, Bolts::of_world(&mut world)));
+            if let Some(id) = job.own_id
+                && let Some(entity) = world.entity_state(id)
+            {
+                let comp_hash = world
+                    .mod_components()
+                    .hash_entity_all_peers(id, &job.predicted_motion_mods);
+                history.push((tick, entity, Bolts::of_world(&mut world), comp_hash));
             }
         }
     }

@@ -6,6 +6,26 @@ use sim::probe::check;
 pub(super) fn checks() -> sim::probe::Checks {
     vec![
         ("stick rest", stick_rest()),
+        ("rumble clock", rumble_clock()),
+        ("rumble melee contact", rumble_melee_contact()),
+        ("rumble strengths", rumble_strengths()),
+        ("rumble saber throw", rumble_saber_throw()),
+        ("rumble crowd", rumble_crowd()),
+        ("rumble deflections never stack", rumble_deflections_stack()),
+        ("rumble hits taken never stack", rumble_hits_stack()),
+        ("rumble blocks", rumble_blocks()),
+        ("rumble aimed deflections", rumble_aimed_deflections()),
+        ("rumble shields", rumble_shields()),
+        ("camera chords", camera_chords()),
+        ("pad crouch toggle", pad_crouch_toggle()),
+        ("crouch press while running", crouch_press_while_running()),
+        ("dead zone none", dead_zone_none()),
+        ("dead zone edges", dead_zone_edges()),
+        ("look curves", look_curves()),
+        ("full stick spin", full_stick_spin()),
+        ("ADS look speed default", ads_default()),
+        ("ADS follows the zoom", ads_follows_zoom()),
+        ("aim the same in every camera", aim_same_in_every_camera()),
         ("stick turn while aiming", stick_turn_while_aiming()),
         ("parked axis", parked_axis()),
         ("stick step", stick_step()),
@@ -267,7 +287,7 @@ fn item_step() -> Result<String, String> {
         world.button(pad, button, true);
         let actions = world.actions();
         world.button(pad, button, false);
-        (actions.pick_step, actions.held(slot), actions.cycle)
+        (actions.pick_step, actions.held(slot), cycled(&actions))
     };
     let seen = [step(DPadRight), step(DPadLeft)];
     check(
@@ -278,9 +298,10 @@ fn item_step() -> Result<String, String> {
 
 fn stick_turn_while_aiming() -> Result<String, String> {
     let turn = Vec2::new(-8.0, 4.0);
-    let hip = aimed_turn(turn, 0.0);
-    let half = aimed_turn(turn, 0.5);
-    let full = aimed_turn(turn, 1.0);
+    let zoom = crate::camera_tune::AIM_FOV;
+    let hip = aimed_turn(turn, 0.0, ADS, zoom);
+    let half = aimed_turn(turn, 0.5, ADS, zoom);
+    let full = aimed_turn(turn, 1.0, ADS, zoom);
     check(
         hip == turn && half == (hip + full) / 2.0 && full == turn * crate::camera_tune::AIM_FOV,
         format!("hip {hip}, raising {half}, fully aimed {full}"),
@@ -675,9 +696,6 @@ fn chords_apart() -> Result<String, String> {
                 clashes.push(format!("{a:?} and {b:?} on {}", y.name()));
             }
         }
-        if CYCLE.iter().any(|(chord, _)| chord == x) {
-            clashes.push(format!("{a:?} on the cycle"));
-        }
     }
     if let Some(attack) = map
         .chord(UNDER_BLOCK)
@@ -791,7 +809,7 @@ fn remapped_modifier() -> Result<String, String> {
     // 5. LT+DPadRight does not cycle target; wheel badges show LT.
     world.button(pad, Lt, true);
     world.button(pad, DPadRight, true);
-    let cycled = world.actions().cycle;
+    let cycled = cycled(&world.actions());
     world.button(pad, DPadRight, false);
     world.button(pad, Lt, false);
     let badges = wheel_badges(Some(&world.actions()), Some(&pad_map));
@@ -876,13 +894,13 @@ fn remapped_modifier() -> Result<String, String> {
 fn target_cycle() -> Result<String, String> {
     use GamepadButton::{DPadLeft, DPadRight};
     let (mut world, pad) = PadWorld::sampling();
-    let keys_hint = cycle_badges(world.0.world().get_resource::<Actions>());
+    let keys_hint = cycle_badges(world.0.world().get_resource::<Actions>(), None);
     let cycle = |world: &mut PadWorld, shift: bool, button: GamepadButton| {
         if shift {
             world.button(pad, SHIFT, true);
         }
         world.button(pad, button, true);
-        let moved = world.actions().cycle;
+        let moved = cycled(&world.actions());
         world.button(pad, button, false);
         if shift {
             world.button(pad, SHIFT, false);
@@ -894,7 +912,7 @@ fn target_cycle() -> Result<String, String> {
         cycle(&mut world, false, DPadLeft),
         cycle(&mut world, true, DPadRight),
     ];
-    let pad_hint = cycle_badges(world.0.world().get_resource::<Actions>());
+    let pad_hint = cycle_badges(world.0.world().get_resource::<Actions>(), None);
     let wanted = ["kjkpad_xbox_dpadleft", "kjkpad_xbox_dpadright"].map(String::from);
     check(
         moved == [1, -1, 0] && keys_hint.is_none() && pad_hint.as_ref() == Some(&wanted),
@@ -902,6 +920,343 @@ fn target_cycle() -> Result<String, String> {
     )
 }
 
+/// The target's interaction moved on (1) or back (-1) this frame: Swap to
+/// next interaction less Swap to previous interaction.
+fn cycled(actions: &Actions) -> i8 {
+    i8::from(actions.pressed(Action::NextInteraction))
+        - i8::from(actions.pressed(Action::PreviousInteraction))
+}
+
+/// A dead zone of None (0) takes the smallest push, and a stick's first
+/// small move still reads as a stick starting to move, not a parked axis
+/// (`SETTLE_MIDDLE`).
+fn dead_zone_none() -> Result<String, String> {
+    let small = rest(Vec2::new(0.02, 0.0), 0.0);
+    let edge = rest(Vec2::new(0.97, 0.0), 0.0);
+    let mut settle = Settle::default();
+    settle.hear(0.05, 0.0_f32.max(SETTLE_MIDDLE));
+    check(
+        small.x > 0.0 && (edge.x - 1.0).abs() < 1e-6 && settle == Settle::Live,
+        format!("small push {small}, edge {edge}, first small move {settle:?}"),
+    )
+}
+
+/// The look curves: each turns at the full speed at the edge and not at
+/// all at rest, Linear at a half push turns at half, Non-linear slower
+/// (about a fifth) and Exponential slower still; each grows with the push.
+fn look_curves() -> Result<String, String> {
+    let speed = |curve: LookCurve, push: f32| push * curve.factor(push);
+    let curves = [
+        LookCurve::Linear,
+        LookCurve::NonLinear,
+        LookCurve::Exponential,
+    ];
+    let halves = curves.map(|curve| speed(curve, 0.5));
+    let ends = curves.map(|curve| speed(curve, 1.0));
+    let rising = curves.iter().all(|curve| {
+        (1..=20)
+            .all(|step| speed(*curve, step as f32 / 20.0) > speed(*curve, (step - 1) as f32 / 20.0))
+    });
+    check(
+        ends.iter().all(|end| (end - 1.0).abs() < 1e-5)
+            && (halves[0] - 0.5).abs() < 1e-5
+            && (0.18..0.25).contains(&halves[1])
+            && halves[2] < halves[1]
+            && rising
+            && LookCurve::named("bogus") == LookCurve::NonLinear,
+        format!("half push {halves:?}, full {ends:?}, rising {rising}"),
+    )
+}
+
+/// The stick held at its edge at the default speed turns the view a full
+/// circle in about 1.73 seconds at 60 frames a second (1.8 in play, the
+/// frame before the view first moves included), the boost grown in.
+fn full_stick_spin() -> Result<String, String> {
+    let feel = PadFeel::default();
+    let mut boost = 0.0;
+    let mut turned = 0.0;
+    let mut frames = 0;
+    while turned < 360.0 && frames < 1000 {
+        turned += stick_turn(Vec2::new(1.0, 0.0), &feel, &mut boost, 1.0 / 60.0).x;
+        frames += 1;
+    }
+    let seconds = frames as f32 / 60.0;
+    check(
+        (1.70..1.78).contains(&seconds) && (boost - 1.0).abs() < 1e-6,
+        format!("{seconds:.3} s for a full circle, boost {boost}"),
+    )
+}
+
+/// By default (100%) the stick turns down the sights at the zoom's share of
+/// its speed from the hip (`AIM_FOV`), so the view crosses the screen as fast
+/// as from the hip; at 50% half that.
+fn ads_default() -> Result<String, String> {
+    let turn = Vec2::new(10.0, -4.0);
+    let ads = PadFeel::default().ads;
+    let zoom = crate::camera_tune::AIM_FOV;
+    let aimed = aimed_turn(turn, 1.0, ads, zoom);
+    let slow = aimed_turn(turn, 1.0, 0.5, zoom);
+    check(
+        (ads - 1.0).abs() < 1e-6
+            && (aimed - turn * zoom).length() < 1e-4
+            && (slow - turn * zoom * 0.5).length() < 1e-4,
+        format!("default {ads}, aimed {aimed}, at 50% {slow}"),
+    )
+}
+
+/// Through play's reading of the pad and the keys (`sample`), with the
+/// default bindings (key layout 15): LB with the D-pad's left holds the
+/// camera's orbit, and let go after a tap changes the saber style, which
+/// shares it; LB with its right kicks; and none of them steps the target's
+/// interaction. The D-pad's left alone steps it
+/// back and orbits nothing. On the keys, the left Ctrl swaps the camera's
+/// shoulder and does not crouch, and the right Shift does not walk: no key
+/// does what it is not bound to.
+fn camera_chords() -> Result<String, String> {
+    use GamepadButton::{DPadLeft, DPadRight};
+    let (mut world, pad) = PadWorld::sampling();
+    let read = |actions: &Actions| {
+        (
+            actions.held(Action::Orbit),
+            actions.pressed(Action::SaberStyle),
+            actions.held(Action::Kick),
+            cycled(actions),
+        )
+    };
+    world.button(pad, SHIFT, true);
+    world.button(pad, DPadLeft, true);
+    let orbit = read(&world.actions());
+    world.button(pad, DPadLeft, false);
+    let style = read(&world.actions());
+    world.button(pad, DPadRight, true);
+    let kick = read(&world.actions());
+    world.button(pad, DPadRight, false);
+    world.button(pad, SHIFT, false);
+    world.button(pad, DPadLeft, true);
+    let step = read(&world.actions());
+    world.button(pad, DPadLeft, false);
+    // Keys as the window sends them (`KeyboardInput`), so a press is fresh
+    // on its frame, as a toggle needs.
+    let key = |world: &mut PadWorld, key: KeyCode, down: bool| {
+        use bevy::input::ButtonState;
+        use bevy::input::keyboard::{Key as Logical, KeyboardInput};
+        world.0.world_mut().write_message(KeyboardInput {
+            key_code: key,
+            logical_key: Logical::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
+            state: if down {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            },
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+        world.0.update();
+        let actions = world.actions();
+        [Action::SwapShoulder, Action::Crouch, Action::Walk].map(|action| actions.held(action))
+    };
+    let tap = |world: &mut PadWorld, code: KeyCode| {
+        key(world, code, true);
+        key(world, code, false)
+    };
+    let ctrl = key(&mut world, KeyCode::ControlLeft, true);
+    key(&mut world, KeyCode::ControlLeft, false);
+    let caps = key(&mut world, KeyCode::CapsLock, true);
+    key(&mut world, KeyCode::CapsLock, false);
+    let shift = key(&mut world, KeyCode::ShiftRight, true);
+    key(&mut world, KeyCode::ShiftRight, false);
+    let walk = key(&mut world, KeyCode::ShiftLeft, true);
+    key(&mut world, KeyCode::ShiftLeft, false);
+    // C toggles: on, kept on across frames, off; on again, and a jump or a
+    // tap of Crouch (hold) ends it.
+    let toggled_on = tap(&mut world, KeyCode::KeyC)[1];
+    world.0.update();
+    let kept = world.actions().held(Action::Crouch);
+    let toggled_off = tap(&mut world, KeyCode::KeyC)[1];
+    tap(&mut world, KeyCode::KeyC);
+    let jumped = tap(&mut world, KeyCode::Space)[1];
+    tap(&mut world, KeyCode::KeyC);
+    let held_tap = tap(&mut world, KeyCode::ControlLeft)[1];
+    let toggle = [toggled_on, kept, toggled_off, jumped, held_tap];
+    check(
+        orbit == (true, false, false, 0)
+            && style == (false, true, false, 0)
+            && kick == (false, false, true, 0)
+            && step == (false, false, false, -1)
+            && ctrl == [false, true, false]
+            && caps == [true, false, false]
+            && shift == [false, false, false]
+            && walk == [false, false, true]
+            && toggle == [true, true, false, false, false],
+        format!(
+            "LB+left {orbit:?}, let go {style:?}, LB+right {kick:?}, left alone {step:?} \
+             (orbit, style, kick, step); \
+             left Ctrl {ctrl:?}, Caps Lock {caps:?}, right Shift {shift:?}, left Shift {walk:?} \
+             (shoulder, crouch, walk); C on, kept, C off, jump ends, Ctrl tap ends {toggle:?}"
+        ),
+    )
+}
+
+/// The controller page's "Toggle crouch" on: the pad's Crouch chord (B)
+/// crouches on its first press and stays crouched once let go, and stands
+/// on the next; off (the default), B crouches only while held.
+fn pad_crouch_toggle() -> Result<String, String> {
+    use GamepadButton::East;
+    let crouching = |toggle: bool| {
+        let (mut world, pad) = PadWorld::sampling();
+        world.0.insert_resource(PadFeel {
+            crouch_toggle: toggle,
+            ..PadFeel::default()
+        });
+        world.button(pad, East, true);
+        let pressed = world.actions().held(Action::Crouch);
+        world.button(pad, East, false);
+        let let_go = world.actions().held(Action::Crouch);
+        world.button(pad, East, true);
+        world.button(pad, East, false);
+        let again = world.actions().held(Action::Crouch);
+        [pressed, let_go, again]
+    };
+    let (held, toggled) = (crouching(false), crouching(true));
+    check(
+        held == [true, false, false] && toggled == [true, true, false],
+        format!("held {held:?}, toggled {toggled:?} (pressed, let go, pressed again)"),
+    )
+}
+
+/// With "Toggle crouch" on and the left stick pushed to run, a press of B
+/// rolls as a tap does in hold mode: Crouch reads as held on the press, for
+/// `ROLL_TAP_MS` and no longer, and crouching is not left on. Standing
+/// still, the same press leaves crouching on. With it off, B held while
+/// running holds Crouch as long as it is held, as on `main`.
+fn crouch_press_while_running() -> Result<String, String> {
+    use GamepadButton::East;
+    let run = |toggle: bool, push: f32| {
+        let (mut world, pad) = PadWorld::sampling();
+        world.0.insert_resource(PadFeel {
+            crouch_toggle: toggle,
+            ..PadFeel::default()
+        });
+        // Moved out from the middle, so play takes it as a push, not a
+        // parked stick (`Settle`).
+        for share in [0.1, 0.3, 0.6, 1.0] {
+            world.axis(pad, GamepadAxis::LeftStickY, push * share);
+        }
+        let mut frames = Vec::new();
+        world.button(pad, East, true);
+        frames.push(world.actions().held(Action::Crouch));
+        world.button(pad, East, false);
+        for _ in 0..8 {
+            world
+                .0
+                .world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(50));
+            world.0.update();
+            frames.push(world.actions().held(Action::Crouch));
+        }
+        frames
+    };
+    let rolled = run(true, 1.0);
+    let still = run(true, 0.0);
+    // Held mode: B kept down while running.
+    let (mut world, pad) = PadWorld::sampling();
+    for share in [0.1, 0.3, 0.6, 1.0] {
+        world.axis(pad, GamepadAxis::LeftStickY, share);
+    }
+    world.button(pad, East, true);
+    let held = world.actions().held(Action::Crouch);
+    world.0.update();
+    let still_held = world.actions().held(Action::Crouch);
+    world.button(pad, East, false);
+    let let_go = world.actions().held(Action::Crouch);
+    let crouched_for = rolled.iter().filter(|held| **held).count();
+    check(
+        rolled[0]
+            && (2..=5).contains(&crouched_for)
+            && !rolled[rolled.len() - 1]
+            && still.iter().all(|held| *held)
+            && [held, still_held, let_go] == [true, true, false],
+        format!(
+            "toggle while running {rolled:?} ({crouched_for} frames of 50 ms held); toggle standing {still:?}; \
+             hold mode held, still held, let go {:?}",
+            [held, still_held, let_go]
+        ),
+    )
+}
+
+/// The dead zone's top end (`rest`): at 100% the stick moves nothing, even
+/// pushed on a diagonal past its edge (a square gate reads past 1); at 97%,
+/// past `OUTER`, a full push moves forward at full strength, never backward.
+fn dead_zone_edges() -> Result<String, String> {
+    let full = rest(Vec2::new(0.0, 1.0), 1.0);
+    let diagonal = rest(Vec2::new(0.8, 0.8), 1.0);
+    let high = rest(Vec2::new(0.0, 1.0), 0.97);
+    check(
+        full == Vec2::ZERO && diagonal == Vec2::ZERO && high.y > 0.99 && high.y <= 1.0,
+        format!("at 100%: full {full:?}, diagonal {diagonal:?}; at 97%: full {high:?}"),
+    )
+}
+
+/// At the matched ADS look speed (100%, `ZOOM_MATCHED`) the turn down the
+/// sights is the hip's times the zoom, for the sights' zoom now and for a
+/// deeper one (a scope narrowing the view to 40%), so the view crosses the
+/// screen as fast as from the hip either way; at 150% it crosses it half as
+/// fast again; half raised, it is half way to the matched turn, as the field of
+/// view is.
+fn ads_follows_zoom() -> Result<String, String> {
+    let turn = Vec2::new(10.0, -4.0);
+    let now = aimed_turn(turn, 1.0, ZOOM_MATCHED, crate::camera_tune::AIM_FOV);
+    let scope = aimed_turn(turn, 1.0, ZOOM_MATCHED, 0.4);
+    let fast = aimed_turn(turn, 1.0, 1.5, 0.4);
+    let half = aimed_turn(turn, 0.5, ZOOM_MATCHED, 0.4);
+    let near = |a: Vec2, b: Vec2| (a - b).length() < 1e-4;
+    check(
+        near(now, turn * crate::camera_tune::AIM_FOV)
+            && near(scope, turn * 0.4)
+            && near(fast, turn * 0.6)
+            && near(half, turn * 0.7),
+        format!("now {now}, a 40% scope {scope}, at 150% {fast}, half raised {half}"),
+    )
+}
+
+/// Aiming feels the same in every camera (`camera_tune::aimed_zoom`): the
+/// guns camera set to each preset by its own sliders (JA, Over the Shoulder
+/// and Close at 80° across, KOTOR at 70°) aims at its zoom's share of the
+/// turn, so the aimed view crosses its field of view at one rate (degrees
+/// turned over degrees shown) in all four.
+fn aim_same_in_every_camera() -> Result<String, String> {
+    use crate::camera_tune::{AIM_FOV, CameraTune, GUNS, aimed_zoom};
+    let turn = Vec2::new(10.0, 0.0);
+    let presets = ["ja", "shoulder", "kotor", "close"];
+    let rates: Vec<(&str, f32, f32)> = presets
+        .iter()
+        .filter_map(|name| {
+            let values = GUNS.preset_values(name)?;
+            let tune = CameraTune::from_settings(move |key| {
+                values
+                    .iter()
+                    .find(|(set, _)| *set == key)
+                    .map(|(_, value)| *value)
+            });
+            let zoom = aimed_zoom(Some(&tune));
+            let shown = tune.gun.unwrap_or(tune.framing).fov * AIM_FOV;
+            Some((*name, zoom, aimed_turn(turn, 1.0, ADS, zoom).x / shown))
+        })
+        .collect();
+    let first = rates.first().map_or(0.0, |(_, _, rate)| *rate);
+    let kotor = rates
+        .iter()
+        .find(|(name, ..)| *name == "kotor")
+        .map(|(_, zoom, _)| *zoom);
+    check(
+        rates.len() == presets.len()
+            && rates.iter().all(|(_, _, rate)| (rate - first).abs() < 1e-6)
+            && kotor.is_some_and(|zoom| (zoom - 0.65625).abs() < 1e-5),
+        format!("(preset, zoom, turn per degree shown): {rates:?}"),
+    )
+}
 /// Bevy 0.20 surfaces unmapped controller buttons as `GamepadButton::Other(code)`
 /// (including light L2/R2 trigger pulls on DualShock 4 / DualSense). They must
 /// neither switch play's active device to the pad nor leak into the key
@@ -1014,6 +1369,1014 @@ fn emulated_controller_camera_triggers_start() -> Result<String, String> {
             "turn_x={turn_x:?}, turn_y={turn_y:?}, rt_attack={}, rt_turn={:?}, other_axis_turn={other_axis_turn:?}, start_in_play={start_in_play}, start_on_screen={start_on_screen}",
             rt_actions.held(Action::Attack),
             rt_actions.turn
+        ),
+    )
+}
+
+/// The shake systems' clock (`moved`): the first frame, a clock gone back
+/// (a save loaded from earlier) and a leap ahead (one loaded from later, a
+/// new level) are fresh starts, so nothing a save holds shakes the pad. A
+/// world held still moves 0, so a held power's shake waits; a frame's
+/// steps and a slow frame's move on.
+fn rumble_clock() -> Result<String, String> {
+    let mut last = None;
+    let first = moved(&mut last, 5000);
+    let held = moved(&mut last, 5000);
+    let frame = moved(&mut last, 5016);
+    let slow = moved(&mut last, 5416);
+    let back = moved(&mut last, 1200);
+    let after_back = moved(&mut last, 1208);
+    let ahead = moved(&mut last, 90_000);
+    check(
+        first.is_none()
+            && held == Some(0)
+            && frame == Some(16)
+            && slow == Some(400)
+            && back.is_none()
+            && after_back == Some(8)
+            && ahead.is_none(),
+        format!(
+            "first {first:?}, held {held:?}, frame {frame:?}, slow {slow:?}, back {back:?} then {after_back:?}, ahead {ahead:?}"
+        ),
+    )
+}
+
+/// A melee blow that meets its target shakes (a hit, a critical, an
+/// automatic hit, a blow the target's blade turns), with fists, a baton, a
+/// blade or a lightsaber, but never a thrown lightsaber's (`thrown_hit`). A blow that could not harm its target (a neutral,
+/// friendly fire off), a script's effect, a bolt and a grenade
+/// (no weapon) do not.
+fn rumble_melee_contact() -> Result<String, String> {
+    use sim::combat::sheet::{Blaster, Delivery, SaberShape};
+    use sim::combat::{Event, Location, Outcome};
+    let event = |result, weapon| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(sim::SimId(1)),
+        result,
+        location: Location::None,
+        damage: 10,
+        weapon,
+        at: None,
+        visual: None,
+        wild: false,
+    };
+    let weapons = [
+        Delivery::Unarmed,
+        Delivery::Baton,
+        Delivery::Melee,
+        Delivery::Saber(SaberShape::Single),
+    ];
+    let met = [
+        Outcome::Hit,
+        Outcome::Critical,
+        Outcome::Automatic,
+        Outcome::Parried,
+    ];
+    let wrong: Vec<String> = weapons
+        .iter()
+        .flat_map(|weapon| met.iter().map(move |result| (*weapon, *result)))
+        .filter(|(weapon, result)| !melee_contact(&event(*result, Some(*weapon))))
+        .map(|pair| format!("{pair:?} felt nothing"))
+        .chain(
+            [
+                (Outcome::Refused, Some(Delivery::Melee)),
+                (Outcome::Visual, Some(Delivery::Melee)),
+                (Outcome::Hit, Some(Delivery::Blaster(Blaster::Pistol))),
+                (Outcome::Hit, None),
+            ]
+            .into_iter()
+            .filter(|(result, weapon)| melee_contact(&event(*result, *weapon)))
+            .map(|pair| format!("{pair:?} shook")),
+        )
+        // A thrown saber's hits and blocks are the throw's, never a blow;
+        // the same with the saber in hand, or a power while it flies, are not.
+        .chain(
+            [Outcome::Hit, Outcome::Critical, Outcome::Parried]
+                .into_iter()
+                .filter(|result| {
+                    !thrown_hit(
+                        &event(*result, Some(Delivery::Saber(SaberShape::Single))),
+                        true,
+                    )
+                })
+                .map(|result| format!("thrown {result:?} counted as a blow")),
+        )
+        .chain(
+            [
+                (Some(Delivery::Saber(SaberShape::Single)), false),
+                (None, true),
+                (Some(Delivery::Unarmed), true),
+            ]
+            .into_iter()
+            .filter(|(weapon, away)| thrown_hit(&event(Outcome::Hit, *weapon), *away))
+            .map(|pair| format!("{pair:?} taken for a thrown hit")),
+        )
+        .collect();
+    check(wrong.is_empty(), format!("wrong: {wrong:?}"))
+}
+
+/// Play's hit and Force shakes (`felt`, `forced`) over the arena's snapshot
+/// as the player throws a lightsaber at a creature beside it: the throw
+/// shakes once as it leaves the hand (`SABER_THROWN`), its hit on the
+/// creature on the way out, a block of it, and a hit on the step it is
+/// caught shake nothing, and the catch shakes once (`SABER_CAUGHT`). While
+/// it flies, the other shakes still come: a hit the player takes, a Force
+/// power of the player's landing on the creature, and a Force cast. A blow
+/// of the same saber in hand afterwards still shakes as a blow.
+fn rumble_saber_throw() -> Result<String, String> {
+    use sim::combat::saber::throw::{Flight, Thrown};
+    use sim::combat::sheet::{Delivery, SaberShape};
+    use sim::combat::{Event, Location, Outcome};
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let foe_id = sim::SimId(start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1);
+    let mut foe = me;
+    foe.id = foe_id;
+    foe.kind = sim::Kind::Object(sim::module::ObjectKind::Creature, 0);
+    let flying = |flight| {
+        let mut thrown = Thrown::knocked(Default::default(), Default::default(), 0);
+        thrown.flight = flight;
+        thrown
+    };
+    let saber = Some(Delivery::Saber(SaberShape::Single));
+    let event = |by, result, weapon| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(by),
+        result,
+        location: Location::None,
+        damage: 10,
+        weapon,
+        at: None,
+        visual: None,
+        wild: false,
+    };
+    // Each frame: where the player's saber is, what the creature records
+    // (by the player), what the player records (by the creature), and
+    // whether the player casts a Force power.
+    type Frame<'a> = (
+        &'a str,
+        Option<Flight>,
+        Option<(Outcome, Option<Delivery>)>,
+        Option<(Outcome, Option<Delivery>)>,
+        bool,
+    );
+    // The first two frames start the clock and note where the saber is.
+    let frames: [Frame; 13] = [
+        ("settling", None, None, None, false),
+        ("in hand", None, None, None, false),
+        ("thrown", Some(Flight::Leaving), None, None, false),
+        ("out", Some(Flight::Out), None, None, false),
+        (
+            "hits",
+            Some(Flight::Out),
+            Some((Outcome::Hit, saber)),
+            None,
+            false,
+        ),
+        (
+            "hit taken",
+            Some(Flight::Out),
+            None,
+            Some((Outcome::Hit, saber)),
+            false,
+        ),
+        (
+            "a power lands",
+            Some(Flight::Out),
+            Some((Outcome::Hit, None)),
+            None,
+            false,
+        ),
+        ("a cast", Some(Flight::Out), None, None, true),
+        (
+            "blocked",
+            Some(Flight::Back),
+            Some((Outcome::Parried, saber)),
+            None,
+            false,
+        ),
+        ("back", Some(Flight::Back), None, None, false),
+        (
+            "caught as it hits",
+            None,
+            Some((Outcome::Critical, saber)),
+            None,
+            false,
+        ),
+        ("in hand again", None, None, None, false),
+        (
+            "a blow in hand",
+            None,
+            Some((Outcome::Hit, saber)),
+            None,
+            false,
+        ),
+    ];
+    let mut app = App::new();
+    app.add_message::<Rumble>()
+        .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+        .add_systems(Update, (felt, forced).chain());
+    let mut player = me;
+    let mut creature = foe;
+    let mut log = Vec::new();
+    for (step, (name, flight, dealt, taken_by, cast)) in frames.into_iter().enumerate() {
+        if let Some(fighter) = player.fighter.as_mut() {
+            fighter.saber.thrown = flight.map(flying);
+            if let Some((result, weapon)) = taken_by {
+                fighter.record(event(foe_id, result, weapon));
+            }
+        }
+        if let (Some((result, weapon)), Some(fighter)) = (dealt, creature.fighter.as_mut()) {
+            fighter.record(event(me.id, result, weapon));
+        }
+        app.insert_resource(crate::power_fx::ForceCasts(if cast {
+            vec![me.id]
+        } else {
+            Vec::new()
+        }));
+        let mut snapshot = start.clone();
+        snapshot.time_ms = 1000 + step as u64 * 50;
+        if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+            *own = player;
+        }
+        snapshot.entities.push(creature);
+        app.insert_resource(crate::sim_host::PresentedSnapshot(
+            sim::Presented::new(snapshot),
+            Vec::new(),
+        ));
+        app.update();
+        let felt: Vec<String> = app
+            .world_mut()
+            .resource_mut::<Messages<Rumble>>()
+            .drain()
+            .map(|shake| {
+                if shake == SABER_THROWN {
+                    "throw".to_string()
+                } else if shake == SABER_CAUGHT {
+                    "catch".to_string()
+                } else if shake == MELEE_CONTACT {
+                    "blow".to_string()
+                } else if shake == DEALT {
+                    "dealt".to_string()
+                } else if shake == CAST {
+                    "cast".to_string()
+                } else if shake.strong > 0.4 {
+                    "taken".to_string()
+                } else {
+                    format!("{shake:?}")
+                }
+            })
+            .collect();
+        log.push((name, felt));
+    }
+    let want: [(&str, &[&str]); 13] = [
+        ("settling", &[]),
+        ("in hand", &[]),
+        ("thrown", &["throw"]),
+        ("out", &[]),
+        ("hits", &[]),
+        ("hit taken", &["taken"]),
+        ("a power lands", &["dealt"]),
+        ("a cast", &["cast"]),
+        ("blocked", &[]),
+        ("back", &[]),
+        ("caught as it hits", &["catch"]),
+        ("in hand again", &[]),
+        ("a blow in hand", &["blow"]),
+    ];
+    let matches = log
+        .iter()
+        .zip(want)
+        .all(|((name, felt), (want_name, want_felt))| *name == want_name && felt == want_felt);
+    check(matches, format!("{log:?}"))
+}
+
+/// Play's hit shakes (`felt`) as the player's power or grenade strikes a
+/// crowd: three creatures struck in one frame tick the pad once, not three
+/// times (the shakes add up in the motors); a held Force Lightning's hits
+/// on them tick nothing, its hum being the held shake (`forced`), also on
+/// the frame after it is let go; a hit taken in the same frame still
+/// shakes; and once the power is long let go, its hits tick again. A bolt
+/// the player's blade turns zaps once (`DEFLECTED`), and a burst of three
+/// turned in one frame zaps once too.
+fn rumble_crowd() -> Result<String, String> {
+    use sim::combat::force::{Channel, Power};
+    use sim::combat::{Event, Location, Outcome};
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let first = start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1;
+    let mut crowd: Vec<_> = (0..3)
+        .map(|n| {
+            let mut foe = me;
+            foe.id = sim::SimId(first + n);
+            foe.kind = sim::Kind::Object(sim::module::ObjectKind::Creature, n);
+            foe
+        })
+        .collect();
+    let hit = |by| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(by),
+        result: Outcome::Hit,
+        location: Location::None,
+        damage: 10,
+        weapon: None,
+        at: None,
+        visual: None,
+        wild: false,
+    };
+    let lightning = Channel {
+        power: Power::Lightning,
+        level: 3,
+        row: 0,
+        until: u64::MAX,
+        next_tick: 0,
+        from: 0,
+        target: None,
+    };
+    let turned = |by| Event {
+        result: Outcome::Deflected,
+        damage: 0,
+        weapon: Some(sim::combat::sheet::Delivery::Blaster(
+            sim::combat::sheet::Blaster::Repeater,
+        )),
+        ..hit(by)
+    };
+    // Each frame: whether the player holds lightning, whether the crowd is
+    // struck, whether the player is hit, and how many bolts the player's
+    // blade turns.
+    let frames = [
+        ("settling", false, false, false, 0),
+        ("grenade on three", false, true, false, 0),
+        ("lightning on three", true, true, false, 0),
+        ("lightning on three, hit taken", true, true, true, 0),
+        ("let go, last hits", false, true, false, 0),
+        ("power on three later", false, true, false, 0),
+        ("a bolt turned", false, false, false, 1),
+        ("a burst of three turned", false, false, false, 3),
+        ("nothing", false, false, false, 0),
+    ];
+    let mut app = App::new();
+    app.add_message::<Rumble>()
+        .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+        .add_systems(Update, felt);
+    let mut player = me;
+    let mut log = Vec::new();
+    for (step, (name, holding, struck, taken_hit, bolts)) in frames.into_iter().enumerate() {
+        if let Some(fighter) = player.fighter.as_mut() {
+            fighter.force.channel = holding.then_some(lightning);
+            if taken_hit {
+                fighter.record(hit(crowd[0].id));
+            }
+            for _ in 0..bolts {
+                fighter.record(turned(crowd[1].id));
+            }
+        }
+        for foe in &mut crowd {
+            if let (true, Some(fighter)) = (struck, foe.fighter.as_mut()) {
+                fighter.record(hit(me.id));
+            }
+        }
+        let mut snapshot = start.clone();
+        snapshot.time_ms = 1000 + step as u64 * 50;
+        if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+            *own = player;
+        }
+        snapshot.entities.extend(crowd.iter().copied());
+        app.insert_resource(crate::sim_host::PresentedSnapshot(
+            sim::Presented::new(snapshot),
+            Vec::new(),
+        ));
+        app.update();
+        let felt: Vec<&str> = app
+            .world_mut()
+            .resource_mut::<Messages<Rumble>>()
+            .drain()
+            .map(|shake| {
+                if shake == DEALT {
+                    "dealt"
+                } else if shake == DEFLECTED {
+                    "turned"
+                } else {
+                    "taken"
+                }
+            })
+            .collect();
+        log.push((name, felt));
+    }
+    let want: [&[&str]; 9] = [
+        &[],
+        &["dealt"],
+        &[],
+        &["taken"],
+        &[],
+        &["dealt"],
+        &["turned"],
+        &["turned"],
+        &[],
+    ];
+    check(
+        log.iter().zip(want).all(|((_, felt), want)| felt == want),
+        format!("{log:?}"),
+    )
+}
+
+/// Play's hit shakes (`felt`) as bolts are turned on every step, at
+/// several step lengths and frame rates (a 16 ms step at 60 fps, a 10 ms
+/// step, and a snapshot every frame at 240 fps), with a wild deflection on
+/// the same step as a chosen one: at no moment do two zaps overlap (each
+/// starts once the last has ended), a steady stream still zaps, and a
+/// second's turning never adds up past one zap's strength.
+fn rumble_deflections_stack() -> Result<String, String> {
+    use sim::combat::{Event, Location, Outcome};
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let shooter = sim::SimId(start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1);
+    let turned = |wild| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(shooter),
+        result: Outcome::Deflected,
+        location: Location::None,
+        damage: 0,
+        weapon: None,
+        at: None,
+        visual: None,
+        wild,
+    };
+    let lasts = (DEFLECTED.seconds * 1000.0).round() as u64;
+    let mut report = Vec::new();
+    let mut fine = true;
+    for step_ms in [5u64, 10, 16, 25, 50] {
+        let mut app = App::new();
+        app.add_message::<Rumble>()
+            .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+            .add_systems(Update, felt);
+        let mut player = me;
+        let mut sent = Vec::new();
+        for step in 0..200u64 {
+            let now = 1000 + step * step_ms;
+            if step > 0
+                && let Some(fighter) = player.fighter.as_mut()
+            {
+                fighter.record(turned(false));
+                fighter.record(turned(true));
+            }
+            let mut snapshot = start.clone();
+            snapshot.time_ms = now;
+            if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+                *own = player;
+            }
+            app.insert_resource(crate::sim_host::PresentedSnapshot(
+                sim::Presented::new(snapshot),
+                Vec::new(),
+            ));
+            app.update();
+            let count = app
+                .world_mut()
+                .resource_mut::<Messages<Rumble>>()
+                .drain()
+                .filter(|shake| *shake == DEFLECTED)
+                .count();
+            sent.extend(std::iter::repeat_n(now, count));
+        }
+        let overlaps = sent
+            .windows(2)
+            .filter(|pair| pair[1] - pair[0] < lasts)
+            .count();
+        // How many zaps are under way at the busiest moment.
+        let most = sent
+            .iter()
+            .map(|at| {
+                sent.iter()
+                    .filter(|other| **other <= *at && *at < **other + lasts)
+                    .count()
+            })
+            .max()
+            .unwrap_or(0);
+        fine &= overlaps == 0 && most == 1 && sent.len() > 10;
+        report.push(format!(
+            "{step_ms} ms steps: {} zaps, {overlaps} overlapping, at most {most} at once",
+            sent.len()
+        ));
+    }
+    check(fine, report.join("; "))
+}
+
+/// Play's hit shakes (`felt`) under fire: a repeater's grazes every 100 ms
+/// (and two shooters' at once) on 16 ms steps never stack (each starts once
+/// the last has ended, two shooters' hits on one step are one shake), yet
+/// keep coming; a heavy hit while a graze still runs cuts through at once;
+/// and a graze while the heavy hit's shake runs adds nothing.
+fn rumble_hits_stack() -> Result<String, String> {
+    use sim::combat::{Event, Location, Outcome};
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let most = me.sheet.as_ref().map_or(1, |sheet| sheet.max_hp.max(1));
+    let shooter = sim::SimId(start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1);
+    // A hit that takes `share` of the player's most health (hundredths).
+    let hit = |share: f32| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(shooter),
+        result: Outcome::Hit,
+        location: Location::None,
+        damage: (share * f32::from(most) * 100.0).round().max(1.0) as i32,
+        weapon: None,
+        at: None,
+        visual: None,
+        wild: false,
+    };
+    // Each step's hits: two shooters' grazes every 100 ms, a heavy hit at
+    // 1500 ms (mid graze), and a graze at 1550 ms (under the heavy one).
+    let mut app = App::new();
+    app.add_message::<Rumble>()
+        .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+        .add_systems(Update, felt);
+    let mut player = me;
+    let mut sent: Vec<(u64, f32, f32)> = Vec::new();
+    for step in 0..125u64 {
+        let now = step * 16;
+        if let Some(fighter) = player.fighter.as_mut()
+            && step > 0
+        {
+            if now % 96 == 0 {
+                fighter.record(hit(0.01));
+                fighter.record(hit(0.01));
+            }
+            if now == 1504 {
+                fighter.record(hit(0.3));
+            }
+            if now == 1552 {
+                fighter.record(hit(0.01));
+            }
+        }
+        let mut snapshot = start.clone();
+        snapshot.time_ms = 1000 + now;
+        if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+            *own = player;
+        }
+        app.insert_resource(crate::sim_host::PresentedSnapshot(
+            sim::Presented::new(snapshot),
+            Vec::new(),
+        ));
+        app.update();
+        sent.extend(
+            app.world_mut()
+                .resource_mut::<Messages<Rumble>>()
+                .drain()
+                .map(|shake| (now, shake.strong + shake.weak, shake.seconds)),
+        );
+    }
+    let grazes: Vec<_> = sent.iter().filter(|(at, ..)| *at < 1504).collect();
+    let graze_overlaps = grazes
+        .windows(2)
+        .filter(|pair| (pair[1].0 - pair[0].0) as f32 / 1000.0 < pair[0].2)
+        .count();
+    let heavy = sent.iter().find(|(at, ..)| *at == 1504);
+    let heavy_strength = heavy.map_or(0.0, |shake| shake.1);
+    let under_heavy = sent
+        .iter()
+        .filter(|(at, ..)| *at > 1504 && heavy.is_some_and(|h| (*at - h.0) as f32 / 1000.0 < h.2))
+        .count();
+    check(
+        grazes.len() > 3 && graze_overlaps == 0 && heavy_strength > 1.2 && under_heavy == 0,
+        format!(
+            "{} grazes, {graze_overlaps} overlapping, heavy {heavy:?}, {under_heavy} under the heavy one; sent {sent:?}",
+            grazes.len()
+        ),
+    )
+}
+
+/// Play's hit and block shakes (`felt`, `perfected`) as the player's
+/// guard turns blows on 16 ms steps: a block knocks once (`BLOCKED`); a
+/// block on every step never overlaps the last knock (each waits for it to
+/// end) yet keeps knocking; two blows blocked on one step knock once; a
+/// perfect block shakes as one alone (`PERFECT_BLOCK`), not also as a
+/// block; and a hit taken still shakes as a hit.
+fn rumble_blocks() -> Result<String, String> {
+    use sim::combat::{Event, Location, Outcome};
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let foe = sim::SimId(start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1);
+    let blow = |result| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(foe),
+        result,
+        location: Location::None,
+        damage: if result == Outcome::Hit { 10 } else { 0 },
+        weapon: Some(sim::combat::sheet::Delivery::Melee),
+        at: None,
+        visual: None,
+        wild: false,
+    };
+    let mut app = App::new();
+    app.add_message::<Rumble>()
+        .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+        .add_systems(Update, (felt, perfected).chain());
+    let mut player = me;
+    let lasts = (BLOCKED.seconds * 1000.0).round() as u64;
+    let mut knocks = Vec::new();
+    let mut named = Vec::new();
+    for step in 0..80u64 {
+        let now = 1000 + step * 16;
+        if let Some(fighter) = player.fighter.as_mut() {
+            match step {
+                // A flurry: a block on every step, two on some.
+                1..=40 => {
+                    fighter.record(blow(Outcome::Parried));
+                    if step % 5 == 0 {
+                        fighter.record(blow(Outcome::Parried));
+                    }
+                }
+                // A perfect block, blocked and timed.
+                60 => {
+                    fighter.record(blow(Outcome::Parried));
+                    fighter.saber.duel.perfect_at = now;
+                }
+                70 => fighter.record(blow(Outcome::Hit)),
+                _ => {}
+            }
+        }
+        let mut snapshot = start.clone();
+        snapshot.time_ms = now;
+        if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+            *own = player;
+        }
+        app.insert_resource(crate::sim_host::PresentedSnapshot(
+            sim::Presented::new(snapshot),
+            Vec::new(),
+        ));
+        app.update();
+        for shake in app.world_mut().resource_mut::<Messages<Rumble>>().drain() {
+            if shake == BLOCKED {
+                knocks.push(now);
+                named.push((step, "block"));
+            } else if shake == PERFECT_BLOCK {
+                named.push((step, "perfect"));
+            } else {
+                named.push((step, "other"));
+            }
+        }
+    }
+    let flurry: Vec<_> = knocks.iter().filter(|at| **at < 1000 + 41 * 16).collect();
+    let overlaps = flurry
+        .windows(2)
+        .filter(|pair| *pair[1] - *pair[0] < lasts)
+        .count();
+    let late: Vec<_> = named.iter().filter(|(step, _)| *step >= 41).collect();
+    check(
+        flurry.len() > 5 && overlaps == 0 && late == [&(60, "perfect"), &(70, "other")],
+        format!(
+            "{} knocks in the flurry, {overlaps} overlapping; after it {late:?}",
+            flurry.len()
+        ),
+    )
+}
+
+/// Play's hit shakes (`felt`) as the player turns bolts on 16 ms steps:
+/// with block alone a turned bolt flicks (`DEFLECTED`); with block and
+/// attack held (an aimed deflection) it cracks (`AIMED_DEFLECTED`), also on
+/// the step they are let go; a wild turn while aiming still only flicks;
+/// and a stream of aimed turns never overlaps (each waits for the last).
+fn rumble_aimed_deflections() -> Result<String, String> {
+    use sim::combat::{Event, Location, Outcome};
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let shooter = sim::SimId(start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1);
+    let turned = |wild| Event {
+        sequence: 0,
+        tick: 0,
+        by: Some(shooter),
+        result: Outcome::Deflected,
+        location: Location::None,
+        damage: 0,
+        weapon: None,
+        at: None,
+        visual: None,
+        wild,
+    };
+    // Each step: block held, attack held with it, and the bolt turned
+    // (none, a held block's, or a wild one).
+    let mut steps: Vec<(&str, bool, bool, Option<bool>)> = vec![
+        ("settling", true, false, None),
+        ("blocked", true, false, Some(false)),
+        ("idle", true, false, None),
+        ("idle", true, false, None),
+        ("aimed", true, true, Some(false)),
+        ("idle", true, true, None),
+        ("idle", true, true, None),
+        ("idle", true, true, None),
+        ("wild while aiming", true, true, Some(true)),
+        ("idle", true, true, None),
+        ("idle", true, true, None),
+        ("let go as it is met", true, false, Some(false)),
+        ("idle", true, false, None),
+        ("idle", true, false, None),
+        ("idle", true, false, None),
+        ("idle", true, false, None),
+    ];
+    // Then a stream: an aimed turn on every step.
+    steps.extend(std::iter::repeat_n(("stream", true, true, Some(false)), 40));
+    let mut app = App::new();
+    app.add_message::<Rumble>()
+        .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+        .add_systems(Update, felt);
+    let mut player = me;
+    let mut log = Vec::new();
+    for (step, (name, block, attack, bolt)) in steps.iter().enumerate() {
+        let now = 1000 + step as u64 * 16;
+        if let Some(fighter) = player.fighter.as_mut() {
+            fighter.saber.duel.block_held = *block;
+            fighter.saber.duel.aimed = *attack;
+            if let Some(wild) = bolt {
+                fighter.record(turned(*wild));
+            }
+        }
+        let mut snapshot = start.clone();
+        snapshot.time_ms = now;
+        if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+            *own = player;
+        }
+        app.insert_resource(crate::sim_host::PresentedSnapshot(
+            sim::Presented::new(snapshot),
+            Vec::new(),
+        ));
+        app.update();
+        for shake in app.world_mut().resource_mut::<Messages<Rumble>>().drain() {
+            let kind = if shake == AIMED_DEFLECTED {
+                "crack"
+            } else if shake == DEFLECTED {
+                "flick"
+            } else {
+                "other"
+            };
+            log.push((now, *name, kind));
+        }
+    }
+    let opening: Vec<_> = log
+        .iter()
+        .filter(|(_, name, _)| *name != "stream")
+        .map(|(_, name, kind)| (*name, *kind))
+        .collect();
+    let stream: Vec<_> = log
+        .iter()
+        .filter(|(_, name, _)| *name == "stream")
+        .collect();
+    let lasts = (AIMED_DEFLECTED.seconds * 1000.0).round() as u64;
+    let overlaps = stream
+        .windows(2)
+        .filter(|pair| pair[1].0 - pair[0].0 < lasts)
+        .count();
+    let all_cracks = stream.iter().all(|(_, _, kind)| *kind == "crack");
+    check(
+        opening
+            == [
+                ("blocked", "flick"),
+                ("aimed", "crack"),
+                ("wild while aiming", "flick"),
+                ("let go as it is met", "crack"),
+            ]
+            && stream.len() > 5
+            && overlaps == 0
+            && all_cracks,
+        format!(
+            "{opening:?}; stream {} cracks, {overlaps} overlapping",
+            stream.len()
+        ),
+    )
+}
+
+/// Play's shield shakes (`shielded`) over the arena's snapshot on 16 ms
+/// steps, the player's energy shield coming up, taking hits, failing, and
+/// coming up again to run out: a swell of three rising steps as it comes
+/// up; a shimmer for a hit it takes, also during the swell, without cutting
+/// it; one shimmer for hits on two steps in a row; a crackle and a sputter
+/// as it fails; a soft fade as it runs out; nothing while it simply stays
+/// up; and nothing for a shield already up when the world's clock jumps (a
+/// loaded save) or when the player first comes into view.
+fn rumble_shields() -> Result<String, String> {
+    use sim::combat::items::Shielded;
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let mut app = App::new();
+    app.add_message::<Rumble>()
+        .insert_resource(crate::sim_host::OwnSeat(sim::Seat(0)))
+        .add_systems(Update, shielded);
+    let mut player = me;
+    let mut log: Vec<(u64, &str)> = Vec::new();
+    let mut frame = |app: &mut App, now: u64, shield: Option<Shielded>| {
+        if let Some(fighter) = player.fighter.as_mut() {
+            fighter.pack.shield = shield;
+        }
+        let mut snapshot = start.clone();
+        snapshot.time_ms = now;
+        if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+            *own = player;
+        }
+        app.insert_resource(crate::sim_host::PresentedSnapshot(
+            sim::Presented::new(snapshot),
+            Vec::new(),
+        ));
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<Rumble>>()
+            .drain()
+            .map(|shake| {
+                if SHIELD_UP.iter().any(|(_, step)| *step == shake) {
+                    "swell"
+                } else if shake == SHIELD_ABSORBED {
+                    "shimmer"
+                } else if SHIELD_FAILED.iter().any(|(_, step)| *step == shake) {
+                    "sputter"
+                } else if shake == SHIELD_EXPIRED {
+                    "fade"
+                } else {
+                    "other"
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    // The shield: 20 points, up from 1100 ms until 3000 ms.
+    let first = Shielded::item(0, u16::MAX, 20, 3000);
+    let with = |left: u16| Shielded { left, ..first };
+    // Frames every 16 ms from `from` until before `to`, the shield as given.
+    let span = |from: u64, to: u64, shield: Option<Shielded>| {
+        (from..to).step_by(16).map(move |at| (at, shield))
+    };
+    let mut timeline: Vec<(u64, Option<Shielded>)> = Vec::new();
+    timeline.extend(span(1004, 1100, None));
+    // Up, a hit during its swell, then standing.
+    timeline.extend([
+        (1100, Some(with(20))),
+        (1116, Some(with(20))),
+        (1132, Some(with(16))),
+    ]);
+    timeline.extend(span(1148, 1400, Some(with(16))));
+    // Hits on two steps in a row, then one later.
+    timeline.extend([(1400, Some(with(12))), (1416, Some(with(9)))]);
+    timeline.extend(span(1432, 1600, Some(with(9))));
+    timeline.push((1600, Some(with(5))));
+    timeline.extend(span(1616, 1800, Some(with(5))));
+    // Spent before its end: it fails.
+    timeline.extend(span(1800, 2000, None));
+    // A second shield, up until 2400, runs out.
+    let second = Shielded::item(0, u16::MAX, 20, 2400);
+    timeline.extend(span(2000, 2400, Some(second)));
+    timeline.extend(span(2400, 2600, None));
+    for (at, shield) in timeline {
+        for kind in frame(&mut app, at, shield) {
+            log.push((at, kind));
+        }
+    }
+    // A loaded save with a shield up: the clock goes back, nothing shakes.
+    let mut after_load = Vec::new();
+    for step in 0..20u64 {
+        after_load.extend(frame(&mut app, 500 + step * 16, Some(with(20))));
+    }
+    let want: Vec<(u64, &str)> = vec![
+        (1100, "swell"),
+        (1132, "shimmer"),
+        (1180, "swell"),
+        (1260, "swell"),
+        (1400, "shimmer"),
+        (1600, "shimmer"),
+        (1800, "sputter"),
+        (1864, "sputter"),
+        (2000, "swell"),
+        (2080, "swell"),
+        (2160, "swell"),
+        (2400, "fade"),
+    ];
+    check(
+        log == want && after_load.is_empty(),
+        format!("{log:?}; after a load {after_load:?}"),
+    )
+}
+
+/// The shakes' strengths stay in order: a scratch is lighter than a heavy
+/// hit, which stays within the motors' range; a perfect block is the
+/// strongest of all; the interact tick is the lightest; a melee critical
+/// is firmer than a plain blow.
+fn rumble_strengths() -> Result<String, String> {
+    let total = |shake: &Rumble| shake.strong + shake.weak;
+    let (scratch, heavy) = (taken(0.01), taken(1.0));
+    let all = [
+        taken(0.01),
+        taken(1.0),
+        DEALT,
+        MELEE_CONTACT,
+        MELEE_CRITICAL,
+        USED,
+        CAST,
+        HELD,
+        SABER_THROWN,
+        SABER_CAUGHT,
+        PERFECT_BLOCK,
+        INJECTED,
+        DEFLECTED,
+        AIMED_DEFLECTED,
+        BLOCKED,
+        SHIELD_ABSORBED,
+        SHIELD_EXPIRED,
+        SHIELD_UP[0].1,
+        SHIELD_UP[1].1,
+        SHIELD_UP[2].1,
+        SHIELD_FAILED[0].1,
+        SHIELD_FAILED[1].1,
+    ];
+    let in_range = all.iter().all(|shake| {
+        (0.0..=1.0).contains(&shake.strong)
+            && (0.0..=1.0).contains(&shake.weak)
+            && shake.seconds > 0.0
+            && shake.seconds <= 0.5
+    });
+    let strongest = all
+        .iter()
+        .all(|shake| total(shake) <= total(&PERFECT_BLOCK));
+    let lightest = all.iter().all(|shake| total(shake) >= total(&USED));
+    check(
+        total(&scratch) < total(&heavy)
+            && in_range
+            && strongest
+            && lightest
+            && total(&MELEE_CRITICAL) > total(&MELEE_CONTACT)
+            && total(&INJECTED) < total(&MELEE_CONTACT)
+            && INJECTED.strong < MELEE_CONTACT.strong
+            && INJECTED.seconds < MELEE_CONTACT.seconds
+            && total(&SABER_THROWN) < total(&SABER_CAUGHT)
+            && SABER_THROWN.strong < SABER_CAUGHT.strong
+            && total(&DEFLECTED) < total(&MELEE_CONTACT)
+            && total(&DEFLECTED) < total(&BLOCKED)
+            && total(&DEFLECTED) < total(&AIMED_DEFLECTED)
+            && DEFLECTED.seconds < AIMED_DEFLECTED.seconds
+            && AIMED_DEFLECTED.weak > AIMED_DEFLECTED.strong
+            && total(&AIMED_DEFLECTED) < total(&PERFECT_BLOCK)
+            && total(&AIMED_DEFLECTED) < total(&MELEE_CRITICAL)
+            && total(&SHIELD_ABSORBED) < total(&scratch)
+            && SHIELD_ABSORBED.strong == 0.0
+            && total(&SHIELD_EXPIRED) < total(&SHIELD_FAILED[0].1)
+            && SHIELD_UP
+                .windows(2)
+                .all(|pair| total(&pair[0].1) < total(&pair[1].1))
+            && SHIELD_UP
+                .windows(2)
+                .all(|pair| pair[0].0 + (pair[0].1.seconds * 1000.0).round() as u64 <= pair[1].0)
+            && SHIELD_FAILED
+                .windows(2)
+                .all(|pair| pair[0].0 + (pair[0].1.seconds * 1000.0).round() as u64 <= pair[1].0)
+            && DEFLECTED.seconds < BLOCKED.seconds
+            && DEFLECTED.strong < BLOCKED.strong
+            && PERFECT_BLOCK.seconds < heavy.seconds
+            && HELD.seconds <= HELD_EVERY
+            && total(&shot_kick(sim::combat::sheet::Blaster::Repeater)) <= total(&MELEE_CONTACT)
+            && total(&BLOCKED) < total(&scratch)
+            && BLOCKED.seconds < scratch.seconds
+            && BLOCKED.weak > BLOCKED.strong
+            && scratch.strong > scratch.weak
+            && BLOCKED.strong < scratch.strong
+            && total(&BLOCKED) < total(&PERFECT_BLOCK)
+            && DEFLECTED.seconds <= USED.seconds,
+        format!(
+            "scratch {scratch:?}, heavy {heavy:?}, in range {in_range}, block strongest {strongest}, tick lightest {lightest}"
         ),
     )
 }

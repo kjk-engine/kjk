@@ -106,11 +106,15 @@ impl Host {
     /// changes with every setting of the engine and of the processor that a
     /// compiled module depends on.
     pub fn cache_key(&self, validated: &Validated) -> store::Key {
+        self.cache_key_for_digest(&validated.digest)
+    }
+
+    pub(crate) fn cache_key_for_digest(&self, digest: &[u8; 32]) -> store::Key {
         let target = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
         store::Key::of(
             CACHE_KIND,
             &[
-                &validated.digest,
+                digest,
                 WASMTIME_VERSION.as_bytes(),
                 target.as_bytes(),
                 &self.compatibility,
@@ -118,18 +122,17 @@ impl Host {
         )
     }
 
-    /// `validated` compiled for this engine. The module is read from the
-    /// cache when the cache has it, and compiled and put in the cache
-    /// otherwise.
-    ///
-    /// A cached file is the BLAKE3 hash of the compiled module followed by
-    /// the compiled module. The host checks the hash before it gives the
-    /// bytes to Wasmtime. A file whose hash does not match, for example one
-    /// cut short when the machine lost power, is never loaded. The module
-    /// is compiled again and the file is replaced. So is a file that
-    /// Wasmtime refuses.
     pub(crate) fn compile(&self, validated: &Validated) -> Result<Module, ModFault> {
-        let key = self.cache_key(validated);
+        self.compile_raw(&validated.mod_id, &validated.digest, &validated.bytes)
+    }
+
+    pub(crate) fn compile_raw(
+        &self,
+        mod_id: &str,
+        digest: &[u8; 32],
+        bytes: &[u8],
+    ) -> Result<Module, ModFault> {
+        let key = self.cache_key_for_digest(digest);
         let cached = self
             .cache
             .as_ref()
@@ -152,8 +155,8 @@ impl Host {
         if let Some(module) = cached {
             return Ok(module);
         }
-        let module = Module::new(&self.engine, &validated.bytes)
-            .map_err(|error| ModFault::invalid(&validated.mod_id, error))?;
+        let module =
+            Module::new(&self.engine, bytes).map_err(|error| ModFault::invalid(mod_id, error))?;
         if let (Some(cache), Ok(compiled)) = (&self.cache, module.serialize()) {
             let mut file = Vec::with_capacity(CACHE_HASH_BYTES + compiled.len());
             file.extend_from_slice(blake3::hash(&compiled).as_bytes());
@@ -169,7 +172,7 @@ impl Host {
 /// this check the division inside `collision::trig::atan2_deg` could make a
 /// NaN, and a NaN made by the host is not canonicalized, so its bits would
 /// differ between x86 and ARM processors.
-fn atan2_deg(y: f32, x: f32) -> f32 {
+pub(crate) fn atan2_deg(y: f32, x: f32) -> f32 {
     if y.is_finite() && x.is_finite() {
         collision::trig::atan2_deg(y, x)
     } else {

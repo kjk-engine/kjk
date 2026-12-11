@@ -30,7 +30,10 @@ use crate::input::{Command, buttons};
 use crate::math::{self, Vec3, dot, length, mad, normalize, scale};
 pub use anim::is_kick;
 pub use anim::is_run;
-pub use anim::{Anim, AnimInfo, AnimTable, Part, clip_speed, clip_speed_with_rules, is_grapple};
+pub use anim::{
+    Anim, AnimInfo, AnimTable, Part, clip_speed, clip_speed_with_rules, is_grapple,
+    is_saber_swing_anim,
+};
 use anim::{Animator, Parts, play_flags};
 pub(crate) use anim::{is_knockdown, is_leap, is_special_move, is_spin, roll_playing};
 #[cfg(feature = "probes")]
@@ -686,6 +689,24 @@ impl Move<'_, '_> {
         self.ps.flags & motion_flags::DEAD != 0
     }
 
+    /// Active `kjk_move_tick` output for this step, if any.
+    #[inline]
+    pub(super) fn motion_out(&self) -> Option<crate::hooks::MotionOut> {
+        self.arms.as_deref().and_then(|arms| arms.motion_out)
+    }
+
+    /// Effective gravity for this step, applying `MotionOut::gravity_permille`
+    /// without mutating `ps.gravity` (which Force Grip also writes).
+    #[inline]
+    pub(super) fn effective_gravity(&self) -> f32 {
+        match self.motion_out() {
+            Some(mo) if mo.gravity_permille != 1000 => {
+                self.ps.gravity * (mo.gravity_permille as f32 / 1000.0)
+            }
+            _ => self.ps.gravity,
+        }
+    }
+
     /// The whole step, in its order.
     fn run(&mut self) {
         let dead = self.dead();
@@ -744,6 +765,19 @@ impl Move<'_, '_> {
             self.ps.takeoff_z = 0.0;
         }
         self.run_down_timers();
+        if !dead && let Some(mo) = self.motion_out() {
+            use crate::hooks::motion_out_flags;
+            if mo.max_speed_permille != 1000 {
+                self.speed *= mo.max_speed_permille as f32 / 1000.0;
+            }
+            for axis in 0..3 {
+                self.ps.velocity[axis] += mo.impulse[axis] + mo.accel[axis] * self.seconds;
+            }
+            if mo.flags & motion_out_flags::LEAVE_GROUND != 0 && self.on_walkable {
+                self.leave_ground();
+                self.set_jump_start(self.ps.origin[2]);
+            }
+        }
         if dead {
             self.corpse_slide();
         }
@@ -756,7 +790,27 @@ impl Move<'_, '_> {
 
         if !dead {
             self.weapon_step();
-            self.footsteps();
+            let suppress_footsteps = self.motion_out().is_some_and(|mo| {
+                mo.flags & crate::hooks::motion_out_flags::SUPPRESS_FOOTSTEPS != 0
+            });
+            if !suppress_footsteps {
+                self.footsteps();
+            }
+            if let Some(mo) = self.motion_out() {
+                use crate::hooks::motion_out_flags;
+                if mo.flags & motion_out_flags::SET_LEGS_ANIM != 0
+                    && let Some(anim) = Anim::from_index(mo.legs_anim)
+                {
+                    self.animator
+                        .play(self.ps, Parts::LOWER, anim, play_flags::OVER_ANY);
+                }
+                if mo.flags & motion_out_flags::SET_TORSO_ANIM != 0
+                    && let Some(anim) = Anim::from_index(mo.torso_anim)
+                {
+                    self.animator
+                        .play(self.ps, Parts::UPPER, anim, play_flags::OVER_ANY);
+                }
+            }
         } else if let Some(arms) = self.arms.as_mut() {
             // A dead body keeps no camera turn, so a body brought back to
             // life starts with no aim.
@@ -1082,7 +1136,10 @@ impl Move<'_, '_> {
         self.on_walkable = true;
         if self.ps.ground.is_none() {
             self.land();
-            if self.velocity_before[2] < self.rules.movement.landing.hold_speed {
+            let suppress_hold = self.motion_out().is_some_and(|mo| {
+                mo.flags & crate::hooks::motion_out_flags::SUPPRESS_FALL_HOLD != 0
+            });
+            if !suppress_hold && self.velocity_before[2] < self.rules.movement.landing.hold_speed {
                 self.ps.flags |= motion_flags::LAND_HOLD;
                 self.ps.hold_ms = self.rules.movement.landing.hold_ms;
             }
@@ -1164,15 +1221,19 @@ impl Move<'_, '_> {
         // The speed at the instant of touchdown, from the fall this step.
         let rise = self.ps.origin[2] - self.origin_before[2];
         let v0 = self.velocity_before[2];
-        let g = -self.ps.gravity;
-        let half = g / 2.0;
-        let disc = v0 * v0 - 4.0 * half * -rise;
-        if disc < 0.0 {
-            self.ps.in_air_anim = false;
-            return;
-        }
-        let t = (-v0 - disc.sqrt()) / (2.0 * half);
-        let impact = v0 + t * g;
+        let g = -self.effective_gravity();
+        let impact = if g >= -1e-3 {
+            v0
+        } else {
+            let half = g / 2.0;
+            let disc = v0 * v0 - 4.0 * half * -rise;
+            if disc < 0.0 {
+                self.ps.in_air_anim = false;
+                return;
+            }
+            let t = (-v0 - disc.sqrt()) / (2.0 * half);
+            v0 + t * g
+        };
         let mut severity = (f64::from(impact * impact) * 0.0001) as f32;
         if self.ps.ducked() {
             severity *= landing.crouched;
@@ -1217,9 +1278,12 @@ impl Move<'_, '_> {
                 rolled = true;
             }
         }
+        let suppress_fall = self
+            .motion_out()
+            .is_some_and(|mo| mo.flags & crate::hooks::motion_out_flags::SUPPRESS_FALL_EVENT != 0);
         self.ps.events |= if rolled {
             events::ROLL
-        } else if severity > landing.hurt {
+        } else if severity > landing.hurt && !suppress_fall {
             events::FALL
         } else {
             events::LAND
@@ -1489,7 +1553,13 @@ impl Move<'_, '_> {
         };
         let (forward, right) = (flat(self.view_forward), flat(self.view_right));
         let (way, wanted) = self.wanted(forward, right, true);
-        self.accelerate(way, wanted, self.rules.movement.air.air_accelerate);
+        let air_accel = match self.motion_out() {
+            Some(mo) if mo.air_accel_permille != 1000 => {
+                self.rules.movement.air.air_accelerate * (mo.air_accel_permille as f32 / 1000.0)
+            }
+            _ => self.rules.movement.air.air_accelerate,
+        };
+        self.accelerate(way, wanted, air_accel);
         if let Some(plane) = self.ground_plane {
             self.ps.velocity = self.along_plane(self.ps.velocity, plane);
         }
@@ -1503,7 +1573,10 @@ impl Move<'_, '_> {
         if self.floored() || self.floor_anim_held() || roll_playing(self.ps, self.ps.legs.anim) {
             return false;
         }
-        if self.force_jump() {
+        let suppress_force_jump = self
+            .motion_out()
+            .is_some_and(|mo| mo.flags & crate::hooks::motion_out_flags::SUPPRESS_FORCE_JUMP != 0);
+        if !suppress_force_jump && self.force_jump() {
             return false;
         }
         let jump_axis = self.rules.movement.keys.jump_axis;

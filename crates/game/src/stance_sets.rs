@@ -954,9 +954,21 @@ pub fn here() -> Vec<(String, [u8; 32])> {
 /// sets names the host's sets that this machine lacks or has with other
 /// frames (`Refusal::stances_text`). Any other refusal says what it is.
 pub fn refusal_text(refusal: &net::handshake::Refusal) -> String {
+    refusal_text_with_client_mods(refusal, &[])
+}
+
+/// Like [`refusal_text`], listing `client_mods` when the host refuses the join
+/// with `Refusal::ClientMods`.
+pub fn refusal_text_with_client_mods(
+    refusal: &net::handshake::Refusal,
+    client_mods: &[String],
+) -> String {
     match refusal {
         net::handshake::Refusal::Stances { sets, more } => {
             net::handshake::Refusal::stances_text(sets, *more, &here())
+        }
+        net::handshake::Refusal::ClientMods { .. } => {
+            net::handshake::Refusal::client_mods_text(client_mods)
         }
         other => other.to_string(),
     }

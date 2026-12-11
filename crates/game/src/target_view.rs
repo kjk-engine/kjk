@@ -86,6 +86,191 @@ pub struct Targeted {
     /// The target's own model when it is a door or a placeable: `project`
     /// floats the block over one of the model's nodes in its place.
     menu_model: Option<MenuModel>,
+    /// The middle of the target's pick volume in the game's space and the
+    /// volume's width (metres, `reticle_body`), which `project` puts on
+    /// the screen for the reticle round the target.
+    body: Option<([f32; 3], f32)>,
+    /// The target when it is a creature: `project` centres the reticle on
+    /// its drawn body (`body_middle`) in the pick volume's place.
+    creature: Option<sim::SimId>,
+    /// The middle of the target's torso when it is a creature (the game's
+    /// space, metres, `lock_on::torso`): the Dot style of the enemy reticle
+    /// is centred there.
+    chest: Option<[f32; 3]>,
+    /// The object Swap to previous or next interaction stepped to past the
+    /// target's first or last interaction (`sim::target::stepping`), and
+    /// what the view picked then. It stays the target until the view picks
+    /// something else or it leaves the pick's range.
+    stepped: Option<Stepped>,
+    /// The stepped-to target starts on its last interaction (stepped back
+    /// onto it), not its first.
+    enter_last: bool,
+    /// Once the object stepped to is the target, `project` checks whether
+    /// the camera sees it, and turns the view onto it if not (`LookTurn`).
+    look_due: bool,
+    /// Until when (ms, real time) the object stepped to counts from what
+    /// the view picks, whatever that is: while the view turns onto it and
+    /// for `TURN_SETTLE_MS` after, while the picks catch up with the camera.
+    anchored_until: u64,
+}
+
+/// How long after the view turns onto an object stepped to it stays the
+/// target whatever the view picks (ms, `Targeted::anchored_until`): the
+/// presented view and the pick's hold (`Hold`) catch up with the camera
+/// in that time.
+const TURN_SETTLE_MS: u64 = 400;
+
+/// The view turning onto an object stepped to off the screen
+/// (`Targeted::look_due`). `project` works out the whole turn from the
+/// scene's camera (`camera_turn`) as it starts. `pick_view` then turns the
+/// view a little each frame, as a mouse would, in a time as long as the
+/// turn is wide (`turn_ms`: a half turn in `HALF_TURN_MS`). The turn speeds
+/// up until halfway and slows down after (`eased`). It is one turn,
+/// straight onto the object, with no second turn after it to correct it.
+/// The view turns only while the player stands still, and never onto an
+/// enemy. The player turning the view or moving stops it. The second field
+/// is how long the camera stays put where it should be once the turn has
+/// ended (ms, `SNAP_AFTER_MS`, `play_view::View::snap_camera`).
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct LookTurn(pub Option<Turning>, pub f32);
+
+/// How long after a turn onto an object stepped to the camera keeps going
+/// straight to where it should be (ms, `LookTurn`), so that its chase and
+/// its rise under a ceiling have nothing to ease out after the turn.
+pub(crate) const SNAP_AFTER_MS: f32 = 300.0;
+
+/// A turn under way (`LookTurn`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Turning {
+    /// The whole turn (degrees, as `pad::Actions::turn` takes them: x to
+    /// the right, y down).
+    pub total: Vec2,
+    /// How long the whole turn takes (ms, `turn_ms`).
+    pub span_ms: f32,
+    /// How much of that time has gone by (ms).
+    pub done_ms: f32,
+    /// Moving does not take the turn over (only the mouse and the right
+    /// stick do): the lock's levelling of the view as the camera comes back
+    /// behind the character (`lock_on::recentre`).
+    pub kept_moving: bool,
+}
+
+impl Turning {
+    /// A turn by `total` that has not started yet, taking `turn_ms(total)`.
+    pub(crate) fn new(total: Vec2) -> Turning {
+        Turning {
+            total,
+            span_ms: turn_ms(total),
+            done_ms: 0.0,
+            kept_moving: false,
+        }
+    }
+}
+
+/// How much of a turn onto an object stepped to is done once `share` of
+/// its time has gone by (both from 0 to 1). The turn speeds up evenly until
+/// halfway and slows down evenly after, so it starts and ends at rest. It
+/// still takes exactly its time: at a share of 1 the whole turn is done.
+pub(crate) fn eased(share: f32) -> f32 {
+    let share = share.clamp(0.0, 1.0);
+    if share < 0.5 {
+        2.0 * share * share
+    } else {
+        let left = 1.0 - share;
+        1.0 - 2.0 * left * left
+    }
+}
+
+/// How long the view takes to turn half round onto an object stepped to
+/// off the screen (ms, `LookTurn`). A turn takes as much of it as it is
+/// wide: a quarter turn half of it (`turn_ms`).
+const HALF_TURN_MS: f32 = 250.0;
+
+/// How long the view takes to make `turn` (degrees across and down,
+/// `LookTurn`): `HALF_TURN_MS` for each 180 degrees of it.
+pub(crate) fn turn_ms(turn: Vec2) -> f32 {
+    turn.length() / 180.0 * HALF_TURN_MS
+}
+
+/// How many times `camera_turn` works out where the camera will stand once
+/// it has turned, and aims again from there.
+const AIM_PASSES: usize = 4;
+
+/// The turn that points the scene's camera at `middle` (the game's space,
+/// metres): degrees to the right and down, as `pad::Actions::turn` takes
+/// them. None without a scene camera. The camera swings round `pivot` (the
+/// character's crosshair, `sim::combat::mind::crosshair`) as the view
+/// turns, its offset from it turning with the view: the turn is aimed from
+/// where the camera will stand when it ends, worked out again from each
+/// aim (`AIM_PASSES`), so that one turn lands on the object, with no
+/// correction after it. Without a pivot it is aimed from the camera.
+pub(crate) fn camera_turn(
+    middle: [f32; 3],
+    pivot: Option<Vec3>,
+    cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+) -> Option<Vec2> {
+    use collision::trig::atan2_deg;
+    use sim::combat::mind::turn;
+    let (place, _) = cameras.single().ok()?;
+    let to_game = crate::scene::game_to_bevy().inverse();
+    let angles = |d: Vec3| {
+        let flat = d.truncate().length();
+        (atan2_deg(-d.z, flat), atan2_deg(d.y, d.x))
+    };
+    // The view's turn as a rotation: about Z by its yaw, then down by its
+    // pitch.
+    let facing = |pitch: f32, yaw: f32| {
+        Quat::from_rotation_z(yaw.to_radians()) * Quat::from_rotation_y(pitch.to_radians())
+    };
+    let target = Vec3::from_array(middle);
+    let (pitch, yaw) = angles(to_game * *place.forward());
+    let camera = to_game * place.translation();
+    let pivot = pivot.unwrap_or(camera);
+    // The camera's offset from the pivot in the view's own frame, which
+    // the turn carries round.
+    let offset = facing(pitch, yaw).inverse() * (camera - pivot);
+    let mut aim = angles(target - pivot);
+    for _ in 0..AIM_PASSES {
+        let at = pivot + facing(aim.0, aim.1) * offset;
+        aim = angles(target - at);
+    }
+    let (to_pitch, to_yaw) = aim;
+    Some(Vec2::new(turn(yaw, to_yaw), turn(to_pitch, pitch)))
+}
+
+/// An object stepped to (`Targeted::stepped`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Stepped {
+    object: u32,
+    from: Option<u32>,
+}
+
+/// The object after (`step` 1) or before (-1) `index` in `order`
+/// (`sim::target::stepping`, left to right), round from the last to the
+/// first and back. `None` when no other object is there to step to.
+fn step_object(order: &[u32], index: u32, step: i64) -> Option<u32> {
+    let next = match order.iter().position(|&object| object == index) {
+        Some(at) => order[(at as i64 + step).rem_euclid(order.len() as i64) as usize],
+        None if step > 0 => *order.first()?,
+        None => *order.last()?,
+    };
+    (next != index).then_some(next)
+}
+
+/// The narrowest the reticle round a target is measured as, in metres: a
+/// creature's pick volume, 0.4 metres in radius. An open door has no pick
+/// volume of its own (it is picked by its brushes) and takes this width.
+const RETICLE_LEAST_WIDTH: f32 = 0.8;
+
+/// The middle of `candidate`'s pick volume (game space, metres), half its
+/// height over its feet, and the volume's width, twice its radius but never
+/// under `RETICLE_LEAST_WIDTH`. The reticle round the target is centred on
+/// that middle and is as wide as the volume
+/// (`ui::screens::hud::interaction_reticle`).
+fn reticle_body(candidate: &sim::target::Candidate) -> ([f32; 3], f32) {
+    let [x, y, z] = candidate.feet;
+    let width = (2.0 * candidate.radius).max(RETICLE_LEAST_WIDTH);
+    ([x, y, z + candidate.height / 2.0], width)
 }
 
 /// A door or placeable the block floats over: its object number, and
@@ -169,6 +354,60 @@ fn sheet_of(
             .of_entity(body)
             .and_then(|facts| facts.sheet)
     })
+}
+
+/// Whether `entity` (placed with `facts`) is hostile to the player: a
+/// creature by its faction, as the standings scripts left are (Tatooine's
+/// Sand People at peace with the party are not), or a trap by its own
+/// faction. The target block draws such a target red, and the interaction
+/// reticle round it is the combat reticle. A party member is never hostile,
+/// whatever its faction says, as lock-on and aim assist take it
+/// (`lock_on::enemy`): a companion under a script's hostile faction is not
+/// stepped to as an enemy.
+fn hostile_to_player(
+    snapshot: &sim::Snapshot,
+    level: &sim::Level,
+    entity: &sim::EntityState,
+    facts: &sim::module::ObjectData,
+) -> bool {
+    let against = |faction: u8| {
+        level.module().is_some_and(|module| {
+            snapshot
+                .standings(module)
+                .hostile(faction, sim::combat::sheet::factions::PLAYER)
+        })
+    };
+    let sheet = entity.sheet.or(facts.sheet);
+    let fighter = entity.fighter.as_ref();
+    let creature = !sim::party_member(entity)
+        && fighter
+            .zip(sheet)
+            .is_some_and(|(fighter, sheet)| against(fighter.faction.unwrap_or(sheet.faction)));
+    let trap = facts.trap.as_ref().is_some_and(|trap| {
+        level
+            .module()
+            .is_some_and(|module| module.traps.get(usize::from(trap.row)).is_some())
+    }) && against(facts.faction);
+    creature || trap
+}
+
+/// The objects in `placed` (`sim::target::stepping`'s list) that Swap to
+/// previous and next interaction may step to. While a hostile creature is
+/// among them, the player is in combat, and only the hostile objects are
+/// kept (`hostile`). Otherwise every object is kept. Looking at an object
+/// still targets it in combat, as it does on `main`. Only the steps leave
+/// it out.
+fn steppable(placed: Vec<(f32, u32)>, hostile: impl Fn(u32) -> (bool, bool)) -> Vec<(f32, u32)> {
+    let marked: Vec<((f32, u32), (bool, bool))> = placed
+        .into_iter()
+        .map(|(bearing, index)| ((bearing, index), hostile(index)))
+        .collect();
+    let combat = marked.iter().any(|(_, (foe, creature))| *foe && *creature);
+    marked
+        .into_iter()
+        .filter(|(_, (foe, _))| !combat || *foe)
+        .map(|(placed, _)| placed)
+        .collect()
 }
 
 /// The items `body` wears that it may use on a foe (a droid's utility
@@ -317,6 +556,22 @@ fn model_point(
         &Query<&GlobalTransform>,
     ),
 ) -> Option<Vec3> {
+    let (root, model) = object_model(menu, scene, made, (models, children))?;
+    let ir = &scene.0.models.get(model.index)?.ir;
+    match menu_node(ir, menu.corpse) {
+        Ok(node) => Some(globals.get(*model.nodes.get(node)?).ok()?.translation()),
+        Err(middle) => Some(globals.get(root).ok()?.transform_point(middle)),
+    }
+}
+
+/// The drawn model of the door or placeable `menu`: the entity that holds
+/// it and the model. `None` while it is not drawn.
+fn object_model<'a>(
+    menu: MenuModel,
+    scene: &SceneContent,
+    made: Option<&crate::made::Made>,
+    (models, children): (&'a Query<(Entity, &SceneModel)>, &Query<&Children>),
+) -> Option<(Entity, &'a SceneModel)> {
     let root = scene
         .0
         .instance_models
@@ -328,14 +583,29 @@ fn model_point(
                 .map(|(root, _)| root)
         })
         .or_else(|| made?.prop_root(menu.object))?;
-    let (root, model) = std::iter::once(root)
+    std::iter::once(root)
         .chain(children.iter_descendants(root))
-        .find_map(|entity| models.get(entity).ok())?;
-    let ir = &scene.0.models.get(model.index)?.ir;
-    match menu_node(ir, menu.corpse) {
-        Ok(node) => Some(globals.get(*model.nodes.get(node)?).ok()?.translation()),
-        Err(middle) => Some(globals.get(root).ok()?.transform_point(middle)),
-    }
+        .find_map(|entity| models.get(entity).ok())
+}
+
+/// The middle of the door or placeable `menu`'s drawn model (Bevy's
+/// space): the middle of the box around its meshes as they rest, where the
+/// model stands now. `None` while the model is not drawn, or has no
+/// meshes (a corpse's remains, whose body lies under them).
+fn object_middle(
+    menu: MenuModel,
+    scene: &SceneContent,
+    made: Option<&crate::made::Made>,
+    (models, children, globals): (
+        &Query<(Entity, &SceneModel)>,
+        &Query<&Children>,
+        &Query<&GlobalTransform>,
+    ),
+) -> Option<Vec3> {
+    let (entity, model) = object_model(menu, scene, made, (models, children))?;
+    let bounds = scene.0.models.get(model.index)?.ir.rest_bounds()?;
+    let middle = (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0;
+    Some(globals.get(entity).ok()?.transform_point(middle))
 }
 
 /// The node of `ir` KOTOR 2 floats the block over (`model_point`), or,
@@ -358,6 +628,106 @@ fn menu_node(ir: &asset_odyssey::model::ModelIr, corpse: bool) -> Result<usize, 
                 (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0
             })
         })
+}
+
+/// Interaction stepping's rules that need no world (`kjk sim probes --only
+/// "interaction stepping"`). A turn onto an object stepped to speeds up
+/// until halfway, slows down after, and ends on time and on the whole turn,
+/// however the frames fall (`eased`, `Turning`). While a hostile creature is
+/// in reach, only enemies may be stepped to. A hostile trap alone does not
+/// start a fight, and outside one every object may be stepped to
+/// (`steppable`). The steps go round the list both ways (`step_object`).
+#[cfg(feature = "probes")]
+pub fn stepping_probes() -> sim::probe::Checks {
+    // Eased: at rest at both ends, half done at half time, fastest at half.
+    let rate = |at: f32| (eased(at + 0.001) - eased(at)) / 0.001;
+    let shape = eased(0.0) == 0.0
+        && eased(1.0) == 1.0
+        && (eased(0.5) - 0.5).abs() < 1e-6
+        && rate(0.0) < 0.01
+        && rate(0.999) < 0.01
+        && rate(0.25) < rate(0.49)
+        && rate(0.75) < rate(0.51)
+        && (0..100).all(|step| eased(step as f32 / 100.0) <= eased((step + 1) as f32 / 100.0));
+    // A turn of 120 degrees across and 20 down, walked through in uneven
+    // frames as `pick_view` does: the whole turn, in its own time.
+    let mut turning = Turning::new(Vec2::new(120.0, 20.0));
+    let span = turning.span_ms;
+    let (mut turned, mut elapsed, mut frames) = (Vec2::ZERO, 0.0, 0);
+    let steps = [7.0, 16.6, 33.3, 4.0, 16.6, 50.0];
+    while turning.done_ms < turning.span_ms {
+        let dt = steps[frames % steps.len()];
+        let before = eased(turning.done_ms / turning.span_ms);
+        turning.done_ms = (turning.done_ms + dt).min(turning.span_ms);
+        turned += turning.total * (eased(turning.done_ms / turning.span_ms) - before);
+        elapsed += dt;
+        frames += 1;
+    }
+    let whole = (turned - Vec2::new(120.0, 20.0)).length() < 1e-3
+        && (span - turn_ms(Vec2::new(120.0, 20.0))).abs() < 1e-3
+        && elapsed >= span
+        && elapsed - span < 50.0;
+    // Bearings (degrees) and numbers: 1 a door, 2 a friend, 3 a hostile
+    // creature, 4 a hostile trap, 5 a container.
+    let foe = |index: u32| match index {
+        3 => (true, true),
+        4 => (true, false),
+        2 => (false, true),
+        _ => (false, false),
+    };
+    let placed = vec![(-90.0, 1), (-20.0, 2), (10.0, 3), (40.0, 4), (120.0, 5)];
+    let fight = sim::target::step_order(&steppable(placed.clone(), foe));
+    let calm = sim::target::step_order(&steppable(
+        vec![(-90.0, 1), (-20.0, 2), (40.0, 4), (120.0, 5)],
+        foe,
+    ));
+    let nearest_in_fight = sim::target::nearest_step(&steppable(placed, foe));
+    let combat = fight == [3, 4] && calm == [1, 2, 4, 5] && nearest_in_fight == Some(3);
+    let order = [1, 2, 3];
+    let round = step_object(&order, 3, 1) == Some(1)
+        && step_object(&order, 1, -1) == Some(3)
+        && step_object(&[3], 3, 1).is_none()
+        && step_object(&order, 9, 1) == Some(1)
+        && step_object(&order, 9, -1) == Some(3);
+    vec![
+        (
+            "step_turn_eased",
+            sim::probe::check(
+                shape,
+                format!(
+                    "at rest at both ends, half at half time, fastest at half: rates {:.2}, {:.2}, {:.2}",
+                    rate(0.0),
+                    rate(0.49),
+                    rate(0.999)
+                ),
+            ),
+        ),
+        (
+            "step_turn_on_time",
+            sim::probe::check(
+                whole,
+                format!(
+                    "turned {turned:?} of [120, 20] in {elapsed} ms over {frames} frames, the turn's time {span} ms"
+                ),
+            ),
+        ),
+        (
+            "step_combat_enemies_only",
+            sim::probe::check(
+                combat,
+                format!(
+                    "in a fight {fight:?} (nearest {nearest_in_fight:?}), with only a trap hostile {calm:?}"
+                ),
+            ),
+        ),
+        (
+            "step_order_round",
+            sim::probe::check(
+                round,
+                "next and previous wrap round, a lone object has no other".into(),
+            ),
+        ),
+    ]
 }
 
 /// The block's point on a door's or placeable's model (`menu_node`): a
@@ -410,21 +780,87 @@ pub fn menu_node_probes() -> sim::probe::Checks {
 /// While the point cannot be projected, the block keeps the last one, as
 /// KOTOR 2's keeps its place.
 #[allow(clippy::type_complexity)]
-fn project(
-    targeted: Res<Targeted>,
+pub(crate) fn project(
+    (mut targeted, mut look_turn, mut glow): (
+        ResMut<Targeted>,
+        ResMut<LookTurn>,
+        ResMut<crate::target_glow::GlowTarget>,
+    ),
     cameras: Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
-    (scene, made): (Option<Res<SceneContent>>, Option<Res<crate::made::Made>>),
+    (scene, made, roots): (
+        Option<Res<SceneContent>>,
+        Option<Res<crate::made::Made>>,
+        Option<Res<crate::cast::BodyRoots>>,
+    ),
     (models, children, globals): (
         Query<(Entity, &SceneModel)>,
         Query<&Children>,
         Query<&GlobalTransform>,
     ),
     mut ui: ResMut<Ui>,
-    (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
-    mut last: Local<Option<ui::vm::TargetPoint>>,
+    (mut facts, dump_due, presented, own, lock): (
+        ResMut<DumpFacts>,
+        Res<DumpDue>,
+        Option<Res<PresentedSnapshot>>,
+        Option<Res<OwnSeat>>,
+        Option<Res<crate::lock_on::LockOn>>,
+    ),
+    (mut last, mut arrow_state, actions, mut swap_seen, real, mut fade): (
+        Local<Option<ui::vm::TargetPoint>>,
+        Local<ArrowState>,
+        Option<Res<crate::pad::Actions>>,
+        Local<Option<(u32, f32)>>,
+        Option<Res<Time<Real>>>,
+        Local<ReticleFade>,
+    ),
 ) {
+    // The lock's swaps to another enemy, and how long ago the last one was
+    // (ms): the Dot style's ring pulses after each (`lock_on::swap_pulse`).
+    let swaps = lock.as_deref().map(|lock| lock.swaps);
+    let dt_ms = real
+        .as_deref()
+        .map_or(0.0, |real| real.delta_secs() * 1000.0);
+    let since_swap = match (*swap_seen, swaps) {
+        (Some((seen, ms)), Some(swaps)) if seen == swaps => ms + dt_ms,
+        (Some(_), Some(_)) => 0.0,
+        _ => crate::lock_on::PULSE_MS,
+    };
+    *swap_seen = swaps.map(|swaps| (swaps, since_swap));
+    // The point the camera swings round as the view turns: the own body's
+    // crosshair (the game's space, metres).
+    let pivot = presented
+        .as_deref()
+        .zip(own.as_deref())
+        .and_then(|(presented, own)| presented.0.current().body(own.0)?.player)
+        .map(|me| Vec3::from_array(sim::combat::mind::crosshair(&me)) * collision::UNIT);
+    // The Reticle options "Reticle on enemies" and
+    // "Interaction reticle on non-enemies".
+    let on_foes = ui::draw::kjk_option(&ui.vm.settings, ui::draw::ENEMY_RETICLE);
+    let on_others = ui::draw::interact_reticle(&ui.vm.settings);
+    // The Reticle option "Vanilla Reticle Appearance With Non-enemies".
+    // While it is off, such a target has a glow round its outline in the
+    // reticle's place (`target_glow`).
+    let vanilla_others = ui::draw::vanilla_reticle(&ui.vm.settings);
+    let dot_others = ui::draw::interact_dot(&ui.vm.settings);
+    let style = ui::draw::enemy_reticle_style(&ui.vm.settings);
+    let lock_style = ui::draw::lock_reticle_style(&ui.vm.settings);
+    // The enemy locked onto has the reticle, whatever "Interaction reticle
+    // on enemies" says, centred on the lock point (`lock_on`).
+    let lock_point = lock
+        .as_deref()
+        .filter(|lock| lock.object().is_some() && lock.object() == targeted.object)
+        .and_then(|lock| lock.point);
     let Some(target) = ui.vm.target.as_mut() else {
         *last = None;
+        *arrow_state = ArrowState::default();
+        // With no target, the reticle before still fades out where it last
+        // stood.
+        ui.vm.reticle_fading = fade.step(None, (None, None), false, dt_ms, |body| {
+            reticle_on_screen(body, &cameras)
+        });
+        if glow.0.is_some() {
+            glow.0 = None;
+        }
         return;
     };
     let drawn = targeted
@@ -435,6 +871,142 @@ fn project(
         });
     // Back in the game's space, for the dumps.
     let game = |at: Vec3| (crate::scene::game_to_bevy().inverse() * at).to_array();
+    // The reticle marks what may be used or talked to, while
+    // "Interaction reticle on non-enemies" is on (it is unless set off).
+    // A foe has one only while "Reticle on enemies" is on.
+    let shown = if target.hostile {
+        on_foes || lock_point.is_some()
+    } else {
+        on_others
+    };
+    // The reticle is centred on the target's drawn model: a creature's
+    // body (`body_middle`), a Hutt's on its middle and a child's on its
+    // own, and a door's or placeable's model (`object_middle`), a
+    // footlocker's low on the floor. The pick volume, a person's size for
+    // every creature and its own size for each object, is kept for a
+    // target whose model is not drawn.
+    let drawn_body = targeted
+        .creature
+        .zip(roots.as_deref())
+        .zip(scene.as_deref())
+        .and_then(|((id, roots), scene)| {
+            body_middle(id, roots, scene, (&models, &children, &globals))
+        })
+        .or_else(|| {
+            let (menu, scene) = targeted.menu_model.zip(scene.as_deref())?;
+            object_middle(menu, scene, made.as_deref(), (&models, &children, &globals))
+        });
+    let body = targeted
+        .body
+        .map(|(middle, width)| (drawn_body.map_or(middle, game), width));
+    // An object just stepped to that the camera does not see: the view
+    // turns to put it in the middle of the screen, while the player stands
+    // still and the object is not an enemy. One it sees ends a turn onto
+    // another. A step made while the player moves, or onto an enemy, does
+    // not turn the view, even after the player stops; the off-screen arrow
+    // points to the object instead.
+    let stepped_now = targeted
+        .stepped
+        .is_some_and(|stepped| targeted.object == Some(stepped.object));
+    let moving = actions
+        .as_deref()
+        .is_some_and(|actions| crate::camera_tune::moving(actions, targeted.walk.is_some()));
+    if targeted.look_due
+        && stepped_now
+        && let Some((middle, _)) = body
+    {
+        targeted.look_due = false;
+        look_turn.0 = (!moving && !target.hostile && !seen_on_screen(middle, &cameras))
+            .then(|| camera_turn(middle, pivot, &cameras))
+            .flatten()
+            .map(Turning::new);
+    }
+    // A foe's reticle is drawn in the style of "Enemy reticle style", and
+    // the one locked onto in that of "Lock-on reticle style" (Dot unless
+    // set). The Dot style is centred on the torso, and the lock on its lock
+    // point.
+    let style = if target.hostile && lock_point.is_some() {
+        lock_style
+    } else if target.hostile {
+        style
+    } else if dot_others {
+        ui::vm::ReticleStyle::Dot
+    } else {
+        ui::vm::ReticleStyle::Vanilla
+    };
+    // The games' own look, or a glow round the target's outline in the
+    // reticle's place (`target_glow`): "Vanilla Reticle Appearance With
+    // Non-enemies" for a target that is not hostile, and the Glow style of
+    // "Enemy reticle style" for a foe.
+    let vanilla = if target.hostile {
+        style != ui::vm::ReticleStyle::Glow
+    } else {
+        vanilla_others
+    };
+    let reticle_body = body.map(|(middle, width)| {
+        let dot = (style == ui::vm::ReticleStyle::Dot)
+            .then_some(targeted.chest)
+            .flatten();
+        (lock_point.or(dot).unwrap_or(middle), width)
+    });
+    target.reticle = targeted
+        .object
+        .and(reticle_body)
+        .filter(|_| shown && vanilla)
+        .and_then(|body| reticle_on_screen(body, &cameras))
+        .map(|reticle| ui::vm::TargetReticle {
+            style,
+            pulse: lock_point.map_or(0.0, |_| crate::lock_on::swap_pulse(since_swap)),
+            locked: lock_point.is_some(),
+            friendly: !target.hostile,
+            ..reticle
+        });
+    // An enemy's Vanilla reticle fades in, and the one before fades out
+    // where it last stood, as the target glow does (`ReticleFade`).
+    let fades = target.hostile && style == ui::vm::ReticleStyle::Vanilla;
+    let fading = fade.step(
+        targeted.object,
+        (target.reticle.as_mut(), targeted.object.and(reticle_body)),
+        fades,
+        dt_ms,
+        |body| reticle_on_screen(body, &cameras),
+    );
+    // The off-screen arrow, while the target has a reticle or a glow: for a
+    // non-enemy while "Interaction reticle on non-enemies" is on, for an
+    // enemy while "Reticle on enemies" is on or it is locked onto.
+    let arrow_on = shown;
+    let arrow_body = targeted.object.and(body).filter(|_| arrow_on);
+    if arrow_state.object != targeted.object {
+        *arrow_state = ArrowState {
+            object: targeted.object,
+            ..ArrowState::default()
+        };
+    }
+    target.arrow =
+        arrow_body.and_then(|(middle, _)| offscreen_arrow(middle, &cameras, &mut arrow_state));
+    if arrow_body.is_none() {
+        arrow_state.shown = false;
+    }
+    // The glow is drawn round the target's drawn model: a creature's body,
+    // or a door's or placeable's model.
+    let glow_root = targeted
+        .object
+        .filter(|_| shown && !vanilla)
+        .and_then(|_| {
+            let body = targeted
+                .creature
+                .zip(roots.as_deref())
+                .and_then(|(id, roots)| roots.0.get(&id).copied());
+            body.or_else(|| {
+                let (menu, scene) = targeted.menu_model.zip(scene.as_deref())?;
+                object_model(menu, scene, made.as_deref(), (&models, &children))
+                    .map(|(entity, _)| entity)
+            })
+        })
+        .map(|root| (root, target.hostile));
+    if glow.0 != glow_root {
+        glow.0 = glow_root;
+    }
     if dump_due.0 {
         facts.0.insert(
             "target_point".into(),
@@ -442,6 +1014,25 @@ fn project(
                 "model": targeted.menu_model.map(|menu| [menu.object, u32::from(menu.corpse)]),
                 "from_model": drawn.map(game),
                 "menu": targeted.menu,
+                "body": body,
+                "from_body": drawn_body.map(game),
+                "reticle": target.reticle.map(|reticle| {
+                    serde_json::json!({ "at": reticle.at, "tall": reticle.tall, "faded": reticle.faded })
+                }),
+                "arrow": target.arrow.map(|arrow| arrow.toward),
+                "fading": fading.map(|reticle| reticle.faded),
+                "off_by": arrow_state.off_by,
+                "hostile": target.hostile,
+                "glow": glow.0.map(|(_, hostile)| if hostile { "enemy" } else { "other" }),
+                "locked": lock_point.is_some(),
+                "pulse": target.reticle.map(|reticle| reticle.pulse),
+                "look_turn": look_turn.0.map(|turning| serde_json::json!({
+                    "total": [turning.total.x, turning.total.y],
+                    "span_ms": turning.span_ms,
+                    "done_ms": turning.done_ms,
+                })),
+                "snap_after_ms": look_turn.1,
+                "moving": moving,
             }),
         );
     }
@@ -450,6 +1041,313 @@ fn project(
         *last = projected;
     }
     target.point = *last;
+    ui.vm.reticle_fading = fading;
+}
+
+/// The head's node, which a creature's reticle is centred on
+/// (`body_middle`), as the original games place it, by the names the games'
+/// models give it: the people's (`head_g`, Carth, Calo Nord) and the Hutt's
+/// (`head`, Zax). A body whose head is a model of its own, hung on its
+/// `headhook` (the Republic soldier's, Trask), has neither, and takes the
+/// middle of the head model hung there (`hung_middle`), else the hook.
+const HEAD_NODES: &[&str] = &["head_g", "head", "headhook"];
+
+/// The node a model's reticle is centred on in `HEAD_NODES`' place, for a
+/// model whose head node is not where its head is drawn: the two-headed
+/// alien's (`c_twohead`, Ja'Gatcha on Taris): its `head_g` is in the hunched
+/// body below, and the head that shows on top, with the mouth, is
+/// `headsml_g`.
+const MODEL_HEAD_NODES: &[(&str, &str)] = &[("c_twohead", "headsml_g")];
+
+/// How far up the box round a hung head the reticle is centred, as a share
+/// of the box's height from its bottom. A KOTOR head model takes in the
+/// neck below the head, so the box's own middle lies low, at the jaw: the
+/// head that shows is centred higher.
+const HUNG_HEAD_UP: f32 = 0.65;
+
+/// How far above a head node that stands at the neck the head that shows is
+/// centred (metres, straight up), by the node's name: the people's
+/// (`head_g`) and the two-headed alien's small head (`headsml_g`), which is
+/// smaller. Any other is taken as it is.
+const HEAD_NODE_LIFTS: &[(&str, f32)] = &[("head_g", 0.07), ("headsml_g", 0.035)];
+
+/// The middle of the head that shows on the first model hung on `node`, as
+/// it rests, where it stands now: the head on a body's `headhook`. It is
+/// the middle of the box round the model across, and `HUNG_HEAD_UP` of the
+/// way up it.
+fn hung_middle(
+    node: Entity,
+    scene: &SceneContent,
+    (models, children, globals): (
+        &Query<(Entity, &SceneModel)>,
+        &Query<&Children>,
+        &Query<&GlobalTransform>,
+    ),
+) -> Option<Vec3> {
+    crate::first_person::hung(node, children, models)
+        .into_iter()
+        .find_map(|(entity, index)| {
+            let bounds = scene.0.models.get(index)?.ir.rest_bounds()?;
+            let (low, high) = (
+                Vec3::from_slice(&bounds[..3]),
+                Vec3::from_slice(&bounds[3..]),
+            );
+            let mut middle = (low + high) / 2.0;
+            middle.z = low.z + (high.z - low.z) * HUNG_HEAD_UP;
+            Some(globals.get(entity).ok()?.transform_point(middle))
+        })
+}
+
+/// Where creature `id`'s reticle is centred (Bevy's space): its head node
+/// as it is posed now (`HEAD_NODES`), or, for a model with none (a droid,
+/// a beast), the middle of the box around its meshes as they rest, where
+/// the model stands now. `None` while the body is not drawn.
+fn body_middle(
+    id: sim::SimId,
+    roots: &crate::cast::BodyRoots,
+    scene: &SceneContent,
+    (models, children, globals): (
+        &Query<(Entity, &SceneModel)>,
+        &Query<&Children>,
+        &Query<&GlobalTransform>,
+    ),
+) -> Option<Vec3> {
+    let root = *roots.0.get(&id)?;
+    let (entity, model) = std::iter::once(root)
+        .chain(children.iter_descendants(root))
+        .find_map(|entity| models.get(entity).ok())?;
+    let ir = &scene.0.models.get(model.index)?.ir;
+    // The head node, as it is posed now (`HEAD_NODES`, or the model's own,
+    // `MODEL_HEAD_NODES`).
+    let own = MODEL_HEAD_NODES
+        .iter()
+        .find(|(name, _)| {
+            ir.nodes
+                .first()
+                .is_some_and(|root| root.name.eq_ignore_ascii_case(name))
+        })
+        .and_then(|(_, node)| ir.node_index(node));
+    let head = own.or_else(|| HEAD_NODES.iter().find_map(|node| ir.node_index(node)));
+    if let Some(index) = head {
+        let node = *model.nodes.get(index)?;
+        if let Some(middle) = hung_middle(node, scene, (models, children, globals)) {
+            return Some(middle);
+        }
+        // The people's head node (`head_g`), and the two-headed alien's small
+        // head (`headsml_g`), stand at the neck, where the head turns: the head that shows is centred above it (`HEAD_NODE_LIFTS`).
+        // The Hutt's `head` already stands in its face, and a bare hook is
+        // where the head hangs: both are taken as they are.
+        let lift = ir.nodes.get(index).map_or(0.0, |node| {
+            HEAD_NODE_LIFTS
+                .iter()
+                .find(|(name, _)| node.name.eq_ignore_ascii_case(name))
+                .map_or(0.0, |(_, lift)| *lift)
+        });
+        let at = globals.get(node).ok()?.translation();
+        return Some(at + Vec3::Y * lift);
+    }
+    let bounds = ir.rest_bounds()?;
+    let middle = (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0;
+    Some(globals.get(entity).ok()?.transform_point(middle))
+}
+
+/// Whether the scene's camera sees `middle` (the game's space, metres) on
+/// the screen: in front of it and inside `SEEN_SHARE` of the way to the
+/// window's edges.
+fn seen_on_screen(
+    middle: [f32; 3],
+    cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+) -> bool {
+    let Ok((place, camera)) = cameras.single() else {
+        return true;
+    };
+    let at = crate::scene::game_to_bevy() * Vec3::from_array(middle);
+    if place.affine().inverse().transform_point3(at).z > 0.0 {
+        return false;
+    }
+    camera
+        .world_to_ndc(place, at)
+        .is_some_and(|ndc| ndc.x.abs() <= SEEN_SHARE && ndc.y.abs() <= SEEN_SHARE)
+}
+
+/// How far out from the middle of the screen (a share of the way to each
+/// edge) an object stepped to counts as seen, with no turn onto it
+/// (`seen_on_screen`): one at the very edge is turned onto too.
+const SEEN_SHARE: f32 = 0.8;
+
+/// How far past the edge of the screen the target must be before the
+/// off-screen arrow appears (degrees, `offscreen_arrow`). The arrow goes
+/// away again only once the target is back on the screen. A camera moved
+/// back and forth across the edge therefore does not make the arrow flicker.
+const ARROW_BUFFER_DEGREES: f32 = 2.0;
+
+/// How long an enemy's Vanilla reticle takes to fade in, and the reticle of
+/// the target before to fade out (ms), as the target glow does
+/// (`target_glow::FADE_SECONDS`).
+const RETICLE_FADE_MS: f32 = crate::target_glow::FADE_SECONDS * 1000.0;
+
+/// A point of the world a reticle is centred on and its width (the game's
+/// space, metres), as `reticle_on_screen` takes it.
+type ReticleBody = ([f32; 3], f32);
+
+/// The fade of an enemy's Vanilla reticle: the object it is on, how far it
+/// has faded in (0 to 1), the reticle as last drawn with the point of the
+/// world it was on, and the reticle of the target before fading out on that
+/// point, with how much of it is left.
+#[derive(Default)]
+pub(crate) struct ReticleFade {
+    object: Option<u32>,
+    shown: f32,
+    last: Option<(ui::vm::TargetReticle, ReticleBody)>,
+    out: Option<(ui::vm::TargetReticle, ReticleBody, f32)>,
+}
+
+impl ReticleFade {
+    /// Moves the fades on by `dt_ms`, for the target `object` and its
+    /// reticle this frame (`reticle`, which it marks as faded, on the point
+    /// of the world `body`), which fades while `fades` (an enemy's Vanilla
+    /// reticle). A new target hands the reticle before to the fade out.
+    /// Returns the reticle fading out, if any (`ViewModel::reticle_fading`),
+    /// placed by `project` on the point it was on, so it stays on the enemy
+    /// before as the camera turns.
+    fn step(
+        &mut self,
+        object: Option<u32>,
+        (reticle, body): (Option<&mut ui::vm::TargetReticle>, Option<ReticleBody>),
+        fades: bool,
+        dt_ms: f32,
+        project: impl Fn(ReticleBody) -> Option<ui::vm::TargetReticle>,
+    ) -> Option<ui::vm::TargetReticle> {
+        let step = dt_ms / RETICLE_FADE_MS;
+        if self.object != object {
+            if let Some((last, body)) = self.last.take().filter(|_| self.shown > 0.0) {
+                self.out = Some((last, body, self.shown));
+            }
+            self.object = object;
+            self.shown = 0.0;
+        }
+        match reticle {
+            Some(reticle) if fades => {
+                self.shown = (self.shown + step).min(1.0);
+                reticle.faded = 1.0 - self.shown;
+                self.last = body.map(|body| (*reticle, body));
+            }
+            // A reticle that does not fade shows at once, and leaves none
+            // to fade out.
+            Some(_) => {
+                self.shown = 1.0;
+                self.last = None;
+            }
+            None => {}
+        }
+        if let Some((_, _, left)) = self.out.as_mut() {
+            *left -= step;
+        }
+        self.out = self.out.filter(|(_, _, left)| *left > 0.0);
+        let (reticle, body, left) = self.out?;
+        let placed = project(body)?;
+        Some(ui::vm::TargetReticle {
+            at: placed.at,
+            tall: placed.tall,
+            faded: 1.0 - left,
+            ..reticle
+        })
+    }
+}
+
+/// What the off-screen arrow kept from the frame before (`offscreen_arrow`).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct ArrowState {
+    /// The target the rest is about. A new target starts afresh.
+    object: Option<u32>,
+    /// The arrow showed.
+    shown: bool,
+    /// The side of the screen it showed on: -1 the left, 1 the right, 0 not
+    /// yet chosen.
+    side: f32,
+    /// How far past the nearest edge of the screen the target was (degrees,
+    /// below 0 inside the screen), for the dumps.
+    off_by: Option<f32>,
+}
+
+/// The off-screen arrow for a target whose middle is `middle` (the game's
+/// space, metres), as the scene's camera sees it now (`ui::vm::TargetArrow`).
+/// The arrow appears once the middle is more than `ARROW_BUFFER_DEGREES`
+/// past an edge of the screen, and goes away once it is back on the screen
+/// (`state.shown`). It points from the middle of the screen toward the
+/// target, measured in the screen's pixels. A target behind the camera
+/// points to the side it is on. One straight behind keeps the side the arrow
+/// was on, so that the arrow does not jump from one side to the other.
+fn offscreen_arrow(
+    middle: [f32; 3],
+    cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+    state: &mut ArrowState,
+) -> Option<ui::vm::TargetArrow> {
+    let (place, camera) = cameras.single().ok()?;
+    let at = crate::scene::game_to_bevy() * Vec3::from_array(middle);
+    // In the camera's own frame, which looks down -z.
+    let local = place.affine().inverse().transform_point3(at);
+    let depth = -local.z;
+    let lens = camera.clip_from_view();
+    let (across, up) = (lens.x_axis.x, lens.y_axis.y);
+    if across <= 0.0 || up <= 0.0 {
+        return None;
+    }
+    // Degrees past the left or right edge, and past the top or bottom.
+    let past = |side: f32, scale: f32| {
+        side.abs().atan2(depth).to_degrees() - (1.0 / scale).atan().to_degrees()
+    };
+    let off_by = past(local.x, across).max(past(local.y, up));
+    state.off_by = Some(off_by);
+    state.shown = if state.shown {
+        off_by > 0.0
+    } else {
+        off_by > ARROW_BUFFER_DEGREES
+    };
+    if !state.shown {
+        return None;
+    }
+    let size = camera.logical_viewport_size().unwrap_or(Vec2::ONE);
+    let mut toward = Vec2::new(
+        local.x * across * size.x / 2.0,
+        -local.y * up * size.y / 2.0,
+    );
+    // Straight behind, within the buffer of the line through the camera:
+    // the side the arrow was on.
+    let behind_middle =
+        depth <= 0.0 && local.x.abs().atan2(-depth).to_degrees() < ARROW_BUFFER_DEGREES;
+    if behind_middle && state.side != 0.0 {
+        toward.x = state.side * toward.x.abs().max(1e-3 * toward.length().max(1.0));
+    }
+    let toward = toward.normalize_or(Vec2::X);
+    state.side = if toward.x < 0.0 { -1.0 } else { 1.0 };
+    Some(ui::vm::TargetArrow {
+        toward: toward.to_array(),
+    })
+}
+
+/// The middle of the target's pick volume on the screen as the scene's
+/// camera sees it now, and how high the volume's width looks there
+/// (`Targeted::body`), for the reticle round the target. The width is
+/// measured along the camera's up, so it shrinks with distance alone and
+/// not with the angle the target is seen at. None while the middle is
+/// behind the camera, or there is no scene camera.
+fn reticle_on_screen(
+    (middle, width): ([f32; 3], f32),
+    cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
+) -> Option<ui::vm::TargetReticle> {
+    let (place, camera) = cameras.single().ok()?;
+    let at = crate::scene::game_to_bevy() * Vec3::from_array(middle);
+    if place.affine().inverse().transform_point3(at).z > 0.0 {
+        return None;
+    }
+    let ndc = camera.world_to_ndc(place, at)?;
+    let top = camera.world_to_ndc(place, at + place.up() * width)?;
+    Some(ui::vm::TargetReticle {
+        at: [(ndc.x + 1.0) / 2.0, (1.0 - ndc.y) / 2.0],
+        tall: (top.y - ndc.y).abs() / 2.0,
+        ..ui::vm::TargetReticle::default()
+    })
 }
 
 /// The target's menu point on the screen as the scene's camera sees it now
@@ -621,6 +1519,7 @@ impl Plugin for TargetViewPlugin {
             .init_resource::<Autopilot>()
             .init_resource::<Acted>()
             .init_resource::<Pinned>()
+            .init_resource::<LookTurn>()
             // Photo mode takes the wheel that cycles the targets.
             .add_systems(
                 PostUpdate,
@@ -659,11 +1558,12 @@ fn target(
         Option<Res<crate::shots::OwnFire>>,
     ),
     mut ui: ResMut<Ui>,
-    (mut wheel, actions, picking, power_wheel): (
+    (mut wheel, actions, picking, power_wheel, pad_map): (
         MessageReader<MouseWheel>,
         Option<Res<crate::pad::Actions>>,
         Option<Res<crate::pick_view::Picking>>,
         Option<Res<crate::wheel_view::Wheel>>,
+        Option<Res<crate::pad::PadMap>>,
     ),
     (mut autopilot, mut acted, mut outgoing, mut told): (
         ResMut<Autopilot>,
@@ -673,16 +1573,32 @@ fn target(
     ),
     time: Res<Time<Real>>,
     mut targeted: ResMut<Targeted>,
-    (mut facts, dump_due, pinned, doors): (
+    (mut facts, dump_due, pinned, doors, look_turn, lock, eyes): (
         ResMut<DumpFacts>,
         Res<DumpDue>,
         Res<Pinned>,
         Res<crate::sim_host::PresentedDoors>,
+        Res<LookTurn>,
+        Option<Res<crate::lock_on::LockOn>>,
+        Option<Res<crate::first_person::Eyes>>,
     ),
-    (mut made, mut spread): (Local<sim::walk::MadeWalls>, Local<Option<f32>>),
+    (mut made, mut spread, mut shakes): (
+        Local<sim::walk::MadeWalls>,
+        Local<Option<f32>>,
+        MessageWriter<crate::pad::Rumble>,
+    ),
 ) {
-    // The pad's D-pad left and right turn it as the mouse wheel does.
-    let cycled = actions.as_ref().map_or(0, |actions| actions.cycle);
+    // Locked on, the target is the enemy locked onto (`lock_on`), and the
+    // step keys and the mouse wheel step from enemy to enemy there, not
+    // through the target's interactions.
+    let locked = lock.as_deref().and_then(crate::lock_on::LockOn::object);
+    // Swap to previous and next interaction (the comma and the period, the
+    // D-pad's left and right by default) turn it as the mouse wheel does.
+    let cycled = actions.as_ref().map_or(0, |actions| {
+        use crate::settings::Action;
+        i8::from(actions.pressed(Action::NextInteraction))
+            - i8::from(actions.pressed(Action::PreviousInteraction))
+    });
     let turned: f32 = wheel.read().map(|event| event.y).sum::<f32>() - f32::from(cycled);
     // An item key held has the wheel (`pick_view`), the camera's orbit held
     // zooms with it (`camera_tune`), and the power wheel open steps with it
@@ -692,7 +1608,11 @@ fn target(
         .is_some_and(|actions| actions.held(crate::settings::Action::Orbit));
     let taken = picking.is_some_and(|picking| picking.holding())
         || power_wheel.is_some_and(|power_wheel| power_wheel.open);
-    let turned = if orbiting || taken { 0.0 } else { turned };
+    let turned = if orbiting || taken || locked.is_some() {
+        0.0
+    } else {
+        turned
+    };
     let pressed = std::mem::take(&mut acted.0)
         || actions
             .as_ref()
@@ -704,11 +1624,25 @@ fn target(
     // A status summary waiting for its OK covers the view as a screen does.
     let summary = ui.vm.summaries.iter().any(|view| view.ok.is_some());
     let looking = aim.0.filter(|_| !ui.stack.is_open() && !summary);
+    // The Reticle page says whether the crosshair shows for what the
+    // character uses (`play_view::Hands`): with the weapons away, a melee
+    // weapon, a blaster, a Force power under way or a grenade.
+    let hands = aim.1;
+    // In first person, with "First Person Reticle" on (the default), the
+    // crosshair shows whatever is in hand. Locked on, the crosshair and the
+    // blaster's reticle are hidden, whatever the Reticle page says. The
+    // interaction reticle on the enemy stays.
+    let first_person = eyes.is_some_and(|eyes| eyes.0.is_some())
+        && ui::draw::reticle_first_person(&ui.vm.settings);
+    let reticle = (first_person || ui::draw::reticle_on(&ui.vm.settings, hands.setting()))
+        && locked.is_none();
     ui.vm.crosshair = looking.is_some();
+    ui.vm.dot_hidden = !reticle;
     // With a blaster in hand the crosshair is its reticle, its spread eased
-    // (`reticle_view::ease`).
+    // (`reticle_view::ease`), and hidden with the dot.
     let dt_ms = time.delta_secs() * 1000.0;
     ui.vm.reticle = looking
+        .filter(|_| reticle)
         .and(fire.as_ref().and_then(|fire| fire.reticle))
         .map(|reticle| ui::vm::ReticleView {
             cone: spread.map_or(reticle.cone, |was| {
@@ -717,7 +1651,21 @@ fn target(
             ..reticle
         });
     *spread = ui.vm.reticle.map(|reticle| reticle.cone);
-    ui.vm.melee_out = looking.is_some() && fire.as_ref().is_some_and(|fire| fire.melee_out);
+    ui.vm.melee_out = looking.is_some() && hands == crate::play_view::Hands::Melee && !reticle;
+    if dump_due.0 {
+        // Whether the camera looks for something to use, whether the HUD
+        // draws its crosshair dot or a blaster's reticle, and what the
+        // character uses (`play_view::Aim`).
+        facts.0.insert(
+            "crosshair".into(),
+            serde_json::json!({
+                "looks": looking.is_some(),
+                "dot": ui::hud_layer::dot_shown(&ui.vm),
+                "blaster": ui.vm.reticle.is_some(),
+                "hands": format!("{hands:?}"),
+            }),
+        );
+    }
     // The seat's body while it stands (`Snapshot::standing`: its avatar, or
     // the companion it drives, I31).
     let me = presented
@@ -800,16 +1748,90 @@ fn target(
     // A walk or a revive keeps its target, wherever the view turns.
     let walking = targeted.walk.as_ref().map(|walk| walk.object);
     let reviving = targeted.reviving.as_ref().map(|hold| hold.object);
-    let object = walking
-        .or(reviving)
-        .or_else(|| targeted.hold.update(picked, now));
+    // "Interaction Stepping" on the Reticle Settings page. Off, the keys
+    // and the mouse wheel only move through the target's own interactions,
+    // as on `main`, and no object stepped to is kept.
+    let stepping_on = ui::draw::interaction_stepping(&ui.vm.settings);
+    if !stepping_on {
+        targeted.stepped = None;
+        targeted.look_due = false;
+    }
+    // What the view picks, unless an object stepped to overrides it while
+    // the view still picks what it did then.
+    let mut natural = None;
+    let mut object = match walking.or(reviving) {
+        Some(object) => Some(object),
+        None => {
+            natural = targeted.hold.update(picked, now);
+            // While the view turns onto it, it stays, whatever the view
+            // sweeps past, and counts from what the view picks at the end.
+            if look_turn.0.is_some() {
+                targeted.anchored_until = now + TURN_SETTLE_MS;
+            }
+            if now < targeted.anchored_until
+                && let Some(stepped) = targeted.stepped.as_mut()
+            {
+                stepped.from = natural;
+            }
+            targeted.stepped = targeted.stepped.filter(|stepped| {
+                stepped.from == natural
+                    && candidates.iter().any(|candidate| {
+                        candidate.index == stepped.object
+                            && candidate.flat_distance(feet) <= sim::target::RANGE
+                    })
+            });
+            locked
+                .or(targeted.stepped.map(|stepped| stepped.object))
+                .or(natural)
+        }
+    };
+    let instances = sim::Instances::in_snapshot(level, snapshot);
+    let entity_of = |number: u32| sim::target::entity(snapshot, number);
+    // The objects Swap to previous and next interaction may step to, left
+    // to right (`steppable`: only enemies while a hostile creature is in
+    // reach).
+    let steps = || {
+        let placed = sim::target::stepping(level, states.as_deref(), &look, &looker, &candidates);
+        steppable(placed, |index| {
+            let Some(entity) = entity_of(index) else {
+                return (false, false);
+            };
+            if sim::target::revivable(entity) {
+                return (false, true);
+            }
+            instances.of_entity(entity).map_or((false, false), |facts| {
+                (
+                    hostile_to_player(snapshot, level, entity, facts),
+                    facts.kind == ObjectKind::Creature,
+                )
+            })
+        })
+    };
+    // With no target, Swap to previous or next interaction (or the mouse
+    // wheel) takes the object nearest the way the view faces, as a step
+    // would (`sim::target::nearest_step`), and turns the view onto it when
+    // the camera does not see it. With Interaction Stepping off, they do
+    // nothing without a target, as on `main`.
+    if object.is_none()
+        && turned != 0.0
+        && stepping_on
+        && walking.is_none()
+        && reviving.is_none()
+        && let Some(nearest) = sim::target::nearest_step(&steps())
+    {
+        targeted.stepped = Some(Stepped {
+            object: nearest,
+            from: natural,
+        });
+        targeted.enter_last = false;
+        targeted.look_due = true;
+        object = Some(nearest);
+    }
     let retargeted = object != targeted.object;
     if retargeted {
         targeted.object = object;
         targeted.selected = 0;
     }
-    let instances = sim::Instances::in_snapshot(level, snapshot);
-    let entity_of = |number: u32| sim::target::entity(snapshot, number);
     let catalog = level.scripts().map(|library| library.items());
     // The best security spike the party carries.
     let spike = catalog.and_then(|catalog| {
@@ -867,20 +1889,11 @@ fn target(
             ));
         }
         let facts = instances.of_entity(entity)?;
-        let sheet = entity.sheet.or(facts.sheet);
         let fighter = entity.fighter.as_ref();
         // By the standings as scripts left them: Tatooine's Sand People at
-        // peace with the party are talked to, not fought.
-        let hostile_to_player = |faction: u8| {
-            level.module().is_some_and(|module| {
-                snapshot
-                    .standings(module)
-                    .hostile(faction, sim::combat::sheet::factions::PLAYER)
-            })
-        };
-        let hostile = fighter.zip(sheet).is_some_and(|(fighter, sheet)| {
-            hostile_to_player(fighter.faction.unwrap_or(sheet.faction))
-        });
+        // peace with the party are talked to, not fought. A trap is hostile
+        // by its own faction.
+        let hostile = hostile_to_player(snapshot, level, entity, facts);
         // A door's or container's once blows have told on it (bashing,
         // `sim::objects`), over what it was placed with: KOTOR's doors are
         // placed with more than their most (`CurrentHP` 60, `HP` 20).
@@ -893,16 +1906,15 @@ fn target(
                 .zip(facts.hit_points)
                 .map(|((now, most), (placed, _))| (now, most.max(placed))),
         };
-        // A trap: its row's (a kit to recover; its name), hostile by its
-        // faction.
+        // A trap: its row's (a kit to recover; its name).
         let row = facts
             .trap
             .as_ref()
             .and_then(|trap| level.module()?.traps.get(usize::from(trap.row)).cloned());
+        // A placeable that fights the party (a turret, `sim::target`) is
+        // hostile as well.
         let standing = level.module().map(|module| snapshot.standings(module));
-        let hostile = hostile
-            || (row.is_some() && hostile_to_player(facts.faction))
-            || sim::target::hostile_placeable(facts, &state, standing);
+        let hostile = hostile || sim::target::hostile_placeable(facts, &state, standing);
         let stunned = fighter.is_some_and(|fighter| fighter.force.stunned(snapshot.time_ms));
         let choices = sim::target::choices(
             facts.kind,
@@ -970,10 +1982,36 @@ fn target(
             None => targeted.tried_lock = None,
         }
     }
-    if turned != 0.0 && !choices.is_empty() {
+    if retargeted && std::mem::take(&mut targeted.enter_last) {
+        targeted.selected = choices.len().saturating_sub(1);
+    }
+    // A target with no interactions (an enemy) steps straight on to the
+    // next object, with Interaction Stepping on. With it off, as on `main`,
+    // the keys do nothing there.
+    if turned != 0.0 && (!choices.is_empty() || stepping_on) {
         let step = if turned > 0.0 { -1 } else { 1 };
         let count = choices.len() as i64;
-        targeted.selected = (targeted.selected as i64 + step).rem_euclid(count) as usize;
+        let next = targeted.selected as i64 + step;
+        // Past the first or the last interaction, the next object along
+        // (left to right as the view sees them), else round again.
+        let past = !(0..count).contains(&next);
+        // With Interaction Stepping off, round again within the target's
+        // own interactions, as on `main`.
+        let other = (past && stepping_on && walking.is_none() && reviving.is_none())
+            .then(|| sim::target::step_order(&steps()))
+            .and_then(|order| step_object(&order, index, step));
+        match other {
+            Some(other) => {
+                targeted.stepped = Some(Stepped {
+                    object: other,
+                    from: natural,
+                });
+                targeted.enter_last = step < 0;
+                targeted.look_due = true;
+            }
+            None if count > 0 => targeted.selected = next.rem_euclid(count) as usize,
+            None => {}
+        }
     }
     if let Some(chosen) = acted.1.take() {
         targeted.selected = chosen;
@@ -1033,6 +2071,9 @@ fn target(
         sim::target::Spot::in_snapshot(level, snapshot, (index, kind), choice, to, &ps)
     };
     if let (true, false, Some(&choice)) = (pressed, busy, choices.get(targeted.selected)) {
+        // A soft tick in the pad as the press takes (`pad::USED`). Only a
+        // controller in play shakes, so a click of the mouse does not.
+        shakes.write(crate::pad::USED);
         let spot = spot(choice);
         if Walk::near(&ps, spot) {
             act(&mut targeted, choice);
@@ -1068,10 +2109,16 @@ fn target(
         }
     }
     let progress = entity_of(index).and_then(|body| revive_done(body, sim_ms));
-    targeted.menu = entity_of(index).map(|entity| {
-        let candidate = candidates.iter().find(|candidate| candidate.index == index);
-        menu_point(entity, instances.of_entity(entity), candidate)
-    });
+    let candidate = candidates.iter().find(|candidate| candidate.index == index);
+    targeted.menu =
+        entity_of(index).map(|entity| menu_point(entity, instances.of_entity(entity), candidate));
+    targeted.body = entity_of(index).and(candidate).map(reticle_body);
+    targeted.creature = entity_of(index)
+        .filter(|entity| entity.fighter.is_some())
+        .map(|entity| entity.id);
+    targeted.chest = candidate
+        .filter(|_| targeted.creature.is_some())
+        .map(crate::lock_on::torso);
     targeted.menu_model =
         entity_of(index).and_then(|entity| menu_model(entity, instances.of_entity(entity), level));
     // The worn items' icons and names, by id.
@@ -1114,7 +2161,7 @@ fn target(
     // A pad's buttons for choosing among more than one action, shown beside
     // the slots (the mouse wheel has no hint).
     let cycle = (choices.len() > 1)
-        .then(|| crate::pad::cycle_badges(actions.as_deref()))
+        .then(|| crate::pad::cycle_badges(actions.as_deref(), pad_map.as_deref()))
         .flatten();
     let actions = choices
         .iter()
@@ -1158,6 +2205,8 @@ fn target(
         busy: targeted.walk.is_some() || targeted.reviving.is_some(),
         progress,
         point: None,
+        reticle: None,
+        arrow: None,
         cycle,
     });
     targeted.choices = choices;

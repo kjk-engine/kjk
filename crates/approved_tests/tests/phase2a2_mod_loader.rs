@@ -490,6 +490,8 @@ mod check {
             }
             let folder = scratch.join(name.replace(' ', "-"));
             copy(&sample(), &folder);
+            // Ignore any locally built gitignored module so every case starts from source.
+            let _ = std::fs::remove_file(folder.join("sith_bleed.wasm"));
             point_at_mod_abi(&folder);
             for (path, text) in files {
                 let path = folder.join(path);

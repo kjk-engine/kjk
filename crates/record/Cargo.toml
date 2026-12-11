@@ -9,7 +9,9 @@ description = "Field-level record merging, mod.toml v0.1 manifests, topological 
 
 [dependencies]
 blake3.workspace = true
+ed25519-dalek.workspace = true
 fmt_odyssey.workspace = true
+getrandom.workspace = true
 mod_abi.workspace = true
 rules.workspace = true
 script_ncs.workspace = true

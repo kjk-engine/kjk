@@ -486,7 +486,28 @@ pub(super) struct Driven(pub Vec<SimId>);
 #[derive(Resource, Default)]
 struct TorsoSent(std::collections::BTreeMap<SimId, motion::Anim>);
 
+/// Entities whose `Id` was removed during the current step while mod
+/// components are active, drained at the end of `SimWorld::advance` so
+/// steady-state modded ticks never allocate/scan all live entities.
+#[derive(Resource, Default)]
+struct DespawnedIds(Vec<SimId>);
+
+fn record_despawned_id(
+    mut world: bevy_ecs::world::DeferredWorld,
+    context: bevy_ecs::lifecycle::HookContext,
+) {
+    if world
+        .get_resource::<crate::components::ModComponentTables>()
+        .is_some_and(|tables| !tables.is_empty())
+        && let Some(id) = world.get::<Id>(context.entity).map(|id| id.0)
+        && let Some(mut despawned) = world.get_resource_mut::<DespawnedIds>()
+    {
+        despawned.0.push(id);
+    }
+}
+
 #[derive(Component)]
+#[component(on_remove = record_despawned_id)]
 struct Id(SimId);
 
 #[derive(Component)]
@@ -926,10 +947,21 @@ fn made_footprint(id: SimId, object: &Object, at: [f32; 3], placed: usize) -> Op
 }
 
 /// The sim's world. It changes only through `step` and `install`.
+type RestoreRow = (
+    Entity,
+    &'static Id,
+    Option<&'static Object>,
+    Option<&'static Bolt>,
+    Option<&'static Wanderer>,
+);
+
 pub struct SimWorld {
     world: World,
     schedule: Schedule,
     rows: QueryState<EntityRow, bevy_ecs::query::Allow<Away>>,
+    restore_rows: QueryState<RestoreRow, bevy_ecs::query::Allow<Away>>,
+    live_ids_scratch: Vec<SimId>,
+    needs_full_prune: bool,
 }
 
 impl SimWorld {
@@ -1526,11 +1558,125 @@ impl SimWorld {
             .resource::<crate::components::ModComponentTables>()
             .is_empty();
         if has_components {
-            let mut live: Vec<SimId> = self.rows.iter(&self.world).map(|row| row.0.0).collect();
-            live.sort_unstable_by_key(|id| id.0);
-            self.world
-                .resource_mut::<crate::components::ModComponentTables>()
-                .retain_entities(|id| live.binary_search_by_key(&id.0, |e| e.0).is_ok());
+            let mut despawned = std::mem::take(&mut self.world.resource_mut::<DespawnedIds>().0);
+            if self.needs_full_prune {
+                self.live_ids_scratch.clear();
+                self.live_ids_scratch
+                    .extend(self.rows.iter(&self.world).map(|row| row.0.0));
+                self.live_ids_scratch.sort_unstable_by_key(|id| id.0);
+                let live = &self.live_ids_scratch;
+                self.world
+                    .resource_mut::<crate::components::ModComponentTables>()
+                    .retain_entities(|id| live.binary_search_by_key(&id.0, |e| e.0).is_ok());
+                self.needs_full_prune = false;
+                despawned.clear();
+            } else if !despawned.is_empty() {
+                despawned.sort_unstable_by_key(|id| id.0);
+                despawned.dedup();
+                self.world
+                    .resource_mut::<crate::components::ModComponentTables>()
+                    .retain_entities(|id| despawned.binary_search_by_key(&id.0, |e| e.0).is_err());
+                despawned.clear();
+            }
+            self.world.resource_mut::<DespawnedIds>().0 = despawned;
+        }
+        // Authority-only: drain discrete mod notices emitted during this tick's
+        // hooks through `ModNoticeSink` (enforcing per-mod and per-seat byte caps)
+        // into `Notices` so they ride the reliable stream (Phase 3.1a).
+        // Skip the entire entity/input scan and sink setup when no hooks are active.
+        if reason != StepReason::Predict && !self.world.resource::<crate::hooks::Hooks>().is_empty()
+        {
+            let avatar_seats = self
+                .rows
+                .iter(&self.world)
+                .filter_map(|row| row.3.map(|avatar| avatar.0.0.saturating_add(1)))
+                .max()
+                .unwrap_or(0);
+            let command_seats = input
+                .iter()
+                .map(|(s, _)| s.0.saturating_add(1))
+                .max()
+                .unwrap_or(0);
+            let action_seats = input
+                .actions()
+                .iter()
+                .map(|(s, _)| s.0.saturating_add(1))
+                .max()
+                .unwrap_or(0);
+            let held_seats = self.world.resource::<SeatsHeld>().0;
+            let seat_count = avatar_seats
+                .max(command_seats)
+                .max(action_seats)
+                .max(held_seats)
+                .max(1);
+            let mut sink = crate::hooks::ModNoticeSink::new();
+            let mut raw = Vec::new();
+            {
+                let hooks = self.world.resource::<crate::hooks::Hooks>();
+                for (key, hook) in hooks.damage.keyed() {
+                    raw.clear();
+                    hook.drain_notices(&mut raw);
+                    for pending in raw.drain(..) {
+                        let seat = pending.seat.map(Seat);
+                        sink.push(
+                            seat,
+                            key.mod_index as u16,
+                            pending.tag,
+                            pending.payload,
+                            seat_count,
+                        );
+                    }
+                }
+                for (key, hook) in hooks.action.keyed() {
+                    raw.clear();
+                    hook.drain_notices(&mut raw);
+                    for pending in raw.drain(..) {
+                        let seat = pending.seat.map(Seat);
+                        sink.push(
+                            seat,
+                            key.mod_index as u16,
+                            pending.tag,
+                            pending.payload,
+                            seat_count,
+                        );
+                    }
+                }
+                for (key, hook) in hooks.component_tick.keyed() {
+                    raw.clear();
+                    hook.drain_notices(&mut raw);
+                    for pending in raw.drain(..) {
+                        let seat = pending.seat.map(Seat);
+                        sink.push(
+                            seat,
+                            key.mod_index as u16,
+                            pending.tag,
+                            pending.payload,
+                            seat_count,
+                        );
+                    }
+                }
+                for (key, hook) in hooks.motion.keyed() {
+                    raw.clear();
+                    hook.drain_notices(&mut raw);
+                    for pending in raw.drain(..) {
+                        let seat = pending.seat.map(Seat);
+                        sink.push(
+                            seat,
+                            key.mod_index as u16,
+                            pending.tag,
+                            pending.payload,
+                            seat_count,
+                        );
+                    }
+                }
+            }
+            let accepted = sink.drain();
+            if !accepted.is_empty() {
+                let mut notices = self.world.resource_mut::<crate::notice::Notices>();
+                for (seat, notice) in accepted {
+                    notices.0.push((seat, crate::notice::Notice::Mod(notice)));
+                }
+            }
         }
     }
 }

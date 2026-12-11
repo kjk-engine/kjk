@@ -184,8 +184,8 @@ fn outputs(host: &Host, bytes: &[u8]) -> String {
 /// (proposed 2026-12-05, awaiting approval)
 #[test]
 fn sith_bleed_module_matches_the_native_hook() {
-    const OUTPUTS: &str = "47997181df28797bee8d70f8f0f2f745f07ec69848ff76ff6381f16a664cfc69";
-    const BINARY: &str = "e9f086419e25924f885f06e5aa928cf6ac2aa0aebc5805a6e6f3d456eaef45b8";
+    const OUTPUTS: &str = "36d247d06fa9d9811759cc2b2cb8550a163997696bc75d670531da867500bd43";
+    const BINARY: &str = "a08b6da8d173731e8aa35b3e319f4583b25b4f8f6c5efb20643e4158eb9897ec";
     let Some(bytes) = sith_bleed_bytes() else {
         return;
     };
@@ -543,16 +543,19 @@ fn profile_power_tactic_and_move_hooks_run() {
     assert_eq!(bid.map(|bid| (bid.row, bid.score_permille)), Some((9, 900)));
 
     let native = listed(Box::new(native_move) as Box<dyn SaberMove>);
+    let no_unlocks = sim::combat::saber::styles::StyleUnlocks::new();
     let sites = [
         MoveSite {
             hooks: &hooks.saber_move,
             styles: &[],
+            unlocks: &no_unlocks,
             input_ranges: &[],
             components: None,
         },
         MoveSite {
             hooks: &native,
             styles: &[],
+            unlocks: &no_unlocks,
             input_ranges: &[],
             components: None,
         },

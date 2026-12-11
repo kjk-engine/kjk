@@ -185,6 +185,9 @@ const TYPES: &[(ResType, &str)] = &[
 ];
 
 impl ResType {
+    /// Every Odyssey resource type and its extension known to this crate.
+    pub const ALL_NAMED: &'static [(ResType, &'static str)] = TYPES;
+
     /// The file extension, or `None` for a number outside the table.
     pub fn extension(self) -> Option<&'static str> {
         TYPES
@@ -199,6 +202,55 @@ impl ResType {
             .find(|(_, known)| known.eq_ignore_ascii_case(extension))
             .map(|(known, _)| *known)
     }
+
+    /// Whether this resource type is purely visual, audio, UI, or editor
+    /// presentation data that never alters simulation state on its own.
+    ///
+    /// Note: `.txi` and `.tpc` textures are presentation-only *except* when
+    /// their TXI header sets `blending additive`, which `collision_odyssey`
+    /// reads when skipping see-through geometry. Callers checking join
+    /// compatibility must check additive TXI stems separately.
+    pub const fn is_presentation_only(self) -> bool {
+        matches!(
+            self,
+            ResType::TGA
+                | ResType::TPC
+                | ResType::TXI
+                | ResType::TXB
+                | ResType::DDS
+                | ResType::BMP
+                | ResType::PLT
+                | ResType::GUI
+                | ResType::FNT
+                | ResType::DFT
+                | ResType::WAV
+                | ResType::BMU
+                | ResType::MPG
+                | ResType::SSF
+                | ResType::LIP
+                | ResType::BIK
+                | ResType::MVE
+                | ResType::TXT
+                | ResType::INI
+                | ResType::GIC
+                | ResType::LTR
+                | ResType::ITP
+        )
+    }
+
+    /// Whether this resource type can affect simulation state (default-strict:
+    /// any type not explicitly listed in [`Self::is_presentation_only`],
+    /// including unknown or future type numbers, is treated as sim-affecting).
+    pub const fn is_sim_affecting(self) -> bool {
+        !self.is_presentation_only()
+    }
+}
+
+/// Canonical default-strict classifier: returns `true` for every resource type
+/// that can affect simulation state (`MDL`, `MDX`, `LYT`, `VIS`, `TWO_DA`,
+/// `NCS`, `NSS`, walkmeshes, archives, GFF templates, and any unknown type).
+pub const fn is_sim_restype(restype: ResType) -> bool {
+    restype.is_sim_affecting()
 }
 
 impl fmt::Display for ResType {

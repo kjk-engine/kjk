@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 
 use mod_abi::wasm::{
     EXPORT_ABI_VERSION, EXPORT_ACTION, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_INIT,
-    EXPORT_IO, EXPORT_MEMORY, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
+    EXPORT_IO, EXPORT_MEMORY, EXPORT_MOVE_TICK, EXPORT_ON_EVENT, EXPORT_POWER, EXPORT_SABER_MOVE,
+    EXPORT_SAVE_UPGRADE, EXPORT_SERVICE_CALL, EXPORT_SERVICE_IO, EXPORT_STATUS, EXPORT_TACTIC,
     IMPORT_ATAN2_DEG, IMPORT_MODULE, IMPORT_SIN_COS, IMPORT_SIN_COS_DEG,
 };
 use wasmparser::types::{EntityType, TypesRef};
@@ -42,7 +43,7 @@ pub const MOST_FUNCTIONS: u32 = 20_000;
 pub const MOST_EXPORTED_MUTABLE_GLOBALS: u32 = 16;
 
 /// The hook functions a module may export.
-pub(crate) const HOOK_EXPORTS: [&str; 7] = [
+pub(crate) const HOOK_EXPORTS: [&str; 11] = [
     EXPORT_DAMAGE,
     EXPORT_STATUS,
     EXPORT_POWER,
@@ -50,6 +51,10 @@ pub(crate) const HOOK_EXPORTS: [&str; 7] = [
     EXPORT_SABER_MOVE,
     EXPORT_ACTION,
     EXPORT_COMPONENT_TICK,
+    EXPORT_MOVE_TICK,
+    EXPORT_SAVE_UPGRADE,
+    EXPORT_SERVICE_CALL,
+    EXPORT_ON_EVENT,
 ];
 
 /// The index of each hook function in `HOOK_EXPORTS`.
@@ -61,6 +66,12 @@ pub(crate) mod hook {
     pub const SABER_MOVE: usize = 4;
     pub const ACTION: usize = 5;
     pub const COMPONENT_TICK: usize = 6;
+    pub const MOVE_TICK: usize = 7;
+    #[allow(dead_code)]
+    pub const SAVE_UPGRADE: usize = 8;
+    pub const SERVICE_CALL: usize = 9;
+    #[allow(dead_code)]
+    pub const ON_EVENT: usize = 10;
 }
 
 /// The imports a module may name, each with its parameters and results.
@@ -260,6 +271,13 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
             )));
         }
     }
+    for &(name, _) in &exports {
+        if name.starts_with("kjk_") && name != EXPORT_ABI_VERSION && !HOOK_EXPORTS.contains(&name) {
+            return Err(invalid(format!(
+                "it exports unknown hook `{name}` (this kjk build does not recognize it)"
+            )));
+        }
+    }
     let mut hooks = Vec::new();
     for name in HOOK_EXPORTS {
         match export(name) {
@@ -271,6 +289,18 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
                 )));
             }
         }
+    }
+    if let Some(ty) = export(EXPORT_SERVICE_IO)
+        && !is_func(&types, ty, &[], &[ValType::I32])
+    {
+        return Err(invalid(format!(
+            "`{EXPORT_SERVICE_IO}` must have the type [] -> [I32]"
+        )));
+    }
+    if hooks.contains(&EXPORT_SERVICE_CALL) && export(EXPORT_SERVICE_IO).is_none() {
+        return Err(invalid(format!(
+            "module exports `{EXPORT_SERVICE_CALL}` without `{EXPORT_SERVICE_IO}`"
+        )));
     }
 
     Ok(Validated {

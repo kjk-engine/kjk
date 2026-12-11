@@ -170,7 +170,7 @@ pub struct RtGiResources {
     layout: BindGroupLayoutDescriptor,
     far_pipeline: CachedComputePipelineId,
     near_pipeline: CachedComputePipelineId,
-    bind_groups: Vec<([BufferId; 2], BindGroup)>,
+    bind_groups: Vec<([BufferId; 4], BindGroup)>,
     was_active: bool,
     frame_counter: u32,
 }
@@ -187,6 +187,8 @@ impl RtGiResources {
 struct RtGiState {
     active: bool,
     c1_only: bool,
+    skip_far: bool,
+    skip_near: bool,
     flags: i32,
     near_origin: IVec3,
     far_origin: IVec3,
@@ -293,6 +295,8 @@ fn update_state(
         if state.active {
             state.active = false;
             state.c1_only = false;
+            state.skip_far = false;
+            state.skip_near = false;
             state.flags = 0;
         }
         return;
@@ -394,8 +398,19 @@ fn update_state(
         flags |= 64;
     }
 
+    // On baked areas with RT reflections and forced RT direct both off, static
+    // DDGI irradiance is never read: rooms use `.klm` lightmaps and only sample
+    // C0 dynamic combat bounce (`dyn_irrad`) while combat or its decay tail is
+    // active. Skip C1 entirely and skip C0 out of combat.
+    let baked_dyn_only =
+        baked && !visual.rt_reflections && visual.rt_direct != crate::material::RtDirectMode::All;
+    let skip_far = baked_dyn_only;
+    let skip_near = c1_only || (baked_dyn_only && !dyn_active);
+
     state.active = true;
     state.c1_only = c1_only;
+    state.skip_far = skip_far;
+    state.skip_near = skip_near;
     state.flags = flags;
     state.near_origin = near_origin;
     state.far_origin = far_origin;
@@ -427,6 +442,8 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
                 acceleration_structure(),
                 storage_buffer_read_only::<LightList>(false),
                 storage_buffer_read_only::<Vec4>(false),
+                storage_buffer_read_only::<UVec2>(false),
+                storage_buffer_read_only::<[u32; 3]>(false),
             ),
         ),
     );
@@ -636,7 +653,12 @@ fn update_pass(
     // has a special-case header write requirement.
     queue.write_buffer(&res.volume, 0, &params_bytes[..HEADER_BYTES as usize]);
     let res = &mut *res;
-    let key = [lights_buf.buffer.id(), fitted_buf.buffer.id()];
+    let key = [
+        lights_buf.buffer.id(),
+        fitted_buf.buffer.id(),
+        structures.room_geoms().id(),
+        structures.room_tris().id(),
+    ];
     let bind_group = if let Some(pos) = res.bind_groups.iter().position(|(k, _)| *k == key) {
         let last = res.bind_groups.len() - 1;
         if pos != last {
@@ -658,37 +680,50 @@ fn update_pass(
                     structures.tlas().as_binding(),
                     lights_buf.buffer.as_entire_binding(),
                     fitted_buf.buffer.as_entire_binding(),
+                    structures.room_geoms().as_entire_binding(),
+                    structures.room_tris().as_entire_binding(),
                 )),
             ),
         ));
         &res.bind_groups[res.bind_groups.len() - 1].1
     };
+    if state.skip_far && state.skip_near {
+        return;
+    }
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "rt_gi");
     // Pass 1: Far cascade (C1). Separate compute pass ensures a Vulkan storage barrier before C0 reads C1.
-    {
-        let mut pass = ctx
-            .command_encoder()
-            .begin_compute_pass(&ComputePassDescriptor {
-                label: Some("rt_gi_far"),
-                timestamp_writes: None,
-            });
-        pass.set_pipeline(far_pipe);
-        pass.set_bind_group(0, bind_group, &[]);
-        pass.dispatch_workgroups(DDGI_FAR_COUNT / PROBES_PER_WG, 1, 1);
+    if !state.skip_far {
+        let far_span = diagnostics.time_span(ctx.command_encoder(), "rt_gi_far");
+        {
+            let mut pass = ctx
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("rt_gi_far"),
+                    timestamp_writes: None,
+                });
+            pass.set_pipeline(far_pipe);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.dispatch_workgroups(DDGI_FAR_COUNT / PROBES_PER_WG, 1, 1);
+        }
+        far_span.end(ctx.command_encoder());
     }
-    // Pass 2: Near cascade (C0). Skipped when only RT Reflections is active.
-    if !state.c1_only {
-        let mut pass = ctx
-            .command_encoder()
-            .begin_compute_pass(&ComputePassDescriptor {
-                label: Some("rt_gi_near"),
-                timestamp_writes: None,
-            });
-        pass.set_pipeline(near_pipe);
-        pass.set_bind_group(0, bind_group, &[]);
-        pass.dispatch_workgroups(DDGI_NEAR_COUNT / PROBES_PER_WG, 1, 1);
+    // Pass 2: Near cascade (C0). Skipped when only RT Reflections is active or on baked areas out of combat.
+    if !state.skip_near {
+        let near_span = diagnostics.time_span(ctx.command_encoder(), "rt_gi_near");
+        {
+            let mut pass = ctx
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("rt_gi_near"),
+                    timestamp_writes: None,
+                });
+            pass.set_pipeline(near_pipe);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.dispatch_workgroups(DDGI_NEAR_COUNT / PROBES_PER_WG, 1, 1);
+        }
+        near_span.end(ctx.command_encoder());
     }
     time_span.end(ctx.command_encoder());
 }
@@ -773,6 +808,54 @@ pub fn probes() -> sim::probe::Checks {
         && DDGI_NEAR_COUNT.is_multiple_of(PROBES_PER_WG)
         && DDGI_FAR_COUNT.is_multiple_of(PROBES_PER_WG);
 
+    let unpack_rgb9e5 = |v: u32| -> [f32; 3] {
+        if v == 0 {
+            return [0.0; 3];
+        }
+        let exp_i = ((v >> 27) & 31) as i32 - 24;
+        let scale = 2.0f32.powi(exp_i);
+        [
+            (v & 511) as f32 * scale,
+            ((v >> 9) & 511) as f32 * scale,
+            ((v >> 18) & 511) as f32 * scale,
+        ]
+    };
+    let rgb9e5_cases = [
+        [0.0f32, 0.0, 0.0],
+        [0.02, 0.5, 0.9],
+        [1.0, 0.25, 0.5],
+        [4.5, 0.1, 2.25],
+    ];
+    let rgb9e5_ok = rgb9e5_cases.into_iter().all(|c| {
+        let p = crate::ray_structures::pack_rgb9e5(c);
+        let u = unpack_rgb9e5(p);
+        (0..3).all(|i| (u[i] - c[i]).abs() <= c[i].abs() * 0.02 + 0.01)
+    });
+    let oct_unpack = |packed: u32| -> Vec3 {
+        let x = ((packed & 0xffff) as u16 as i16) as f32 / 32767.0;
+        let y = (((packed >> 16) & 0xffff) as u16 as i16) as f32 / 32767.0;
+        let mut v = Vec3::new(x, y, 1.0 - x.abs() - y.abs());
+        if v.z < 0.0 {
+            let sx = if v.x >= 0.0 { 1.0 } else { -1.0 };
+            let sy = if v.y >= 0.0 { 1.0 } else { -1.0 };
+            v = Vec3::new((1.0 - v.y.abs()) * sx, (1.0 - v.x.abs()) * sy, v.z);
+        }
+        v.normalize()
+    };
+    let oct_ok = [
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Y,
+        Vec3::NEG_Y,
+        Vec3::Z,
+        Vec3::NEG_Z,
+        Vec3::new(0.4, -0.7, -0.5).normalize(),
+    ]
+    .into_iter()
+    .all(|n| n.dot(oct_unpack(crate::ray_structures::pack_oct_normal(n))) > 0.999);
+    let alb_packed = crate::ray_structures::pack_albedo_flags([0.25, 0.5, 0.85], true);
+    let alb_ok = ((alb_packed >> 24) & 1) == 1 && (alb_packed & 0xff) > 120;
+
     vec![
         (
             "ddgi 2-cascade toroidal cell mapping roundtrips negative and positive origins",
@@ -797,6 +880,13 @@ pub fn probes() -> sim::probe::Checks {
             check(
                 reloc_ok && size_ok,
                 format!("clamped={clamped:?}, lim={reloc_lim:?}, bytes={VOLUME_BYTES}"),
+            ),
+        ),
+        (
+            "ddgi per-triangle surface table rgb9e5, albedo, and octahedral normal packing roundtrips",
+            check(
+                rgb9e5_ok && oct_ok && alb_ok,
+                format!("rgb9e5_ok={rgb9e5_ok}, oct_ok={oct_ok}, alb_ok={alb_ok}"),
             ),
         ),
     ]

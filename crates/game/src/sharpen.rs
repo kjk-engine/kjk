@@ -242,6 +242,7 @@ fn sharpen(
     view: ViewQuery<SharpenView>,
     pipeline: Option<Res<Pipeline>>,
     mut fused: Option<ResMut<crate::rolloff::FusedPostViews>>,
+    active_fg: Option<Res<crate::frame_gen::ActiveFrameGen>>,
     images: Res<RenderAssets<GpuImage>>,
     compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
@@ -258,7 +259,8 @@ fn sharpen(
         return;
     };
     let view_key = extracted.retained_view_entity;
-    let choice = merge_choice(merge_allowed(has_video_grade), ui);
+    let fg_hudless = active_fg.as_deref().is_some_and(|fg| fg.hudless());
+    let choice = merge_choice(merge_allowed(has_video_grade, fg_hudless), ui);
     let drawn = match (choice, ui) {
         (Merge::Draw, Some(ui)) => Screens::find(ui, &images),
         _ => None,

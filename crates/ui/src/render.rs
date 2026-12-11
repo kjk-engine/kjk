@@ -116,6 +116,7 @@ impl<'a> Render<'a> {
         let window = (list.size.0 as u32, list.size.1 as u32);
         let shown = json!({ "game": assets.game.key(), "layout": name });
         let layer = Shown {
+            role: crate::over_play::LayerRole::Screen,
             screen: name.to_string(),
             layout: name.to_string(),
             list,

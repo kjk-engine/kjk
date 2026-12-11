@@ -301,10 +301,12 @@ fn blows_carry() -> Result<String, String> {
         }
     }
     let unfeated = Kit::default();
+    let strong_whole = WHOLE * u32::from(styles::STRONG_DAMAGE) / 1000;
     check(
         wrong.is_empty()
             && unfeated.paced(Style::Fast, QUICK_MS) == QUICK_MS
-            && unfeated.paced(Style::Strong, WHOLE) == WHOLE,
+            && unfeated.paced(Style::Medium, WHOLE) == WHOLE
+            && unfeated.paced(Style::Strong, WHOLE) == strong_whole,
         format!("wrong: {wrong:?}"),
     )
 }

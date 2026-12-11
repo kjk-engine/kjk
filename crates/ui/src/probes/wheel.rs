@@ -66,7 +66,7 @@ fn drawn(wheel: &WheelView) -> (DrawList, Fake) {
         &layout(),
         wheel,
         1.0,
-        &mut Painter::new(&mut fake, Palette::TSL),
+        &mut Painter::new(&mut fake, Palette::tsl()),
     );
     (out, fake)
 }

@@ -323,6 +323,7 @@ pub(super) fn remade_on_load() -> Result<String, String> {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let loaded = attack(&save.world(world.level(), 1, None)?.snapshot());
     let shown = format!("fitted {now:?} to hit, saved as +3, loaded {loaded:?}");

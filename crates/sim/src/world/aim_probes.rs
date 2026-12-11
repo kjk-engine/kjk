@@ -745,8 +745,8 @@ fn old_snapshot_aim() -> Result<String, String> {
         snapshot: crate::since::snapshot::FEAT_GUNPLAY_AIM.1 - 1,
         ..Versions::THIS_BUILD
     };
-    // The older layout has no aim at the end.
-    let cut = out.0.len() - 4;
+    // The older layout has no aim or hybrid shot counters at the end.
+    let cut = out.0.len() - 4 - 2;
     let mut input = Reader::new("probe", &out.0[..cut]).with_versions(versions);
     let read = Shooting::decode(&mut input).map(|s| (s.aim, s.aiming, s.steadying));
     let ok = read == Ok((0, false, false)) && input.finish().is_ok();

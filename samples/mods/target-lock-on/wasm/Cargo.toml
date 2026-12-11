@@ -1,0 +1,19 @@
+[package]
+name = "target_lock_on_view"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+mod_abi = { path = "../../../../crates/mod_abi" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+strip = true

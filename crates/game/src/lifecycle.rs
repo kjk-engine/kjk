@@ -277,6 +277,11 @@ impl<'a> ItemSearch<'a> {
 }
 
 impl Installer {
+    /// The install-refined loaded profile active on this installer, if any.
+    pub fn loaded_profile(&self) -> Option<&crate::profile::LoadedProfile> {
+        self.install.loaded_profile()
+    }
+
     /// Every module of the install, by name.
     #[cfg(feature = "probes")]
     pub fn modules(&self) -> Vec<String> {

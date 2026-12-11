@@ -58,7 +58,7 @@ pub fn draw(
     let rgba = |[r, g, b]: [f32; 3], a: f32| [r, g, b, a];
     let border = Border {
         color: Some(palette.base),
-        ..crate::tokens::border::RIM.border()
+        ..painter.textures.tokens().border("rim").border()
     };
     painter.border(&border, rect, rgba(palette.base, 1.0), &mut out);
     let inner = w - 2.0 * PAD;

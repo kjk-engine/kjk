@@ -170,6 +170,16 @@ pub struct Own {
     pub prompt: Option<String>,
     /// Whether a focused control's words pulse. `None` keeps KOTOR's rule.
     pub pulse: Option<bool>,
+    /// Data-bus key whose formatted value replaces the control's text (Phase 3.3a).
+    pub bind_text: Option<String>,
+    /// Data-bus key whose ratio (0..=1) drives a progress bar's fill (Phase 3.3a).
+    pub bind_progress: Option<String>,
+    /// Data-bus key controlling visibility; falsy or absent hides the control (Phase 3.3a).
+    pub bind_visible: Option<String>,
+    /// Data-bus key whose RGB colour tints the control (Phase 3.3a).
+    pub bind_color: Option<String>,
+    /// Declared sim action input (`"<sim_mod_id>:<input_id>"`) triggered on press (Phase 3.3a).
+    pub on_press: Option<String>,
 }
 
 /// A kjk component by its name, with the options a layout file gives it,

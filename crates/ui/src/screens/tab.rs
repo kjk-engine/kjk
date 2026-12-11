@@ -62,6 +62,10 @@ pub trait Page: Send + Sync {
     fn click(&mut self, _gui: &Gui, _at: [f32; 2], _textures: &mut dyn Textures, _vm: &ViewModel) {}
     /// Its layout changed once loaded (`Screen::shape`).
     fn shape(&self, _gui: &mut Gui) {}
+    /// Like [`Self::shape`], with access to the active runtime UI tokens.
+    fn shape_with_tokens(&self, gui: &mut Gui, _tokens: &crate::tokens::UiTokens) {
+        self.shape(gui);
+    }
     /// Its layout at the size it is drawn (`Screen::fit_drawn`).
     fn fit_drawn(&mut self, _gui: &mut Gui) {}
     /// Its layout must be shaped again (`Screen::reshapes`).
@@ -198,6 +202,10 @@ impl<P: Page> Screen for Tab<P> {
 
     fn shape(&self, gui: &mut Gui) {
         self.page.shape(gui);
+    }
+
+    fn shape_with_tokens(&self, gui: &mut Gui, tokens: &crate::tokens::UiTokens) {
+        self.page.shape_with_tokens(gui, tokens);
     }
 
     fn reshapes(&mut self) -> bool {

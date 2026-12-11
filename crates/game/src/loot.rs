@@ -195,18 +195,51 @@ pub(crate) fn action(game: GameAction) -> Option<Action> {
             who,
             edit: crate::bar_setup_view::edit_of(edit)?,
         },
+        // Resolved against `ActiveModInputs` in `send` (requires profile context).
+        GameAction::ModInput { .. } => return None,
+    })
+}
+
+/// Resolves a UI `on_press = "<sim_mod_id>:<input_id>"` intent against the
+/// active profile's declared sim mod inputs (Phase 3.3a).
+pub fn resolve_mod_input_action(
+    mod_inputs: &session::mod_hooks::ModInputs,
+    mod_id: &str,
+    input_id: &str,
+    paused: bool,
+) -> Option<Action> {
+    let Some((mod_index, tag, during_pause)) = mod_inputs.resolve_action(mod_id, input_id) else {
+        warn!(
+            target: "mods",
+            mod_id,
+            input_id,
+            "ignoring undeclared UI on_press mod input"
+        );
+        return None;
+    };
+    if paused && !during_pause {
+        return None;
+    }
+    Some(Action::Mod {
+        mod_index,
+        tag,
+        payload: Vec::new(),
     })
 }
 
 /// The screens' game intents, to the host; a take is pending until seen.
 fn send(
     presented: Option<Res<PresentedSnapshot>>,
+    mod_inputs: Option<Res<crate::settings::ActiveModInputs>>,
     mut intents: ResMut<UiIntents>,
     mut outgoing: ResMut<Outgoing>,
     mut pending: ResMut<Pending>,
     (mut closing, mut leaving): (ResMut<Closing>, ResMut<crate::merchant::Leaving>),
     mut given: ResMut<Given>,
 ) {
+    let paused = presented
+        .as_ref()
+        .is_some_and(|p| p.0.current().paused_by.is_some());
     // The stack an item asked for in part keeps: what it holds now, less
     // what was asked.
     let asked = |item: u32, count: Option<u16>| Asked {
@@ -221,6 +254,23 @@ fn send(
         }),
     };
     intents.0.retain(|intent| match intent {
+        Intent::Game(GameAction::ModInput { mod_id, input_id }) => {
+            if let Some(inputs) = mod_inputs.as_deref() {
+                if let Some(resolved) =
+                    resolve_mod_input_action(&inputs.0, mod_id, input_id, paused)
+                {
+                    outgoing.0.push(resolved);
+                }
+            } else {
+                warn!(
+                    target: "mods",
+                    mod_id,
+                    input_id,
+                    "ignoring UI on_press mod input (no active mod inputs)"
+                );
+            }
+            false
+        }
         Intent::Game(game) => {
             let Some(action) = action(game.clone()) else {
                 return false;
@@ -647,6 +697,7 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
         // Seen and heard, not words (`made::exploded`).
         Notice::Explosion(explosion) => format!("[mine of row {} exploded]", explosion.row),
         Notice::Cheat(outcome) => cheat_words(*outcome).into(),
+        Notice::Mod(m) => format!("[mod {} notice {}]", m.mod_index, m.tag),
     }
 }
 

@@ -68,7 +68,7 @@ const WALL_SOUND_MS: f32 = 100.0;
 /// How long a clash's mirror event is looked for (ticks).
 const MIRROR_TICKS: u64 = 1;
 
-const FLARE: &str = "gfx/effects/saberFlare";
+pub(crate) const FLARE: &str = "gfx/effects/saberFlare";
 
 /// How a clash's flare looks. `size` is its size at full strength on JA's
 /// virtual screen, which is 640 pixels wide, as a share of half that width

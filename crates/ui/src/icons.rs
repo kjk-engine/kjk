@@ -46,6 +46,21 @@ pub const MADE: &[Made] = &[
         probe: None,
     },
     Made {
+        prefix: CHEVRON,
+        make: |name, _| chevron_icon(name),
+        probe: None,
+    },
+    Made {
+        prefix: DISC,
+        make: |name, _| disc_icon(name),
+        probe: None,
+    },
+    Made {
+        prefix: RING,
+        make: |name, _| ring_icon(name),
+        probe: None,
+    },
+    Made {
         prefix: crate::components::datapad::PREFIX,
         make: crate::components::datapad::made,
         probe: Some(("datapad_textures", crate::components::datapad::probe)),
@@ -164,6 +179,82 @@ pub fn eye_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
         canvas.line(a, b, 3.0, INK);
     }
     Some((EYE_SIDE, EYE_SIDE, canvas.bytes()))
+}
+
+/// The off-screen arrow's chevron (">", `screens::hud::offscreen_arrow`):
+/// white on a clear square, pointing right, with smooth edges. The HUD
+/// tints it with the interaction reticle's own colour. It is drawn large
+/// (`CHEVRON_SIDE`) so that it stays smooth at any size the HUD draws it.
+pub const CHEVRON: &str = "kjkchevron";
+/// The chevron texture's side (pixels).
+pub const CHEVRON_SIDE: u32 = 128;
+/// Where the chevron's tip is across its texture, as a share of the side
+/// from the left edge, with the round end of its stroke. The HUD puts this
+/// point where the arrow's tip belongs.
+pub const CHEVRON_TIP: f32 = 0.72;
+
+/// The chevron's texture (`CHEVRON`), if `name` names it: its width, height
+/// and RGBA bytes. Its two arms meet at a right angle, and both are one
+/// stroke with round ends, so the joint has no seam.
+pub fn chevron_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    (name == CHEVRON).then_some(())?;
+    let side = CHEVRON_SIDE as f32;
+    let stroke = side * 0.13;
+    let tip = [side * CHEVRON_TIP - stroke / 2.0, side / 2.0];
+    let reach = side * 0.3;
+    let (upper, lower) = (
+        [tip[0] - reach, tip[1] - reach],
+        [tip[0] - reach, tip[1] + reach],
+    );
+    let mut canvas = Canvas::new(CHEVRON_SIDE, CHEVRON_SIDE);
+    canvas.fill([1.0; 4], move |p| {
+        to_segment(p, upper, tip).min(to_segment(p, lower, tip)) - stroke / 2.0
+    });
+    Some((CHEVRON_SIDE, CHEVRON_SIDE, canvas.bytes()))
+}
+
+/// A smooth white disc filling its square (`DISC_SIDE` pixels): the enemy
+/// reticle's Dot style is drawn from it, tinted, at any size
+/// (`screens::hud::styled_reticle`), with no stepped edge.
+pub const DISC: &str = "kjkdisc";
+
+/// A smooth white ring filling its square (`DISC_SIDE` pixels), its hole
+/// `RING_INNER` of its width: the thin glow round the Dot style's dot.
+pub const RING: &str = "kjkring";
+
+/// The side of the disc's and the ring's textures (pixels), far larger
+/// than either is drawn, so they stay smooth.
+pub const DISC_SIDE: u32 = 128;
+
+/// The ring's hole as a share of the ring's width: the dot's dark edge
+/// (`DOT_RADIUS` and one pixel) over the ring's reach past it
+/// (`RETICLE_GLOW_REACH`), at a 1080-high layout.
+pub const RING_INNER: f32 = (crate::screens::hud::DOT_RADIUS + 1.0)
+    / (crate::screens::hud::DOT_RADIUS + 1.0 + crate::screens::hud::RETICLE_GLOW_REACH);
+
+/// The disc's texture (`DISC`), if `name` names it.
+pub fn disc_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    (name == DISC).then_some(())?;
+    let half = DISC_SIDE as f32 / 2.0;
+    let mut canvas = Canvas::new(DISC_SIDE, DISC_SIDE);
+    canvas.fill([1.0; 4], move |p| {
+        length(p[0] - half, p[1] - half) - (half - 1.0)
+    });
+    Some((DISC_SIDE, DISC_SIDE, canvas.bytes()))
+}
+
+/// The ring's texture (`RING`), if `name` names it.
+pub fn ring_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    (name == RING).then_some(())?;
+    let half = DISC_SIDE as f32 / 2.0;
+    let outer = half - 1.0;
+    let inner = half * RING_INNER;
+    let (middle, width) = ((outer + inner) / 2.0, (outer - inner) / 2.0);
+    let mut canvas = Canvas::new(DISC_SIDE, DISC_SIDE);
+    canvas.fill([1.0; 4], move |p| {
+        (length(p[0] - half, p[1] - half) - middle).abs() - width
+    });
+    Some((DISC_SIDE, DISC_SIDE, canvas.bytes()))
 }
 
 /// A keyboard key's empty cap, its key's name written over it by the

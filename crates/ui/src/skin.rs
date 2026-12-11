@@ -107,23 +107,26 @@ pub fn recolour(color: [f32; 3]) -> [f32; 3] {
     color
 }
 
-/// The palette KOTOR 2's layouts set (their most used colours after white:
-/// base, highlight, disabled), beside its engine's own (`Palette::TSL`).
-pub(crate) const TSL_LAYOUT: Palette = crate::paint::tokens::TSL_LAYOUT;
-
 /// The colours KOTOR 2's own code tints with (its text, highlight and
 /// dark green): a feat chain's cells.
-pub const TSL_ENGINE: Palette = crate::paint::tokens::TSL_ENGINE;
+pub fn tsl_engine() -> Palette {
+    crate::tokens::UiTokens::embedded().tsl_engine
+}
 
 /// The colour of the interface's lines and text. It is the green that
 /// KOTOR 2's layouts set, or KOTOR 1's blue while the interface is
 /// recoloured for KOTOR 1 (`recoloured`, `draw::Textures::recoloured`). The
 /// HUD's crosshair is drawn in it.
 pub fn interface_colour(recoloured: bool) -> [f32; 3] {
+    interface_colour_with(crate::tokens::UiTokens::embedded(), recoloured)
+}
+
+/// Like [`interface_colour`], reading colours from an active [`crate::tokens::UiTokens`].
+pub fn interface_colour_with(tokens: &crate::tokens::UiTokens, recoloured: bool) -> [f32; 3] {
     if recoloured {
-        Palette::K1.base
+        tokens.k1.base
     } else {
-        TSL_LAYOUT.base
+        tokens.tsl_layout.base
     }
 }
 
@@ -131,16 +134,32 @@ pub fn interface_colour(recoloured: bool) -> [f32; 3] {
 /// pale highlight becomes KOTOR 1's yellow), any other as art (a neutral
 /// grey, as a progress bar's tint, stays grey).
 pub fn recolour_layout(color: [f32; 3]) -> [f32; 3] {
-    recolour_palette(color).unwrap_or_else(|| recolour(color))
+    recolour_layout_with(crate::tokens::UiTokens::embedded(), color)
+}
+
+/// Like [`recolour_layout`], reading palettes from an active [`crate::tokens::UiTokens`].
+pub fn recolour_layout_with(tokens: &crate::tokens::UiTokens, color: [f32; 3]) -> [f32; 3] {
+    recolour_palette_with(tokens, color).unwrap_or_else(|| recolour(color))
 }
 
 /// KOTOR 1's colour for `color` when it is one of KOTOR 2's interface
-/// colours (the base, highlight or disabled colour of `Palette::TSL`,
-/// `TSL_LAYOUT` or `TSL_ENGINE`), or `None` for any other colour.
+/// colours (the base, highlight or disabled colour of `tsl`, `tsl_layout`
+/// or `tsl_engine`), or `None` for any other colour.
 pub fn recolour_palette(color: [f32; 3]) -> Option<[f32; 3]> {
+    recolour_palette_with(crate::tokens::UiTokens::embedded(), color)
+}
+
+/// Like [`recolour_palette`], matching incoming stock KOTOR 2 layout colours
+/// against the embedded stock TSL palettes and mapping them to the active
+/// runtime `tokens.k1` palette.
+pub fn recolour_palette_with(
+    tokens: &crate::tokens::UiTokens,
+    color: [f32; 3],
+) -> Option<[f32; 3]> {
     let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.03);
-    let k1 = Palette::K1;
-    [Palette::TSL, TSL_LAYOUT, TSL_ENGINE]
+    let stock = crate::tokens::UiTokens::embedded();
+    let k1 = tokens.k1;
+    [stock.tsl, stock.tsl_layout, stock.tsl_engine]
         .into_iter()
         .flat_map(|tsl| {
             [

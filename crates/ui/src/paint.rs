@@ -125,7 +125,9 @@ const FLOW_ARROW_IMAGE: &str = "uibit_abi_arrow";
 /// taken (KOTOR 2's feat flow), an item the member may not wear (the equip
 /// list's `CSWGuiInGameItemEntry::SetCanUse`), a number items and effects
 /// lower (`bonus_colour`).
-pub(crate) const RED: [f32; 3] = tokens::REFUSED;
+pub(crate) fn red() -> [f32; 3] {
+    crate::tokens::UiTokens::embedded().refused
+}
 /// KOTOR 2's `CGuiInGame::COLOR_NEW_BONUS` and `COLOR_NEW_TEXT`.
 const NEW_BONUS: [f32; 3] = [0.95, 0.66, 0.3];
 const NEW_TEXT: [f32; 3] = [0.1, 0.7, 0.55];
@@ -138,15 +140,8 @@ pub fn bonus_colour(bonus: i32) -> [f32; 3] {
     match bonus {
         1.. => NEW_BONUS,
         0 => NEW_TEXT,
-        _ => RED,
+        _ => red(),
     }
-}
-
-/// The palettes' colours, written by the build script from
-/// `data/ui/tokens.json`.
-pub(crate) mod tokens {
-    use super::{Catalogue, Device, Outline, Palette};
-    include!(concat!(env!("OUT_DIR"), "/tokens.rs"));
 }
 
 /// The UI catalogue's own colours in the game, which stand around the
@@ -198,8 +193,10 @@ pub const fn opaque([red, green, blue]: [f32; 3]) -> [f32; 4] {
     [red, green, blue, 1.0]
 }
 
-/// The UI catalogue's colours (`Catalogue`).
-pub const CATALOGUE: Catalogue = tokens::CATALOGUE;
+/// The UI catalogue's colours (`Catalogue`), read at runtime from `UiTokens`.
+pub fn catalogue() -> Catalogue {
+    crate::tokens::UiTokens::embedded().catalogue
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
@@ -212,15 +209,24 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub const K1: Palette = tokens::K1;
-    pub const TSL: Palette = tokens::TSL;
+    /// Embedded KOTOR 1 default palette.
+    pub fn k1() -> Palette {
+        crate::tokens::UiTokens::embedded().k1
+    }
 
-    /// The colours of `game`'s own screens.
+    /// Embedded KOTOR 2 default palette.
+    pub fn tsl() -> Palette {
+        crate::tokens::UiTokens::embedded().tsl
+    }
+
+    /// The colours of `game`'s own screens (from embedded defaults).
     pub fn of(game: vfs::Game) -> Palette {
-        match game {
-            vfs::Game::Kotor2 => Palette::TSL,
-            _ => Palette::K1,
-        }
+        crate::tokens::UiTokens::embedded().palette_of(game)
+    }
+
+    /// The colours of `game`'s own screens from an active runtime `UiTokens`.
+    pub fn of_tokens(tokens: &crate::tokens::UiTokens, game: vfs::Game) -> Palette {
+        tokens.palette_of(game)
     }
 }
 
@@ -257,11 +263,6 @@ pub struct Row {
     pub cells: Vec<Cell>,
 }
 
-/// KOTOR 2's minus and plus arrows, the images its stepped options draw.
-const ARROW_IMAGES: [&str; 2] = [
-    crate::tokens::texture::ARROW_MINUS,
-    crate::tokens::texture::ARROW_PLUS,
-];
 /// The parts of a row with arrows that a pointer can be on
 /// (`arrow_at`): its minus arrow and its plus arrow. Anywhere else on the
 /// row is part 0.
@@ -279,6 +280,38 @@ fn arrow_rects(row: &Control) -> [[f32; 4]; 2] {
     let side = h * ARROW;
     let top = t + (h - side) / 2.0;
     [[l, top, side, side], [l + w - side, top, side, side]]
+}
+
+/// A framed button's arrow as a share of its height, and how far in from
+/// its ends the arrows stand: inside the frame, clear of its edge.
+const BUTTON_ARROW: f32 = 0.6;
+const BUTTON_ARROW_IN: f32 = 0.25;
+
+/// Where a button's minus and plus arrows are drawn (`ControlState::arrows`):
+/// squares inside its frame at its left and right ends, centred on its
+/// height.
+fn button_arrow_rects(button: &Control) -> [[f32; 4]; 2] {
+    let [l, t, w, h] = rect_of(button);
+    let side = h * BUTTON_ARROW;
+    let (top, inset) = (t + (h - side) / 2.0, h * BUTTON_ARROW_IN);
+    [
+        [l + inset, top, side, side],
+        [l + w - inset - side, top, side, side],
+    ]
+}
+
+/// The part of a button with arrows under `x` (layout pixels): `ROW_MINUS`
+/// from its left end to past its minus arrow, `ROW_PLUS` likewise at its
+/// right, or 0 for the rest of the button.
+pub fn button_arrow_at(button: &Control, x: f32) -> usize {
+    let [minus, plus] = button_arrow_rects(button);
+    if x <= minus[0] + minus[2] {
+        ROW_MINUS
+    } else if x >= plus[0] {
+        ROW_PLUS
+    } else {
+        0
+    }
 }
 
 /// The part of a row with arrows under `x` (layout pixels): `ROW_MINUS`,
@@ -418,6 +451,10 @@ pub struct ControlState {
     pub fill: Option<String>,
     /// A progress bar's or slider's share, 0 to 1.
     pub value: Option<f32>,
+    /// KOTOR 2's minus and plus arrows at the control's ends, as a stepped
+    /// list row has them (`arrow_rects`); a click on one steps back or on
+    /// (`Screen::arrow`).
+    pub arrows: bool,
     pub list: Option<ListView>,
     /// A 3D view over the control's fill (the game renders it).
     pub scene: Option<crate::vm::SceneView>,
@@ -594,6 +631,8 @@ pub struct Painter<'a> {
     /// The mark of the control being painted, which the words it sets are
     /// added to.
     marking: Option<usize>,
+    /// Optional UI data bus for bus-aware components (`radial_wheel`).
+    pub bus: Option<&'a crate::bus::UiDataBus>,
 }
 
 /// A texture name that means "none".
@@ -670,6 +709,7 @@ impl<'a> Painter<'a> {
             refusals: Vec::new(),
             marked: false,
             marking: None,
+            bus: None,
         }
     }
 
@@ -709,16 +749,19 @@ impl<'a> Painter<'a> {
     pub(crate) fn color(&self, color: Option<[f32; 3]>) -> [f32; 3] {
         let color = color.unwrap_or([1.0; 3]);
         if self.textures.recoloured(self.source) {
-            skin::recolour_layout(color)
+            skin::recolour_layout_with(self.textures.tokens(), color)
         } else {
             color
         }
     }
 
     /// The colour of the interface's lines and text for the layout being
-    /// drawn (`skin::interface_colour`).
+    /// drawn (`skin::interface_colour_with`).
     pub fn interface_colour(&self) -> [f32; 3] {
-        skin::interface_colour(self.textures.recoloured(self.source))
+        skin::interface_colour_with(
+            self.textures.tokens(),
+            self.textures.recoloured(self.source),
+        )
     }
 
     /// `name` (read from `source`) stretched over `rect`.
@@ -1131,14 +1174,14 @@ impl<'a> Painter<'a> {
                 1.0
             };
             let color = if state.look.refused {
-                self.color(Some(RED))
+                self.color(Some(self.textures.tokens().refused))
             } else {
                 self.palette.hilight
             };
             return rgba(color, alpha);
         }
         if state.look.refused {
-            return rgba(self.color(Some(RED)), 1.0);
+            return rgba(self.color(Some(self.textures.tokens().refused)), 1.0);
         }
         let color = match state.tint {
             Some(tint) => self.tint(tint),
@@ -1158,7 +1201,7 @@ impl<'a> Painter<'a> {
     /// as a bonus's gold or a penalty's red, is drawn as it is.
     fn tint(&self, tint: [f32; 3]) -> [f32; 3] {
         if self.textures.recoloured(self.source) {
-            skin::recolour_palette(tint).unwrap_or(tint)
+            skin::recolour_palette_with(self.textures.tokens(), tint).unwrap_or(tint)
         } else {
             tint
         }
@@ -1223,7 +1266,7 @@ impl<'a> Painter<'a> {
             let mut tint = if state.disabled || state.look.greyed {
                 self.palette.disabled
             } else if state.look.refused {
-                self.color(Some(RED))
+                self.color(Some(self.textures.tokens().refused))
             } else {
                 state.tint.unwrap_or_else(|| self.color(border.color))
             };
@@ -1308,7 +1351,24 @@ impl<'a> Painter<'a> {
             Kind::Slider if !whole => self.thumb(control, state, out),
             _ => {}
         }
-        crate::components::paint(control, state, self, out);
+        let bus = self.bus;
+        crate::components::paint_with_bus(control, state, bus, self, out);
+        if state.arrows {
+            // As a stepped row's: KOTOR 2's arrow colour, lit and greyed as
+            // the control.
+            let tint = if state.focused || state.hovered || state.look.greyed {
+                self.text_color(control, state, None)
+            } else {
+                rgba(self.interface_colour(), 1.0)
+            };
+            let arrows = [
+                self.textures.tokens().texture("arrow-minus").to_string(),
+                self.textures.tokens().texture("arrow-plus").to_string(),
+            ];
+            for (name, rect) in arrows.iter().zip(button_arrow_rects(control)) {
+                self.image(self.source, name, rect, tint, out);
+            }
+        }
         if control.kind != Kind::ListBox
             && let Some(text) = &control.text
         {
@@ -1392,14 +1452,6 @@ impl<'a> Painter<'a> {
     }
 
     fn progress(&mut self, control: &Control, state: &ControlState, out: &mut DrawList) {
-        let Some((fill, color)) = control.progress.as_ref().map(|bar| {
-            (
-                state.bar.0.clone().unwrap_or_else(|| bar.fill.clone()),
-                state.bar.1.unwrap_or_else(|| self.color(bar.color)),
-            )
-        }) else {
-            return;
-        };
         let share = state
             .value
             .or(control
@@ -1416,10 +1468,16 @@ impl<'a> Painter<'a> {
         } else {
             [l, t, w * share, h]
         };
-        match state.tint {
-            // Its art is coloured already: a tint over it only darkens it.
-            Some(tint) => out.quads.push(Quad::solid(rect, rgba(tint, 1.0))),
-            None => self.image(self.source, &fill, rect, rgba(color, 1.0), out),
+        if let Some(bar) = control.progress.as_ref() {
+            let fill = state.bar.0.clone().unwrap_or_else(|| bar.fill.clone());
+            let color = state.bar.1.unwrap_or_else(|| self.color(bar.color));
+            match state.tint {
+                // Its art is coloured already: a tint over it only darkens it.
+                Some(tint) => out.quads.push(Quad::solid(rect, rgba(tint, 1.0))),
+                None => self.image(self.source, &fill, rect, rgba(color, 1.0), out),
+            }
+        } else if let Some(color) = state.tint.or(state.bar.1).or(control.color) {
+            out.quads.push(Quad::solid(rect, rgba(color, 1.0)));
         }
     }
 
@@ -1565,9 +1623,13 @@ impl<'a> Painter<'a> {
                     let tint = if row_state.focused || row.look.greyed {
                         self.text_color(&placed, &row_state, None)
                     } else {
-                        rgba(self.color(Some(crate::skin::TSL_LAYOUT.base)), 1.0)
+                        rgba(self.interface_colour(), 1.0)
                     };
-                    for (name, rect) in ARROW_IMAGES.into_iter().zip(arrow_rects(&placed)) {
+                    let arrows = [
+                        self.textures.tokens().texture("arrow-minus").to_string(),
+                        self.textures.tokens().texture("arrow-plus").to_string(),
+                    ];
+                    for (name, rect) in arrows.iter().zip(arrow_rects(&placed)) {
                         self.image(self.source, name, rect, tint, out);
                     }
                 }
@@ -1669,7 +1731,7 @@ impl<'a> Painter<'a> {
         }
         let lit = proto.hilight.as_ref().filter(|border| has_textures(border));
         let tint = if state.look.refused {
-            self.color(Some(RED))
+            self.color(Some(self.textures.tokens().refused))
         } else if state.focused || state.selected {
             lit.or(proto.border.as_ref())
                 .map_or(self.palette.hilight, |border| self.color(border.color))
@@ -1727,15 +1789,22 @@ impl<'a> Painter<'a> {
         let squares = flow_cells(l, t);
         let arrows = flow_arrows(l, t);
         for (at, cell) in cells.iter().enumerate().take(squares.len()) {
-            let tint = match cell.look {
-                CellLook::Known => skin::TSL_ENGINE.base,
-                CellLook::Picked => skin::TSL_ENGINE.hilight,
-                CellLook::Open => skin::TSL_ENGINE.disabled,
-                CellLook::Closed => RED,
+            let recoloured = self.textures.recoloured(self.source);
+            let pal = if recoloured {
+                self.textures.tokens().k1
+            } else {
+                self.textures.tokens().tsl_engine
+            };
+            let refused = self.textures.tokens().refused;
+            let color = match cell.look {
+                CellLook::Known => pal.base,
+                CellLook::Picked => pal.hilight,
+                CellLook::Open => pal.disabled,
+                CellLook::Closed => self.color(Some(refused)),
             };
             let alpha = if hover == Some(at) { self.pulse } else { 1.0 };
             let square = squares[at];
-            let back = rgba(self.color(Some(tint)), alpha);
+            let back = rgba(color, alpha);
             self.image(self.source, FLOW_BACK, square, back, out);
             if let Some(icon) = &cell.icon {
                 let side = square[2] * FLOW_ICON;

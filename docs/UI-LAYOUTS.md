@@ -308,6 +308,20 @@ how it reads. A new field is an entry there, a field of
   `value = [3, 10]` gives a progress bar or a scroll bar its current
   value and its largest.
 - `remove = true` takes the control out (an override only).
+- `bind_text`, `bind_progress`, `bind_visible`, and `bind_color` bind the
+  control to keys on the runtime UI data bus (`core.*` or
+  `mod:<mod_id>:<key>`). `bind_text` formats the key's value as the control's
+  words, `bind_progress` sets a progress bar's fill share (`0` to `1`),
+  `bind_visible` shows the control only when the key is truthy (prefix
+  with `!` to invert), and `bind_color` tints the control with an RGB
+  colour value from the bus. Mod IDs are compared lowercased and may contain
+  dots (`.`), underscores (`_`), and hyphens (`-`).
+- `on_press = "<sim_mod_id>:<input_id>"` binds a button to a declared
+  `action` input of a simulation mod (`[inputs.<input_id>]` in that mod's
+  `mod.toml`). Pressing the button on a stack screen or clicking it on a
+  HUD layout with the free cursor resolves that mod's assigned index,
+  action tag, and pause rule and sends `Action::Mod` with an empty
+  payload. Undeclared inputs are ignored with a warning.
 - These fields of KOTOR's `.gui` cannot be set by a layout file yet. A
   copied part keeps them as KOTOR has them. They are the frames and the
   font of a list box's row (`PROTOITEM`), apart from its height. They

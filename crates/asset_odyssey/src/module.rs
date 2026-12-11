@@ -83,21 +83,22 @@ pub trait Source: Sync {
     }
 }
 
-/// One lightsaber style a mod declares: its ID, its base style's name, its
-/// skeleton, its three multipliers in thousandths (damage, swing time,
-/// block cost), whether a player's character takes it, the templates and
-/// tags of the characters who take it, and the ID of the mod that declares
-/// it with that mod's position in the profile's load order.
-pub type StyleRow = (
-    String,
-    String,
-    String,
-    [u32; 3],
-    bool,
-    Vec<String>,
-    Vec<String>,
-    (String, u32),
-);
+/// One lightsaber style a mod declares (`styles/*.toml`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleRow {
+    pub id: String,
+    pub base: String,
+    pub skeleton: String,
+    pub moves: [u32; 3],
+    pub player: bool,
+    pub templates: Vec<String>,
+    pub tags: Vec<String>,
+    pub unlock_feats: Vec<String>,
+    pub display_name: Option<String>,
+    pub hud_color: Option<[u8; 3]>,
+    pub by: String,
+    pub load_index: u32,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModuleIr {

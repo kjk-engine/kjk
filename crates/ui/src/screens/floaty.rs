@@ -15,11 +15,11 @@
 //! portrait bar art lying on its side, thin, sloped at its top corners
 //! (`OverheadArt`). The health bar stands right over the Stamina bar.
 
-use crate::draw::{DrawList, Mark};
+use crate::draw::{DrawList, Mark, Quad};
 use crate::paint::Painter;
 use crate::screens::hud::{BarArt, Stand, meter};
 use crate::skin::Source;
-use crate::vm::{FloatyView, OverheadView};
+use crate::vm::{FloatyView, OverheadView, WorldMarkerView};
 use fmt_odyssey::gui::{Kind, align};
 
 const FONT: &str = crate::paint::NUMBER_FONT;
@@ -115,6 +115,97 @@ pub fn draw(painter: &mut Painter, floaties: &[FloatyView], window: (f32, f32)) 
             words(painter, at, RING, &mut out);
         }
         words(painter, [0.0; 2], floaty.color, &mut out);
+    }
+    out
+}
+
+/// Draws projected 3D world-space markers emitted by `[view_wasm]` mods.
+///
+/// Style 0 = diamond (`marker_style::DIAMOND`), Style 1 = reticle (`marker_style::RETICLE`),
+/// Style 2 = corner brackets (`marker_style::BRACKETS`).
+pub fn markers(items: &[WorldMarkerView], window: (f32, f32)) -> DrawList {
+    let mut out = DrawList {
+        size: window,
+        ..DrawList::default()
+    };
+    for m in items {
+        let cx = m.screen[0] * window.0;
+        let cy = m.screen[1] * window.1;
+        let r = (m.size_px * 0.5).clamp(4.0, 64.0);
+        let thick = (r * 0.16).clamp(1.5, 4.0);
+        match m.style {
+            0 => {
+                // Diamond outline + center pip.
+                let edge_len = r * 1.414;
+                let offsets = [
+                    ([0.0, -r * 0.5], std::f32::consts::FRAC_PI_4),
+                    ([r * 0.5, 0.0], -std::f32::consts::FRAC_PI_4),
+                    ([0.0, r * 0.5], std::f32::consts::FRAC_PI_4),
+                    ([-r * 0.5, 0.0], -std::f32::consts::FRAC_PI_4),
+                ];
+                for ([dx, dy], spin) in offsets {
+                    let mut bar = Quad::solid(
+                        [
+                            cx + dx - edge_len * 0.25,
+                            cy + dy - thick * 0.5,
+                            edge_len * 0.5,
+                            thick,
+                        ],
+                        m.color,
+                    );
+                    bar.spin = spin;
+                    out.quads.push(bar);
+                }
+                let pip = (thick * 1.4).max(3.0);
+                let mut dot = Quad::solid([cx - pip * 0.5, cy - pip * 0.5, pip, pip], m.color);
+                dot.spin = std::f32::consts::FRAC_PI_4;
+                out.quads.push(dot);
+            }
+            2 => {
+                // Corner brackets around a box of radius `r`.
+                let leg = (r * 0.48).max(4.0);
+                let corners = [
+                    (cx - r, cy - r, 1.0, 1.0),
+                    (cx + r, cy - r, -1.0, 1.0),
+                    (cx - r, cy + r, 1.0, -1.0),
+                    (cx + r, cy + r, -1.0, -1.0),
+                ];
+                for (x, y, sx, sy) in corners {
+                    let hx = if sx > 0.0 { x } else { x - leg };
+                    let hy = if sy > 0.0 { y } else { y - thick };
+                    out.quads.push(Quad::solid([hx, hy, leg, thick], m.color));
+                    let vx = if sx > 0.0 { x } else { x - thick };
+                    let vy = if sy > 0.0 { y } else { y - leg };
+                    out.quads.push(Quad::solid([vx, vy, thick, leg], m.color));
+                }
+            }
+            _ => {
+                // Reticle: 4 ticks + center pip.
+                let gap = (r * 0.35).max(3.0);
+                let tick = (r - gap).max(3.0);
+                out.quads.push(Quad::solid(
+                    [cx - r, cy - thick * 0.5, tick, thick],
+                    m.color,
+                ));
+                out.quads.push(Quad::solid(
+                    [cx + gap, cy - thick * 0.5, tick, thick],
+                    m.color,
+                ));
+                out.quads.push(Quad::solid(
+                    [cx - thick * 0.5, cy - r, thick, tick],
+                    m.color,
+                ));
+                out.quads.push(Quad::solid(
+                    [cx - thick * 0.5, cy + gap, thick, tick],
+                    m.color,
+                ));
+                let pip = (thick * 1.2).max(2.5);
+                out.quads.push(Quad::solid(
+                    [cx - pip * 0.5, cy - pip * 0.5, pip, pip],
+                    m.color,
+                ));
+            }
+        }
     }
     out
 }

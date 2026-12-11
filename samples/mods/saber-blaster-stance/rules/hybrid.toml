@@ -1,0 +1,3 @@
+# Enables pairing a single lightsaber (main hand) with a blaster pistol (off-hand).
+[weapons.pistol]
+allow_saber_blaster = true

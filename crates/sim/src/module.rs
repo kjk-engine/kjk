@@ -409,7 +409,8 @@ pub struct Body {
     pub walk_mps: f32,
     pub run_mps: f32,
     /// How far its head turns from its body before the body turns too
-    /// (degrees, `head_arc_h`; 0 where blank).
+    /// (degrees, `head_arc_h`; 0 where blank, and 0 for a row whose
+    /// `headtrack` is 0: `asset_odyssey::creature::head_arc_h`).
     pub head_arc_h: f32,
     /// What its death leaves (`world::remains`): the `bodybag.2da` row its
     /// remains are, how long after it the engine takes the body away

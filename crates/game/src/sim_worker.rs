@@ -312,7 +312,7 @@ fn step_order(
         let mut to_publish = Vec::new();
         for (seat, notice) in notices {
             match notice {
-                Notice::Show(_) | Notice::Sound(_) | Notice::Explosion(_) => {
+                Notice::Show(_) | Notice::Sound(_) | Notice::Explosion(_) | Notice::Mod(_) => {
                     to_publish.push((seat, notice));
                 }
                 other => remaining.push((seat, other)),
@@ -326,6 +326,7 @@ fn step_order(
                     Notice::Show(screen) => hosted.server_mut().screen(seat, screen),
                     Notice::Sound(sound) => hosted.server_mut().sound(seat, sound),
                     Notice::Explosion(explosion) => hosted.server_mut().explosion(seat, explosion),
+                    Notice::Mod(mod_notice) => hosted.server_mut().mod_notice(seat, mod_notice),
                     _ => unreachable!(),
                 }
             }

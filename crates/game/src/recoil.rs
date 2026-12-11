@@ -437,11 +437,7 @@ pub(crate) fn turns(firing: &Firing, now_ms: f64) -> Vec<Turn> {
     else {
         return turns;
     };
-    let hands: &[usize] = match wield {
-        Wield::Pair => &[0, 1],
-        _ => &[0],
-    };
-    for &hand in hands {
+    for hand in 0..2 {
         let (Some((last, gap)), Some(blaster)) = (firing.shots.of(hand), firing.blasters[hand])
         else {
             continue;

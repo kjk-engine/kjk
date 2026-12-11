@@ -516,12 +516,16 @@ fn made_up(records: &[(u32, usize)], seed: u64) -> Parts {
                 id: SimId(id),
                 hot: Arc::from(bytes(len)),
                 cold: Arc::from(&[][..]),
+                mods: sim::components::empty_entity_mods(),
             })
             .collect(),
         tail: bytes(40),
         tail_cold: Default::default(),
         mod_components: sim::components::empty_sections_bytes(),
+        mod_kv: sim::kv::empty_kv_bytes(),
         authority_components: sim::components::empty_sections_bytes(),
+        authority_kv: sim::kv::empty_kv_bytes(),
+        deferred_mod_events: sim::kv::empty_deferred_events_bytes(),
         stash: Stash::default(),
     }
 }
@@ -543,9 +547,9 @@ pub fn synthetic() -> Probes {
     let (delta, same) = round_trip(Some(&base), &base);
     probes.check(
         "unchanged",
-        "a snapshot against itself: 12 bytes (head, end, tail hot, 7 cold tail, mod_components, stash)",
+        "a snapshot against itself: 13 bytes (head, end, tail hot, 7 cold tail, mod_components, mod_kv, stash)",
         format!("{} bytes {delta:?}, rebuilt {same}", delta.len()),
-        same && delta == [0; 12],
+        same && delta == [0; 13],
     );
 
     let mut now = base.clone();
@@ -555,9 +559,9 @@ pub fn synthetic() -> Probes {
     let (delta, same) = round_trip(Some(&base), &now);
     probes.check(
         "one byte",
-        "one byte of the first record: 6 bytes (op, 3-byte group mask of a 154-byte record, byte mask, the byte), plus 12",
+        "one byte of the first record: 6 bytes (op, 3-byte group mask of a 154-byte record, byte mask, the byte), plus 13",
         format!("{} bytes, rebuilt {same}", delta.len()),
-        same && delta.len() == 12 + 6,
+        same && delta.len() == 13 + 6,
     );
 
     let mut now = base.clone();
@@ -566,9 +570,9 @@ pub fn synthetic() -> Probes {
     let (delta, same) = round_trip(Some(&base), &now);
     probes.check(
         "head and tail",
-        "a byte of each: masked head (5) + end (1) + masked tail (4) + 7 cold tail + mod_components (1) + stash (1)",
+        "a byte of each: masked head (5) + end (1) + masked tail (4) + 7 cold tail + mod_components (1) + mod_kv (1) + stash (1)",
         format!("{} bytes, rebuilt {same}", delta.len()),
-        same && delta.len() == 5 + 1 + 4 + 9,
+        same && delta.len() == 5 + 1 + 4 + 10,
     );
 
     let mut now = base.clone();
@@ -576,9 +580,9 @@ pub fn synthetic() -> Probes {
     let (delta, same) = round_trip(Some(&base), &now);
     probes.check(
         "tail grows",
-        "3 bytes inserted after the tail's first: head (1) + end (1) + spliced (7) + 7 cold tail + mod_components (1) + stash (1)",
+        "3 bytes inserted after the tail's first: head (1) + end (1) + spliced (7) + 7 cold tail + mod_components (1) + mod_kv (1) + stash (1)",
         format!("{} bytes, rebuilt {same}", delta.len()),
-        same && delta.len() == 7 + 11,
+        same && delta.len() == 7 + 12,
     );
 
     let edits: [(&str, &[(u32, usize)]); 7] = [
@@ -667,7 +671,7 @@ pub fn synthetic() -> Probes {
             rebuilt_stash.as_ref().map(|p| p.stash.is_digest_only()),
             rebuilt_stash.as_ref().map(|p| p.stash == stashed.stash),
         ),
-        digest_delta.len() <= 10 + 37
+        digest_delta.len() <= 11 + 37
             && rebuilt_stash
                 .as_ref()
                 .is_some_and(|p| p.stash.is_digest_only() && p.stash == stashed.stash),
@@ -899,7 +903,7 @@ fn decoder_errors(probes: &mut Probes, base: &Parts) {
         refused(
             "trailing",
             "a byte after the stash: Trailing",
-            [0; 12].into_iter().chain([9]).collect(),
+            [0; 13].into_iter().chain([9]).collect(),
             true,
             "trailing",
         ),

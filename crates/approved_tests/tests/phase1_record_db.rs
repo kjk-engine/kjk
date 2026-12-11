@@ -1548,6 +1548,8 @@ fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
     // Co-op handshake refuses mismatched RecordDB state under `PROFILE_GROUP`.
     let creds = |name: &str, world: &vfs::fingerprint::WorldData| Credentials {
         build: format!("phase1-4a-coop:rules-{:016x}", rules::EDITION),
+        rules_edition: 0,
+        sync_capable: false,
         games: vec![GameFingerprint {
             game: Game::Kotor1.key().to_string(),
             digest: world.digest,
@@ -1555,6 +1557,7 @@ fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
         }],
         name: name.to_string(),
         reconnect: None,
+        client_mods: net::handshake::ClientModsSummary::default(),
     };
 
     let host_peer = net::Peer::Local(0);

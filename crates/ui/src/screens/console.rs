@@ -14,7 +14,7 @@
 //! list lights its row.
 
 use crate::draw::{DrawList, Quad};
-use crate::paint::{Painter, RED};
+use crate::paint::Painter;
 use crate::skin::Source;
 use crate::vm::{ConsoleChoice, ConsoleView};
 use fmt_odyssey::gui::{Border, Control, Rect, align};
@@ -139,7 +139,7 @@ fn framed(painter: &mut Painter, rect: [f32; 4], fill: [f32; 4], out: &mut DrawL
     let base = painter.palette.base;
     let border = Border {
         color: Some(base),
-        ..crate::tokens::border::RIM.border()
+        ..painter.textures.tokens().border("rim").border()
     };
     painter.border(&border, rect, rgba(base), out);
 }
@@ -231,7 +231,11 @@ fn log(
     let scrolled = view.scrolled.min(last);
     let first = last - scrolled;
     for (at, (words, error)) in rows.iter().skip(first).take(fit).enumerate() {
-        let colour = if *error { RED } else { painter.palette.base };
+        let colour = if *error {
+            painter.textures.tokens().refused
+        } else {
+            painter.palette.base
+        };
         painter.text(
             FONT,
             words,

@@ -94,6 +94,9 @@ pub struct Arms<'a> {
     pub id: crate::snapshot::SimId,
     /// What scales its lightsaber moves (`hooks::MoveSite`).
     pub moves: crate::hooks::MoveSite<'a>,
+    /// Optional per-tick motion override produced by `kjk_move_tick` hooks
+    /// before `move_body_with_rules` runs (`world::movement`).
+    pub motion_out: Option<crate::hooks::MotionOut>,
 }
 
 /// Another character, as a saber move's check meets it: its body's entity
@@ -125,7 +128,7 @@ pub fn shrugs_off_pain(ps: &super::MotionState) -> bool {
 /// and the fast kata (only the arms spin), a stance, a landing, or
 /// (running) a pain (QUIRKS.md Q-0038, Q-0361).
 pub(super) fn gait_overrides(legs: Anim, running: bool) -> bool {
-    (legs.between(BOTH_A1_T__B_, BOTH_H1_S1_BR) && !is_spin(legs))
+    (anim::is_saber_swing_anim(legs) && !is_spin(legs))
         || matches!(
             legs,
             BOTH_SPINATTACK6
@@ -133,6 +136,8 @@ pub(super) fn gait_overrides(legs: Anim, running: bool) -> bool {
                 | BOTH_A1_SPECIAL
                 | BOTH_SABERFAST_STANCE
                 | BOTH_SABERSLOW_STANCE
+                | BOTH_SABERDESANN_STANCE
+                | BOTH_SABERTAVION_STANCE
                 | BOTH_SABERDUAL_STANCE
                 | BOTH_SABERSTAFF_STANCE
                 | BOTH_STAND1
@@ -466,17 +471,19 @@ impl Move<'_, '_> {
         let backing = self.cmd.forward < 0;
         let factor = match saber.style {
             style if current.attack() && backing => match style {
-                Some(Style::Fast) => saber_speed.backing_off[0],
+                Some(Style::Fast | Style::Tavion) => saber_speed.backing_off[0],
                 Some(Style::Medium | Style::Dual | Style::Staff) => saber_speed.backing_off[1],
-                Some(Style::Strong) => saber_speed.backing_off[2],
+                Some(Style::Strong | Style::Desann) => saber_speed.backing_off[2],
                 None => 1.0,
             },
-            Some(Style::Strong) if is_spin(self.ps.legs.anim) => saber_speed.spinning[1],
+            Some(Style::Strong | Style::Desann) if is_spin(self.ps.legs.anim) => {
+                saber_speed.spinning[1]
+            }
             _ if is_spin(self.ps.legs.anim) => saber_speed.spinning[0],
             style if blade && current.attack() => match style {
                 Some(Style::Medium | Style::Dual | Style::Staff) => saber_speed.attacking[0],
-                Some(Style::Strong) => saber_speed.attacking[1],
-                _ => 1.0,
+                Some(Style::Strong | Style::Desann) => saber_speed.attacking[1],
+                Some(Style::Fast | Style::Tavion) | None => 1.0,
             },
             Some(Style::Strong) if blade && current.transition() => {
                 saber_speed.strong_transition[usize::from(backing)]
@@ -506,11 +513,8 @@ impl Move<'_, '_> {
             return BOTH_SABERDUAL_STANCE;
         }
         match saber.style {
-            Some(Style::Dual) => BOTH_SABERDUAL_STANCE,
-            Some(Style::Staff) => BOTH_SABERSTAFF_STANCE,
-            Some(Style::Fast) => BOTH_SABERFAST_STANCE,
-            Some(Style::Strong) => BOTH_SABERSLOW_STANCE,
-            Some(Style::Medium) | None => BOTH_STAND2,
+            Some(style) => style.ready_stance(),
+            None => BOTH_STAND2,
         }
     }
 
@@ -530,7 +534,9 @@ impl Move<'_, '_> {
         let (run, walk, walk_back) = match style {
             Style::Staff => (BOTH_RUN_STAFF, BOTH_WALK_STAFF, BOTH_WALKBACK_STAFF),
             Style::Dual => (BOTH_RUN_DUAL, BOTH_WALK_DUAL, BOTH_WALKBACK_DUAL),
-            Style::Fast | Style::Medium | Style::Strong => (BOTH_RUN2, BOTH_WALK2, BOTH_WALKBACK2),
+            Style::Fast | Style::Medium | Style::Strong | Style::Desann | Style::Tavion => {
+                (BOTH_RUN2, BOTH_WALK2, BOTH_WALKBACK2)
+            }
         };
         Some(match (walking, backward) {
             (false, _) => run,
@@ -1293,11 +1299,15 @@ impl Move<'_, '_> {
     pub(super) fn lower_weapon(&mut self, arms: &mut Arms) {
         let wanted = self.cmd.weapon;
         let kit = arms.kit;
-        let two_guns = matches!(
+        let co_wielded = matches!(
             (kit.held(0), kit.held(1)),
             (Held::Blaster(_), Held::Blaster(_))
-        );
-        if two_guns
+        ) || (self.rules.weapons.pistol.allow_saber_blaster
+            && matches!(
+                (kit.held(0), kit.held(1)),
+                (Held::Blade(_), Held::Blaster(_))
+            ));
+        if co_wielded
             || arms.fighter.pack.busy()
             || wanted == arms.fighter.hand
             || kit.held(wanted) == Held::Nothing

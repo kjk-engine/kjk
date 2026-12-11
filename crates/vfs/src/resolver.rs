@@ -139,7 +139,7 @@ pub fn read_from_item_override(rest: &str) -> bool {
 
 /// Whether a lowercase file name in an override folder is a resource the
 /// games read: not a file browser's, and of a resource type other than TXT.
-fn resource_file(name: &str) -> bool {
+pub(crate) fn resource_file(name: &str) -> bool {
     !crate::system_file(name)
         && name
             .rsplit_once('.')
@@ -175,6 +175,8 @@ pub struct Location {
     pub offset: u64,
     pub size: u64,
     pub held: Option<Arc<[u8]>>,
+    /// Direct zero-extraction `KJKM` v1 archive entry reference (PR 4.4).
+    pub kjkm: Option<(Arc<crate::kjkm::KjkmArchive>, String)>,
 }
 
 const ARCHIVE_FILES_KEPT: usize = 64;
@@ -229,21 +231,45 @@ impl Location {
             offset,
             size,
             held: None,
+            kjkm: None,
+        }
+    }
+
+    /// A resource entry read lazily on demand from a mounted `KJKM` v1 archive
+    /// with zero disk extraction (PR 4.4).
+    pub fn from_kjkm(
+        archive: Arc<crate::kjkm::KjkmArchive>,
+        entry_path: String,
+        size: u64,
+    ) -> Location {
+        Location {
+            path: PathBuf::from(&entry_path),
+            offset: 0,
+            size,
+            held: None,
+            kjkm: Some((archive, entry_path)),
         }
     }
 
     /// Physical `(path, offset, size)` key when backed by disk, or `None` when
-    /// backed by an in-memory buffer (`held`).
+    /// backed by an in-memory buffer (`held`) or `KJKM` archive (`kjkm`).
     pub fn cache_key(&self) -> Option<(&Path, u64, u64)> {
-        self.held
-            .is_none()
-            .then_some((self.path.as_path(), self.offset, self.size))
+        (self.held.is_none() && self.kjkm.is_none()).then_some((
+            self.path.as_path(),
+            self.offset,
+            self.size,
+        ))
     }
 
     /// Fails without reading when the span runs past the file's end.
     pub fn read(&self) -> io::Result<Vec<u8>> {
         if let Some(held) = &self.held {
             return Ok(held.to_vec());
+        }
+        if let Some((archive, entry_path)) = &self.kjkm {
+            return archive
+                .read_entry(entry_path)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()));
         }
         if (self.offset > 0 || is_archive_path(&self.path)) && cfg!(any(unix, windows)) {
             let (file, len) = open_archive(&self.path)?;
@@ -722,14 +748,105 @@ impl Resolver {
             )));
         }
         let mod_folders: Vec<(&str, &Path)> = mount.overlay_dirs().collect();
-        Self::base_with_options(
+        let kjkm_archives: Vec<(&str, Arc<crate::kjkm::KjkmArchive>)> = mount
+            .kjkm_archives()
+            .map(|(n, a)| (n, Arc::clone(a)))
+            .collect();
+        let mut resolver = Self::base_with_options(
             game,
             index,
             quality,
             mount.profile.uses_override(),
             mount.profile.uses_workshop(),
             &mod_folders,
-        )
+        )?;
+        for (mod_name, archive) in kjkm_archives {
+            resolver.mount_kjkm_archive(mod_name, archive);
+        }
+        Ok(resolver)
+    }
+
+    /// Mounts a `KJKM` v1 archive directly into this resolver at `Rank::Override`
+    /// with zero disk writes (PR 4.4). Entries under `override/` (depth-checked
+    /// per game) and top-level resource files are exposed through lazy
+    /// [`Location::from_kjkm`] readers.
+    pub fn mount_kjkm_archive(&mut self, mod_name: &str, archive: Arc<crate::kjkm::KjkmArchive>) {
+        let mut resources = BTreeMap::new();
+        for entry in archive.entries() {
+            let candidate_name = if let Some(rest) = entry.path.strip_prefix("override/") {
+                let slash_count = rest.bytes().filter(|&b| b == b'/').count();
+                let allowed = match self.game {
+                    Game::Kotor2 => slash_count <= 1,
+                    _ => slash_count == 0,
+                };
+                if !allowed {
+                    continue;
+                }
+                rest.rsplit('/').next().unwrap_or(rest)
+            } else if !entry.path.contains('/') {
+                entry.path.as_str()
+            } else {
+                continue;
+            };
+            if !resource_file(candidate_name) {
+                continue;
+            }
+            let Some((resref, ext)) = candidate_name.rsplit_once('.') else {
+                continue;
+            };
+            let Some(restype) = ResType::from_extension(ext) else {
+                continue;
+            };
+            resources.insert(
+                (resref.to_string(), restype),
+                Location::from_kjkm(
+                    Arc::clone(&archive),
+                    entry.path.clone(),
+                    u64::from(entry.uncompressed_len),
+                ),
+            );
+        }
+        if !resources.is_empty() {
+            self.push(Layer {
+                name: format!("kjkmod/{mod_name}"),
+                rank: Rank::Directory,
+                resources,
+                hidden: BTreeSet::new(),
+            });
+            self.stack_rulebook();
+            self.stack_rows();
+        }
+    }
+
+    /// Returns a copy of this resolver with only the mods' UI files (`ui/`),
+    /// layouts (`.gui`), UI art (`.tga`, `.tpc`), and font/texture metadata
+    /// (`.txi`) layered on top. `dialog.tlk`, 2DAs, templates, scripts,
+    /// modules, lips, and stream audio are never mounted, so a KOTOR 1
+    /// profile's non-UI files never replace KOTOR 2 skin data.
+    pub fn with_ui_overlays(&self, overlays: &[(String, Arc<DirIndex>)]) -> Resolver {
+        if overlays.is_empty() {
+            return self.clone();
+        }
+        let mut resolver = self.clone();
+        for (mod_name, mod_index) in overlays {
+            resolver
+                .overlay_dirs
+                .push((mod_name.clone(), Arc::clone(mod_index)));
+            let label = format!("mod/{mod_name}/");
+            if let Some(layer) = resolver
+                .folder(mod_index, &label, "override", Depth::OneLevel)
+                .and_then(filter_ui_skin_layer)
+            {
+                resolver.push(layer);
+            }
+            if let Some(layer) = resolver
+                .mod_root_folder(mod_index, &label)
+                .and_then(filter_ui_skin_layer)
+            {
+                resolver.push(layer);
+            }
+        }
+        resolver
     }
 
     fn base_with_options(
@@ -1084,10 +1201,9 @@ impl Resolver {
             .collect()
     }
 
-    /// The lightsaber styles its mods declare (`saber_styles`), each as a
-    /// row (`SaberStyle::row`).
-    pub fn saber_style_rows(&self) -> Vec<crate::profile::StyleRow> {
-        self.saber_styles.iter().map(|style| style.row()).collect()
+    /// The lightsaber styles its mods declare (`saber_styles`).
+    pub fn saber_styles(&self) -> &[crate::profile::SaberStyle] {
+        &self.saber_styles
     }
 
     /// Canonical-to-install `effecticon.2da` row remapping for lent KOTOR 2
@@ -1172,6 +1288,7 @@ impl Resolver {
                 offset: 0,
                 size: bytes.len() as u64,
                 held: Some(bytes),
+                kjkm: None,
             };
             resources.insert((table.to_string(), ResType::TWO_DA), location);
         }
@@ -1731,4 +1848,352 @@ pub fn change_cell(table: &mut TwoDa, change: &rules::TableChange) -> Result<(),
         .ok_or_else(|| format!("no column `{}`", change.column))?;
     table.cells[row][column] = change.value.as_bytes().to_vec();
     Ok(())
+}
+
+/// Additive blending flags for one texture stem from the stock (non-override,
+/// non-Workshop, non-mod) layers of an Odyssey install.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StockTextureTxi {
+    /// Winning stock loose `.txi` additive flag, if a stock layer holds one.
+    pub txi: Option<bool>,
+    /// Winning stock `.tpc` embedded TXI additive flag, if a stock layer holds one.
+    pub tpc: Option<bool>,
+}
+
+impl StockTextureTxi {
+    /// Effective additive blending flag of the stock layers alone.
+    pub fn effective_additive(self) -> bool {
+        self.txi.or(self.tpc).unwrap_or(false)
+    }
+
+    /// Effective additive blending flag when override or mod layers supply
+    /// `override_txi` and `override_tpc` on top of the stock layers.
+    pub fn effective_with_override(
+        self,
+        override_txi: Option<bool>,
+        override_tpc: Option<bool>,
+    ) -> bool {
+        override_txi
+            .or(self.txi)
+            .or(override_tpc)
+            .or(self.tpc)
+            .unwrap_or(false)
+    }
+}
+
+/// Fast, seek-based lookup of stock `.txi` and `.tpc` additive blending flags
+/// across an install's base layers (`chitin.key`, texture packs, global lips,
+/// global RIMs, and `patch.erf`).
+pub struct StockTxiLookup {
+    layers: Vec<Arc<Layer>>,
+    cache: Mutex<BTreeMap<String, StockTextureTxi>>,
+    open_files: Mutex<BTreeMap<PathBuf, File>>,
+}
+
+impl StockTxiLookup {
+    /// Builds a lookup reusing the stock layers of an already-opened [`Resolver`].
+    pub fn from_resolver(resolver: &Resolver) -> Self {
+        let layers = resolver
+            .layers
+            .iter()
+            .filter(|layer| {
+                layer.rank >= Rank::Key
+                    && layer.rank < Rank::Directory
+                    && !layer.name.starts_with("mod/")
+                    && !layer.name.starts_with("workshop/")
+            })
+            .cloned()
+            .collect();
+        Self {
+            layers,
+            cache: Mutex::new(BTreeMap::new()),
+            open_files: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Builds a lookup directly from an install's [`DirIndex`], indexing only
+    /// `.txi` and `.tpc` entries from the stock archives. Missing or invalid
+    /// archives are skipped so synthetic test installs without full stock data
+    /// still work cleanly.
+    pub fn from_index(game: Game, index: &DirIndex) -> Self {
+        if game == Game::JediAcademy {
+            return Self {
+                layers: Vec::new(),
+                cache: Mutex::new(BTreeMap::new()),
+                open_files: Mutex::new(BTreeMap::new()),
+            };
+        }
+        let mut layers: Vec<Arc<Layer>> = Vec::new();
+        let push_layer = |layers: &mut Vec<Arc<Layer>>, layer: Layer| {
+            let at = layers
+                .iter()
+                .position(|other| other.rank > layer.rank)
+                .unwrap_or(layers.len());
+            layers.insert(at, Arc::new(layer));
+        };
+        let push_archive = |layers: &mut Vec<Arc<Layer>>, relative: &str, rank: Rank| {
+            let Some(path) = index.get(relative) else {
+                return;
+            };
+            let Ok(archive) = Archive::open(path) else {
+                return;
+            };
+            let mut resources = BTreeMap::new();
+            for entry in archive.entries {
+                if !matches!(entry.restype, ResType::TXI | ResType::TPC) {
+                    continue;
+                }
+                resources
+                    .entry((entry.resref, entry.restype))
+                    .or_insert(Location::on_disk(
+                        path.to_path_buf(),
+                        u64::from(entry.offset),
+                        u64::from(entry.size),
+                    ));
+            }
+            if !resources.is_empty() {
+                push_layer(
+                    layers,
+                    Layer {
+                        name: relative.to_string(),
+                        rank,
+                        resources,
+                        hidden: BTreeSet::new(),
+                    },
+                );
+            }
+        };
+
+        if let Ok(chitin) = Chitin::load(index) {
+            let mut resources = BTreeMap::new();
+            for entry in &chitin.entries {
+                if !matches!(entry.restype, ResType::TXI | ResType::TPC) {
+                    continue;
+                }
+                if let Some(path) = chitin.bifs[entry.bif].path.as_ref() {
+                    resources
+                        .entry((entry.resref.clone(), entry.restype))
+                        .or_insert(Location::on_disk(
+                            path.clone(),
+                            u64::from(entry.offset),
+                            u64::from(entry.size),
+                        ));
+                }
+            }
+            if !resources.is_empty() {
+                push_layer(
+                    &mut layers,
+                    Layer {
+                        name: "chitin.key".into(),
+                        rank: Rank::Key,
+                        resources,
+                        hidden: BTreeSet::new(),
+                    },
+                );
+            }
+        }
+        for rim in GLOBAL_RIMS {
+            push_archive(&mut layers, &format!("rims/{rim}"), Rank::Rim);
+        }
+        push_archive(&mut layers, "texturepacks/swpc_tex_gui.erf", Rank::Erf2);
+        push_archive(
+            &mut layers,
+            &format!("texturepacks/{}", TextureQuality::High.pack()),
+            Rank::Erf2,
+        );
+        for lips in GLOBAL_LIPS {
+            push_archive(&mut layers, &format!("lips/{lips}"), Rank::Erf2);
+        }
+        push_archive(&mut layers, "patch.erf", Rank::Erf1);
+
+        Self {
+            layers,
+            cache: Mutex::new(BTreeMap::new()),
+            open_files: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Returns the stock `.txi` and `.tpc` additive flags for texture `stem`.
+    pub fn lookup(&self, stem: &str) -> StockTextureTxi {
+        let lower = stem.to_ascii_lowercase();
+        if let Ok(guard) = self.cache.lock()
+            && let Some(&cached) = guard.get(&lower)
+        {
+            return cached;
+        }
+        let result = StockTextureTxi {
+            txi: self
+                .find_location(&lower, ResType::TXI)
+                .map(|loc| self.read_txi_additive(loc)),
+            tpc: self
+                .find_location(&lower, ResType::TPC)
+                .map(|loc| self.read_tpc_additive(loc)),
+        };
+        if let Ok(mut guard) = self.cache.lock() {
+            guard.insert(lower, result);
+        }
+        result
+    }
+
+    fn find_location(&self, stem_lower: &str, restype: ResType) -> Option<&Location> {
+        for candidate in resrefs(stem_lower) {
+            let key = (candidate, restype);
+            for layer in self.layers.iter().rev() {
+                if let Some(loc) = layer.resources.get(&key) {
+                    return Some(loc);
+                }
+                if layer.hidden.contains(&key) {
+                    break;
+                }
+            }
+        }
+        None
+    }
+
+    fn read_txi_additive(&self, loc: &Location) -> bool {
+        if let Some(held) = loc.held.as_deref() {
+            return Txi::parse(held).is_additive();
+        }
+        let Ok(mut files) = self.open_files.lock() else {
+            return false;
+        };
+        let file = match files.entry(loc.path.clone()) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let Ok(opened) = File::open(&loc.path) else {
+                    return false;
+                };
+                e.insert(opened)
+            }
+        };
+        if file.seek(SeekFrom::Start(loc.offset)).is_err() {
+            return false;
+        }
+        let mut buf = vec![0u8; loc.size as usize];
+        if file.read_exact(&mut buf).is_err() {
+            return false;
+        }
+        Txi::parse(&buf).is_additive()
+    }
+
+    fn read_tpc_additive(&self, loc: &Location) -> bool {
+        if let Some(held) = loc.held.as_deref() {
+            return fmt_odyssey::texture::parse_tpc_txi(held).is_ok_and(|txi| txi.is_additive());
+        }
+        let Ok(mut files) = self.open_files.lock() else {
+            return false;
+        };
+        let file = match files.entry(loc.path.clone()) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let Ok(opened) = File::open(&loc.path) else {
+                    return false;
+                };
+                e.insert(opened)
+            }
+        };
+        fmt_odyssey::texture::read_tpc_txi_at(file, loc.offset, loc.size)
+            .ok()
+            .flatten()
+            .is_some_and(|txi| txi.is_additive())
+    }
+}
+
+/// Computes `(stem -> effective_additive)` entries for every texture stem in
+/// `txi_flags` or `tpc_flags` whose effective additive blending flag differs
+/// from `stock`. When `stock` is `None` (no install available), stays
+/// conservative by recording every stem whose effective flag is `true`.
+pub fn diff_additive_txi(
+    txi_flags: &BTreeMap<String, bool>,
+    tpc_flags: &BTreeMap<String, bool>,
+    stock: Option<&StockTxiLookup>,
+) -> BTreeMap<String, bool> {
+    let mut diffs = BTreeMap::new();
+    let stems: BTreeSet<&str> = txi_flags
+        .keys()
+        .chain(tpc_flags.keys())
+        .map(String::as_str)
+        .collect();
+    for stem in stems {
+        let ov_txi = txi_flags.get(stem).copied();
+        let ov_tpc = tpc_flags.get(stem).copied();
+        match stock {
+            Some(stock) => {
+                let base = stock.lookup(stem);
+                let effective = base.effective_with_override(ov_txi, ov_tpc);
+                if effective != base.effective_additive() {
+                    diffs.insert(stem.to_string(), effective);
+                }
+            }
+            None => {
+                let effective = ov_txi.or(ov_tpc).unwrap_or(false);
+                if effective {
+                    diffs.insert(stem.to_string(), true);
+                }
+            }
+        }
+    }
+    diffs
+}
+
+const MAX_ADDITIVE_CACHE_ENTRIES: usize = 65_536;
+
+type AdditiveFileCache = BTreeMap<(PathBuf, u64, u128), bool>;
+
+static ADDITIVE_FILE_CACHE: std::sync::LazyLock<Mutex<AdditiveFileCache>> =
+    std::sync::LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+/// Reads whether `path` sets `blending additive` (using seek-based TXI reads
+/// for `.tpc` files) with a bounded process-wide cache keyed by `(path, size,
+/// mtime)`.
+pub fn cached_path_sets_additive_blending(
+    restype: ResType,
+    path: &Path,
+    size: u64,
+    modified: Option<u128>,
+) -> io::Result<bool> {
+    if !matches!(restype, ResType::TXI | ResType::TPC) {
+        return Ok(false);
+    }
+    let (size, modified) = match modified {
+        Some(m) => (size, m),
+        None => {
+            let meta = std::fs::metadata(path)?;
+            let m = meta
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos());
+            (meta.len(), m)
+        }
+    };
+    let key = (path.to_path_buf(), size, modified);
+    if let Ok(cache) = ADDITIVE_FILE_CACHE.lock()
+        && let Some(&flag) = cache.get(&key)
+    {
+        return Ok(flag);
+    }
+    let flag = fmt_odyssey::texture::path_sets_additive_blending(restype, path)?;
+    if let Ok(mut cache) = ADDITIVE_FILE_CACHE.lock() {
+        if cache.len() >= MAX_ADDITIVE_CACHE_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(key, flag);
+    }
+    Ok(flag)
+}
+
+/// Resource types a KOTOR 1 mod may contribute to KOTOR 2's skin resolver:
+/// layouts, UI textures, and bitmap font sheets/metadata only.
+fn is_ui_skin_restype(restype: ResType) -> bool {
+    matches!(
+        restype,
+        ResType::GUI | ResType::TGA | ResType::TPC | ResType::TXI
+    )
+}
+
+fn filter_ui_skin_layer(mut layer: Layer) -> Option<Layer> {
+    layer
+        .resources
+        .retain(|(_, restype), _| is_ui_skin_restype(*restype));
+    (!layer.resources.is_empty()).then_some(layer)
 }

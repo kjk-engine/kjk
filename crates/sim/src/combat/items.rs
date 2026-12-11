@@ -274,6 +274,37 @@ pub fn use_of_with_rules(row: u16, book: &rules::RuleBook) -> Option<Use> {
     })
 }
 
+/// How far into an injection (ms) it lands: the `inject` clip's hand on the
+/// thigh (`rules::items::using::IMPACT_MS`).
+pub fn impact_ms() -> u64 {
+    rules::DEFAULTS.items.using.impact_ms
+}
+
+/// Whether the item of `row` is injected (`clips::INJECT`): it lands at
+/// `impact_ms`, not at its use's end.
+fn injected(row: u16, book: &rules::RuleBook) -> bool {
+    use_of_with_rules(row, book).is_some_and(|kind| !kind.thrown() && kind.clip() == clips::INJECT)
+}
+
+/// When the use under way on `pack` lands (sim ms): an injection's impact
+/// (`impact_ms` after it began), anything else its end. `None` with no use
+/// under way.
+pub fn lands_at(pack: &Pack) -> Option<u64> {
+    lands_at_with_rules(pack, &rules::DEFAULTS)
+}
+
+/// [`lands_at`] reading a live [`rules::RuleBook`], as `press_with_rules`
+/// lands the use: the sound and the screen effect of a use come when the
+/// simulation lands it, under a mod's impact time too.
+pub fn lands_at_with_rules(pack: &Pack, book: &rules::RuleBook) -> Option<u64> {
+    let (row, until) = pack.using?;
+    Some(if injected(row, book) && pack.last.0 == row {
+        pack.last.1 + book.items.using.impact_ms
+    } else {
+        until
+    })
+}
+
 /// How long a heal takes a user of rank `rank` in its skill (ms): less a
 /// step a rank, down to the quickest (`rules::items::using`).
 pub fn heal_ms(rank: u8) -> u64 {
@@ -541,6 +572,10 @@ pub struct Pack {
     /// is drawn again when the grenade is thrown or put away, unless the
     /// player's holster key put it away.
     pub redraw: bool,
+    /// The injection under way has landed (`press_with_rules`): it lands
+    /// once, on the first step past its impact, while its user stays busy
+    /// to the use's end.
+    pub landed: bool,
 }
 
 /// The bit of the readied grenade's byte that holds `Pack::redraw`. Bytes
@@ -786,6 +821,7 @@ impl Pack {
         out.u8(u8::from(self.ordered));
         out.u8(u8::from(self.charge_off));
         out.u8(self.readied.code() | if self.redraw { REDRAW_BIT } else { 0 });
+        out.u8(u8::from(self.landed));
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Pack, DecodeError> {
@@ -796,6 +832,11 @@ impl Pack {
             pack.readied = Readied::of(byte & !REDRAW_BIT)
                 .ok_or_else(|| input.invalid("readied grenade", at))?;
             pack.redraw = byte & REDRAW_BIT != 0;
+        }
+        // A snapshot from before the flag has no injection landed early: an
+        // injection under way in it lands on its next step past its impact.
+        if input.since(crate::since::snapshot::DYNAMIC_CAMERA_MEDPAC) {
+            pack.landed = input.u8()? != 0;
         }
         Ok(pack)
     }
@@ -863,6 +904,7 @@ impl Pack {
             charge_off: input.since(crate::since::snapshot::ITEM_CYCLE) && input.u8()? != 0,
             readied: Readied::Off,
             redraw: false,
+            landed: false,
         })
     }
 }
@@ -944,7 +986,7 @@ pub fn press(
     fighter: &mut Fighter,
     sheet: &Sheet,
     held: u16,
-    now: u64,
+    (now, step_ms): (u64, u64),
     authority: bool,
     scripted: impl Fn(u16) -> bool,
 ) -> Pressed {
@@ -952,7 +994,7 @@ pub fn press(
         fighter,
         sheet,
         held,
-        now,
+        (now, step_ms),
         authority,
         scripted,
         &rules::DEFAULTS,
@@ -964,7 +1006,7 @@ pub fn press_with_rules(
     fighter: &mut Fighter,
     sheet: &Sheet,
     held: u16,
-    now: u64,
+    (now, _step_ms): (u64, u64),
     authority: bool,
     scripted: impl Fn(u16) -> bool,
     book: &rules::RuleBook,
@@ -975,16 +1017,39 @@ pub fn press_with_rules(
     let pressed = held & items & !fighter.pack.held;
     fighter.pack.held = held & items;
     if let Some((row, until)) = fighter.pack.using {
+        // An injection lands as the hand drives the injector into the
+        // thigh (`impact_ms` after it began, `Pack::last`): on the first
+        // step at or past that moment, once (`Pack::landed`), so a step that
+        // skips it (an impact of 0, a body away that step) still lands it.
+        // Its user stays busy to the use's end. If its start is no longer
+        // known (a script's item cast took `Pack::last`), it lands at its
+        // end. Anything else lands at its end.
+        let impact = injected(row, book).then(|| {
+            if fighter.pack.last.0 == row {
+                fighter.pack.last.1 + book.items.using.impact_ms
+            } else {
+                until
+            }
+        });
+        let lands_now = impact.is_some_and(|at| at <= now && !fighter.pack.landed);
         if !alive {
             break_off(fighter, now);
-        } else if until <= now {
-            fighter.pack.using = None;
+        } else if lands_now || (impact.is_none() && until <= now) {
+            if until <= now {
+                fighter.pack.using = None;
+                fighter.pack.landed = false;
+            } else {
+                fighter.pack.landed = true;
+            }
             let ordered = std::mem::take(&mut fighter.pack.ordered);
             let landed = land_with_rules(fighter, sheet, row, now, authority, scripted(row), book);
             return Pressed {
                 spent: ordered.then_some(row),
                 ..landed
             };
+        } else if until <= now {
+            fighter.pack.using = None;
+            fighter.pack.landed = false;
         }
         return Pressed::default();
     }
@@ -1021,8 +1086,12 @@ pub fn press_with_rules(
 }
 
 /// The use of the item of `row`, which does `kind`, begun by `fighter`
-/// (with `sheet`): its clip played for its time, landing at its end. A
-/// grenade is thrown, not used so: nothing.
+/// (with `sheet`): its clip played for its time. An injection (a medpac,
+/// a stim, an antidote: `clips::INJECT`) lands as the hand drives the
+/// injector into the thigh (`impact_ms`, `press_with_rules`) and its user
+/// stays busy for the use's time (at least until then) as the arm comes
+/// back; anything else lands at its end. A grenade is thrown, not used
+/// so: nothing.
 fn begin_with_rules(
     fighter: &mut Fighter,
     sheet: &Sheet,
@@ -1033,8 +1102,14 @@ fn begin_with_rules(
     if kind.thrown() {
         return Pressed::default();
     }
-    let ms = use_ms_with_rules(sheet, row, book);
+    // An injection lasts at least until it lands.
+    let ms = if kind.clip() == clips::INJECT {
+        use_ms_with_rules(sheet, row, book).max(book.items.using.impact_ms)
+    } else {
+        use_ms_with_rules(sheet, row, book)
+    };
     fighter.pack.using = Some((row, now + ms));
+    fighter.pack.landed = false;
     fighter.pack.last = (row, now);
     fighter.acting = Some(Acting {
         animation: kind.clip(),
@@ -1049,9 +1124,12 @@ fn begin_with_rules(
 }
 
 /// The use under way on `fighter` broken off at `now`: nothing done (a
-/// button's item already gone, an action's kept), its clip ended.
+/// button's item already gone, an action's kept), its clip ended. An
+/// injection that has landed but whose arm is still coming back has
+/// nothing more to undo.
 pub fn break_off(fighter: &mut Fighter, now: u64) {
     fighter.pack.ordered = false;
+    fighter.pack.landed = false;
     if fighter.pack.using.take().is_none() {
         return;
     }
@@ -1189,4 +1267,97 @@ pub fn absorb_with_rules(
             .saturating_sub(spent.min(i32::from(u16::MAX)) as u16);
     }
     absorbed
+}
+
+/// The probes of an injection's landing (`kjk sim probes --only "injection
+/// lands"`): it lands once, on the first step at or past its impact, even
+/// when no step's span holds that moment. An impact of 0 (a mod's) lands on
+/// the first step after the use begins; a step that jumps past the impact
+/// (a body away that step) still lands it; a use whose start a script's
+/// item cast took lands at its end. The use under way keeps its user busy
+/// to its end, and an action's item leaves the goods as it lands.
+#[cfg(feature = "probes")]
+pub fn injection_probes() -> crate::probe::Checks {
+    use crate::combat::spells::ITEM_ABILITY_MED_PACK as MEDPAC;
+    use crate::probe::check;
+    // A use of a medpac asked for by an action, begun at `start`, then
+    // stepped at each of `steps` (sim ms, each step `step_ms` long), with
+    // `meddle` run on the pack after the use begins. Returns when it landed
+    // (each landing), and whether the use still ran after each step.
+    let run = |impact_ms: u64, steps: &[u64], meddle: &dyn Fn(&mut Pack)| {
+        let mut book = rules::RuleBook::defaults();
+        book.items.using.impact_ms = impact_ms;
+        let sheet = Sheet::dev_soldier();
+        let mut fighter = Fighter::of(&sheet);
+        fighter.pack.queued = Some(MEDPAC);
+        let start = 1000;
+        let step_ms = 50;
+        press_with_rules(
+            &mut fighter,
+            &sheet,
+            0,
+            (start, step_ms),
+            true,
+            |_| true,
+            &book,
+        );
+        meddle(&mut fighter.pack);
+        let mut landed = Vec::new();
+        let mut spent = Vec::new();
+        for &now in steps {
+            let pressed = press_with_rules(
+                &mut fighter,
+                &sheet,
+                0,
+                (now, step_ms),
+                true,
+                |_| true,
+                &book,
+            );
+            if pressed.cast == Some(MEDPAC) {
+                landed.push(now);
+            }
+            if pressed.spent == Some(MEDPAC) {
+                spent.push(now);
+            }
+        }
+        (landed, spent, fighter.pack.using.is_some())
+    };
+    let every = |from: u64, to: u64| (from..=to).step_by(50).collect::<Vec<_>>();
+    let mut cases = Vec::new();
+    let usual = run(640, &every(1050, 3000), &|_| {});
+    cases.push((
+        "lands once at its impact",
+        check(
+            usual.0 == [1650] && usual.1 == [1650] && !usual.2,
+            format!("landed {:?}, spent {:?}", usual.0, usual.1),
+        ),
+    ));
+    let at_once = run(0, &every(1050, 3000), &|_| {});
+    cases.push((
+        "an impact of 0 lands on the next step",
+        check(
+            at_once.0 == [1050] && at_once.1 == [1050],
+            format!("landed {:?}, spent {:?}", at_once.0, at_once.1),
+        ),
+    ));
+    let skipped: Vec<u64> = every(1050, 1600)
+        .into_iter()
+        .chain(every(1700, 3000))
+        .collect();
+    let away = run(640, &skipped, &|_| {});
+    cases.push((
+        "a step that jumps past the impact still lands it",
+        check(away.0 == [1700], format!("landed {:?}", away.0)),
+    ));
+    let taken = run(640, &every(1050, 4000), &|pack| pack.last = (0, 1020));
+    let ends = taken.0.first().copied();
+    cases.push((
+        "a use whose start was taken lands at its end",
+        check(
+            taken.0.len() == 1 && ends.is_some_and(|at| at > 1650),
+            format!("landed {:?}", taken.0),
+        ),
+    ));
+    cases
 }

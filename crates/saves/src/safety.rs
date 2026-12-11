@@ -139,6 +139,60 @@ pub fn backup_on_new_version(
     Ok(made)
 }
 
+/// A backup made before stripping or migrating mod state is named from it
+/// (`mod-strip-<save_id>-<YYYYMMDD>-<seq>`).
+pub const MOD_STRIP_PREFIX: &str = "mod-strip-";
+
+/// Atomically copies the save folder `root/<save_id>` into
+/// `<backups>/mod-strip-<save_id>-<YYYYMMDD>-<seq>` before a `SaveLoadPolicy::Fit`
+/// load strips removed mod sections or runs `on_save_upgrade` hooks (PR 4.3).
+///
+/// Copies into a `.new` staging directory and renames into place; if copying
+/// or renaming fails (e.g., full disk or unwritable target), removes the
+/// partial directory and returns `Err` so the caller MUST abort the load.
+pub fn backup_before_mod_strip(
+    root: &Path,
+    backups: &Path,
+    save_id: &str,
+) -> Result<PathBuf, String> {
+    let at = crate::failed;
+    let source = crate::checked(root, save_id)?;
+    if !source.is_dir() {
+        return Err(format!(
+            "save {save_id:?} not found at {}",
+            source.display()
+        ));
+    }
+    let _io = crate::SAVE_IO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::fs::create_dir_all(backups).map_err(at(backups))?;
+    let days = crate::now() / 86_400;
+    let (year, month, day) = crate::civil_from_days(days as i64);
+    let stem = format!("{MOD_STRIP_PREFIX}{save_id}-{year:04}{month:02}{day:02}");
+    let mut seq = 1u32;
+    let to = loop {
+        let candidate = backups.join(format!("{stem}-{seq}"));
+        if !candidate.exists() {
+            break candidate;
+        }
+        seq = seq
+            .checked_add(1)
+            .ok_or_else(|| "mod-strip backup sequence overflow".to_string())?;
+    };
+    let partial = backups.join(format!(".{stem}-{seq}.new"));
+    let _ = std::fs::remove_dir_all(&partial);
+    if let Err(error) = copy_tree(&source, &partial) {
+        let _ = std::fs::remove_dir_all(&partial);
+        return Err(error);
+    }
+    if let Err(error) = crate::fs_retry(|| std::fs::rename(&partial, &to)) {
+        let _ = std::fs::remove_dir_all(&partial);
+        return Err(at(&to)(error));
+    }
+    Ok(to)
+}
+
 /// `from` copied into `to`, folders and all.
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     let at = crate::failed;

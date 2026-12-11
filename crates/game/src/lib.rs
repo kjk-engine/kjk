@@ -22,6 +22,7 @@ macro_rules! outln {
 pub(crate) use sim::pending;
 
 pub mod acting;
+pub mod aim_assist;
 mod aim_fx;
 mod aim_pose;
 #[cfg(feature = "probes")]
@@ -86,6 +87,7 @@ pub mod foot_plant_probes;
 mod force_fx;
 mod force_view;
 mod form_view;
+pub mod frame_gen;
 mod fsr_pass;
 mod fx_model;
 mod gait;
@@ -127,6 +129,7 @@ pub mod light_probes;
 pub mod lighting_bakes;
 pub mod lobby_guest;
 pub mod lobby_host;
+pub mod lock_on;
 mod lock_view;
 mod loose_parts;
 mod loose_sim;
@@ -187,6 +190,7 @@ pub mod rt_gi;
 mod rulebook_text;
 pub mod splash;
 pub mod ssr;
+pub mod view_mods;
 pub mod volumetrics;
 pub mod water_sdf;
 pub mod water_spectrum;
@@ -201,6 +205,8 @@ pub mod story_watch;
 
 #[cfg(feature = "probes")]
 pub mod held_probes;
+#[cfg(feature = "probes")]
+pub use loose_parts::probes as loose_turn_probes;
 pub mod particle_light;
 mod particle_surfaces;
 mod pass_times;
@@ -249,6 +255,7 @@ pub mod sim_worker;
 pub mod skeleton;
 mod skin_once;
 pub mod solo;
+pub mod stim_fx;
 #[cfg(feature = "probes")]
 pub use solo::reload_probes as solo_reload_probes;
 pub mod sound;
@@ -263,6 +270,7 @@ pub mod store_verbs;
 pub mod stored_fill;
 pub mod story_stage;
 mod swallow;
+pub mod target_glow;
 pub mod target_view;
 pub mod temporal;
 pub mod terminal;
@@ -273,7 +281,7 @@ pub mod transition_probes;
 mod ui_composite;
 mod ui_input;
 pub mod ui_material;
-mod ui_sounds;
+pub mod ui_sounds;
 mod ui_view;
 pub mod upscale;
 mod use_view;
@@ -408,6 +416,17 @@ pub struct HostSpec<'a> {
     pub lobby: Option<solo::OpenNet>,
     /// Optional validated mod staging profile and runtime rulebook overlay.
     pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
+    /// Overrides whether the host allows client-only mods (`None` defaults to
+    /// `false` on duel and other player-against-player stages and `true` in
+    /// co-op).
+    pub allow_client_mods: Option<bool>,
+}
+
+/// Default client-only mod policy for `level`: `false` on duel and other
+/// player-against-player stages (`FriendlyFire::Full`), and `true` on co-op
+/// stages (`FriendlyFire::Off` and `FriendlyFire::Area`).
+pub fn default_allow_client_mods(level: &sim::Level) -> bool {
+    level.friendly_fire() != sim::combat::FriendlyFire::Full
 }
 
 /// A socket bound to `address` that IPv4 players can reach too, with Steam
@@ -493,10 +512,21 @@ pub fn host_session(
     let games: Vec<Game> = std::iter::once(Game::JediAcademy)
         .chain(module_game)
         .collect();
-    let credentials = solo::credentials_with_rules(
+    let allow_client_mods = spec
+        .allow_client_mods
+        .unwrap_or_else(|| default_allow_client_mods(&loaded.sim.level));
+    let (data, client_only_mods) =
+        world_data_and_client_mods(discovery, &games, spec.profile.as_deref(), spec.status)?;
+    let advertised_client_mods = if allow_client_mods {
+        client_only_mods.as_slice()
+    } else {
+        &[]
+    };
+    let credentials = solo::credentials_with_rules_and_client_mods(
         "host",
-        world_data_with_profile(discovery, &games, spec.profile.as_deref(), spec.status)?,
+        data,
         &active_rules,
+        advertised_client_mods,
     );
     if solo::dirty() {
         outln!(
@@ -541,6 +571,7 @@ pub fn host_session(
         socket,
         credentials,
         join_key: spec.password.map(net::handshake::JoinKey::new),
+        allow_client_mods,
     }));
     Ok(loaded)
 }
@@ -586,7 +617,20 @@ pub fn world_data_with_profile(
     profile: Option<&profile::LoadedProfile>,
     status: &dyn Fn(String),
 ) -> Result<Vec<net::handshake::GameFingerprint>, String> {
-    games
+    world_data_and_client_mods(discovery, games, profile, status).map(|(data, _)| data)
+}
+
+/// Like [`world_data_with_profile`], also returning the active client-only mod
+/// IDs from [`installs::Install::client_only_mods`] (or from `profile` directly
+/// when the profile's game is not among `games`, such as on a duel stage).
+pub fn world_data_and_client_mods(
+    discovery: &vfs::Discovery,
+    games: &[Game],
+    profile: Option<&profile::LoadedProfile>,
+    status: &dyn Fn(String),
+) -> Result<(Vec<net::handshake::GameFingerprint>, Vec<String>), String> {
+    let mut client_only_mods: Option<Vec<String>> = None;
+    let fingerprints = games
         .iter()
         .filter_map(|&game| discovery.get(game))
         .map(|install| {
@@ -598,6 +642,9 @@ pub fn world_data_with_profile(
                 None => installs::open(discovery, game),
             }
             .map_err(|error| format!("{}: {error}", install.data_root.display()))?;
+            if matching_profile.is_some() {
+                client_only_mods = Some(opened.client_only_mods().to_vec());
+            }
             // Told in tenths, so the loading screen shows it moving.
             let mut told = None;
             let mut progress = |done: u64, total: u64| {
@@ -638,14 +685,18 @@ pub fn world_data_with_profile(
                     started.elapsed().as_secs_f64()
                 );
             }
-            let world = opened.world(&print);
+            let world = opened.sim_world(&print);
             Ok(net::handshake::GameFingerprint {
                 game: game.key().to_string(),
                 digest: world.digest,
                 groups: world.groups,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    let client_only_mods = client_only_mods
+        .or_else(|| profile.map(profile::LoadedProfile::client_only_mods))
+        .unwrap_or_else(Vec::new);
+    Ok((fingerprints, client_only_mods))
 }
 
 /// Who joins whom, and how.
@@ -686,8 +737,8 @@ pub fn join_session(
         .iter()
         .map(|install| install.game)
         .collect();
-    let mut data =
-        world_data_with_profile(discovery, &games, spec.profile.as_deref(), spec.status)?;
+    let (mut data, client_only_mods) =
+        world_data_and_client_mods(discovery, &games, spec.profile.as_deref(), spec.status)?;
     // A guest with stance sets names them, for a host under MDA that plays
     // stance sets to compare with its own.
     if stance_sets::wanted() {
@@ -701,7 +752,12 @@ pub fn join_session(
             });
         }
     }
-    let credentials = solo::credentials_with_rules(spec.name, data, &active_rules);
+    let credentials = solo::credentials_with_rules_and_client_mods(
+        spec.name,
+        data,
+        &active_rules,
+        &client_only_mods,
+    );
     (spec.status)(format!("Connecting to {}", spec.host));
     if solo::dirty() {
         outln!(
@@ -712,13 +768,14 @@ pub fn join_session(
     let mut joining = net_join::peer(spec.host)
         .and_then(|address| {
             let key = spec.password.map(net::handshake::JoinKey::new);
-            net_join::connect_with_rules(
+            net_join::connect_with_rules_and_client_mods(
                 address,
                 credentials,
                 key,
                 spec.conditions,
                 spec.remember,
                 active_rules,
+                client_only_mods,
             )
         })
         .map_err(|error| format!("join: {error}"))?;

@@ -341,9 +341,12 @@ struct TileJobs {
 /// and the character's place among the casters in bits 10 to 15.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct RayDraw {
+    model: u32,
+    ordinal: u16,
     mesh: AssetId<Mesh>,
     kind: Kind,
     first: u32,
+    mat_count: u16,
     cut: Option<AssetId<Image>>,
     number: u32,
 }
@@ -1040,6 +1043,7 @@ fn draws_of(
     }
     visits.extend(runs.map(|(model, tiles)| (model, tiles, None)));
     for (model, its_tiles, number) in visits {
+        let mut ordinal = 0u16;
         found.clear();
         met.clear();
         placed_at.clear();
@@ -1116,13 +1120,19 @@ fn draws_of(
                 mat_count,
                 cut: its.cut,
             }));
-            rays.extend(number.map(|number| RayDraw {
-                mesh: its.mesh.id(),
-                kind: Kind::Baked,
-                first,
-                cut: its.cut,
-                number,
-            }));
+            if let Some(number) = number {
+                rays.push(RayDraw {
+                    model: model as u32,
+                    ordinal,
+                    mesh: its.mesh.id(),
+                    kind: Kind::Baked,
+                    first,
+                    mat_count,
+                    cut: its.cut,
+                    number,
+                });
+                ordinal = ordinal.wrapping_add(1);
+            }
         }
         for mesh in &found {
             let stood_for = mesh.held.is_some_and(|(root, group)| {
@@ -1162,13 +1172,19 @@ fn draws_of(
                 mat_count,
                 cut: mesh.cut,
             }));
-            rays.extend(number.map(|number| RayDraw {
-                mesh: mesh.mesh,
-                kind,
-                first,
-                cut: mesh.cut,
-                number,
-            }));
+            if let Some(number) = number {
+                rays.push(RayDraw {
+                    model: model as u32,
+                    ordinal,
+                    mesh: mesh.mesh,
+                    kind,
+                    first,
+                    mat_count,
+                    cut: mesh.cut,
+                    number,
+                });
+                ordinal = ordinal.wrapping_add(1);
+            }
         }
     }
 }
@@ -1395,6 +1411,7 @@ pub(crate) struct Ready {
     live: bool,
     still: bool,
     pieces: Vec<RayPiece>,
+    ray_hashes: HashMap<(u32, AssetId<Mesh>, u16), u64>,
     posed: bool,
 }
 
@@ -1412,6 +1429,7 @@ impl Default for Ready {
             live: false,
             still: false,
             pieces: Vec::new(),
+            ray_hashes: HashMap::new(),
             posed: false,
         }
     }
@@ -1441,10 +1459,14 @@ impl Ready {
 /// mesh cut by a texture is not `opaque`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RayPiece {
+    pub key: (u32, AssetId<Mesh>, u16),
     pub mesh: AssetId<Mesh>,
     pub placed: RayPlaced,
     pub number: u32,
     pub opaque: bool,
+    pub dirty: bool,
+    first_mat: u32,
+    mat_count: u16,
 }
 
 /// Where a character's mesh is placed for its structure.
@@ -1512,10 +1534,14 @@ fn pieces_of(
             }
         };
         pieces.push(RayPiece {
+            key: (draw.model, draw.mesh, draw.ordinal),
             mesh: draw.mesh,
             placed,
             number: draw.number,
             opaque: draw.cut.is_none(),
+            dirty: true,
+            first_mat: draw.first,
+            mat_count: draw.mat_count,
         });
     }
     (pieces, waiting)
@@ -1925,6 +1951,7 @@ fn prepare(
     if jobs.draws.is_empty() && jobs.rays.is_empty() {
         skin.rest();
         ready.pieces.clear();
+        ready.ray_hashes.clear();
         ready.slot_hashes = [None; crate::shadows::TILES];
         crate::render_facts::note(crate::render_facts::Fact::L0TilesDrawn, 0);
         crate::render_facts::note(crate::render_facts::Fact::L0TilesReused, 0);
@@ -1953,6 +1980,9 @@ fn prepare(
                 !remade && !atlas_changed && *ready.layer.matrices.values() == jobs.matrices;
             if matrices_same {
                 ready.still = true;
+                for piece in &mut ready.pieces {
+                    piece.dirty = false;
+                }
                 STILL.fetch_add(1, Ordering::Relaxed);
                 let reused = jobs.tiles.len() as u64;
                 L0_TILES_REUSED.fetch_add(reused, Ordering::Relaxed);
@@ -1968,6 +1998,35 @@ fn prepare(
                 if !skin.refresh((&meshes, &allocator), read, gpu) {
                     ready.made_of = None;
                     ready.slot_hashes = [None; crate::shadows::TILES];
+                }
+                if !ready.pieces.is_empty() {
+                    let mats = ready.layer.matrices.values();
+                    let mut next_hashes = HashMap::with_capacity(ready.pieces.len());
+                    for piece in &mut ready.pieces {
+                        let mut h = 0xcbf2_9ce4_8422_2325u64;
+                        match piece.placed {
+                            RayPlaced::Posed { first, count } => {
+                                hash_u64(&mut h, u64::from(first));
+                                hash_u64(&mut h, u64::from(count));
+                            }
+                            RayPlaced::Swayed { first, count, .. } => {
+                                hash_u64(&mut h, u64::from(first));
+                                hash_u64(&mut h, u64::from(count));
+                                hash_u64(&mut h, ready.sway_epoch);
+                            }
+                            RayPlaced::Rigid(_) => {}
+                        }
+                        let start = piece.first_mat as usize;
+                        let end = start.saturating_add(usize::from(piece.mat_count));
+                        if let Some(slice) = mats.get(start..end) {
+                            for m in slice {
+                                hash_mat4(&mut h, m);
+                            }
+                        }
+                        piece.dirty = ready.ray_hashes.get(&piece.key) != Some(&h);
+                        next_hashes.insert(piece.key, h);
+                    }
+                    ready.ray_hashes = next_hashes;
                 }
 
                 if dirty_cache_enabled()
@@ -2353,7 +2412,9 @@ pub(crate) fn draw(
     let time_span = diagnostics.time_span(ctx.command_encoder(), "shadow_tiles");
     // The characters' vertices are placed before their tiles draw them.
     if characters || ready.posed {
+        let skin_span = diagnostics.time_span(ctx.command_encoder(), "skin_once");
         skin.run(ctx.command_encoder(), &cache);
+        skin_span.end(ctx.command_encoder());
     }
     if characters {
         let calls = if new_atlas || ready.full_clear {

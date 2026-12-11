@@ -1,0 +1,3 @@
+[lines]
+jetpack_name = "Mandalorian Jetpack"
+jetpack_desc = "Equips a working back-mounted thruster pack. Hold V (or hold Jump while airborne) to ignite vertical and directional thrusters, and press H to toggle low-gravity hover assist. Fuel drains during flight, recharges on solid ground, and cushions landings."

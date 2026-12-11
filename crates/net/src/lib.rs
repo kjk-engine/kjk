@@ -26,6 +26,7 @@ pub mod codec;
 pub mod handshake;
 pub mod io;
 pub mod link;
+pub mod mod_sync;
 pub mod netem;
 #[cfg(feature = "probes")]
 pub mod probes;

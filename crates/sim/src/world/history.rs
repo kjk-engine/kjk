@@ -84,9 +84,27 @@ impl History {
             first_tick: snapshot.tick,
             poses: BTreeMap::new(),
         };
+        history.fill_from_snapshot(snapshot, instances);
+        history
+    }
+
+    /// Resets `self` in place to match [`History::starting`], reusing existing
+    /// `BTreeMap` entries to avoid reallocating `[Option<Pose>; HISTORY]`
+    /// buffers on every `SimWorld::restore_from` rollback.
+    pub(super) fn reset_starting(&mut self, snapshot: &Snapshot, instances: &Instances) {
+        self.first_tick = snapshot.tick;
+        for slots in self.poses.values_mut() {
+            slots.fill(None);
+        }
+        self.fill_from_snapshot(snapshot, instances);
+        let slot_idx = (snapshot.tick % HISTORY as u64) as usize;
+        self.poses.retain(|_, slots| slots[slot_idx].is_some());
+    }
+
+    fn fill_from_snapshot(&mut self, snapshot: &Snapshot, instances: &Instances) {
         for entity in &snapshot.entities {
             if let (Some(player), Some(fighter)) = (entity.player, entity.fighter) {
-                history.record(
+                self.record(
                     snapshot.tick,
                     entity.id,
                     fighter
@@ -96,7 +114,6 @@ impl History {
                 );
             }
         }
-        history
     }
 
     /// `id`'s slot for `tick`, holding that tick's pose (a blank one when

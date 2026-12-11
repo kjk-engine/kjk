@@ -1672,7 +1672,8 @@ impl Library {
     }
 
     /// How far (degrees) the head of a body of `appearance.2da` row
-    /// `appearance` turns from it; 0 for a row it doesn't know.
+    /// `appearance` turns from it; 0 for a row it doesn't know, and for a
+    /// row whose `headtrack` is 0 (`asset_odyssey::creature::head_arc_h`).
     pub fn head_arc(&self, appearance: u16) -> f32 {
         self.head_arcs
             .get(usize::from(appearance))
@@ -2872,11 +2873,21 @@ pub enum Change {
     Animate { who: ObjectId, play: (u16, u32) },
     /// As `Animate`, but a body already playing that clip goes on with it.
     KeepAnimating { who: ObjectId, play: (u16, u32) },
-    /// `who` stops `animation` if it plays it until stopped (`u32::MAX`): a
-    /// conversation's looping gesture whose entry has gone.
+    /// Conversation `talk`'s line has `who` play a gesture for `ms`
+    /// (`u32::MAX`: a loop, until a line ends it), over what it played
+    /// (`combat::gesture`, `Fighter::gesture`).
+    Gesture {
+        who: ObjectId,
+        play: (u16, u32),
+        talk: u32,
+    },
+    /// `who`'s looping gesture `animation` ends, its line gone: the body
+    /// goes back to what the gesture went over (`Fighter::end_gesture`). A
+    /// script's loop is no gesture and goes on.
     StopAnimating { who: ObjectId, animation: u16 },
-    /// `who` drops any non-debilitated looping pose when entering or leaving a
-    /// normal conversation (`ResetDialogPose`), matching `SetDialogAnimations`.
+    /// `who` stands up from any loop it sits or meditates in as a player
+    /// starts a conversation with it, unless it lies down or is stunned or
+    /// dead (`Fighter::debilitated`): its gesture is forgotten too.
     ResetDialogPose { who: ObjectId },
     /// `who` struck by a scene's shot that landed without its bolt, its
     /// answer row `row` (`effects::blows::struck`).
@@ -5261,6 +5272,11 @@ fn light_cutscene_sabers(view: &View, state: &State, out: &mut Out) {
             | Change::KeepAnimating {
                 who,
                 play: (animation, _),
+            }
+            | Change::Gesture {
+                who,
+                play: (animation, _),
+                ..
             } => (who, animation),
             _ => continue,
         };

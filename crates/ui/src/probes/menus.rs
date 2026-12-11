@@ -1573,6 +1573,68 @@ pub(super) fn key_rebinding() -> Vec<Check> {
     })]
 }
 
+/// Backspace or Delete on an action's entry takes its binding away: Lock-On
+/// is left with no key, so it is never pressed, and the page shows it
+/// unbound.
+pub(super) fn key_unbind() -> Vec<Check> {
+    use crate::vm::KeyRow;
+    let mut assets = Fake::new();
+    keymap_layouts(&mut assets);
+    let vm = ViewModel {
+        keys: vec![KeyRow {
+            action: "lock_on".into(),
+            label: "Lock-On".into(),
+            key: "MouseMiddle".into(),
+            movement: false,
+            shares: Vec::new(),
+        }],
+        ..ViewModel::default()
+    };
+    let raw = |names: &[&str]| UiInput {
+        raw: names.iter().map(|name| name.to_string()).collect(),
+        ..keys(&[])
+    };
+    let mut page = opened("options_keymap", &mut assets, &vm);
+    press(&mut page, &mut assets, &vm, "BTN_Filter_Game");
+    press(&mut page, &mut assets, &vm, "LST_EventList");
+    let open = page.top().map(|id| id.0) == Some("key_entry");
+    let backspace = page.step(&mut assets, &vm, &raw(&["Backspace"])).intents;
+    let closed = page.top().map(|id| id.0) == Some("options_keymap");
+    page.step(&mut assets, &vm, &keys(&[Key::Activate]));
+    let delete = page.step(&mut assets, &vm, &raw(&["Delete"])).intents;
+    let unbound = ViewModel {
+        keys: vec![KeyRow {
+            key: String::new(),
+            ..vm.keys[0].clone()
+        }],
+        ..ViewModel::default()
+    };
+    let shown = page
+        .state_of("LST_EventList", &unbound)
+        .and_then(|state| state.list?.rows.pop()?.value)
+        .map(|value| String::from_utf8_lossy(&value).into_owned());
+    let wanted = vec![Intent::Setting("key.lock_on".into(), "none".into())];
+    vec![check("key_unbind", {
+        expect(
+            &format!("Backspace on the entry: open {open}, {backspace:?}, closed {closed}"),
+            open && backspace == wanted && closed,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("Delete on the entry: {delete:?}"),
+                delete == wanted,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("an unbound action shows as such: {shown:?}"),
+                shown.as_deref() == Some(crate::strings::UNBOUND),
+            )
+        })
+        .map(|()| "Backspace or Delete leaves Lock-On with no key".into())
+    })]
+}
+
 /// Chords on the keyboard's entry. Shift held while Right mouse is pressed
 /// binds Shift + Right mouse, whether the two come in one frame or two.
 /// Left Ctrl pressed and let go alone binds Left Ctrl. The page names a
@@ -1985,11 +2047,13 @@ pub(super) fn options() -> Vec<Check> {
                 .iter()
                 .any(|quad| quad.texture != crate::draw::TextureId::WHITE)
         });
-    let mut gameplay = opened("options_gameplay", &mut assets, &vm);
+    let gameplay = opened("options_gameplay", &mut assets, &vm);
     let greyed = gameplay
         .state_of("CB_LEVELUP", &vm)
         .is_some_and(|state| state.disabled);
-    let inverted = press(&mut gameplay, &mut assets, &vm, "CB_INVERTCAM");
+    // The mouse's Invert look is on the Mouse Settings page.
+    let mut mouse_page = opened("options_mouse", &mut assets, &vm);
+    let inverted = press(&mut mouse_page, &mut assets, &vm, "CB_REVBUTTONS");
     // The gameplay page opens the controller's page from its difficulty
     // button and the sabers' from its reverse box.
     let opens = ["BTN_DIFFICULTY", "CB_REVERSE"].map(|tag| {
@@ -4242,6 +4306,256 @@ pub(super) fn interface_options() -> Vec<Check> {
     })]
 }
 
+/// kjk's Reticle Settings page: the camera page's Reticle Settings button
+/// opens it. It is a list on the Feedback page's layout under its own title.
+/// Its twelve rows are Interaction Stepping, the interaction reticle and its
+/// style on non-enemies, the reticle, its style and the lock-on style on
+/// enemies, then whether the
+/// crosshair shows with the weapons away, a melee weapon, a
+/// blaster, a blaster aimed down its sights, a Force power and a grenade, and
+/// whether first person shows the crosshair whatever is in hand.
+/// With nothing set, Interaction Stepping, the non-enemies reticle, both rows of the games' look, the two blaster rows and the grenade's are ticked and the others not (`draw::RETICLES`), and the
+/// game reads them so (`draw::reticle_on`). Activating each row turns its
+/// setting the other way, and Default puts the page back.
+pub(super) fn reticle_options() -> Vec<Check> {
+    use crate::draw::{
+        ENEMY_RETICLE, ENEMY_RETICLE_STYLE, INTERACT_RETICLE, INTERACT_RETICLE_STYLE,
+        INTERACTION_STEPPING, LOCK_RETICLE_STYLE, RETICLE_AWAY, RETICLE_BLASTER,
+        RETICLE_BLASTER_ADS, RETICLE_FIRST_PERSON, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE,
+        RETICLES, interact_reticle, interaction_stepping, kjk_option, reticle_on, vanilla_reticle,
+    };
+    let mut assets = Fake::new();
+    assets.layouts.insert("optfeedback", option_list_layout());
+    let vm = settings_vm(&[]);
+    let mut page = opened("options_reticle", &mut assets, &vm);
+    let title = page
+        .text_of("LBL_TITLE", &vm)
+        .map(|text| String::from_utf8_lossy(&text).into_owned());
+    let shown: Vec<_> = option_rows(&page, &vm)
+        .iter()
+        .map(|row| (String::from_utf8_lossy(&row.text).into_owned(), row.checked))
+        .collect();
+    let rows = [
+        (crate::strings::INTERACTION_STEPPING, true),
+        (crate::strings::INTERACT_RETICLE, true),
+        (crate::strings::INTERACT_RETICLE_STYLE, false),
+        (crate::strings::ENEMY_RETICLE, false),
+        (crate::strings::ENEMY_RETICLE_STYLE, false),
+        (crate::strings::LOCK_RETICLE_STYLE, false),
+        (crate::strings::RETICLE_AWAY, false),
+        (crate::strings::RETICLE_MELEE, false),
+        (crate::strings::RETICLE_BLASTER, true),
+        (crate::strings::RETICLE_BLASTER_ADS, true),
+        (crate::strings::RETICLE_FORCE, false),
+        (crate::strings::RETICLE_GRENADE, true),
+        (crate::strings::RETICLE_FIRST_PERSON, true),
+    ]
+    .map(|(words, checked)| (words.to_string(), checked));
+    // The two style rows show their value after their name, Vanilla while
+    // unset.
+    let mut rows = rows;
+    rows[2].0 = format!(
+        "{}: {}",
+        crate::strings::INTERACT_RETICLE_STYLE,
+        crate::strings::INTERACT_RETICLE_VANILLA
+    );
+    rows[4].0 = format!(
+        "{}: {}",
+        crate::strings::ENEMY_RETICLE_STYLE,
+        crate::strings::ENEMY_RETICLE_VANILLA
+    );
+    rows[5].0 = format!(
+        "{}: {}",
+        crate::strings::LOCK_RETICLE_STYLE,
+        crate::strings::ENEMY_RETICLE_DOT
+    );
+    let unset = std::collections::BTreeMap::new();
+    let read: Vec<bool> = RETICLES
+        .iter()
+        .map(|(key, _)| reticle_on(&unset, key))
+        .collect();
+    let interaction = (
+        interaction_stepping(&unset),
+        interact_reticle(&unset),
+        kjk_option(&unset, ENEMY_RETICLE),
+    );
+    let vanilla = vanilla_reticle(&unset);
+    let mut activated = Vec::new();
+    for row in 0..rows.len() {
+        if row > 0 {
+            page.step(&mut assets, &vm, &keys(&[Key::Down]));
+        }
+        let raised = page.step(&mut assets, &vm, &keys(&[Key::Activate])).intents;
+        activated.extend(settings_of(&raised));
+    }
+    let wanted = [
+        (INTERACTION_STEPPING, "false"),
+        (INTERACT_RETICLE, "false"),
+        (INTERACT_RETICLE_STYLE, "glow"),
+        (ENEMY_RETICLE, "true"),
+        (ENEMY_RETICLE_STYLE, "glow"),
+        (LOCK_RETICLE_STYLE, "vanilla"),
+        (RETICLE_AWAY, "true"),
+        (RETICLE_MELEE, "true"),
+        (RETICLE_BLASTER, "false"),
+        (RETICLE_BLASTER_ADS, "false"),
+        (RETICLE_FORCE, "true"),
+        (RETICLE_GRENADE, "false"),
+        (RETICLE_FIRST_PERSON, "false"),
+    ]
+    .map(|(key, value)| (key.to_string(), value.to_string()));
+    let reset = press(&mut page, &mut assets, &vm, "BTN_DEFAULT");
+    // The camera page's Reticle Settings button, made under its preset
+    // button as its other buttons are, opens the page.
+    assets.layouts.insert(
+        "optsound",
+        root(
+            640,
+            480,
+            vec![
+                button("LBL_MUSIC", [300, 60, 200, 20], b"?"),
+                slider("SLI_MUSIC", 0, 100),
+                slider("SLI_MOVIE", 1, 140),
+                linked("BTN_ADVANCED", 2, 200, -1, -1),
+                linked("BTN_BACK", 3, 400, -1, -1),
+            ],
+        ),
+    );
+    let mut camera = opened("options_camera", &mut assets, &vm);
+    let button_label = camera
+        .text_of("BTN_RETICLE", &vm)
+        .map(|text| String::from_utf8_lossy(&text).into_owned());
+    press(&mut camera, &mut assets, &vm, "BTN_RETICLE");
+    let reached = camera.top().map(|screen| screen.0);
+    vec![check("reticle_options", {
+        expect(
+            &format!("the camera page's {button_label:?} button opens the page: {reached:?}"),
+            button_label.as_deref() == Some(crate::strings::RETICLE)
+                && reached == Some("options_reticle"),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the page's title is its own: {title:?}"),
+                title.as_deref() == Some(crate::strings::RETICLE),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the twelve rows, ticked as their defaults: {shown:?}"),
+                shown == rows,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the game reads the defaults while unset: {read:?}"),
+                read == [false, false, true, true, false, true],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("stepping and the reticle on non-enemies are on and the one on enemies off while unset: {interaction:?}"),
+                interaction == (true, true, false),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the non-enemy reticle keeps the games' look while unset: {vanilla:?}"),
+                vanilla,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("each row activated turns its setting the other way: {activated:?}"),
+                activated == wanted,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Default puts the page back: {reset:?}"),
+                reset == [Intent::Setting("reset".into(), "options_reticle".into())],
+            )
+        })
+        .map(|()| "the camera page opens it, title, twelve rows ticked as their defaults, activate, default".into())
+    })]
+}
+
+/// The camera page and its three camera subpages: Default Camera, Melee
+/// Camera, and Guns Camera. With nothing set, the melee camera uses the
+/// default camera's settings (its sliders and preset grayed), and the
+/// guns camera uses its own settings (its sliders and preset enabled).
+pub(super) fn camera_options() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert(
+        "optsound",
+        root(
+            640,
+            480,
+            vec![
+                button("LBL_MUSIC", [300, 60, 200, 20], b"?"),
+                slider("SLI_MUSIC", 0, 100),
+                button("LBL_VO", [300, 110, 200, 20], b"?"),
+                slider("SLI_VO", 1, 140),
+                button("LBL_FX", [300, 150, 200, 20], b"?"),
+                slider("SLI_FX", 2, 180),
+                button("LBL_MOVIE", [300, 190, 200, 20], b"?"),
+                slider("SLI_MOVIE", 3, 220),
+                linked("BTN_ADVANCED", 4, 260, -1, -1),
+                linked("BTN_DEFAULT", 5, 340, -1, -1),
+                linked("BTN_BACK", 6, 400, -1, -1),
+            ],
+        ),
+    );
+    let vm = settings_vm(&[]);
+    let mut opened_pages = Vec::new();
+    for button_tag in ["BTN_DEFAULTCAM", "BTN_MELEE", "BTN_GUN"] {
+        let mut camera = opened("options_camera", &mut assets, &vm);
+        press(&mut camera, &mut assets, &vm, button_tag);
+        opened_pages.push(camera.top().map(|screen| screen.0.to_string()));
+    }
+    let text = |page: &Stack, tag: &str| {
+        page.text_of(tag, &vm)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let disabled =
+        |page: &Stack, tag: &str| page.state_of(tag, &vm).is_some_and(|state| state.disabled);
+    let melee = opened("options_camera_melee", &mut assets, &vm);
+    let melee_same = text(&melee, "BTN_SAME");
+    let melee_gated = ["SLI_MUSIC", "SLI_VO", "SLI_FX", "SLI_MOVIE", "BTN_ADVANCED"]
+        .into_iter()
+        .all(|tag| disabled(&melee, tag));
+    let guns = opened("options_camera_guns", &mut assets, &vm);
+    let guns_same = text(&guns, "BTN_SAME");
+    let guns_enabled = ["SLI_MUSIC", "SLI_VO", "SLI_FX", "SLI_MOVIE", "BTN_ADVANCED"]
+        .into_iter()
+        .all(|tag| !disabled(&guns, tag));
+    vec![check("camera_options", {
+        expect(
+            &format!("the camera page opens all three subpages: {opened_pages:?}"),
+            opened_pages
+                == [
+                    Some("options_camera_default".into()),
+                    Some("options_camera_melee".into()),
+                    Some("options_camera_guns".into()),
+                ],
+        )
+        .and_then(|()| {
+            expect(
+                &format!("melee defaults to Use Default Camera Settings On ({melee_same:?}) with sliders and preset grayed ({melee_gated})"),
+                melee_same.as_deref() == Some(crate::strings::USE_DEFAULT_CAMERA_ON)
+                    && melee_gated,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("guns defaults to Use Default Camera Settings Off ({guns_same:?}) with sliders and preset enabled ({guns_enabled})"),
+                guns_same.as_deref() == Some(crate::strings::USE_DEFAULT_CAMERA_OFF)
+                    && guns_enabled,
+            )
+        })
+        .map(|()| "camera subpages open, melee gated on unset default, guns enabled on unset default".into())
+    })]
+}
+
 /// kjk's sabers' page: the gameplay page opens it from its button in the
 /// unused reverse box's place (`options`). It is a list on the Feedback
 /// page's layout under its own title. Its seven rows are the saber rules,
@@ -5542,6 +5856,50 @@ pub(super) fn equip_lists_open_at_top() -> Vec<Check> {
     vec![check("equip_lists_open_at_top", {
         expect(&format!("raised {raised:?}"), raised.contains(&wanted))
             .map(|()| "the left hand's list opens at its top after the right's end".into())
+    })]
+}
+
+/// Escape (a pad's B) with a slot's list open on the equip page goes back
+/// to the slots, as the page's Back button does there, and leaves the menu
+/// open. Pressed again on the slots, it closes the menu, as Close does.
+pub(super) fn equip_back_key_returns_to_slots() -> Vec<Check> {
+    let owned = vec![trask_owns(40, b"Rifle", 1 << 4, false)];
+    let (mut assets, vm) = trask_page(
+        "equip",
+        &["BTN_INV_WEAP_R", "BTN_BACK", "BTN_EQUIP"],
+        owned,
+        true,
+    );
+    let mut stack = opened("equip", &mut assets, &vm);
+    press(&mut stack, &mut assets, &vm, "BTN_INV_WEAP_R");
+    let listing = stack.top().map(|screen| screen.0);
+    stack.step(&mut assets, &vm, &keys(&[Key::Back]));
+    let after_one = stack.top().map(|screen| screen.0);
+    // Back on the slots: a second slot opens as the first did, so the page
+    // is on its slots again.
+    press(&mut stack, &mut assets, &vm, "BTN_INV_WEAP_R");
+    let reopened = stack.top().map(|screen| screen.0);
+    stack.step(&mut assets, &vm, &keys(&[Key::Back]));
+    stack.step(&mut assets, &vm, &keys(&[Key::Back]));
+    let after_two = stack.top().map(|screen| screen.0);
+    vec![check("equip_back_key_returns_to_slots", {
+        expect(
+            &format!("the slot's list is open on the page: {listing:?}"),
+            listing == Some("equip"),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("Back with the list open keeps the page: {after_one:?}"),
+                after_one == Some("equip") && reopened == Some("equip"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Back on the slots closes the menu: {after_two:?}"),
+                after_two.is_none(),
+            )
+        })
+        .map(|()| "Back goes from a slot's list to the slots, then closes the menu".into())
     })]
 }
 

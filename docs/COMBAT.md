@@ -1302,8 +1302,7 @@ rig's `Aim` with `Stowed`). Who says what is out (`combat::Sheath`):
   attack keeps it drawn. A change of weapons keeps it drawn. Drawing a
   weapon does not end Stealth Mode. The draw ends in four ways. The player
   presses the key again, which puts the weapon away. A conversation
-  begins, which hands the weapon back to the game's rule (**Fight**), and
-  that rule puts it away. The player restrict mode holds, which puts the
+  begins, which puts the weapon away (**Holstering**). The player restrict mode holds, which puts the
   weapon away (**Holstering**). The key draws nothing during a
   conversation or the player restrict mode. No player controls the body
   any more, which hands the weapon back to **Fight**. A companion whose
@@ -1331,8 +1330,14 @@ rig's `Aim` with `Stowed`). Who says what is out (`combat::Sheath`):
   no conversation has it any more. A scene's blows light it as a fight.
 
 In a conversation a party member with no fight of its own (no target, no fake
-combat, no script's blow to deal) puts its blade away as the talk begins and
-draws none (`Arms::at_rest`); its 8 s run on untouched. The exe has no such
+combat, no script's blow to deal) puts its weapon away as the talk begins and
+draws none (`Arms::at_rest`): a blade to its sheath, and a blaster or any
+weapon the 8 s rule still holds out to its holster (**Holstering**), so it
+stands in the conversation's pose rather than holding a weapon ready. Its
+8 s run on untouched. A readied grenade is put away too
+(`world::movement::ready_grenades`). Probes: `kjk sim probes --only scene`
+(`party_sheathes_in_talk`, `drawn_put_away_in_talk`,
+`fought_put_away_in_talk`). The exe has no such
 rule; the owner asked for it after the cutscene reel. A weapon a script puts
 in a party member's hand during such a conversation stays out until the
 conversation ends (`Sheath::Lit`), as Dantooine's training spar has the
@@ -1386,7 +1391,8 @@ is instant.
   attack and critical roll for one attack's damage (issue 481, where one
   roll was doubled). KOTOR's extra attack a round is instead a plain 140%
   of each fast-style blow's damage, which a critical multiplies as the rest
-  (`Kit::paced`, `styles.fast_damage`), and for two blades, a
+  (`Kit::paced`, `styles.fast_damage`), while strong style scales its cadence by
+  `styles.strong_damage`, and for two blades, a
   double-bladed one and the fists more attacks: the moves before, between
   and after the swings play at 140% (`Kit::attack_speed`, `motion::saber`'s
   `move_speed`; the swing itself, blocks, parries, bounces and locks at
@@ -1405,17 +1411,19 @@ is instant.
   carry no second attack: under JA nothing differs from before. `kjk combat duel --only feat_worth` measures each. Kicks (`saber::kick`): 2 or 3 JA
   points, a toss, a 700 ms knockdown for the busy and the bladeless.
 - **Blocks** (`saber::defence`): a holder not attacking turns blows
-  within its arc, and the blow it meets is held (no crush of a block by
-  state, QUIRKS.md Q-0060; a second blow while its parry plays still breaks
-  it) (Jedi Defense ±49.5°/69.5°/87°; a proficient melee
-  wielder at 1). A blade's blow is turned (by state, or by the blades
-  meeting) only on KOTOR's chance to miss, the attack with what it swings
-  against the defender's defence (`damage::chance`), drawn once a swing a
-  body and kept on the swing (`sabers::Step::turned`, `Swing::verdict`; a
-  body the blade only cut has had no draw, so its blade meeting the swing
-  later still draws): JA turns
-  every such blow, and a level-1 soldier against the Endar Spire's Sith
-  had a third of its blows stopped (the owner's balance of 2026-10-15).
+  within its arc (`sabers.defence.arc` widened by
+  `sabers.defence.against_blades`, using the hybrid torso-cylinder entry check
+  `defence::blade_arc_check` so side swings can wrap around a guard while
+  attackers behind `sabers.defence.rear_floor` are never blocked, QUIRKS.md
+  Q-0084). A block by state holds ordinary swings (QUIRKS.md Q-0060), except
+  that the strong style crushes weaker passive guards on the first hit when
+  its animation power plus offence exceeds the defender's style plus defence
+  by at least `sabers.clash.state_crush_margin`; a second blow while a parry
+  plays still breaks it. Physical 3D blade-on-blade intersections
+  (`sabers::Step::sweeps`) always clash without rolling KOTOR's miss chance
+  (unless assured by `EffectAssuredHit`), whereas passive state blocks
+  (`contacts`, `graces`) still draw KOTOR's chance to miss
+  (`sabers::Step::turned`, `Swing::verdict`).
   Bolts (±26°/53°/72°, the deflect property a level per
   5, one less rising or backing off): absorbed at 1, deflected at 2,
   reflected at 3 (the bolt its blocker's); level 0 turns none. A bolt that
@@ -1477,14 +1485,24 @@ of it runs: every path is gated on `SaberRules::duel`. A saved setting of
   it (and may: `duel::can_hold`); attack pressed with it never swings but
   aims the block and opens the perfect window. Held while running, it
   blocks at the normal run speed with at least `duel.meters.run_least`
-  Stamina. kjk has no sprint. Creatures block whenever they can. A blow is
-  blocked from the front (`duel.block.cone`).
+  Stamina. kjk has no sprint. Creatures block when ready and not swinging,
+  winding up, returning from a swing, transitioning, bouncing, or knocked away
+  (`Man::guards`), with a tighter front cone (`duel.block.npc_cone`), no
+  lucky back-parry (`duel.block.fallback`), slower turning during swings and
+  recovery (`ai.tempo.swing_turn_rate`, `ai.tempo.recover_turn_rate`),
+  and an extra side-switch guard delay (`ai.duelling.tiers.side_switch_ms`)
+  when a follow-up arrives from a different side within
+  `ai.duelling.tiers.switch_window_ms`. Players block from the front
+  (`duel.block.cone`), both using the hybrid torso-cylinder check
+  (`duel::blade_in_front`).
 - **An exchange** (`duel::exchange::resolve`, applied by `world::sabers`'s
   `duel` module) replaces JA's clash tree and KOTOR's chance to miss: once a
   swing meets a body, by the blocker's state (perfect, aimed, held, a
-  creature's, none), the costs, the bounce ladder, the staggers and disarms
-  (guarded at the normal difficulty), the perfect block's rewards and the
-  riposte, the lock chance by the setting.
+  creature's, none), the costs (scaled by `duel.block.heavy_times` against the
+  strong style), the strong style's guard-crush roll against non-perfect
+  blocks (`duel.block.heavy_break_*`), the bounce ladder, the staggers and
+  disarms (guarded at the normal difficulty), the perfect block's rewards and
+  the riposte, the lock chance by the setting.
 - **The perfect parry** (`world::sabers`'s `duel_parry`,
   `docs/SABER-RULES.md` 3.1): after a perfect block, or a creature's good
   parry, a fighter whose stance set has the parry stays in the ready move.

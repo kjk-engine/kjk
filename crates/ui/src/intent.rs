@@ -187,6 +187,12 @@ pub enum GameAction {
         who: u32,
         edit: BarEdit,
     },
+    /// A declared sim mod action input pressed from a bound UI control
+    /// (`on_press = "<sim_mod_id>:<input_id>"`).
+    ModInput {
+        mod_id: String,
+        input_id: String,
+    },
 }
 
 /// What a slot of the action bar can hold, as the setup screen names it to

@@ -100,6 +100,9 @@ pub trait Screen: Send + Sync {
     /// The pointer hovered cell `cell` of row `index` in a chain list without
     /// changing its chosen selection.
     fn hover_cell(&mut self, _list: &str, _index: usize, _cell: usize, _vm: &ViewModel) {}
+    /// A click on the minus arrow (`back`) or the plus arrow of the control
+    /// `tag`, whose state has arrows (`ControlState::arrows`).
+    fn arrow(&mut self, _tag: &str, _back: bool, _vm: &ViewModel, _out: &mut Vec<Intent>) {}
     /// A click, before the stack acts on it; true when the screen took it
     /// (a line that a click skips).
     fn clicked(&mut self, _vm: &ViewModel, _out: &mut Vec<Intent>) -> bool {
@@ -217,6 +220,10 @@ pub trait Screen: Send + Sync {
     fn window(&mut self, _window: (f32, f32), _vm: &ViewModel) {}
     /// Adjusts the layout once it is loaded (a box grown for its text).
     fn shape(&self, _gui: &mut Gui) {}
+    /// Like [`Self::shape`], with access to the active runtime UI tokens.
+    fn shape_with_tokens(&self, gui: &mut Gui, _tokens: &crate::tokens::UiTokens) {
+        self.shape(gui);
+    }
     /// True when the screen's view changed what `shape` makes (the action
     /// bar setup page's icon grid, laid out for the icons it shows). The
     /// stack then loads and shapes the layout again, and the screen's first
@@ -1191,7 +1198,7 @@ impl Stack {
             entries: Vec::new(),
             factory,
             clock: 0.0,
-            palette: Palette::K1,
+            palette: Palette::k1(),
             veil_world: false,
             presses: Vec::new(),
             later: Vec::new(),
@@ -1677,7 +1684,7 @@ impl Stack {
                             Some(Err(why)) => frame.refusals.push(format!("layout {why}")),
                             None => {}
                         }
-                        entry.screen.shape(&mut gui);
+                        entry.screen.shape_with_tokens(&mut gui, assets.tokens());
                         entry.dock = dock;
                         // The conversation is drawn outside the stack, and
                         // KOTOR 2 does not stretch its box either.
@@ -1951,6 +1958,7 @@ impl Stack {
             });
             assets.set_sizing(Sizing { pixel, ..stepped });
             let mut painter = brush.painter(assets, entry.source);
+            painter.bus = Some(&vm.bus);
             painter.pulse = pulse;
             entry.draw(vm, at + 1 == count, blink, &mut painter, &mut out);
             out.left = entry.dock == Some(Dock::Left);
@@ -2123,7 +2131,9 @@ fn read(control: &Control, state: &ControlState) -> bool {
 
 impl Entry {
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
-        self.screen.state(control, vm)
+        let mut state = self.screen.state(control, vm);
+        vm.bus.apply_bindings(control, &mut state);
+        state
     }
 
     /// Its layout as drawn and hit this frame: grown where its screen grows
@@ -2599,8 +2609,18 @@ impl Entry {
                         row: None,
                     });
                     self.sound_click(gui, out);
-                    self.activate(gui, vm, out);
-                    self.double_click(gui, vm, &tag, out);
+                    // A control with arrows: a click on one steps back or
+                    // on, anywhere else presses it.
+                    let part = control
+                        .filter(|control| self.state(control, vm).arrows)
+                        .map_or(0, |control| crate::paint::button_arrow_at(control, at[0]));
+                    if part == 0 {
+                        self.activate(gui, vm, out);
+                        self.double_click(gui, vm, &tag, out);
+                    } else {
+                        self.screen
+                            .arrow(&tag, part == crate::paint::ROW_MINUS, vm, out);
+                    }
                 }
             }
         }
@@ -3456,7 +3476,19 @@ impl Entry {
                     self.screen.row(&tag, row, vm, out);
                 }
             }
-            None => self.screen.press(&tag, vm, out),
+            None => {
+                if let Some(spec) = gui
+                    .find(&tag)
+                    .and_then(|control| control.own.on_press.as_deref())
+                    && let Some((mod_id, input_id)) = crate::bus::parse_mod_input(spec)
+                {
+                    out.push(Intent::Game(crate::intent::GameAction::ModInput {
+                        mod_id,
+                        input_id,
+                    }));
+                }
+                self.screen.press(&tag, vm, out);
+            }
         }
     }
 

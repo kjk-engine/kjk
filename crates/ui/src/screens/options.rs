@@ -20,7 +20,10 @@
 use fmt_odyssey::gui::Control;
 
 use crate::draw::{
-    CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, SmallFonts, TARGET_TOP, TextScale, Textures,
+    CORNER_NOTICES, ENEMY_RETICLE, ENEMY_RETICLE_STYLE, IMAGE_ASPECT, INTERACT_RETICLE,
+    INTERACT_RETICLE_STYLE, INTERACTION_STEPPING, LOCK_RETICLE_STYLE, MenuWidth, RETICLE_AWAY,
+    RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FIRST_PERSON, RETICLE_FORCE, RETICLE_GRENADE,
+    RETICLE_MELEE, SmallFonts, TARGET_TOP, TextScale, Textures,
 };
 use crate::feedback::{self, Choice};
 use crate::input::Key;
@@ -47,6 +50,16 @@ enum Role {
     /// A setting stepped through its choices (value, label): the button
     /// shows the chosen one's label and steps on.
     Cycle(&'static str, &'static [(&'static str, &'static str)]),
+    /// A setting stepped through its choices (value, label) in order, low
+    /// to high, with its default value: the button shows the chosen one's
+    /// label (the default's when the setting is none of them). Pressed, it
+    /// steps on, wrapping; Left and Right step it down and up, stopping at
+    /// the ends.
+    Dial(
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+    ),
     Open(&'static str),
     /// The same, labelled ours.
     OpenAs(&'static str, &'static str),
@@ -57,6 +70,9 @@ enum Role {
     Sandbox(&'static str),
     /// Shown, not usable yet.
     Greyed,
+    /// The role given, drawn grayed and not usable while the setting
+    /// named first is on (reading its default when unset).
+    Unless(&'static str, bool, &'static Role),
     Hidden,
     Back,
     /// The page's settings to their defaults (the launcher knows them).
@@ -97,9 +113,8 @@ enum LineKind {
     /// has KOTOR 2's minus and plus arrows at its ends, and a click on one
     /// steps back or on.
     Step(&'static str, Values, Arrows),
-    /// A row that opens another page. Only the probes' sample page has
-    /// one now (`SAMPLE`).
-    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
+    /// A row that opens another page (the Aim Assist Tuning page's Hip Fire
+    /// and Aim Down Sights rows).
     Open(&'static str),
 }
 
@@ -326,8 +341,8 @@ pub struct Page {
 
 use Help::{Ours, Told};
 use Role::{
-    Back, Cycle, Defaults, Greyed, Hidden, List, Open, OpenAs, Sandbox, Slider, Stepped, Text,
-    Toggle, ToggleAs,
+    Back, Cycle, Defaults, Dial, Greyed, Hidden, List, Open, OpenAs, Sandbox, Slider, Stepped,
+    Text, Toggle, ToggleAs, Unless,
 };
 
 /// The combat rules (`sim::combat::saber::SaberRules::name`), as the
@@ -494,10 +509,286 @@ const SAMPLES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The setting of the controller's ADS look speed: how fast the right
+/// stick turns the view with the gun raised to aim down its sights, as a
+/// share of the speed that matches the sights' zoom (`game::pad::PadFeel::ads`,
+/// 1 by default, `game::pad::ADS`).
+pub const ADS_SENSITIVITY: &str = "pad.ads_speed";
+
+/// The ADS look speeds the controller page offers (`ADS_SENSITIVITY`), 0% to
+/// 150% in steps of 1%, each a share of the speed that matches the sights'
+/// zoom (`game::pad::aimed_turn`): 100%, the default, crosses the screen as
+/// fast down the sights as from the hip.
+const ADS_SPEEDS: &[(&str, &str)] = &[
+    ("0", "ADS Look Speed: 0%"),
+    ("0.01", "ADS Look Speed: 1%"),
+    ("0.02", "ADS Look Speed: 2%"),
+    ("0.03", "ADS Look Speed: 3%"),
+    ("0.04", "ADS Look Speed: 4%"),
+    ("0.05", "ADS Look Speed: 5%"),
+    ("0.06", "ADS Look Speed: 6%"),
+    ("0.07", "ADS Look Speed: 7%"),
+    ("0.08", "ADS Look Speed: 8%"),
+    ("0.09", "ADS Look Speed: 9%"),
+    ("0.1", "ADS Look Speed: 10%"),
+    ("0.11", "ADS Look Speed: 11%"),
+    ("0.12", "ADS Look Speed: 12%"),
+    ("0.13", "ADS Look Speed: 13%"),
+    ("0.14", "ADS Look Speed: 14%"),
+    ("0.15", "ADS Look Speed: 15%"),
+    ("0.16", "ADS Look Speed: 16%"),
+    ("0.17", "ADS Look Speed: 17%"),
+    ("0.18", "ADS Look Speed: 18%"),
+    ("0.19", "ADS Look Speed: 19%"),
+    ("0.2", "ADS Look Speed: 20%"),
+    ("0.21", "ADS Look Speed: 21%"),
+    ("0.22", "ADS Look Speed: 22%"),
+    ("0.23", "ADS Look Speed: 23%"),
+    ("0.24", "ADS Look Speed: 24%"),
+    ("0.25", "ADS Look Speed: 25%"),
+    ("0.26", "ADS Look Speed: 26%"),
+    ("0.27", "ADS Look Speed: 27%"),
+    ("0.28", "ADS Look Speed: 28%"),
+    ("0.29", "ADS Look Speed: 29%"),
+    ("0.3", "ADS Look Speed: 30%"),
+    ("0.31", "ADS Look Speed: 31%"),
+    ("0.32", "ADS Look Speed: 32%"),
+    ("0.33", "ADS Look Speed: 33%"),
+    ("0.34", "ADS Look Speed: 34%"),
+    ("0.35", "ADS Look Speed: 35%"),
+    ("0.36", "ADS Look Speed: 36%"),
+    ("0.37", "ADS Look Speed: 37%"),
+    ("0.38", "ADS Look Speed: 38%"),
+    ("0.39", "ADS Look Speed: 39%"),
+    ("0.4", "ADS Look Speed: 40%"),
+    ("0.41", "ADS Look Speed: 41%"),
+    ("0.42", "ADS Look Speed: 42%"),
+    ("0.43", "ADS Look Speed: 43%"),
+    ("0.44", "ADS Look Speed: 44%"),
+    ("0.45", "ADS Look Speed: 45%"),
+    ("0.46", "ADS Look Speed: 46%"),
+    ("0.47", "ADS Look Speed: 47%"),
+    ("0.48", "ADS Look Speed: 48%"),
+    ("0.49", "ADS Look Speed: 49%"),
+    ("0.5", "ADS Look Speed: 50%"),
+    ("0.51", "ADS Look Speed: 51%"),
+    ("0.52", "ADS Look Speed: 52%"),
+    ("0.53", "ADS Look Speed: 53%"),
+    ("0.54", "ADS Look Speed: 54%"),
+    ("0.55", "ADS Look Speed: 55%"),
+    ("0.56", "ADS Look Speed: 56%"),
+    ("0.57", "ADS Look Speed: 57%"),
+    ("0.58", "ADS Look Speed: 58%"),
+    ("0.59", "ADS Look Speed: 59%"),
+    ("0.6", "ADS Look Speed: 60%"),
+    ("0.61", "ADS Look Speed: 61%"),
+    ("0.62", "ADS Look Speed: 62%"),
+    ("0.63", "ADS Look Speed: 63%"),
+    ("0.64", "ADS Look Speed: 64%"),
+    ("0.65", "ADS Look Speed: 65%"),
+    ("0.66", "ADS Look Speed: 66%"),
+    ("0.67", "ADS Look Speed: 67%"),
+    ("0.68", "ADS Look Speed: 68%"),
+    ("0.69", "ADS Look Speed: 69%"),
+    ("0.7", "ADS Look Speed: 70%"),
+    ("0.71", "ADS Look Speed: 71%"),
+    ("0.72", "ADS Look Speed: 72%"),
+    ("0.73", "ADS Look Speed: 73%"),
+    ("0.74", "ADS Look Speed: 74%"),
+    ("0.75", "ADS Look Speed: 75%"),
+    ("0.76", "ADS Look Speed: 76%"),
+    ("0.77", "ADS Look Speed: 77%"),
+    ("0.78", "ADS Look Speed: 78%"),
+    ("0.79", "ADS Look Speed: 79%"),
+    ("0.8", "ADS Look Speed: 80%"),
+    ("0.81", "ADS Look Speed: 81%"),
+    ("0.82", "ADS Look Speed: 82%"),
+    ("0.83", "ADS Look Speed: 83%"),
+    ("0.84", "ADS Look Speed: 84%"),
+    ("0.85", "ADS Look Speed: 85%"),
+    ("0.86", "ADS Look Speed: 86%"),
+    ("0.87", "ADS Look Speed: 87%"),
+    ("0.88", "ADS Look Speed: 88%"),
+    ("0.89", "ADS Look Speed: 89%"),
+    ("0.9", "ADS Look Speed: 90%"),
+    ("0.91", "ADS Look Speed: 91%"),
+    ("0.92", "ADS Look Speed: 92%"),
+    ("0.93", "ADS Look Speed: 93%"),
+    ("0.94", "ADS Look Speed: 94%"),
+    ("0.95", "ADS Look Speed: 95%"),
+    ("0.96", "ADS Look Speed: 96%"),
+    ("0.97", "ADS Look Speed: 97%"),
+    ("0.98", "ADS Look Speed: 98%"),
+    ("0.99", "ADS Look Speed: 99%"),
+    ("1", "ADS Look Speed: 100%"),
+    ("1.01", "ADS Look Speed: 101%"),
+    ("1.02", "ADS Look Speed: 102%"),
+    ("1.03", "ADS Look Speed: 103%"),
+    ("1.04", "ADS Look Speed: 104%"),
+    ("1.05", "ADS Look Speed: 105%"),
+    ("1.06", "ADS Look Speed: 106%"),
+    ("1.07", "ADS Look Speed: 107%"),
+    ("1.08", "ADS Look Speed: 108%"),
+    ("1.09", "ADS Look Speed: 109%"),
+    ("1.1", "ADS Look Speed: 110%"),
+    ("1.11", "ADS Look Speed: 111%"),
+    ("1.12", "ADS Look Speed: 112%"),
+    ("1.13", "ADS Look Speed: 113%"),
+    ("1.14", "ADS Look Speed: 114%"),
+    ("1.15", "ADS Look Speed: 115%"),
+    ("1.16", "ADS Look Speed: 116%"),
+    ("1.17", "ADS Look Speed: 117%"),
+    ("1.18", "ADS Look Speed: 118%"),
+    ("1.19", "ADS Look Speed: 119%"),
+    ("1.2", "ADS Look Speed: 120%"),
+    ("1.21", "ADS Look Speed: 121%"),
+    ("1.22", "ADS Look Speed: 122%"),
+    ("1.23", "ADS Look Speed: 123%"),
+    ("1.24", "ADS Look Speed: 124%"),
+    ("1.25", "ADS Look Speed: 125%"),
+    ("1.26", "ADS Look Speed: 126%"),
+    ("1.27", "ADS Look Speed: 127%"),
+    ("1.28", "ADS Look Speed: 128%"),
+    ("1.29", "ADS Look Speed: 129%"),
+    ("1.3", "ADS Look Speed: 130%"),
+    ("1.31", "ADS Look Speed: 131%"),
+    ("1.32", "ADS Look Speed: 132%"),
+    ("1.33", "ADS Look Speed: 133%"),
+    ("1.34", "ADS Look Speed: 134%"),
+    ("1.35", "ADS Look Speed: 135%"),
+    ("1.36", "ADS Look Speed: 136%"),
+    ("1.37", "ADS Look Speed: 137%"),
+    ("1.38", "ADS Look Speed: 138%"),
+    ("1.39", "ADS Look Speed: 139%"),
+    ("1.4", "ADS Look Speed: 140%"),
+    ("1.41", "ADS Look Speed: 141%"),
+    ("1.42", "ADS Look Speed: 142%"),
+    ("1.43", "ADS Look Speed: 143%"),
+    ("1.44", "ADS Look Speed: 144%"),
+    ("1.45", "ADS Look Speed: 145%"),
+    ("1.46", "ADS Look Speed: 146%"),
+    ("1.47", "ADS Look Speed: 147%"),
+    ("1.48", "ADS Look Speed: 148%"),
+    ("1.49", "ADS Look Speed: 149%"),
+    ("1.5", "ADS Look Speed: 150%"),
+];
+
+/// The setting of the controller's look curve (`game::pad::LookCurve`):
+/// `linear`, `nonlinear` (the default) or `exponential`.
+pub const LOOK_CURVE: &str = "pad.curve";
+
+/// The look curves the controller page offers (`LOOK_CURVE`).
+const LOOK_CURVES: &[(&str, &str)] = &[
+    ("nonlinear", strings::LOOK_CURVE_NONLINEAR),
+    ("linear", strings::LOOK_CURVE_LINEAR),
+    ("exponential", strings::LOOK_CURVE_EXPONENTIAL),
+];
+
+/// The stick dead zones offered (a share of the stick's travel round its
+/// middle), 0% to 100% in steps of 1% (at 100% the stick does not move). 13%, the default, is Battlefield
+/// 2042's default centre dead zone (13 on its 0 to 99 slider).
 const DEAD_ZONES: &[(&str, &str)] = &[
-    ("0.10", strings::DEAD_ZONE_SMALL),
-    ("0.15", strings::DEAD_ZONE_MEDIUM),
-    ("0.25", strings::DEAD_ZONE_LARGE),
+    ("0", "Stick Dead Zone: 0%"),
+    ("0.01", "Stick Dead Zone: 1%"),
+    ("0.02", "Stick Dead Zone: 2%"),
+    ("0.03", "Stick Dead Zone: 3%"),
+    ("0.04", "Stick Dead Zone: 4%"),
+    ("0.05", "Stick Dead Zone: 5%"),
+    ("0.06", "Stick Dead Zone: 6%"),
+    ("0.07", "Stick Dead Zone: 7%"),
+    ("0.08", "Stick Dead Zone: 8%"),
+    ("0.09", "Stick Dead Zone: 9%"),
+    ("0.1", "Stick Dead Zone: 10%"),
+    ("0.11", "Stick Dead Zone: 11%"),
+    ("0.12", "Stick Dead Zone: 12%"),
+    ("0.13", "Stick Dead Zone: 13%"),
+    ("0.14", "Stick Dead Zone: 14%"),
+    ("0.15", "Stick Dead Zone: 15%"),
+    ("0.16", "Stick Dead Zone: 16%"),
+    ("0.17", "Stick Dead Zone: 17%"),
+    ("0.18", "Stick Dead Zone: 18%"),
+    ("0.19", "Stick Dead Zone: 19%"),
+    ("0.2", "Stick Dead Zone: 20%"),
+    ("0.21", "Stick Dead Zone: 21%"),
+    ("0.22", "Stick Dead Zone: 22%"),
+    ("0.23", "Stick Dead Zone: 23%"),
+    ("0.24", "Stick Dead Zone: 24%"),
+    ("0.25", "Stick Dead Zone: 25%"),
+    ("0.26", "Stick Dead Zone: 26%"),
+    ("0.27", "Stick Dead Zone: 27%"),
+    ("0.28", "Stick Dead Zone: 28%"),
+    ("0.29", "Stick Dead Zone: 29%"),
+    ("0.3", "Stick Dead Zone: 30%"),
+    ("0.31", "Stick Dead Zone: 31%"),
+    ("0.32", "Stick Dead Zone: 32%"),
+    ("0.33", "Stick Dead Zone: 33%"),
+    ("0.34", "Stick Dead Zone: 34%"),
+    ("0.35", "Stick Dead Zone: 35%"),
+    ("0.36", "Stick Dead Zone: 36%"),
+    ("0.37", "Stick Dead Zone: 37%"),
+    ("0.38", "Stick Dead Zone: 38%"),
+    ("0.39", "Stick Dead Zone: 39%"),
+    ("0.4", "Stick Dead Zone: 40%"),
+    ("0.41", "Stick Dead Zone: 41%"),
+    ("0.42", "Stick Dead Zone: 42%"),
+    ("0.43", "Stick Dead Zone: 43%"),
+    ("0.44", "Stick Dead Zone: 44%"),
+    ("0.45", "Stick Dead Zone: 45%"),
+    ("0.46", "Stick Dead Zone: 46%"),
+    ("0.47", "Stick Dead Zone: 47%"),
+    ("0.48", "Stick Dead Zone: 48%"),
+    ("0.49", "Stick Dead Zone: 49%"),
+    ("0.5", "Stick Dead Zone: 50%"),
+    ("0.51", "Stick Dead Zone: 51%"),
+    ("0.52", "Stick Dead Zone: 52%"),
+    ("0.53", "Stick Dead Zone: 53%"),
+    ("0.54", "Stick Dead Zone: 54%"),
+    ("0.55", "Stick Dead Zone: 55%"),
+    ("0.56", "Stick Dead Zone: 56%"),
+    ("0.57", "Stick Dead Zone: 57%"),
+    ("0.58", "Stick Dead Zone: 58%"),
+    ("0.59", "Stick Dead Zone: 59%"),
+    ("0.6", "Stick Dead Zone: 60%"),
+    ("0.61", "Stick Dead Zone: 61%"),
+    ("0.62", "Stick Dead Zone: 62%"),
+    ("0.63", "Stick Dead Zone: 63%"),
+    ("0.64", "Stick Dead Zone: 64%"),
+    ("0.65", "Stick Dead Zone: 65%"),
+    ("0.66", "Stick Dead Zone: 66%"),
+    ("0.67", "Stick Dead Zone: 67%"),
+    ("0.68", "Stick Dead Zone: 68%"),
+    ("0.69", "Stick Dead Zone: 69%"),
+    ("0.7", "Stick Dead Zone: 70%"),
+    ("0.71", "Stick Dead Zone: 71%"),
+    ("0.72", "Stick Dead Zone: 72%"),
+    ("0.73", "Stick Dead Zone: 73%"),
+    ("0.74", "Stick Dead Zone: 74%"),
+    ("0.75", "Stick Dead Zone: 75%"),
+    ("0.76", "Stick Dead Zone: 76%"),
+    ("0.77", "Stick Dead Zone: 77%"),
+    ("0.78", "Stick Dead Zone: 78%"),
+    ("0.79", "Stick Dead Zone: 79%"),
+    ("0.8", "Stick Dead Zone: 80%"),
+    ("0.81", "Stick Dead Zone: 81%"),
+    ("0.82", "Stick Dead Zone: 82%"),
+    ("0.83", "Stick Dead Zone: 83%"),
+    ("0.84", "Stick Dead Zone: 84%"),
+    ("0.85", "Stick Dead Zone: 85%"),
+    ("0.86", "Stick Dead Zone: 86%"),
+    ("0.87", "Stick Dead Zone: 87%"),
+    ("0.88", "Stick Dead Zone: 88%"),
+    ("0.89", "Stick Dead Zone: 89%"),
+    ("0.9", "Stick Dead Zone: 90%"),
+    ("0.91", "Stick Dead Zone: 91%"),
+    ("0.92", "Stick Dead Zone: 92%"),
+    ("0.93", "Stick Dead Zone: 93%"),
+    ("0.94", "Stick Dead Zone: 94%"),
+    ("0.95", "Stick Dead Zone: 95%"),
+    ("0.96", "Stick Dead Zone: 96%"),
+    ("0.97", "Stick Dead Zone: 97%"),
+    ("0.98", "Stick Dead Zone: 98%"),
+    ("0.99", "Stick Dead Zone: 99%"),
+    ("1", "Stick Dead Zone: 100%"),
 ];
 
 /// The camera's presets (`camera_tune`): the four sliders at once.
@@ -549,15 +840,67 @@ const ON_OFF: &[(&str, &str)] = &[
     ("false", strings::BODY_FADE_OFF),
 ];
 
-/// Where the camera goes while a gun is in hand: a preset's framing, or
-/// the camera's own.
-const GUN_CAMERAS: &[(&str, &str)] = &[
-    ("shoulder", strings::GUN_CAMERA_SHOULDER),
-    ("close", strings::GUN_CAMERA_CLOSE),
-    ("kotor", strings::GUN_CAMERA_KOTOR),
-    ("ja", strings::GUN_CAMERA_JA),
-    ("same", strings::GUN_CAMERA_SAME),
-    ("custom", strings::GUN_CAMERA_CUSTOM),
+/// Whether the camera glides between the default, melee and guns cameras
+/// (`camera_tune::GLIDE`).
+const CAMERA_GLIDE: &[(&str, &str)] = &[
+    ("true", strings::CAMERA_GLIDE_ON),
+    ("false", strings::CAMERA_GLIDE_OFF),
+];
+
+/// Whether the camera sways after a turn (`camera_tune::SWAY`), off while
+/// unset.
+const CAMERA_SWAY: &[(&str, &str)] = &[
+    ("false", strings::CAMERA_SWAY_OFF),
+    ("true", strings::CAMERA_SWAY_ON),
+];
+
+/// Whether the character always faces where the camera looks with its
+/// weapons put away (`camera_tune::FACE_FORWARD`), or stands still while
+/// the camera turns around it until it moves.
+const FACE_FORWARD: &str = "camera.face_forward";
+const FACE_FORWARD_CHOICES: &[(&str, &str)] = &[
+    ("false", strings::FACE_FORWARD_OFF),
+    ("true", strings::FACE_FORWARD_ON),
+];
+
+/// Whether the melee or guns camera uses the default camera's settings.
+const USE_DEFAULT: &[(&str, &str)] = &[
+    ("true", strings::USE_DEFAULT_CAMERA_ON),
+    ("false", strings::USE_DEFAULT_CAMERA_OFF),
+];
+const USE_DEFAULT_OFF: &[(&str, &str)] = &[
+    ("false", strings::USE_DEFAULT_CAMERA_OFF),
+    ("true", strings::USE_DEFAULT_CAMERA_ON),
+];
+
+/// The settings that make the melee and guns cameras use the default
+/// camera's (`camera_tune::MELEE_SAME`, `camera_tune::GUN_SAME`).
+const MELEE_SAME: &str = "camera.melee.same";
+const GUN_SAME: &str = "camera.gun.same";
+
+/// The four sliders and their labels on a camera page.
+const CAMERA_SLIDER_TAGS: &[&str] = &[
+    "LBL_MUSIC",
+    "SLI_MUSIC",
+    "LBL_VO",
+    "SLI_VO",
+    "LBL_FX",
+    "SLI_FX",
+    "LBL_MOVIE",
+    "SLI_MOVIE",
+];
+
+/// The camera page's buttons, stacked where its layout's sliders were.
+const CAMERA_BUTTONS: &[&str] = &[
+    "BTN_DEFAULTCAM",
+    "BTN_MELEE",
+    "BTN_GUN",
+    "BTN_RETICLE",
+    "BTN_GLIDE",
+    "BTN_FOLLOW",
+    "BTN_SWAY",
+    "BTN_FADE",
+    "BTN_VIGNETTE",
 ];
 
 /// How wide the menus are drawn (`MenuWidth`).
@@ -565,6 +908,30 @@ const MENU_WIDTHS: &[(&str, &str)] = &[
     ("fill", strings::MENU_WIDTH_FILL),
     ("16x9", strings::MENU_WIDTH_16X9),
     ("4x3", strings::MENU_WIDTH_4X3),
+];
+
+/// How the reticle on the enemy locked onto is drawn
+/// (`draw::LOCK_RETICLE_STYLE`): Dot while unset.
+const LOCK_RETICLE_STYLES: &[(&str, &str)] = &[
+    ("vanilla", strings::ENEMY_RETICLE_VANILLA),
+    ("glow", strings::ENEMY_RETICLE_GLOW),
+    ("dot", strings::ENEMY_RETICLE_DOT),
+];
+
+/// How the interaction reticle round a target that is not hostile is drawn
+/// (`draw::INTERACT_RETICLE_STYLE`). An unset setting shows the first.
+const INTERACT_RETICLE_STYLES: &[(&str, &str)] = &[
+    ("vanilla", strings::INTERACT_RETICLE_VANILLA),
+    ("glow", strings::INTERACT_RETICLE_GLOW),
+    ("dot", strings::INTERACT_RETICLE_DOT),
+];
+
+/// How the interaction reticle round a hostile target is drawn
+/// (`draw::ENEMY_RETICLE_STYLE`). An unset setting shows the first.
+const ENEMY_RETICLE_STYLES: &[(&str, &str)] = &[
+    ("vanilla", strings::ENEMY_RETICLE_VANILLA),
+    ("glow", strings::ENEMY_RETICLE_GLOW),
+    ("dot", strings::ENEMY_RETICLE_DOT),
 ];
 
 /// Which of each font's sheets the text is read from (`SmallFonts`).
@@ -592,33 +959,198 @@ enum Reshape {
     Under(&'static str, &'static str),
     /// A control drawn as another is.
     Like(&'static str, &'static str),
+    /// Controls moved together so the first starts where another does.
+    Raise(&'static [&'static str], &'static str),
+    /// Controls moved down by one control's height (`like`) and the gap.
+    Lower(&'static [&'static str], &'static str),
+    /// Controls made as tall as another (`like`).
+    Tall(&'static [&'static str], &'static str),
+    /// A control made shorter by another's height (`like`) and the gap.
+    Shorter(&'static str, &'static str),
+    /// Every focus link cleared: the focus moves to the nearest control in
+    /// the direction pressed.
+    Unlinked,
     /// A copy of a control, one button's pitch below it (`copy_below`).
     Below(&'static str, &'static str),
 }
 
-/// Each page's changes to its layout: the camera page's three buttons under
-/// its sliders, inside their box; the guns' page's preset there too, so it
-/// reads as the guns' own; the gameplay page's ways to the camera page and
-/// to the sabers' page framed buttons, as Mouse Settings is, not check boxes.
-const RESHAPED: [(&str, Reshape); 5] = [
+/// Each page's changes to its layout. The camera page has nine buttons
+/// where its layout's sliders stand (the sliders are hidden). The default
+/// camera's page has the "Always Face Forward" button above its sliders
+/// and its preset under them. The melee and guns cameras' pages have the
+/// "Use Default Camera Settings" button above their sliders and their
+/// preset under them. The gameplay page's ways to the camera page and to
+/// the sabers' page are framed buttons, as Mouse Settings is, not check
+/// boxes. Its Invert camera box is hidden (the Mouse Settings page has it),
+/// and its Controller Settings button stands outside the box, under Mouse
+/// Settings.
+const RESHAPED: [(&str, Reshape); 40] = [
     ("options", Reshape::Below("BTN_SOUND", INTERFACE_BUTTON)),
     (
         "options_camera",
-        Reshape::Stack(
-            ("BTN_ADVANCED", "SLI_MOVIE"),
-            &["BTN_GUN", "BTN_FOLLOW", "BTN_FADE"],
-        ),
+        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), CAMERA_BUTTONS),
+    ),
+    (
+        "options_camera",
+        Reshape::Raise(CAMERA_BUTTONS, "LBL_MUSIC"),
+    ),
+    ("options_camera", Reshape::Unlinked),
+    (
+        "options_camera_default",
+        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), &["BTN_SAME"]),
+    ),
+    (
+        "options_camera_default",
+        Reshape::Raise(&["BTN_SAME"], "LBL_MUSIC"),
+    ),
+    (
+        "options_camera_default",
+        Reshape::Lower(CAMERA_SLIDER_TAGS, "BTN_ADVANCED"),
+    ),
+    (
+        "options_camera_default",
+        Reshape::Under("BTN_ADVANCED", "SLI_MOVIE"),
+    ),
+    ("options_camera_default", Reshape::Unlinked),
+    (
+        "options_camera_melee",
+        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), &["BTN_SAME"]),
+    ),
+    (
+        "options_camera_melee",
+        Reshape::Raise(&["BTN_SAME"], "LBL_MUSIC"),
+    ),
+    (
+        "options_camera_melee",
+        Reshape::Lower(CAMERA_SLIDER_TAGS, "BTN_ADVANCED"),
+    ),
+    (
+        "options_camera_melee",
+        Reshape::Under("BTN_ADVANCED", "SLI_MOVIE"),
+    ),
+    ("options_camera_melee", Reshape::Unlinked),
+    (
+        "options_camera_guns",
+        Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), &["BTN_SAME"]),
+    ),
+    (
+        "options_camera_guns",
+        Reshape::Raise(&["BTN_SAME"], "LBL_MUSIC"),
+    ),
+    (
+        "options_camera_guns",
+        Reshape::Lower(CAMERA_SLIDER_TAGS, "BTN_ADVANCED"),
     ),
     (
         "options_camera_guns",
         Reshape::Under("BTN_ADVANCED", "SLI_MOVIE"),
     ),
+    ("options_camera_guns", Reshape::Unlinked),
     (
         "options_gameplay",
         Reshape::Like("CB_REVERSE_INGAME", "BTN_MOUSE"),
     ),
     ("options_gameplay", Reshape::Like("CB_REVERSE", "BTN_MOUSE")),
+    // The rows under the hidden Invert camera move up into its place, and
+    // all of them into the Controller button's.
+    (
+        "options_gameplay",
+        Reshape::Raise(GAMEPLAY_UNDER_INVERT, "CB_INVERTCAM"),
+    ),
+    (
+        "options_gameplay",
+        Reshape::Raise(GAMEPLAY_ROWS, "BTN_DIFFICULTY"),
+    ),
+    // The box gives up a button's room, and Controller Settings stands
+    // between Mouse Settings and Key Mapping, framed as they are.
+    (
+        "options_gameplay",
+        Reshape::Shorter("LBL_BAR4", "BTN_MOUSE"),
+    ),
+    (
+        "options_gameplay",
+        Reshape::Like("BTN_DIFFICULTY", "BTN_MOUSE"),
+    ),
+    (
+        "options_gameplay",
+        Reshape::Tall(&["BTN_DIFFICULTY"], "BTN_MOUSE"),
+    ),
+    // Controller Settings takes Mouse Settings' place, as wide as it, and
+    // Mouse Settings moves up under the box: the three keep the layout's own
+    // pitch, and Key Mapping stays where it was.
+    (
+        "options_gameplay",
+        Reshape::Under("BTN_DIFFICULTY", "BTN_MOUSE"),
+    ),
+    (
+        "options_gameplay",
+        Reshape::Raise(&["BTN_DIFFICULTY"], "BTN_MOUSE"),
+    ),
+    ("options_gameplay", Reshape::Under("BTN_MOUSE", "LBL_BAR4")),
+    ("options_gameplay", Reshape::Unlinked),
+    // The layout's focus links still lead to the unused box's old place:
+    // the focus moves to the nearest control instead, so Down from Invert
+    // look reaches Close and Default.
+    ("options_mouse", Reshape::Unlinked),
+    (
+        "options_controller",
+        Reshape::Lower(CONTROLLER_BOXES, "BTN_RESOLUTION"),
+    ),
+    (
+        "options_controller",
+        Reshape::Stack(("BTN_RESOLUTION", "SLI_GAMMA"), &["BTN_ADS"]),
+    ),
+    (
+        "options_controller",
+        Reshape::Tall(CONTROLLER_BOXES, "BTN_RESOLUTION"),
+    ),
+    (
+        "options_controller",
+        Reshape::Under("CB_GRASS", "CB_SHADOWS"),
+    ),
+    (
+        "options_controller",
+        Reshape::Under("CB_FORCESPEED", "CB_GRASS"),
+    ),
+    (
+        "options_controller",
+        Reshape::Stack(("CB_FORCESPEED", "CB_FORCESPEED"), CONTROLLER_CROUCH),
+    ),
+    (
+        "options_controller",
+        Reshape::Shorter("LBL_BAR4", "BTN_RESOLUTION"),
+    ),
+    (
+        "options_controller",
+        Reshape::Stack(("BTN_RESOLUTION", "LBL_BAR4"), &["BTN_CURVE"]),
+    ),
+    ("options_controller", Reshape::Unlinked),
 ];
+
+/// The gameplay page's rows under its hidden Invert camera box.
+const GAMEPLAY_UNDER_INVERT: &[&str] = &[
+    "CB_AUTOSAVE",
+    "CB_REVERSE_INGAME",
+    "CB_REVERSE",
+    "CB_DISABLEMOVE",
+];
+/// The gameplay page's rows left in its box, from the top.
+const GAMEPLAY_ROWS: &[&str] = &[
+    "CB_LEVELUP",
+    "CB_AUTOSAVE",
+    "CB_REVERSE_INGAME",
+    "CB_REVERSE",
+    "CB_DISABLEMOVE",
+];
+
+/// The controller page's check boxes, moved down under the ADS Look Speed
+/// button added under Look Speed. The Look Curve button is added under
+/// them.
+const CONTROLLER_BOXES: &[&str] = &["CB_SHADOWS", "CB_GRASS", "CB_FORCESPEED"];
+/// The controller page's own check box, "Toggle crouch", a copy of the
+/// layout's under Aim Assist.
+const CONTROLLER_CROUCH: &[&str] = &["CB_CROUCH"];
+
 /// The main options page's button to the Interface page, which kjk adds
 /// under Sound, during play as well (`options_in_game`).
 pub const INTERFACE_BUTTON: &str = "BTN_INTERFACE";
@@ -626,7 +1158,7 @@ pub const INTERFACE_BUTTON: &str = "BTN_INTERFACE";
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
-const PAGES: [Spec; 10] = [
+const PAGES: [Spec; 17] = [
     Spec {
         name: "options",
         layout: "optionsmain",
@@ -649,10 +1181,8 @@ const PAGES: [Spec; 10] = [
         name: "options_gameplay",
         layout: "optgameplay",
         roles: &[
-            (
-                "CB_INVERTCAM",
-                ToggleAs("camera.invert", strings::INVERT_CAMERA),
-            ),
+            // The mouse's Invert look is on the Mouse Settings page.
+            ("CB_INVERTCAM", Hidden),
             ("CB_LEVELUP", Greyed),
             ("CB_AUTOSAVE", Toggle("game.autosave")),
             // KOTOR 2's reverse box, unused: the sabers' page.
@@ -666,7 +1196,7 @@ const PAGES: [Spec; 10] = [
             ),
             (
                 "BTN_DIFFICULTY",
-                OpenAs("options_controller", strings::CONTROLLER),
+                OpenAs("options_controller", strings::CONTROLLER_SETTINGS),
             ),
             ("BTN_DIFFLEFT", Hidden),
             ("BTN_DIFFRIGHT", Hidden),
@@ -675,9 +1205,8 @@ const PAGES: [Spec; 10] = [
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
-        first: "CB_INVERTCAM",
+        first: "CB_AUTOSAVE",
         help: &[
-            ("CB_INVERTCAM", Ours(strings::INVERT_CAMERA_HELP)),
             ("CB_AUTOSAVE", Ours(strings::AUTOSAVE_HELP)),
             ("CB_DISABLEMOVE", Ours(strings::COLLISION_HELP)),
             ("CB_LEVELUP", Told(42266)),
@@ -693,14 +1222,23 @@ const PAGES: [Spec; 10] = [
         layout: "optmouse",
         roles: &[
             ("SLI_MOUSESEN", Slider("mouse.sensitivity")),
-            // The attacks are bindings of their own (the key mapping).
-            ("CB_REVBUTTONS", Hidden),
+            // The layout's reverse buttons box, unused (the attacks are
+            // bindings of their own): the mouse's Invert look.
+            (
+                "CB_REVBUTTONS",
+                ToggleAs("camera.invert", strings::INVERT_LOOK),
+            ),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
         first: "SLI_MOUSESEN",
-        help: &[("SLI_MOUSESEN", Told(48721))],
+        help: &[
+            ("SLI_MOUSESEN", Told(48721)),
+            ("CB_REVBUTTONS", Ours(strings::INVERT_CAMERA_HELP)),
+        ],
     },
+    // On the graphics page's layout, with ADS Look Speed added under
+    // Look Speed and the check boxes moved down (`RESHAPED`).
     Spec {
         name: "options_controller",
         layout: "optgraphics",
@@ -708,21 +1246,73 @@ const PAGES: [Spec; 10] = [
             ("LBL_TITLE", Text(strings::CONTROLLER_OPTIONS)),
             ("SLI_GAMMA", Slider("pad.sensitivity")),
             ("LBL_GAMMA", Text(strings::LOOK_SPEED)),
-            ("BTN_RESOLUTION", Cycle("pad.deadzone", DEAD_ZONES)),
+            ("BTN_ADS", Dial(ADS_SENSITIVITY, ADS_SPEEDS, "1")),
+            ("BTN_RESOLUTION", Dial("pad.deadzone", DEAD_ZONES, "0.13")),
+            ("BTN_CURVE", Cycle(LOOK_CURVE, LOOK_CURVES)),
             ("CB_SHADOWS", ToggleAs("pad.invert", strings::INVERT_LOOK)),
             ("CB_GRASS", ToggleAs("pad.rumble", strings::VIBRATION)),
-            ("CB_FORCESPEED", Hidden),
-            ("BTN_ADVANCED", Hidden),
+            ("CB_FORCESPEED", ToggleAs(AIM_ASSIST, strings::AIM_ASSIST)),
+            ("CB_CROUCH", ToggleAs(CROUCH_TOGGLE, strings::TOGGLE_CROUCH)),
+            (
+                "BTN_ADVANCED",
+                OpenAs("options_aim_assist", strings::AIM_ASSIST_TUNING),
+            ),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
         first: "SLI_GAMMA",
         help: &[
             ("SLI_GAMMA", Ours(strings::LOOK_SPEED_HELP)),
+            ("BTN_ADS", Ours(strings::ADS_LOOK_SPEED_HELP)),
             ("BTN_RESOLUTION", Ours(strings::DEAD_ZONE_HELP)),
+            ("BTN_CURVE", Ours(strings::LOOK_CURVE_HELP)),
             ("CB_SHADOWS", Told(42453)),
             ("CB_GRASS", Told(42290)),
+            ("CB_FORCESPEED", Ours(strings::AIM_ASSIST_HELP)),
+            ("CB_CROUCH", Ours(strings::TOGGLE_CROUCH_HELP)),
+            ("BTN_ADVANCED", Ours(strings::AIM_ASSIST_TUNING_HELP)),
         ],
+    },
+    // Ours, a list on the feedback page's layout, opened from the
+    // controller's page: aim assist's tuning, for testing it in play
+    // (`AIM_ASSIST_TUNING`).
+    Spec {
+        name: "options_aim_assist",
+        layout: "optfeedback",
+        roles: &[
+            ("LBL_TITLE", Text(strings::AIM_ASSIST_TUNING)),
+            ("LB_OPTIONS", List(&AIM_ASSIST_TUNING)),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "LB_OPTIONS",
+        help: &[],
+    },
+    // Ours, lists on the feedback page's layout as well, opened from the
+    // Aim Assist Tuning page: each tier's tuning (`AIM_HIP`, `AIM_ADS`).
+    Spec {
+        name: "options_aim_hip",
+        layout: "optfeedback",
+        roles: &[
+            ("LBL_TITLE", Text(strings::AIM_HIP_PAGE)),
+            ("LB_OPTIONS", List(&AIM_HIP)),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "LB_OPTIONS",
+        help: &[],
+    },
+    Spec {
+        name: "options_aim_ads",
+        layout: "optfeedback",
+        roles: &[
+            ("LBL_TITLE", Text(strings::AIM_ADS_PAGE)),
+            ("LB_OPTIONS", List(&AIM_ADS)),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "LB_OPTIONS",
+        help: &[],
     },
     // Ours, a list on the feedback page's layout: how the menus are drawn,
     // and kjk's own changes to KOTOR 2's interface (`INTERFACE`).
@@ -732,6 +1322,35 @@ const PAGES: [Spec; 10] = [
         roles: &[
             ("LBL_TITLE", Text(strings::INTERFACE)),
             ("LB_OPTIONS", List(&INTERFACE)),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "LB_OPTIONS",
+        help: &[],
+    },
+    // Ours, a list on the feedback page's layout as well, opened from the
+    // camera page: the effects drawn over the screen as the player's health
+    // changes (`HEALTH_FX`).
+    Spec {
+        name: "options_health_fx",
+        layout: "optfeedback",
+        roles: &[
+            ("LBL_TITLE", Text(strings::HEALTH_EFFECTS)),
+            ("LB_OPTIONS", List(&HEALTH_FX)),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "LB_OPTIONS",
+        help: &[],
+    },
+    // Ours, a list on the feedback page's layout as well, opened from the
+    // camera page: which reticles show (`RETICLES`).
+    Spec {
+        name: "options_reticle",
+        layout: "optfeedback",
+        roles: &[
+            ("LBL_TITLE", Text(strings::RETICLE)),
+            ("LB_OPTIONS", List(&RETICLES)),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
@@ -772,13 +1391,71 @@ const PAGES: [Spec; 10] = [
             ("SLI_MOVIE", Told(47921)),
         ],
     },
-    // Ours, on the sound page's layout: the camera's four sliders, its
-    // preset, how closely it follows and whether the body fades near it.
+    // Ours, on the sound page's layout: the ways to the default, melee and
+    // guns cameras' pages, how closely the camera follows, whether it sways
+    // after a turn, whether the body
+    // fades near it, the way to the Reticle Settings page, and the way to
+    // the Health Screen Effects page. The layout's sliders are hidden
+    // here.
     Spec {
         name: "options_camera",
         layout: "optsound",
         roles: &[
             ("LBL_TITLE", Text(strings::CAMERA_OPTIONS)),
+            ("LBL_MUSIC", Hidden),
+            ("SLI_MUSIC", Hidden),
+            ("LBL_VO", Hidden),
+            ("SLI_VO", Hidden),
+            ("LBL_FX", Hidden),
+            ("SLI_FX", Hidden),
+            ("LBL_MOVIE", Hidden),
+            ("SLI_MOVIE", Hidden),
+            ("BTN_ADVANCED", Hidden),
+            (
+                "BTN_DEFAULTCAM",
+                OpenAs("options_camera_default", strings::DEFAULT_CAMERA),
+            ),
+            (
+                "BTN_MELEE",
+                OpenAs("options_camera_melee", strings::MELEE_CAMERA),
+            ),
+            (
+                "BTN_GUN",
+                OpenAs("options_camera_guns", strings::GUN_CAMERA),
+            ),
+            ("BTN_GLIDE", Cycle("camera.glide", CAMERA_GLIDE)),
+            ("BTN_FOLLOW", Cycle("camera.tracking", CAMERA_FOLLOW)),
+            ("BTN_SWAY", Cycle("camera.sway", CAMERA_SWAY)),
+            ("BTN_FADE", Cycle("camera.body_fade", ON_OFF)),
+            ("BTN_RETICLE", OpenAs("options_reticle", strings::RETICLE)),
+            (
+                "BTN_VIGNETTE",
+                OpenAs("options_health_fx", strings::HEALTH_EFFECTS),
+            ),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "BTN_DEFAULTCAM",
+        help: &[
+            ("BTN_DEFAULTCAM", Ours(strings::DEFAULT_CAMERA_HELP)),
+            ("BTN_MELEE", Ours(strings::MELEE_CAMERA_HELP)),
+            ("BTN_GUN", Ours(strings::GUN_CAMERA_HELP)),
+            ("BTN_GLIDE", Ours(strings::CAMERA_GLIDE_HELP)),
+            ("BTN_FOLLOW", Ours(strings::CAMERA_FOLLOW_HELP)),
+            ("BTN_SWAY", Ours(strings::CAMERA_SWAY_HELP)),
+            ("BTN_FADE", Ours(strings::BODY_FADE_HELP)),
+            ("BTN_RETICLE", Ours(strings::RETICLE_HELP)),
+            ("BTN_VIGNETTE", Ours(strings::HEALTH_EFFECTS_HELP)),
+        ],
+    },
+    // Ours, the same layout: the default camera, while the weapons are
+    // put away, with its four sliders and its preset.
+    Spec {
+        name: "options_camera_default",
+        layout: "optsound",
+        roles: &[
+            ("LBL_TITLE", Text(strings::DEFAULT_CAMERA_OPTIONS)),
+            ("BTN_SAME", Cycle(FACE_FORWARD, FACE_FORWARD_CHOICES)),
             ("LBL_MUSIC", Text(strings::CAMERA_DISTANCE)),
             ("SLI_MUSIC", Slider("camera.range")),
             ("LBL_VO", Text(strings::CAMERA_HEIGHT)),
@@ -787,53 +1464,134 @@ const PAGES: [Spec; 10] = [
             ("SLI_FX", Slider("camera.shoulder")),
             ("LBL_MOVIE", Text(strings::CAMERA_FOV)),
             ("SLI_MOVIE", Slider("camera.fov")),
-            ("BTN_FOLLOW", Cycle("camera.tracking", CAMERA_FOLLOW)),
-            ("BTN_FADE", Cycle("camera.body_fade", ON_OFF)),
-            (
-                "BTN_GUN",
-                OpenAs("options_camera_guns", strings::GUN_CAMERA),
-            ),
             ("BTN_ADVANCED", Cycle("camera.preset", CAMERA_PRESETS)),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
-        first: "SLI_MUSIC",
+        first: "BTN_SAME",
         help: &[
+            ("BTN_SAME", Ours(strings::FACE_FORWARD_HELP)),
             ("SLI_MUSIC", Ours(strings::CAMERA_DISTANCE_HELP)),
             ("SLI_VO", Ours(strings::CAMERA_HEIGHT_HELP)),
             ("SLI_FX", Ours(strings::CAMERA_SHOULDER_HELP)),
             ("SLI_MOVIE", Ours(strings::CAMERA_FOV_HELP)),
-            ("BTN_GUN", Ours(strings::GUN_CAMERA_HELP)),
-            ("BTN_FOLLOW", Ours(strings::CAMERA_FOLLOW_HELP)),
-            ("BTN_FADE", Ours(strings::BODY_FADE_HELP)),
             ("BTN_ADVANCED", Ours(strings::CAMERA_PRESET_HELP)),
         ],
     },
-    // Ours, the same layout: the guns' camera, while one is readied.
+    // Ours, the same layout: the melee camera, while a lightsaber, a
+    // vibroblade, a stun baton or the fists are readied. Its sliders and
+    // preset are grayed while it uses the default camera's settings.
+    Spec {
+        name: "options_camera_melee",
+        layout: "optsound",
+        roles: &[
+            ("LBL_TITLE", Text(strings::MELEE_CAMERA_OPTIONS)),
+            ("BTN_SAME", Cycle(MELEE_SAME, USE_DEFAULT)),
+            (
+                "LBL_MUSIC",
+                Unless(MELEE_SAME, true, &Text(strings::CAMERA_DISTANCE)),
+            ),
+            (
+                "SLI_MUSIC",
+                Unless(MELEE_SAME, true, &Slider("camera.melee.range")),
+            ),
+            (
+                "LBL_VO",
+                Unless(MELEE_SAME, true, &Text(strings::CAMERA_HEIGHT)),
+            ),
+            (
+                "SLI_VO",
+                Unless(MELEE_SAME, true, &Slider("camera.melee.height")),
+            ),
+            (
+                "LBL_FX",
+                Unless(MELEE_SAME, true, &Text(strings::CAMERA_SHOULDER)),
+            ),
+            (
+                "SLI_FX",
+                Unless(MELEE_SAME, true, &Slider("camera.melee.shoulder")),
+            ),
+            (
+                "LBL_MOVIE",
+                Unless(MELEE_SAME, true, &Text(strings::CAMERA_FOV)),
+            ),
+            (
+                "SLI_MOVIE",
+                Unless(MELEE_SAME, true, &Slider("camera.melee.fov")),
+            ),
+            (
+                "BTN_ADVANCED",
+                Unless(MELEE_SAME, true, &Cycle("camera.melee", CAMERA_PRESETS)),
+            ),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "BTN_SAME",
+        help: &[
+            ("BTN_SAME", Ours(strings::USE_DEFAULT_CAMERA_HELP)),
+            ("SLI_MUSIC", Ours(strings::CAMERA_DISTANCE_HELP)),
+            ("SLI_VO", Ours(strings::CAMERA_HEIGHT_HELP)),
+            ("SLI_FX", Ours(strings::CAMERA_SHOULDER_HELP)),
+            ("SLI_MOVIE", Ours(strings::CAMERA_FOV_HELP)),
+            ("BTN_ADVANCED", Ours(strings::CAMERA_PRESET_HELP)),
+        ],
+    },
+    // Ours, the same layout: the guns' camera, while a blaster is readied.
+    // Its sliders and preset are grayed while it uses the default camera's
+    // settings.
     Spec {
         name: "options_camera_guns",
         layout: "optsound",
         roles: &[
             ("LBL_TITLE", Text(strings::GUN_CAMERA_OPTIONS)),
-            ("LBL_MUSIC", Text(strings::CAMERA_DISTANCE)),
-            ("SLI_MUSIC", Slider("camera.gun.range")),
-            ("LBL_VO", Text(strings::CAMERA_HEIGHT)),
-            ("SLI_VO", Slider("camera.gun.height")),
-            ("LBL_FX", Text(strings::CAMERA_SHOULDER)),
-            ("SLI_FX", Slider("camera.gun.shoulder")),
-            ("LBL_MOVIE", Text(strings::CAMERA_FOV)),
-            ("SLI_MOVIE", Slider("camera.gun.fov")),
-            ("BTN_ADVANCED", Cycle("camera.gun", GUN_CAMERAS)),
+            ("BTN_SAME", Cycle(GUN_SAME, USE_DEFAULT_OFF)),
+            (
+                "LBL_MUSIC",
+                Unless(GUN_SAME, false, &Text(strings::CAMERA_DISTANCE)),
+            ),
+            (
+                "SLI_MUSIC",
+                Unless(GUN_SAME, false, &Slider("camera.gun.range")),
+            ),
+            (
+                "LBL_VO",
+                Unless(GUN_SAME, false, &Text(strings::CAMERA_HEIGHT)),
+            ),
+            (
+                "SLI_VO",
+                Unless(GUN_SAME, false, &Slider("camera.gun.height")),
+            ),
+            (
+                "LBL_FX",
+                Unless(GUN_SAME, false, &Text(strings::CAMERA_SHOULDER)),
+            ),
+            (
+                "SLI_FX",
+                Unless(GUN_SAME, false, &Slider("camera.gun.shoulder")),
+            ),
+            (
+                "LBL_MOVIE",
+                Unless(GUN_SAME, false, &Text(strings::CAMERA_FOV)),
+            ),
+            (
+                "SLI_MOVIE",
+                Unless(GUN_SAME, false, &Slider("camera.gun.fov")),
+            ),
+            (
+                "BTN_ADVANCED",
+                Unless(GUN_SAME, false, &Cycle("camera.gun", CAMERA_PRESETS)),
+            ),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
-        first: "SLI_MUSIC",
+        first: "BTN_SAME",
         help: &[
+            ("BTN_SAME", Ours(strings::USE_DEFAULT_CAMERA_HELP)),
             ("SLI_MUSIC", Ours(strings::CAMERA_DISTANCE_HELP)),
             ("SLI_VO", Ours(strings::CAMERA_HEIGHT_HELP)),
             ("SLI_FX", Ours(strings::CAMERA_SHOULDER_HELP)),
             ("SLI_MOVIE", Ours(strings::CAMERA_FOV_HELP)),
-            ("BTN_ADVANCED", Ours(strings::GUN_CAMERA_HELP)),
+            ("BTN_ADVANCED", Ours(strings::CAMERA_PRESET_HELP)),
         ],
     },
     // KOTOR 2's feedback options, a check box for each in its list. The
@@ -886,6 +1644,425 @@ const INTERFACE: [Line; 6] = [
         strings::CORNER_NOTICES_HELP,
     ),
     ticked_by(TARGET_TOP, strings::TARGET_TOP, strings::TARGET_TOP_HELP),
+];
+
+/// The setting that turns aim assist on or off (`game::aim_assist`). It is
+/// on while unset.
+pub const AIM_ASSIST: &str = "pad.aim_assist";
+
+/// The setting of the controller page's "Toggle crouch": `true` when the
+/// pad's Crouch chord toggles crouching (`game::pad::PadFeel::crouch_toggle`),
+/// `false` (the default) when it crouches while held.
+pub const CROUCH_TOGGLE: &str = "pad.toggle_crouch";
+/// Aim assist's tuning settings (`game::aim_assist::AimAssistTune`).
+/// The setting of aim assist's preset (`game::aim_assist::PRESET`).
+pub const AIM_PRESET: &str = "aim_assist.preset";
+pub const AIM_HIP_RANGE: &str = "aim_assist.hip_range";
+pub const AIM_ADS_RANGE: &str = "aim_assist.ads_range";
+pub const AIM_INNER_CONE: &str = "aim_assist.inner_cone";
+/// The hip's outer cone, friction and rotational assist, then the sights'. The
+/// inner cone is the sights' alone (their snap's). Rotational assist keeps
+/// its settings' first names (magnetism), so saved values still read.
+pub const AIM_OUTER_CONE: &str = "aim_assist.outer_cone";
+pub const AIM_HIP_FRICTION: &str = "aim_assist.hip_friction";
+pub const AIM_HIP_ROTATIONAL: &str = "aim_assist.hip_magnetism";
+pub const AIM_ADS_OUTER_CONE: &str = "aim_assist.ads_outer_cone";
+pub const AIM_FRICTION: &str = "aim_assist.friction";
+pub const AIM_ROTATIONAL: &str = "aim_assist.magnetism";
+pub const AIM_SNAP: &str = "aim_assist.snap";
+/// The farthest an enemy can be for the aim down sights snap
+/// (`game::aim_assist::SNAP_RANGE`, metres). 30 is the default.
+pub const AIM_SNAP_RANGE: &str = "aim_assist.snap_range";
+/// How hard the aim down sights snap draws the view onto an enemy
+/// (`game::aim_assist::SNAP_STRENGTH`, 0 to 1). 0 (off) is the default, and 1
+/// puts the view on the enemy at once.
+pub const AIM_SNAP_STRENGTH: &str = "aim_assist.snap_strength";
+pub const AIM_HEAD_BIAS: &str = "aim_assist.head_bias";
+pub const AIM_DEBUG: &str = "aim_assist.debug";
+/// What aim assist helps (`game::aim_assist::APPLIES`): any mix of a blaster,
+/// a held Force power and a melee weapon. `all` (all three) is the
+/// default; `AIM_APPLIES_TO` lists every choice.
+pub const AIM_APPLIES: &str = "aim_assist.applies";
+/// The tier a held Force power is helped at (`game::aim_assist::FORCE_LEVEL`):
+/// `hip` (the default) or `ads`.
+pub const AIM_FORCE_LEVEL: &str = "aim_assist.force_level";
+
+/// The choices of "Aim assist applies to". All (a blaster, the Force and
+/// melee) is the default.
+const AIM_APPLIES_TO: &[(&str, &str)] = &[
+    ("all", strings::AIM_APPLIES_ALL),
+    ("both", strings::AIM_APPLIES_BOTH),
+    ("blaster_melee", strings::AIM_APPLIES_BLASTER_MELEE),
+    ("force_melee", strings::AIM_APPLIES_FORCE_MELEE),
+    ("blaster", strings::AIM_APPLIES_BLASTER),
+    ("force", strings::AIM_APPLIES_FORCE),
+    ("melee", strings::AIM_APPLIES_MELEE),
+];
+
+/// The tiers of "Force Aim Assist Level". Hipfire is the default and comes
+/// first.
+const AIM_FORCE_LEVELS: &[(&str, &str)] = &[
+    ("hip", strings::AIM_FORCE_LEVEL_HIP),
+    ("ads", strings::AIM_FORCE_LEVEL_ADS),
+];
+
+/// The hipfire ranges offered (metres). 10 is the default.
+const AIM_HIP_RANGES: &[(&str, &str)] = &[
+    ("5", "5 meters"),
+    ("8", "8 meters"),
+    ("10", "10 meters"),
+    ("12", "12 meters"),
+    ("15", "15 meters"),
+    ("20", "20 meters"),
+];
+
+/// The aim down sights ranges offered (metres). 50 is the default.
+const AIM_ADS_RANGES: &[(&str, &str)] = &[
+    ("15", "15 meters"),
+    ("20", "20 meters"),
+    ("25", "25 meters"),
+    ("30", "30 meters"),
+    ("40", "40 meters"),
+    ("50", "50 meters"),
+];
+
+/// The inner cones offered (degrees). 4 is the default.
+const AIM_INNER_CONES: &[(&str, &str)] = &[
+    ("1", "1 degree"),
+    ("2", "2 degrees"),
+    ("3", "3 degrees"),
+    ("4", "4 degrees"),
+    ("5", "5 degrees"),
+    ("6", "6 degrees"),
+];
+
+/// The outer cones offered (degrees). 12 is the hip's default and 8 the
+/// sights'.
+const AIM_OUTER_CONES: &[(&str, &str)] = &[
+    ("5", "5 degrees"),
+    ("6", "6 degrees"),
+    ("7", "7 degrees"),
+    ("8", "8 degrees"),
+    ("10", "10 degrees"),
+    ("12", "12 degrees"),
+    ("15", "15 degrees"),
+    ("20", "20 degrees"),
+];
+
+/// The friction offered: the stick's speed over an enemy, as a share of
+/// its usual speed. 60% is the sights' default and 75% the hip's, and 100%
+/// is no friction.
+const AIM_FRICTIONS: &[(&str, &str)] = &[
+    ("0.4", "40%"),
+    ("0.5", "50%"),
+    ("0.6", "60%"),
+    ("0.65", "65%"),
+    ("0.7", "70%"),
+    ("0.75", "75%"),
+    ("0.85", "85%"),
+    ("1", strings::OFF),
+];
+
+/// The rotational assist offered. 35% is the sights' default and 20% the hip's.
+const AIM_ROTATIONALS: &[(&str, &str)] = &[
+    ("0", strings::OFF),
+    ("0.15", "15%"),
+    ("0.2", "20%"),
+    ("0.25", "25%"),
+    ("0.35", "35%"),
+    ("0.5", "50%"),
+    ("0.75", "75%"),
+    ("1", "100%"),
+];
+
+/// The aim down sights snap ranges offered (metres). 30 is the default.
+const AIM_SNAP_RANGES: &[(&str, &str)] = &[
+    ("10", "10 meters"),
+    ("15", "15 meters"),
+    ("20", "20 meters"),
+    ("25", "25 meters"),
+    ("30", "30 meters"),
+    ("40", "40 meters"),
+    ("50", "50 meters"),
+];
+
+/// The strengths of the aim down sights snap offered, as the share of the
+/// way to the enemy it closes. Off is the default, and 100% puts the view on
+/// the enemy at once.
+const AIM_SNAP_STRENGTHS: &[(&str, &str)] = &[
+    ("0", strings::OFF),
+    ("0.1", "10%"),
+    ("0.2", "20%"),
+    ("0.3", "30%"),
+    ("0.4", "40%"),
+    ("0.5", "50%"),
+    ("0.6", "60%"),
+    ("0.7", "70%"),
+    ("0.8", "80%"),
+    ("0.9", "90%"),
+    ("0.95", "95%"),
+    ("0.99", "99%"),
+    ("1", strings::AIM_SNAP_INSTANT),
+];
+
+/// The lengths of the aim down sights snap offered (seconds). 0.25 is the
+/// default.
+const AIM_SNAPS: &[(&str, &str)] = &[
+    ("0", strings::OFF),
+    ("0.15", "0.15 seconds"),
+    ("0.2", "0.20 seconds"),
+    ("0.25", "0.25 seconds"),
+];
+
+/// The aim points offered, from the chest (0) to the head (1). The chest is
+/// the default.
+const AIM_HEAD_BIASES: &[(&str, &str)] = &[
+    ("0", "Chest"),
+    ("0.25", "Upper chest"),
+    ("0.5", "Neck"),
+    ("0.75", "Chin"),
+    ("1", "Head"),
+];
+
+/// The Aim Assist Tuning page's rows, which the controller page's Aim
+/// Assist Tuning button opens: the preset, what it applies to, the Force's
+/// tier, the ranges, the cones, friction, rotational assist,
+/// the snap's strength, its length and its range, the aim point and the debug drawing.
+/// Aim assist's presets. Default is the default; Custom is what the tuning
+/// reads as when it matches none, and choosing it changes nothing.
+const AIM_PRESETS: &[(&str, &str)] = &[
+    ("default", strings::AIM_PRESET_DEFAULT),
+    ("cod", strings::AIM_PRESET_COD),
+    ("high", strings::AIM_PRESET_HIGH),
+    ("low", strings::AIM_PRESET_LOW),
+    ("sensitivity", strings::AIM_PRESET_SENSITIVITY),
+    ("custom", strings::AIM_PRESET_CUSTOM),
+];
+
+/// The Aim Assist Tuning page's rows. Its Hip Fire and Aim Down Sights rows
+/// open each tier's own page (`AIM_HIP`, `AIM_ADS`).
+const AIM_ASSIST_TUNING: [Line; 7] = [
+    stepped_with_arrows(
+        strings::AIM_PRESET,
+        strings::AIM_PRESET_HELP,
+        AIM_PRESET,
+        Values::Choice(AIM_PRESETS, "default"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_APPLIES,
+        strings::AIM_APPLIES_HELP,
+        AIM_APPLIES,
+        Values::Choice(AIM_APPLIES_TO, "all"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_FORCE_LEVEL,
+        strings::AIM_FORCE_LEVEL_HELP,
+        AIM_FORCE_LEVEL,
+        Values::Choice(AIM_FORCE_LEVELS, "hip"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_POINT,
+        strings::AIM_POINT_HELP,
+        AIM_HEAD_BIAS,
+        Values::Choice(AIM_HEAD_BIASES, "0"),
+    ),
+    Line {
+        name: Ours(strings::AIM_HIP_PAGE),
+        help: Ours(strings::AIM_HIP_PAGE_HELP),
+        kind: LineKind::Open("options_aim_hip"),
+    },
+    Line {
+        name: Ours(strings::AIM_ADS_PAGE),
+        help: Ours(strings::AIM_ADS_PAGE_HELP),
+        kind: LineKind::Open("options_aim_ads"),
+    },
+    ticked_by(AIM_DEBUG, strings::AIM_DEBUG, strings::AIM_DEBUG_HELP),
+];
+
+/// The Hip Fire page's rows: the hip's range, outer cone, friction and
+/// rotational assist.
+const AIM_HIP: [Line; 4] = [
+    stepped_with_arrows(
+        strings::AIM_HIP_RANGE,
+        strings::AIM_HIP_RANGE_HELP,
+        AIM_HIP_RANGE,
+        Values::Choice(AIM_HIP_RANGES, "10"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_OUTER_CONE,
+        strings::AIM_OUTER_CONE_HELP,
+        AIM_OUTER_CONE,
+        Values::Choice(AIM_OUTER_CONES, "12"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_FRICTION,
+        strings::AIM_HIP_FRICTION_HELP,
+        AIM_HIP_FRICTION,
+        Values::Choice(AIM_FRICTIONS, "0.75"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_ROTATIONAL,
+        strings::AIM_HIP_ROTATIONAL_HELP,
+        AIM_HIP_ROTATIONAL,
+        Values::Choice(AIM_ROTATIONALS, "0.2"),
+    ),
+];
+
+/// The Aim Down Sights page's rows: the sights' range, cones, friction and
+/// rotational assist, then their snap.
+const AIM_ADS: [Line; 8] = [
+    stepped_with_arrows(
+        strings::AIM_ADS_RANGE,
+        strings::AIM_ADS_RANGE_HELP,
+        AIM_ADS_RANGE,
+        Values::Choice(AIM_ADS_RANGES, "50"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_INNER_CONE,
+        strings::AIM_INNER_CONE_HELP,
+        AIM_INNER_CONE,
+        Values::Choice(AIM_INNER_CONES, "4"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_OUTER_CONE,
+        strings::AIM_ADS_OUTER_CONE_HELP,
+        AIM_ADS_OUTER_CONE,
+        Values::Choice(AIM_OUTER_CONES, "8"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_FRICTION,
+        strings::AIM_FRICTION_HELP,
+        AIM_FRICTION,
+        Values::Choice(AIM_FRICTIONS, "0.6"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_ROTATIONAL,
+        strings::AIM_ROTATIONAL_HELP,
+        AIM_ROTATIONAL,
+        Values::Choice(AIM_ROTATIONALS, "0.35"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_SNAP_STRENGTH,
+        strings::AIM_SNAP_STRENGTH_HELP,
+        AIM_SNAP_STRENGTH,
+        Values::Choice(AIM_SNAP_STRENGTHS, "0"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_SNAP,
+        strings::AIM_SNAP_HELP,
+        AIM_SNAP,
+        Values::Choice(AIM_SNAPS, "0.25"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_SNAP_RANGE,
+        strings::AIM_SNAP_RANGE_HELP,
+        AIM_SNAP_RANGE,
+        Values::Choice(AIM_SNAP_RANGES, "30"),
+    ),
+];
+
+/// The Health Screen Effects page's rows, which the camera page's Health
+/// Screen Effects button opens: the low health vignette, the medpac and
+/// stim effect and the Force Heal effect, all on while unset.
+const HEALTH_FX: [Line; 3] = [
+    ticked_on_by(
+        crate::draw::LOW_HEALTH_VIGNETTE,
+        strings::LOW_HEALTH_VIGNETTE,
+        strings::LOW_HEALTH_VIGNETTE_HELP,
+    ),
+    ticked_on_by(
+        crate::draw::STIM_EFFECT,
+        strings::STIM_EFFECT,
+        strings::STIM_EFFECT_HELP,
+    ),
+    ticked_on_by(
+        crate::draw::FORCE_VIGNETTE,
+        strings::FORCE_VIGNETTE,
+        strings::FORCE_VIGNETTE_HELP,
+    ),
+];
+
+/// The Reticle Settings page's rows, which the camera page's Reticle
+/// Settings button opens. The first row is Interaction Stepping (on while
+/// unset). Next come the interaction reticle round a target that is not
+/// hostile (on while unset), how it is drawn (`INTERACT_RETICLE_STYLES`,
+/// Vanilla while unset). Then come the interaction reticle round a hostile target (off while unset), how it is
+/// drawn (`ENEMY_RETICLE_STYLES`, Vanilla while unset), how the one locked
+/// onto is drawn (`LOCK_RETICLE_STYLES`, Dot while unset). The off-screen arrow
+/// shows with each reticle, needing no row of its own. The
+/// last rows say whether the crosshair shows with the weapons away, a melee
+/// weapon, a blaster, a blaster aimed down its sights, a Force power under
+/// way and a grenade (`draw::RETICLES`, whose defaults these rows show
+/// while unset).
+const RETICLES: [Line; 13] = [
+    ticked_on_by(
+        INTERACTION_STEPPING,
+        strings::INTERACTION_STEPPING,
+        strings::INTERACTION_STEPPING_HELP,
+    ),
+    ticked_on_by(
+        INTERACT_RETICLE,
+        strings::INTERACT_RETICLE,
+        strings::INTERACT_RETICLE_HELP,
+    ),
+    stepped(
+        strings::INTERACT_RETICLE_STYLE,
+        strings::INTERACT_RETICLE_STYLE_HELP,
+        INTERACT_RETICLE_STYLE,
+        Values::Named(INTERACT_RETICLE_STYLES),
+    ),
+    ticked_by(
+        ENEMY_RETICLE,
+        strings::ENEMY_RETICLE,
+        strings::ENEMY_RETICLE_HELP,
+    ),
+    stepped(
+        strings::ENEMY_RETICLE_STYLE,
+        strings::ENEMY_RETICLE_STYLE_HELP,
+        ENEMY_RETICLE_STYLE,
+        Values::Named(ENEMY_RETICLE_STYLES),
+    ),
+    stepped(
+        strings::LOCK_RETICLE_STYLE,
+        strings::LOCK_RETICLE_STYLE_HELP,
+        LOCK_RETICLE_STYLE,
+        Values::Choice(LOCK_RETICLE_STYLES, "dot"),
+    ),
+    ticked_by(
+        RETICLE_AWAY,
+        strings::RETICLE_AWAY,
+        strings::RETICLE_AWAY_HELP,
+    ),
+    ticked_by(
+        RETICLE_MELEE,
+        strings::RETICLE_MELEE,
+        strings::RETICLE_MELEE_HELP,
+    ),
+    ticked_on_by(
+        RETICLE_BLASTER,
+        strings::RETICLE_BLASTER,
+        strings::RETICLE_BLASTER_HELP,
+    ),
+    ticked_on_by(
+        RETICLE_BLASTER_ADS,
+        strings::RETICLE_BLASTER_ADS,
+        strings::RETICLE_BLASTER_ADS_HELP,
+    ),
+    ticked_by(
+        RETICLE_FORCE,
+        strings::RETICLE_FORCE,
+        strings::RETICLE_FORCE_HELP,
+    ),
+    ticked_on_by(
+        RETICLE_GRENADE,
+        strings::RETICLE_GRENADE,
+        strings::RETICLE_GRENADE_HELP,
+    ),
+    ticked_on_by(
+        RETICLE_FIRST_PERSON,
+        strings::RETICLE_FIRST_PERSON,
+        strings::RETICLE_FIRST_PERSON_HELP,
+    ),
 ];
 
 /// The key of Sharpening (`game::sharpen`): the strength from 0 to 1, 0.35
@@ -1100,6 +2277,41 @@ pub(crate) fn sample_list(vm: &ViewModel) -> Box<dyn Screen> {
 }
 
 /// The page named `name`, its settings as `vm` has them now.
+/// Each setting a page's list rows step through, for checks against the
+/// game's own settings: its key, the values the row offers, and the value
+/// it shows while the setting is unset (none for a check box). A page
+/// with no list gives none.
+#[cfg(feature = "probes")]
+pub fn page_rows(name: &str) -> Vec<(&'static str, Vec<&'static str>, Option<&'static str>)> {
+    let Some(spec) = PAGES.iter().find(|spec| spec.name == name) else {
+        return Vec::new();
+    };
+    spec.roles
+        .iter()
+        .filter_map(|(_, role)| match role {
+            Role::List(lines) => Some(*lines),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|line| match line.kind {
+            LineKind::Check { key, .. } => Some((key, vec!["true", "false"], None)),
+            LineKind::Step(key, values, _) => Some(match values {
+                Values::Named(choices) => {
+                    (key, choices.iter().map(|(value, _)| *value).collect(), None)
+                }
+                Values::Choice(choices, unset) => (
+                    key,
+                    choices.iter().map(|(value, _)| *value).collect(),
+                    Some(unset),
+                ),
+                Values::Percents(values, unset) => (key, values.to_vec(), Some(unset)),
+                _ => (key, Vec::new(), None),
+            }),
+            LineKind::Open(_) => None,
+        })
+        .collect()
+}
+
 pub fn page(name: &str, vm: &ViewModel) -> Option<Box<dyn Screen>> {
     let spec = PAGES.iter().find(|page| page.name == name)?;
     Some(opened(spec, vm))
@@ -1125,12 +2337,24 @@ fn row_greyed(vm: &ViewModel, line: &Line) -> bool {
 }
 
 impl Page {
+    /// What the control `tag` does. A role grayed by a setting
+    /// (`Unless`) is the role it grays (`gated` says when it is grayed).
     fn role(&self, tag: &str) -> Option<Role> {
         self.spec
             .roles
             .iter()
             .find(|(control, _)| *control == tag)
-            .map(|(_, role)| *role)
+            .map(|(_, role)| match role {
+                Unless(_, _, role) => **role,
+                role => *role,
+            })
+    }
+
+    /// Whether the control `tag` is grayed by its setting (`Unless`).
+    fn gated(&self, tag: &str, vm: &ViewModel) -> bool {
+        self.spec.roles.iter().any(|(control, role)| {
+            *control == tag && matches!(role, Unless(key, default, _) if set_or(vm, key, *default))
+        })
     }
 
     /// The page's list of option rows, if it has one: its tag and its rows.
@@ -1380,6 +2604,133 @@ fn chosen(vm: &ViewModel, key: &str, choices: &[(&str, &str)]) -> usize {
         .unwrap_or(0)
 }
 
+/// Where a `Dial`'s value is among `choices`: `default`'s place when it is
+/// none of them.
+fn dialled(vm: &ViewModel, key: &str, choices: &[(&str, &str)], default: &str) -> usize {
+    let at = |wanted: &str| choices.iter().position(|(choice, _)| *choice == wanted);
+    vm.settings
+        .get(key)
+        .and_then(|value| at(value))
+        .or_else(|| at(default))
+        .unwrap_or(0)
+}
+
+impl Page {
+    /// The control `tag`'s look and value, as its role says.
+    fn role_state(&self, tag: &str, vm: &ViewModel) -> ControlState {
+        match self.role(tag) {
+            Some(Toggle(key)) => ControlState {
+                selected: on(vm, key),
+                ..ControlState::default()
+            },
+            Some(ToggleAs(key, label)) => ControlState {
+                selected: on(vm, key),
+                text: Some(strings::bytes(label)),
+                ..ControlState::default()
+            },
+            Some(Stepped(key, choices)) => {
+                let at = chosen(vm, key, choices);
+                ControlState {
+                    selected: at != 0,
+                    text: Some(strings::bytes(choices[at].1)),
+                    ..ControlState::default()
+                }
+            }
+            Some(Slider(key)) => ControlState {
+                value: Some(number(vm, key)),
+                ..ControlState::default()
+            },
+            Some(OpenAs(_, label) | Text(label) | Sandbox(label)) => ControlState {
+                text: Some(strings::bytes(label)),
+                ..ControlState::default()
+            },
+            Some(Cycle(key, choices)) => ControlState {
+                text: Some(strings::bytes(choices[chosen(vm, key, choices)].1)),
+                ..ControlState::default()
+            },
+            Some(Dial(key, choices, default)) => ControlState {
+                text: Some(strings::bytes(
+                    choices[dialled(vm, key, choices, default)].1,
+                )),
+                arrows: true,
+                ..ControlState::default()
+            },
+            Some(List(lines)) => ControlState {
+                list: Some(list_rows(vm, lines)),
+                ..ControlState::default()
+            },
+            Some(Greyed) => ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            Some(Hidden) => ControlState {
+                hidden: true,
+                ..ControlState::default()
+            },
+            _ => ControlState::default(),
+        }
+    }
+
+    /// The `Dial` `tag` stepped down (`back`) or up, stopping at its ends.
+    fn dial(&self, tag: &str, back: bool, vm: &ViewModel, out: &mut Vec<Intent>) {
+        let Some(Dial(key, choices, default)) = self.role(tag) else {
+            return;
+        };
+        if self.gated(tag, vm) {
+            return;
+        }
+        let at = dialled(vm, key, choices, default);
+        let next = if back {
+            at.saturating_sub(1)
+        } else {
+            (at + 1).min(choices.len() - 1)
+        };
+        if next != at {
+            out.push(Intent::Setting(key.into(), choices[next].0.into()));
+        }
+    }
+
+    /// The control `tag` pressed, as its role says.
+    fn press_role(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
+        match self.role(tag) {
+            Some(Toggle(key) | ToggleAs(key, _)) => {
+                out.push(Intent::Setting(key.into(), (!on(vm, key)).to_string()));
+            }
+            Some(Stepped(key, choices)) => {
+                // The next value offered (`offered`), wrapping.
+                let at = chosen(vm, key, choices);
+                let next = (1..choices.len())
+                    .map(|steps| (at + steps) % choices.len())
+                    .find(|&next| offered(vm, key, choices[next].0))
+                    .unwrap_or(at);
+                out.push(Intent::Setting(key.into(), choices[next].0.into()));
+            }
+            Some(Cycle(key, choices)) => {
+                let mut next = chosen(vm, key, choices);
+                for _ in 0..choices.len() {
+                    next = (next + 1) % choices.len();
+                    if offered(vm, key, choices[next].0) {
+                        break;
+                    }
+                }
+                out.push(Intent::Setting(key.into(), choices[next].0.into()));
+            }
+            Some(Dial(key, choices, default)) => {
+                let next = (dialled(vm, key, choices, default) + 1) % choices.len();
+                out.push(Intent::Setting(key.into(), choices[next].0.into()));
+            }
+            Some(Open(screen) | OpenAs(screen, _)) => out.push(Intent::Open(screen)),
+            Some(Sandbox(_)) => out.extend([
+                Intent::CloseAll,
+                Intent::Session(crate::intent::SessionIntent::Sandbox),
+            ]),
+            Some(Back) => out.push(Intent::Close),
+            Some(Defaults) => out.push(Intent::Setting("reset".into(), self.spec.name.into())),
+            _ => {}
+        }
+    }
+}
+
 impl Screen for Page {
     /// Its OK or Close, which keeps what changed.
     fn accept(&self) -> Option<&str> {
@@ -1412,6 +2763,15 @@ impl Screen for Page {
                     crate::screens::move_under(gui, (tag, after), RESHAPE_GAP)
                 }
                 Reshape::Like(tag, like) => crate::screens::look_like(gui, (tag, like)),
+                Reshape::Raise(tags, to) => crate::screens::raise_to(gui, tags, to),
+                Reshape::Lower(tags, like) => {
+                    crate::screens::lower_by(gui, tags, like, RESHAPE_GAP)
+                }
+                Reshape::Tall(tags, like) => crate::screens::as_tall(gui, tags, like),
+                Reshape::Shorter(tag, like) => {
+                    crate::screens::shorter_by(gui, tag, like, RESHAPE_GAP)
+                }
+                Reshape::Unlinked => crate::screens::unlink(gui),
                 Reshape::Below(from, tag) => crate::screens::copy_below(gui, from, tag),
             }
         }
@@ -1421,85 +2781,16 @@ impl Screen for Page {
         if control.tag == "LB_DESC" {
             return self.help(vm);
         }
-        match self.role(&control.tag) {
-            Some(Toggle(key)) => ControlState {
-                selected: on(vm, key),
-                ..ControlState::default()
-            },
-            Some(ToggleAs(key, label)) => ControlState {
-                selected: on(vm, key),
-                text: Some(strings::bytes(label)),
-                ..ControlState::default()
-            },
-            Some(Stepped(key, choices)) => {
-                let at = chosen(vm, key, choices);
-                ControlState {
-                    selected: at != 0,
-                    text: Some(strings::bytes(choices[at].1)),
-                    ..ControlState::default()
-                }
-            }
-            Some(Slider(key)) => ControlState {
-                value: Some(number(vm, key)),
-                ..ControlState::default()
-            },
-            Some(OpenAs(_, label) | Text(label) | Sandbox(label)) => ControlState {
-                text: Some(strings::bytes(label)),
-                ..ControlState::default()
-            },
-            Some(Cycle(key, choices)) => ControlState {
-                text: Some(strings::bytes(choices[chosen(vm, key, choices)].1)),
-                ..ControlState::default()
-            },
-            Some(List(lines)) => ControlState {
-                list: Some(list_rows(vm, lines)),
-                ..ControlState::default()
-            },
-            Some(Greyed) => ControlState {
-                disabled: true,
-                ..ControlState::default()
-            },
-            Some(Hidden) => ControlState {
-                hidden: true,
-                ..ControlState::default()
-            },
-            _ => ControlState::default(),
-        }
+        let mut state = self.role_state(&control.tag, vm);
+        state.disabled |= self.gated(&control.tag, vm);
+        state
     }
 
     fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
-        match self.role(tag) {
-            Some(Toggle(key) | ToggleAs(key, _)) => {
-                out.push(Intent::Setting(key.into(), (!on(vm, key)).to_string()));
-            }
-            Some(Stepped(key, choices)) => {
-                // The next value offered (`offered`), wrapping.
-                let at = chosen(vm, key, choices);
-                let next = (1..choices.len())
-                    .map(|steps| (at + steps) % choices.len())
-                    .find(|&next| offered(vm, key, choices[next].0))
-                    .unwrap_or(at);
-                out.push(Intent::Setting(key.into(), choices[next].0.into()));
-            }
-            Some(Cycle(key, choices)) => {
-                let mut next = chosen(vm, key, choices);
-                for _ in 0..choices.len() {
-                    next = (next + 1) % choices.len();
-                    if offered(vm, key, choices[next].0) {
-                        break;
-                    }
-                }
-                out.push(Intent::Setting(key.into(), choices[next].0.into()));
-            }
-            Some(Open(screen) | OpenAs(screen, _)) => out.push(Intent::Open(screen)),
-            Some(Sandbox(_)) => out.extend([
-                Intent::CloseAll,
-                Intent::Session(crate::intent::SessionIntent::Sandbox),
-            ]),
-            Some(Back) => out.push(Intent::Close),
-            Some(Defaults) => out.push(Intent::Setting("reset".into(), self.spec.name.into())),
-            _ => {}
+        if self.gated(tag, vm) {
+            return;
         }
+        self.press_role(tag, vm, out);
     }
 
     /// A list's row activated (a click, Enter or the pad's A). A check box
@@ -1517,6 +2808,11 @@ impl Screen for Page {
         if self.list().is_some_and(|(tag, _)| tag == list) {
             self.part = part;
         }
+    }
+
+    /// A click on a `Dial`'s minus or plus arrow steps it down or up.
+    fn arrow(&mut self, tag: &str, back: bool, vm: &ViewModel, out: &mut Vec<Intent>) {
+        self.dial(tag, back, vm, out);
     }
 
     fn list_mode(&self, list: &str) -> ListMode {
@@ -1548,6 +2844,13 @@ impl Screen for Page {
             Key::Right => false,
             _ => return false,
         };
+        // A focused `Dial` steps down or up, stopping at its ends.
+        if let Some(tag) = self.focus.clone()
+            && matches!(self.role(&tag), Some(Dial(..)))
+        {
+            self.dial(&tag, back, vm, out);
+            return true;
+        }
         let Some((list, lines)) = self
             .list()
             .filter(|(tag, _)| self.focus.as_deref() == Some(*tag))

@@ -1,0 +1,13 @@
+# Built-in Ed25519 mod signing trust ring and revocation tombstones (PR 4.4).
+#
+# Trusted built-in keys:
+# [[trusted]]
+# label = "kjk-official"
+# pubkey = "<64-char lowercase hex Ed25519 public key>"
+#
+# Revoked key tombstones (override both built-in trust and local TOFU pins):
+# [[revoked]]
+# pubkey = "<64-char lowercase hex Ed25519 public key>"
+# reason = "compromised key"
+trusted = []
+revoked = []

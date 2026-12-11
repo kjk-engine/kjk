@@ -1,1 +1,0 @@
-sim = "a creature's ActionOpenDoor on a shut, locked door fails unless the creature has the door's key, and the door's OnFailToOpen script runs. ActionUseObject no longer opens a locked door."

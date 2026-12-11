@@ -470,6 +470,7 @@ fn show(
 fn heard(
     presented: Option<Res<PresentedSnapshot>>,
     own: Option<Res<OwnSeat>>,
+    ui: Option<Res<crate::ui_view::Ui>>,
     (cues, told): (
         Option<ResMut<crate::sound::Cues>>,
         Option<ResMut<crate::progress::Told>>,
@@ -489,7 +490,8 @@ fn heard(
         return;
     }
     if let Some(mut cues) = cues {
-        for sound in sounded(&before, &now) {
+        let tokens = sounds::active_tokens(ui.as_deref());
+        for sound in sounded(&before, &now, tokens) {
             cues.0.push(sounds::cue(&presented.0, sound));
         }
     }
@@ -509,7 +511,7 @@ fn heard(
 /// K1's pazaak sounds for the table going from `before` to `now`: each card
 /// laid (a new set's tables start over), the player's turn coming, and a
 /// set's or the match's end.
-fn sounded(before: &Match, now: &Match) -> Vec<&'static str> {
+fn sounded<'a>(before: &Match, now: &Match, tokens: &'a ui::tokens::UiTokens) -> Vec<&'a str> {
     let mut out = Vec::new();
     for (was, is) in before.sides.iter().zip(&now.sides) {
         let kept = if is.table.len() < was.table.len() {
@@ -518,22 +520,22 @@ fn sounded(before: &Match, now: &Match) -> Vec<&'static str> {
             was.table.len()
         };
         out.extend(is.table[kept..].iter().map(|laid| match laid.card {
-            Some(_) => sounds::PAZAAK_SIDE,
-            None => sounds::PAZAAK_DRAW,
+            Some(_) => sounds::pazaak_side(tokens),
+            None => sounds::pazaak_draw(tokens),
         }));
     }
     let players_turn = |table: &Match| {
         table.phase == Phase::Play && usize::from(table.turn) == sim::pazaak::PLAYER
     };
     if players_turn(now) && !players_turn(before) {
-        out.push(sounds::PAZAAK_TURN);
+        out.push(sounds::pazaak_turn(tokens));
     }
     if before.phase != now.phase {
         match now.phase {
-            Phase::SetOver(Outcome::Player) => out.push(sounds::PAZAAK_SET_WON),
-            Phase::SetOver(Outcome::Opponent) => out.push(sounds::PAZAAK_SET_LOST),
-            Phase::Over { won: true } => out.push(sounds::PAZAAK_MATCH_WON),
-            Phase::Over { won: false } => out.push(sounds::PAZAAK_MATCH_LOST),
+            Phase::SetOver(Outcome::Player) => out.push(sounds::pazaak_set_won(tokens)),
+            Phase::SetOver(Outcome::Opponent) => out.push(sounds::pazaak_set_lost(tokens)),
+            Phase::Over { won: true } => out.push(sounds::pazaak_match_won(tokens)),
+            Phase::Over { won: false } => out.push(sounds::pazaak_match_lost(tokens)),
             _ => {}
         }
     }

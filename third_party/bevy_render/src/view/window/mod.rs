@@ -19,8 +19,10 @@ use wgpu::{
     SurfaceConfiguration, SurfaceTargetUnsafe, TextureFormat, TextureUsages, TextureViewDescriptor,
 };
 
+pub mod frame_gen;
 pub mod screenshot;
 
+use frame_gen::PrimaryWindowPresenter;
 use screenshot::ScreenshotPlugin;
 
 pub struct WindowRenderPlugin;
@@ -86,6 +88,17 @@ pub struct ExtractedWindow {
     /// On Wayland, windows must present at least once before they are shown.
     /// See <https://wayland.app/protocols/xdg-shell#xdg_surface>
     pub needs_initial_present: bool,
+    /// Offscreen target rendered into when [`PrimaryWindowPresenter`] intercepts
+    /// this frame.
+    #[doc(hidden)]
+    pub offscreen_scene_texture: Option<wgpu::Texture>,
+    /// Whether the surface was last configured with frame-generation settings.
+    #[doc(hidden)]
+    pub surface_fg_configured: bool,
+    /// Set when the presenter observes an `Outdated`/`Lost` surface and needs
+    /// `create_surfaces` to reconfigure on the next frame.
+    #[doc(hidden)]
+    pub surface_needs_reconfigure: bool,
 }
 
 impl ExtractedWindow {
@@ -150,6 +163,9 @@ fn extract_windows(
                     present_mode_changed: false,
                     alpha_mode: window.composite_alpha_mode,
                     needs_initial_present: true,
+                    offscreen_scene_texture: None,
+                    surface_fg_configured: false,
+                    surface_needs_reconfigure: false,
                 },
                 handle.clone(),
             ));
@@ -225,13 +241,23 @@ fn extract_windows(
 }
 
 // TODO: what lifetime should this be?
-wgpu_wrapper!(struct WgpuSurface(wgpu::Surface<'static>));
+wgpu_wrapper!(struct WgpuSurface(alloc::sync::Arc<wgpu::Surface<'static>>));
 
 #[derive(Component)]
 pub struct SurfaceData {
     surface: WgpuSurface,
     configuration: SurfaceConfiguration,
     texture_view_format: Option<TextureFormat>,
+}
+
+impl SurfaceData {
+    pub(crate) fn surface_arc(&self) -> alloc::sync::Arc<wgpu::Surface<'static>> {
+        alloc::sync::Arc::clone(&self.surface)
+    }
+
+    pub(crate) fn configuration(&self) -> &SurfaceConfiguration {
+        &self.configuration
+    }
 }
 
 /// (re)configures window surfaces, and obtains a swapchain texture for rendering.
@@ -256,12 +282,18 @@ pub struct SurfaceData {
 ///   [`Backends::GL`](crate::settings::Backends::GL) with the `gles` feature enabled if your
 ///   GPU/drivers support `OpenGL 4.3` / `OpenGL ES 3.0` or later.
 pub fn prepare_windows(
-    mut windows: Query<(MainEntity, &mut ExtractedWindow, Option<&SurfaceData>)>,
+    mut windows: Query<(
+        MainEntity,
+        &mut ExtractedWindow,
+        Option<&SurfaceData>,
+        Has<PrimaryWindow>,
+    )>,
     render_device: Res<RenderDevice>,
     sorted_cameras: Res<crate::camera::SortedCameras>,
+    mut presenter: Option<ResMut<PrimaryWindowPresenter>>,
     #[cfg(target_os = "linux")] render_instance: Res<RenderInstance>,
 ) {
-    for (main_entity, mut window, maybe_surface_data) in &mut windows {
+    for (main_entity, mut window, maybe_surface_data, is_primary) in &mut windows {
         // Skip acquiring a swap-chain texture for windows that no camera
         // targets. This avoids a wasted clear pass in
         // `handle_uncovered_swap_chains` that triggers a DMA-fence fd leak on
@@ -280,6 +312,23 @@ pub fn prepare_windows(
         let Some(surface_data) = maybe_surface_data else {
             continue;
         };
+
+        if is_primary
+            && let Some(presenter) = presenter.as_deref_mut().and_then(|p| p.0.as_deref_mut())
+            && presenter.active()
+        {
+            drop(window.swap_chain_texture.take());
+            let (tex, view, view_format) = presenter.prepare_offscreen_target(
+                render_device.wgpu_device(),
+                &surface_data.configuration,
+            );
+            window.swap_chain_texture_view = Some(TextureView::from(view));
+            window.swap_chain_texture_format = Some(surface_data.configuration.format);
+            window.swap_chain_texture_view_format = Some(view_format);
+            window.offscreen_scene_texture = Some(tex);
+            continue;
+        }
+        window.offscreen_scene_texture = None;
 
         // We didn't present the previous frame, so we can keep using our existing swapchain texture.
         if window.has_swapchain_texture() && !window.size_changed && !window.present_mode_changed {
@@ -349,9 +398,21 @@ pub fn prepare_windows(
     }
 }
 
-pub fn need_surface_configuration(windows: Query<(&ExtractedWindow, Has<SurfaceData>)>) -> bool {
-    for (window, has_surface_data) in &windows {
-        if !has_surface_data || window.size_changed || window.present_mode_changed {
+pub fn need_surface_configuration(
+    windows: Query<(&ExtractedWindow, Has<SurfaceData>, Has<PrimaryWindow>)>,
+    presenter: Option<Res<PrimaryWindowPresenter>>,
+) -> bool {
+    let wants_fg = presenter
+        .as_deref()
+        .and_then(|p| p.0.as_deref())
+        .is_some_and(|p| p.wants_fg_surface_config());
+    for (window, has_surface_data, is_primary) in &windows {
+        if !has_surface_data
+            || window.size_changed
+            || window.present_mode_changed
+            || window.surface_needs_reconfigure
+            || (is_primary && window.surface_fg_configured != wants_fg)
+        {
             return true;
         }
     }
@@ -375,12 +436,19 @@ pub fn create_surfaces(
         &mut ExtractedWindow,
         &RawHandleWrapper,
         Option<&mut SurfaceData>,
+        Has<PrimaryWindow>,
     )>,
     render_instance: Res<RenderInstance>,
     render_adapter: Res<RenderAdapter>,
     render_device: Res<RenderDevice>,
+    render_queue: Res<RenderQueue>,
+    mut presenter: Option<ResMut<PrimaryWindowPresenter>>,
 ) {
-    for (entity, mut window, handle, mut maybe_surface_data) in &mut windows {
+    let wants_fg = presenter
+        .as_deref()
+        .and_then(|p| p.0.as_deref())
+        .is_some_and(|p| p.wants_fg_surface_config());
+    for (entity, mut window, handle, mut maybe_surface_data, is_primary) in &mut windows {
         let Some(data) = maybe_surface_data.as_mut() else {
             let surface_target = SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(handle.get_display_handle()),
@@ -416,7 +484,7 @@ pub fn create_surfaces(
             } else {
                 None
             };
-            let configuration = SurfaceConfiguration {
+            let mut configuration = SurfaceConfiguration {
                 format,
                 width: window.physical_width,
                 height: window.physical_height,
@@ -439,6 +507,10 @@ pub fn create_surfaces(
                 },
                 color_space: wgpu::SurfaceColorSpace::Auto,
             };
+            let fg_here = is_primary && wants_fg;
+            if fg_here {
+                frame_gen::apply_fg_surface_config(&mut configuration, &caps);
+            }
 
             info!(
                 width = configuration.width,
@@ -453,19 +525,37 @@ pub fn create_surfaces(
             );
 
             render_device.configure_surface(&surface, &configuration);
+            window.surface_fg_configured = fg_here;
+            window.surface_needs_reconfigure = false;
+            if is_primary
+                && let Some(p) = presenter.as_deref_mut().and_then(|p| p.0.as_deref_mut())
+            {
+                p.on_surface_configured(&configuration);
+            }
 
             commands.entity(entity).insert(SurfaceData {
-                surface: WgpuSurface::new(surface),
+                surface: WgpuSurface::new(alloc::sync::Arc::new(surface)),
                 configuration,
                 texture_view_format,
             });
             continue;
         };
 
-        if window.size_changed || window.present_mode_changed {
+        let fg_changed = is_primary && window.surface_fg_configured != wants_fg;
+        if window.size_changed
+            || window.present_mode_changed
+            || window.surface_needs_reconfigure
+            || fg_changed
+        {
+            if is_primary
+                && let Some(p) = presenter.as_deref_mut().and_then(|p| p.0.as_deref_mut())
+            {
+                p.before_surface_reconfigure(render_device.wgpu_device(), &render_queue);
+            }
             // normally this is dropped on present but we double check here to be safe as failure to
             // drop it will cause validation errors in wgpu
             drop(window.swap_chain_texture.take());
+            drop(window.offscreen_scene_texture.take());
             #[cfg_attr(
                 target_arch = "wasm32",
                 expect(clippy::drop_non_drop, reason = "texture views are not drop on wasm")
@@ -474,9 +564,29 @@ pub fn create_surfaces(
 
             data.configuration.width = window.physical_width;
             data.configuration.height = window.physical_height;
+            data.configuration.usage = TextureUsages::RENDER_ATTACHMENT;
+            data.configuration.desired_maximum_frame_latency = window
+                .desired_maximum_frame_latency
+                .map(NonZero::<u32>::get)
+                .unwrap_or(DEFAULT_DESIRED_MAXIMUM_FRAME_LATENCY);
+            data.configuration.view_formats = match data.texture_view_format {
+                Some(format) => vec![format],
+                None => vec![],
+            };
             let caps = data.surface.get_capabilities(&render_adapter);
             data.configuration.present_mode = present_mode(&window, &caps);
+            let fg_here = is_primary && wants_fg;
+            if fg_here {
+                frame_gen::apply_fg_surface_config(&mut data.configuration, &caps);
+            }
             render_device.configure_surface(&data.surface, &data.configuration);
+            window.surface_fg_configured = fg_here;
+            window.surface_needs_reconfigure = false;
+            if is_primary
+                && let Some(p) = presenter.as_deref_mut().and_then(|p| p.0.as_deref_mut())
+            {
+                p.on_surface_configured(&data.configuration);
+            }
         }
     }
 }

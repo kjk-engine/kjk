@@ -86,8 +86,10 @@ const PROBES: &[Probe] = &[
     ("party_sheathes_in_talk", party_sheathes_in_talk),
     ("equipped_in_talk_stays_out", equipped_in_talk_stays_out),
     ("drawn_put_away_in_talk", drawn_put_away_in_talk),
+    ("fought_put_away_in_talk", fought_put_away_in_talk),
     ("conversed_owns", conversed_owns),
     ("script_talk_starts_in_place", script_talk_starts_in_place),
+    ("tsl_converse_clears_caller", tsl_converse_clears_caller),
     ("talk_end_clears_video", talk_end_clears_video),
     ("load_clears_video", load_clears_video),
     ("load_plays_music_as_placed", load_plays_music_as_placed),
@@ -192,6 +194,14 @@ const PROBES: &[Probe] = &[
     (
         "looping_gesture_holds_its_entry",
         looping_gesture_holds_its_entry,
+    ),
+    (
+        "lying_gesture_lasts_through_lines",
+        lying_gesture_lasts_through_lines,
+    ),
+    (
+        "gesture_goes_back_to_script_loop",
+        gesture_goes_back_to_script_loop,
     ),
     ("walks_at_kotor_speed", walks_at_kotor_speed),
     (
@@ -324,7 +334,11 @@ const KILLING_DAMAGE: i32 = 999;
 const SHOT_ROW: u16 = 239;
 
 /// The probes' routines, numbered as `nwscript.nss` would not: only the
-/// ones the scripts call.
+/// ones the scripts call. Routine 17 is K1's `ActionStartConversation`,
+/// with eleven parameters. Routine 45 is TSL's, with fifteen, under the
+/// same name. Both run the same routine (`Bound::named`). Only
+/// `probe_wait_converse` and `probe_wait_converse_kept` call 45, so every
+/// other script asks as K1's do.
 const CATALOG: &str = r#"
 int ATTACK_RESULT_HIT_SUCCESSFUL = 1;
 int OBJECT_TYPE_CREATURE = 1;
@@ -418,6 +432,8 @@ void SetGlobalFadeOut(float fWait=0.0, float fLength=0.0, float fR=0.0, float fG
 void SetLightsaberPowered(object oCreature, int nPowered, int nDraw=FALSE, int nFlash=TRUE);
 // 44
 void SetFakeCombatState(object oCreature, int bActive);
+// 45
+void ActionStartConversation(object oObjectToConverse, string sDialogResRef="", int bPrivateConversation=FALSE, int nConversationType=0, int bIgnoreStartRange=FALSE, string sNameObjectToIgnore1="", string sNameObjectToIgnore2="", string sNameObjectToIgnore3="", string sNameObjectToIgnore4="", string sNameObjectToIgnore5="", string sNameObjectToIgnore6="", int bUseLeader=FALSE, int nBarkX=-1, int nBarkY=-1, int bDontClearAllActions=0);
 "#;
 
 /// K1's `visualeffects.2da` row of `VFX_DUR_HOLD`, the stasis field's look
@@ -437,9 +453,12 @@ const ACQUIRED_BY_PC: &str = "probe_acquired_by_pc";
 const ACQUIRED_ITEM: &str = "probe_acquired_item";
 
 /// The `ANIMATION_…` constants the probes play: a looping talk, a looping
-/// sleep, a bow and a victory (fire and forget).
+/// forceful talk, a looping sleep, lying dead, a bow and a victory (fire
+/// and forget).
 const TALK: u16 = 5;
+const FORCEFUL: u16 = 7;
 const SLEEP: u16 = 22;
+const DEAD: u16 = 26;
 const BOW: u16 = 105;
 const VICTORY: u16 = 108;
 /// How long the talker's model plays its bow, its talk and its sleep (ms);
@@ -455,6 +474,10 @@ const LIE_ROW: u16 = 1;
 const LIE_SCRIPTED: u16 = 10_000 + LIE_ROW;
 const LIE: u16 = crate::combat::idle::LOOPED_ROWS + LIE_ROW;
 const LIE_MS: u32 = 1000;
+
+/// How long `probe_wait_converse` and `probe_wait_converse_kept` make their
+/// caller wait before they ask for the conversation (ms).
+const CALLER_WAIT_MS: u64 = 10_000;
 
 /// `ops` and a return, as a program.
 fn program(ops: &[Op]) -> Ncs {
@@ -522,6 +545,11 @@ fn tagged(tag: &str) -> [Op; 3] {
 ///   `probe_converse_here` a cinematic one where it stands (its start range
 ///   ignored), `probe_converse_walker` and `probe_converse_talker` the same
 ///   with the walker and the talker;
+/// - `probe_wait_converse` waits `CALLER_WAIT_MS` (`ActionWait`), then starts
+///   a cinematic conversation with the first PC where it stands through
+///   TSL's fifteen-argument `ActionStartConversation`, its
+///   `bDontClearAllActions` FALSE. `probe_wait_converse_kept` does the
+///   same with `bDontClearAllActions` TRUE;
 /// - `probe_video` enables the video effect `VIDEO_ROW`, and
 ///   `probe_death_dummy` kills the dummy (`EffectDeath`, applied at once).
 fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::script::Library {
@@ -612,18 +640,33 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
         ]
     };
     let sleep = play(SLEEP, 1.0, 40.0);
-    // `ActionStartConversation(target, dialog, FALSE, kind, ignore_range)`.
-    let converse_to = |target: &[Op], kind: i32, ignore_range: i32| {
+    // The eleven arguments of K1's `ActionStartConversation(target, dialog,
+    // FALSE, kind, ignore_range)`.
+    let converse_args = |target: &[Op], kind: i32, ignore_range: i32| {
         let mut ops: Vec<Op> = (0..6)
             .map(|_| Op::Const(Const::String(Vec::new())))
             .collect();
         ops.extend([ignore_range, kind, 0].map(|value| Op::Const(Const::Int(value))));
         ops.push(Op::Const(Const::String(dialog.as_bytes().to_vec())));
         ops.extend_from_slice(target);
+        ops
+    };
+    let converse_to = |target: &[Op], kind: i32, ignore_range: i32| {
+        let mut ops = converse_args(target, kind, ignore_range);
         ops.push(call(17, 11));
         ops
     };
     let first_main_character = [call(3, 0)];
+    // `ActionWait` for `CALLER_WAIT_MS`, then TSL's
+    // `ActionStartConversation(GetFirstPC(), dialog, FALSE, 0, TRUE, "", "",
+    // "", "", "", "", FALSE, -1, -1, dont_clear)`.
+    let wait_then_converse = |dont_clear: i32| {
+        let mut ops = wait(CALLER_WAIT_MS as f32 / 1000.0).to_vec();
+        ops.extend([dont_clear, -1, -1, 0].map(|value| Op::Const(Const::Int(value))));
+        ops.extend(converse_args(&first_main_character, 0, 1));
+        ops.push(call(45, 15));
+        program(&ops)
+    };
     // `ActionStartConversation(GetFirstPC(), dialog)`, a door's locked line.
     let converse = converse_to(&first_main_character, 0, 0);
     let mut death = vec![Op::Const(Const::Float(0.0))];
@@ -764,6 +807,8 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
             ("probe_module_leave", program(&[])),
             ("probe_leave", leave),
             ("probe_converse", converse),
+            ("probe_wait_converse", wait_then_converse(0)),
+            ("probe_wait_converse_kept", wait_then_converse(1)),
             (
                 "probe_computer",
                 program(&converse_to(&first_main_character, 1, 0)),
@@ -3390,6 +3435,48 @@ fn drawn_put_away_in_talk() -> Found {
     )
 }
 
+/// The player's blaster is out because it fought a moment ago (the game's
+/// rule, `Sheath::Fight`, within `COMBAT_MS` of its last blow), and a party
+/// conversation begins: the weapon is put away for the conversation
+/// (`Sheath::Holstering`), so the player stands in the conversation's pose
+/// rather than holding the blaster ready. Looked at 0.5 s before the
+/// conversation and 1 s into it.
+fn fought_put_away_in_talk() -> Found {
+    let (mut ground, _) = jedi_companion()?;
+    let host = ground.body(0)?;
+    let now = ground.last.time_ms;
+    ground.fighter(host, |fighter| {
+        fighter.sheath = crate::combat::Sheath::Fight;
+        fighter.combat_until = now + COMBAT_HELD_MS;
+    });
+    let away = |ground: &mut Ground| {
+        let at = ground.last.time_ms;
+        ground.fighter(host, |fighter| fighter.weapon_away(at))
+    };
+    ground.idle(500);
+    let fighting = away(&mut ground);
+    ground.cutscene()?;
+    ground.idle(1000);
+    let talking = away(&mut ground);
+    // The conversation over, the weapon is under the game's rule again, not
+    // held in its holster: a fight that starts draws it.
+    ground.goodbye()?;
+    let sheath = ground.fighter(host, |fighter| fighter.sheath);
+    let resumed = ground.last.time_ms + COMBAT_HELD_MS;
+    ground.fighter(host, |fighter| fighter.combat_until = resumed);
+    ground.idle(500);
+    let fought_again = away(&mut ground);
+    check(
+        fighting == Some(false)
+            && talking == Some(true)
+            && sheath == Some(crate::combat::Sheath::Fight)
+            && fought_again == Some(false),
+        format!(
+            "away while it fought {fighting:?}, away in the conversation {talking:?}, \n             sheath after it {sheath:?}, away when a fight starts again {fought_again:?}"
+        ),
+    )
+}
+
 /// Who owns the conversation `ActionStartConversation` begins: the one
 /// conversed with when neither is a player nor a companion (the exe's
 /// dialog event to it: a scene's `a_start_miraend` runs for Visquis naming
@@ -3501,6 +3588,49 @@ fn script_talk_starts_in_place() -> Found {
         .iter()
         .all(|(_, (before, at))| (before - at).abs() < 0.1);
     check(far_enough && right, seen.join("; "))
+}
+
+/// TSL's `ActionStartConversation` clears its caller's actions when a
+/// script calls it, unless its fifteenth argument, `bDontClearAllActions`,
+/// is TRUE (TSL's executable). In a TSL module the talker queues a wait of
+/// `CALLER_WAIT_MS`, then asks the host through the routine. With the
+/// argument FALSE, the clear drops the wait and the conversation begins at
+/// once. With the argument TRUE, the wait stays and the conversation begins
+/// only after it, as the 3 s wait does in Nar Shaddaa's `k_twinsun_death`.
+/// How long after the script ran each conversation began.
+fn tsl_converse_clears_caller() -> Found {
+    let began = |script: &str| -> Result<u64, String> {
+        let stage = Stage {
+            tsl: true,
+            ..Stage::default()
+        };
+        let mut ground = Ground::staged(1, stage)?;
+        let host = ground.body(0)?;
+        ground.put(host, [-6.0, -3.0]);
+        ground.place(TALKER, [-7.0, -3.0])?;
+        for foe in [FOE, DUMMY] {
+            ground.befriend(foe)?;
+        }
+        ground.run_script(script, TALKER)?;
+        for step in 0..steps(CALLER_WAIT_MS + 2000) {
+            if !ground.last.talk.conversations.is_empty() {
+                return Ok(step as u64 * STEP_MS);
+            }
+            ground.step();
+        }
+        Err(format!("{script} began no conversation"))
+    };
+    let cleared = began("probe_wait_converse")?;
+    let kept = began("probe_wait_converse_kept")?;
+    // Within a second of the call, and no sooner than a second before the
+    // wait ends.
+    check(
+        cleared < 1000 && kept + 1000 > CALLER_WAIT_MS,
+        format!(
+            "began {cleared} ms after the call with bDontClearAllActions FALSE, \
+             {kept} ms after it with TRUE"
+        ),
+    )
 }
 
 /// A conversation ending turns the video effect off, whoever enabled it
@@ -5591,56 +5721,88 @@ fn loop_outlives_a_clear() -> Found {
     )
 }
 
-/// Starting a normal conversation clears any indefinite ambient loop (`u32::MAX`)
-/// on its speaker and listener so seated or meditating NPCs stand up, while
-/// leaving uninvolved bystanders' ambient loops undisturbed.
-fn dialog_stands_up_speaker_and_keeps_bystander() -> Found {
-    let stage = Stage {
-        talk: line("Hi.", None, 0, None).talk,
-        clips: [((0, TALK), TALK_MS)].into(),
-        ..Stage::default()
-    };
-    let mut ground = Ground::staged(1, stage)?;
+/// The host, the talker and the companion where the fight probes put them
+/// (`fight_ground`): the host near enough to click the talker, and the
+/// companion near the host, so it stands still. The talker's and the
+/// companion's ids.
+fn near_the_talker(ground: &mut Ground) -> Result<(SimId, SimId), String> {
+    let host = ground.body(0)?;
+    ground.put(host, HOST_AT);
+    let talker = ground.place(TALKER, TALKER_AT)?;
+    let buddy = ground.place(BUDDY, BUDDY_AT)?;
+    Ok((talker, buddy))
+}
+
+/// What the talker and the companion play before the talker's
+/// conversation, 300 ms into it, and after it.
+type Talkers = [(Option<Acting>, Option<Acting>); 3];
+
+/// `Talkers`, both talking on from a script (`probe_talk_on`) before the
+/// conversation. The player starts it by clicking the talker when
+/// `clicked`, else the talker's script does.
+fn talkers_through_a_conversation(clicked: bool) -> Result<Talkers, String> {
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk: line("Hi.", None, 0, None).talk,
+            clips: [((0, TALK), TALK_MS)].into(),
+            ..Stage::default()
+        },
+    )?;
+    let (talker, buddy) = near_the_talker(&mut ground)?;
     ground.run_script("probe_talk_on", TALKER)?;
     ground.run_script("probe_talk_on", BUDDY)?;
-    let talker = ground.object(TALKER)?;
-    let buddy = ground.object(BUDDY)?;
-    let acting = |ground: &Ground, id| ground.entity(id).and_then(|e| e.fighter?.acting);
+    let acting = |ground: &Ground| {
+        let of = |id| ground.entity(id).and_then(|e| e.fighter?.acting);
+        (of(talker), of(buddy))
+    };
     ground.idle(1500);
-    let before = (acting(&ground, talker), acting(&ground, buddy));
-    ground.cutscene()?;
+    let before = acting(&ground);
+    match clicked {
+        true => ground.click_talker(0)?,
+        false => ground.cutscene()?,
+    }
     ground.idle(300);
-    let during = (acting(&ground, talker), acting(&ground, buddy));
+    let during = acting(&ground);
     ground.goodbye()?;
     ground.step();
-    let after = (acting(&ground, talker), acting(&ground, buddy));
+    Ok([before, during, acting(&ground)])
+}
+
+/// A player who clicks a body sitting or meditating in a loop to talk to it
+/// stands it up (`ResetDialogPose`), and a companion beside it keeps its
+/// loop: a seated Ebon Hawk companion stands to talk. A conversation a
+/// script starts leaves its owner in the loop through to its end: Atton
+/// stays at the helm.
+fn dialog_stands_up_speaker_and_keeps_bystander() -> Found {
     let looping = |act: Option<Acting>| {
         act.is_some_and(|acting| acting.animation == TALK && acting.ms == u32::MAX)
     };
+    let clicked = talkers_through_a_conversation(true)?;
+    let scripted = talkers_through_a_conversation(false)?;
+    let [before, during, after] = clicked;
+    let stood = looping(before.0) && during.0.is_none() && after.0.is_none();
+    let kept = scripted.iter().all(|(talker, _)| looping(*talker));
+    let bystander = (clicked.iter().chain(&scripted)).all(|(_, buddy)| looping(*buddy));
     check(
-        looping(before.0)
-            && looping(before.1)
-            && during.0.is_none()
-            && looping(during.1)
-            && after.0.is_none()
-            && looping(after.1),
-        format!("before {before:?}, during {during:?}, after {after:?}"),
+        stood && kept && bystander,
+        format!("clicked (before, during, after) {clicked:?}; begun by a script {scripted:?}"),
     )
 }
 
-/// Resetting a speaker's ambient pose on entry runs before the entry script, so
-/// an animation started by the entry script is preserved.
+/// Resetting a clicked body's ambient pose on its first line runs before
+/// the line's script, so an animation that script starts is kept.
 fn dialog_keeps_entry_script_animation() -> Found {
     let mut stage = line("Hi.", None, 0, None);
     stage.talk.entries[0].script.script = "probe_victory".into();
     stage.clips = [((0, TALK), TALK_MS), ((0, VICTORY), BOW_MS)].into();
     let mut ground = Ground::staged(1, stage)?;
+    let (talker, _) = near_the_talker(&mut ground)?;
     ground.run_script("probe_talk_on", TALKER)?;
-    let talker = ground.object(TALKER)?;
     let acting = |ground: &Ground| ground.entity(talker).and_then(|e| e.fighter?.acting);
     ground.idle(1500);
     let before = acting(&ground);
-    ground.cutscene()?;
+    ground.click_talker(0)?;
     ground.step();
     let shown = acting(&ground);
     check(
@@ -5681,7 +5843,6 @@ fn wait_for_gestures() -> Found {
 /// the Orion pauses its conversation between lines that lay the player down,
 /// and the player stood up in each pause.
 fn looping_gesture_holds_its_entry() -> Found {
-    const DEAD: u16 = 26;
     let mut stage = line("Hi.", None, 0, None);
     stage.talk.entries[0].anims = vec![("OWNER".into(), 10_000)];
     stage.gestures = vec![Some(DEAD)];
@@ -5706,6 +5867,112 @@ fn looping_gesture_holds_its_entry() -> Found {
         format!(
             "a line of {line_ms} ms: the talker lies 3 s after it began {held}, after the conversation {after}"
         ),
+    )
+}
+
+/// What the talker and the companion each play at one moment.
+type TalkerAndBuddy = (Option<Acting>, Option<Acting>);
+
+/// What the talker and the companion play before the talker's script
+/// begins its conversation, as each of the conversation's three lines
+/// shows (`in_turn`), and after it ends. Each line lists the gestures that
+/// `anims` names for it, by tag and `dialoganimations.2da` row, and the stage
+/// plays row n as `rows[n]`. The talker runs `script` first, when there is
+/// one.
+fn through_three_lines(
+    anims: [&[(&str, u16)]; 3],
+    rows: &[u16],
+    script: Option<&str>,
+) -> Result<Vec<TalkerAndBuddy>, String> {
+    let mut talk = in_turn(&["", "", ""]);
+    for (entry, listed) in talk.entries.iter_mut().zip(anims) {
+        entry.anims = (listed.iter())
+            .map(|&(tag, row)| (tag.to_string(), 10_000 + row))
+            .collect();
+    }
+    let stage = Stage {
+        talk,
+        gestures: rows.iter().copied().map(Some).collect(),
+        clips: [((0, TALK), TALK_MS), ((0, BOW), BOW_MS)].into(),
+        ..Stage::default()
+    };
+    let mut ground = Ground::staged(1, stage)?;
+    let (talker, buddy) = (ground.object(TALKER)?, ground.object(BUDDY)?);
+    let acting = |ground: &Ground| {
+        let of = |id| ground.entity(id).and_then(|e| e.fighter?.acting);
+        (of(talker), of(buddy))
+    };
+    if let Some(script) = script {
+        ground.run_script(script, TALKER)?;
+        ground.idle(1500);
+    }
+    let mut seen = vec![acting(&ground)];
+    ground.cutscene()?;
+    ground.step();
+    seen.push(acting(&ground));
+    for entry in 1..3 {
+        ground.until_entry(entry)?;
+        seen.push(acting(&ground));
+    }
+    for _ in 0..steps(3000) {
+        if ground.last.talk.conversations.is_empty() {
+            break;
+        }
+        ground.step();
+    }
+    ground.step();
+    seen.push(acting(&ground));
+    Ok(seen)
+}
+
+/// Whether `acting` is `animation`.
+fn shows(acting: Option<Acting>, animation: u16) -> bool {
+    acting.is_some_and(|acting| acting.animation == animation)
+}
+
+/// A lying gesture lasts through the lines that leave its body out, and ends
+/// with the conversation. A looping talk gesture ends with its line. In
+/// Visquis's ambush on Nar Shaddaa (`visquis`), the lines list the shocked
+/// player as lying on some lines only, and the player stood up on the
+/// others.
+fn lying_gesture_lasts_through_lines() -> Found {
+    let anims: [&[(&str, u16)]; 3] = [&[("OWNER", 0), ("buddy", 1)], &[], &[]];
+    let seen = through_three_lines(anims, &[DEAD, FORCEFUL], None)?;
+    let [_, first, second, third, after] = seen[..] else {
+        return Err(format!("not five samples: {seen:?}"));
+    };
+    check(
+        shows(first.0, DEAD)
+            && shows(first.1, FORCEFUL)
+            && shows(second.0, DEAD)
+            && !shows(second.1, FORCEFUL)
+            && shows(third.0, DEAD)
+            && after.0.is_none(),
+        format!("before, at each line and after (talker, companion): {seen:?}"),
+    )
+}
+
+/// A gesture played over a loop that a script left its body in goes back
+/// to that loop. A looping gesture does so when its line has gone, and one
+/// played once when it has played out. The loop goes on after the
+/// conversation. Atton at the Ebon Hawk's helm (`003atton`) sits again
+/// after a line that has him talk forcefully.
+fn gesture_goes_back_to_script_loop() -> Found {
+    let anims: [&[(&str, u16)]; 3] = [&[("OWNER", 0)], &[("OWNER", 1)], &[]];
+    let seen = through_three_lines(anims, &[FORCEFUL, BOW], Some("probe_talk_on"))?;
+    let [before, first, second, third, after] = seen[..] else {
+        return Err(format!("not five samples: {seen:?}"));
+    };
+    let script_loop = before
+        .0
+        .filter(|acting| acting.animation == TALK && acting.ms == u32::MAX);
+    check(
+        script_loop.is_some()
+            && shows(first.0, FORCEFUL)
+            && shows(second.0, BOW)
+            && third.0 == script_loop
+            && after.0 == script_loop,
+        format!("before, at each line and after (talker, companion): {seen:?}"),
     )
 }
 
@@ -5758,6 +6025,7 @@ impl Ground {
             stances: self.world.stance_ids(),
             power_labels: self.world.power_labels(),
             feat_labels: self.world.feat_labels(),
+            mods: self.world.saved_mods(),
         };
         let save = crate::Save::decode(&save.encode()).map_err(|why| why.to_string())?;
         let world = save.world(level, self.seats, None)?;

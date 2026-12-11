@@ -2054,7 +2054,10 @@ pub const GRID_WORDS: usize = 1 << 21;
 /// Where the rooms' links start (words), after the two heads: four words
 /// for each of `VIS_ROOMS` rooms. Then the cells start.
 const LINKS_AT: usize = 8;
-const CELLS_AT: usize = LINKS_AT + 4 * crate::material::VIS_ROOMS;
+/// Where each room's set `b` direct-light receiving scale starts (words),
+/// one `f32` per room (`VIS_ROOMS` words = 32 `vec4`), followed by the cells.
+const SCALES_AT: usize = LINKS_AT + 4 * crate::material::VIS_ROOMS;
+const CELLS_AT: usize = SCALES_AT + crate::material::VIS_ROOMS;
 /// How many words a light takes in a cell's list: two `vec4`.
 const ENTRY_WORDS: usize = 8;
 /// The strongest colour a list can hold. A channel has 10 bits.
@@ -2147,13 +2150,188 @@ pub(crate) fn prebuild_from_lights(
             bevy::math::UVec4::from_array(bits)
         })
         .collect();
+    let scales = room_direct_scales(loaded, fitted);
     Prebuilt {
-        grid: grid(&placed, &linked),
+        grid: grid(&placed, &linked, &scales),
         placed,
     }
 }
 
-const GRID_CACHE_FORMAT: &str = "fitted-lights-v2";
+/// Computes each room's receiving direct-light linear scale (`0.5..=6.0`),
+/// matching Enhanced Lightmaps set `b` (`detail_bake/gpu.rs::room_levels`).
+///
+/// Baked areas with `probes-hybrid.bin` already carry each room's exact
+/// `RoomLevels::scale` in `Probe::direct_scale`. Rooms without hybrid probes
+/// (unbaked areas or rescued rooms) fall back to the same unshadowed set `b`
+/// formula (`B_MEAN = 0.484`).
+fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
+    const B_MEAN: f32 = 0.484;
+    const B_KNEE: f32 = 0.8;
+    const B_OVER: f32 = 0.45;
+    const B_LEAST: f32 = 0.5;
+    const B_MOST: f32 = 6.0;
+    const AVG_VIS: f32 = 0.55;
+
+    let stored_level = |lin: f32| -> f32 {
+        let s = lin.max(0.0).powf(1.0 / 2.2);
+        if s <= B_KNEE {
+            s
+        } else {
+            B_KNEE + B_OVER * (1.0 - (-(s - B_KNEE) / B_OVER).exp())
+        }
+    };
+
+    let room_count = loaded.rooms.len().min(crate::material::VIS_ROOMS);
+    let mut scales = vec![1.0f32; room_count];
+    let mut from_probes = vec![false; room_count];
+
+    for (room, rp) in loaded.probes.rooms.iter().enumerate().take(room_count) {
+        if rp.hybrid && !rp.probes.is_empty() {
+            let mut vals: Vec<f32> = rp
+                .probes
+                .iter()
+                .map(|p| p.direct_scale)
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .collect();
+            if !vals.is_empty() {
+                vals.sort_by(f32::total_cmp);
+                scales[room] = vals[vals.len() / 2].clamp(B_LEAST, B_MOST);
+                from_probes[room] = true;
+            }
+        }
+    }
+
+    let needs_fallback = from_probes.iter().any(|&ok| !ok);
+    if needs_fallback && !fitted.is_empty() {
+        let mut room_samples: Vec<Vec<(f32, f32)>> = vec![Vec::new(); room_count];
+        let mut area_w = 0.0f32;
+        let mut area_stored = 0.0f32;
+        for (room, view) in loaded.rooms.iter().enumerate().take(room_count) {
+            let Some(model) = view.model else {
+                continue;
+            };
+            let placed = &loaded.models[model];
+            let frame = placement(placed);
+            for mesh in (placed.ir.meshes.iter()).filter(|mesh| mesh.lightmap.is_some()) {
+                if mesh.positions.is_empty() || mesh.indices.len() < 3 {
+                    continue;
+                }
+                let node = frame * to_mat4(&placed.ir.nodes[mesh.node].world);
+                let mut mesh_low = Vec3::splat(f32::INFINITY);
+                let mut mesh_high = Vec3::splat(f32::NEG_INFINITY);
+                for pos in &mesh.positions {
+                    let p = node.transform_point3(Vec3::from_array(*pos));
+                    mesh_low = mesh_low.min(p);
+                    mesh_high = mesh_high.max(p);
+                }
+                let mesh_lights: Vec<&Light> = fitted
+                    .iter()
+                    .filter(|light| {
+                        let reach = light.radius + light.half;
+                        let nearest = light.at.clamp(mesh_low, mesh_high);
+                        nearest.distance_squared(light.at) < reach * reach
+                    })
+                    .collect();
+                for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+                    let (Some(pa), Some(pb), Some(pc)) = (
+                        mesh.positions.get(a as usize),
+                        mesh.positions.get(b as usize),
+                        mesh.positions.get(c as usize),
+                    ) else {
+                        continue;
+                    };
+                    let wa = node.transform_point3(Vec3::from_array(*pa));
+                    let wb = node.transform_point3(Vec3::from_array(*pb));
+                    let wc = node.transform_point3(Vec3::from_array(*pc));
+                    let size = 0.5 * (wb - wa).cross(wc - wa).length();
+                    if size <= 1e-6 {
+                        continue;
+                    }
+                    let middle = (wa + wb + wc) / 3.0;
+                    let normal = (mesh.normals.get(a as usize))
+                        .zip(mesh.normals.get(b as usize))
+                        .zip(mesh.normals.get(c as usize))
+                        .and_then(|((na, nb), nc)| {
+                            let n = Vec3::from_array(*na)
+                                + Vec3::from_array(*nb)
+                                + Vec3::from_array(*nc);
+                            node.transform_vector3(n).try_normalize()
+                        });
+                    let mut given = 0.0f32;
+                    for light in &mesh_lights {
+                        given += gives(light, middle, normal);
+                    }
+                    room_samples[room].push((size, given));
+                    area_w += size;
+                    area_stored += size * stored_level(given);
+                }
+            }
+        }
+        let area_mean = if area_w > 0.0 {
+            area_stored / area_w
+        } else {
+            0.0
+        };
+        if area_mean > 1e-4 {
+            let factor = B_MEAN / area_mean;
+            for room in 0..room_count {
+                if from_probes[room] || room_samples[room].is_empty() {
+                    continue;
+                }
+                let w_sum: f32 = room_samples[room].iter().map(|(w, _)| *w).sum();
+                if w_sum <= 1e-6 {
+                    continue;
+                }
+                let unshadowed_mean = room_samples[room]
+                    .iter()
+                    .map(|(w, g)| w * stored_level(*g))
+                    .sum::<f32>()
+                    / w_sum;
+                if unshadowed_mean <= 1e-4 {
+                    continue;
+                }
+                let target = unshadowed_mean * factor;
+                let mean_at = |k: f32| -> f32 {
+                    room_samples[room]
+                        .iter()
+                        .map(|(w, g)| w * stored_level(g * AVG_VIS * k))
+                        .sum::<f32>()
+                        / w_sum
+                };
+                let scale = if mean_at(B_MOST) <= target {
+                    B_MOST
+                } else if mean_at(B_LEAST) >= target {
+                    B_LEAST
+                } else {
+                    let (mut low, mut high) = (B_LEAST, B_MOST);
+                    for _ in 0..20 {
+                        let mid = 0.5 * (low + high);
+                        if mean_at(mid) < target {
+                            low = mid;
+                        } else {
+                            high = mid;
+                        }
+                    }
+                    0.5 * (low + high)
+                };
+                scales[room] = scale;
+            }
+        }
+    }
+
+    if !scales.is_empty() {
+        let min_s = scales.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_s = scales.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let hybrid_n = from_probes.iter().filter(|&&b| b).count();
+        bevy::log::info!(
+            "fitted lights: room direct scales ({hybrid_n}/{} from probes): min={min_s:.2} max={max_s:.2}",
+            scales.len()
+        );
+    }
+    scales
+}
+
+const GRID_CACHE_FORMAT: &str = "fitted-lights-v3";
 
 fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
     let used = prebuilt
@@ -2377,6 +2555,22 @@ fn scene_grid_key(loaded: &LoadedScene, game_key: &str) -> store::Key {
     for (name, tex) in &loaded.stored_lightmaps {
         hash_tex(&mut hasher, name, tex);
     }
+    hasher.update(&(loaded.probes.rooms.len() as u64).to_le_bytes());
+    for rp in &loaded.probes.rooms {
+        hasher.update(&[u8::from(rp.hybrid)]);
+        if rp.hybrid && !rp.probes.is_empty() {
+            let mut vals: Vec<f32> = rp
+                .probes
+                .iter()
+                .map(|p| p.direct_scale)
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .collect();
+            if !vals.is_empty() {
+                vals.sort_by(f32::total_cmp);
+                hasher.update(&vals[vals.len() / 2].to_bits().to_le_bytes());
+            }
+        }
+    }
 
     let digest = hasher.finalize();
     store::Key::of(GRID_CACHE_FORMAT, &[digest.as_bytes()])
@@ -2516,8 +2710,16 @@ fn apart(from: Vec2, to: Vec2, low: Vec2, high: Vec2) -> f32 {
 ///
 /// A cell is `CELL` wide, or wider in an area too large for
 /// `CELLS_ACROSS` of them or with too many lights for the buffer.
-pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4]) -> Vec<u8> {
+pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f32]) -> Vec<u8> {
     let mut words = vec![0u32; GRID_WORDS];
+    for room in 0..crate::material::VIS_ROOMS {
+        let scale = room_scales
+            .get(room)
+            .copied()
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or(1.0);
+        words[SCALES_AT + room] = scale.to_bits();
+    }
     let bytes = |words: &[u32]| words.iter().flat_map(|word| word.to_le_bytes()).collect();
     // What each light covers of the floor plan (x and z): its place, how
     // far it shows with a strip's half length added, and from its place to

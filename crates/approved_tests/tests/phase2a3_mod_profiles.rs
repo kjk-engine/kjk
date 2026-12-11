@@ -515,6 +515,7 @@ fn save_world_with_rules_applies_the_rule_book() {
         stances: unbroken.stance_ids(),
         power_labels: unbroken.power_labels(),
         feat_labels: unbroken.feat_labels(),
+        mods: unbroken.saved_mods(),
     };
     let mut with_rules = save
         .world_with_rules(&level, 1, None, Arc::clone(&profiled))
@@ -630,6 +631,8 @@ fn wasm_mods_take_one_group() {
     };
     let credentials = |world: &WorldData| Credentials {
         build: "b".repeat(40),
+        rules_edition: 0,
+        sync_capable: false,
         name: "n".repeat(32),
         reconnect: None,
         games: vec![
@@ -639,6 +642,7 @@ fn wasm_mods_take_one_group() {
                 ..fingerprint(world)
             },
         ],
+        client_mods: net::handshake::ClientModsSummary::default(),
     };
     for peer in &peers {
         let theirs = full_world(peer);
@@ -698,6 +702,8 @@ fn section(module: &str) -> WasmSection {
         hooks: vec![("kjk_on_damage".to_string(), 0)],
         rules: vec!["saber_bonus".to_string()],
         rows: vec![("spells".to_string(), "SITH_BLEED".to_string())],
+        motion_require_feat: None,
+        motion_require_component: None,
     }
 }
 
@@ -1034,7 +1040,9 @@ fn stage_external_mod(
         .expect("the sample's manifest")
         .replace("id = \"sith-bleed\"", &format!("id = \"{id}\""))
         .replace("records = true", "records = false")
-        .replace("assets = true", "assets = false");
+        .replace("assets = true", "assets = false")
+        .replace("power = \"SITH_BLEED\"", "power = \"FORCE_POWER_WOUND\"")
+        .replace("spells.SITH_BLEED", "spells.FORCE_POWER_WOUND");
     std::fs::write(dest.join("mod.toml"), manifest).expect("the external mod's manifest");
 
     let rules = std::fs::read_to_string(dest.join("rules/balance.toml"))
@@ -1134,7 +1142,13 @@ fn mod_build_works_outside_the_repository() {
         .expect("wasm validation passes on the external vendored mod");
     assert_eq!(
         checked,
-        Some((vec!["kjk_on_damage".to_string()], "the module file"))
+        Some((
+            vec![
+                "kjk_on_damage".to_string(),
+                "kjk_component_tick".to_string(),
+            ],
+            "the module file"
+        ))
     );
 
     let abs_mod_abi = workspace

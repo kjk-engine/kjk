@@ -107,7 +107,7 @@ pub(super) const DISPLAY: [Row; 6] = [
     )),
 ];
 
-pub(super) const QUALITY: [Row; 12] = [
+pub(super) const QUALITY: [Row; 13] = [
     row(
         "display.preset",
         strings::GRAPHICS_PRESET,
@@ -137,6 +137,12 @@ pub(super) const QUALITY: [Row; 12] = [
         strings::SHARPENING,
         strings::SHARPENING_HELP,
         Kind::Slide(Values::Choice(SHARPENINGS, "0.35"), None),
+    ),
+    row(
+        FRAME_GEN_KEY,
+        strings::FRAME_GEN,
+        strings::FRAME_GEN_HELP,
+        Kind::Step(Values::Choice(FRAME_GEN_CHOICES, "off")),
     ),
     row(
         SHADOWS_KEY,
@@ -301,6 +307,13 @@ const _: () = {
         tab += 1;
     }
 };
+
+pub const FRAME_GEN_KEY: &str = "display.frame_gen";
+
+pub(super) const FRAME_GEN_CHOICES: &[(&str, &str)] = &[
+    ("off", strings::FRAME_GEN_OFF),
+    ("fsr3", strings::FRAME_GEN_FSR3),
+];
 
 /// The frame rate limits offered, from none up to the refresh rates of
 /// common screens.
@@ -572,6 +585,11 @@ pub(super) fn lock(vm: &ViewModel, row: &Row) -> Option<&'static str> {
             strings::NEEDS_UPSCALER,
         ),
         (SHARPENING, _) => needs(temporal(vm), strings::NEEDS_TEMPORAL),
+        (FRAME_GEN_KEY, _) => {
+            let single_sample = !matches!(antialias(vm), "2" | "4" | "8");
+            needs(vm.frame_gen_available, strings::NEEDS_FRAME_GEN_SUPPORT)
+                .or(needs(single_sample, strings::NEEDS_SINGLE_SAMPLE_AA))
+        }
         (AO_KEY, _) => needs(ao_can_run(vm), strings::NEEDS_AO_RUN),
         ("display.ao_strength", _) => needs(ao_can_run(vm), strings::NEEDS_AO_RUN)
             .or(needs(!turned_off(vm, AO_KEY, true), strings::NEEDS_AO_ON)),

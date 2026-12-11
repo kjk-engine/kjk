@@ -45,6 +45,8 @@ pub struct Facts {
     /// time for a frame and the mean render frame. Otherwise why there is
     /// none.
     pub gpu_ms: Result<(f64, f64), String>,
+    /// Unfiltered GPU frame times over the last 5 seconds (median, p95, max).
+    pub gpu_recent: Option<Spread>,
     pub adapter: Option<Adapter>,
     /// The bytes of GPU memory wgpu has allocated and reserved, where its
     /// backend reports them (Vulkan and DirectX 12, not Metal).
@@ -63,6 +65,15 @@ pub struct Facts {
     pub paced: (Option<u32>, Option<u32>),
     pub temporal: Option<Temporal>,
     pub prepasses: Option<PrepassFacts>,
+    pub frame_gen: Option<FrameGenFacts>,
+}
+
+/// FSR 3.1 frame generation facts for `performance.txt`.
+#[derive(Debug, Clone)]
+pub struct FrameGenFacts {
+    pub mode: crate::frame_gen::FrameGenMode,
+    pub state: &'static str,
+    pub telemetry: crate::frame_gen::FrameGenTelemetry,
 }
 
 /// The graphics card as wgpu names it.
@@ -145,6 +156,9 @@ pub fn gather(world: &mut World, f12: bool) -> Facts {
             .map_or(Err("the GPU is not timed in this run".into()), |check| {
                 check.reading().map_err(str::to_string)
             }),
+        gpu_recent: world
+            .get_resource::<crate::gpu_load::GpuLoad>()
+            .and_then(|load| load.recent_spread(SECONDS)),
         video_memory: adapter_info
             .as_ref()
             .and_then(|(_, vendor, device)| video_memory(*vendor, *device)),
@@ -167,6 +181,22 @@ pub fn gather(world: &mut World, f12: bool) -> Facts {
         frame_limit: display.frame_limit,
         temporal: world.get_resource::<Temporal>().copied(),
         prepasses,
+        frame_gen: world
+            .get_resource::<crate::frame_gen::FrameGenStatus>()
+            .map(|status| {
+                let state = match status.now(display.frame_gen.enabled()) {
+                    crate::frame_gen::FrameGenNow::Disabled => "off",
+                    crate::frame_gen::FrameGenNow::Unsupported => "unsupported",
+                    crate::frame_gen::FrameGenNow::Starting => "starting",
+                    crate::frame_gen::FrameGenNow::Ready => "ready",
+                    crate::frame_gen::FrameGenNow::Failed => "failed",
+                };
+                FrameGenFacts {
+                    mode: display.frame_gen,
+                    state,
+                    telemetry: status.telemetry(),
+                }
+            }),
     }
 }
 
@@ -315,6 +345,9 @@ fn frames(out: &mut String, facts: &Facts, when: &str) {
             "How long the GPU took is unknown, for this reason: {why}."
         ),
     };
+    if let Some(gpu_recent) = facts.gpu_recent {
+        spread_line(out, "Over the last 5 seconds, the GPU", Some(gpu_recent));
+    }
     out.push_str(
         "A frame's time runs from the start of one frame to the start of the next. \
          It includes the time the frame rate limit makes the frame wait.\n\
@@ -554,6 +587,31 @@ fn pacing(out: &mut String, facts: &Facts, when: &str) {
         ),
         None => writeln!(out, "The anti-aliasing in use is unknown."),
     };
+    if let Some(fg) = &facts.frame_gen {
+        let _ = writeln!(
+            out,
+            "Frame generation is set to {} ({}; last action: {}; generated {}, bypassed {}, reset {}).",
+            fg.mode.name(),
+            fg.state,
+            fg.telemetry.last_action,
+            fg.telemetry.generated_frames,
+            fg.telemetry.bypass_frames,
+            fg.telemetry.reset_frames,
+        );
+        if let (Some(fps), Some(p50), Some(p95), Some(p99), Some(max)) = (
+            fg.telemetry.presented_fps,
+            fg.telemetry.present_p50_ms,
+            fg.telemetry.present_p95_ms,
+            fg.telemetry.present_p99_ms,
+            fg.telemetry.present_max_ms,
+        ) {
+            let _ = writeln!(
+                out,
+                "Presented frames averaged {:.1} FPS (present interval p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms).",
+                fps, p50, p95, p99, max,
+            );
+        }
+    }
     let on = |on: bool| if on { "on" } else { "off" };
     let _ = match &facts.prepasses {
         Some(prepasses) => writeln!(
@@ -604,6 +662,7 @@ pub fn probes() -> sim::probe::Checks {
             render_ms: Some(spread(14.8)),
         }),
         gpu_ms: Ok((13.9, 15.1)),
+        gpu_recent: Some(spread(13.9)),
         adapter: Some(Adapter {
             name: "NVIDIA GeForce GTX 960M".into(),
             backend: "Vulkan".into(),
@@ -650,11 +709,13 @@ pub fn probes() -> sim::probe::Checks {
             motion: true,
             why: "temporal".into(),
         }),
+        frame_gen: None,
     };
     let headless = Facts {
         f12: false,
         frames: None,
         gpu_ms: Err("no GPU reading yet".into()),
+        gpu_recent: None,
         allocated: None,
         video_memory: None,
         reshade: Reshade::default(),

@@ -350,6 +350,10 @@ pub struct Shooting {
     pub kick_mdeg: [i16; 2],
     /// When the last shot left (sim ms).
     pub fired_at: u64,
+    /// Wrapping shot counter for each hand (0 = right, 1 = left), incremented
+    /// on every shot by players and AI so views detect muzzle flashes and
+    /// sounds cleanly across hybrid stances and snapshot gaps.
+    pub shots: [u8; 2],
 }
 
 impl Shooting {
@@ -483,6 +487,13 @@ impl Shooting {
         }
     }
 
+    /// Records a shot fired from `hand` (0 = right, 1 = left).
+    #[inline]
+    pub fn record_shot(&mut self, hand: u8) {
+        let idx = usize::from(hand.min(1));
+        self.shots[idx] = self.shots[idx].wrapping_add(1);
+    }
+
     pub(crate) fn encode(&self, out: &mut Writer) {
         write_fixed(out, self.charging_from.as_ref(), &0, |from, out| {
             out.u64(*from)
@@ -505,6 +516,8 @@ impl Shooting {
         }
         out.u64(self.fired_at);
         out.u32(self.aim);
+        out.u8(self.shots[0]);
+        out.u8(self.shots[1]);
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Shooting, DecodeError> {
@@ -534,6 +547,11 @@ impl Shooting {
         } else {
             (false, 0, false)
         };
+        let shots = if input.since(crate::since::snapshot::HYBRID_SABER_BLASTER_SHOTS) {
+            [input.u8()?, input.u8()?]
+        } else {
+            [0, 0]
+        };
         Ok(Shooting {
             charging_from,
             burst,
@@ -549,6 +567,7 @@ impl Shooting {
             bloom_mdeg,
             kick_mdeg,
             fired_at,
+            shots,
         })
     }
 }

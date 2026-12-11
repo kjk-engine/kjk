@@ -831,6 +831,165 @@ anims!(
     BOTH_PLAYER_PA_3_FLY,
     // Lightning cast with both hands, by a character with no weapon.
     BOTH_FORCE_2HANDEDLIGHTNING_HOLD,
+    // Desann (purple, style 4) and Tavion (cyan, style 5) ready stances.
+    BOTH_SABERDESANN_STANCE,
+    BOTH_SABERTAVION_STANCE,
+    // The Desann (purple, style 4) attacks, transitions, starts, returns, bounces and deflections.
+    BOTH_A4_T__B_,
+    BOTH_A4__L__R,
+    BOTH_A4__R__L,
+    BOTH_A4_TL_BR,
+    BOTH_A4_BR_TL,
+    BOTH_A4_BL_TR,
+    BOTH_A4_TR_BL,
+    BOTH_T4_BR__R,
+    BOTH_T4_BR_TL,
+    BOTH_T4_BR__L,
+    BOTH_T4_BR_BL,
+    BOTH_T4__R_TR,
+    BOTH_T4__R_TL,
+    BOTH_T4__R__L,
+    BOTH_T4__R_BL,
+    BOTH_T4_TR_BR,
+    BOTH_T4_TR_TL,
+    BOTH_T4_TR__L,
+    BOTH_T4_TR_BL,
+    BOTH_T4_T__BR,
+    BOTH_T4_T___R,
+    BOTH_T4_T__TR,
+    BOTH_T4_T__TL,
+    BOTH_T4_T___L,
+    BOTH_T4_T__BL,
+    BOTH_T4_TL_BR,
+    BOTH_T4_TL_BL,
+    BOTH_T4__L_BR,
+    BOTH_T4__L__R,
+    BOTH_T4__L_TL,
+    BOTH_T4_BL_BR,
+    BOTH_T4_BL__R,
+    BOTH_T4_BL_TR,
+    BOTH_T4_BL__L,
+    BOTH_T4_BR_TR,
+    BOTH_T4_BR_T_,
+    BOTH_T4__R_BR,
+    BOTH_T4__R_T_,
+    BOTH_T4_TR__R,
+    BOTH_T4_TR_T_,
+    BOTH_T4_TL__R,
+    BOTH_T4_TL_TR,
+    BOTH_T4_TL_T_,
+    BOTH_T4_TL__L,
+    BOTH_T4__L_TR,
+    BOTH_T4__L_T_,
+    BOTH_T4__L_BL,
+    BOTH_T4_BL_T_,
+    BOTH_T4_BL_TL,
+    BOTH_S4_S1_T_,
+    BOTH_S4_S1__L,
+    BOTH_S4_S1__R,
+    BOTH_S4_S1_TL,
+    BOTH_S4_S1_BR,
+    BOTH_S4_S1_BL,
+    BOTH_S4_S1_TR,
+    BOTH_R4_B__S1,
+    BOTH_R4__L_S1,
+    BOTH_R4__R_S1,
+    BOTH_R4_TL_S1,
+    BOTH_R4_BR_S1,
+    BOTH_R4_BL_S1,
+    BOTH_R4_TR_S1,
+    BOTH_B4_BR___,
+    BOTH_B4__R___,
+    BOTH_B4_TR___,
+    BOTH_B4_T____,
+    BOTH_B4_TL___,
+    BOTH_B4__L___,
+    BOTH_B4_BL___,
+    BOTH_D4_BR___,
+    BOTH_D4__R___,
+    BOTH_D4_TR___,
+    BOTH_D4_TL___,
+    BOTH_D4__L___,
+    BOTH_D4_BL___,
+    BOTH_D4_B____,
+    // The Tavion (cyan, style 5) attacks, transitions, starts, returns, bounces and deflections.
+    BOTH_A5_T__B_,
+    BOTH_A5__L__R,
+    BOTH_A5__R__L,
+    BOTH_A5_TL_BR,
+    BOTH_A5_BR_TL,
+    BOTH_A5_BL_TR,
+    BOTH_A5_TR_BL,
+    BOTH_T5_BR__R,
+    BOTH_T5_BR_TL,
+    BOTH_T5_BR__L,
+    BOTH_T5_BR_BL,
+    BOTH_T5__R_TR,
+    BOTH_T5__R_TL,
+    BOTH_T5__R__L,
+    BOTH_T5__R_BL,
+    BOTH_T5_TR_BR,
+    BOTH_T5_TR_TL,
+    BOTH_T5_TR__L,
+    BOTH_T5_TR_BL,
+    BOTH_T5_T__BR,
+    BOTH_T5_T___R,
+    BOTH_T5_T__TR,
+    BOTH_T5_T__TL,
+    BOTH_T5_T___L,
+    BOTH_T5_T__BL,
+    BOTH_T5_TL_BR,
+    BOTH_T5_TL_BL,
+    BOTH_T5__L_BR,
+    BOTH_T5__L__R,
+    BOTH_T5__L_TL,
+    BOTH_T5_BL_BR,
+    BOTH_T5_BL__R,
+    BOTH_T5_BL_TR,
+    BOTH_T5_BL__L,
+    BOTH_T5_BR_TR,
+    BOTH_T5_BR_T_,
+    BOTH_T5__R_BR,
+    BOTH_T5__R_T_,
+    BOTH_T5_TR__R,
+    BOTH_T5_TR_T_,
+    BOTH_T5_TL__R,
+    BOTH_T5_TL_TR,
+    BOTH_T5_TL_T_,
+    BOTH_T5_TL__L,
+    BOTH_T5__L_TR,
+    BOTH_T5__L_T_,
+    BOTH_T5__L_BL,
+    BOTH_T5_BL_T_,
+    BOTH_T5_BL_TL,
+    BOTH_S5_S1_T_,
+    BOTH_S5_S1__L,
+    BOTH_S5_S1__R,
+    BOTH_S5_S1_TL,
+    BOTH_S5_S1_BR,
+    BOTH_S5_S1_BL,
+    BOTH_S5_S1_TR,
+    BOTH_R5_B__S1,
+    BOTH_R5__L_S1,
+    BOTH_R5__R_S1,
+    BOTH_R5_TL_S1,
+    BOTH_R5_BR_S1,
+    BOTH_R5_BL_S1,
+    BOTH_R5_TR_S1,
+    BOTH_B5_BR___,
+    BOTH_B5__R___,
+    BOTH_B5_TR___,
+    BOTH_B5_T____,
+    BOTH_B5_TL___,
+    BOTH_B5__L___,
+    BOTH_B5_BL___,
+    BOTH_D5_BR___,
+    BOTH_D5__R___,
+    BOTH_D5_TR___,
+    BOTH_D5_TL___,
+    BOTH_D5__L___,
+    BOTH_D5_BL___,
+    BOTH_D5_B____,
 );
 
 impl Anim {
@@ -1373,7 +1532,9 @@ impl Families {
             spinning: spinning_set(),
             single_transition: starts("BOTH_T1_")
                 .union(starts("BOTH_T2_"))
-                .union(starts("BOTH_T3_")),
+                .union(starts("BOTH_T3_"))
+                .union(starts("BOTH_T4_"))
+                .union(starts("BOTH_T5_")),
         }
     }
 }
@@ -1407,6 +1568,8 @@ fn spinning_set() -> AnimSet {
     let fast = as_set(crossings(1, 2));
     let medium = as_set(crossings(2, 1));
     let strong = as_set(crossings(3, 1));
+    let desann = as_set(crossings(4, 1));
+    let tavion = as_set(crossings(5, 2));
     let mut dual = crossings(6, 4);
     for (from, to) in [("T_", "TL"), ("T_", "BL"), ("_L", "T_"), ("BL", "T_")] {
         dual.push(transition(6, from, to));
@@ -1441,6 +1604,8 @@ fn spinning_set() -> AnimSet {
     ]);
     fast.union(medium)
         .union(strong)
+        .union(desann)
+        .union(tavion)
         .union(dual)
         .union(staff)
         .union(others)
@@ -1556,8 +1721,19 @@ pub(crate) fn is_lit_stance(anim: Anim) -> bool {
             | BOTH_SABERDUAL_STANCE
             | BOTH_SABERFAST_STANCE
             | BOTH_SABERSLOW_STANCE
+            | BOTH_SABERDESANN_STANCE
+            | BOTH_SABERTAVION_STANCE
             | BOTH_SABERSTAFF_STANCE
     )
+}
+
+/// Whether `anim` is a saber swing, transition, start, return, bounce,
+/// deflection, or guard animation in any style group (including appended
+/// Desann and Tavion groups).
+pub fn is_saber_swing_anim(anim: Anim) -> bool {
+    anim.between(BOTH_A1_T__B_, BOTH_H1_S1_BR)
+        || anim.between(BOTH_A4_T__B_, BOTH_D4_B____)
+        || anim.between(BOTH_A5_T__B_, BOTH_D5_B____)
 }
 
 pub(crate) fn standing(anim: Anim) -> bool {

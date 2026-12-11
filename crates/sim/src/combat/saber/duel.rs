@@ -597,10 +597,15 @@ pub fn lunge_or_spin(mv: Move) -> bool {
     )
 }
 
-/// A heavy style's blow (JA's strong; the spec's Desann's too, which KOTOR
-/// has not).
+/// A heavy style's blow for fatigued parries (Strong and Desann; `docs/SABER-RULES.md` 4.3).
 pub fn heavy(style: Style) -> bool {
-    style == Style::Strong
+    style.spec().heavy_parry
+}
+
+/// Whether blocked blows from `style` deal heavy hilt wear (Strong, Desann and
+/// Tavion; `docs/SABER-RULES.md` 7.5).
+pub fn heavy_wear(style: Style) -> bool {
+    style.spec().heavy_wear
 }
 
 /// How long the perfect window stays open at the duel's difficulty, before
@@ -654,6 +659,46 @@ pub fn in_front_with_rules(origin: Vec3, yaw: f32, from: Vec3, book: &rules::Rul
     way[2] = 0.0;
     math::normalize(&mut way);
     math::dot(way, forward) > book.duel.block.cone
+}
+
+/// Whether a swinging blade from `attacker` hitting `origin` (facing `yaw`) at
+/// `point` along `direction` enters within the duel blocking arc (`duel.block.cone`
+/// for players, `duel.block.npc_cone` for NPCs).
+pub fn blade_in_front(
+    origin: Vec3,
+    yaw: f32,
+    npc: bool,
+    attacker: Vec3,
+    point: Vec3,
+    direction: Vec3,
+) -> bool {
+    blade_in_front_with_rules(
+        origin,
+        yaw,
+        npc,
+        attacker,
+        point,
+        direction,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`blade_in_front`] reading a live [`rules::RuleBook`].
+pub fn blade_in_front_with_rules(
+    origin: Vec3,
+    yaw: f32,
+    npc: bool,
+    attacker: Vec3,
+    point: Vec3,
+    direction: Vec3,
+    book: &rules::RuleBook,
+) -> bool {
+    let threshold = if npc {
+        book.duel.block.npc_cone
+    } else {
+        book.duel.block.cone
+    };
+    super::defence::blade_arc_check(origin, yaw, threshold, attacker, point, direction, book)
 }
 
 /// Where a blow met at `point` (units) meets a blocker standing at
@@ -808,11 +853,8 @@ pub fn swing_speed(style: Option<Style>) -> f32 {
 pub fn swing_speed_with_rules(style: Option<Style>, book: &rules::RuleBook) -> f32 {
     let s = &book.duel.speed.styles;
     match style {
-        Some(Style::Fast) => s[0],
-        Some(Style::Medium) | None => s[1],
-        Some(Style::Strong) => s[2],
-        Some(Style::Dual) => s[3],
-        Some(Style::Staff) => s[4],
+        Some(style) => s[style.spec().duel_speed_idx],
+        None => s[1],
     }
 }
 

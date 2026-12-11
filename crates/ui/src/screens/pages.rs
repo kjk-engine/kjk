@@ -378,6 +378,17 @@ impl Page for Equip {
     const NAME: &'static str = "equip";
     const LAYOUT: &'static str = "equip";
 
+    /// Escape (a pad's B) with a slot's list open goes back to the slots, as
+    /// the page's Back button does, and does not close the menu.
+    fn key(&mut self, key: crate::input::Key, _vm: &ViewModel, _out: &mut Vec<Intent>) -> bool {
+        if key != crate::input::Key::Back || self.slot.is_none() {
+            return false;
+        }
+        self.slot = None;
+        self.chosen = None;
+        true
+    }
+
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let me = character(vm);
         let tag = control.tag.as_str();

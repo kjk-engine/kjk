@@ -30,10 +30,41 @@ pub struct SolvedMod {
     pub profile_index: Option<usize>,
 }
 
-/// Result of [`solve_order`]: mods ordered from lowest to highest precedence.
+/// Result of [`solve_order`]: mods ordered from lowest to highest precedence,
+/// plus the resolved interface provider map (`<ns>.<name>@<major>` -> `mod_id`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SolvedOrder {
     pub mods: Vec<SolvedMod>,
+    /// Resolved service interface providers (`interface -> provider mod_id`, PR 4.5).
+    pub services: BTreeMap<String, String>,
+}
+
+impl SolvedOrder {
+    /// Deterministic BLAKE3 digest of all resolved service providers for
+    /// multiplayer handshake agreement (`services_digest`, PR 4.5).
+    pub fn services_digest(&self) -> [u8; 32] {
+        let version_by_id: BTreeMap<&str, &str> = self
+            .mods
+            .iter()
+            .map(|m| (m.manifest.id.as_str(), m.manifest.version.as_str()))
+            .collect();
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-services-v1\0");
+        hasher.update(&(self.services.len() as u32).to_le_bytes());
+        for (iface, provider_id) in &self.services {
+            hasher.update(&(iface.len() as u32).to_le_bytes());
+            hasher.update(iface.as_bytes());
+            hasher.update(&(provider_id.len() as u32).to_le_bytes());
+            hasher.update(provider_id.as_bytes());
+            let ver = version_by_id
+                .get(provider_id.as_str())
+                .copied()
+                .unwrap_or("");
+            hasher.update(&(ver.len() as u32).to_le_bytes());
+            hasher.update(ver.as_bytes());
+        }
+        *hasher.finalize().as_bytes()
+    }
 }
 
 /// Errors produced while solving mod dependencies and ordering constraints.
@@ -48,6 +79,20 @@ pub enum SolveError {
     MissingDependency {
         mod_id: String,
         requires: String,
+    },
+    MissingInterface {
+        mod_id: String,
+        interface: String,
+    },
+    DuplicateProvider {
+        interface: String,
+        mod_a: String,
+        mod_b: String,
+    },
+    NonOverridableInterface {
+        interface: String,
+        provider: String,
+        overrider: String,
     },
     Conflict {
         mod_a: String,
@@ -73,6 +118,25 @@ impl fmt::Display for SolveError {
             SolveError::MissingDependency { mod_id, requires } => {
                 write!(f, "mod {mod_id:?} requires missing mod {requires:?}")
             }
+            SolveError::MissingInterface { mod_id, interface } => {
+                write!(f, "mod {mod_id:?} requires missing interface {interface:?}")
+            }
+            SolveError::DuplicateProvider {
+                interface,
+                mod_a,
+                mod_b,
+            } => write!(
+                f,
+                "interface {interface:?} is provided by both {mod_a:?} and {mod_b:?} without an explicit override"
+            ),
+            SolveError::NonOverridableInterface {
+                interface,
+                provider,
+                overrider,
+            } => write!(
+                f,
+                "mod {overrider:?} tries to override interface {interface:?}, but provider {provider:?} did not declare `overridable = true`"
+            ),
             SolveError::Conflict { mod_a, mod_b } => {
                 write!(f, "mod {mod_a:?} conflicts with active mod {mod_b:?}")
             }
@@ -97,7 +161,7 @@ pub fn solve_order(
     expected_game: Option<Game>,
 ) -> Result<SolvedOrder, SolveError> {
     if entries.is_empty() {
-        return Ok(SolvedOrder { mods: Vec::new() });
+        return Ok(SolvedOrder::default());
     }
 
     let mut by_id: BTreeMap<&str, usize> = BTreeMap::new();
@@ -119,8 +183,79 @@ pub fn solve_order(
     let n = entries.len();
     let mut edges: BTreeSet<(usize, usize)> = BTreeSet::new();
 
+    // Pass 1 (Interface DAG): resolve service interface providers & overrides.
+    // Every interface has either a single base provider or one base provider with
+    // `overridable = true` superseded by an explicit `[mod].overrides` provider
+    // (which loads AFTER the base provider).
+    let mut base_provider: BTreeMap<String, (usize, bool)> = BTreeMap::new();
+    let mut override_provider: BTreeMap<String, usize> = BTreeMap::new();
+    let mut provider_order: Vec<usize> = (0..n).collect();
+    provider_order.sort_by_key(|&idx| {
+        (
+            entries[idx].profile_index.unwrap_or(usize::MAX),
+            entries[idx].manifest.id.as_str(),
+            idx,
+        )
+    });
+    for &idx in &provider_order {
+        let m = &entries[idx].manifest;
+        for prov in &m.provides {
+            let is_override = m.overrides.iter().any(|ov| ov == &prov.interface);
+            if is_override {
+                if let Some(&prev_ov) = override_provider.get(&prov.interface) {
+                    return Err(SolveError::DuplicateProvider {
+                        interface: prov.interface.clone(),
+                        mod_a: entries[prev_ov].manifest.id.clone(),
+                        mod_b: m.id.clone(),
+                    });
+                }
+                override_provider.insert(prov.interface.clone(), idx);
+            } else {
+                if let Some(&(prev_idx, _)) = base_provider.get(&prov.interface) {
+                    return Err(SolveError::DuplicateProvider {
+                        interface: prov.interface.clone(),
+                        mod_a: entries[prev_idx].manifest.id.clone(),
+                        mod_b: m.id.clone(),
+                    });
+                }
+                base_provider.insert(prov.interface.clone(), (idx, prov.overridable));
+            }
+        }
+    }
+    let mut resolved_provider_idx: BTreeMap<String, usize> = BTreeMap::new();
+    for (iface, &(b_idx, _)) in &base_provider {
+        resolved_provider_idx.insert(iface.clone(), b_idx);
+    }
+    for (iface, &ov_idx) in &override_provider {
+        if let Some(&(b_idx, overridable)) = base_provider.get(iface) {
+            if !overridable {
+                return Err(SolveError::NonOverridableInterface {
+                    interface: iface.clone(),
+                    provider: entries[b_idx].manifest.id.clone(),
+                    overrider: entries[ov_idx].manifest.id.clone(),
+                });
+            }
+            if b_idx != ov_idx {
+                edges.insert((b_idx, ov_idx));
+            }
+        }
+        resolved_provider_idx.insert(iface.clone(), ov_idx);
+    }
+
+    // Pass 2: mod & interface dependency edges (providers ALWAYS load before consumers).
     for (idx, entry) in entries.iter().enumerate() {
         let m = &entry.manifest;
+        for req_iface in &m.requires_interfaces {
+            let Some(&prov_idx) = resolved_provider_idx.get(req_iface.as_str()) else {
+                return Err(SolveError::MissingInterface {
+                    mod_id: m.id.clone(),
+                    interface: req_iface.clone(),
+                });
+            };
+            if prov_idx != idx {
+                edges.insert((prov_idx, idx));
+            }
+        }
         for req in &m.requires_mods {
             let Some(&dep_idx) = by_id.get(req.as_str()) else {
                 return Err(SolveError::MissingDependency {
@@ -174,6 +309,15 @@ pub fn solve_order(
         )
     });
     for idx in opt_order {
+        for opt_iface in &entries[idx].manifest.optional_requires_interfaces {
+            if let Some(&prov_idx) = resolved_provider_idx.get(opt_iface.as_str())
+                && prov_idx != idx
+                && !edges.contains(&(prov_idx, idx))
+                && !has_path(&edges, n, idx, prov_idx)
+            {
+                edges.insert((prov_idx, idx));
+            }
+        }
         for opt_id in &entries[idx].manifest.optional_after {
             if let Some(&before_idx) = by_id.get(opt_id.as_str())
                 && before_idx != idx
@@ -231,7 +375,12 @@ pub fn solve_order(
         })
         .collect();
 
-    Ok(SolvedOrder { mods })
+    let services: BTreeMap<String, String> = resolved_provider_idx
+        .into_iter()
+        .map(|(iface, idx)| (iface, entries[idx].manifest.id.clone()))
+        .collect();
+
+    Ok(SolvedOrder { mods, services })
 }
 
 fn has_path(edges: &BTreeSet<(usize, usize)>, n: usize, start: usize, target: usize) -> bool {

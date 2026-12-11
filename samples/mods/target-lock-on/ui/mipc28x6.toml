@@ -1,0 +1,25 @@
+override = "mipc28x6"
+
+[[control]]
+tag = "LBL_LOCKON_STATUS"
+kind = "label"
+left = 304
+top = 18
+width = 192
+height = 18
+font = "font.small"
+align = "centre middle"
+text_color = "color.tsl-layout.hilight"
+bind_text = "mod:target-lock-on:status"
+bind_visible = "mod:target-lock-on:locked"
+
+[[control]]
+tag = "PB_LOCKON_HP"
+kind = "progress"
+left = 316
+top = 38
+width = 168
+height = 8
+color = "#eb4034"
+bind_progress = "mod:target-lock-on:target_hp"
+bind_visible = "mod:target-lock-on:locked"

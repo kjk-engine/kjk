@@ -100,7 +100,8 @@ pub type EntityPosition = (u32, Option<u8>, [f32; 3]);
 pub(crate) type EntityPositions = Arc<[EntityPosition]>;
 
 fn extract_positions(snapshot: &Snapshot) -> Option<EntityPositions> {
-    if snapshot.seats() <= 4 {
+    let crowded_modded = snapshot.entities.len() > 32 && !snapshot.mod_components.is_empty();
+    if snapshot.seats() <= 4 && !crowded_modded {
         return None;
     }
     Some(
@@ -458,7 +459,8 @@ pub fn rebuild(
     let base = base.filter(|_| header.baseline.is_some());
     let parts = decode(base, &unpack(packed)?)?;
     if Check::of(&parts.hash()) != header.check {
-        let corrupt_components = sim::components::verify_sections_blob(&parts.mod_components);
+        let corrupt_components =
+            sim::components::verify_parts_components(&parts.mod_components, &parts.entities);
         return Err(CodecError::Check {
             tick: header.tick,
             corrupt_components,

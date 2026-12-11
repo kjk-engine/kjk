@@ -205,9 +205,9 @@ fn line_rows(name: &str) -> &'static [u16] {
 /// The feat line a style's build picks first.
 fn style_feats(style: Style) -> &'static [u16] {
     match style {
-        Style::Fast => &feats::FLURRY,
+        Style::Fast | Style::Tavion => &feats::FLURRY,
         Style::Medium => &feats::CRITICAL_STRIKE,
-        Style::Strong => &feats::POWER_ATTACK,
+        Style::Strong | Style::Desann => &feats::POWER_ATTACK,
         Style::Dual | Style::Staff => &feats::TWO_WEAPON_FIGHTING,
     }
 }
