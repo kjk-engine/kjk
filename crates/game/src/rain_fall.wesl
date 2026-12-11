@@ -3,10 +3,14 @@
 // in its layer's box round the camera from its number and the time, folds
 // it back into the box as the camera moves, stretches it along the way it
 // falls by the way it falls in the streak's time, and lights it. The
-// fragment shader draws a soft streak, added to the linear scene.
+// fragment shader draws a soft streak, added to the linear scene, with the
+// light of the frame round the drop (`surround`).
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
+@if(VIEW_TRANSMISSION_TEXTURE) import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
+@if(DEPTH_PREPASS && !MULTISAMPLED) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
+import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
 
 struct GpuLight {
     position_radius: vec4<f32>,
@@ -47,6 +51,8 @@ struct Rain {
     zone_min: array<vec4<f32>, 8>,
     zone_max: array<vec4<f32>, 8>,
     cones: array<RainCone, 8>,
+    lit: vec4<f32>,
+    near_light: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> rain: Rain;
@@ -80,6 +86,12 @@ struct Out {
     // x across the streak (-1 to 1), y along it (0 its tail, 1 its head).
     @location(0) at: vec2<f32>,
     @location(1) light: vec3<f32>,
+    // The light the drop takes from the frame round it, before the frame's
+    // colour, and where the drop's middle is on the frame (0 to 1 across)
+    // with a turn for its taps.
+    @location(2) surround: vec3<f32>,
+    @location(3) @interpolate(flat) frame: vec3<f32>,
+    @location(4) @interpolate(flat) depth: f32,
 }
 
 fn pcg(v: u32) -> u32 {
@@ -110,7 +122,10 @@ fn decoded(colour: vec3<f32>) -> vec3<f32> {
 
 // The light a drop at `at` sends toward the eye along `to_eye`.
 fn drop_light(at: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
-    var sum = rain.ambient.rgb;
+    let debug = u32(rain.lit.w);
+    var sum = rain.ambient.rgb * f32(debug == 0u || debug == 1u);
+    let lights_on = f32(debug == 0u || debug == 2u);
+    let cones_on = f32(debug == 0u || debug == 3u);
     let count = min(lights.count, MAX_LIGHTS);
     for (var i = 0u; i < count; i++) {
         let light = lights.lights[min(i, MAX_LIGHTS - 1u)];
@@ -124,16 +139,17 @@ fn drop_light(at: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
             continue;
         }
         let falloff = (radius * radius) / ((radius + distance) * (radius + distance))
-            * (1.0 - smoothstep(0.9 * radius, radius, distance));
+            * (1.0 - smoothstep(0.9 * radius, radius, distance))
+            * pow(1.0 - distance / radius, rain.lit.z);
         let colour = decoded(light.color_multiplier.rgb) * light.color_multiplier.w;
-        sum += rain.look.z * colour * falloff * scatter(-to_light / max(distance, 1e-3), to_eye);
+        sum += lights_on * rain.look.z * colour * falloff * scatter(-to_light / max(distance, 1e-3), to_eye);
     }
     if lights.flash_at.w > 0.0 {
         let to_flash = lights.flash_at.xyz - at;
         let distance = length(to_flash);
         let radius = lights.flash_at.w;
         let falloff = saturate(1.0 - distance / radius);
-        sum += decoded(lights.flash_colour.rgb) * falloff * falloff
+        sum += lights_on * decoded(lights.flash_colour.rgb) * falloff * falloff
             * scatter(-to_flash / max(distance, 1e-3), to_eye);
     }
     let cones = min(u32(rain.ambient.w), MAX_CONES);
@@ -152,7 +168,7 @@ fn drop_light(at: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
         let inside = smoothstep(half_cos, mix(half_cos, 1.0, 0.55), off_axis);
         let reach = 1.0 - smoothstep(0.55 * length_m, length_m, along);
         let falloff = 1.0 / (1.0 + 0.08 * distance * distance);
-        sum += rain.look.w * cone.colour.rgb * (inside * reach * falloff)
+        sum += cones_on * rain.look.w * cone.colour.rgb * (inside * reach * falloff)
             * scatter(from_apex / max(distance, 1e-3), to_eye);
     }
     return sum;
@@ -194,6 +210,9 @@ fn vertex(vertex: Vertex) -> Out {
     out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.at = vec2<f32>(0.0);
     out.light = vec3<f32>(0.0);
+    out.surround = vec3<f32>(0.0);
+    out.frame = vec3<f32>(0.0);
+    out.depth = 0.0;
 
     let id = u32(vertex.position.z);
     let corner = vertex.position.xy;
@@ -265,13 +284,68 @@ fn vertex(vertex: Vertex) -> Out {
     let world = at + axis * (corner.y * streak) + side * (corner.x * width);
     out.clip = position_world_to_clip(world);
     out.at = vec2<f32>(corner.x * 2.0, corner.y + 0.5);
-    out.light = drop_light(at, to_eye) * rain.tint.rgb * (rain.look.y * shape.w * strength);
+    let gain = rain.look.y * shape.w * strength;
+    out.light = drop_light(at, to_eye) * rain.tint.rgb * gain;
+    let debug = u32(rain.lit.w);
+    var share = 1.0;
+    if layer == 0u {
+        share = rain.near_light.z;
+    } else if layer == 2u {
+        share = rain.near_light.w;
+    }
+    out.surround = rain.tint.rgb * (gain * rain.lit.x * share * f32(debug == 0u || debug == 4u));
+    let centre = position_world_to_clip(at);
+    let ndc = centre.xy / max(centre.w, 1e-4);
+    out.frame = vec3<f32>(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y, r.y * 6.2831853);
+    out.depth = centre.w;
     return out;
+}
+
+// The light of the surfaces near a drop as the camera sees them: the frame
+// drawn so far round `at` (0 to 1 across the frame), over a disc
+// `rain.lit.y` of the frame's height wide. A tap counts as much as the
+// surface it shows is close behind the drop, the drop `depth` metres from
+// the camera: as the square of its distance past `rain.near_light.x` metres, so a far tower's
+// windows behind a drop by the lens do not light it, and the sky does not.
+// Each tap is held to `rain.near_light.y`. Black without a frame copy.
+fn surround(at: vec2<f32>, turn: f32, depth: f32) -> vec3<f32> {
+@if(VIEW_TRANSMISSION_TEXTURE && DEPTH_PREPASS && !MULTISAMPLED) {
+    let corner = view.main_pass_viewport.xy;
+    let size = view.main_pass_viewport.zw;
+    let whole = vec2<f32>(textureDimensions(view_transmission_texture));
+    let depth_size = vec2<i32>(textureDimensions(depth_prepass_texture));
+    let reach = vec2<f32>(rain.lit.y * size.y / size.x, rain.lit.y);
+    var sum = vec3<f32>(0.0);
+    for (var i = 0u; i < 9u; i++) {
+        var offset = vec2<f32>(0.0);
+        if i > 0u {
+            let angle = turn + f32(i) * 0.7853982;
+            let ring = select(1.0, 0.5, (i & 1u) == 0u);
+            offset = vec2<f32>(cos(angle), sin(angle)) * reach * ring;
+        }
+        let texel = clamp(corner + (at + offset) * size, corner + 0.5, corner + size - 0.5);
+        let ndc_depth = textureLoad(depth_prepass_texture, clamp(vec2<i32>(texel), vec2<i32>(0), depth_size - 1), 0);
+        if ndc_depth <= 0.0 {
+            continue;
+        }
+        let behind = max(-depth_ndc_to_view_z(ndc_depth) - depth, 0.0);
+        let weight = 1.0 / (1.0 + (behind * behind) / (rain.near_light.x * rain.near_light.x));
+        let colour = textureSampleLevel(view_transmission_texture, view_transmission_sampler, texel / whole, 0.0).rgb;
+        sum += weight * min(colour, vec3<f32>(rain.near_light.y));
+    }
+    return sum / 9.0;
+} @else {
+    return vec3<f32>(0.0);
+}
 }
 
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
     let across = exp(-in.at.x * in.at.x * 3.0);
     let along = smoothstep(0.0, 0.35, in.at.y) * (1.0 - smoothstep(0.85, 1.0, in.at.y));
-    return vec4<f32>(in.light * across * along, 0.0);
+    var light = in.light;
+    if max(in.surround.x, max(in.surround.y, in.surround.z)) > 0.0 {
+        light += in.surround * surround(in.frame.xy, in.frame.z, in.depth);
+    }
+    return vec4<f32>(light * across * along, 0.0);
 }
