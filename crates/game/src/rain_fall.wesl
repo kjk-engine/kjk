@@ -10,6 +10,7 @@ import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(VIEW_TRANSMISSION_TEXTURE) import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
 @if(DEPTH_PREPASS && !MULTISAMPLED) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
+@if(NORMAL_PREPASS && !MULTISAMPLED) import bevy_pbr::render::mesh_view_bindings::normal_prepass_texture;
 import bevy_pbr::render::view_transformations::depth_ndc_to_view_z;
 
 struct GpuLight {
@@ -53,6 +54,7 @@ struct Rain {
     cones: array<RainCone, 8>,
     lit: vec4<f32>,
     near_light: vec4<f32>,
+    floors: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> rain: Rain;
@@ -307,7 +309,8 @@ fn vertex(vertex: Vertex) -> Out {
 // surface it shows is close behind the drop, the drop `depth` metres from
 // the camera: as the square of its distance past `rain.near_light.x` metres, so a far tower's
 // windows behind a drop by the lens do not light it, and the sky does not.
-// Each tap is held to `rain.near_light.y`. Black without a frame copy.
+// Each tap is held to `rain.near_light.y`. A tap showing a surface that
+// faces up counts `rain.floors.x` as much. Black without a frame copy.
 fn surround(at: vec2<f32>, turn: f32, depth: f32) -> vec3<f32> {
 @if(VIEW_TRANSMISSION_TEXTURE && DEPTH_PREPASS && !MULTISAMPLED) {
     let corner = view.main_pass_viewport.xy;
@@ -329,7 +332,12 @@ fn surround(at: vec2<f32>, turn: f32, depth: f32) -> vec3<f32> {
             continue;
         }
         let behind = max(-depth_ndc_to_view_z(ndc_depth) - depth, 0.0);
-        let weight = 1.0 / (1.0 + (behind * behind) / (rain.near_light.x * rain.near_light.x));
+        var weight = 1.0 / (1.0 + (behind * behind) / (rain.near_light.x * rain.near_light.x));
+@if(NORMAL_PREPASS && !MULTISAMPLED) {
+        // A floor the drop falls toward lights only its splash, not the drop.
+        let up = textureLoad(normal_prepass_texture, clamp(vec2<i32>(texel), vec2<i32>(0), depth_size - 1), 0).y * 2.0 - 1.0;
+        weight *= mix(1.0, rain.floors.x, smoothstep(0.4, 0.8, up));
+}
         let colour = textureSampleLevel(view_transmission_texture, view_transmission_sampler, texel / whole, 0.0).rgb;
         sum += weight * min(colour, vec3<f32>(rain.near_light.y));
     }

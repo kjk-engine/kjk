@@ -133,6 +133,9 @@ pub struct RainLit {
     /// The share of that light the near and far layers take.
     pub near_share: f32,
     pub far_share: f32,
+    /// How much a surface facing up (a floor the drops fall toward) lights
+    /// them against a wall.
+    pub floor_share: f32,
     /// How sharply the area's lights fade with distance: a drop at a share
     /// `d` of a light's radius takes `(1 - d)` to this power more.
     pub light_falloff: f32,
@@ -145,13 +148,14 @@ pub struct RainLit {
 impl Default for RainLit {
     fn default() -> Self {
         Self {
-            surround: 60.0,
+            surround: 30.0,
             reach: 0.03,
             behind_m: 15.0,
             cap: 1.0,
             near_share: 1.0,
             far_share: 0.1,
-            light_falloff: 3.0,
+            floor_share: 0.0,
+            light_falloff: 1.5,
             near_gain: 0.6,
             near_width: 1.2,
         }
@@ -193,6 +197,8 @@ pub struct RainParams {
     /// `RainLit`: x the metres behind, y the cap, z and w the near and far
     /// layers' shares.
     near_light: Vec4,
+    /// `RainLit`: x the floors' share.
+    floors: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -395,6 +401,7 @@ pub fn spawn(
             setup.lit.near_share,
             setup.lit.far_share,
         ),
+        floors: Vec4::new(setup.lit.floor_share, 0.0, 0.0, 0.0),
     };
     for (i, layer) in layers.iter().enumerate() {
         params.layers[i * 3..i * 3 + 3].copy_from_slice(&layer.params());

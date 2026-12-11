@@ -440,6 +440,7 @@ pub fn load_look(module: &str) -> Option<LookFile> {
                         cap: get("surround_cap", lit.cap),
                         near_share: get("surround_near", lit.near_share),
                         far_share: get("surround_far", lit.far_share),
+                        floor_share: get("surround_floor", lit.floor_share),
                         light_falloff: get("light_falloff", lit.light_falloff),
                         near_gain: get("near_gain", lit.near_gain),
                         near_width: get("near_width", lit.near_width).max(0.1),
