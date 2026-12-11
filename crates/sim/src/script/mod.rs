@@ -2566,7 +2566,7 @@ pub struct View<'a> {
     pub world_fade_in: crate::snapshot::WorldFadeIn,
     /// Whether a way leads a character standing at the first place to the
     /// second (metres), through the doors as they stand (`walk::route`).
-    pub leads: &'a dyn Fn([f32; 3], [f32; 3]) -> bool,
+    pub leads: &'a dyn Fn(Option<ObjectId>, [f32; 3], [f32; 3]) -> bool,
     /// Whether sight runs clear from the first place to the second
     /// (metres), through the doors as they stand.
     pub sees: &'a dyn Fn([f32; 3], [f32; 3]) -> bool,
@@ -4092,7 +4092,7 @@ impl Step<'_> {
                                         + self.book.scripts.moves.check_ms
                                 && force_ms.is_none()
                                 && matches!(to, Target::Point(..))
-                                && !(self.view.leads)(thing.position, at) =>
+                                && !(self.view.leads)(Some(who), thing.position, at) =>
                         {
                             self.moved(thing, started, Ended::NoWay, at);
                             true

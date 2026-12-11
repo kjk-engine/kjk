@@ -1407,7 +1407,9 @@ impl Walk {
         let command = if self.direct {
             crate::walk::toward(player, self.walker.goal)
         } else {
-            let cmd = self.walker.command_with_rules(level, player, now_ms, ways, book);
+            let cmd = self
+                .walker
+                .command_with_rules(level, player, now_ms, ways, book);
             if !self.walker.in_link_transit() {
                 self.cross_sent = None;
             }
@@ -1604,11 +1606,7 @@ pub fn body_link_caps(
     };
     let instances = Instances::in_snapshot(level, snapshot);
     let (own_body, facts_sheet, is_avatar) = match me.kind {
-        Kind::Avatar(seat) => (
-            None,
-            None,
-            Some(seat),
-        ),
+        Kind::Avatar(seat) => (None, None, Some(seat)),
         Kind::Object(_, index) => {
             let facts = instances.facts(index);
             (
@@ -1644,8 +1642,7 @@ pub fn body_link_caps(
             table,
         )
     };
-    let is_legless =
-        appearance.is_some_and(|app| crate::world::legless(level, app, book));
+    let is_legless = appearance.is_some_and(|app| crate::world::legless(level, app, book));
     let walk_only = fighter.effects.worn_traits & crate::combat::gear::traits::WALK_ONLY != 0;
     let stealth_walk = fighter.covert.stealth
         && !sheet.is_some_and(|s| s.feats.has(crate::combat::sheet::feats::STEALTH_RUN));

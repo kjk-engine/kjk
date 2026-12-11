@@ -466,8 +466,8 @@ pub(super) fn think(
                 let dx = goal.point[0] - player.0.origin[0];
                 let dy = goal.point[1] - player.0.origin[1];
                 let dist_sq = dx * dx + dy * dy;
-                let same_floor = !has_links
-                    || crate::walk::on_floor_of(player.0.origin, goal.point, rulebook);
+                let same_floor =
+                    !has_links || crate::walk::on_floor_of(player.0.origin, goal.point, rulebook);
                 if dist_sq <= goal.range * goal.range && same_floor {
                     mod_nav_goals.0.remove(&id.0.0);
                     fighting.0.mind.walker = None;
@@ -509,8 +509,8 @@ pub(super) fn think(
                         None,
                         table,
                     );
-                    let is_legless = appearance
-                        .is_some_and(|app| super::legless(&level.0, app, rulebook));
+                    let is_legless =
+                        appearance.is_some_and(|app| super::legless(&level.0, app, rulebook));
                     let walk_only = fighting.0.effects.worn_traits
                         & crate::combat::gear::traits::WALK_ONLY
                         != 0;
@@ -531,12 +531,8 @@ pub(super) fn think(
                         rulebook,
                     );
                     let open_doors = |_: u32| crate::snapshot::ObjectState::default();
-                    let ways = crate::walk::WithLinks::new(
-                        &open_doors,
-                        caps,
-                        ground_nav,
-                        eff_run_mps,
-                    );
+                    let ways =
+                        crate::walk::WithLinks::new(&open_doors, caps, ground_nav, eff_run_mps);
                     fighting.0.mind.moving = true;
                     let cmd = scripted_walk(
                         &mut fighting.0.mind,
@@ -1924,8 +1920,7 @@ pub(super) fn think(
             Task::Chase => {
                 let (spot, _) = mind.last_seen.expect("chasing a place");
                 let tasks = &rulebook.minds.tasks;
-                let same_floor =
-                    !has_links || crate::walk::on_floor_of(ps.origin, spot, rulebook);
+                let same_floor = !has_links || crate::walk::on_floor_of(ps.origin, spot, rulebook);
                 if math::flat_distance(spot, ps.origin)
                     <= crate::walk::REACHED * tasks.chase_arrived
                     && same_floor
@@ -2018,9 +2013,13 @@ pub(super) fn think(
                         }
                         command
                     }
-                    Some(goal) => mind
-                        .walk_to(goal, moved)
-                        .command_with_rules(&level.0, ps, now, &follow_ways, rulebook),
+                    Some(goal) => mind.walk_to(goal, moved).command_with_rules(
+                        &level.0,
+                        ps,
+                        now,
+                        &follow_ways,
+                        rulebook,
+                    ),
                     None => {
                         mind.walker = None;
                         idle

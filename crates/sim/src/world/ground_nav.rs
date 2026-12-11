@@ -718,7 +718,11 @@ pub(crate) struct ActiveLinkCrossings(pub BTreeMap<u32, walk::LinkCrossing>);
 
 impl ActiveLinkCrossings {
     pub fn from_snapshot(list: &[(SimId, walk::LinkCrossing)]) -> Self {
-        Self(list.iter().map(|(id, crossing)| (id.0, *crossing)).collect())
+        Self(
+            list.iter()
+                .map(|(id, crossing)| (id.0, *crossing))
+                .collect(),
+        )
     }
 
     /// Crossings in ascending actor id order for snapshot persistence.
@@ -2087,9 +2091,6 @@ pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: 
         .get_resource_mut::<ActiveLinkCrossings>()
         .map(|mut crossings| std::mem::take(&mut crossings.0))
         .unwrap_or_default();
-    let doors = (!had_link.is_empty())
-        .then(|| super::sim_v7::collect_door_states(world))
-        .flatten();
 
     let mut q = world.query::<(&super::Id, &mut Player, &mut Fighting)>();
     for (id, mut player, mut fighting) in q.iter_mut(world) {
@@ -2097,11 +2098,7 @@ pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: 
         let was_crossing = had_link
             .get(&id.0.0)
             .is_some_and(|c| c.phase != walk::LinkPhase::Approach)
-            || fighting
-                .0
-                .mind
-                .walker
-                .is_some_and(|w| w.is_crossing_link());
+            || fighting.0.mind.walker.is_some_and(|w| w.is_crossing_link());
         // Clamp horizontal velocity cleanly; zero vertical velocity when
         // grounded or rising in either direction so gravity settles cleanly.
         let horiz = (ps.velocity[0] * ps.velocity[0] + ps.velocity[1] * ps.velocity[1]).sqrt();
@@ -2113,25 +2110,47 @@ pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: 
         if ps.ground.is_some() || ps.velocity[2] > 0.0 {
             ps.velocity[2] = 0.0;
         }
-        // If switched mid-link-crossing over a void with no solid floor beneath,
-        // settle onto the nearest walkable NavMesh floor so the actor never
-        // falls out of the world or stalls airborne.
+        // If switched mid-link-crossing while airborne, settle cleanly onto the
+        // link's walkable interior floor (the nearer of `land` or a stepped-back
+        // spot behind `leave`, falling back to nearest NavMesh floor) so the
+        // actor never hangs half off a cliff edge or falls into the void.
         if was_crossing && ps.ground.is_none() {
-            let half = book.movement.body.half_width * UNIT;
-            let shape = Shape::Upright(Extents {
-                mins: [-half, -half, book.movement.body.sole_z * UNIT],
-                maxs: [half, half, motion::STAND_HEIGHT * UNIT],
-            });
-            let has_floor_below = level.with(doors.as_deref(), |cw| {
-                let from_m = math::scale(ps.origin, UNIT);
-                let to_m = [from_m[0], from_m[1], from_m[2] - 20.0];
-                let trace = cw.sweep(from_m, to_m, &shape, Contents::PLAYER_SOLID);
-                !trace.start_solid
-                    && trace.fraction < 1.0
-                    && trace.plane.normal[2] >= motion::WALKABLE_NORMAL_Z
-            });
-            if !has_floor_below
-                && let Some(nav) = level.nav()
+            let mut recovered = None;
+            if let Some(crossing) = had_link.get(&id.0.0).copied() {
+                let d_leave = math::flat_distance(ps.origin, crossing.leave);
+                let d_land = math::flat_distance(ps.origin, crossing.land);
+                let chosen = if d_land < d_leave {
+                    crossing.land
+                } else {
+                    let dx = crossing.land[0] - crossing.leave[0];
+                    let dy = crossing.land[1] - crossing.leave[1];
+                    let len = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
+                    let back = [
+                        crossing.leave[0] - (dx / len) * 24.0,
+                        crossing.leave[1] - (dy / len) * 24.0,
+                        crossing.leave[2],
+                    ];
+                    let leave_soles = [
+                        crossing.leave[0] * UNIT,
+                        crossing.leave[1] * UNIT,
+                        (crossing.leave[2] + motion::SOLE_Z) * UNIT,
+                    ];
+                    let back_soles = [
+                        back[0] * UNIT,
+                        back[1] * UNIT,
+                        (back[2] + motion::SOLE_Z) * UNIT,
+                    ];
+                    if level
+                        .nav()
+                        .is_some_and(|nav| nav.keeps_to(leave_soles, back_soles))
+                    {
+                        back
+                    } else {
+                        crossing.leave
+                    }
+                };
+                recovered = Some(chosen);
+            } else if let Some(nav) = level.nav()
                 && let Some(spot_m) = nav.nearest_profile(
                     [
                         ps.origin[0] * UNIT,
@@ -2144,7 +2163,9 @@ pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: 
                     collision::nav::NavProfile::Walkmesh,
                 )
             {
-                let mut spot = walk::floor_to_origin(spot_m);
+                recovered = Some(walk::floor_to_origin(spot_m));
+            }
+            if let Some(mut spot) = recovered {
                 spot[2] += book.walking.walker.lift;
                 ps.origin = spot;
                 ps.velocity = [0.0; 3];

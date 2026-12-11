@@ -858,8 +858,7 @@ pub(super) fn move_actors(
                 Some(link.min_speed_fwd_mps)
             };
             if let Some(min_speed) = req_speed {
-                let is_legless =
-                    appearance.is_some_and(|app| legless(&level.0, app, rulebook));
+                let is_legless = appearance.is_some_and(|app| legless(&level.0, app, rulebook));
                 let walk_only = fighting.0.effects.worn_traits & gear::traits::WALK_ONLY != 0;
                 let stealth_walk = fighting.0.covert.stealth
                     && !sheet_of(sheet, object)
@@ -1157,12 +1156,8 @@ pub(super) fn move_actors(
                     false,
                 );
             let through_shut = walk::ThroughShut(&walled, waits);
-            let ways = walk::WithLinks::new(
-                &through_shut,
-                link_caps,
-                modes.ground_nav(),
-                eff_run_mps,
-            );
+            let ways =
+                walk::WithLinks::new(&through_shut, link_caps, modes.ground_nav(), eff_run_mps);
             let ctx = walk::KotorStepCtx {
                 now_ms: clock.time_ms,
                 allow_reroute: true,
@@ -1322,6 +1317,7 @@ pub(super) fn move_actors(
         // with his feet on Kashyyyk's Shadowlands floor, stood rooted while
         // the katarns his scene waits on ran round him).
         let floorless = avatar.is_none()
+            && active_link.is_none()
             && player.0.ground.is_none()
             && level.0.with(states.as_deref(), |world| {
                 let from = scale(player.0.origin, UNIT);
@@ -1647,6 +1643,11 @@ pub(super) fn move_actors(
             }
             ground_step.door.into_iter().collect()
         } else {
+            if active_link.is_some() && !modes.ground_nav() {
+                // Preserve approach momentum carried out of KOTOR's walker into a
+                // `JaDefault` jump run-up instead of letting `CARRIED` zero velocity.
+                player.0.flags &= !motion::motion_flags::CARRIED;
+            }
             // `ground_nav` turns a seat's body apart from its camera's
             // heading. JA's step sets the view from the command every tick,
             // so without this a seat that stops would turn to face the
@@ -1786,7 +1787,12 @@ pub(super) fn move_actors(
         // (the Discord report of 11 November, "like bumper cars"). A walk
         // of its own goes round the player (`Walker::meet`, below); one
         // stuck for long enough walks through it (`jams`).
-        if stepped.is_none() && ground_nav_arc.is_none() && member && seat.is_none() && fighting.0.alive() {
+        if stepped.is_none()
+            && ground_nav_arc.is_none()
+            && member
+            && seat.is_none()
+            && fighting.0.alive()
+        {
             let moved = [
                 player.0.origin[0] - before[0],
                 player.0.origin[1] - before[1],

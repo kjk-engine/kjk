@@ -2041,13 +2041,13 @@ impl Engine<'_> {
         let escaped = turns
             .clone()
             .map(|turn| candidate(goal, turn))
-            .find(|(at, _)| flat(*at, threat) >= clear && (self.view.leads)(from, *at));
+            .find(|(at, _)| flat(*at, threat) >= clear && (self.view.leads)(None, from, *at));
         escaped.or_else(|| {
             [goal, goal / away.short_divisor]
                 .into_iter()
                 .filter(|far| *far > here)
                 .flat_map(|far| turns.clone().map(move |turn| candidate(far, turn)))
-                .find(|(at, _)| flat(*at, threat) > here && (self.view.leads)(from, *at))
+                .find(|(at, _)| flat(*at, threat) > here && (self.view.leads)(None, from, *at))
         })
     }
 
