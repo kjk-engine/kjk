@@ -5,10 +5,9 @@
 //! also traces rays against them (`ray_debug`).
 //!
 //! The structures can be built on a card that offers ray queries
-//! (`WgpuFeatures::EXPERIMENTAL_RAY_QUERY`), except under Metal
-//! (`RayQueries::available`). The Odyssey material's layout
-//! and Bevy's buffers are then made for them when the plugins finish
-//! (`available`). They are built and traced only while Shadows is at Ultra
+//! (`WgpuFeatures::EXPERIMENTAL_RAY_QUERY`, `RayQueries::available`). The
+//! Odyssey material's layout and Bevy's buffers are then made for them when
+//! the plugins finish (`available`). They are built and traced only while Shadows is at Ultra
 //! and the anti-aliasing is TAA or DLSS (`RayQueries::traced`). Under MSAA,
 //! Ultra draws as High does. `KJK_RAYS=on` makes a run use Ultra whatever
 //! Shadows says. With `KJK_RAYS=off` the render device is made without ray
@@ -215,15 +214,8 @@ pub fn set_traced_in_shaders(traced: bool) {
 pub struct RayQueries {
     /// The render device has `WgpuFeatures::EXPERIMENTAL_RAY_QUERY`.
     pub offered: bool,
-    /// The card offers ray queries, the backend is not Metal, and `KJK_RAYS`
-    /// is not `off`. The options then offer Shadows at Ultra.
-    ///
-    /// wgpu 29's Metal shaders cannot walk a ray query's candidate hits.
-    /// Naga writes `rayQueryProceed` as a flag that stays true and drops
-    /// `rayQueryConfirmIntersection`, so `ray_visibility`'s loop never ends
-    /// and the GPU abandons the whole frame, which then shows black. Every
-    /// shadow ray needs that loop to leave out the fragment's own body and
-    /// the lights that do not cast from a caster (`ray_blocks`).
+    /// The card offers ray queries and `KJK_RAYS` is not `off`. The options
+    /// then offer Shadows at Ultra.
     pub available: bool,
     /// The structures are built and traced this frame. They are available,
     /// Shadows is at Ultra or `KJK_RAYS=on` asks for it, and the
@@ -366,7 +358,7 @@ impl Plugin for RayStructuresPlugin {
             .is_some_and(|adapter| Backends::from(adapter.backend) == Backends::METAL);
         let queries = RayQueries {
             offered,
-            available: offered && !metal && asked() != Some(false),
+            available: offered && asked() != Some(false),
             traced: false,
             held: false,
         };
