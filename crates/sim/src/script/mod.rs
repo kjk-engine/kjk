@@ -710,6 +710,7 @@ pub fn alien_sound<'a>(
 }
 
 /// A level's compiled scripts and the routines they are compiled against.
+#[derive(Clone)]
 pub struct Library {
     routines: Routines,
     programs: BTreeMap<String, Program>,
@@ -1115,6 +1116,24 @@ impl Library {
         }
         self.voices = voices;
         self.digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    /// This library with the conversation `name` added, or put in place of
+    /// the one of that name, and in its digest: a conversation written in
+    /// the level editor played where nothing names it yet (`kjk
+    /// try-conversation`).
+    pub fn with_dialogue(mut self, name: &str, dlg: Dlg) -> Library {
+        let name = name.to_ascii_lowercase();
+        let mut out = crate::wire::Writer::default();
+        crate::pack::encode_dlg(&dlg, &mut out);
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        hasher.update(b"dialogue");
+        hasher.update(name.as_bytes());
+        hasher.update(&out.0);
+        self.digest = *hasher.finalize().as_bytes();
+        self.dialogues.insert(name, dlg);
         self
     }
 
@@ -2150,6 +2169,23 @@ impl Library {
             .then_some(name.as_str())
     }
 
+    /// This library with the script `name` added, or put in place of the
+    /// one of that name, and in its digest: a script written in the level
+    /// editor run where nothing names it yet (`kjk try-script`).
+    pub fn with_script(mut self, name: &str, ncs: Ncs) -> Library {
+        let bytes = ncs.write();
+        let mut out = crate::wire::Writer::default();
+        out.bytes(&self.digest);
+        out.string("script");
+        out.string(&key(name));
+        out.bytes(&bytes);
+        self.digest = *blake3::hash(&out.0).as_bytes();
+        self.digests
+            .insert(key(name), *blake3::hash(&bytes).as_bytes());
+        self.programs.insert(key(name), Program::new(ncs));
+        self
+    }
+
     pub fn program(&self, name: &str) -> Option<&Program> {
         self.programs.get(&key(name))
     }
@@ -2530,7 +2566,7 @@ pub struct View<'a> {
     pub world_fade_in: crate::snapshot::WorldFadeIn,
     /// Whether a way leads a character standing at the first place to the
     /// second (metres), through the doors as they stand (`walk::route`).
-    pub leads: &'a dyn Fn([f32; 3], [f32; 3]) -> bool,
+    pub leads: &'a dyn Fn(Option<ObjectId>, [f32; 3], [f32; 3]) -> bool,
     /// Whether sight runs clear from the first place to the second
     /// (metres), through the doors as they stand.
     pub sees: &'a dyn Fn([f32; 3], [f32; 3]) -> bool,
@@ -2553,6 +2589,9 @@ pub struct View<'a> {
     /// instead of leaving them to the game's real-time chooser
     /// (`Engine::leaves_talent_to_chooser`).
     pub combat_ai_replaced: bool,
+    /// Whether the active level's navigation mesh carries off-mesh links
+    /// (enabling height-aware move arrival on stacked storeys, Finding 22).
+    pub has_nav_links: bool,
 }
 
 /// Area-of-effect origin carried by a [`Cast`] so `GetSpellSaveDC` asks the
@@ -3985,7 +4024,11 @@ impl Step<'_> {
                         Some((at, _))
                             if flat(thing.position, at)
                                 <= (self.arrival(thing, to, *range))
-                                    .max(self.book.scripts.moves.arrival_floor) =>
+                                    .max(self.book.scripts.moves.arrival_floor)
+                                && (!self.view.has_nav_links
+                                    || (-self.book.walking.searches.floor_above_m
+                                        ..=self.book.walking.searches.floor_below_m)
+                                        .contains(&(thing.position[2] - at[2]))) =>
                         {
                             self.moved(thing, started, Ended::Arrived, at);
                             true
@@ -4049,7 +4092,7 @@ impl Step<'_> {
                                         + self.book.scripts.moves.check_ms
                                 && force_ms.is_none()
                                 && matches!(to, Target::Point(..))
-                                && !(self.view.leads)(thing.position, at) =>
+                                && !(self.view.leads)(Some(who), thing.position, at) =>
                         {
                             self.moved(thing, started, Ended::NoWay, at);
                             true

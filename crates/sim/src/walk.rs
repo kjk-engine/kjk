@@ -67,6 +67,316 @@ pub fn walkmesh_costs_with_rules(book: &rules::RuleBook) -> collision::nav::Walk
     }
 }
 
+/// Whole-millimetre off-mesh link penalties read from `book`.
+pub fn link_penalties_with_rules(book: &rules::RuleBook) -> collision::nav::LinkPenalties {
+    collision::nav::LinkPenalties {
+        drop_penalty_mm: book.walking.links.drop_penalty_mm,
+        jump_penalty_mm: book.walking.links.jump_penalty_mm,
+    }
+}
+
+/// Whether `at` (actor origin, units) stands on the same floor height as `spot`
+/// (origin, units), within the rule book's `floor_above_m` / `floor_below_m`
+/// vertical search window.
+pub fn on_floor_of(at: Vec3, spot: Vec3, book: &rules::RuleBook) -> bool {
+    let over = (at[2] - spot[2]) * UNIT;
+    let searches = &book.walking.searches;
+    (-searches.floor_above_m..=searches.floor_below_m).contains(&over)
+}
+
+/// Converts a navigation-mesh floor point (metres) to a standing actor origin
+/// (units).
+pub fn floor_to_origin(floor_m: Vec3) -> Vec3 {
+    let [x, y, z] = math::scale(floor_m, 1.0 / UNIT);
+    [x, y, z - motion::SOLE_Z]
+}
+
+/// Hard cap on active navigation link crossings persisted in
+/// [`crate::snapshot::Snapshot::link_crossings`].
+pub const MAX_LINK_CROSSINGS: usize = 128;
+
+/// Phase of an active off-mesh navigation link crossing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkPhase {
+    /// Walking on-foot along the funnelled corridor toward `leave`.
+    Approach,
+    /// `JaDefault` jump only: lining up and accelerating along `leave -> land`
+    /// until forward speed reaches `run_up` or the actor crosses the take-off
+    /// lip.
+    AlignAndRunUp,
+    /// Airborne or stepping off the ledge toward `land`.
+    InTransit,
+}
+
+impl LinkPhase {
+    pub(crate) fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Approach),
+            1 => Some(Self::AlignAndRunUp),
+            2 => Some(Self::InTransit),
+            _ => None,
+        }
+    }
+}
+
+/// Explicit deterministic state of an active off-mesh navigation link crossing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinkCrossing {
+    pub phase: LinkPhase,
+    pub link_index: u32,
+    pub reverse: bool,
+    pub kind: collision::nav::LinkKind,
+    /// Actor origin (units) at take-off.
+    pub leave: Vec3,
+    /// Actor origin (units) at landing.
+    pub land: Vec3,
+    /// Sim clock (ms) when the current phase started.
+    pub phase_since_ms: u64,
+    /// `GroundNav` deterministic arc start origin (units).
+    pub arc_start: Vec3,
+    /// `GroundNav` deterministic arc duration (ms).
+    pub arc_duration_ms: u32,
+    /// `GroundNav` deterministic arc apex height (world Z in units).
+    pub arc_apex_units: f32,
+}
+
+impl LinkCrossing {
+    /// Starts an [`LinkPhase::Approach`] crossing for `planned`.
+    pub fn approach(
+        planned: collision::nav::PlannedLink,
+        leave: Vec3,
+        land: Vec3,
+        now_ms: u64,
+    ) -> Self {
+        Self {
+            phase: LinkPhase::Approach,
+            link_index: planned.link_index,
+            reverse: planned.reverse,
+            kind: planned.kind,
+            leave,
+            land,
+            phase_since_ms: now_ms,
+            arc_start: leave,
+            arc_duration_ms: 0,
+            arc_apex_units: leave[2].max(land[2]),
+        }
+    }
+
+    /// Starts a [`LinkPhase::InTransit`] crossing immediately for `GroundNav`
+    /// ballistic arc execution.
+    #[allow(clippy::too_many_arguments)]
+    pub fn in_transit_arc(
+        link_index: u32,
+        reverse: bool,
+        kind: collision::nav::LinkKind,
+        leave: Vec3,
+        land: Vec3,
+        arc_start: Vec3,
+        now_ms: u64,
+        effective_speed_mps: f32,
+        book: &rules::RuleBook,
+    ) -> Self {
+        let (arc_duration_ms, arc_apex_units) =
+            build_ground_nav_arc(kind, arc_start, land, effective_speed_mps, book);
+        Self {
+            phase: LinkPhase::InTransit,
+            link_index,
+            reverse,
+            kind,
+            leave,
+            land,
+            phase_since_ms: now_ms,
+            arc_start,
+            arc_duration_ms,
+            arc_apex_units,
+        }
+    }
+
+    fn encode(&self, out: &mut Writer) {
+        out.u8(self.phase as u8);
+        out.u32(self.link_index);
+        out.u8(u8::from(self.reverse));
+        out.u8(match self.kind {
+            collision::nav::LinkKind::Jump => 0,
+            collision::nav::LinkKind::Drop => 1,
+        });
+        for value in self
+            .leave
+            .into_iter()
+            .chain(self.land)
+            .chain(self.arc_start)
+        {
+            out.f32(value);
+        }
+        out.u64(self.phase_since_ms);
+        out.u32(self.arc_duration_ms);
+        out.f32(self.arc_apex_units);
+    }
+
+    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        let phase_at = input.at();
+        let phase = LinkPhase::from_u8(input.u8()?)
+            .ok_or_else(|| input.invalid("link crossing phase", phase_at))?;
+        let link_index = input.u32()?;
+        let rev_at = input.at();
+        let reverse = match input.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(input.invalid("link crossing reverse flag", rev_at)),
+        };
+        let kind_at = input.at();
+        let kind = match input.u8()? {
+            0 => collision::nav::LinkKind::Jump,
+            1 => collision::nav::LinkKind::Drop,
+            _ => return Err(input.invalid("link crossing kind", kind_at)),
+        };
+        let vec_at = input.at();
+        let leave = [input.f32()?, input.f32()?, input.f32()?];
+        let land = [input.f32()?, input.f32()?, input.f32()?];
+        let arc_start = [input.f32()?, input.f32()?, input.f32()?];
+        if !leave
+            .into_iter()
+            .chain(land)
+            .chain(arc_start)
+            .all(f32::is_finite)
+        {
+            return Err(input.invalid("link crossing coordinates", vec_at));
+        }
+        let phase_since_ms = input.u64()?;
+        let arc_duration_ms = input.u32()?;
+        let apex_at = input.at();
+        let arc_apex_units = input.f32()?;
+        if !arc_apex_units.is_finite() {
+            return Err(input.invalid("link crossing arc apex", apex_at));
+        }
+        Ok(Self {
+            phase,
+            link_index,
+            reverse,
+            kind,
+            leave,
+            land,
+            phase_since_ms,
+            arc_start,
+            arc_duration_ms,
+            arc_apex_units,
+        })
+    }
+
+    pub(crate) fn encode_list(list: &[(SimId, Self)], out: &mut Writer) {
+        let count = list.len().min(MAX_LINK_CROSSINGS);
+        out.u16(count as u16);
+        for (actor, crossing) in &list[..count] {
+            out.u32(actor.0);
+            crossing.encode(out);
+        }
+    }
+
+    pub(crate) fn decode_list(input: &mut Reader) -> Result<Vec<(SimId, Self)>, DecodeError> {
+        let at = input.at();
+        let count = usize::from(input.u16()?);
+        if count > MAX_LINK_CROSSINGS {
+            return Err(input.invalid("link crossings count", at));
+        }
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            let actor_at = input.at();
+            let actor = SimId(input.u32()?);
+            if out.last().is_some_and(|(last, _)| *last >= actor) {
+                return Err(input.invalid("link crossings order", actor_at));
+            }
+            out.push((actor, Self::decode(input)?));
+        }
+        Ok(out)
+    }
+}
+
+/// Computes deterministic `(duration_ms, apex_z_units)` for a `GroundNav` link
+/// crossing arc from `arc_start` to `land`.
+pub fn build_ground_nav_arc(
+    kind: collision::nav::LinkKind,
+    arc_start: Vec3,
+    land: Vec3,
+    effective_speed_mps: f32,
+    book: &rules::RuleBook,
+) -> (u32, f32) {
+    let horiz_m = math::flat_distance(arc_start, land) * UNIT;
+    let speed = effective_speed_mps.max(1.0);
+    match kind {
+        collision::nav::LinkKind::Jump => {
+            let duration_ms = ((horiz_m / speed) * 1000.0).round().clamp(240.0, 1200.0) as u32;
+            let apex_z = arc_start[2].max(land[2]) + book.walking.links.arc_lip_m / UNIT;
+            (duration_ms, apex_z)
+        }
+        collision::nav::LinkKind::Drop => {
+            let drop_m = ((arc_start[2] - land[2]) * UNIT).max(0.0);
+            let g_mps2 = (book.movement.air.gravity * UNIT).max(1.0);
+            let step_off_s = (horiz_m / speed) * 0.35;
+            let fall_s = (2.0 * drop_m / g_mps2).sqrt();
+            let horiz_min_s = horiz_m / speed;
+            let total_s = (step_off_s + fall_s).max(horiz_min_s);
+            let duration_ms = (total_s * 1000.0).round().clamp(180.0, 2000.0) as u32;
+            (duration_ms, arc_start[2].max(land[2]))
+        }
+    }
+}
+
+/// Whether `player` has landed cleanly on the far side of `crossing`.
+pub fn link_landed(
+    level: &Level,
+    player: &MotionState,
+    crossing: &LinkCrossing,
+    book: &rules::RuleBook,
+) -> bool {
+    if player.ground.is_none() {
+        return false;
+    }
+    if (player.origin[2] - crossing.land[2]).abs() > motion::STEP_HEIGHT {
+        return false;
+    }
+    if math::flat_distance(player.origin, crossing.land) <= book.walking.links.land_radius {
+        return true;
+    }
+    let dir = [
+        crossing.land[0] - crossing.leave[0],
+        crossing.land[1] - crossing.leave[1],
+    ];
+    let past_lip = (player.origin[0] - crossing.leave[0]) * dir[0]
+        + (player.origin[1] - crossing.leave[1]) * dir[1]
+        > 0.0;
+    if !past_lip {
+        return false;
+    }
+    level.nav().is_some_and(|nav| {
+        let Some(link) = nav.links.get(crossing.link_index as usize) else {
+            return false;
+        };
+        let (leave_face, target_face) = if crossing.reverse {
+            (link.to_face, link.from_face)
+        } else {
+            (link.from_face, link.to_face)
+        };
+        let (Some(leave_f), Some(target_f)) = (
+            nav.faces.get(leave_face as usize),
+            nav.faces.get(target_face as usize),
+        ) else {
+            return false;
+        };
+        if target_f.island == leave_f.island {
+            return false;
+        }
+        let Some(here_face) = face_under_profile(
+            nav,
+            soles(player.origin),
+            collision::nav::NavProfile::Walkmesh,
+            book,
+        ) else {
+            return false;
+        };
+        nav.faces[here_face as usize].island == target_f.island
+    })
+}
+
 #[cfg(feature = "probes")]
 std::thread_local! {
     static REPLAN_COUNT: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
@@ -203,6 +513,7 @@ pub fn leads_with_rules(
         to,
         state,
         collision::nav::NavProfile::JaBox,
+        collision::nav::LinkCaps::NONE,
         book,
     )
 }
@@ -232,6 +543,28 @@ pub fn leads_walkmesh_with_rules(
         to,
         state,
         collision::nav::NavProfile::Walkmesh,
+        collision::nav::LinkCaps::NONE,
+        book,
+    )
+}
+
+/// [`leads_walkmesh_with_rules`] using an actor's navigation link capabilities
+/// (`LinkCaps`) when the level's mesh carries off-mesh links.
+pub fn leads_walkmesh_with_links_rules(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    state: &dyn Fn(u32) -> ObjectState,
+    caps: collision::nav::LinkCaps,
+    book: &rules::RuleBook,
+) -> bool {
+    leads_profile(
+        level,
+        from,
+        to,
+        state,
+        collision::nav::NavProfile::Walkmesh,
+        caps,
         book,
     )
 }
@@ -242,11 +575,47 @@ fn leads_profile(
     to: Vec3,
     state: &dyn Fn(u32) -> ObjectState,
     profile: collision::nav::NavProfile,
+    caps: collision::nav::LinkCaps,
     book: &rules::RuleBook,
 ) -> bool {
-    level.nav().is_none()
-        || route_round_profile_with_rules(level, from, to, state, &|_| false, profile, book)
-            .is_some()
+    let Some(nav) = level.nav() else {
+        return true;
+    };
+    if !nav.links.is_empty() && caps.allows_any() {
+        return route_round_avoid_with_links_rules(
+            level,
+            from,
+            to,
+            state,
+            &|_| false,
+            profile,
+            0,
+            &[],
+            caps,
+            &|_| true,
+            book,
+        )
+        .is_some()
+            || back_on_profile(level, from, profile, book)
+                .filter(|on| math::flat_distance(*on, from) <= REACHED)
+                .is_some_and(|on| {
+                    route_round_avoid_with_links_rules(
+                        level,
+                        on,
+                        to,
+                        state,
+                        &|_| false,
+                        profile,
+                        0,
+                        &[],
+                        caps,
+                        &|_| true,
+                        book,
+                    )
+                    .is_some()
+                });
+    }
+    route_round_profile_with_rules(level, from, to, state, &|_| false, profile, book).is_some()
         || back_on_profile(level, from, profile, book)
             .filter(|on| math::flat_distance(*on, from) <= REACHED)
             .is_some_and(|on| {
@@ -441,6 +810,126 @@ pub fn route_round_avoid_with_rules(
                 });
             }
             first.get_or_insert(corners);
+            kept_off.extend(faces);
+        }
+        first
+    })
+}
+
+/// [`route_round_avoid_with_rules`] extended with unified off-mesh navigation
+/// links (`NavMesh::route_profile_with_links`). Short-circuits cleanly to
+/// [`route_round_avoid_with_rules`] when `nav.links.is_empty()` or
+/// `!link_caps.allows_any()`.
+#[allow(clippy::too_many_arguments)]
+pub fn route_round_avoid_with_links_rules(
+    level: &Level,
+    from: Vec3,
+    to: Vec3,
+    state: &dyn Fn(u32) -> ObjectState,
+    walled: &dyn Fn(u32) -> bool,
+    profile: collision::nav::NavProfile,
+    blocker_penalty_mm: u32,
+    blockers: &[collision::nav::BlockerDisk],
+    link_caps: collision::nav::LinkCaps,
+    link_ok: &dyn Fn(Vec3) -> bool,
+    book: &rules::RuleBook,
+) -> Option<(Vec<Vec3>, Option<collision::nav::PlannedLink>)> {
+    let nav = level.nav()?;
+    if nav.links.is_empty() || !link_caps.allows_any() {
+        return route_round_avoid_with_rules(
+            level,
+            from,
+            to,
+            state,
+            walled,
+            profile,
+            blocker_penalty_mm,
+            blockers,
+            book,
+        )
+        .map(|corners| (corners, None));
+    }
+    let start = soles(from);
+    let shut = face_under_profile(nav, start, profile, book)
+        .and_then(|face| nav.faces[face as usize].entity)
+        .filter(|index| {
+            level.placed().get(*index as usize).is_some_and(|object| {
+                object.kind == ObjectKind::Placeable
+                    || object.kind == ObjectKind::Door && !passable(level, *index, state(*index))
+            })
+        });
+    let mut starts = shut.map_or_else(Vec::new, |door| {
+        outside_profile(nav, start, door, profile, book)
+    });
+    starts.push(start);
+    let costs = match profile {
+        collision::nav::NavProfile::JaBox => collision::nav::WalkmeshCosts::NONE,
+        collision::nav::NavProfile::Walkmesh => walkmesh_costs_with_rules(book),
+    };
+    let penalties = link_penalties_with_rules(book);
+    let finished = |raw: &[Vec3]| {
+        let last = raw.len().saturating_sub(1);
+        let mut corners: Vec<Vec3> = raw
+            .iter()
+            .enumerate()
+            .map(|(at, corner)| {
+                let origin = floor_to_origin(*corner);
+                if profile == collision::nav::NavProfile::Walkmesh || at == last {
+                    origin
+                } else {
+                    clear_with_rules(level, origin, book)
+                }
+            })
+            .collect();
+        if profile == collision::nav::NavProfile::JaBox {
+            fit_legs(level, from, &mut corners, book);
+        }
+        corners
+    };
+    let tries = match profile {
+        collision::nav::NavProfile::JaBox => book.walking.searches.placeable_tries,
+        collision::nav::NavProfile::Walkmesh => 0,
+    };
+    starts.into_iter().find_map(|start| {
+        let mut kept_off: Vec<u32> = Vec::new();
+        let mut first = None;
+        for _ in 0..=tries {
+            note_replan();
+            let Some(planned) = nav.route_profile_with_links(
+                start,
+                soles(to),
+                false,
+                &|index| passable(level, index, state(index)),
+                &|face| walled(face) || kept_off.contains(&face),
+                profile,
+                costs,
+                blocker_penalty_mm,
+                blockers,
+                link_caps,
+                penalties,
+                link_ok,
+            ) else {
+                break;
+            };
+            let corners = finished(&planned.corners);
+            if profile == collision::nav::NavProfile::Walkmesh {
+                return Some((corners, planned.next_link));
+            }
+            let turns = corners.len().saturating_sub(1);
+            let inside = (0..turns).find(|at| level.in_placeable_with_rules(corners[*at], book));
+            let faces: Vec<u32> = inside
+                .into_iter()
+                .flat_map(|at| faces_round(nav, soles(corners[at])))
+                .filter(|face| !kept_off.contains(face))
+                .collect();
+            if faces.is_empty() {
+                return Some(if inside.is_none() {
+                    (corners, planned.next_link)
+                } else {
+                    first.unwrap_or((corners, planned.next_link))
+                });
+            }
+            first.get_or_insert((corners, planned.next_link));
             kept_off.extend(faces);
         }
         first
@@ -671,6 +1160,96 @@ pub trait Ways {
     fn waits_at_shut(&self) -> bool {
         false
     }
+    /// Off-mesh navigation link abilities for this character.
+    fn link_caps(&self) -> collision::nav::LinkCaps {
+        collision::nav::LinkCaps::NONE
+    }
+    /// Optional filter on off-mesh link landing spots (metres, floor point),
+    /// e.g. duel-ring boundary guards.
+    fn link_ok(&self, _land_m: Vec3) -> bool {
+        true
+    }
+    /// Whether locomotion runs in `LocomotionMode::GroundNav` (entering
+    /// `InTransit` directly at `leave` for swept arc execution instead of
+    /// `JaDefault` `AlignAndRunUp`).
+    fn ground_nav(&self) -> bool {
+        false
+    }
+    /// Actor's effective running speed (m/s) for `AlignAndRunUp` run-up checks
+    /// and `GroundNav` arc duration.
+    fn effective_run_mps(&self) -> f32 {
+        let cap = self.link_caps().max_run_mps;
+        if cap > 0.0 {
+            cap
+        } else {
+            collision::jumps::KOTOR_RUN_SPEED_MPS
+        }
+    }
+}
+
+/// Wraps any [`Ways`] with actor link capabilities, `GroundNav` mode flag,
+/// effective running speed, and an optional link landing filter.
+pub struct WithLinks<'a> {
+    pub ways: &'a dyn Ways,
+    pub caps: collision::nav::LinkCaps,
+    pub ground_nav: bool,
+    pub run_mps: f32,
+    pub allow_land: Option<&'a dyn Fn(Vec3) -> bool>,
+}
+
+impl<'a> WithLinks<'a> {
+    pub fn new(
+        ways: &'a dyn Ways,
+        caps: collision::nav::LinkCaps,
+        ground_nav: bool,
+        run_mps: f32,
+    ) -> Self {
+        Self {
+            ways,
+            caps,
+            ground_nav,
+            run_mps,
+            allow_land: None,
+        }
+    }
+
+    pub fn with_allow_land(mut self, allow_land: &'a dyn Fn(Vec3) -> bool) -> Self {
+        self.allow_land = Some(allow_land);
+        self
+    }
+}
+
+impl Ways for WithLinks<'_> {
+    fn door(&self, index: u32) -> ObjectState {
+        self.ways.door(index)
+    }
+    fn walls(&self, face: u32) -> bool {
+        self.ways.walls(face)
+    }
+    fn leads_out(&self, body: Vec3) -> bool {
+        self.ways.leads_out(body)
+    }
+    fn waits_at_shut(&self) -> bool {
+        self.ways.waits_at_shut()
+    }
+    fn link_caps(&self) -> collision::nav::LinkCaps {
+        self.caps
+    }
+    fn link_ok(&self, land_m: Vec3) -> bool {
+        self.ways.link_ok(land_m) && self.allow_land.is_none_or(|f| f(land_m))
+    }
+    fn ground_nav(&self) -> bool {
+        self.ground_nav
+    }
+    fn effective_run_mps(&self) -> f32 {
+        if self.run_mps > 0.0 {
+            self.run_mps
+        } else if self.caps.max_run_mps > 0.0 {
+            self.caps.max_run_mps
+        } else {
+            collision::jumps::KOTOR_RUN_SPEED_MPS
+        }
+    }
 }
 
 /// `ways`, and whether the walk waits at a shut door: true for a script's
@@ -694,6 +1273,18 @@ impl Ways for ThroughShut<'_> {
     }
     fn waits_at_shut(&self) -> bool {
         self.1
+    }
+    fn link_caps(&self) -> collision::nav::LinkCaps {
+        self.0.link_caps()
+    }
+    fn link_ok(&self, land_m: Vec3) -> bool {
+        self.0.link_ok(land_m)
+    }
+    fn ground_nav(&self) -> bool {
+        self.0.ground_nav()
+    }
+    fn effective_run_mps(&self) -> f32 {
+        self.0.effective_run_mps()
     }
 }
 
@@ -734,15 +1325,36 @@ pub fn route_ways_with_rules(
     ways: &dyn Ways,
     book: &rules::RuleBook,
 ) -> Option<Vec<Vec3>> {
-    route_round_with_rules(
+    let profile = collision::nav::NavProfile::JaBox;
+    route_round_avoid_with_links_rules(
         level,
         from,
         to,
         &|index| ways.door(index),
         &|face| ways.walls(face),
+        profile,
+        0,
+        &[],
+        ways.link_caps(),
+        &|land| ways.link_ok(land),
         book,
     )
-    .or_else(|| route_with_rules(level, from, to, &|index| ways.door(index), book))
+    .or_else(|| {
+        route_round_avoid_with_links_rules(
+            level,
+            from,
+            to,
+            &|index| ways.door(index),
+            &|_| false,
+            profile,
+            0,
+            &[],
+            ways.link_caps(),
+            &|land| ways.link_ok(land),
+            book,
+        )
+    })
+    .map(|(corners, _)| corners)
 }
 
 /// [`route_ways`] on [`collision::nav::NavProfile::Walkmesh`].
@@ -765,26 +1377,35 @@ pub fn route_ways_walkmesh_with_rules(
     book: &rules::RuleBook,
 ) -> Option<Vec<Vec3>> {
     let profile = collision::nav::NavProfile::Walkmesh;
-    route_round_profile_with_rules(
+    route_round_avoid_with_links_rules(
         level,
         from,
         to,
         &|index| ways.door(index),
         &|face| ways.walls(face),
         profile,
+        0,
+        &[],
+        ways.link_caps(),
+        &|land| ways.link_ok(land),
         book,
     )
     .or_else(|| {
-        route_round_profile_with_rules(
+        route_round_avoid_with_links_rules(
             level,
             from,
             to,
             &|index| ways.door(index),
             &|_| false,
             profile,
+            0,
+            &[],
+            ways.link_caps(),
+            &|land| ways.link_ok(land),
             book,
         )
     })
+    .map(|(corners, _)| corners)
 }
 
 /// The faces of the navigation mesh a body standing at `at` (its origin,
@@ -1084,7 +1705,11 @@ fn safe_spot_profile(
         book.walking.searches.floor_below_m,
         book.walking.searches.floor_above_m,
     );
-    let island = nav.island_at_profile(soles(from), window.0, window.1, profile);
+    let island = if nav.links.is_empty() {
+        nav.island_at_profile(soles(from), window.0, window.1, profile)
+    } else {
+        None
+    };
     let [x, y, z] = nav.nearest_point_profile(
         goal,
         window,
@@ -1343,8 +1968,12 @@ fn next_corner_index_profile(
             )
         })
     };
+    let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
     let done = |index: usize| {
         let corner = corners[index];
+        if has_links && !on_floor_of(at, corner, book) {
+            return false;
+        }
         let near = if fresh && index == last {
             REACHED
         } else {
@@ -1564,6 +2193,10 @@ pub struct Walker {
     pub replanned_ms: u64,
     /// Sim ms when the walker last returned from `stage == 2` to `stage == 0`.
     pub stage2_left_ms: u64,
+    /// Active off-mesh navigation link crossing state. Persisted via
+    /// `Snapshot::link_crossings` (outside `Walker::encode` and
+    /// `first_party_hash()`).
+    pub link: Option<LinkCrossing>,
 }
 
 impl Walker {
@@ -1589,26 +2222,101 @@ impl Walker {
             stage: 0,
             replanned_ms: 0,
             stage2_left_ms: 0,
+            link: None,
         }
     }
 
     /// Whether `player` stands at the goal (within `REACHED` `arrived` times over).
     pub fn arrived(&self, player: &MotionState) -> bool {
-        self.arrived_with_rules(player, &rules::DEFAULTS)
+        math::flat_distance(self.goal, player.origin)
+            <= rules::DEFAULTS.walking.route.arrived * REACHED
     }
 
-    /// [`Self::arrived`] reading a live [`rules::RuleBook`].
-    pub fn arrived_with_rules(&self, player: &MotionState, book: &rules::RuleBook) -> bool {
-        math::flat_distance(self.goal, player.origin) <= book.walking.route.arrived * REACHED
+    /// [`Self::arrived`] reading a live [`rules::RuleBook`] and checking height
+    /// (`on_floor_of`) whenever `level` carries navigation links (Finding 22).
+    pub fn arrived_with_rules(
+        &self,
+        level: &Level,
+        player: &MotionState,
+        book: &rules::RuleBook,
+    ) -> bool {
+        if math::flat_distance(self.goal, player.origin) > book.walking.route.arrived * REACHED {
+            return false;
+        }
+        if level.nav().is_some_and(|nav| !nav.links.is_empty()) {
+            on_floor_of(player.origin, self.goal, book)
+        } else {
+            true
+        }
+    }
+
+    /// Whether the walker is actively crossing a link past `Approach`
+    /// (`AlignAndRunUp` or `InTransit`).
+    pub fn is_crossing_link(&self) -> bool {
+        self.link
+            .is_some_and(|crossing| crossing.phase != LinkPhase::Approach)
+    }
+
+    /// Whether the walker is currently in [`LinkPhase::InTransit`].
+    pub fn in_link_transit(&self) -> bool {
+        self.link
+            .is_some_and(|crossing| crossing.phase == LinkPhase::InTransit)
+    }
+
+    /// Whether the walker is past `Approach` on a [`collision::nav::LinkKind::Jump`]
+    /// link (used to temporarily allow running speed on walking moves).
+    pub fn crossing_jump_link(&self) -> bool {
+        self.link.is_some_and(|crossing| {
+            crossing.phase != LinkPhase::Approach && crossing.kind == collision::nav::LinkKind::Jump
+        })
+    }
+
+    /// Unconditionally resets walker escalation and stall tracking (Finding 16).
+    pub fn reset_escalation(&mut self, now_ms: u64) {
+        self.stage = 0;
+        self.progress_ms = now_ms;
+        self.left_best_mm = u32::MAX;
+        self.avoid = [SimId(0); 2];
+        self.stalls = 0;
+        self.bumps = 0;
+        self.bumped = None;
+        self.rounding = false;
+        self.aside_until_ms = 0;
+        self.since_ms = now_ms;
+        self.best = f32::MAX;
+    }
+
+    /// Aborts an active link crossing (timeout, wall hit, or pit fall),
+    /// resets escalation, increments `stalls`, and clears the waypoint so the
+    /// walker replans cleanly from its current position.
+    pub fn abort_link_crossing(&mut self, now_ms: u64) {
+        let next_stalls = self.stalls.saturating_add(1).min(127);
+        self.link = None;
+        self.reset_escalation(now_ms);
+        self.stalls = next_stalls;
+        self.waypoint = None;
+        self.next = None;
+    }
+
+    /// Completes an active link crossing cleanly after landing on the far side.
+    pub fn finish_link_crossing(&mut self, now_ms: u64) {
+        self.link = None;
+        self.reset_escalation(now_ms);
+        self.waypoint = None;
+        self.next = None;
     }
 
     /// Whether a body at `at` (its origin) has reached the corner it makes
     /// for short of the goal, where the walk plans on.
-    fn turns_at(&self, at: Vec3, book: &rules::RuleBook) -> bool {
-        math::flat_distance(self.goal, at) > book.walking.route.arrived * REACHED
-            && self
-                .waypoint
-                .is_some_and(|corner| math::flat_distance(corner, at) <= REACHED)
+    fn turns_at(&self, level: &Level, at: Vec3, book: &rules::RuleBook) -> bool {
+        let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
+        let at_goal = math::flat_distance(self.goal, at) <= book.walking.route.arrived * REACHED
+            && (!has_links || on_floor_of(at, self.goal, book));
+        !at_goal
+            && self.waypoint.is_some_and(|corner| {
+                math::flat_distance(corner, at) <= REACHED
+                    && (!has_links || on_floor_of(at, corner, book))
+            })
     }
 
     /// Whether the walk can come no nearer its goal: it stalled again and
@@ -1654,6 +2362,7 @@ impl Walker {
         self.stage = 0;
         self.replanned_ms = 0;
         self.stage2_left_ms = 0;
+        self.link = None;
     }
 
     /// Given up, as KOTOR's walker gives up a walk.
@@ -1821,6 +2530,12 @@ impl Walker {
         } else {
             book.walking.avoid.blocker_penalty_mm
         };
+        let link_ctx = LinkStepCtx {
+            caps: ways.link_caps(),
+            link_ok: &|land| ways.link_ok(land),
+            ground_nav: ways.ground_nav(),
+            effective_run_mps: ways.effective_run_mps(),
+        };
         self.command_round_avoid(
             level,
             player,
@@ -1831,6 +2546,7 @@ impl Walker {
             collision::nav::NavProfile::Walkmesh,
             penalty,
             &blockers,
+            &link_ctx,
             book,
         )
     }
@@ -1857,7 +2573,13 @@ impl Walker {
         profile: collision::nav::NavProfile,
         book: &rules::RuleBook,
     ) -> Command {
-        self.command_round_profile_with_rules(
+        let link_ctx = LinkStepCtx {
+            caps: ways.link_caps(),
+            link_ok: &|land| ways.link_ok(land),
+            ground_nav: ways.ground_nav(),
+            effective_run_mps: ways.effective_run_mps(),
+        };
+        self.command_round_avoid(
             level,
             player,
             now_ms,
@@ -1865,6 +2587,9 @@ impl Walker {
             &|face| ways.walls(face),
             (true, ways.waits_at_shut()),
             profile,
+            0,
+            &[],
+            &link_ctx,
             book,
         )
     }
@@ -1879,13 +2604,24 @@ impl Walker {
         now_ms: u64,
         ways: &dyn Ways,
     ) -> Command {
-        self.command_round(
+        let link_ctx = LinkStepCtx {
+            caps: ways.link_caps(),
+            link_ok: &|land| ways.link_ok(land),
+            ground_nav: ways.ground_nav(),
+            effective_run_mps: ways.effective_run_mps(),
+        };
+        self.command_round_avoid(
             level,
             player,
             now_ms,
             &|index| ways.door(index),
             &|face| ways.walls(face),
             (false, false),
+            collision::nav::NavProfile::JaBox,
+            0,
+            &[],
+            &link_ctx,
+            &rules::DEFAULTS,
         )
     }
 
@@ -1949,6 +2685,7 @@ impl Walker {
         profile: collision::nav::NavProfile,
         book: &rules::RuleBook,
     ) -> Command {
+        let link_ctx = LinkStepCtx::NONE;
         self.command_round_avoid(
             level,
             player,
@@ -1959,8 +2696,175 @@ impl Walker {
             profile,
             0,
             &[],
+            &link_ctx,
             book,
         )
+    }
+
+    /// Evaluates active link crossing phases (`AlignAndRunUp`, `InTransit`) and
+    /// transitions out of `Approach` once the walker reaches `leave`.
+    fn step_link_state(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        now_ms: u64,
+        link_ctx: &LinkStepCtx<'_>,
+        book: &rules::RuleBook,
+    ) -> LinkStep {
+        let Some(mut crossing) = self.link else {
+            return LinkStep::KeepWalking;
+        };
+        if level.nav().is_none_or(|nav| nav.links.is_empty()) {
+            self.link = None;
+            return LinkStep::KeepWalking;
+        }
+        let link_dir = |leave: Vec3, land: Vec3| -> [f32; 2] {
+            let dx = land[0] - leave[0];
+            let dy = land[1] - leave[1];
+            let len = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
+            [dx / len, dy / len]
+        };
+
+        if crossing.phase == LinkPhase::Approach {
+            let dist_leave = math::flat_distance(player.origin, crossing.leave);
+            let same_floor = on_floor_of(player.origin, crossing.leave, book);
+            let dir = link_dir(crossing.leave, crossing.land);
+            let rel_x = player.origin[0] - crossing.leave[0];
+            let rel_y = player.origin[1] - crossing.leave[1];
+            let lip_proj = rel_x * dir[0] + rel_y * dir[1];
+            let lateral = (rel_x * dir[1] - rel_y * dir[0]).abs();
+            let fwd_speed = player.velocity[0] * dir[0] + player.velocity[1] * dir[1];
+            let eff_run_units = link_ctx.effective_run_mps / UNIT;
+            // Only enter smooth jump take-off once right at `leave` (not a full
+            // `take_off` radius behind it, which would shorten jump reach by 0.6 m).
+            let smooth_jump_entry = !link_ctx.ground_nav
+                && crossing.kind == collision::nav::LinkKind::Jump
+                && player.ground.is_some()
+                && (player.origin[2] - crossing.leave[2]).abs() <= motion::STEP_HEIGHT
+                && dist_leave <= book.walking.links.take_off
+                && lip_proj >= -REACHED * 0.5
+                && lateral <= REACHED
+                && fwd_speed >= book.walking.links.run_up * eff_run_units;
+            let at_leave = dist_leave <= REACHED && same_floor;
+            if !at_leave && !smooth_jump_entry {
+                return LinkStep::KeepWalking;
+            }
+            // Leaving `Approach`: unconditionally reset escalation (Finding 16).
+            self.reset_escalation(now_ms);
+            self.waypoint = Some(crossing.land);
+            self.next = None;
+            if link_ctx.ground_nav {
+                let (dur, apex) = build_ground_nav_arc(
+                    crossing.kind,
+                    player.origin,
+                    crossing.land,
+                    link_ctx.effective_run_mps,
+                    book,
+                );
+                crossing.phase = LinkPhase::InTransit;
+                crossing.phase_since_ms = now_ms;
+                crossing.arc_start = player.origin;
+                crossing.arc_duration_ms = dur;
+                crossing.arc_apex_units = apex;
+                self.link = Some(crossing);
+                return LinkStep::Steer(toward(player, crossing.land));
+            }
+            match crossing.kind {
+                collision::nav::LinkKind::Drop => {
+                    crossing.phase = LinkPhase::InTransit;
+                    crossing.phase_since_ms = now_ms;
+                    self.link = Some(crossing);
+                    return LinkStep::Steer(toward(player, crossing.land));
+                }
+                collision::nav::LinkKind::Jump => {
+                    crossing.phase = LinkPhase::AlignAndRunUp;
+                    crossing.phase_since_ms = now_ms;
+                    self.link = Some(crossing);
+                    // Fall through immediately to evaluate AlignAndRunUp on this tick.
+                }
+            }
+        }
+
+        if crossing.phase == LinkPhase::AlignAndRunUp {
+            if link_landed(level, player, &crossing, book) {
+                self.finish_link_crossing(now_ms);
+                return LinkStep::Landed;
+            }
+            let fell_pit = player.ground.is_some()
+                && (player.origin[2] - crossing.leave[2]) * UNIT
+                    < -book.walking.searches.floor_below_m
+                && (player.origin[2] - crossing.land[2]) * UNIT
+                    < -book.walking.searches.floor_below_m;
+            if fell_pit || now_ms >= crossing.phase_since_ms + book.walking.links.align_timeout_ms {
+                self.abort_link_crossing(now_ms);
+                return LinkStep::Aborted;
+            }
+            self.waypoint = Some(crossing.land);
+            self.next = None;
+            // If already airborne (e.g. stepped off lip), enter InTransit.
+            if player.ground.is_none() {
+                crossing.phase = LinkPhase::InTransit;
+                crossing.phase_since_ms = now_ms;
+                self.link = Some(crossing);
+                return LinkStep::Steer(toward(player, crossing.land));
+            }
+            let dir = link_dir(crossing.leave, crossing.land);
+            let fwd_speed = player.velocity[0] * dir[0] + player.velocity[1] * dir[1];
+            let eff_run_units = link_ctx.effective_run_mps / UNIT;
+            let lip_proj = (player.origin[0] - crossing.leave[0]) * dir[0]
+                + (player.origin[1] - crossing.leave[1]) * dir[1];
+            let near_leave = math::flat_distance(player.origin, crossing.leave)
+                <= book.walking.links.take_off
+                && (player.origin[2] - crossing.leave[2]).abs() <= motion::STEP_HEIGHT;
+            let at_lip = lip_proj >= -REACHED * 0.5;
+            let speed_ready = fwd_speed >= book.walking.links.run_up * eff_run_units;
+            if near_leave && at_lip && (speed_ready || lip_proj >= 0.0) {
+                crossing.phase = LinkPhase::InTransit;
+                crossing.phase_since_ms = now_ms;
+                self.link = Some(crossing);
+                let mut cmd = toward(player, crossing.land);
+                cmd.up = i8::MAX;
+                return LinkStep::Steer(cmd);
+            }
+            return LinkStep::Steer(toward(player, crossing.land));
+        }
+
+        // LinkPhase::InTransit
+        if link_landed(level, player, &crossing, book) {
+            self.finish_link_crossing(now_ms);
+            return LinkStep::Landed;
+        }
+        let timeout_ms = match crossing.kind {
+            collision::nav::LinkKind::Jump => book.walking.links.jump_timeout_ms,
+            collision::nav::LinkKind::Drop => book.walking.links.drop_timeout_ms,
+        };
+        let timed_out = now_ms >= crossing.phase_since_ms + timeout_ms;
+        let fell_pit = player.ground.is_some()
+            && (player.origin[2] - crossing.leave[2]) * UNIT < -book.walking.searches.floor_below_m
+            && (player.origin[2] - crossing.land[2]) * UNIT < -book.walking.searches.floor_below_m;
+        let short_jump_landed = !link_ctx.ground_nav
+            && crossing.kind == collision::nav::LinkKind::Jump
+            && player.ground.is_some()
+            && now_ms >= crossing.phase_since_ms + 250
+            && math::flat_distance(player.origin, crossing.leave)
+                < math::flat_distance(player.origin, crossing.land);
+        if timed_out || fell_pit || short_jump_landed {
+            self.abort_link_crossing(now_ms);
+            return LinkStep::Aborted;
+        }
+        self.waypoint = Some(crossing.land);
+        self.next = None;
+        let mut cmd = toward(player, crossing.land);
+        // Retry take-off press if still grounded right at take-off on a JaDefault jump.
+        if !link_ctx.ground_nav
+            && crossing.kind == collision::nav::LinkKind::Jump
+            && player.ground.is_some()
+            && now_ms <= crossing.phase_since_ms + 150
+            && math::flat_distance(player.origin, crossing.leave) <= book.walking.links.take_off
+        {
+            cmd.up = i8::MAX;
+        }
+        LinkStep::Steer(cmd)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1975,18 +2879,27 @@ impl Walker {
         profile: collision::nav::NavProfile,
         blocker_penalty_mm: u32,
         blockers: &[collision::nav::BlockerDisk],
+        link_ctx: &LinkStepCtx<'_>,
         book: &rules::RuleBook,
     ) -> Command {
         let idle = mind::looking(player, player.view[0], player.view[1]);
-        if self.arrived_with_rules(player, book) || self.arrived_beside {
+        if self.arrived_with_rules(level, player, book) || self.arrived_beside {
             self.waypoint = None;
             self.next = None;
+            self.link = None;
             return idle;
+        }
+        if self.link.is_some() {
+            match self.step_link_state(level, player, now_ms, link_ctx, book) {
+                LinkStep::Steer(cmd) => return cmd,
+                LinkStep::Aborted => return idle,
+                LinkStep::KeepWalking | LinkStep::Landed => {}
+            }
         }
         let flat = |corner: Vec3| math::flat_distance(corner, player.origin);
         let kotor_escalating = profile == collision::nav::NavProfile::Walkmesh && self.stage >= 1;
         let stalled = !kotor_escalating && now_ms >= self.since_ms + book.walking.route.stall_ms;
-        let reached = self.turns_at(player.origin, book);
+        let reached = self.turns_at(level, player.origin, book);
         if reached && !self.rounding {
             self.stalls = 0;
         }
@@ -2008,6 +2921,8 @@ impl Walker {
                 profile,
                 blocker_penalty_mm,
                 blockers,
+                link_ctx,
+                now_ms,
                 book,
             );
             self.since_ms = match self.waypoint {
@@ -2023,6 +2938,15 @@ impl Walker {
             if !stalled && self.waypoint.is_some() && self.waypoint == kept {
                 self.best = best;
                 self.since_ms = since_ms;
+            }
+            // If planning just selected a link whose take-off point the actor
+            // is already standing on, enter the crossing immediately.
+            if self.link.is_some() {
+                match self.step_link_state(level, player, now_ms, link_ctx, book) {
+                    LinkStep::Steer(cmd) => return cmd,
+                    LinkStep::Aborted => return idle,
+                    LinkStep::KeepWalking | LinkStep::Landed => {}
+                }
             }
         }
         let Some(corner) = self.waypoint else {
@@ -2051,13 +2975,15 @@ impl Walker {
         profile: collision::nav::NavProfile,
         blocker_penalty_mm: u32,
         blockers: &[collision::nav::BlockerDisk],
+        link_ctx: &LinkStepCtx<'_>,
+        now_ms: u64,
         book: &rules::RuleBook,
     ) -> bool {
         self.rounding = false;
         let back = back_on_profile(level, at, profile, book);
         let under = back.filter(|on| math::flat_distance(*on, at) <= REACHED);
         let route = |state: &dyn Fn(u32) -> ObjectState| {
-            route_round_avoid_with_rules(
+            route_round_avoid_with_links_rules(
                 level,
                 at,
                 self.goal,
@@ -2066,10 +2992,12 @@ impl Walker {
                 profile,
                 blocker_penalty_mm,
                 blockers,
+                link_ctx.caps,
+                link_ctx.link_ok,
                 book,
             )
             .or_else(|| {
-                route_round_avoid_with_rules(
+                route_round_avoid_with_links_rules(
                     level,
                     under?,
                     self.goal,
@@ -2078,6 +3006,8 @@ impl Walker {
                     profile,
                     blocker_penalty_mm,
                     blockers,
+                    link_ctx.caps,
+                    link_ctx.link_ok,
                     book,
                 )
             })
@@ -2092,13 +3022,18 @@ impl Walker {
         let used_opened = primary.is_none() && through_shut;
         let active_state: &dyn Fn(u32) -> ObjectState = if used_opened { &opened } else { state };
         let chosen = primary.or_else(|| route(&opened).filter(|_| through_shut));
-        let has_route = if let Some(corners) = chosen {
+        let has_route = if let Some((corners, next_link)) = chosen {
+            // Finding 21: when approaching a link's take-off point, keep
+            // `leave` (the last corner of `corners`) with `fresh = true` so a
+            // stall 12..54 units before `leave` never skips it or triggers
+            // `pathfind_wait_ms`.
+            let keep_terminal = self.since_ms == 0 || next_link.is_some();
             if let Some(idx) = next_corner_index_profile(
                 level,
                 &corners,
                 at,
                 skip,
-                self.since_ms == 0,
+                keep_terminal,
                 active_state,
                 walled,
                 profile,
@@ -2109,6 +3044,24 @@ impl Walker {
                     .then(|| corners.get(idx + 1).copied())
                     .flatten();
                 self.route_left_mm = polyline_mm(corners[idx], &corners[idx + 1..]);
+                self.link = next_link.map(|planned| {
+                    LinkCrossing::approach(
+                        planned,
+                        floor_to_origin(planned.leave),
+                        floor_to_origin(planned.land),
+                        now_ms,
+                    )
+                });
+                true
+            } else if let Some(planned) = next_link {
+                // Already within `REACHED` of `leave`: keep `leave` and record
+                // `Approach` so `step_link_state` enters the crossing at once.
+                let leave = floor_to_origin(planned.leave);
+                let land = floor_to_origin(planned.land);
+                self.waypoint = Some(leave);
+                self.next = None;
+                self.route_left_mm = 0;
+                self.link = Some(LinkCrossing::approach(planned, leave, land, now_ms));
                 true
             } else if profile == collision::nav::NavProfile::Walkmesh
                 && let Some(&end) = corners.last()
@@ -2119,17 +3072,20 @@ impl Walker {
                 self.waypoint = Some(end);
                 self.next = None;
                 self.route_left_mm = 0;
+                self.link = None;
                 true
             } else {
                 self.waypoint = back.filter(|_| under.is_none());
                 self.next = None;
                 self.route_left_mm = 0;
+                self.link = None;
                 false
             }
         } else {
             self.waypoint = back.filter(|_| under.is_none());
             self.next = None;
             self.route_left_mm = 0;
+            self.link = None;
             false
         };
         self.best = f32::MAX;
@@ -2885,7 +3841,16 @@ pub fn kotor_step_at_with_rules(
     let floor_above = book.walking.searches.floor_above_m;
     let lift = book.walking.walker.lift;
     let at = player.origin;
+    if route.is_crossing_link() {
+        return None;
+    }
     let nav = level.nav()?;
+    let link_ctx = LinkStepCtx {
+        caps: ways.link_caps(),
+        link_ok: &|land| ways.link_ok(land),
+        ground_nav: ways.ground_nav(),
+        effective_run_mps: ways.effective_run_mps(),
+    };
     nav.locate_profile(
         soles(at),
         floor_below,
@@ -2958,6 +3923,8 @@ pub fn kotor_step_at_with_rules(
             collision::nav::NavProfile::Walkmesh,
             0,
             &[],
+            &link_ctx,
+            ctx.now_ms,
             book,
         );
         if has_static && let Some(wp) = route.waypoint {
@@ -2980,7 +3947,7 @@ pub fn kotor_step_at_with_rules(
         route.give_up();
         return Some(stand(None, None, false));
     }
-    let arrived = route.arrived_with_rules(player, book);
+    let arrived = route.arrived_with_rules(level, player, book);
     // No way found (`Walker::command_round` looks again after KOTOR's
     // pathfinding wait): it stands, its walk kept.
     if route.waypoint.is_none() && !arrived {
@@ -3161,6 +4128,8 @@ pub fn kotor_step_at_with_rules(
                 collision::nav::NavProfile::Walkmesh,
                 0,
                 &[],
+                &link_ctx,
+                ctx.now_ms,
                 book,
             );
             if has_static && let Some(wp) = route.waypoint {
@@ -3218,6 +4187,8 @@ pub fn kotor_step_at_with_rules(
                 collision::nav::NavProfile::Walkmesh,
                 book.walking.avoid.blocker_penalty_mm,
                 &blockers,
+                &link_ctx,
+                ctx.now_ms,
                 book,
             );
             match route.waypoint.filter(|_| has_route) {
@@ -3386,7 +4357,7 @@ pub fn kotor_step_at_with_rules(
             route.progress_ms = ctx.now_ms;
         }
     }
-    if !entered_occupied_trigger && route.turns_at(origin, book) {
+    if !entered_occupied_trigger && route.turns_at(level, origin, book) {
         if !route.rounding {
             route.stalls = 0;
         }
@@ -3409,6 +4380,8 @@ pub fn kotor_step_at_with_rules(
             collision::nav::NavProfile::Walkmesh,
             penalty,
             &blockers,
+            &link_ctx,
+            ctx.now_ms,
             book,
         );
     }
@@ -3675,6 +4648,7 @@ impl Walker {
         stage: 0,
         replanned_ms: 0,
         stage2_left_ms: 0,
+        link: None,
     };
 
     pub(crate) fn encode(&self, out: &mut Writer) {
@@ -3806,6 +4780,33 @@ impl Walker {
             stage,
             replanned_ms,
             stage2_left_ms,
+            link: None,
         })
     }
+}
+
+/// Internal context bundling link planning and crossing parameters for
+/// [`Walker::command_round_avoid`] and [`Walker::plan_avoid`].
+/// Outcome of one step of [`Walker::step_link_state`].
+enum LinkStep {
+    KeepWalking,
+    Steer(Command),
+    Landed,
+    Aborted,
+}
+
+struct LinkStepCtx<'a> {
+    caps: collision::nav::LinkCaps,
+    link_ok: &'a dyn Fn(Vec3) -> bool,
+    ground_nav: bool,
+    effective_run_mps: f32,
+}
+
+impl LinkStepCtx<'static> {
+    const NONE: Self = Self {
+        caps: collision::nav::LinkCaps::NONE,
+        link_ok: &|_| true,
+        ground_nav: false,
+        effective_run_mps: collision::jumps::KOTOR_RUN_SPEED_MPS,
+    };
 }

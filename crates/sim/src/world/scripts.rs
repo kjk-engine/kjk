@@ -1054,8 +1054,73 @@ pub(super) fn scripts(
     // Few steps' scripts ask about the doors, and no door changes during
     // the step. Each list of the doors' states is put together when it is
     // first asked for, and serves the rest of the step.
+    let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
+    let ground_nav = modes.ground_nav();
+    let table = super::move_rates(level);
+    let actor_caps: BTreeMap<u32, collision::nav::LinkCaps> = if has_links {
+        things
+            .iter()
+            .filter_map(
+                |(id, avatar, object, player, _, fighting, sheet, benched, _)| {
+                    let ps = &player?.0;
+                    let fighter = &fighting?.0;
+                    let data = object.and_then(|o| o.facts.as_deref());
+                    let own_body = data.and_then(|d| d.body.as_ref());
+                    let appearance = own_body.map(|b| b.appearance).or_else(|| {
+                        avatar
+                            .map(|a| a.0)
+                            .or(benched.map(|b| b.0))
+                            .filter(|_| object.is_none())
+                            .and_then(|seat| crate::persona::of(&personas.0, seat))
+                            .map(|p| p.appearance)
+                    });
+                    let actor_sheet = super::sheet_of(sheet, object);
+                    let disguise = fighter
+                        .effects
+                        .disguise(now)
+                        .or(actor_sheet.gear.disguise)
+                        .and_then(|app| super::disguise_rates(level, app, fighter.covert.stealth));
+                    let rates = if disguise.is_some() {
+                        disguise
+                    } else {
+                        let drive_walk = appearance
+                            .filter(|_| fighter.covert.stealth)
+                            .and_then(|app| super::drive_walk(level, app));
+                        crate::walk::rates(
+                            own_body,
+                            avatar.is_some() || object.is_none(),
+                            drive_walk,
+                            table,
+                        )
+                    };
+                    let is_legless = appearance.is_some_and(|app| super::legless(level, app, book));
+                    let walk_only =
+                        fighter.effects.worn_traits & crate::combat::gear::traits::WALK_ONLY != 0;
+                    let stealth_walk = fighter.covert.stealth
+                        && !actor_sheet
+                            .feats
+                            .has(crate::combat::sheet::feats::STEALTH_RUN);
+                    let (caps, _) = super::ground_nav::actor_link_caps(
+                        rates,
+                        fighter,
+                        ps,
+                        is_legless,
+                        walk_only,
+                        stealth_walk,
+                        fighter.mind.wandering,
+                        ground_nav,
+                        now,
+                        book,
+                    );
+                    Some((id.0.0, caps))
+                },
+            )
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     let door_state = std::cell::OnceCell::new();
-    let leads = |from: Vec3, to: Vec3| {
+    let leads = |who: Option<ObjectId>, from: Vec3, to: Vec3| {
         let door_state: &BTreeMap<u32, crate::snapshot::ObjectState> =
             door_state.get_or_init(|| {
                 doors
@@ -1071,7 +1136,14 @@ pub(super) fn scripts(
         };
         let from = from.map(|v| v / collision::UNIT);
         let to = crate::walk::on_floor_walkmesh_with_rules(level, script::standing(to), book);
-        crate::walk::leads_walkmesh_with_rules(level, from, to, &state, book)
+        if has_links
+            && let Some(who) = who
+            && let Some(&caps) = actor_caps.get(&who.0)
+        {
+            crate::walk::leads_walkmesh_with_links_rules(level, from, to, &state, caps, book)
+        } else {
+            crate::walk::leads_walkmesh_with_rules(level, from, to, &state, book)
+        }
     };
     // The collision's states are one per door, whatever order the doors
     // are read in, so the scripts' sight and perception share one list.
@@ -1139,6 +1211,7 @@ pub(super) fn scripts(
         minigame: game.0.as_ref().zip(level.minigame().map(|rules| &**rules)),
         held: held.world,
         combat_ai_replaced: modes.combat_ai_replaced_now(held.world),
+        has_nav_links: level.nav().is_some_and(|nav| !nav.links.is_empty()),
     };
     let state = &mut scripts.state;
     if std::mem::take(&mut state.seed_seen_datapads) {

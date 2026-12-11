@@ -196,6 +196,23 @@ impl ResType {
             .map(|(_, extension)| *extension)
     }
 
+    /// The name of the resource of this type that `given` names: lowercased,
+    /// with one extension of this type taken off its end. A player may
+    /// write `K_Inc.NCS` for the script `k_inc`. The name used to keep an
+    /// extension written in capitals, because the extension was taken off
+    /// before the name was lowercased.
+    pub fn named(self, given: &str) -> String {
+        let lower = given.trim().to_ascii_lowercase();
+        let suffix = self.extension().map(|extension| format!(".{extension}"));
+        match suffix
+            .as_deref()
+            .and_then(|suffix| lower.strip_suffix(suffix))
+        {
+            Some(name) => name.to_string(),
+            None => lower,
+        }
+    }
+
     pub fn from_extension(extension: &str) -> Option<ResType> {
         TYPES
             .iter()

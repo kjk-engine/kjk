@@ -1,0 +1,12 @@
+[mod]
+id = "{{ID}}"
+name = "{{NAME}}"
+version = "0.1.0"
+game = "{{GAME}}"
+tier = 1
+engine_api = "0.4"
+description = "kjk Studio level and lighting mod."
+
+[capabilities]
+areas = true
+lighting = true

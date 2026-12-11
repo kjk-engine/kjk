@@ -328,7 +328,7 @@ pub(super) fn think(
         ResMut<super::sim_v7::ModNavGoals>,
         ResMut<super::sim_v7::ModFacingGoals>,
     ),
-    (talking, world_held, made_walls, rules, rulebook, hooks, modes, inputs): (
+    (talking, world_held, made_walls, rules, rulebook, hooks, modes, inputs, personas): (
         Res<super::Talking>,
         Res<super::scene::Held>,
         Res<super::MadeFaces>,
@@ -337,6 +337,7 @@ pub(super) fn think(
         Res<crate::hooks::Hooks>,
         Res<super::modes::ActiveSimModes>,
         Res<super::Inputs>,
+        Res<super::Personas>,
     ),
     (objects, placed, bolts): (
         Query<&Object>,
@@ -423,9 +424,13 @@ pub(super) fn think(
     feat_talents.0.clear();
     rounds.0.clear();
     swaps.0.clear();
+    let has_links = level.0.nav().is_some_and(|nav| !nav.links.is_empty());
+    let ground_nav = modes.ground_nav();
+    let table = super::move_rates(&level.0);
     let Some(module) = level.0.module.clone() else {
         driven.0.clear();
         if !mod_nav_goals.0.is_empty() {
+            let now = clock.time_ms;
             let live_positions: BTreeMap<u32, Vec3> = actors
                 .iter()
                 .filter(|(.., f)| f.0.alive())
@@ -433,7 +438,7 @@ pub(super) fn think(
                 .collect();
             let mut rows: Vec<_> = actors.iter_mut().collect();
             rows.sort_by_key(|(id, ..)| id.0);
-            for (id, avatar, _, _, player, mut fighting) in rows {
+            for (id, avatar, object, sheet, player, mut fighting) in rows {
                 let Some(mut entry) = mod_nav_goals.0.get(&id.0.0).copied() else {
                     continue;
                 };
@@ -461,7 +466,9 @@ pub(super) fn think(
                 let dx = goal.point[0] - player.0.origin[0];
                 let dy = goal.point[1] - player.0.origin[1];
                 let dist_sq = dx * dx + dy * dy;
-                if dist_sq <= goal.range * goal.range {
+                let same_floor =
+                    !has_links || crate::walk::on_floor_of(player.0.origin, goal.point, rulebook);
+                if dist_sq <= goal.range * goal.range && same_floor {
                     mod_nav_goals.0.remove(&id.0.0);
                     fighting.0.mind.walker = None;
                     let mut stop = if entry.face_target && dist_sq > 1e-6 {
@@ -469,7 +476,7 @@ pub(super) fn think(
                             &player.0,
                             (id.0.0, dx, dy),
                             entry.owner_mod,
-                            modes.ground_nav(),
+                            ground_nav,
                             &mut facing_goals,
                         )
                     } else {
@@ -482,6 +489,64 @@ pub(super) fn think(
                     stop.right = 0;
                     fighting.0.last_command = stop;
                     if avatar.is_some() && entry.face_target && dist_sq > 1e-6 {
+                        driven.0.push(id.0);
+                    }
+                    continue;
+                }
+                if has_links {
+                    let actor_sheet = super::sheet_of(sheet, object);
+                    let own_body = object
+                        .and_then(|object| object.facts.as_ref())
+                        .and_then(|facts| facts.body.as_ref());
+                    let appearance = own_body.map(|body| body.appearance).or_else(|| {
+                        avatar
+                            .and_then(|avatar| crate::persona::of(&personas.0, avatar.0))
+                            .map(|persona| persona.appearance)
+                    });
+                    let rates = crate::walk::rates(
+                        own_body,
+                        avatar.is_some() || object.is_none(),
+                        None,
+                        table,
+                    );
+                    let is_legless =
+                        appearance.is_some_and(|app| super::legless(&level.0, app, rulebook));
+                    let walk_only = fighting.0.effects.worn_traits
+                        & crate::combat::gear::traits::WALK_ONLY
+                        != 0;
+                    let stealth_walk = fighting.0.covert.stealth
+                        && !actor_sheet
+                            .feats
+                            .has(crate::combat::sheet::feats::STEALTH_RUN);
+                    let (caps, eff_run_mps) = super::ground_nav::actor_link_caps(
+                        rates,
+                        &fighting.0,
+                        &player.0,
+                        is_legless,
+                        walk_only,
+                        stealth_walk,
+                        fighting.0.mind.wandering,
+                        ground_nav,
+                        now,
+                        rulebook,
+                    );
+                    let open_doors = |_: u32| crate::snapshot::ObjectState::default();
+                    let ways =
+                        crate::walk::WithLinks::new(&open_doors, caps, ground_nav, eff_run_mps);
+                    fighting.0.mind.moving = true;
+                    let cmd = scripted_walk(
+                        &mut fighting.0.mind,
+                        &level.0,
+                        &player.0,
+                        &goal,
+                        now,
+                        &ways,
+                        id.0,
+                        &[],
+                        rulebook,
+                    );
+                    fighting.0.last_command = cmd;
+                    if avatar.is_some() {
                         driven.0.push(id.0);
                     }
                     continue;
@@ -717,6 +782,61 @@ pub(super) fn think(
     // a conversation): its route, walked as a creature's. A companion a
     // guest drives is its mind's while a script steers it (below).
     driven.0.clear();
+    let link_caps_for = |id: SimId,
+                         avatar: Option<&Avatar>,
+                         object: Option<&Object>,
+                         sheet: Option<&PlayerSheet>,
+                         ps: &MotionState,
+                         fighter: &super::Fighter|
+     -> (collision::nav::LinkCaps, f32) {
+        if !has_links {
+            return (
+                collision::nav::LinkCaps::NONE,
+                collision::jumps::KOTOR_RUN_SPEED_MPS,
+            );
+        }
+        let actor_sheet = super::sheet_of(sheet, object);
+        let own_body = object
+            .and_then(|object| object.facts.as_ref())
+            .and_then(|facts| facts.body.as_ref());
+        let appearance = own_body.map(|body| body.appearance).or_else(|| {
+            avatar
+                .and_then(|avatar| crate::persona::of(&personas.0, avatar.0))
+                .map(|persona| persona.appearance)
+        });
+        let disguise = fighter
+            .effects
+            .disguise(now)
+            .or(actor_sheet.gear.disguise)
+            .and_then(|app| super::disguise_rates(&level.0, app, fighter.covert.stealth));
+        let rates = if disguise.is_some() {
+            disguise
+        } else {
+            let drive_walk = appearance
+                .filter(|_| fighter.covert.stealth)
+                .and_then(|app| super::drive_walk(&level.0, app));
+            let is_player_body = avatar.is_some() || object.is_none() || lent == Some(id);
+            crate::walk::rates(own_body, is_player_body, drive_walk, table)
+        };
+        let is_legless = appearance.is_some_and(|app| super::legless(&level.0, app, rulebook));
+        let walk_only = fighter.effects.worn_traits & crate::combat::gear::traits::WALK_ONLY != 0;
+        let stealth_walk = fighter.covert.stealth
+            && !actor_sheet
+                .feats
+                .has(crate::combat::sheet::feats::STEALTH_RUN);
+        super::ground_nav::actor_link_caps(
+            rates,
+            fighter,
+            ps,
+            is_legless,
+            walk_only,
+            stealth_walk,
+            fighter.mind.wandering,
+            ground_nav,
+            now,
+            rulebook,
+        )
+    };
     let mut players: Vec<_> = actors
         .iter_mut()
         .filter(|(_, avatar, object, ..)| {
@@ -724,7 +844,7 @@ pub(super) fn think(
         })
         .collect();
     players.sort_by_key(|(id, ..)| id.0);
-    for (id, avatar, _, _, player, mut fighting) in players {
+    for (id, avatar, object, sheet, player, mut fighting) in players {
         // Back in its player's hands: what it was doing unmanned is over.
         if fighting.0.mind.task != Task::Idle {
             fighting.0.mind.task = Task::Idle;
@@ -755,14 +875,16 @@ pub(super) fn think(
                 let dx = goal.point[0] - player.0.origin[0];
                 let dy = goal.point[1] - player.0.origin[1];
                 let dist_sq = dx * dx + dy * dy;
-                if dist_sq <= goal.range * goal.range {
+                let same_floor =
+                    !has_links || crate::walk::on_floor_of(player.0.origin, goal.point, rulebook);
+                if dist_sq <= goal.range * goal.range && same_floor {
                     mod_nav_goals.0.remove(&id.0.0);
                     if entry.face_target && dist_sq > 1e-6 {
                         fighting.0.last_command = face_on_arrival(
                             &player.0,
                             (id.0.0, dx, dy),
                             entry.owner_mod,
-                            modes.ground_nav(),
+                            ground_nav,
                             &mut facing_goals,
                         );
                         driven.0.push(id.0);
@@ -775,6 +897,8 @@ pub(super) fn think(
         } else {
             None
         };
+        let (link_caps, eff_run_mps) =
+            link_caps_for(id.0, avatar, object, sheet, &player.0, &fighting.0);
         let mind = &mut fighting.0.mind;
         let Some(goal) = script_goal.or(mod_goal) else {
             mind.walker = None;
@@ -788,7 +912,8 @@ pub(super) fn think(
         }
         let waits =
             crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), false);
-        let ways = crate::walk::ThroughShut(&party_ways, waits);
+        let through_shut = crate::walk::ThroughShut(&party_ways, waits);
+        let ways = crate::walk::WithLinks::new(&through_shut, link_caps, ground_nav, eff_run_mps);
         let player_avoid: Vec<crate::walk::AvoidBody> = avoid_raw
             .iter()
             .map(|&(who, at, space, still, _)| crate::walk::AvoidBody {
@@ -828,7 +953,7 @@ pub(super) fn think(
             })
             .collect();
         manned_companions.sort_by_key(|(id, ..)| id.0);
-        for (id, avatar, _, _, player, mut fighting) in manned_companions {
+        for (id, avatar, object, sheet, player, mut fighting) in manned_companions {
             if !fighting.0.alive() {
                 mod_nav_goals.0.remove(&id.0.0);
                 continue;
@@ -856,7 +981,9 @@ pub(super) fn think(
             let dx = goal.point[0] - player.0.origin[0];
             let dy = goal.point[1] - player.0.origin[1];
             let dist_sq = dx * dx + dy * dy;
-            if dist_sq <= goal.range * goal.range {
+            let same_floor =
+                !has_links || crate::walk::on_floor_of(player.0.origin, goal.point, rulebook);
+            if dist_sq <= goal.range * goal.range && same_floor {
                 mod_nav_goals.0.remove(&id.0.0);
                 fighting.0.mind.walker = None;
                 if entry.face_target && dist_sq > 1e-6 {
@@ -864,7 +991,7 @@ pub(super) fn think(
                         &player.0,
                         (id.0.0, dx, dy),
                         entry.owner_mod,
-                        modes.ground_nav(),
+                        ground_nav,
                         &mut facing_goals,
                     );
                     driven.0.push(id.0);
@@ -872,6 +999,8 @@ pub(super) fn think(
                 continue;
             }
             let held_still = immobilized(&fighting.0, &player.0, now);
+            let (link_caps, eff_run_mps) =
+                link_caps_for(id.0, avatar, object, sheet, &player.0, &fighting.0);
             let mind = &mut fighting.0.mind;
             if let Some(walker) = mind.walker.as_mut().filter(|_| carried(&player.0)) {
                 walker.keep_headway(now, &player.0);
@@ -881,7 +1010,9 @@ pub(super) fn think(
             }
             let waits =
                 crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), false);
-            let ways = crate::walk::ThroughShut(&party_ways, waits);
+            let through_shut = crate::walk::ThroughShut(&party_ways, waits);
+            let ways =
+                crate::walk::WithLinks::new(&through_shut, link_caps, ground_nav, eff_run_mps);
             let companion_avoid: Vec<crate::walk::AvoidBody> = avoid_raw
                 .iter()
                 .map(|&(who, at, space, still, _)| crate::walk::AvoidBody {
@@ -1309,6 +1440,7 @@ pub(super) fn think(
         // a round on (`begin_round`).
         let swung_at = scripts.state.swung.get(&id.0.0).copied();
         let held_still = immobilized(fighter, ps, now);
+        let (link_caps, eff_run_mps) = link_caps_for(id.0, avatar, object, sheet, ps, fighter);
         let mind = &mut fighter.mind;
         // What it did last step, for its leash (`ai::leashed`).
         let was = mind.task;
@@ -1476,7 +1608,9 @@ pub(super) fn think(
                 let dx = goal.point[0] - ps.origin[0];
                 let dy = goal.point[1] - ps.origin[1];
                 let dist_sq = dx * dx + dy * dy;
-                if dist_sq <= goal.range * goal.range {
+                let same_floor =
+                    !has_links || crate::walk::on_floor_of(ps.origin, goal.point, rulebook);
+                if dist_sq <= goal.range * goal.range && same_floor {
                     mod_nav_goals.0.remove(&id.0.0);
                     if entry.face_target && dist_sq > 1e-6 {
                         fighter.last_command = face_on_arrival(
@@ -1513,7 +1647,9 @@ pub(super) fn think(
                     scripts.state.actions.get(&id.0.0),
                     false,
                 );
-                let ways = crate::walk::ThroughShut(opening, waits);
+                let through_shut = crate::walk::ThroughShut(opening, waits);
+                let ways =
+                    crate::walk::WithLinks::new(&through_shut, link_caps, ground_nav, eff_run_mps);
                 let leader =
                     avatar.is_some_and(|a| a.0 == super::LEADER_SEAT) || lent == Some(id.0);
                 let pusher = walkers_push && !leader && (avatar.is_none() || object.is_some());
@@ -1613,26 +1749,37 @@ pub(super) fn think(
                 };
                 out_of_reach = aloft.out_of_reach();
                 let moments = (now, clock.msec);
+                let ring_ok = |land_m: Vec3| {
+                    ring_allows(
+                        &level.0,
+                        ps.origin,
+                        entry.ps.origin,
+                        crate::walk::floor_to_origin(land_m),
+                    )
+                };
+                let combat_ways =
+                    crate::walk::WithLinks::new(opening, link_caps, ground_nav, eff_run_mps)
+                        .with_allow_land(&ring_ok);
                 let mut command = match (aloft, reach, weapon.delivery) {
                     (perch::Plan::Jump(spot), ..) => perch::jump(
                         (mind, ps, &entry),
                         spot,
                         moments,
-                        (&level.0, opening),
+                        (&level.0, &combat_ways),
                         rulebook,
                     ),
                     (perch::Plan::Push(spot), ..) => perch::push(
                         (mind, ps, &own, &entry),
                         spot,
                         (now, clock.msec),
-                        (&level.0, opening),
+                        (&level.0, &combat_ways),
                         rulebook,
                     ),
                     (perch::Plan::Hide, ..) => perch::hide(
                         (mind, ps, &entry),
                         moments,
-                        (&level.0, opening),
-                        &|| hide_spot(&level.0, ps, &entry, &visible, opening, rulebook),
+                        (&level.0, &combat_ways),
+                        &|| hide_spot(&level.0, ps, &entry, &visible, &combat_ways, rulebook),
                         rulebook,
                     ),
                     // A scene's gunner fires its script's shots (below).
@@ -1657,7 +1804,7 @@ pub(super) fn think(
                             &entry,
                             gun,
                             (now, clock.msec),
-                            (&level.0, states.as_deref(), opening),
+                            (&level.0, states.as_deref(), &combat_ways),
                             (&visible, &others),
                             rulebook,
                         )
@@ -1671,7 +1818,7 @@ pub(super) fn think(
                             (&entry, aloft),
                             (now, clock.msec),
                             &level.0,
-                            opening,
+                            &combat_ways,
                             rulebook,
                         );
                         choices::log_told(tag, now, mind.pace.take_told());
@@ -1694,7 +1841,7 @@ pub(super) fn think(
                             ),
                             (now, kotor, world_held),
                             &level.0,
-                            opening,
+                            &combat_ways,
                             rulebook,
                         ),
                         &entry,
@@ -1773,15 +1920,19 @@ pub(super) fn think(
             Task::Chase => {
                 let (spot, _) = mind.last_seen.expect("chasing a place");
                 let tasks = &rulebook.minds.tasks;
+                let same_floor = !has_links || crate::walk::on_floor_of(ps.origin, spot, rulebook);
                 if math::flat_distance(spot, ps.origin)
                     <= crate::walk::REACHED * tasks.chase_arrived
+                    && same_floor
                 {
                     mind.last_seen = None;
                     mind.walker = None;
                     idle
                 } else {
-                    mind.walk_to(spot, tasks.replan)
-                        .command_with_rules(&level.0, ps, now, opening, rulebook)
+                    let ways =
+                        crate::walk::WithLinks::new(opening, link_caps, ground_nav, eff_run_mps);
+                    mind.walk_to_with_links(spot, tasks.replan, has_links)
+                        .command_with_rules(&level.0, ps, now, &ways, rulebook)
                 }
             }
             Task::Follow => {
@@ -1809,7 +1960,9 @@ pub(super) fn think(
                     .map(|entry| (entry.id, entry.ps.origin))
                     .collect();
                 let tasks = &rulebook.minds.tasks;
-                let far = math::flat_distance(leader.origin, ps.origin) > tasks.follow_near;
+                let crossing_link = mind.walker.is_some_and(|walker| walker.is_crossing_link());
+                let far = math::flat_distance(leader.origin, ps.origin) > tasks.follow_near
+                    || (has_links && !crate::walk::on_floor_of(ps.origin, leader.origin, rulebook));
                 let crowded = crowds(id.0, ps.origin, leader.origin, &followers, rulebook);
                 let walking = mind.walker.is_some_and(|walker| !walker.stuck());
                 // A leader walking keeps its party moving at its pace, not
@@ -1821,19 +1974,26 @@ pub(super) fn think(
                 let short = |slot: Vec3| {
                     math::flat_distance(slot, ps.origin)
                         > rulebook.walking.route.arrived * crate::walk::REACHED
+                        || (has_links && !crate::walk::on_floor_of(ps.origin, slot, rulebook))
                 };
-                let goal = match slot {
-                    Some(slot) if far || crowded || leads_walking || (walking && short(slot)) => {
+                let goal = if crossing_link {
+                    mind.walker.map(|walker| walker.goal)
+                } else {
+                    match slot {
                         Some(slot)
+                            if far || crowded || leads_walking || (walking && short(slot)) =>
+                        {
+                            Some(slot)
+                        }
+                        None if far => Some(leader.origin),
+                        _ => None,
                     }
-                    None if far => Some(leader.origin),
-                    _ => None,
                 };
                 // A walk ended short of a place that has moved on since is
                 // planned afresh to where the place is now.
                 let ended = mind
                     .walker
-                    .is_some_and(|walker| walker.arrived_with_rules(ps, rulebook));
+                    .is_some_and(|walker| walker.arrived_with_rules(&level.0, ps, rulebook));
                 let moved = if ended { 0.0 } else { tasks.follow_replan };
                 // Within `FOLLOW_PACE` of its place and its leader not
                 // running, it walks there (at its leader's walk,
@@ -1841,17 +2001,21 @@ pub(super) fn think(
                 let keeps_pace = |goal: Vec3| {
                     !leader_runs && math::flat_distance(goal, ps.origin) * UNIT <= tasks.follow_pace
                 };
-                match goal.filter(|_| !scripts.state.party.solo) {
+                let follow_ways =
+                    crate::walk::WithLinks::new(opening, link_caps, ground_nav, eff_run_mps);
+                match goal.filter(|_| !scripts.state.party.solo || crossing_link) {
                     Some(goal) if keeps_pace(goal) => {
-                        let mut command = mind
-                            .walk_to(goal, moved)
-                            .command_with_rules(&level.0, ps, now, opening, rulebook);
-                        command.walk_with_rules(rulebook);
+                        let walker = mind.walk_to_with_links(goal, moved, has_links);
+                        let mut command =
+                            walker.command_with_rules(&level.0, ps, now, &follow_ways, rulebook);
+                        if !walker.crossing_jump_link() {
+                            command.walk_with_rules(rulebook);
+                        }
                         command
                     }
                     Some(goal) => mind
-                        .walk_to(goal, moved)
-                        .command_with_rules(&level.0, ps, now, opening, rulebook),
+                        .walk_to_with_links(goal, moved, has_links)
+                        .command_with_rules(&level.0, ps, now, &follow_ways, rulebook),
                     None => {
                         mind.walker = None;
                         idle
@@ -2462,15 +2626,18 @@ fn scripted_walk(
     let tasks = &book.minds.tasks;
     let point = crate::walk::on_floor_walkmesh_with_rules(level, goal.point, book);
     let short = math::flat_distance(point, ps.origin) > goal.range.max(tasks.script_spot_m / UNIT);
-    let walker = mind.walk_to(point, tasks.script_goal_moved);
-    let mut command = if short && walker.arrived_with_rules(ps, book) {
+    let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
+    let walker = mind.walk_to_with_links(point, tasks.script_goal_moved, has_links);
+    let mut command = if short && walker.arrived_with_rules(level, ps, book) {
         crate::walk::toward(ps, point)
     } else {
         walker.command_walkmesh_avoid_with_rules(level, ps, now, state, me, avoid_bodies, book)
     };
     // A script's move without its run flag walks, as in KOTOR
-    // (`ActionMoveToObject(.., FALSE)`, `ActionRandomWalk`).
-    if !goal.run {
+    // (`ActionMoveToObject(.., FALSE)`, `ActionRandomWalk`). On a jump link,
+    // temporarily use the actor's own effective run speed (Finding 17); drop
+    // links keep walk speed.
+    if !goal.run && !walker.crossing_jump_link() {
         command.walk_with_rules(book);
     }
     command
@@ -3262,16 +3429,19 @@ fn engage(
         .is_some_and(|(_, when)| now < when + tasks.seen_lately_ms);
     // A scene's fighter within its blow's reach stands where it is, seen
     // lately or not: a route's walker would carry it into its target.
+    let crossing_link = mind.walker.is_some_and(|w| w.is_crossing_link());
     let standing = scene && apart <= mind::STRIKE;
-    if apart > tasks.route_beyond || (!seen_lately && !standing) {
+    if crossing_link || apart > tasks.route_beyond || (!seen_lately && !standing) {
         let profile = if held {
             collision::nav::NavProfile::Walkmesh
         } else {
             collision::nav::NavProfile::JaBox
         };
-        mind.walk_to(
+        let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
+        mind.walk_to_with_links(
             stand_at.unwrap_or(target.ps.origin),
             replan_for(stand_at, book),
+            has_links,
         )
         .command_profile_with_rules(level, ps, now, doors, profile, book)
     } else {
@@ -3595,33 +3765,47 @@ fn shoot(
             );
         }
     }
+    let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
+    let crossing_link = mind.walker.is_some_and(|w| w.is_crossing_link());
     let spot_reached = gunners.spots.reached * crate::walk::REACHED;
-    let step = match mind.troop.spot {
-        Some(spot) if math::flat_distance(spot, ps.origin) > spot_reached => {
-            let step = mind
-                .walk_to(spot, spot_reached)
-                .command_with_rules(level, ps, now, doors, book);
-            // No way there: it stands where it is.
-            if mind.walker.is_some_and(|walker| walker.waypoint.is_none()) {
-                mind.troop.spot = None;
-                None
-            } else {
-                Some(step)
-            }
-        }
-        Some(_) => {
-            // There: it settles before it fires (`attackDelay`).
-            let troop = &mut mind.troop;
-            troop.spot = None;
-            let [least, most] = gunners.settle_ms;
-            troop.shot_at = troop.shot_at.max(now + dice.ms(least, most));
-            None
-        }
-        None if apart > gun.reach => Some(
-            mind.walk_to(target.ps.origin, gun.reach * gunners.replan_share)
+    let step = if crossing_link {
+        let goal = mind.walker.map_or(target.ps.origin, |w| w.goal);
+        Some(
+            mind.walk_to_with_links(goal, spot_reached, has_links)
                 .command_with_rules(level, ps, now, doors, book),
-        ),
-        None => None,
+        )
+    } else {
+        match mind.troop.spot {
+            Some(spot) if math::flat_distance(spot, ps.origin) > spot_reached => {
+                let step = mind
+                    .walk_to_with_links(spot, spot_reached, has_links)
+                    .command_with_rules(level, ps, now, doors, book);
+                // No way there: it stands where it is.
+                if mind.walker.is_some_and(|walker| walker.waypoint.is_none()) {
+                    mind.troop.spot = None;
+                    None
+                } else {
+                    Some(step)
+                }
+            }
+            Some(_) => {
+                // There: it settles before it fires (`attackDelay`).
+                let troop = &mut mind.troop;
+                troop.spot = None;
+                let [least, most] = gunners.settle_ms;
+                troop.shot_at = troop.shot_at.max(now + dice.ms(least, most));
+                None
+            }
+            None if apart > gun.reach => Some(
+                mind.walk_to_with_links(
+                    target.ps.origin,
+                    gun.reach * gunners.replan_share,
+                    has_links,
+                )
+                .command_with_rules(level, ps, now, doors, book),
+            ),
+            None => None,
+        }
     };
     if step.is_none() {
         mind.walker = None;
@@ -3640,6 +3824,7 @@ fn shoot(
     let mut command = Command {
         forward,
         right,
+        up: step.map_or(0, |step| step.up),
         ..mind::looking(ps, pitch, yaw)
     };
     let walking_in = apart > gun.reach && troop.spot.is_none();
@@ -3892,8 +4077,18 @@ fn fight(
         mind.walker = None;
         mind.pace.hunting = false;
     }
+    let crossing_link = mind.walker.is_some_and(|w| w.is_crossing_link());
+    if crossing_link {
+        // Finding 20: while crossing a link (`AlignAndRunUp` or `InTransit`),
+        // force `hunting = true` so rolls, evades, circles, and sidesteps
+        // never bypass ledge or duel-ring guards.
+        mind.pace.hunting = true;
+        mind.pace.keys = pace::Keys::default();
+        mind.pace
+            .end_charge_with_rules(now, &mut pace::Dice::new(now, me), book);
+    }
     let thinking = (now + u64::from(me.0) * 53) % tempo.think_ms < u64::from(msec);
-    if thinking {
+    if thinking && !crossing_link {
         // On the perch itself no mesh lies under it: the target is straight
         // ahead.
         let straight = atop || crate::walk::straight_with_rules(level, ps.origin, goal, book);
@@ -3907,9 +4102,10 @@ fn fight(
                 .end_charge_with_rules(now, &mut pace::Dice::new(now, me), book);
         }
     }
+    let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
     if mind.pace.hunting {
         let step = mind
-            .walk_to(goal, replan)
+            .walk_to_with_links(goal, replan, has_links)
             .command_with_rules(level, ps, now, doors, book);
         let looks = math::short_to_degrees(step.angles[1].wrapping_add(ps.view_offset[1]));
         let (pitch, yaw) = mind::turned(ps, (0.0, looks), tempo.turn_rate, msec);
@@ -3917,6 +4113,7 @@ fn fight(
         return Command {
             forward,
             right,
+            up: step.up,
             ..mind::looking(ps, pitch, yaw)
         };
     }
@@ -3974,8 +4171,28 @@ fn fight(
                     mind.walker = None;
                     crate::walk::toward(ps, spot)
                 } else {
-                    mind.walk_to(goal, replan)
-                        .command_with_rules(level, ps, now, doors, book)
+                    let step = mind
+                        .walk_to_with_links(goal, replan, has_links)
+                        .command_with_rules(level, ps, now, doors, book);
+                    if mind.walker.is_some_and(|w| w.is_crossing_link()) {
+                        // Entering a link crossing on this think tick: switch
+                        // straight into hunting mode so `pace::finish_with_rules`
+                        // never rolls or sidesteps off the ledge (Finding 20).
+                        mind.pace.hunting = true;
+                        mind.pace.keys = pace::Keys::default();
+                        mind.pace.end_charge_with_rules(now, &mut dice, book);
+                        let looks =
+                            math::short_to_degrees(step.angles[1].wrapping_add(ps.view_offset[1]));
+                        let (pitch, yaw) = mind::turned(ps, (0.0, looks), tempo.turn_rate, msec);
+                        let (forward, right) = crate::walk::rebased(ps, &step, yaw);
+                        return Command {
+                            forward,
+                            right,
+                            up: step.up,
+                            ..mind::looking(ps, pitch, yaw)
+                        };
+                    }
+                    step
                 };
                 let (forward, right) = crate::walk::rebased(ps, &step, yaw);
                 if way == Way::Retreat {

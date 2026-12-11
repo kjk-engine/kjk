@@ -19,12 +19,18 @@ audio = { workspace = true, features = ["probes"] }
 bink = { workspace = true, features = ["probes"] }
 bumps.workspace = true
 collision = { workspace = true, features = ["probes"] }
+# The `--cmds` script parser (`console::parse`), which builds Bevy: only
+# with `--features rig`.
+console = { workspace = true, optional = true }
 commands = { workspace = true, features = ["probes"] }
 collision_odyssey = { workspace = true, features = ["probes"] }
+fmt_ja.workspace = true
 fmt_odyssey.workspace = true
 glam.workspace = true
+level_data.workspace = true
 loose = { workspace = true, features = ["probes"] }
 loose_wear.workspace = true
+map_build.workspace = true
 mod_abi.workspace = true
 net = { workspace = true, features = ["probes"] }
 original_find.workspace = true
@@ -45,9 +51,11 @@ session.workspace = true
 store.workspace = true
 sim = { workspace = true, features = ["probes"] }
 sim_core.workspace = true
+studio_core.workspace = true
 tracing.workspace = true
 ui = { workspace = true, features = ["probes"] }
 vfs = { workspace = true, features = ["probes"] }
+xtask = { path = "../../xtask" }
 # The WASM mod host and the adversarial modules its test builds
 # (`phase2a3_wasm_host`), a profile's WASM mods (`phase2a3_wasm_mods`,
 # `session/wasm-mods`) and the step time with WASM hooks
@@ -67,7 +75,7 @@ edit = { workspace = true, features = ["probes"], optional = true }
 save_editor = { workspace = true, features = ["probes"], optional = true }
 
 [features]
-rig = ["dep:launcher", "dep:game"]
+rig = ["dep:launcher", "dep:game", "dep:console"]
 editor = ["dep:edit", "dep:save_editor"]
 wasm = ["dep:wasm_host", "dep:wasm-encoder", "session/wasm-mods"]
 script-mods = ["dep:script_host", "session/script-mods"]
@@ -115,6 +123,12 @@ required-features = ["wasm"]
 [[test]]
 name = "mod_predicted_motion_abi_v5"
 required-features = ["wasm"]
+
+# The kjk Studio port's baseline probes, run by hand
+# (docs/pr767-port/tools/record-baselines.sh), never in CI.
+[[test]]
+name = "studio_baselines"
+required-features = ["rig"]
 
 [lints]
 workspace = true

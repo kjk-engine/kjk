@@ -14,7 +14,7 @@
 //!   flags(4)`) verified with `ed25519-dalek` `verify_strict` in `record::trust`.
 //! - Exact EOF check rejects any trailing or truncated bytes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -269,6 +269,25 @@ impl PartialEq for KjkmArchive {
 
 impl Eq for KjkmArchive {}
 
+/// How many times [`KjkmArchive::open`] has read each archive file in this
+/// process, by the path it was given. It is a debug counter, which tests
+/// read with [`opens_of`] to check how often a packed mod is read from disk.
+static OPENS: std::sync::Mutex<BTreeMap<PathBuf, u64>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn count_open(path: &Path) {
+    if let Ok(mut opens) = OPENS.lock() {
+        *opens.entry(path.to_path_buf()).or_default() += 1;
+    }
+}
+
+/// How many times this process has read the archive at `path` from disk
+/// with [`KjkmArchive::open`]. A debug counter for tests.
+pub fn opens_of(path: &Path) -> u64 {
+    OPENS
+        .lock()
+        .map_or(0, |opens| opens.get(path).copied().unwrap_or(0))
+}
+
 impl KjkmArchive {
     /// Opens and validates a `.kjkmod` archive from disk without extracting any files.
     pub fn open(path: &Path) -> Result<Self, KjkmError> {
@@ -286,6 +305,7 @@ impl KjkmArchive {
                 meta.len()
             )));
         }
+        count_open(path);
         let raw = fs::read(path)?;
         let mut archive = Self::from_bytes(Arc::from(raw))?;
         archive.source_path = Some(path.to_path_buf());
@@ -540,6 +560,12 @@ impl KjkmArchive {
         self.index.contains_key(&path.to_ascii_lowercase())
     }
 
+    /// The entry at `path`, compared without case.
+    pub fn entry(&self, path: &str) -> Option<&KjkmEntry> {
+        let &idx = self.index.get(&path.to_ascii_lowercase())?;
+        self.entries.get(idx)
+    }
+
     /// Reads, decompresses (with strict `uncompressed_len` cap), and
     /// BLAKE3-verifies the requested entry on demand.
     pub fn read_entry(&self, path: &str) -> Result<Vec<u8>, KjkmError> {
@@ -781,6 +807,57 @@ fn collect_dir_files(
     dir: &Path,
     out: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), KjkmError> {
+    collect_dir_files_in(root, dir, &mut Vec::new(), &mut BTreeSet::new(), out)
+}
+
+/// The deepest folder `pack_dir` enters below the mod's folder.
+pub const MAX_PACK_DEPTH: usize = 64;
+
+/// Collects the files of `dir`, a resolved folder below `root`. `through`
+/// holds the resolved folders from `root` to `dir`'s parent, and `packed`
+/// every folder the walk has packed. A link to a folder on `through`, such as
+/// a link back to a parent folder, is a loop and ends the walk with an
+/// error. A folder already packed through another link is skipped, so its
+/// files are packed once. A folder deeper than [`MAX_PACK_DEPTH`] also ends
+/// the walk with an error.
+fn collect_dir_files_in(
+    root: &Path,
+    dir: &Path,
+    through: &mut Vec<PathBuf>,
+    packed: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), KjkmError> {
+    if through.len() > MAX_PACK_DEPTH {
+        return Err(KjkmError::InvalidPath {
+            path: dir.display().to_string(),
+            reason: format!("the folder is more than {MAX_PACK_DEPTH} folders deep"),
+        });
+    }
+    if through.iter().any(|on_path| on_path == dir) {
+        return Err(KjkmError::InvalidPath {
+            path: dir.display().to_string(),
+            reason: "a link leads back to this folder, which holds it, so the links form a loop"
+                .to_string(),
+        });
+    }
+    if !packed.insert(dir.to_path_buf()) {
+        return Ok(());
+    }
+    through.push(dir.to_path_buf());
+    let collected = collect_entries(root, dir, through, packed, out);
+    through.pop();
+    collected
+}
+
+/// Collects the files and folders directly inside `dir` for
+/// [`collect_dir_files_in`].
+fn collect_entries(
+    root: &Path,
+    dir: &Path,
+    through: &mut Vec<PathBuf>,
+    packed: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), KjkmError> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .collect();
@@ -789,12 +866,17 @@ fn collect_dir_files(
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let lower_name = name.to_ascii_lowercase();
-        if crate::system_file(&lower_name)
-            || lower_name == ".git"
-            || lower_name == "target"
-            || lower_name == ".claude"
-        {
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
+        let is_dir = path.is_dir();
+        let rel = match is_dir {
+            true => format!("{rel}/"),
+            false => rel.into_owned(),
+        };
+        // A Rust crate kept in a folder of the mod, such as `wasm/`, builds
+        // into a `target/` folder beside its `Cargo.toml`. That is build
+        // output and never part of the mod.
+        let build_output = is_dir && name == "target" && dir.join("Cargo.toml").is_file();
+        if crate::not_part_of_mod(&rel) || build_output {
             continue;
         }
         let resolved = path.canonicalize()?;
@@ -805,7 +887,7 @@ fn collect_dir_files(
             });
         }
         if resolved.is_dir() {
-            collect_dir_files(root, &resolved, out)?;
+            collect_dir_files_in(root, &resolved, through, packed, out)?;
         } else if resolved.is_file() {
             let rel = resolved
                 .strip_prefix(root)
@@ -818,6 +900,13 @@ fn collect_dir_files(
                 .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
                 .collect::<Vec<_>>()
                 .join("/");
+            // A link may lead to a file that is not part of the mod, such
+            // as `.kjk-studio/project.toml`. The file is packed under its
+            // resolved path, so the filter is asked again for that path, and
+            // `kjk mod verify` never meets such a file in a packed mod.
+            if crate::not_part_of_mod(&rel_str) {
+                continue;
+            }
             validate_kjkm_path(&rel_str)?;
             let data = fs::read(&resolved)?;
             out.push((rel_str, data));

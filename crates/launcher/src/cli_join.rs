@@ -51,9 +51,6 @@ pub(crate) struct JoinArgs {
     /// Headless bot duration in seconds (used with `--headless`)
     #[arg(long)]
     seconds: Option<u64>,
-    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
-    #[arg(long)]
-    profile: Option<std::path::PathBuf>,
     /// Explicitly opt in to downloading verified redistributable `.kjkmod`
     /// archives offered by the host in lobby/idle sync (never overrides
     /// InvalidSignature, RevokedKey, or KeyMismatch hard-aborts)
@@ -71,7 +68,12 @@ fn parse_lobby_script(text: &str) -> Result<kjk_game::lobby_guest::Script, Strin
 }
 
 /// `kjk join`: joins the host, loads its stage, and plays in it.
-pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
+pub(crate) fn run(
+    args: JoinArgs,
+    size: (u32, u32),
+    profile_flag: Option<&std::path::Path>,
+    bake: Option<std::path::PathBuf>,
+) -> ExitCode {
     let conditions = match netem_conditions(args.netem.as_deref()) {
         Ok(conditions) => conditions,
         Err(error) => {
@@ -87,10 +89,14 @@ pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
             "mod-sync: opt-in lobby mod sync enabled (`--accept-mod-sync`); invalid/revoked/mismatched signatures remain hard-aborted"
         );
     }
-    let profile = match crate::cli_profile::load_flag(args.profile.as_deref()) {
+    let profile = match crate::cli_profile::load_flag(profile_flag) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    let run_profile = profile_flag
+        .zip(profile.as_ref())
+        .map(|(path, loaded)| (path.to_path_buf(), std::sync::Arc::clone(loaded)));
+    let run_bake = bake.clone();
     if args.headless
         && args.cmds.is_none()
         && args.lobby_script.is_none()
@@ -107,7 +113,8 @@ pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
         });
     }
     // Only a player's game keeps its seat's token for the next start.
-    let player = kjk_game::crash::PlayerRun::of(args.headless, args.cmds.as_deref().unwrap_or(""));
+    let player =
+        kjk_game::crash::PlayerRun::of(args.headless, args.cmds.as_deref().unwrap_or(""), false);
     let spec = JoinSpec {
         host: &args.host,
         name: &args.name,
@@ -121,6 +128,7 @@ pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
         // The log has it; stdout says only the end (`hashed … files`).
         status: &|_| {},
         profile,
+        bake,
     };
     // The host's module is known once it answers: the screen shows none.
     launch(
@@ -128,6 +136,8 @@ pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
         args.headless,
         size,
         None,
+        run_profile,
+        run_bake,
         || join_session(&discover(), spec),
     )
 }

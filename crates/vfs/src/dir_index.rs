@@ -140,6 +140,17 @@ impl DirIndex {
         self
     }
 
+    /// A copy of this index without its Steam Workshop items, for reading
+    /// the stock install alone (`Resolver::stock`).
+    pub fn without_workshop(&self) -> DirIndex {
+        DirIndex {
+            files: self.files.clone(),
+            collisions: self.collisions.clone(),
+            workshop: Vec::new(),
+            ja_mod: self.ja_mod.clone(),
+        }
+    }
+
     /// The Workshop items, lowest first: of two holding a file, the last
     /// one's wins (`LoadSteamMods`, journal 2026-11-05-override-precedence).
     pub fn workshop(&self) -> &[WorkshopFolder] {
@@ -170,6 +181,19 @@ impl DirIndex {
     /// not walked again, so a link back up the tree does not loop. A link
     /// to nothing is skipped.
     pub fn build(root: &Path) -> io::Result<DirIndex> {
+        DirIndex::build_skipping(root, |_| false)
+    }
+
+    /// Every file of the mod folder `root`, as [`DirIndex::build`] walks
+    /// it, without the paths that are not part of the mod
+    /// ([`crate::not_part_of_mod`]).
+    pub fn of_mod_folder(root: &Path) -> io::Result<DirIndex> {
+        DirIndex::build_skipping(root, crate::not_part_of_mod)
+    }
+
+    /// The walk of [`DirIndex::build`]. It leaves out each file and folder
+    /// whose relative path `skip` refuses. A folder's path ends with `/`.
+    fn build_skipping(root: &Path, skip: fn(&str) -> bool) -> io::Result<DirIndex> {
         let mut index = DirIndex::default();
         // Each folder still to walk, with the root and the linked folders
         // (canonical) on the way to it.
@@ -179,7 +203,22 @@ impl DirIndex {
             entries.sort_by_key(|entry| entry.file_name());
             for entry in entries {
                 let path = entry.path();
+                let relative = path
+                    .strip_prefix(root)
+                    .expect("walked paths stay under the root");
+                let key = normalize(&relative.to_string_lossy());
                 let kind = entry.file_type()?;
+                let is_dir = match kind.is_symlink() {
+                    true => std::fs::metadata(&path).is_ok_and(|target| target.is_dir()),
+                    false => kind.is_dir(),
+                };
+                let skipped = match is_dir {
+                    true => skip(&format!("{key}/")),
+                    false => skip(&key),
+                };
+                if skipped {
+                    continue;
+                }
                 let (size, modified) = if kind.is_symlink() {
                     let Ok(target) = std::fs::metadata(&path) else {
                         continue;
@@ -205,10 +244,6 @@ impl DirIndex {
                         Err(_) => (0, None),
                     }
                 };
-                let relative = path
-                    .strip_prefix(root)
-                    .expect("walked paths stay under the root");
-                let key = normalize(&relative.to_string_lossy());
                 match index.files.get(&key) {
                     Some(kept) => index.collisions.push(CaseCollision {
                         key,

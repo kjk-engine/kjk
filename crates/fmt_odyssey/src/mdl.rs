@@ -1066,3 +1066,794 @@ pub fn unpack_quaternion(word: u32) -> [f32; 4] {
     };
     [x, y, z, w]
 }
+
+/// A copy of the model file `mdl` under another name `name`. The level
+/// editor copies a room's model this way when it places the room somewhere
+/// new, since the room's walkmesh goes by the model's name.
+///
+/// Four names change. The first is the model's name in its header (32
+/// bytes). The second is the name of each node named as the model was,
+/// which is the root node. The third is the name of each node named as the
+/// model was with an `a` after it, the node a room's objects lie under
+/// (`ModelIr::in_room_object`). The fourth is the root's name of each
+/// animation (`root_name`) that named the model or its `a` node. The new
+/// node names are added at the end of the file, and the name table points
+/// at them. Only the header's name used to change, so the copy's meshes
+/// were no longer found under its `a` node, and its animations named a root
+/// it no longer had. An animation rooted at the `a` node kept that node's
+/// old name after the nodes were renamed. kjk then found no node of that
+/// name and played the animation on the whole model.
+///
+/// Refused when `name` does not fit the header, the file is too short to
+/// have one, or a name or an animation lies outside the file. Also refused
+/// when an animation is rooted at the `a` node and the new name with its
+/// `a` does not fit an animation's root (31 characters).
+pub fn renamed(mdl: &[u8], name: &str) -> Result<Vec<u8>, FormatError> {
+    if name.len() >= 32 || !name.is_ascii() {
+        return Err(unsupported(format!("{name:?} does not fit a model's name")));
+    }
+    let mut copy = Words::of(mdl)?;
+    let field = |copy: &Words, base: usize, by: usize, len: usize| {
+        let range = copy.range(base, by, len)?;
+        let bytes = &copy.0[range];
+        let end = bytes.iter().position(|&byte| byte == 0).unwrap_or(len);
+        Ok::<_, FormatError>(String::from_utf8_lossy(&bytes[..end]).into_owned())
+    };
+    let put_field = |copy: &mut Words, base: usize, by: usize, text: &str| {
+        let range = copy.range(base, by, 32)?;
+        let bytes = &mut copy.0[range];
+        bytes.fill(0);
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        Ok::<_, FormatError>(())
+    };
+    let old = field(&copy, 0, 8, 32)?;
+    put_field(&mut copy, 0, 8, name)?;
+    // An animation is rooted at the model, at its `a` node or at another
+    // node. The first two are renamed with their nodes below.
+    let (old_a, name_a) = (format!("{old}a"), format!("{name}a"));
+    for animation in copy.animations()? {
+        let root = field(&copy, animation, 88, 32)?;
+        if root.eq_ignore_ascii_case(&old) {
+            put_field(&mut copy, animation, 88, name)?;
+        } else if !old.is_empty() && root.eq_ignore_ascii_case(&old_a) {
+            if name_a.len() >= 32 {
+                return Err(unsupported(format!(
+                    "{name_a:?} does not fit an animation's root"
+                )));
+            }
+            put_field(&mut copy, animation, 88, &name_a)?;
+        }
+    }
+    let (list, count) = (copy.offset(80, 104)?, copy.offset(80, 108)?);
+    // A model with no name of its own names no node after it.
+    let count = if old.is_empty() { 0 } else { count };
+    for i in 0..at_most(count, MOST_NAMES, "names")? {
+        let at = copy.offset(list, i * 4)?;
+        let len = (copy.0.len() - DATA).saturating_sub(at).min(64);
+        let node = field(&copy, at, 0, len)?;
+        let new = if node.eq_ignore_ascii_case(&old) {
+            name.to_string()
+        } else if node.eq_ignore_ascii_case(&old_a) {
+            name_a.clone()
+        } else {
+            continue;
+        };
+        let end = copy.0.len() - DATA;
+        copy.0.extend_from_slice(new.as_bytes());
+        copy.0.push(0);
+        copy.put_u32(list, i * 4, end as u32)?;
+    }
+    // The file header's size of the model's data.
+    let size = (copy.0.len() - DATA) as u32;
+    copy.0[4..8].copy_from_slice(&size.to_le_bytes());
+    Ok(copy.0)
+}
+
+/// The most controllers of a node, nodes under a root and animations
+/// that `shifted` and `turned` go through. A room has a handful of the
+/// first and a few hundred of the second at most. A file that claims more
+/// is damaged, and is refused (`at_most`). The loops used to stop at these
+/// numbers without a word, which left the rest of such a model unmoved.
+const MOST_CONTROLLERS: usize = 256;
+const MOST_CHILDREN: usize = 4096;
+const MOST_ANIMATIONS: usize = 1024;
+/// The most names in a model's name table that `renamed` reads. A node's
+/// number has 16 bits.
+const MOST_NAMES: usize = 65_536;
+
+/// `count`, refused when it is more than `most` of `what`.
+fn at_most(count: usize, most: usize, what: &str) -> Result<usize, FormatError> {
+    if count > most {
+        return Err(unsupported(format!(
+            "{count} {what}, more than the {most} a model is moved with"
+        )));
+    }
+    Ok(count)
+}
+
+/// What `Words::children` calls the nodes of a root, and of any other node.
+const UNDER_ROOT: &str = "nodes under a root";
+const UNDER_NODE: &str = "nodes under a node";
+
+/// A copy of a model file that `relit`, `shifted` and `turned` change. It
+/// reads and writes the words that follow the file header, at offsets from
+/// there, and refuses any word that lies outside the file.
+struct Words(Vec<u8>);
+
+/// One controller of a node, as `shifted` and `turned` change its rows:
+/// its kind, its rows, the offset of its first value, its columns, and
+/// whether its rows are Bézier curves.
+struct Key {
+    kind: u32,
+    rows: usize,
+    values: usize,
+    columns: u8,
+    bezier: bool,
+}
+
+impl Words {
+    /// A copy of `mdl`. Refused when the file is too short for its headers.
+    fn of(mdl: &[u8]) -> Result<Self, FormatError> {
+        if mdl.len() < DATA + 196 {
+            return Err(truncated(DATA + 196, mdl.len()));
+        }
+        Ok(Self(mdl.to_vec()))
+    }
+
+    /// The offset `by` bytes past the offset `base`. Refused when the sum
+    /// is too large for a `usize`. Every offset that these functions work
+    /// out from the file's words is added here, so that on a 32-bit machine
+    /// a damaged file's offset near 4 GB is refused and does not wrap round
+    /// to the start of the file. The words are read and written at a base
+    /// and a distance from it (`range`) for the same reason.
+    fn past(&self, base: usize, by: usize) -> Result<usize, FormatError> {
+        base.checked_add(by)
+            .ok_or(truncated(usize::MAX, self.0.len()))
+    }
+
+    /// Where the `len` bytes `by` bytes past offset `base` lie in the file.
+    fn range(
+        &self,
+        base: usize,
+        by: usize,
+        len: usize,
+    ) -> Result<std::ops::Range<usize>, FormatError> {
+        let start = self.past(DATA, self.past(base, by)?)?;
+        let end = self.past(start, len)?;
+        if end > self.0.len() {
+            return Err(truncated(end, self.0.len()));
+        }
+        Ok(start..end)
+    }
+
+    fn u16(&self, base: usize, by: usize) -> Result<u16, FormatError> {
+        let range = self.range(base, by, 2)?;
+        Ok(u16::from_le_bytes(
+            self.0[range].try_into().expect("2 bytes"),
+        ))
+    }
+
+    fn u32(&self, base: usize, by: usize) -> Result<u32, FormatError> {
+        let range = self.range(base, by, 4)?;
+        Ok(u32::from_le_bytes(
+            self.0[range].try_into().expect("4 bytes"),
+        ))
+    }
+
+    /// The word `by` bytes past `base`, an offset or a count.
+    fn offset(&self, base: usize, by: usize) -> Result<usize, FormatError> {
+        self.u32(base, by).map(|word| word as usize)
+    }
+
+    fn f32(&self, base: usize, by: usize) -> Result<f32, FormatError> {
+        self.u32(base, by).map(f32::from_bits)
+    }
+
+    fn put_u32(&mut self, base: usize, by: usize, word: u32) -> Result<(), FormatError> {
+        let range = self.range(base, by, 4)?;
+        self.0[range].copy_from_slice(&word.to_le_bytes());
+        Ok(())
+    }
+
+    fn put_f32(&mut self, base: usize, by: usize, value: f32) -> Result<(), FormatError> {
+        self.put_u32(base, by, value.to_bits())
+    }
+
+    /// Whether the node at `at` is of a type the games know (`NODE_TYPES`).
+    /// The games read the controllers and the children of such a node only,
+    /// as `Model::parse` does, so these functions leave those of any other
+    /// node as they are.
+    fn known(&self, at: usize) -> Result<bool, FormatError> {
+        self.u16(at, 0).map(|flags| NODE_TYPES.contains(&flags))
+    }
+
+    /// The offsets of the nodes under the node at `at`, which `what` names.
+    /// A node of a type the games do not know has none. Refused when the
+    /// node claims more than `MOST_CHILDREN`.
+    fn children(&self, at: usize, what: &str) -> Result<Vec<usize>, FormatError> {
+        if !self.known(at)? {
+            return Ok(Vec::new());
+        }
+        let (list, count) = (self.offset(at, 44)?, self.offset(at, 48)?);
+        (0..at_most(count, MOST_CHILDREN, what)?)
+            .map(|child| self.offset(list, child * 4))
+            .collect()
+    }
+
+    /// The offsets of the model's animations. Refused when the model claims
+    /// more than `MOST_ANIMATIONS`.
+    fn animations(&self) -> Result<Vec<usize>, FormatError> {
+        let (list, count) = (self.offset(80, 8)?, self.offset(80, 12)?);
+        (0..at_most(count, MOST_ANIMATIONS, "animations")?)
+            .map(|i| self.offset(list, i * 4))
+            .collect()
+    }
+
+    /// The offsets of the root nodes of the model's animations.
+    fn animation_roots(&self) -> Result<Vec<usize>, FormatError> {
+        (self.animations()?.into_iter())
+            .map(|animation| self.offset(animation, 40))
+            .collect()
+    }
+
+    /// The offsets of the nodes in the model's animations that animate the
+    /// root's children `children`. An animation's node animates the model's
+    /// node of the same name number. An animation whose root is not the
+    /// model's root (its `root_name` names a node further down) has none of
+    /// them, and its nodes turn with the root's child they lie under. Each
+    /// animation's tree is walked down to such a node and not under it,
+    /// each node once.
+    fn animated(&self, children: &[usize]) -> Result<Vec<usize>, FormatError> {
+        let wanted = (children.iter())
+            .map(|&child| self.u16(child, 4))
+            .collect::<Result<std::collections::HashSet<u16>, _>>()?;
+        let mut found = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut nodes = self.animation_roots()?;
+        while let Some(at) = nodes.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            if wanted.contains(&self.u16(at, 4)?) {
+                found.push(at);
+            } else {
+                nodes.extend(self.children(at, UNDER_NODE)?);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The controllers of the node at `at`. A node of a type the games do
+    /// not know has none. Refused when the node claims more than
+    /// `MOST_CONTROLLERS`.
+    fn keys(&self, at: usize) -> Result<Vec<Key>, FormatError> {
+        if !self.known(at)? {
+            return Ok(Vec::new());
+        }
+        let (list, count) = (self.offset(at, 56)?, self.offset(at, 60)?);
+        let data = self.offset(at, 68)?;
+        (0..at_most(count, MOST_CONTROLLERS, "controllers of a node")?)
+            .map(|k| {
+                let key = self.past(list, k * 16)?;
+                let raw = self.0[self.range(key, 12, 1)?.start];
+                Ok(Key {
+                    kind: self.u32(key, 0)?,
+                    rows: usize::from(self.u16(key, 6)?),
+                    values: self.past(data, usize::from(self.u16(key, 10)?) * 4)?,
+                    columns: raw & !BEZIER,
+                    bezier: raw & BEZIER != 0,
+                })
+            })
+            .collect()
+    }
+}
+
+/// A copy of the model file `mdl` whose meshes name other lightmaps:
+/// each mesh's lightmap that `rename` gives a new name for takes that
+/// name. A room placed twice in one map gets lightmaps of its own in its
+/// second copy, so a bake lights each copy where it stands. Gives the copy
+/// and every lightmap name the model had. Every node under the root is
+/// visited once, and the children of a node of a type the games do not
+/// know are not visited. Refused when the file is too short for its
+/// headers, a node or a name lies outside the file, a node claims more
+/// than 4,096 children, or a new name does not fit.
+pub fn relit(
+    mdl: &[u8],
+    rename: &dyn Fn(&str) -> Option<String>,
+) -> Result<(Vec<u8>, Vec<String>), FormatError> {
+    const LIGHTMAP: usize = NODE_HEADER + 120;
+    let mut copy = Words::of(mdl)?;
+    let mut names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut nodes = vec![copy.offset(0, 40)?];
+    while let Some(at) = nodes.pop() {
+        if !seen.insert(at) || !copy.known(at)? {
+            continue;
+        }
+        if copy.u16(at, 0)? & FLAG_MESH != 0 {
+            let field = copy.range(at, LIGHTMAP, 32)?;
+            let bytes = &mut copy.0[field];
+            let end = bytes.iter().position(|&byte| byte == 0).unwrap_or(32);
+            let name = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
+            if !name.is_empty() && !fmt_is_null(&name) {
+                if let Some(new) = rename(&name) {
+                    // A lightmap's name is a resource's: 16 characters at
+                    // most, as `written` takes. The field's own 31 were
+                    // let through.
+                    if new.len() > 16 || !new.is_ascii() {
+                        return Err(unsupported(format!(
+                            "{new:?} does not fit a lightmap's name"
+                        )));
+                    }
+                    bytes.fill(0);
+                    bytes[..new.len()].copy_from_slice(new.as_bytes());
+                }
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        nodes.extend(copy.children(at, UNDER_NODE)?);
+    }
+    Ok((copy.0, names))
+}
+
+/// Whether a texture name is the games' word for none.
+fn fmt_is_null(name: &str) -> bool {
+    name.eq_ignore_ascii_case("null")
+}
+
+/// A copy of the model file `mdl` moved by `by`: each child of the root
+/// node is moved, its place in its node header and in its position
+/// controllers. Everything under them moves with them, so no vertex
+/// changes and the MDX stays as it is. The model's bounding box moves too.
+/// The animations are left as they are, because an animation's position
+/// keys are offsets from a node's place at rest (`asset_odyssey::anim`),
+/// and that place has moved. They used to be moved as well, so an
+/// animated node of a moved room was moved twice while it played. A room cut from a Jedi
+/// Academy level is built in the level's own coordinates, and its copy in
+/// a map is moved so that the map's place for it is its origin
+/// (`level_edit::map::room_copy`). Refused when a node or a controller
+/// lies outside the file.
+pub fn shifted(mdl: &[u8], by: [f32; 3]) -> Result<Vec<u8>, FormatError> {
+    let mut copy = Words::of(mdl)?;
+    let add = |copy: &mut Words, base: usize, by: usize, value: f32| {
+        let now = copy.f32(base, by)?;
+        copy.put_f32(base, by, now + value)
+    };
+    // One node: its header's place (x, y, z at 16), then its position
+    // controller's rows.
+    let move_node = |copy: &mut Words, at: usize| -> Result<(), FormatError> {
+        for (axis, part) in by.iter().enumerate() {
+            add(copy, at, 16 + axis * 4, *part)?;
+        }
+        for key in copy.keys(at)? {
+            if (key.kind, key.columns) != (CONTROLLER_POSITION, 3) {
+                continue;
+            }
+            // How a Bézier row's control points move with it is not known
+            // here, so such a model is not moved.
+            if key.bezier {
+                return Err(unsupported(
+                    "a node's position is a Bézier curve, which is not moved".to_string(),
+                ));
+            }
+            for row in 0..key.rows {
+                for (axis, part) in by.iter().enumerate() {
+                    add(copy, key.values, row * 12 + axis * 4, *part)?;
+                }
+            }
+        }
+        Ok(())
+    };
+    let root = copy.offset(0, 40)?;
+    for child in copy.children(root, UNDER_ROOT)? {
+        move_node(&mut copy, child)?;
+    }
+    // The bounding box.
+    let header = 80;
+    for corner in 0..2 {
+        for (axis, part) in by.iter().enumerate() {
+            add(&mut copy, header, 24 + corner * 12 + axis * 4, *part)?;
+        }
+    }
+    Ok(copy.0)
+}
+
+/// A packed orientation word (`unpack_quaternion`) of a unit quaternion
+/// (x, y, z, w). The word keeps no sign for w, which it reads as negative
+/// or zero, so a quaternion with w above zero is packed as its negative,
+/// which turns the same way.
+pub fn pack_quaternion(q: [f32; 4]) -> u32 {
+    let q = if q[3] > 0.0 { q.map(|v| -v) } else { q };
+    let bits = |value: f32, most: f32| ((1.0 - value.clamp(-1.0, 1.0)) * most).round() as u32;
+    bits(q[0], 1023.0) | bits(q[1], 1023.0) << 11 | bits(q[2], 511.0) << 22
+}
+
+/// A copy of the model file `mdl` turned about Z (anticlockwise seen from
+/// above) round its origin by the angle whose sine and cosine are `turn`,
+/// as a room of a new map is turned.
+/// Each child of the model's root node is turned: its place and its
+/// orientation, in its node header and in its position and orientation
+/// controllers, and so are the nodes of the same name number in each
+/// animation (`Words::animated`). An animation's position keys are offsets
+/// from a node's place at rest, and they turn with it. Everything under
+/// them turns with them, so no vertex changes and the MDX stays as it is. The model's bounding box is made round the turned box. Refused
+/// when a node or a controller lies outside the file.
+pub fn turned(mdl: &[u8], (sin, cos): (f32, f32)) -> Result<Vec<u8>, FormatError> {
+    let mut copy = Words::of(mdl)?;
+    // The half angle's, for the quaternions: cos² (a/2) = (1 + cos a) / 2.
+    let half_cos = ((1.0 + cos) * 0.5).max(0.0).sqrt();
+    let half_sin = ((1.0 - cos) * 0.5).max(0.0).sqrt().copysign(sin);
+    let turn = |x: f32, y: f32| (cos * x - sin * y, sin * x + cos * y);
+    // Rz ⊗ q, with q as (x, y, z, w).
+    let spin = |q: [f32; 4]| {
+        let (s, c) = (half_sin, half_cos);
+        [
+            c * q[0] - s * q[1],
+            c * q[1] + s * q[0],
+            c * q[2] + s * q[3],
+            c * q[3] - s * q[2],
+        ]
+    };
+    // The point (x, y) `by` bytes past `base` turned.
+    let turn_at = |copy: &mut Words, base: usize, by: usize| {
+        let at = copy.past(base, by)?;
+        let (x, y) = turn(copy.f32(at, 0)?, copy.f32(at, 4)?);
+        copy.put_f32(at, 0, x)?;
+        copy.put_f32(at, 4, y)
+    };
+
+    // One node: its header's place (x, y, z at 16) and orientation
+    // (w, x, y, z at 28), then its controllers' rows.
+    let turn_node = |copy: &mut Words, at: usize| -> Result<(), FormatError> {
+        turn_at(copy, at, 16)?;
+        let wxyz = [
+            copy.f32(at, 28)?,
+            copy.f32(at, 32)?,
+            copy.f32(at, 36)?,
+            copy.f32(at, 40)?,
+        ];
+        let q = spin([wxyz[1], wxyz[2], wxyz[3], wxyz[0]]);
+        for (offset, value) in [(28, q[3]), (32, q[0]), (36, q[1]), (40, q[2])] {
+            copy.put_f32(at, offset, value)?;
+        }
+        for key in copy.keys(at)? {
+            match (key.kind, key.columns) {
+                (CONTROLLER_POSITION, 3) => {
+                    let triples = key.rows * if key.bezier { 3 } else { 1 };
+                    for row in 0..triples {
+                        turn_at(copy, key.values, row * 12)?;
+                    }
+                }
+                // A Bézier row is three quaternions, the value and its two
+                // control points. Turning is linear, so each is turned. Only
+                // the first of every row's three used to be, so the rest of
+                // the rows were read 16 bytes apart in place of 48.
+                (CONTROLLER_ORIENTATION, 4) => {
+                    let quaternions = key.rows * if key.bezier { 3 } else { 1 };
+                    for row in 0..quaternions {
+                        let at = copy.past(key.values, row * 16)?;
+                        let q = [
+                            copy.f32(at, 0)?,
+                            copy.f32(at, 4)?,
+                            copy.f32(at, 8)?,
+                            copy.f32(at, 12)?,
+                        ];
+                        for (i, value) in spin(q).into_iter().enumerate() {
+                            copy.put_f32(at, i * 4, value)?;
+                        }
+                    }
+                }
+                (CONTROLLER_ORIENTATION, 2) => {
+                    for row in 0..key.rows {
+                        let q = unpack_quaternion(copy.u32(key.values, row * 4)?);
+                        copy.put_u32(key.values, row * 4, pack_quaternion(spin(q)))?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+    let root = copy.offset(0, 40)?;
+    let children = copy.children(root, UNDER_ROOT)?;
+    for &child in &children {
+        turn_node(&mut copy, child)?;
+    }
+    for node in copy.animated(&children)? {
+        turn_node(&mut copy, node)?;
+    }
+    // The bounding box round the turned box's corners.
+    let box_at = 80 + 24;
+    let low = [copy.f32(box_at, 0)?, copy.f32(box_at, 4)?];
+    let high = [copy.f32(box_at, 12)?, copy.f32(box_at, 16)?];
+    let (mut min, mut max) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for x in [low[0], high[0]] {
+        for y in [low[1], high[1]] {
+            let (tx, ty) = turn(x, y);
+            min = [min[0].min(tx), min[1].min(ty)];
+            max = [max[0].max(tx), max[1].max(ty)];
+        }
+    }
+    if min.iter().chain(&max).all(|v| v.is_finite()) {
+        copy.put_f32(box_at, 0, min[0])?;
+        copy.put_f32(box_at, 4, min[1])?;
+        copy.put_f32(box_at, 12, max[0])?;
+        copy.put_f32(box_at, 16, max[1])?;
+    }
+    Ok(copy.0)
+}
+
+/// One mesh of a model `written` lays out: its name, its texture and its
+/// lightmap (16 characters at most each: they name resources), and its
+/// vertices and triangles in the model's space.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WrittenMesh {
+    pub name: String,
+    pub texture: String,
+    pub lightmap: String,
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uv1: Vec<[f32; 2]>,
+    pub uv2: Vec<[f32; 2]>,
+    /// Counter-clockwise seen from the front.
+    pub triangles: Vec<[u16; 3]>,
+    /// Walk surface material of every face (`surfacemat.2da`).
+    pub material: u32,
+    /// The mesh's transparency hint. kjk counts a room's mesh with any hint
+    /// as see-through, so it is not solid.
+    pub transparency_hint: u32,
+}
+
+/// A K1 model file and its MDX of `meshes`, each a mesh node under one root
+/// node named `name`, at the model's origin, with no controller and no
+/// animation. Only kjk reads such a model: it is laid out as `Model::parse`
+/// reads one, and `renamed` and `turned` change it as they change a room's.
+/// It is what kjk builds a Jedi Academy room as (`asset_ja`), in memory.
+///
+/// Layout, offsets after the file header: the geometry and model headers,
+/// then the name table and its names, then each node (the root first): its
+/// header, a mesh's header after it, then the mesh's faces, and last the
+/// root's list of children. A mesh's vertices are in the MDX, one after
+/// another: place, normal, texture place and lightmap place (40 bytes).
+///
+/// Refused when a mesh has more than 65,535 vertices (a face numbers them
+/// with 16 bits), when its arrays differ in length, when a name does not
+/// fit or is not ASCII, or when there are more than 65,534 meshes (a node's
+/// number has 16 bits, and the root takes 0).
+pub fn written(name: &str, meshes: &[WrittenMesh]) -> Result<(Vec<u8>, Vec<u8>), FormatError> {
+    const GEOMETRY: usize = 80;
+    const MODEL: usize = 116;
+    const MESH: usize = 332;
+    const STRIDE: usize = 40;
+    if name.len() >= 32 || !name.is_ascii() {
+        return Err(unsupported(format!("{name:?} does not fit a model's name")));
+    }
+    // Each mesh is a node numbered from 1. More of them than 16 bits count
+    // used to wrap round to numbers already given.
+    if meshes.len() >= usize::from(u16::MAX) {
+        return Err(unsupported(format!(
+            "{name}: {} meshes, more than a model can number",
+            meshes.len()
+        )));
+    }
+    for mesh in meshes {
+        let count = mesh.positions.len();
+        if count > usize::from(u16::MAX) {
+            return Err(unsupported(format!(
+                "{}: {count} vertices, more than a face can number",
+                mesh.name
+            )));
+        }
+        if [mesh.normals.len(), mesh.uv1.len(), mesh.uv2.len()]
+            .iter()
+            .any(|len| *len != count)
+        {
+            return Err(unsupported(format!(
+                "{}: its arrays differ in length",
+                mesh.name
+            )));
+        }
+        if mesh.texture.len() > 16 || mesh.lightmap.len() > 16 || mesh.name.len() >= 32 {
+            return Err(unsupported(format!("{}: a name is too long", mesh.name)));
+        }
+        // The names are resources' and a node's, a byte a character. Only
+        // the model's own name was checked.
+        if !(mesh.name.is_ascii() && mesh.texture.is_ascii() && mesh.lightmap.is_ascii()) {
+            return Err(unsupported(format!("{:?}: a name is not ASCII", mesh.name)));
+        }
+        if (mesh.triangles.iter().flatten()).any(|&at| usize::from(at) >= count) {
+            return Err(unsupported(format!(
+                "{}: a face names no vertex",
+                mesh.name
+            )));
+        }
+    }
+    fn put_u32(data: &mut [u8], at: usize, value: u32) {
+        data[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_u16(data: &mut [u8], at: usize, value: u16) {
+        data[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put_f32(data: &mut [u8], at: usize, value: f32) {
+        put_u32(data, at, value.to_bits());
+    }
+    fn put_text(data: &mut [u8], at: usize, len: usize, text: &str) {
+        let bytes = &text.as_bytes()[..text.len().min(len - 1)];
+        data[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+    fn bounds<'a>(points: impl Iterator<Item = &'a [f32; 3]>) -> ([f32; 3], [f32; 3]) {
+        let (mut low, mut high) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        for point in points {
+            for axis in 0..3 {
+                low[axis] = low[axis].min(point[axis]);
+                high[axis] = high[axis].max(point[axis]);
+            }
+        }
+        if low[0].is_finite() {
+            (low, high)
+        } else {
+            ([0.0; 3], [0.0; 3])
+        }
+    }
+
+    let mut data: Vec<u8> = vec![0; GEOMETRY + MODEL];
+    // The name table: the root's name, then each mesh's.
+    let names: Vec<&str> = std::iter::once(name)
+        .chain(meshes.iter().map(|mesh| mesh.name.as_str()))
+        .collect();
+    let table_at = data.len();
+    data.resize(table_at + names.len() * 4, 0);
+    for (index, text) in names.iter().enumerate() {
+        let at = data.len();
+        data.extend_from_slice(text.as_bytes());
+        data.push(0);
+        put_u32(&mut data, table_at + index * 4, at as u32);
+    }
+    while !data.len().is_multiple_of(4) {
+        data.push(0);
+    }
+    let (low, high) = bounds(meshes.iter().flat_map(|mesh| &mesh.positions));
+    let radius = (0..3)
+        .map(|axis| (high[axis] - low[axis]).powi(2))
+        .sum::<f32>()
+        .sqrt()
+        / 2.0;
+
+    // A node's header: its flags, its number and name, the model's header
+    // and its parent, its place at the origin, facing ahead. The model's
+    // header is at offset 0. The offset of the end of the geometry header,
+    // 80, used to be written there.
+    let node_header = |data: &mut Vec<u8>, flags: u16, number: u16, parent: u32| -> usize {
+        let at = data.len();
+        data.resize(at + NODE_HEADER, 0);
+        put_u16(data, at, flags);
+        put_u16(data, at + 2, number);
+        put_u16(data, at + 4, number);
+        put_u32(data, at + 8, 0);
+        put_u32(data, at + 12, parent);
+        // Orientation (w, x, y, z): none.
+        put_f32(data, at + 28, 1.0);
+        at
+    };
+    let root = node_header(&mut data, FLAG_HEADER, 0, 0);
+    let mut mdx: Vec<u8> = Vec::new();
+    let mut children = Vec::with_capacity(meshes.len());
+    for (index, mesh) in meshes.iter().enumerate() {
+        let number = (index + 1) as u16;
+        let at = node_header(&mut data, FLAG_HEADER | FLAG_MESH, number, root as u32);
+        children.push(at as u32);
+        let header = data.len();
+        data.resize(header + MESH, 0);
+        let (low, high) = bounds(mesh.positions.iter());
+        for axis in 0..3 {
+            put_f32(&mut data, header + 20 + axis * 4, low[axis]);
+            put_f32(&mut data, header + 32 + axis * 4, high[axis]);
+            put_f32(&mut data, header + 60 + axis * 4, 1.0);
+            put_f32(&mut data, header + 72 + axis * 4, 1.0);
+        }
+        put_u32(&mut data, header + 84, mesh.transparency_hint);
+        put_text(&mut data, header + 88, 32, &mesh.texture);
+        put_text(&mut data, header + 120, 32, &mesh.lightmap);
+        put_u32(&mut data, header + 252, STRIDE as u32);
+        // Where each kind of vertex data lies in a vertex: place, normal,
+        // (no colour), texture place and lightmap place; none of the rest.
+        for slot in 0..11 {
+            let offset = match slot {
+                0 => 0,
+                1 => 12,
+                3 => 24,
+                4 => 32,
+                _ => u32::MAX,
+            };
+            put_u32(&mut data, header + 260 + slot * 4, offset);
+        }
+        put_u16(&mut data, header + 304, mesh.positions.len() as u16);
+        put_u16(&mut data, header + 306, 2);
+        // Lightmapped when it names a lightmap, not rotating its texture,
+        // not a background, casting a shadow, not beaming, drawn. A mesh
+        // with no lightmap used to be marked as lightmapped all the same,
+        // and so was a mesh whose lightmap is the games' word for none.
+        let lightmapped = u8::from(!mesh.lightmap.is_empty() && !fmt_is_null(&mesh.lightmap));
+        data[header + 308..header + 314].copy_from_slice(&[lightmapped, 0, 0, 1, 0, 1]);
+        put_u32(&mut data, header + 324, mdx.len() as u32);
+        for at in 0..mesh.positions.len() {
+            for value in (mesh.positions[at].iter())
+                .chain(&mesh.normals[at])
+                .chain(&mesh.uv1[at])
+                .chain(&mesh.uv2[at])
+            {
+                mdx.extend_from_slice(&value.to_bits().to_le_bytes());
+            }
+        }
+        // The faces: each its plane, its material, no neighbours, and its
+        // vertices.
+        let faces_at = data.len();
+        put_u32(&mut data, header + 8, faces_at as u32);
+        put_u32(&mut data, header + 12, mesh.triangles.len() as u32);
+        put_u32(&mut data, header + 16, mesh.triangles.len() as u32);
+        for triangle in &mesh.triangles {
+            let [a, b, c] = triangle.map(|at| mesh.positions[usize::from(at)]);
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let mut normal = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            let length = normal.iter().map(|part| part * part).sum::<f32>().sqrt();
+            if length > 0.0 {
+                normal = normal.map(|part| part / length);
+            }
+            let distance = -(normal[0] * a[0] + normal[1] * a[1] + normal[2] * a[2]);
+            let face = data.len();
+            data.resize(face + 32, 0);
+            for (axis, part) in normal.iter().enumerate() {
+                put_f32(&mut data, face + axis * 4, *part);
+            }
+            put_f32(&mut data, face + 12, distance);
+            put_u32(&mut data, face + 16, mesh.material);
+            for (side, corner) in triangle.iter().enumerate() {
+                put_u16(&mut data, face + 20 + side * 2, u16::MAX);
+                put_u16(&mut data, face + 26 + side * 2, *corner);
+            }
+        }
+    }
+    // The root's children.
+    let children_at = data.len();
+    for child in &children {
+        data.extend_from_slice(&child.to_le_bytes());
+    }
+    put_u32(&mut data, root + 44, children_at as u32);
+    put_u32(&mut data, root + 48, children.len() as u32);
+    put_u32(&mut data, root + 52, children.len() as u32);
+
+    // The geometry header: K1's mark, the name, the root and the count of
+    // nodes, and the model type; then the model header.
+    put_u32(&mut data, 0, 4_273_776);
+    put_text(&mut data, 8, 32, name);
+    put_u32(&mut data, 40, root as u32);
+    put_u32(&mut data, 44, names.len() as u32);
+    data[76] = 2;
+    let model = GEOMETRY;
+    data[model + 3] = 1;
+    for axis in 0..3 {
+        put_f32(&mut data, model + 24 + axis * 4, low[axis]);
+        put_f32(&mut data, model + 36 + axis * 4, high[axis]);
+    }
+    put_f32(&mut data, model + 48, radius);
+    put_f32(&mut data, model + 52, 1.0);
+    put_text(&mut data, model + 56, 32, "null");
+    put_u32(&mut data, model + 96, mdx.len() as u32);
+    put_u32(&mut data, model + 104, table_at as u32);
+    put_u32(&mut data, model + 108, names.len() as u32);
+    put_u32(&mut data, model + 112, names.len() as u32);
+
+    let mut file = Vec::with_capacity(DATA + data.len());
+    file.extend_from_slice(&0u32.to_le_bytes());
+    file.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    file.extend_from_slice(&(mdx.len() as u32).to_le_bytes());
+    file.extend_from_slice(&data);
+    Ok((file, mdx))
+}

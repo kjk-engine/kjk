@@ -77,7 +77,7 @@ pub struct SceneContent(pub Box<LoadedScene>);
 /// The camera's direction in game space, kept so the fly controls and
 /// `camera` commands agree on it.
 #[derive(Component)]
-pub(crate) struct FlyCamera {
+pub struct FlyCamera {
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
 }
@@ -301,7 +301,7 @@ fn owner_tag(model: usize) -> bevy::mesh::MeshTag {
     bevy::mesh::MeshTag::new(crate::shadows::OWNER_TAG | model as u32)
 }
 
-pub(crate) fn span(points: impl IntoIterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
+pub fn span(points: impl IntoIterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
     points.into_iter().fold(None, |span, at| match span {
         None => Some((at, at)),
         Some((low, high)) => Some((low.min(at), high.max(at))),
@@ -331,7 +331,7 @@ pub(crate) fn room_bounds(loaded: &crate::viewer::LoadedScene) -> Vec<Option<(Ve
 
 /// The model's corners in its own frame, before it is placed: the lowest
 /// and the highest of its meshes' vertices at rest.
-pub(crate) fn local_bounds(placed: &crate::viewer::Placed) -> Option<(Vec3, Vec3)> {
+pub fn local_bounds(placed: &crate::viewer::Placed) -> Option<(Vec3, Vec3)> {
     span(placed.ir.meshes.iter().flat_map(|mesh| {
         let node = to_mat4(&placed.ir.nodes[mesh.node].world);
         mesh.positions
@@ -418,6 +418,7 @@ impl Plugin for ScenePlugin {
         // still hold the world as drawn, and resolving them over the frame
         // undid every pass between whenever it drew anything.
         app.add_plugins(bevy_post_process::msaa_writeback::MsaaWritebackPlugin);
+        app.add_plugins(crate::sky_box::SkyBoxPlugin);
         app.add_plugins(ExtractComponentPlugin::<EncodedView>::default());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(
@@ -554,11 +555,11 @@ impl Plugin for ScenePlugin {
 
 /// The game's Z-up space to Bevy's Y-up: game +Z becomes +Y and game +Y
 /// becomes -Z (Bevy's forward).
-pub(crate) fn game_to_bevy() -> Quat {
+pub fn game_to_bevy() -> Quat {
     Quat::from_rotation_x(-FRAC_PI_2)
 }
 
-pub(crate) fn to_mat4(m: &Matrix) -> Mat4 {
+pub fn to_mat4(m: &Matrix) -> Mat4 {
     loose_wear::skin::to_mat4(m)
 }
 
@@ -577,7 +578,7 @@ pub(crate) fn camera_transform(pose: &CameraPose) -> Transform {
 
 /// Where a placed model's root sits in game space: its offset, turned by
 /// its facing, then its attachment (a head's `headhook`).
-pub(crate) fn placement(placed: &Placed) -> Mat4 {
+pub fn placement(placed: &Placed) -> Mat4 {
     let frame = Mat4::from_rotation_translation(
         Quat::from_rotation_z(placed.facing),
         Vec3::from_array(placed.offset),
@@ -1095,6 +1096,51 @@ fn apply_camera_request(
     }
 }
 
+/// How the fly controls take the keys and the mouse, where a program sets
+/// it (the level editor). Without it, W, A, S, D, Q and E always fly and the
+/// right mouse button looks.
+#[derive(Resource, Default)]
+pub struct FlyControls {
+    /// The keys fly only while the right mouse button is held, as in a
+    /// scene editor's viewport: the same keys pick tools otherwise.
+    pub keys_need_look: bool,
+    /// Nothing moves the camera: a text field has the keys, or the pointer
+    /// is over a panel.
+    pub paused: bool,
+    /// The keys that fly, as the program sets them (the level editor's
+    /// keys file). Without them, W, A, S, D, Q and E fly and Shift flies
+    /// faster.
+    pub keys: Option<FlyKeys>,
+}
+
+/// The keys that fly the camera: each direction's, and those that fly
+/// faster while held.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FlyKeys {
+    pub forward: Vec<KeyCode>,
+    pub back: Vec<KeyCode>,
+    pub left: Vec<KeyCode>,
+    pub right: Vec<KeyCode>,
+    pub down: Vec<KeyCode>,
+    pub up: Vec<KeyCode>,
+    pub faster: Vec<KeyCode>,
+}
+
+impl FlyKeys {
+    /// W, A, S, D, Q and E, and Shift to fly faster.
+    fn standard() -> FlyKeys {
+        FlyKeys {
+            forward: vec![KeyCode::KeyW],
+            back: vec![KeyCode::KeyS],
+            left: vec![KeyCode::KeyA],
+            right: vec![KeyCode::KeyD],
+            down: vec![KeyCode::KeyQ],
+            up: vec![KeyCode::KeyE],
+            faster: vec![KeyCode::ShiftLeft],
+        }
+    }
+}
+
 /// The way a free camera looking along `yaw` and `pitch` (degrees, the
 /// pitch above the level) flies forward, and the way to its right, which
 /// stays level (game space).
@@ -1119,7 +1165,7 @@ type FlyCameraOwners<'w> = (
 /// cursor, and nothing moves while a screen is open (a bug report's box
 /// takes typing).
 pub(crate) fn fly(
-    time: Res<Time>,
+    (time, controls): (Res<Time>, Option<Res<FlyControls>>),
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     motion: Option<Res<AccumulatedMouseMotion>>,
@@ -1143,6 +1189,9 @@ pub(crate) fn fly(
     let (Some(keys), Some(buttons), Some(motion)) = (keys, buttons, motion) else {
         return;
     };
+    if controls.as_ref().is_some_and(|controls| controls.paused) {
+        return;
+    }
     let walk = crate::walk::on();
     if walk && screens.is_some_and(|open| open.0) {
         return;
@@ -1151,6 +1200,11 @@ pub(crate) fn fly(
         && windows
             .iter()
             .any(|cursor| cursor.grab_mode != bevy::window::CursorGrabMode::None);
+    let keys_fly = !controls
+        .as_ref()
+        .is_some_and(|controls| controls.keys_need_look)
+        || buttons.pressed(MouseButton::Right)
+        || grabbed;
     for (mut transform, mut fly) in &mut cameras {
         let turned = (buttons.pressed(MouseButton::Right) || grabbed) && motion.delta != Vec2::ZERO;
         if turned {
@@ -1159,23 +1213,34 @@ pub(crate) fn fly(
             fly.pitch = (fly.pitch - motion.delta.y * 0.15).clamp(-most, most);
         }
         let (forward, right) = fly_axes(fly.yaw, fly.pitch);
+        let standard;
+        let fly_keys = match controls
+            .as_ref()
+            .and_then(|controls| controls.keys.as_ref())
+        {
+            Some(fly_keys) => fly_keys,
+            None => {
+                standard = FlyKeys::standard();
+                &standard
+            }
+        };
         let mut step = Vec3::ZERO;
-        for (key, direction) in [
-            (KeyCode::KeyW, forward),
-            (KeyCode::KeyS, -forward),
-            (KeyCode::KeyD, right),
-            (KeyCode::KeyA, -right),
-            (KeyCode::KeyE, Vec3::Z),
-            (KeyCode::KeyQ, -Vec3::Z),
+        for (codes, direction) in [
+            (&fly_keys.forward, forward),
+            (&fly_keys.back, -forward),
+            (&fly_keys.right, right),
+            (&fly_keys.left, -right),
+            (&fly_keys.up, Vec3::Z),
+            (&fly_keys.down, -Vec3::Z),
         ] {
-            if keys.pressed(key) {
+            if keys_fly && keys.any_pressed(codes.iter().copied()) {
                 step += direction;
             }
         }
         if !turned && step == Vec3::ZERO {
             continue;
         }
-        let speed = if keys.pressed(KeyCode::ShiftLeft) {
+        let speed = if keys.any_pressed(fly_keys.faster.iter().copied()) {
             20.0
         } else {
             5.0
@@ -2116,6 +2181,20 @@ type ImageKey = (String, u8, u16);
 type VariantImages = (Handle<Image>, Option<(Vec<Handle<Image>>, f32)>);
 
 impl SharedImages {
+    /// Puts `texture` in the place of the stock image uploaded as `name`,
+    /// so every mesh drawn with that image shows the new one. False when no
+    /// image of that name is loaded.
+    pub fn replace(&self, name: &str, texture: &TextureIr, images: &mut Assets<Image>) -> bool {
+        let Some(id) = self.known().get(&(name.to_string(), 0, 0)).copied() else {
+            return false;
+        };
+        if images.get_strong_handle(id).is_none() {
+            return false;
+        }
+        let _ = images.insert(id, material_image(texture));
+        true
+    }
+
     /// The stock (`variant = 0`) image of texture `name`: the one uploaded before when it is
     /// still loaded, else `texture` uploaded now.
     fn image(&self, name: &str, texture: &TextureIr, images: &mut Assets<Image>) -> Handle<Image> {
@@ -2507,6 +2586,10 @@ impl<'t> Spawner<'t> {
                 Name::new(placed.ir.name.clone()),
             ))
             .id();
+        // A sky box follows the camera (`sky_box`).
+        if crate::sky_box::is_sky(&placed.ir.name) {
+            commands.entity(model_root).insert(crate::sky_box::SkyBox);
+        }
         commands.entity(parent).add_child(model_root);
         let room_merge = is_room && self.room.is_some() && material::merge_rooms_enabled();
         let prop_merge = !is_room
@@ -2973,6 +3056,9 @@ impl<'t> Spawner<'t> {
         // reads the light from its vertex colours.
         let mut bits = lighting.bits();
         bits[10] |= u32::from(light.is_some()) << 4;
+        // A prop's glow that stands in for the room's light
+        // (`Placed::room_glow`) takes a material of its own too.
+        bits[10] |= u32::from(placed.room_glow) << 6;
         let enhanced_cutout_can_rescale = enhanced_surface == Surface::Cutout
             && material::alpha_mip_coverage_enabled()
             && texture
@@ -3094,6 +3180,7 @@ impl<'t> Spawner<'t> {
                     .shore_water(water_opt.is_none() && material::is_shore_water(texture, diffuse))
                     .lamp_texels(switched > 0.0)
                     .vertex_light(light.is_some())
+                    .room_glow(placed.room_glow)
                     .culled(culled)
                     .ranked(match (is_room, surface) {
                         (true, Surface::OpaqueAlpha) => texture
@@ -3936,6 +4023,25 @@ pub(crate) fn spawn_scene(
             light_rooms.push(room);
         }
     }
+    // A mod's sun (`sun`): in place of the game's, the first light that
+    // reaches a sun's distance, or as a sun of its own where there is none.
+    if let Some(sun) = &loaded.sun {
+        let gpu = GpuLight {
+            position_radius: (game_to_bevy() * Vec3::from_array(sun.at)).extend(sun.radius),
+            color_multiplier: Vec3::from_array(sun.colour).extend(sun.multiplier),
+            kind: UVec4::new(0, 2, 0, 0),
+            ..Default::default()
+        };
+        match (lights.iter()).position(|light: &GpuLight| {
+            light.position_radius.w >= crate::shadows::SUN_RADIUS && light.kind.x == 0
+        }) {
+            Some(at) => lights[at] = gpu,
+            None => {
+                lights.push(gpu);
+                light_rooms.push(None);
+            }
+        }
+    }
     // `KJK_FOUND_LIGHTS=<file>`: the lights of that file join the area's
     // lamps (`kjk room-light-fit --found`, step 10). Shadows are cast from
     // them too. A trial's switch.
@@ -4012,10 +4118,20 @@ pub(crate) fn spawn_scene(
             Err(error) => warn!("KJK_FOUND_LIGHTS: {path}: {error}"),
         }
     }
-    // `KJK_FITTED_LIGHTS=on`: the area's own light fittings shine
-    // (`fitted_lights`). They reach the rooms and every object, as a
-    // fight's light does. A trial's switch.
-    if crate::fitted_lights::wanted_in_rt(loaded.baked) {
+    // Record the scene's resolved lighting mode so `fitted_lights::in_shaders()`
+    // turns `FITTED_LIGHTS` on for scenes with mod lighting and off again for
+    // areas without it (finding 10). `settings::follow_area` runs before
+    // `spawn_scene` when `SettingsPlugin` is active; checking here as well
+    // re-specializes existing materials in viewer-only apps without settings.
+    let fitted_before = crate::fitted_lights::in_shaders();
+    crate::fitted_lights::note_scene_mode(loaded.lighting_mode);
+    if crate::fitted_lights::in_shaders() != fitted_before {
+        for _ in stores.materials.iter_mut() {}
+    }
+    // `KJK_FITTED_LIGHTS=on` or mod lighting (D23): the area's own light fittings
+    // shine (`fitted_lights`). They reach the rooms and every object, as a
+    // fight's light does.
+    if crate::fitted_lights::wanted_in_rt_mode(loaded.lighting_mode, loaded.baked) {
         let prebuilt = if std::env::var_os("KJK_FITTED_DUMP").is_none()
             && loaded.lit
             && let Some(prebuilt) = loaded.fitted_lights.clone()
@@ -5684,6 +5800,13 @@ fn follow_paths(
         transform.translation = position;
         transform.rotation = rotation;
     }
+}
+
+/// `part` as the scene draws a lightmapped mesh of a level, for a program
+/// that changes such a mesh while it is shown (the level editor's rooms
+/// tool) to put in the old one's place.
+pub fn level_mesh(part: &asset_odyssey::model::MeshIr) -> Mesh {
+    odyssey_mesh(part, RenderAssetUsages::RENDER_WORLD, true, None)
 }
 
 /// `part` as a Bevy mesh: its positions, normals and diffuse UVs, the

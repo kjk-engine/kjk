@@ -35,6 +35,7 @@ struct GpuLight {
 
 struct OdysseyParams {
     tint: vec4<f32>,
+    // w: `ROOM_GLOW` on a prop whose glow stands in for the room's light.
     self_illum: vec4<f32>,
     ambient: vec4<f32>,
     diffuse: vec4<f32>,
@@ -280,6 +281,9 @@ const VERTEX_LIGHT_ALONE: u32 = 1048576u;
 // What such a surface keeps under the baked trial, in place of half of full
 // light. The fitted lights add to it.
 const BAKED_UNLIT_LIGHT: f32 = 0.12;
+// What `params.self_illum.w` holds on a prop whose glow stands in for the
+// room's light (`material::ROOM_GLOW`). Every other material holds 1.
+const ROOM_GLOW: f32 = 2.0;
 // Under the baked trial a door's or a placeable's dull glow is at most this
 // many times the light the probes hold where it stands.
 const GLOW_BY_ROOM: f32 = 2.0;
@@ -1101,13 +1105,13 @@ fn near_cut(instance_index: u32, position: vec3<f32>) -> bool {
 }
 
 // The trial of the fitted lights that this fragment is drawn under: 7 for
-// the light kinds' trial, 8 for the baked one (Enhanced Lightmaps), and 0
-// for none. A run that can show neither compiles the trials out of its
+// the light kinds' trial, 8 for the baked one (Enhanced Lightmaps), 9 for
+// the fitted lights alone (the level editor's Lamps only), and 0 for none. A run that can show neither compiles the trials out of its
 // shaders (`FITTED_LIGHTS`, `fitted_lights::in_shaders`). Their code cost
 // GPU time under Classic and Enhanced lighting too, where none of it runs.
 fn light_trial() -> u32 {
 @if(FITTED_LIGHTS) {
-    return select(0u, shadows.debug, shadows.debug == 7u || shadows.debug == 8u);
+    return select(0u, shadows.debug, shadows.debug >= 7u && shadows.debug <= 9u);
 } @else {
     return 0u;
 }
@@ -1122,6 +1126,13 @@ fn probe_sun() -> bool {
 } @else {
     return false;
 }
+}
+
+// Whether the light probes light model `owner`: the model has an entry,
+// and the entry has light. `probe_light` answers the same in its w part, but
+// it also works out the light, which this check does not need.
+fn probe_has_light(owner: u32) -> bool {
+    return owner < PROBE_SLOTS && probe_list.entries[min(owner, PROBE_SLOTS - 1u)].light[0].w >= 0.5;
 }
 
 // The light probes' light of model `owner` on a surface facing `normal`:
@@ -4838,12 +4849,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(HAS_LIGHTMAP_TEX) {
     var dlm_x = vec2<f32>(0.0);
     var dlm_y = vec2<f32>(0.0);
-    var lm_grad_max = 0.0;
     if enhanced && (params.flags & HAS_LIGHTMAP) != 0u {
         dlm_x = dpdx(uv2);
         dlm_y = dpdy(uv2);
-        let lm_grad = abs(dpdx(lightmap_texel.rgb)) + abs(dpdy(lightmap_texel.rgb));
-        lm_grad_max = max3(lm_grad);
     }
 }
 }
@@ -4898,7 +4906,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 @if(ENHANCED_LIGHTING) {
 @if(HAS_LIGHTMAP_TEX) {
-    if lm_grad_max > 5e-4 {
+    if enhanced && (params.flags & HAS_LIGHTMAP) != 0u {
         lightmap_texel = sample_lightmap_bicubic(uv2, dlm_x, dlm_y, lightmap_texel);
     }
 }
@@ -4957,6 +4965,22 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     if light_trial() != 0u && (params.flags & LAMP_TEXELS) != 0u {
         self_lit = self_lit * smoothstep(0.8, 1.0, max3(texel.rgb));
     }
+    // A Jedi Academy prop's glow is the room's light where it stands
+    // (`ROOM_GLOW`). Where the light probes light it, under Enhanced
+    // lighting, it glows not at all, so the room's light is not counted
+    // twice.
+    // A prop whose lightmap stands in for the room's light (under a bake)
+    // keeps that lightmap: the probes do not light a lightmapped surface,
+    // so it is the prop's only light under Enhanced lighting too. Left
+    // out, such a prop was black.
+    // A room is never such a prop, and without Enhanced lighting no probe
+    // lights it, so both shaders leave the check out.
+@if(ENHANCED_LIGHTING && !ROOM_SURFACE) {
+    if params.self_illum.w >= ROOM_GLOW && lights.enhanced != 0u && (params.flags & PROBED) != 0u
+        && probe_has_light(mesh_owner(in.instance_index)) {
+        self_lit = vec3<f32>(0.0);
+    }
+}
     // Ambient occlusion (`ambient_occlusion`) darkens the room's light: the
     // area's flat ambient, the light probes' light and, at a lower share,
     // the lightmap. Under Classic lighting there is none.
@@ -4973,10 +4997,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     let room_kept = room_light_kept(open, base.rgb);
     // `KJK_SHADOW_DEBUG=7`: the rooms keep half of their baked light (the
     // light kinds' trial). 8 is the same trial with the fitted lights baked
-    // into the rooms' lightmaps (`fitted_lights::baked`).
+    // into the rooms' lightmaps (`fitted_lights::baked`). 9 keeps none of
+    // it, so only the fitted lights show (`fitted_lights::Mode::LampsOnly`).
     let trial = light_trial() != 0u;
     let baked_trial = light_trial() == 8u;
-    let dimmed = select(1.0, 0.5, trial);
+    let dimmed = select(select(1.0, 0.5, trial), 0.0, light_trial() == 9u);
     // Under 8 a room's lightmap is the bake. It is shown whole, and it is
     // stored at 1 / `BAKED_GAIN` of its level so a level above 1 fits.
 @if(HAS_LIGHTMAP_TEX) {
@@ -5247,6 +5272,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // The owner said on 21 November 2026: "plasteel cylinders a bit too
         // evenly illuminated by corner light".
         let probed_bake = baked_trial && from_probes;
+        // A prop whose lightmap stands in for the room's light, as a room's
+        // lightmap does (`project_props`: a Jedi Academy prop lit by its
+        // level's light grid, or by the bake). It takes the light a room's
+        // surface takes, and no more. The lamps of the list and the area's
+        // sun are in that lightmap already, or are not in the room's, so
+        // they are left out. Under a bake the fitted lights are in it too.
+        // A fight's lights (a blade, a bolt) still light it. The owner saw
+        // the rocks' faces toward a lamp lit twice under a bake (24 November
+        // 2026).
+        let stands_in = (params.flags & HAS_LIGHTMAP) != 0u && (params.flags & ROOM_LIGHTMAP) != 0u
+            && (params.flags & ROOM) == 0u;
         // Whether a light reaches a mesh is judged once for the whole mesh,
         // from its origin, so a creature is lit or not as one piece. The
         // light then fades out over the last tenth of its radius. (The
@@ -5352,7 +5388,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             if hybrid_probe {
                 continue;
             }
-            if probed_bake && light.kind.x != 0u {
+            if (probed_bake && light.kind.x != 0u) || stands_in {
                 continue;
             }
             if vertex_lit && (params.flags & VERTEX_LIGHT_ALONE) != 0u {
@@ -5393,7 +5429,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 @if(FITTED_LIGHTS) {
         // The area's light fittings light it as they light the rooms (only under fitted-light trials).
-        if trial && !probed_bake {
+        if trial && !probed_bake && !(stands_in && baked_trial) {
             var char_gain = 1.0;
             if (lights.enhanced & RT_DIRECT_BIT) != 0u {
                 let char_room = select(
@@ -5576,8 +5612,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             return vec4<f32>(vec3<f32>(dot(shaded, LUMA) / max(dot(lighting, LUMA), 1e-4)), 1.0);
         }
         // The area's light fittings lose as much to these shadows as the
-        // baked light does (below).
-        unshadowed = saturate(dot(shaded, LUMA) / max(dot(lighting, LUMA), 1e-4));
+        // baked light does (below). With none of the baked light kept
+        // (`KJK_SHADOW_DEBUG=9`, the level editor's Lamps only) there is no
+        // share to take, and the fittings keep all of theirs.
+        unshadowed = select(
+            saturate(dot(shaded, LUMA) / max(dot(lighting, LUMA), 1e-4)),
+            1.0,
+            shadows.debug == 9u,
+        );
         lighting = shaded;
     }
 }

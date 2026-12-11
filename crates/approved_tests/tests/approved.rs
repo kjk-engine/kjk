@@ -2365,7 +2365,7 @@ mod audit {
 /// `nwscript.nss` declares (`kjk script check`).
 #[test]
 fn script_vm() {
-    passed("script", &script_ncs::probes::all(), 30);
+    passed("script", &script_ncs::probes::all(), 40);
 
     let discovery = discovery();
     for game in [vfs::Game::Kotor1, vfs::Game::Kotor2] {
@@ -10877,8 +10877,12 @@ fn synthetic_layered_resolver(
         lent: None,
         rows: Arc::default(),
         overlay_dirs: Vec::new(),
+        mod_layers: Vec::new(),
+        install_modules: Arc::default(),
         power_shapes: Arc::default(),
         saber_styles: Arc::default(),
+        provider: None,
+        mounted_providers: Vec::new(),
     }
 }
 

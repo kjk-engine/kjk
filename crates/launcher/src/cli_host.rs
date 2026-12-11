@@ -116,9 +116,6 @@ pub(crate) struct HostArgs {
     /// install when `seats > 4`
     #[arg(long)]
     quorum: Option<u8>,
-    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
-    #[arg(long)]
-    profile: Option<std::path::PathBuf>,
     /// Allow client-only mods (`true` or `false`). Defaults to `false` on duel
     /// and other player-against-player stages, and `true` on co-op stages
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
@@ -161,7 +158,12 @@ fn seats_for(guests: sim::Guests) -> u8 {
 }
 
 /// `kjk host`: the stage for `seats` players, listening for them.
-pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
+pub(crate) fn run(
+    args: HostArgs,
+    size: (u32, u32),
+    profile_flag: Option<&std::path::Path>,
+    bake: Option<std::path::PathBuf>,
+) -> ExitCode {
     if let Some(rules) = args.saber_rules {
         kjk_game::settings::hold_saber_rules(rules);
     }
@@ -204,10 +206,14 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
         eprintln!("--seats: 1 to {}", sim::MAX_SEATS);
         return ExitCode::from(2);
     }
-    let profile = match crate::cli_profile::load_flag(args.profile.as_deref()) {
+    let profile = match crate::cli_profile::load_flag(profile_flag) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    let run_profile = profile_flag
+        .zip(profile.as_ref())
+        .map(|(path, loaded)| (path.to_path_buf(), std::sync::Arc::clone(loaded)));
+    let run_bake = bake.clone();
     if args.lobby.is_some() && args.load.is_none() {
         eprintln!("--lobby: the lobby needs the save --load names");
         return ExitCode::from(2);
@@ -261,6 +267,7 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
         // The command line hosts straight into the game, with no lobby.
         lobby: None,
         profile,
+        bake,
         allow_client_mods: args.allow_client_mods,
     };
     let (lobby, id, port) = (args.lobby, args.load.clone(), args.port);
@@ -269,6 +276,8 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
         args.headless,
         size,
         Some(stage),
+        run_profile,
+        run_bake,
         move || match (lobby, id) {
             (Some(guests), Some(id)) => {
                 let discovery = discover();

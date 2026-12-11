@@ -11,6 +11,12 @@
 # and Linux on x86-64 (Linux on Ubuntu 22.04's older glibc, so it runs on
 # newer systems and the Steam Deck too). Nothing is signed (the
 # owner's call; the player's readme says how to open the app).
+#
+# kjk Studio has a package of its own for each OS (`kjk-studio-…`, the
+# `studio` job). While Studio is kept unreleased on `main`, the `studio` job
+# runs only on manual `workflow_dispatch` runs with `studio: true`, so `v*`
+# player releases build and draft only `kjk-v*`. The player's package never
+# holds Studio.
 name: release
 
 on:
@@ -30,6 +36,10 @@ on:
     inputs:
       prerelease:
         description: Also draft a pre-release of this branch
+        type: boolean
+        default: false
+      studio:
+        description: Also build kjk Studio packages
         type: boolean
         default: false
 
@@ -212,6 +222,163 @@ jobs:
             target/packages/*.zip
           if-no-files-found: error
 
+      # Keep staged folders and archives out of rust-cache's post-job archive.
+      - name: clear packages from cache
+        if: always()
+        run: rm -rf target/packages
+
+  # The kjk Studio package (docs/RELEASE.md, "The kjk Studio package"):
+  # kjk-studio, a sibling kjk with editor_tools, data/lights, Modding SDK
+  # docs, AI agent skills, README, and licence notices (including the line-md
+  # MIT notice). Built in a job of its own so the player's package stays
+  # unchanged and neither build waits for the other.
+  studio:
+    name: Studio package (${{ matrix.name }})
+    # Kept off tagged `v*` player releases and `main` cache builds until ready
+    # to ship kjk Studio. Build Studio packages on demand via workflow_dispatch
+    # with `studio: true`; remove this `if:` when shipping Studio in releases.
+    if: github.event_name == 'workflow_dispatch' && inputs.studio
+    runs-on: ${{ matrix.runner }}
+    # The attestation's signing identity and its store.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *systems
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # `git describe` names the package by the tag.
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: rustup toolchain install
+
+      # Bevy's window crates, cpal, and gilrs link these.
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+
+      # As in the player's package: a macOS runner has 7 GB of RAM, which a
+      # fat LTO link of Bevy does not fit in. This job runs two such links.
+      - name: Use thin LTO on macOS runner
+        if: runner.os == 'macOS'
+        run: |
+          echo "CARGO_PROFILE_DIST_LTO=thin" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_DIST_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+
+      - name: Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+
+      - name: Use lld-link on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "RUSTFLAGS=-Clinker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link: $lld"
+          }
+
+      # Dependencies built in `target/studio`. `shared-key: studio-dist-fat-v3`
+      # versions the cache when `[profile.dist]` changes while keeping Studio's
+      # `target/studio` cache isolated from `package`'s `dist-fat-v3` cache.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: studio-dist-fat-v3
+          workspaces: ". -> target/studio"
+          save-if: ${{ github.ref_type != 'tag' }}
+
+      # Purge any leftover packages or legacy target/sdk directory.
+      - name: no package from the cache
+        run: rm -rf target/packages target/sdk
+
+      # kjk-studio, then its kjk, one after the other (`xtask dist --studio`).
+      - name: package
+        shell: pwsh
+        run: cargo xtask dist --studio
+
+      - name: check the package
+        run: |
+          cd target/packages
+          ls -la
+          ! compgen -G "kjk-v*" >/dev/null || { echo "Studio package must never start with kjk-v"; exit 1; }
+          stage=$(ls -d kjk-studio-*/ | head -n 1)
+          case "${stage%/}" in
+            *-macos-aarch64|*-windows-x86_64|*-linux-x86_64)
+              echo "Studio package must keep the version last: $stage"; exit 1 ;;
+          esac
+          for f in \
+            README.txt LICENSE.txt NOTICE.txt \
+            THIRD-PARTY-LICENSES.html THIRD-PARTY-LICENSES-studio.html \
+            data/lights/fittings.toml data/lights/bake.toml \
+            docs/modding-sdk/README.md docs/modding-sdk/studio/GUIDE.md docs/modding-sdk/studio/IMPORT.md \
+            docs/skills/kjk-mod-tier1.md skills/kjk-studio/SKILL.md; do
+            test -f "$stage$f" || { echo "missing $f"; exit 1; }
+          done
+          # Verify the embedded line-md icons' MIT notice is shipped in NOTICE.txt.
+          grep -q "Vjacheslav Trushkin" "${stage}NOTICE.txt" || { echo "missing line-md copyright in NOTICE.txt"; exit 1; }
+          grep -q "Permission is hereby granted, free of charge" "${stage}NOTICE.txt" || { echo "missing line-md MIT permission notice in NOTICE.txt"; exit 1; }
+          # kjk Studio and its kjk, each started once.
+          for pair in "kjk Studio.app:kjk-studio" "kjk.app:kjk"; do
+            app="${stage}${pair%%:*}"
+            binary="${pair##*:}"
+            case "$RUNNER_OS" in
+              macOS)
+                plutil -lint "$app/Contents/Info.plist"
+                test -f "$app/Contents/Resources/kjk.icns"
+                codesign --verify --strict -vv "$app"
+                program="$app/Contents/MacOS/$binary" ;;
+              Windows) program="${stage}${binary}.exe" ;;
+              *) program="${stage}${binary}" ;;
+            esac
+            file "$program" || true
+            "$program" --help
+          done
+          # This kjk has the four commands Studio runs, which the player's
+          # kjk does not have.
+          "$program" detail-bake --help > /dev/null
+          "$program" collision audit --help > /dev/null
+          "$program" try-script --help > /dev/null
+          "$program" try-conversation --help > /dev/null
+
+      - uses: actions/attest-build-provenance@v2
+        # Not main's cache-saving builds, which nobody downloads.
+        if: github.ref != 'refs/heads/main'
+        with:
+          subject-path: |
+            target/packages/*.tar.gz
+            target/packages/*.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-${{ matrix.artifact }}
+          path: |
+            target/packages/*.tar.gz
+            target/packages/*.zip
+          if-no-files-found: error
+
+      # Keep staged folders and archives out of rust-cache's post-job archive.
+      - name: clear packages from cache
+        if: always()
+        run: rm -rf target/packages
+
   # The sim steps alike on every OS (the pinned hash), or a player's
   # recording would not replay on another's machine. The test runs beside
   # the package's build (it took 8 minutes before the build on Windows), and
@@ -284,7 +451,7 @@ jobs:
   # missing; it can be built and added to the draft later (docs/RELEASE.md).
   release:
     name: draft release
-    needs: [package, sim]
+    needs: [package, studio, sim]
     if: always() && (startsWith(github.ref, 'refs/tags/v') || inputs.prerelease)
     runs-on: ubuntu-latest
     permissions:
@@ -305,12 +472,17 @@ jobs:
         run: |
           mkdir packages
           for system in macos-arm64 windows-x86_64 linux-x86_64; do
-            [ -d "artifacts/$system" ] || continue
-            if [ -d "artifacts/sim-$system" ]; then
-              mv "artifacts/$system"/* packages/
-            else
-              echo "::warning::the sim determinism test did not pass on $system: its package is not on the draft"
-            fi
+            # The player's package of that OS, and the Studio package, which
+            # holds a kjk too. Each is taken if it built: neither waits for
+            # the other.
+            for built in "$system" "studio-$system"; do
+              [ -d "artifacts/$built" ] || continue
+              if [ -d "artifacts/sim-$system" ]; then
+                mv "artifacts/$built"/* packages/
+              else
+                echo "::warning::the sim determinism test did not pass on $system: the package $built is not on the draft"
+              fi
+            done
           done
 
       - name: checksums
@@ -320,15 +492,22 @@ jobs:
       - name: draft
         env:
           GH_TOKEN: ${{ github.token }}
+          STUDIO_RESULT: ${{ needs.studio.result }}
         run: |
-          built="" missing=""
+          built="" missing="" no_studio=""
           for pair in "macos-aarch64:macOS (Apple silicon)" "windows-x86_64:Windows (x86-64)" "linux-x86_64:Linux (x86-64)"; do
             label=${pair#*:}
+            # The player's package ends with `-<os>-<arch>`. The Studio
+            # package puts the version last, so it never ends that way.
             if compgen -G "packages/kjk-*-${pair%%:*}.*" >/dev/null; then
               built+="${built:+, }$label"
             else
               missing+="${missing:+, }$label"
               echo "::warning::no $label package: it is not on the draft"
+            fi
+            if [ "$STUDIO_RESULT" != "skipped" ] && ! compgen -G "packages/kjk-studio-${pair%%:*}-*" >/dev/null; then
+              no_studio+="${no_studio:+, }$label"
+              echo "::warning::no $label Studio package: it is not on the draft"
             fi
           done
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
@@ -351,6 +530,10 @@ jobs:
           fi
           notes="${intro}Unsigned builds for $built. Read README.txt in the package first; SHA256SUMS lists each file's checksum; \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\` proves a package was built by this repository's release workflow."
           [ -z "$missing" ] || notes+=" The $missing build is not here yet."
+          if [ "$STUDIO_RESULT" != "skipped" ]; then
+            notes+=" The kjk-studio packages hold kjk Studio, which is apart from the game: unpack one into a folder of its own and read its README.txt."
+            [ -z "$no_studio" ] || notes+=" The $no_studio Studio package is not here yet."
+          fi
           gh release create "$tag" packages/* \
             --repo "$GITHUB_REPOSITORY" --draft "${how[@]}" \
             --title "$title" --notes "$notes"

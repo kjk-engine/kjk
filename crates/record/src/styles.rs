@@ -17,13 +17,13 @@
 //! names a stance set is a question for the machine that plays the mod,
 //! because the sets come from Movie Duels, and `kjk mod check` reports it.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use toml_edit::{DocumentMut, Item, TableLike};
 pub use vfs::profile::SaberStyle;
 
 use crate::ModManifest;
+use crate::pkg::ModSource;
 use crate::powers::toml_files;
 
 /// The keys of one `[[style]]` entry.
@@ -270,7 +270,7 @@ fn listed(names: &[&str]) -> String {
 /// Refuses the `styles/*.toml` files `files` of a mod for Jedi Academy,
 /// whose stance sets no mod style can reach. A mod for KOTOR 1 or KOTOR 2,
 /// and a mod with no style files, passes.
-pub fn styles_allowed(manifest: &ModManifest, files: &[(String, PathBuf)]) -> Result<(), String> {
+pub fn styles_allowed(manifest: &ModManifest, files: &[String]) -> Result<(), String> {
     if manifest.game == vfs::Game::JediAcademy && !files.is_empty() {
         return Err(format!(
             "{}: Jedi Academy (`ja`) mods do not support `styles/*.toml` lightsaber styles",
@@ -280,20 +280,24 @@ pub fn styles_allowed(manifest: &ModManifest, files: &[(String, PathBuf)]) -> Re
     Ok(())
 }
 
-/// The `styles/*.toml` files of the mod folder `mod_dir`, as `(relative
-/// path, full path)` pairs sorted by name. None when the mod has no
-/// `styles` folder.
-pub fn style_files(mod_dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    toml_files(mod_dir, "styles")
+/// The `styles/*.toml` files of the mod at `mod_root` (a mod folder or a
+/// packed mod), by their paths inside the mod, sorted by name. None when
+/// the mod has no `styles` folder.
+pub fn style_files(mod_root: &Path) -> Result<Vec<String>, String> {
+    toml_files(mod_root, "styles")
 }
 
-/// Every lightsaber style the mod `by` in `mod_dir` declares, file by file
-/// in name order.
-pub fn mod_saber_styles(mod_dir: &Path, by: &str) -> Result<Vec<SaberStyle>, String> {
+/// Every lightsaber style the mod `by` at `mod_root` (a mod folder or a
+/// packed mod) declares, file by file in name order.
+pub fn mod_saber_styles(mod_root: &Path, by: &str) -> Result<Vec<SaberStyle>, String> {
+    mod_saber_styles_in(&ModSource::open(mod_root)?, by)
+}
+
+/// Every lightsaber style the mod `by` declares, read from its opened
+/// `source`.
+pub fn mod_saber_styles_in(source: &ModSource, by: &str) -> Result<Vec<SaberStyle>, String> {
     let mut styles = Vec::new();
-    for (rel, full) in style_files(mod_dir)? {
-        let text = fs::read_to_string(&full)
-            .map_err(|err| format!("reading {}: {err}", full.display()))?;
+    for (rel, text) in source.texts("styles", ".toml", false)? {
         styles.extend(parse_style_toml(&text, &format!("{by}/{rel}"), by)?);
     }
     Ok(styles)

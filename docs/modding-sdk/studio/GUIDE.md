@@ -1,0 +1,241 @@
+# kjk Studio Guide
+
+kjk Studio (`kjk-studio`) is the visual editor of the kjk Modding SDK. You use it to edit existing KOTOR and KOTOR 2 areas, assemble new maps from KOTOR and Jedi Academy rooms, place props and collision, author quests, conversations, and scripts, tune lighting, bake lightmaps, and pack finished mods for kjk.
+
+Every kjk Studio project is a standard kjk mod folder. Nothing is ever written into your game install folders. What you test in Studio is the exact mod folder that players load through a profile or install as a packed `.kjkmod` archive.
+
+## Starting kjk Studio
+
+Download the kjk Studio release package (`kjk-studio-<os>-<arch>-<version>`) or install it through the kjk Launcher. On macOS the app is `kjk Studio.app`. On Windows and Linux the program is `kjk-studio`. The Studio package ships with its own `kjk` built with the editor helper commands for test play, lightmap bakes, collision audits, and script or conversation trials.
+
+If you build from source:
+
+```sh
+cargo build --release -p launcher --bin kjk -p studio --bin kjk-studio
+```
+
+Start `kjk-studio` with no arguments to open the project picker.
+
+- **Recent projects** appear on the left, most recently changed first, regardless of where their folders live on disk.
+- **Installed levels** for KOTOR 1 and KOTOR 2 appear on the right, with a search box. Selecting a level and clicking **Open** creates a new mod folder for that level.
+- **New map** creates a new map recipe that inherits its starting light, fog, and sound settings from the selected level.
+- **Jedi Academy** appears as a third tab when Jedi Academy is installed. Selecting a Jedi Academy level opens the room cutter so you can cut rooms for use in KOTOR maps.
+- **Import old project** converts a legacy `kjk-editor` 0.20.x project or legacy export into a kjk Studio mod folder. See [IMPORT.md](IMPORT.md).
+
+You can also open or switch projects and levels inside the same running window without restarting Studio. Studio supports `--headless`, `--cmds`, and `--size` for scripted and automated runs (see `docs/RUN.md`).
+
+## Workspaces
+
+kjk Studio organizes its tools into three workspaces, shown as tabs at the top of the window:
+
+- **Scene** — the 3D viewport, gizmos, outliner, details panel, asset picker, lighting tools, navigation links, Jedi Academy room cutter, conversations, quests, and items.
+- **Scripts** — the NWScript editor, compiler output, and step-through debugger (`try-script --debug`).
+- **Agent** — the agent link controls, live command log, and path permissions for driving Studio from an AI assistant or script. See [AGENT.md](AGENT.md).
+
+Planned future workspaces (Records, Animation events, and UI layouts) will plug into the same workspace bar when added.
+
+## Project Folder Layout
+
+A Studio project can live in any folder you choose. By default, new projects are created under `studio/projects/<mod-id>/` inside kjk's data folder (you can override that default with `KJK_STUDIO_PROJECTS`).
+
+```text
+my-adventure/
+├── mod.toml                 # Mod manifest (engine_api = "0.4")
+├── override/                # Edited .git/.are files, templates, .dlg conversations, .nss scripts
+├── records/
+│   └── quests.rec.toml      # Project quests and edits to game quests
+├── text/                    # Optional talk-table strings
+├── rules/                   # Optional rule overlays
+├── areas/
+│   └── <module>.toml        # Boxes, props, panels, nav links, effects, lights, lamps, sun
+├── maps/
+│   └── <module>.toml        # New map recipes (KOTOR rooms, Jedi Academy rooms, sky)
+├── lighting/
+│   └── kinds.toml           # Changed light fitting kinds
+├── bakes/
+│   └── <module>/            # Kept lightmap bakes
+├── ja/
+│   └── cuts/<level>.toml    # Jedi Academy room cuts
+└── .kjk-studio/             # Editor-only files, never packed or read by the game
+    ├── project.toml         # Open levels, test-play mode, optional base profile
+    ├── bake-levels.toml     # Room brightness targets for baking
+    ├── bakes/<module>.made-from
+    └── debug/<script>.ndb   # Script debug notes
+```
+
+### Capabilities and `engine_api = "0.4"`
+
+Studio writes `engine_api = "0.4"` in `mod.toml` and maintains the required `[capabilities]` flags automatically:
+
+| Capability | Required when the mod uses |
+|---|---|
+| `areas` | Any file in `areas/` (including boxes, props, panels, navigation links, effects, placed lights, lamps, or sun) |
+| `lighting` | `lighting/kinds.toml` or any kept bake in `bakes/` |
+| `maps` | Any new map recipe in `maps/` |
+| `ja_assets` | `ja/cuts/`, or any Jedi Academy prop, effect, room, or sky in `areas/` or `maps/` |
+
+Both `kjk mod check` and `kjk` refuse a mod that uses one of these folders or asset types without declaring its capability. When a mod declares `ja_assets`, players must have Jedi Academy installed to play it. Without Jedi Academy installed, `kjk mod check --strict` skips the Jedi Academy asset checks and lists them as skipped rather than failing CI, while the game refuses to load the mod at runtime with a message naming the mod.
+
+### Editor-Only Files and Machine-Local Data
+
+Files inside `.kjk-studio/` and any `*.ndb` debug note files are editor-only. Along with `.git/`, `.claude/`, a top-level `target/` folder, and OS metadata files, they are skipped when `kjk` loads a mod, computes profile digests, keys install caches, or packs a `.kjkmod` archive. `kjk mod verify` refuses any archive containing them.
+
+Changing editor settings or committing your mod folder in Git never invalidates caches or changes a mod's co-op digest.
+
+Computer-specific data stays outside the mod folder under `<kjk>/studio/`:
+
+- recovery copies of unsaved work;
+- your custom keyboard shortcuts;
+- the agent link folder (`studio/editor-link/`);
+- temporary test-play profiles (`studio/profiles/`);
+- saves made during test play (`studio/test-saves/<mod-id>/`);
+- cached asset thumbnails.
+
+Because none of those live inside your mod folder, you can keep a Studio project directly in version control.
+
+## Working with Multiple Mods and Layered Areas
+
+Mods can change the same level without overwriting each other's entire area file.
+
+- **Entry-by-entry merging.** Every entry in `areas/<module>.toml` — props, panels, boxes, links, effects, placed lights, and lamps — has a name that is unique for its kind within the module. Studio prefixes new entries with your mod ID (such as `my-adventure.box-1`) so unrelated mods do not collide by chance.
+- **Editing lower-mod entries.** When your project tests on top of a base profile or required mods, Studio shows entries from lower mods as read-only. If you edit one, Studio saves a replacement entry with the same name in your project's `areas/<module>.toml` and leaves the lower mod untouched.
+- **Removing lower-mod entries.** Deleting a lower mod's entry adds it to your area file's `remove` list (for example `remove = ["box:other-mod.door-block", "light:other-mod.lamp-1"]`). Removing a custom sun writes `remove = ["sun"]`, which restores the level's original sun.
+- **Light kinds.** Entries in `lighting/kinds.toml` merge by their glowing texture name and whether they light rooms or placeables.
+- **Map recipes and cuts.** Each `maps/<module>.toml` and `ja/cuts/<level>.toml` is replaced as a single unit if a later mod provides the same name. `kjk mod check` and in-game mod notices report every cross-mod replacement.
+- **Shared area names.** Edited `.git`, `.are`, and `.dlg` files live in `override/`. If two modules share the same area name, editing `override/<area>.git` affects both modules. Studio warns you when you edit a shared area name.
+
+## Editing a Scene
+
+### Objects, Props, Panels, and Collision Boxes
+
+- **Game objects.** Move, rotate, duplicate, and delete creatures, placeables, doors, waypoints, triggers, sounds, stores, and encounters, or drag new ones in from the asset picker. Changing an object's template copies only that template into your project's `override/` folder.
+- **KOTOR props and Jedi Academy props.** Place models from KOTOR or Jedi Academy into any level. A prop stores only its source (`kotor` or `ja`), model name, position, facing, scale, and whether it is solid. No game models are copied into the mod.
+- **Textured panels.** Place flat textured cards for signs, decals, or covers using any KOTOR texture.
+- **Collision boxes.** Place oriented boxes with one of four roles: `solid` (blocks movement and sight), `walkable` (adds walkable floor), `block` (cuts an obstacle out of the navigation mesh), or `floor` (adds a navigation surface without adding solid collision).
+- **Several levels in one project.** Use **File > Project levels** to add installed modules or new maps to the same mod folder and switch between them. Templates, items, conversations, scripts, and quests are shared across all levels in the mod.
+
+### Navigation Mesh and Jump or Drop Links
+
+Turn on the **Nav** overlay in the **View** menu to inspect the area's navigation mesh, walkable islands, and links.
+
+- **Jump and drop links** connect separate walkable areas or provide shortcuts such as dropping from a balcony. Each link has a name, a kind (`jump` or `drop`), a start point, and a landing point, saved in `areas/<module>.toml`.
+- **Speed and height checks.** Studio calculates the lowest running speed needed for each jump link and displays it in the details panel. It warns whenever a jump needs more than 4.0 m/s (KOTOR's normal running speed) and refuses any jump link that rises higher than a plain 1.27 m jump without a crouch.
+- **In play.** Links work in both standard movement and classic real-time-with-pause mode. Characters use links only during routed movement (such as followers, combat pathing, scripted walks, or clicking a target across a gap). Walking manually into a link never triggers an automatic jump. Legless droids and characters who can only walk take drop links but not jump links.
+
+### Quests, Items, Conversations, and Scripts
+
+- **Items.** Create custom items in the **Items & quests** window by copying any base game item, then change its name, description, value, tag, and item properties. Items are saved as `.uti` files in `override/`.
+- **Quests.** Add new quests or edit existing game quests in **Items & quests**. Studio writes only your project's own quests and your edits to game quests into `records/quests.rec.toml`. When the game loads your profile, it merges them into `global.jrl` by quest tag (ignoring case, later layer wins), never shipping a copy of the whole `global.jrl` file. Inline quest text uses Windows-1252 encoding, or you can reference talk-table strings from `text/`.
+- **Conversations and skill checks.** Build dialogue trees in the conversation editor, attach scripts or journal updates, and add built-in skill checks (Computer Use, Repair, Security, Persuade, Awareness, Demolitions, Stealth, or Treat Injury, with optional spike or part costs). Skill checks generate `kjc_` condition scripts and `kjp_` action scripts automatically. Use **Try** to run a conversation headlessly and inspect its transcript and script calls.
+- **Logic blocks.** On any object event (`OnUsed`, `OnFailToOpen`, `ScriptOnEnter`, `ScriptDeath`, and others), assemble ordered blocks such as `once`, `if_has_item`, `unlock`, `open_door`, `give_item`, `journal`, or `message` without writing NWScript by hand. Studio writes them as `kjb_` scripts in `override/`.
+- **Scripts workspace.** Write and edit NWScript files in `override/*.nss`. Studio compiles scripts when you check or save to catch errors and update script-to-object links, and stores debug notes in `.kjk-studio/debug/<script>.ndb`. Compiled `.ncs` files are not stored in the mod folder because `kjk` compiles `override/*.nss` automatically when loading the profile. Use **Try** and **Debug** to run a script headlessly on any tagged object and step forward or backward through every line, local variable, and global.
+
+## New Maps and Jedi Academy Rooms
+
+### New Maps as Recipes
+
+Instead of copying KOTOR room models and walkmeshes into a `.mod` archive, a new map is stored as a lightweight recipe in `maps/<module>.toml`.
+
+The recipe records the map's title, base level (for starting lighting and fog), entry point, module scripts, optional Jedi Academy sky (`ja_sky`), and list of rooms with their positions and rotations. When `kjk` first loads that map, it builds the rooms lazily from the player's own untouched installs and caches them in kjk's local store. Because no game files are copied into the mod folder, new maps stay small and can be shared and synced in co-op.
+
+### Cutting Jedi Academy Rooms
+
+Jedi Academy levels are single large worlds rather than separate rooms. Open a Jedi Academy level from the picker to slice it into reusable rooms:
+
+1. Click surfaces in the viewport to place boundary points around a room (drag points to adjust, hold Shift to move vertically, hold Alt to snap to surfaces, or click an edge to insert a point).
+2. Set **Extrude up**, **Extrude down**, and **Margin** to cover the room's walls and ceiling.
+3. Click **Cut new room** (or **Add to room** to combine multiple convex shapes for L-shaped rooms).
+
+Cuts are saved in `ja/cuts/<level>.toml` together with the source Jedi Academy level's digest. When a KOTOR map places a cut room, Studio references it right beside KOTOR rooms inside `maps/<module>.toml`. If a player has a different version of that Jedi Academy level (a mismatched digest), `kjk` and `kjk mod check` report the exact level name instead of building mismatched geometry.
+
+## Lighting, Lamps, Sun, and Bakes
+
+- **Built-in vs. mod lights.** For an installed level, Studio displays kjk's built-in placed lights and lamps as read-only entries. Any `[[light]]` or `[[lamp]]` you add is saved in `areas/<module>.toml` and adds on top of the built-in lights. Set `own_lights = true` in the Lighting menu to turn off the level's built-in lights and replace them with your own. New maps have no built-in lights.
+- **Lamps.** Unlike KOTOR objects (which rotate around Z only), lamps are visible light-fitting models or room light meshes that rotate on yaw, pitch, and roll. They emit light according to their fitting kind and cast no shadows on themselves.
+- **Light kinds and room brightness.** Changing a fitting's light kind writes to `lighting/kinds.toml` and affects all fittings of that kind across your mod. Room brightness targets for lightmap baking are editor-only and stay in `.kjk-studio/bake-levels.toml`.
+- **Sun.** Set a custom sun direction, color, strength, and radius in `areas/<module>.toml`, or reset it back to the level's default.
+- **Classic vs. Enhanced lighting.** Under Classic lighting, mod lights, mod lamps, and mod bakes stay off so the game matches the original look. Under Enhanced lighting, `kjk` picks a bake in this order: first `--bake <folder>` if passed, then the latest mod in load order with `bakes/<module>/`, then the official lighting download. If no mod provides a bake for a level and a mod adds lights/lamps or sets `own_lights = true`, Enhanced lighting renders that level live.
+- **Baking from Studio.** Use **Lighting > Bake lighting** to run a lightmap bake on your current scene. Studio passes your temporary profile via `--profile` and previews the unkept bake via `--bake <folder>` during test play. Choose **Keep bake** to copy the finished bake into `bakes/<module>/` so it ships with your mod.
+- **Updating kjk's built-in light data (engine developers).** Engine developers who tune kjk's built-in light kinds, fittings, or bake targets do so in an ordinary Studio project and then run:
+
+```sh
+cargo xtask publish-lights <mod-folder>
+```
+
+That command updates `data/lights/<game>.toml`, `data/lights/fittings.toml`, `data/lights/levels/<module>.txt`, and `data/lights/bake.toml` directly from the project folder.
+
+## Test Play, Audits, and Trials
+
+Whenever you click **Play**, **Play here**, **Audit**, **Bake**, or **Try**, Studio saves your project, writes a temporary profile atomically to `<kjk>/studio/profiles/`, and launches its sibling `kjk` with `--profile <temp-profile>`. If you have a fresh bake that is not yet saved in `bakes/`, Studio also passes `--bake <folder>`.
+
+Choose how the temporary profile is built in your project settings (saved in `.kjk-studio/project.toml`):
+
+1. **Clean install (default).** Enables only the base game install, disables the install's `override/` folder and Steam Workshop, mounts any mods listed in your `[requires]` (found in kjk's `mods/` folder and your profile folders), and mounts your project folder last. Other mods you play with cannot accidentally leak into your test runs or bakes.
+2. **On top of a base profile.** Copies the layers from a chosen profile (such as K1CP or TSLRCM), adds any missing required mods, and mounts your project folder last.
+3. **With install overrides and Workshop.** Enables the game folder's `override/` and Steam Workshop alongside your required mods and project folder, useful for compatibility checks.
+
+Saves created during test play are stored separately in `<kjk>/studio/test-saves/<mod-id>/` so they never mix with your personal playthrough saves. Test-play saves load with the Fit policy so you can keep reusing a test save even when your mod's schema version or dependencies change.
+
+## Exporting and Sharing Your Mod
+
+kjk Studio has one export path: packing your mod folder as a `.kjkmod` archive.
+
+When you choose **Export mod** (or run the CLI commands yourself), Studio runs the same validation checks as `kjk mod check`, packs the folder with `kjk mod pack` (automatically stripping `.kjk-studio/`, `*.ndb`, `.git/`, `.claude/`, top-level `target/`, and OS junk files), and passes `--key` to sign the archive when `KJK_SIGNING_KEY` is set or `<kjk>/studio/signing-key.toml` exists.
+
+```sh
+kjk mod check ./my-adventure
+kjk mod pack ./my-adventure --out ./my-adventure.kjkmod
+kjk mod verify ./my-adventure.kjkmod
+```
+
+### Archive Limits and Co-op Sync
+
+Packed `.kjkmod` archives enforce these hard limits:
+
+- 128 MiB compressed total;
+- 256 MiB uncompressed total;
+- 32 MiB per entry;
+- 8,192 entries;
+- 240 bytes per entry path.
+
+Co-op lobby sync has a 64 MiB limit for redistributable mods. Before packing, Studio checks your project's size against both limits. If kept lightmap bakes push your mod close to or over 64 MiB (or the archive limits), Studio warns you and suggests moving `bakes/` into a separate client-only lighting mod.
+
+### Co-op Compatibility
+
+A mod folder and its packed `.kjkmod` archive produce the exact same simulation digest.
+
+- **Checked in the co-op handshake:** collision boxes, solid props and panels, navigation links, new map recipes (excluding the sky), Jedi Academy cuts (including the source level digest), solid Jedi Academy prop collision meshes, edited `.git`/`.are` files, templates, conversations, quests, scripts, and rules.
+- **Visual-only (not required to match):** placed lights, lamps, sun, light fitting kinds, kept lightmap bakes, non-solid props and panels, ambient effects, and skies. Players with different lighting mods or bakes can still play co-op together.
+
+### No Export for Original Games
+
+kjk Studio exports kjk mods only. It does not export loose-file mods for the original BioWare or Obsidian executables. Exporting for the original games would require copying stock room models into `.mod` files and maintaining a second mod writer, which kjk intentionally avoids.
+
+## Working with an AI Agent
+
+You can pair with an AI assistant in two ways:
+
+- **Copy context** copies the current project, level, camera position, and selected object's details to your clipboard.
+- **Agent link** (in the **Agent** workspace) lets an assistant on your computer inspect `live.json` and send commands through `inbox.txt` into Studio's command bus while you watch and undo freely.
+
+See [AGENT.md](AGENT.md) for the full protocol, command list, and safety rules, and `skills/kjk-studio/SKILL.md` for ready-to-use agent instructions.
+
+## Known Limits
+
+- **GUI toolkit version.** kjk Studio currently uses egui 0.36 (via `bevy_egui` 0.43), while `kjk-save-editor` uses egui 0.37. Studio will upgrade to egui 0.37 when `bevy_egui` updates to support it.
+- **Rooms come from installed games.** New maps assemble existing KOTOR rooms and cut Jedi Academy rooms. Custom room geometry authored outside the games is not imported yet.
+- **No export for original KOTOR or TSL executables.** Studio mods play in `kjk` only.
+- **Shared area names.** Editing `override/<area>.git` affects every module that uses that area name. Studio warns when you edit a shared area.
+- **Props and the navigation mesh.** Solid props block characters and projectiles, but characters do not automatically path around or over them unless you place a matching `block` or `walkable` collision box.
+- **Rotation axes.** Only lamps rotate on pitch and roll; other objects, props, panels, and collision boxes rotate around Z (yaw) only.
+- **Jump link height.** Jump links are limited to a plain 1.27 m jump without crouch; Force-Jump-only links are not supported yet.
+- **Jedi Academy room movers.** Doors and lifts inside cut Jedi Academy rooms stay closed and static when placed in a KOTOR map.
+
+## Benchmarks and Verification Tools
+
+Repository benchmarks under `tools/kjk-studio/` exercise kjk Studio end to end against a local KOTOR 1 install without ever touching the game folder:
+
+- `tools/kjk-studio/tomb-replay/replay.py` — builds the Tomb of Vessk Tarn through the agent link (17 rooms, quest, items, quiz terminal, scripts, lights), checks facts and quiz trials, and validates/packs the resulting mod folder.
+- `tools/kjk-studio/tomb-speedrun/run.py` — builds the tomb and runs a headless `kjk --profile` playthrough from the Valley of the Dark Lords to the final reward.
+- `tools/kjk-studio/three-maps/build.py` — creates a four-level adventure (three new map recipes plus Dreshdae) in one mod folder and optionally walks all transitions via `kjk --profile`.
+- `tools/kjk-studio/big-level/measure.py` — populates a 17-room map with 1,000 objects, 200 lights, and 50 conversations and checks frame rate, save time, and full scene redraw time (requires a window for frame-rate measurement).

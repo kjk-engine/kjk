@@ -11,10 +11,17 @@ my_mod/
 ├── styles/*.toml           # Optional lightsaber styles (k1/tsl only)
 ├── text/*.toml             # Optional talk-table lines that records name by text key (k1/tsl only)
 ├── *.nss                   # Optional script sources, compiled when the profile loads (k1/tsl only)
-└── override/...            # Optional loose override assets and script sources (k1/tsl)
+├── override/...            # Optional loose override assets and script sources (k1/tsl)
+├── areas/<module>.toml     # Optional changes to a level (engine_api 0.4, section 12)
+├── maps/<module>.toml      # Optional new maps built from existing rooms (engine_api 0.4)
+├── lighting/kinds.toml     # Optional light kinds (engine_api 0.4)
+├── bakes/<module>/...      # Optional baked lighting of a level (engine_api 0.4)
+└── ja/cuts/<level>.toml    # Optional Jedi Academy rooms cut from a level (engine_api 0.4)
 ```
 
 Never place files directly into a game's install directory; point a profile's `[[layers]]` entry at the mod directory instead.
+
+Some files in a mod folder are never part of the mod. Section 13 lists them.
 
 ---
 
@@ -27,7 +34,7 @@ name = "My Mod"              # Required display name
 version = "0.1.0"            # Required version string
 game = "k1"                  # Required: "k1" | "tsl" | "ja" (`ja` supports rules only)
 tier = 1                     # Optional (defaults to 1, must be 1)
-engine_api = "0.3"           # Required: "0.1", "0.2" or "0.3"
+engine_api = "0.4"           # Required: "0.1", "0.2", "0.3" or "0.4"
 authors = ["Author"]         # Optional string array
 description = "..."          # Optional description
 
@@ -47,21 +54,30 @@ assets = false               # Informational metadata only
 tsl_patch = false            # Informational metadata only; TSLPatcher mods mount via `kind = "tsl_patch"` in a profile
 powers = false               # Informational metadata (checked by `kjk mod check` warnings)
 styles = false               # Informational metadata (checked by `kjk mod check` warnings)
+areas = false                # Required for `areas/` (engine_api 0.4)
+lighting = false             # Required for `lighting/` and `bakes/` (engine_api 0.4)
+maps = false                 # Required for `maps/` (engine_api 0.4)
+ja_assets = false            # Required for `ja/` and any Jedi Academy asset (engine_api 0.4)
 ```
 
 Unknown keys in any section or unsupported `engine_api` / `tier` values fail validation (`kjk mod check` exit code `2`).
 
 ### Engine API versions
 
-The game accepts three values of `engine_api`. Version `"0.3"` is the newest, and it is frozen: later versions of kjk keep everything it defines.
+The game accepts four values of `engine_api`. Version `"0.4"` is the newest. Later versions of kjk keep everything that versions `"0.3"` and `"0.4"` define.
 
-- `"0.1"` covers everything in this file.
+- `"0.1"` covers everything in this file except the level files of section 12.
 - `"0.2"` marks a mod written for Phase 4. The game reads it the same way as a `"0.1"` mod.
 - `"0.3"` adds two sections, one key and two ABIs. A mod may replace parts of the simulation in a `[sim]` section. A mod may choose the character animation driver in a `[presentation]` section. A mod key may say what happens while the game is paused with `pause_policy`. A mod's modules may use Sim ABI v7 and View ABI v3.
+- `"0.4"` adds the level files of section 12 and the four capabilities `areas`, `lighting`, `maps` and `ja_assets`.
 
-A `[sim]` section, a `[presentation]` section or a `pause_policy` in a mod that declares an older version fails validation. A mod of any version may declare settings for the Options screen in `[settings.<key>]` tables. `docs/MODS.md` describes each section, and `docs/WASM.md` describes the ABIs.
+The game compares versions as two numbers, the major and the minor version, never as text. Version `0.10` would be newer than `0.4`.
+
+A `[sim]` section, a `[presentation]` section or a `pause_policy` in a mod that declares an older version fails validation. A mod below `"0.4"` fails validation when it declares one of the four level capabilities or has one of the level folders. A mod of any version may declare settings for the Options screen in `[settings.<key>]` tables. `docs/MODS.md` describes each section, and `docs/WASM.md` describes the ABIs.
 
 `[capabilities]` flags are informational metadata only: `kjk mod check` warns when `rules = true` with no `rules/*.toml` files or `records = true` with no `records/*.rec.toml` files. It also warns when `powers = true` with no `powers/*.toml` files, or when a mod has `powers/*.toml` files and does not set `powers = true`. It warns about `styles = true` and `styles/*.toml` files in the same way. It also warns when `assets = false` and the mod has an `override/` folder, because the game reads that folder's files whatever the flag says. Setting a flag to `false` does **not** disable rules, records, assets, or TSLPatcher execution at runtime. Legacy TSLPatcher mods are mounted using a `kind = "tsl_patch"` layer in `profiles/<name>.toml`.
+
+The four level capabilities are not informational. A mod must declare each one that its level files need, or `kjk mod check` and the game refuse the mod. Section 12 says which files need which capability.
 
 ### Dependency Solver & Tie-Breaking
 
@@ -142,6 +158,10 @@ deleted = true
 | `field = { clear = true }` | Blank 2DA cell (`****`) / remove GFF field | 2DA & GFF |
 | `field = { ref_row = "<table>:<label>" }` | Resolve post-merge 2DA row index | 2DA & GFF (incl. inside list tables) |
 | `field = { add = [...], remove = [...] }` | Add/remove matching GFF list structs | GFF lists |
+
+### Journal Quests (`global.jrl`)
+
+For `global.jrl`, kjk keys entries in the `Categories` list by their `Tag` field, compared without case. Adding a quest whose `Tag` matches an earlier quest replaces that quest in place (later layer wins) instead of duplicating it. When a mod replaces a quest added by another mod, kjk records a conflict shown by `kjk mod check` and mod notices. Inline quest text strings are written in the game's Windows-1252 code page.
 | `deleted = true` | Tombstone row (`****`, preserves other indices) or GFF | Both (disallowed alongside `[fields]`) |
 | `field = "@<mod id>.<key>"` | Number of a mod's own talk-table line (see section 6) | 2DA & GFF (a GFF `LocString` field becomes that line) |
 
@@ -327,6 +347,9 @@ Saves persist `spells.2da` and `feat.2da` row-label maps (`power_labels`, `feat_
 - `styles/*.toml` syntax, keys, IDs, base styles, multiplier ranges and `who` rows. It refuses an empty or blank name in `who.templates` or `who.tags`, and any style file on a mod for Jedi Academy. It warns about a style ID that two mods declare. Where Movie Duels is installed, it warns about a skeleton that names none of its skeletons.
 - `powers/*.toml` syntax, keys, shape names and levels. It refuses a shape that a mod row may not take, and a first-party row that the engine already casts as a power. Checking a single mod only warns about a label that no record patch and no first-party row defines, because another mod may define it. Checking a profile reads the profile's merged `spells.2da` when the game is installed. A label that this table has passes, whether a `tsl_patch` layer, a loose `spells.2da` or the game's own table defines it. A label that the table lacks fails. Without an install the check warns about the label and does not fail.
 - `records/*.rec.toml` syntax, game key match, offline patch validity (rejecting 2DA `{ add/remove }` list ops, non-scalar 2DA edits, and GFF field labels over 16 bytes), and cross-mod static field conflicts.
+- The level files of section 12. It reads every file in `areas/`, `maps/`, `lighting/`, `bakes/` and `ja/`, and refuses a file with a bad value, a file in the wrong place, and a file whose capability the mod does not declare. It refuses every level file in a mod below `engine_api = "0.4"`. Every Jedi Academy room in `maps/` must name a cut and room in the mod or a required mod. When checking a profile, it merges `areas/`, `maps/`, `ja/cuts/`, `lighting/kinds.toml` and `bakes/` in load order and lists every entry, file or bake that a later mod replaces or removes in an earlier mod (`level_changes`).
+- When an install of the mod's game is found, `kjk mod check` checks that every KOTOR room model named in `maps/*.toml` exists in the stock install. Without an install, that check is skipped and listed in `skipped_checks` without adding a warning.
+- When a mod declares `ja_assets` or references Jedi Academy props, effects, cuts, rooms or skies in `areas/*.toml`, `maps/*.toml` or `ja/cuts/*.toml`, `kjk mod check` verifies those assets and compares each cut's `.bsp` digest against the installed Jedi Academy level. Without Jedi Academy installed, the check is skipped and listed in the summary (`skipped_checks`) without adding a warning, so `kjk mod check --strict` still passes.
 
 When it finds an install of the mod's game, `kjk mod check` also merges the records over the clean install and compiles every script, as loading the profile does. It warns about a `spells.2da` row whose `impactscript` names a script that no layer serves, because casting that power does nothing. Without an install it reports that the scripts were not compiled. Checking a single mod that names another mod's text lines does not compile its scripts, because the mod loads only with that other mod. A profile check ignores `tsl_patch` layers here.
 
@@ -340,15 +363,131 @@ Opening the profile against an actual game install additionally checks install-d
 
 ## 11. CLI Reference (`kjk mod`)
 
-- `kjk mod new <dir> --template <tier1-rules|tier1-records|tier1-hybrid> [--game <k1|tsl|ja>] [--id <id>] [--name <name>]`
-  - Scaffolds a starter Tier-1 mod directory. Exits `2` if `<dir>` already exists and is non-empty, or if `--game ja` is passed with `tier1-records` or `tier1-hybrid`.
+- `kjk mod new <dir> --template <tier1-rules|tier1-records|tier1-hybrid|studio> [--game <k1|tsl|ja>] [--id <id>] [--name <name>]`
+  - Scaffolds a starter Tier-1 mod directory (`studio` scaffolds an `engine_api = "0.4"` mod with `areas/` and `lighting/kinds.toml`). Exits `2` if `<dir>` already exists and is non-empty, or if `--game ja` is passed with `tier1-records`, `tier1-hybrid`, or `studio`.
 - `kjk mod check <mod-or-profile> [--format <text|json> | --json] [--strict]`
-  - Validates a mod directory / `mod.toml` or a profile `.toml` offline, and compiles the mods' scripts when it finds an install of the game.
-  - The summary line counts the text lines and the compiled scripts, for example `2 text line(s), 1 script(s) compiled`. The JSON output has the fields `text_lines` and `scripts_compiled` (`null` when nothing was compiled).
-  - Exit `0`: validation succeeded. Any non-fatal warnings (or non-strict record conflicts) are included in the output.
+  - Validates a mod directory / `mod.toml` or a profile `.toml` offline, compiles the mods' scripts when an install of the game is found, and verifies referenced Jedi Academy assets when Jedi Academy is found.
+  - The summary line counts the text lines and the compiled scripts, for example `2 text line(s), 1 script(s) compiled`. The JSON output has the fields `text_lines`, `scripts_compiled` (`null` when nothing was compiled), `ja_assets_checked` (`null` when skipped), `kotor_map_rooms_checked` (`null` when skipped), and `skipped_checks`.
+  - The summary line of a single mod also counts its level files, for example `1 level file(s)`. The JSON output has the fields `level_files` and `level_capabilities`. Profile checks also include `level_files` and `level_changes` (every area entry, map, cut, light kind, or bake replaced or removed across mods).
+  - Exit `0`: validation succeeded. Any non-fatal warnings (or non-strict record conflicts) are included in the output. Skipped script, KOTOR map room, or Jedi Academy checks do not fail `--strict`.
   - Exit `2`: validation failed due to a schema, rule, record, missing path, dependency, cycle, or I/O error — or due to a conflict/warning when `--strict` is set.
 - `kjk mod legacy-parity <source> --against <reference_dir> [--only-source] [--format <text|json> | --json]`
   - Compares two directories semantically across 2DA, GFF, TLK, ERF/MOD, RIM, SSF, and NCS payloads.
   - By default, compares the full union of files in both directories (best when comparing two overlay trees or two full game trees).
   - Pass `--only-source` when comparing a virtual overlay (such as a cached `<store>/vpatch-v2/<prefix>/<digest>/files` directory) directly against a full HoloPatcher/TSLPatcher-patched game install so untouched vanilla files in `--against` are ignored.
   - Exit `0` on full semantic parity, `2` on missing files or semantic differences.
+- `kjk mod pack <dir>` validates `mod.toml`, any level files, and map cut references, then packs a mod folder into a `.kjkmod` archive. It leaves out the files of section 13, and also a `target/` folder that sits beside a `Cargo.toml` deeper in the mod, which is the build output of a Rust crate such as a mod's `wasm/` folder. When a KOTOR mod sets `redistributable = true`, `kjk mod pack` compares candidate room models, walkmeshes, and textures (in `modules/*.mod`, and loose room files when the stock install is present) against the stock install and refuses to pack if any file copies a stock game file. Without an install of the mod's game, `kjk mod pack` refuses `redistributable = true` for a mod that contains `modules/*.mod` because the copy check cannot run. When a simulation-changing redistributable archive exceeds the 64 MiB co-op lobby sync limit, `kjk mod pack` warns and suggests moving `bakes/` into a separate client-only mod. A co-op host runs the same copied-room check before registering a `.kjkmod` archive in the lobby sync catalog so copied stock room files are never sent to joining players.
+- `kjk mod verify <archive>` checks an archive's entries, its manifest, its level files and capabilities, and its signature. It refuses an archive that has any of the files of section 13.
+- Global flags `--profile <file>` and `--bake <folder>` apply to every `kjk` subcommand (including the main menu, `--load`, `play`, `host`, `join`, `module`, `detail-bake`, `collision audit`, `try-script`, `try-conversation`, `sim replay`, and `sim view`).
+
+---
+
+## 12. Level Files (`engine_api = "0.4"`, KOTOR 1 & TSL)
+
+A mod that asks for `engine_api = "0.4"` may change levels and add new maps with five kinds of files. kjk Studio writes these files, and an author may also write them by hand. When the game opens a profile, it loads the `areas/`, `maps/`, `lighting/`, `bakes/`, and `ja/cuts/` files of every active layer into that install's level data. Mod folders and packed `.kjkmod` archives are read the same way, and packed bakes are never unpacked to disk. Level data is looked up by lowercase module name. Any active mod that declares `ja_assets` requires a Jedi Academy install in every walking mode. If Jedi Academy is missing, the game refuses to load the profile with a message that names the mod.
+
+When a level loads:
+- Collision boxes and solid props and panels from `areas/<module>.toml` are added to area collision and navigation. Solid Jedi Academy props take their collision mesh from the player's Jedi Academy install.
+- Props, panels, lamps, lights, sun and ambient effects are placed from the profile's merged level data.
+- Mod `[[light]]` and `[[lamp]]` entries add to built-in lights from `data/lights/fittings.toml`; `own_lights = true` turns off the built-in lights for that module first. Under Enhanced lighting, a level renders live when no mod ships a bake for it and a mod adds lights or lamps or sets `own_lights = true`. Under Classic lighting, mod lights and lamps stay off.
+- Baked lighting is selected in order: `--bake <folder>`, then the latest mod in load order with `bakes/<module>/`, then the official lighting download.
+- `cargo xtask publish-lights <mod folder>` copies a mod's `lighting/kinds.toml`, `areas/*.toml` lights/lamps, and `.kjk-studio/` room brightness targets into kjk's tracked `data/lights/` files.
+
+| File | What it holds | Capability it needs |
+| --- | --- | --- |
+| `areas/<module>.toml` | Changes to the level `<module>`: props, panels, collision boxes, links, effects, lights, lamps and a sun | `areas` |
+| `maps/<module>.toml` | A new map named `<module>`, built from rooms of existing levels | `maps` |
+| `lighting/kinds.toml` | Light kinds, which say how a texture of a room or a placeable gives off light | `lighting` |
+| `bakes/<module>/...` | The baked lighting of the level `<module>`, in the files `fill.txt`, `floor.txt`, `unlit.txt`, `props.txt` and `probes-hybrid.bin`, and in files whose names end in `.klm` or `.dir.png` after a name, such as `m13aa_01a.klm` | `lighting` |
+| `ja/cuts/<level>.toml` | Rooms cut from the Jedi Academy level `maps/<level>.bsp` | `ja_assets` |
+
+An area file or a map also needs `ja_assets` when it uses a Jedi Academy asset. That is a Jedi Academy prop or effect in an area file, and a Jedi Academy room or sky (`ja_sky`) in a map. A light, a lamp or a sun needs only `areas`.
+
+### Rules for every level file
+
+- Each TOML file starts with `schema_version = 1`. A file with another version is refused.
+- The name of an area file or a map is its `module` field followed by `.toml`. A module name has at most 16 characters, and the name of a new map has at most 12. The name of a cut file is its level's path without `maps/` and `.bsp`, with every `/`, `\` and `:` replaced by `-`, followed by `.toml`. For example, the level `maps/mp/ffa3.bsp` gives `ja/cuts/mp-ffa3.toml`.
+- Every number is finite. A box or a panel is at least 0.02 metres along each side. A prop's scale is from 0.05 to 20. A light's radius is above 0, and its colour, cone and half are at least 0. The sun's colour and multiplier are at least 0, and its radius is at least 100 metres. A light kind's reach is above 0, and its colour, strength and cone are at least 0. A light kind may have a `reason`, a text that says why it was changed. The reason does not change how the kind shines.
+- Every entry has a `name`. Two entries of one kind in one file may not have the same name. kjk Studio names a new entry with the project's mod ID first, such as `my-adventure.box-1`, so that two unrelated mods never use the same name by chance.
+- A file in a level folder that is not one of the files above is refused, such as `areas/notes.txt`.
+
+### Area files
+
+An area file lists entries in tables of arrays: `[[prop]]`, `[[panel]]`, `[[box]]`, `[[link]]`, `[[effect]]`, `[[light]]` and `[[lamp]]`. It may also have one `[sun]` table.
+
+```toml
+# areas/danm13.toml
+schema_version = 1
+module = "danm13"
+own_lights = true
+remove = ["box:base.door_block"]
+
+[[box]]
+name = "my-adventure.ledge-1"
+centre = [12.0, 4.0, 2.5]
+size = [2.0, 1.0, 0.25]
+yaw = 0.0
+role = "walkable"
+
+[[link]]
+name = "my-adventure.drop-1"
+kind = "drop"
+from = [10.0, 4.0, 3.0]
+to = [12.0, 4.0, 0.0]
+
+[[light]]
+name = "my-adventure.lamp-light"
+at = [3.0, 3.0, 2.0]
+colour = [1.0, 0.9, 0.8]
+radius = 5.0
+```
+
+- A solid KOTOR prop needs `box_low` and `box_high`, the corners of its collision box. A Jedi Academy prop may not have them.
+- A link of `kind = "drop"` may not rise. A link of `kind = "jump"` may rise by at most 1.27 metres, the height of a plain jump without a crouch. A jump may fall any distance.
+- An effect comes from Jedi Academy, so its `source` is `"ja"`.
+- A mod's lights and lamps add to the level's own lights. A mod that sets `own_lights = true` turns off the level's own lights first.
+
+### How level files of several mods merge
+
+Mods merge their level files in load order. A later mod wins over an earlier one.
+
+- Area entries merge by kind and name. When a later mod has an entry with the kind and name of an earlier mod's entry, the later entry replaces the earlier one in place. An entry with a new name is added.
+- `remove` lists entries of earlier mods to take away, each written as `<kind>:<name>`. The kinds are `prop`, `panel`, `box`, `link`, `effect`, `light` and `lamp`. `remove = ["sun"]` takes away an earlier mod's sun, so the level has its own sun again. A file may not remove an entry that it sets itself.
+- `own_lights` is optional. A mod that leaves it out keeps the value of the mod before it.
+- Light kinds have no name. They merge by their texture and by whether they light rooms or placeables.
+- A map and a cut are each one unit. A later mod's file replaces an earlier mod's file whole.
+- The merge lists every entry or file that a mod replaces or removes in another mod, such as "The mod studio replaces box:base.ledge of the mod base in areas/danm13.toml."
+
+### New maps and Jedi Academy cuts
+
+A new map lives in `maps/<module>.toml` as a recipe instead of copied game files in `modules/<module>.mod`. Its own authored files, such as its area file, object list, templates, conversations, and scripts, stay ordinary files in `override/`.
+
+- Each room in `maps/<module>.toml` is either a stock KOTOR room (read from the stock game install alone, ignoring `override/`, Steam Workshop, and other mods) or a Jedi Academy room cut from `ja/cuts/<level>.toml`.
+- When the game opens a recipe map, it mounts the map at the rank of a `.mod` file and builds each room lazily on first access. Built rooms are cached in kjk's content-addressed store by recipe, game, source or Jedi Academy level digest, and builder version.
+- Each cut file records the BLAKE3 digest of the Jedi Academy `.bsp` level it was cut from. When the player's installed `.bsp` has a different digest, the game refuses to open the profile with a message that names the level.
+- Setting `ja_sky` in `maps/<module>.toml` draws a Jedi Academy sky box around the map. When no bake is active, props placed in a Jedi Academy room are lit from that level's light grid.
+
+### Level files and the simulation
+
+A mod changes the simulation when one of its level files has a collision box, a solid prop, a solid panel, a link, a new map, or a Jedi Academy cut.
+
+- Merged boxes, solid props and panels, links, and solid Jedi Academy prop collision meshes are hashed into the `areas_sim` section of the simulation profile digest.
+- Merged map recipes (without `ja_sky`), every Jedi Academy cut those recipes reference, and the installed digest of each referenced Jedi Academy `.bsp` level are hashed into the `maps_sim` section of the simulation profile digest.
+- Both sections are omitted when empty so profiles without those files keep their earlier digest.
+- Changing `ja_sky` leaves the simulation profile digest unchanged and updates only the full profile digest for local caches.
+- A mod whose level files have only bakes, light kinds, lights, lamps, a sun, effects, or props without collision is client-only, changing only the full profile digest and local caches. A level file that cannot be read makes the mod count as one that changes the simulation.
+
+---
+
+## 13. Files That Are Not Part of a Mod
+
+A mod folder may hold files that belong to the author's tools rather than to the mod. kjk leaves these out of every walk of a mod folder:
+
+- the system files that a file browser leaves in a folder: `.DS_Store`, `Thumbs.db` and `desktop.ini`;
+- a `.git/` folder or `.git` file, anywhere in the mod;
+- a `.claude/` folder, anywhere in the mod;
+- a `.kjk-studio/` folder, anywhere in the mod, which holds a kjk Studio project's own settings;
+- a `target/` folder at the top of the mod, where a Rust mod built inside its own folder writes its build;
+- every file that ends in `.ndb`, which holds a compiled script's debug notes.
+
+The game does not read these files. They are not part of a profile's digests, so a commit to the mod's git repository or a change to the kjk Studio project leaves co-op checks and the install cache the same. A walk of a game install keeps every file. `kjk mod pack` leaves these files out, and `kjk mod verify` refuses an archive that has any of them.

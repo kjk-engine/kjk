@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use map_build::copied::{CopiedRoomError, check_dir_copied_stock_rooms};
 use record::pkg::{Compression, KjkmArchive, ModSource};
 use record::trust::{
     TofuStore, TrustRing, generate_signing_key, hex_encode, read_key_file, sign_kjkm, verify_kjkm,
     write_key_file,
 };
 use serde_json::{Value, json};
+use vfs::Discovery;
 
 use crate::cli_mod::OutputFormat;
 
@@ -105,6 +107,21 @@ pub fn exec_pack(
     key_path: Option<&Path>,
     format: OutputFormat,
 ) -> (ExitCode, String) {
+    let discovery = kjk_game::discover();
+    exec_pack_with_discovery(dir, out_path, compression, key_path, format, &discovery)
+}
+
+/// Like [`exec_pack`], using an explicit [`vfs::Discovery`] to locate the stock
+/// game install when checking `modules/*.mod` files for copied stock room files
+/// (decision D26).
+pub fn exec_pack_with_discovery(
+    dir: &Path,
+    out_path: Option<&Path>,
+    compression: PackCompression,
+    key_path: Option<&Path>,
+    format: OutputFormat,
+    discovery: &Discovery,
+) -> (ExitCode, String) {
     let manifest_path = dir.join("mod.toml");
     let manifest = match record::ModManifest::from_file(&manifest_path) {
         Ok(m) => m,
@@ -117,6 +134,43 @@ pub fn exec_pack(
             );
         }
     };
+    if let Err(err) = record::check_level_files(&manifest, &ModSource::Dir(dir.to_path_buf())) {
+        return diag_error(
+            format,
+            "KJK-M001",
+            err,
+            "Fix level file or capability errors (`kjk mod check <dir>`) before packing.",
+        );
+    }
+    let mut map_warnings = Vec::new();
+    if let Err(err) = crate::cli_mod::maps_and_cuts_checked(
+        manifest.game,
+        &[(&manifest, dir)],
+        true,
+        discovery,
+        &mut map_warnings,
+    ) {
+        return diag_error(
+            format,
+            "KJK-M001",
+            err,
+            "Fix map recipe or cut reference errors (`kjk mod check <dir>`) before packing.",
+        );
+    }
+    if let Err(err) = crate::cli_mod::ja_assets_checked(&[(&manifest, dir)], discovery) {
+        return diag_error(
+            format,
+            "KJK-M001",
+            err,
+            "Fix Jedi Academy asset, cut digest or sky errors (`kjk mod check <dir>`) before packing.",
+        );
+    }
+    if let Err((code, err, hint)) = check_redistributable_mod_archives(&manifest, dir, discovery) {
+        return diag_error(format, code, err, hint);
+    }
+    if matches!(format, OutputFormat::Text) {
+        eprintln!("{}", pack_limits_text());
+    }
     let mut bytes = match KjkmArchive::pack_dir(dir, compression.into()) {
         Ok(b) => b,
         Err(err) => {
@@ -155,7 +209,7 @@ pub fn exec_pack(
         signed_pubkey = Some(hex_encode(sk.verifying_key().as_bytes()));
     }
     let parsed = match KjkmArchive::from_bytes(Arc::from(bytes.as_slice())) {
-        Ok(a) => a,
+        Ok(a) => Arc::new(a),
         Err(err) => {
             return diag_error(
                 format,
@@ -189,6 +243,15 @@ pub fn exec_pack(
         );
     }
     let digest = hex_encode(&parsed.mod_digest());
+    let affects_sim = record::classify_mod_sim_impact_in(
+        &manifest,
+        &ModSource::Archive(Arc::clone(&parsed)),
+        None,
+        None,
+        None,
+    )
+    .is_sim_affecting();
+    let warnings = pack_sync_warnings(&manifest, &parsed, bytes.len() as u64, affects_sim);
     let out = match format {
         OutputFormat::Json => json!({
             "schema_version": 1,
@@ -201,10 +264,19 @@ pub fn exec_pack(
             "mod_digest": digest,
             "signed_by": signed_pubkey,
             "redistributable": manifest.redistributable,
+            "limits": {
+                "compressed_bytes": vfs::kjkm::MAX_ARCHIVE_BYTES,
+                "uncompressed_bytes": vfs::kjkm::MAX_TOTAL_UNCOMPRESSED,
+                "entry_bytes": vfs::kjkm::MAX_ENTRY_UNCOMPRESSED,
+                "entries": vfs::kjkm::MAX_ENTRIES,
+                "path_bytes": vfs::kjkm::MAX_PATH_BYTES,
+                "sync_limit_bytes": net::mod_sync::MAX_SYNC_ARCHIVE_BYTES,
+            },
+            "warnings": warnings,
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "Packed {} v{} ({} entries, {} bytes) -> {}\nmod_digest = {digest}{}",
+            "Packed {} v{} ({} entries, {} bytes) -> {}\nmod_digest = {digest}{}{}",
             manifest.id,
             manifest.version,
             parsed.entries().len(),
@@ -212,10 +284,127 @@ pub fn exec_pack(
             target.display(),
             signed_pubkey
                 .as_deref()
-                .map_or_else(String::new, |pk| format!("\nsigned_by  = {pk}"))
+                .map_or_else(String::new, |pk| format!("\nsigned_by  = {pk}")),
+            warnings
+                .iter()
+                .map(|warning| format!("\nwarning: {warning}"))
+                .collect::<String>()
         ),
     };
     (ExitCode::SUCCESS, out)
+}
+
+/// Checks that a redistributable KOTOR mod does not contain copied stock room
+/// files (models, walkmeshes or lightmap textures), delegating to the shared
+/// checker in `map_build::copied` (plan section 5.10, decision D26).
+fn check_redistributable_mod_archives(
+    manifest: &record::ModManifest,
+    dir: &Path,
+    discovery: &Discovery,
+) -> Result<(), (&'static str, String, &'static str)> {
+    check_dir_copied_stock_rooms(
+        &manifest.id,
+        manifest.game,
+        manifest.redistributable,
+        dir,
+        discovery,
+    )
+    .map_err(|err| match err {
+        CopiedRoomError::MissingInstall { .. } => (
+            "KJK-M003",
+            err.to_string(),
+            "Install the game (or set its directory environment variable) so `kjk mod pack` can verify `modules/*.mod`, or set `redistributable = false` in mod.toml.",
+        ),
+        CopiedRoomError::Copied(_) => (
+            "KJK-M003",
+            err.to_string(),
+            "Store new maps as recipes in `maps/<module>.toml` instead of copying stock room files, or set `redistributable = false` in mod.toml.",
+        ),
+        CopiedRoomError::InvalidArchive { .. } => (
+            "KJK-M002",
+            err.to_string(),
+            "Fix or rebuild the broken `modules/*.mod` archive.",
+        ),
+        CopiedRoomError::Io(_) => (
+            "KJK-M002",
+            err.to_string(),
+            "Ensure the mod folder and stock game install are readable.",
+        ),
+    })
+}
+
+/// The hard limits of a packed mod, which `kjk mod pack` names before it
+/// starts.
+fn pack_limits_text() -> String {
+    const MIB: u64 = 1024 * 1024;
+    format!(
+        "A packed mod may be at most {} MiB packed and {} MiB unpacked. \
+         One file in it may be at most {} MiB. \
+         It may hold at most {} files, and a file's path may be at most {} bytes long. \
+         Co-op lobby sync sends redistributable mods up to {} MiB.",
+        vfs::kjkm::MAX_ARCHIVE_BYTES as u64 / MIB,
+        vfs::kjkm::MAX_TOTAL_UNCOMPRESSED / MIB,
+        vfs::kjkm::MAX_ENTRY_UNCOMPRESSED as u64 / MIB,
+        vfs::kjkm::MAX_ENTRIES,
+        vfs::kjkm::MAX_PATH_BYTES,
+        net::mod_sync::MAX_SYNC_ARCHIVE_BYTES / MIB,
+    )
+}
+
+/// Advisory co-op sync warnings for a packed redistributable mod:
+/// 1. Each entry denied by the co-op sync filename filter (`.rim`, `.erf`,
+///    `.mod`, `dialog.tlk`, etc.).
+/// 2. When a sim-affecting redistributable archive exceeds the 64 MiB co-op
+///    sync limit, suggesting moving `bakes/` into a separate client-only mod.
+pub fn pack_sync_warnings(
+    manifest: &record::ModManifest,
+    archive: &KjkmArchive,
+    archive_bytes: u64,
+    affects_sim: bool,
+) -> Vec<String> {
+    if !manifest.redistributable {
+        return Vec::new();
+    }
+    let mut warnings: Vec<String> = archive
+        .entries()
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .filter(|path| net::mod_sync::is_denied_sync_filename(path))
+        .map(|path| {
+            format!(
+                "{path} is not sent to players who join a game. The mod is marked \
+                 redistributable, but co-op mod sync refuses commercial game archive, save, and executable files."
+            )
+        })
+        .collect();
+
+    if affects_sim && archive_bytes > net::mod_sync::MAX_SYNC_ARCHIVE_BYTES {
+        const MIB_F64: f64 = (1024 * 1024) as f64;
+        // Round up to 0.1 MiB so an archive slightly above 64 MiB never prints "64.0 MiB".
+        let archive_mib = ((archive_bytes as f64 / MIB_F64) * 10.0).ceil() / 10.0;
+        let bake_bytes: u64 = archive
+            .entries()
+            .iter()
+            .filter(|entry| entry.path.starts_with("bakes/"))
+            .map(|entry| u64::from(entry.compressed_len))
+            .fold(0u64, u64::saturating_add);
+        if bake_bytes > 0 {
+            let bake_mib = bake_bytes as f64 / MIB_F64;
+            warnings.push(format!(
+                "This packed mod is {archive_mib:.1} MiB (including {bake_mib:.1} MiB of lightmap bakes), \
+                 which is larger than the 64 MiB co-op sync limit, so hosts cannot send it to joining players. \
+                 Move the bakes into a separate client-only mod so co-op players can sync the main mod."
+            ));
+        } else {
+            warnings.push(format!(
+                "This packed mod is {archive_mib:.1} MiB, which is larger than the 64 MiB co-op sync limit, \
+                 so hosts cannot send it to joining players. Move any lighting bakes or large visual assets into \
+                 a separate client-only mod so co-op players can sync the main mod."
+            ));
+        }
+    }
+
+    warnings
 }
 
 /// Signs an existing `.kjkmod` archive with an Ed25519 secret key (`kjk mod sign`).
@@ -329,6 +518,32 @@ pub fn exec_verify(
                 "Archive payload is corrupted; re-pack or re-download.",
             );
         }
+    }
+    let foreign: Vec<&str> = archive
+        .entries()
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .filter(|path| vfs::not_part_of_mod(path))
+        .collect();
+    if !foreign.is_empty() {
+        return diag_error(
+            format,
+            "KJK-P001",
+            format!(
+                "the archive has {} file(s) that are not part of a mod, such as {}",
+                foreign.len(),
+                foreign[0]
+            ),
+            "Re-pack the mod with `kjk mod pack`, which leaves out system files, .git/, .claude/, .kjk-studio/, a top-level target/ folder and *.ndb files.",
+        );
+    }
+    if let Err(err) = record::check_level_files(&manifest, &source) {
+        return diag_error(
+            format,
+            "KJK-M001",
+            err,
+            "Archive contains invalid level files or missing capabilities.",
+        );
     }
     let ring = match trust_ring_path {
         Some(p) => match TrustRing::from_file(p) {

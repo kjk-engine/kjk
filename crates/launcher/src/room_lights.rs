@@ -50,7 +50,7 @@ use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
 use crate::light_probes::{Level, Surface};
-use crate::modules::{ResolverSource, module_names};
+use crate::modules::ResolverSource;
 use crate::room_light_fit::read_rgb;
 use crate::viewer;
 use kjk_game::fitted_lights::{LAMP_TEXTURE, LampTexture, longest, parts};
@@ -318,7 +318,7 @@ pub(crate) struct LightmapFacts {
 pub(crate) fn survey_game(game: Game, install: &vfs::Install) -> Result<GameSurvey, String> {
     let index = DirIndex::of_install(install).map_err(|error| error.to_string())?;
     let base = Resolver::base(game, &index, TextureQuality::High).map_err(|e| e.to_string())?;
-    let names = module_names(&index);
+    let names = base.all_modules();
     let taken = AtomicUsize::new(0);
     let results = Mutex::new(Vec::new());
     let threads = std::thread::available_parallelism()
@@ -482,6 +482,10 @@ impl<'r> Reader<'r> {
                         .collect()
                 }),
         }
+    }
+
+    pub(crate) fn module(&self) -> &str {
+        &self.module
     }
 
     pub(crate) fn model(&mut self, name: &str) -> Option<Rc<Loaded>> {

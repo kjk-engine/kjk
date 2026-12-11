@@ -113,15 +113,22 @@ jobs:
       - name: DLSS SDK
         uses: ./.github/actions/dlss-sdk
 
-      # The save editor's window (`save_editor`, eframe) is linted in
-      # editor.yml alone, so the engine's runs never build it.
+      # The save editor's window (`save_editor`, eframe) and kjk Studio
+      # (`studio`, bevy_egui + resvg) are linted in editor.yml and studio.yml
+      # alone, so the engine's runs never build them.
       - name: clippy
-        run: cargo clippy --workspace --exclude save_editor --all-targets --all-features -- -D warnings
+        run: cargo clippy --workspace --exclude save_editor --exclude studio --all-targets --all-features -- -D warnings
 
       # The game without the verbs that check and measure and the layers'
       # probes (the `probes` feature, on by default).
       - name: clippy (no probes)
         run: cargo clippy -p launcher --all-targets --no-default-features -- -D warnings
+
+      # The kjk of kjk Studio's package: the game with WASM mods
+      # (`wasm-mods`), FSR (`fsr`) and the four verbs that kjk Studio runs
+      # (`editor_tools`).
+      - name: clippy (SDK package's kjk)
+        run: cargo clippy -p launcher --all-targets --no-default-features --features wasm-mods,editor_tools,fsr -- -D warnings
 
   # kjk itself (the launcher, which links Bevy), so a change that only
   # breaks the link or the binary is caught; it starts and prints its help.

@@ -79,7 +79,7 @@ const CHECKS: &str = "lighting-check-v4";
 
 /// The files of a bake's set that the game loads, and so the files a
 /// download holds: the lightmaps (PNG / KLM / `.dir.png`), `fill.txt`, `floor.txt`,
-/// `unlit.txt`, `stored.txt`, `placeables.txt`, `probes-hybrid.bin` and
+/// `unlit.txt`, `stored.txt`, `placeables.txt`, `props.txt`, `probes-hybrid.bin` and
 /// `fingerprint.txt`. Legacy `probes.txt` / `probes-sun.txt` remain read only
 /// by trial switches, and `detail-bake.txt` is the bake's log.
 pub fn shipped(file: &str) -> bool {
@@ -92,6 +92,7 @@ pub fn shipped(file: &str) -> bool {
                 | "floor.txt"
                 | "unlit.txt"
                 | "placeables.txt"
+                | crate::project_props::BAKED_PROPS
                 | crate::light_probes::HYBRID_FILE
                 | crate::light_probes::HYBRID_BIN_FILE
                 | crate::stored_fill::STORED_FILE
@@ -1561,6 +1562,8 @@ impl Choice {
 }
 
 /// This run's `Choice`, read from the saved settings when first asked.
+/// `KJK_LIGHTING` (`rolloff::forced`) chooses in place of the options, for
+/// the whole run.
 static CHOICE: Mutex<Option<Choice>> = Mutex::new(None);
 
 /// Runs `change` on this run's `Choice` and returns what it returns.
@@ -1570,7 +1573,11 @@ fn with_choice<T>(change: impl FnOnce(&mut Choice) -> T) -> T {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let choice = choice.get_or_insert_with(|| {
         let stored = crate::settings::stored();
-        let picked = stored.get("display.lighting").map(String::as_str) == Some(SETTING_VALUE);
+        let lighting = match crate::rolloff::forced() {
+            Some(forced) => Some(forced),
+            None => stored.get("display.lighting").map(String::as_str),
+        };
+        let picked = lighting == Some(SETTING_VALUE);
         let wanted = picked && !installed_games().is_empty();
         Choice {
             wanted,
@@ -1597,8 +1604,11 @@ pub fn next_area() -> bool {
 }
 
 /// Notes that the player set the options' Lighting, to Enhanced Lightmaps
-/// when `picked`, while an area is drawn when `area_drawn`.
+/// when `picked`, while an area is drawn when `area_drawn`. Under
+/// `KJK_LIGHTING` (`rolloff::forced`) the variable still chooses, so the
+/// options' change shows in the next run without it.
 pub fn note_picked(picked: bool, area_drawn: bool) {
+    let picked = crate::rolloff::forced().map_or(picked, |forced| forced == SETTING_VALUE);
     let installed = !installed_games().is_empty();
     with_choice(|choice| *choice = choice.picked(picked, installed, area_drawn));
 }

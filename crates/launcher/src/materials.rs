@@ -13,7 +13,7 @@ use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
 use crate::material::{self, Surface};
-use crate::modules::{ResolverSource, module_names};
+use crate::modules::ResolverSource;
 use crate::viewer;
 
 /// What one texture name resolved to: facts, cube map, flip-book frames.
@@ -65,7 +65,7 @@ pub fn run(discovery: &Discovery, game: &str) -> ExitCode {
     };
     let mut tally = Tally::default();
     let mut refused = Vec::new();
-    let names = module_names(&index);
+    let names = base.all_modules();
     for name in &names {
         let resolver = match base.with_module(&index, name) {
             Ok(resolver) => resolver,

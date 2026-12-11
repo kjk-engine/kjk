@@ -358,11 +358,22 @@ pub fn read(
     models: &BTreeMap<u32, &str>,
     fill: &mut AddFill<'_>,
 ) -> BTreeMap<u32, BakedPlaceable> {
-    let mut found: BTreeMap<u32, BakedPlaceable> = BTreeMap::new();
     let path = folder.join(FILE);
     let Ok(text) = std::fs::read_to_string(&path) else {
-        return found;
+        return BTreeMap::new();
     };
+    read_text(&text, &path.display().to_string(), area, models, fill)
+}
+
+/// Parses `FILE` text from any bake source (folder or archive) for `area`.
+pub fn read_text(
+    text: &str,
+    source_label: &str,
+    area: &str,
+    models: &BTreeMap<u32, &str>,
+    fill: &mut AddFill<'_>,
+) -> BTreeMap<u32, BakedPlaceable> {
+    let mut found: BTreeMap<u32, BakedPlaceable> = BTreeMap::new();
     let mut lines = text
         .lines()
         .filter(|line| !line.starts_with('#'))
@@ -388,8 +399,7 @@ pub fn read(
     }
     if format != Some(crate::bake_fingerprint::FORMAT) {
         bevy::log::warn!(
-            "{} is of an older bake (format {}, where the game reads format {}), so the placeables take their light from the light probes",
-            path.display(),
+            "{source_label} is of an older bake (format {}, where the game reads format {}), so the placeables take their light from the light probes",
             format.map_or("none".to_string(), |format| format.to_string()),
             crate::bake_fingerprint::FORMAT
         );
