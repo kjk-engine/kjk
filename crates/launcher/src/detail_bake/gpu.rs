@@ -1560,7 +1560,14 @@ pub(super) fn bake_lights(
                 / texels.len() as f32
         };
         let factor = B_MEAN / mean(&|i| stored_level(unshadowed[i])).max(1e-6);
-        let stated = read_levels(options.levels.as_deref())?;
+        let mut stated = read_levels(options.levels.as_deref())?;
+        // The levels of the area's remaster light file come before the
+        // file's (`fitted_lights::remaster_levels`).
+        let remastered = kjk_game::fitted_lights::remaster_levels(&area.resref);
+        if !remastered.is_empty() {
+            outln!("{}: {} room levels from the remaster light file", area.resref, remastered.len());
+        }
+        stated.extend(remastered);
         let room_of = |texels: &[usize]| texels.first().map(|&i| room_name(&maps[points[i].map]));
         let b_most = options.most.unwrap_or(B_MOST);
         let b_target = |texels: &[usize]| {

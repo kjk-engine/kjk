@@ -272,7 +272,7 @@ fn gather_volumetric_lights(
     for light in &fitted.0 {
         let pos = light.position_radius.truncate();
         let radius = light.position_radius.w;
-        let lin_col = light.colour;
+        let lin_col = light.colour * light.air;
         push_candidate(&mut candidates, pos, radius, lin_col, light.aim);
     }
 

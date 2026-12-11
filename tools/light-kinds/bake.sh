@@ -13,20 +13,30 @@
 # level of the room the file holds. Its `scale` multiplies every level of
 # the file, so an approved file can be made darker and stay as it was. The result is bake/<label>
 # in the area's folder, and levels-<label>.txt there holds the levels used.
+# Under KJK_REMASTER, a module whose <KJK_REMASTER>/lights/<module>.toml
+# states its rooms' levels bakes once, held to them, and that file's lights.
 # A module with a sun in data/lights/bake.toml is baked with it.
 # Its `even`, `fill`, `least`, `most` and `floor` there become detail-bake's flags.
 # The bake has the placeables block rays and lights them at their vertices,
 # as the shipped bakes are made. canon/canon.sh bakes every module of a game
 # for the lighting download, with the same flags.
-[ $# -ge 2 ] && [ $# -le 4 ] || { sed -n '2,21p' "$0"; exit 2; }
+[ $# -ge 2 ] && [ $# -le 4 ] || { sed -n '2,23p' "$0"; exit 2; }
 module=$1 game=$2 label=${3:-$(date +%m%d-%H%M)} folder=${4:-bake-$1}
 . "$(dirname "$0")/bake-env.sh" "$folder"
-set -- $(python -I - "$ROOT/data/lights/bake.toml" "$module" <<'PY'
-import sys, tomllib
-path, module = sys.argv[1], sys.argv[2]
+# Under KJK_REMASTER, a module whose remaster light file
+# (<KJK_REMASTER>/lights/<module>.toml) states its rooms' levels is held to
+# them. The game and detail-bake read that file themselves, and its `of`
+# says which level of a room it holds.
+remastered=${KJK_REMASTER:+$KJK_REMASTER/lights/$module.toml}
+set -- $(python -I - "$ROOT/data/lights/bake.toml" "$module" "$remastered" <<'PY'
+import os, sys, tomllib
+path, module, remastered = sys.argv[1], sys.argv[2], sys.argv[3]
 data = tomllib.load(open(path, 'rb'))
 entry = data.get('modules', {}).get(module, data['default'])
-if 'levels' in entry:
+own = tomllib.load(open(remastered, 'rb')) if remastered and os.path.isfile(remastered) else {}
+if own.get('level'):
+    print('remaster', remastered, own.get('of', 'original'))
+elif 'levels' in entry:
     print('levels', entry['levels'], entry.get('of', 'original'), entry.get('scale', 1.0))
 else:
     print('share', entry['share'], entry.get('ceiling', 'none'), entry.get('of', 'original'))
@@ -77,6 +87,10 @@ for line in open(sys.argv[1]):
     else:
         print(parts[0], f'{float(parts[1]) * float(sys.argv[2]):.4f}')
 PY
+    "$BIN/rebake-held.sh" "$folder" "$module" "$game" "levels-$label.txt" "$label" "$3" ;;
+  remaster)
+    echo "$module is held to the levels of $2"
+    echo "# The levels are in $2, which detail-bake reads." > "$HERE/levels-$label.txt"
     "$BIN/rebake-held.sh" "$folder" "$module" "$game" "levels-$label.txt" "$label" "$3" ;;
   share)
     echo "$module aims at $2 of each room's $4 level, ceiling $3"
