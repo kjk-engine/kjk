@@ -1098,6 +1098,7 @@ fn handle_classic_hud_view_event(
     (input_id, arg): (&str, i32),
     hud_mod: Option<&str>,
     hud_model: Option<&mut crate::kotor_hud_model::KotorHudModel>,
+    acted: Option<&mut crate::target_view::Acted>,
     bus: &mut ui::bus::UiDataBus,
     presented: Option<&crate::sim_host::PresentedSnapshot>,
     own_seat: Option<&crate::sim_host::OwnSeat>,
@@ -1112,6 +1113,26 @@ fn handle_classic_hud_view_event(
         .zip(own_seat)
         .and_then(|(p, seat)| p.0.current().standing(seat.0))
         .map_or(mod_abi::NO_ID, |e| e.id.0);
+
+    // Clicking a non-combat engine choice column (e.g. Security or Lock Mine)
+    // on a bashable door/placeable dispatches directly to `target_view::Acted`.
+    if kind == ui::bus::UiEventKind::Click
+        && input_id == "rtwp_target_slot"
+        && let Ok(col) = usize::try_from(arg)
+        && let Some(menu_idx) = model.selected_engine_choice(col)
+    {
+        if col < 3 {
+            model.selected_target_col = col;
+        }
+        if let Some(acted) = acted {
+            acted.0 = true;
+            acted.1 = Some(menu_idx);
+        }
+        if let Some(mod_id) = hud_mod {
+            model.publish_to_bus(bus, mod_id);
+        }
+        return true;
+    }
 
     let send = |name: &str, payload: Vec<u8>| {
         // `menu_used` exists only to trigger the optional "Auto-Pause: Menu Used"
@@ -1555,6 +1576,7 @@ fn step(
                         (&input_id, arg),
                         hud_mod.as_deref(),
                         hud_model.as_deref_mut(),
+                        acted.as_deref_mut(),
                         &mut ui.vm.bus,
                         presented.as_deref(),
                         own_seat.as_deref(),

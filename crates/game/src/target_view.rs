@@ -2665,6 +2665,8 @@ fn target(
     let cycle = (choices.len() > 1 && !kotor_controls)
         .then(|| crate::pad::cycle_badges(actions.as_deref(), pad_map.as_deref()))
         .flatten();
+    let bashable_object =
+        kind != ObjectKind::Creature && (hostile || choices.contains(&Choice::Bash));
     let actions = if kotor_hud && hostile && kind == ObjectKind::Creature {
         let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
         let sheet = sheet_of(snapshot, level, me);
@@ -2675,6 +2677,89 @@ fn target(
             me,
             sheet,
             target_id,
+        );
+        if let Some(hud_mod) = ui.vm.bus.hud_mod() {
+            hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
+        }
+        built
+    } else if kotor_hud && bashable_object {
+        let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
+        let sheet = sheet_of(snapshot, level, me);
+        let (primary_label, extra_cols) = {
+            let assets = ui.assets.as_ref();
+            let say = |strref: u32| {
+                assets
+                    .and_then(|assets| assets.text(Source::Campaign, strref))
+                    .unwrap_or(Vec::new())
+            };
+            let party = Fill::party(snapshot);
+            let item_name = |strref: u32| said(&say(strref), party);
+            let spike_name = spike.as_ref().and_then(|(_, template)| {
+                let name = snapshot.goods.facts(catalog?, template)?.name;
+                (name != u32::MAX).then(|| item_name(name))
+            });
+            let primary_label = if hostile {
+                let text = say(375);
+                if text.is_empty() {
+                    b"Attack".to_vec()
+                } else {
+                    text
+                }
+            } else {
+                let text = say(lines::BASH);
+                if text.is_empty() {
+                    b"Bash".to_vec()
+                } else {
+                    text
+                }
+            };
+            let mut unlock_col = Vec::new();
+            let mut mine_col = Vec::new();
+            for (menu_idx, &at) in menu.iter().enumerate() {
+                let choice = choices[at];
+                match choice {
+                    Choice::Unlock { spike: has_spike } => {
+                        let mut label = say(lines::SECURITY);
+                        if let (Some(_), Some(spike)) = (has_spike, &spike_name) {
+                            label.extend_from_slice(b": ");
+                            label.extend_from_slice(spike);
+                        }
+                        unlock_col.push(crate::kotor_hud_model::HudTargetEntry {
+                            icon: icon(choice, kind).into(),
+                            label,
+                            action: crate::kotor_hud_model::HudTargetAction::EngineChoice(menu_idx),
+                            count: None,
+                        });
+                    }
+                    Choice::Mine { kit } => {
+                        let label = match kit {
+                            None => say(lines::SET_MINE),
+                            Some(kit) => {
+                                kit_label(&kits, kit, look(choice), &item_name, &say(lines::LOCK))
+                            }
+                        };
+                        mine_col.push(crate::kotor_hud_model::HudTargetEntry {
+                            icon: look(choice).map_or_else(
+                                || icon(choice, kind).into(),
+                                |(_, icon, _)| icon.clone(),
+                            ),
+                            label,
+                            action: crate::kotor_hud_model::HudTargetAction::EngineChoice(menu_idx),
+                            count: None,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            (primary_label, [unlock_col, mine_col])
+        };
+        let built = hud_model.rebuild_object_target_cols(
+            ui.assets.as_mut(),
+            sheet,
+            target_id,
+            primary_label,
+            extra_cols,
+            hostile,
         );
         if let Some(hud_mod) = ui.vm.bus.hud_mod() {
             hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);

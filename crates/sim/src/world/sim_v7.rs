@@ -351,6 +351,70 @@ impl ActorSnap {
     }
 }
 
+/// Deterministic snapshot of one non-fighting door or placeable entity for
+/// ABI v7 `"kjk_sim"` queries (RTwP Bash / Attack on locked doors and hostile
+/// placeables). Never included in `list_active_combatants`.
+struct ObjectTargetSnap {
+    id: SimId,
+    entity_index: u32,
+    pos_m: [f32; 3],
+    facts: Arc<ObjectData>,
+    attackable: bool,
+    alive: bool,
+    hp: i32,
+    max_hp: i32,
+    faction: u8,
+}
+
+impl ObjectTargetSnap {
+    fn from_world(world: &mut World) -> BTreeMap<u32, ObjectTargetSnap> {
+        let level = world.resource::<Static>().0.clone();
+        let mut q = world.query_filtered::<(&Id, &Object), Without<Fighting>>();
+        let scripts_state = &world.resource::<super::scripts::Scripts>().state;
+        let regard = super::objects::Regard::of(&level, scripts_state);
+        let mut map = BTreeMap::new();
+        for (id, object) in q.iter(world) {
+            let Some(facts) = object.facts.clone() else {
+                continue;
+            };
+            if !matches!(
+                facts.kind,
+                crate::module::ObjectKind::Door | crate::module::ObjectKind::Placeable
+            ) {
+                continue;
+            }
+            let bashable = object.state.bashable(&facts)
+                && (facts.kind != crate::module::ObjectKind::Door || object.state.state == 0);
+            let attackable = regard.attacks(id.0, &facts, &object.state);
+            let alive = !object.state.broken(&facts) && (bashable || attackable);
+            let (hp, max_hp) = object
+                .state
+                .hit_points(&facts)
+                .map_or((0, 0), |(now, most)| (now * 100, most * 100));
+            let faction = scripts_state
+                .factions
+                .get(&id.0.0)
+                .copied()
+                .unwrap_or(facts.faction);
+            map.insert(
+                id.0.0,
+                ObjectTargetSnap {
+                    id: id.0,
+                    entity_index: object.index,
+                    pos_m: facts.position,
+                    facts,
+                    attackable,
+                    alive,
+                    hp,
+                    max_hp,
+                    faction,
+                },
+            );
+        }
+        map
+    }
+}
+
 pub(super) fn collect_door_states(world: &mut World) -> Option<Vec<u8>> {
     let level = world.resource::<Static>().0.clone();
     let mut q = world.query::<&Object>();
@@ -364,6 +428,7 @@ pub(crate) struct WorldSimV7Host<'a> {
     paused: bool,
     game: Game,
     actors: &'a BTreeMap<u32, ActorSnap>,
+    objects: &'a BTreeMap<u32, ObjectTargetSnap>,
     door_states: Option<&'a [u8]>,
     level: &'a super::Level,
     book: &'a rules::RuleBook,
@@ -388,6 +453,7 @@ impl<'a> WorldSimV7Host<'a> {
         now: u64,
         paused: bool,
         actors: &'a BTreeMap<u32, ActorSnap>,
+        objects: &'a BTreeMap<u32, ObjectTargetSnap>,
         door_states: Option<&'a [u8]>,
         level: &'a super::Level,
         book: &'a rules::RuleBook,
@@ -403,6 +469,7 @@ impl<'a> WorldSimV7Host<'a> {
             paused,
             game: level.game(),
             actors,
+            objects,
             door_states,
             level,
             book,
@@ -664,7 +731,37 @@ impl SimV7Host for WorldSimV7Host<'_> {
     }
 
     fn read_actor_summary(&self, entity_id: u32) -> Option<SimActorSummary> {
-        let snap = self.actors.get(&entity_id)?;
+        let Some(snap) = self.actors.get(&entity_id) else {
+            let obj = self.objects.get(&entity_id)?;
+            let mut af = actor_flags::OBJECT_TARGET;
+            if obj.alive {
+                af |= actor_flags::ALIVE;
+            } else {
+                af |= actor_flags::DEAD;
+            }
+            if obj.attackable {
+                af |= actor_flags::HOSTILE_TO_PARTY;
+            }
+            if obj.facts.toughness.plot {
+                af |= actor_flags::PLOT;
+            }
+            if obj.facts.toughness.min_one_hp {
+                af |= actor_flags::MIN_ONE_HP;
+            }
+            return Some(SimActorSummary {
+                pos_m: obj.pos_m,
+                personal_space_m: 0.75,
+                entity_id: obj.id.0,
+                target_id: NO_ID,
+                hp: obj.hp,
+                max_hp: obj.max_hp,
+                actor_flags: af,
+                faction: obj.faction,
+                life: if obj.alive { 0 } else { 1 },
+                driver_seat: u8::MAX,
+                ..SimActorSummary::default()
+            });
+        };
         let f = &snap.fighter;
         let sheet = &snap.effective;
         let mut af = 0u32;
@@ -787,7 +884,21 @@ impl SimV7Host for WorldSimV7Host<'_> {
     }
 
     fn read_combat_sheet(&self, entity_id: u32) -> Option<CombatSheetView> {
-        let snap = self.actors.get(&entity_id)?;
+        let Some(snap) = self.actors.get(&entity_id) else {
+            let _obj = self.objects.get(&entity_id)?;
+            return Some(CombatSheetView {
+                classes: [u8::MAX; 3],
+                level_total: 1,
+                size: CREATURE_SIZE_MEDIUM,
+                armor_dex_cap: u8::MAX,
+                sheet_flags: if self.game == Game::Tsl {
+                    sheet_flags::TSL
+                } else {
+                    0
+                },
+                ..CombatSheetView::default()
+            });
+        };
         let f = &snap.fighter;
         let sheet = &snap.effective;
         let worn = &snap.worn;
@@ -1213,26 +1324,51 @@ impl SimV7Host for WorldSimV7Host<'_> {
 
     fn check_relation(&self, a: u32, b: u32) -> Option<i32> {
         let sa = self.actors.get(&a)?;
-        let sb = self.actors.get(&b)?;
-        let code = match self.relation_between(sa, sb) {
-            Relation::Itself => relation::ITSELF,
-            Relation::Party => relation::PARTY,
-            Relation::Hostile => relation::HOSTILE,
-            Relation::Outsider { .. } => relation::OUTSIDER,
-        };
-        Some(code)
+        if let Some(sb) = self.actors.get(&b) {
+            let code = match self.relation_between(sa, sb) {
+                Relation::Itself => relation::ITSELF,
+                Relation::Party => relation::PARTY,
+                Relation::Hostile => relation::HOSTILE,
+                Relation::Outsider { .. } => relation::OUTSIDER,
+            };
+            return Some(code);
+        }
+        let obj = self.objects.get(&b)?;
+        Some(if obj.attackable {
+            relation::HOSTILE
+        } else {
+            relation::OUTSIDER
+        })
     }
 
     fn has_los(&self, a: u32, b: u32) -> Option<bool> {
         let sa = self.actors.get(&a)?;
-        let sb = self.actors.get(&b)?;
-        if sa.id == sb.id {
+        if let Some(sb) = self.actors.get(&b) {
+            if sa.id == sb.id {
+                return Some(true);
+            }
+            return Some(
+                self.level
+                    .sees(self.door_states, sa.eye_units, sb.chest_units),
+            );
+        }
+        let obj = self.objects.get(&b)?;
+        let from_m = math::scale(sa.eye_units, UNIT);
+        let sees_pt = |pt: [f32; 3]| {
+            let tr = self.level.line(self.door_states, from_m, pt);
+            (tr.fraction >= 1.0 && !tr.start_solid)
+                || (!tr.start_solid && tr.entity == Some(obj.entity_index))
+        };
+        let center_m = [obj.pos_m[0], obj.pos_m[1], obj.pos_m[2] + 1.0];
+        if sees_pt(center_m) {
             return Some(true);
         }
-        Some(
-            self.level
-                .sees(self.door_states, sa.eye_units, sb.chest_units),
-        )
+        if let Some(use_pt) = obj.facts.nearest_use_point(sa.pos_m)
+            && sees_pt([use_pt[0], use_pt[1], use_pt[2] + 1.0])
+        {
+            return Some(true);
+        }
+        Some(false)
     }
 
     fn has_seen(&self, observer: u32, other: u32) -> Option<bool> {
@@ -1249,8 +1385,16 @@ impl SimV7Host for WorldSimV7Host<'_> {
 
     fn distance_m(&self, a: u32, b: u32) -> Option<f32> {
         let sa = self.actors.get(&a)?;
-        let sb = self.actors.get(&b)?;
-        Some(math::length(math::sub(sb.pos_m, sa.pos_m)))
+        if let Some(sb) = self.actors.get(&b) {
+            return Some(math::length(math::sub(sb.pos_m, sa.pos_m)));
+        }
+        let obj = self.objects.get(&b)?;
+        let d_center = math::length(math::sub(obj.pos_m, sa.pos_m));
+        let d_use = obj
+            .facts
+            .nearest_use_point(sa.pos_m)
+            .map_or(d_center, |pt| math::length(math::sub(pt, sa.pos_m)));
+        Some(d_center.min(d_use))
     }
 
     fn query_round_anim(
@@ -1262,14 +1406,24 @@ impl SimV7Host for WorldSimV7Host<'_> {
         variant_seed: u8,
     ) -> Option<RoundAnimResult> {
         let sa = self.actors.get(&attacker)?;
-        let sb = self.actors.get(&target).unwrap_or(sa);
+        let is_object_target =
+            !self.actors.contains_key(&target) && self.objects.contains_key(&target);
+        let dummy_sheet = Sheet::commoner();
         let side_a = RoundSide {
             sheet: &sa.effective,
             creature: sa.creature_model,
         };
-        let side_b = RoundSide {
-            sheet: &sb.effective,
-            creature: sb.creature_model,
+        let side_b = if is_object_target {
+            RoundSide {
+                sheet: &dummy_sheet,
+                creature: true,
+            }
+        } else {
+            let sb = self.actors.get(&target).unwrap_or(sa);
+            RoundSide {
+                sheet: &sb.effective,
+                creature: sb.creature_model,
+            }
         };
         let round = rounds::round(side_a, side_b);
         let round_kind = match round {
@@ -1288,7 +1442,7 @@ impl SimV7Host for WorldSimV7Host<'_> {
                 let swing = table
                     .swing((side_a, side_b), feat, |n| (variant_seed % n.max(1)) + 1)
                     .unwrap_or(rounds::NONE);
-                let ans = if swing != rounds::NONE {
+                let ans = if swing != rounds::NONE && !is_object_target {
                     table
                         .answer(swing, answer_kind, side_b)
                         .unwrap_or(rounds::NONE)
@@ -1850,14 +2004,22 @@ fn exec_deal_combat_blow(
     let Some(att_f) = world.get::<Fighting>(att_ent) else {
         return;
     };
-    let Some(tgt_f) = world.get::<Fighting>(tgt_ent) else {
-        return;
-    };
-    if !att_f.0.alive() || !tgt_f.0.alive() {
+    if !att_f.0.alive() {
         return;
     }
-    ready_weapon_for_combat(world, att_ent);
-    ready_weapon_for_combat(world, tgt_ent);
+    let is_object_target = if let Some(tgt_f) = world.get::<Fighting>(tgt_ent) {
+        if !tgt_f.0.alive() {
+            return;
+        }
+        ready_weapon_for_combat(world, att_ent);
+        ready_weapon_for_combat(world, tgt_ent);
+        false
+    } else if world.get::<Object>(tgt_ent).is_some() {
+        ready_weapon_for_combat(world, att_ent);
+        true
+    } else {
+        return;
+    };
     let outcome = match c.outcome {
         1 => Outcome::Hit,
         2 => Outcome::Critical,
@@ -1894,6 +2056,10 @@ fn exec_deal_combat_blow(
             let _ = math::normalize(&mut d);
             d
         });
+    // For doors and placeables, leave `mitigated = false` so `world::objects`
+    // applies object hardness, lightsaber / Door Sabering bypass, and TSL
+    // Door Cutting (plasma torch) in one canonical place.
+    let mitigated = !is_object_target && (c.flags & blow_flags::MITIGATED != 0);
     let pre = PreResolved {
         damage,
         damage_type,
@@ -1903,7 +2069,7 @@ fn exec_deal_combat_blow(
         triggers_shields: c.flags & blow_flags::TRIGGERS_SHIELDS != 0,
         stages_death: c.flags & blow_flags::STAGES_DEATH != 0,
         scales_difficulty: c.flags & blow_flags::SCALES_DIFFICULTY != 0,
-        mitigated: c.flags & blow_flags::MITIGATED != 0,
+        mitigated,
         shield_drain: if landed { c.shield_drain } else { 0 },
         first_attack: c.flags & blow_flags::FIRST_ATTACK != 0,
         off_hand: c.flags & blow_flags::OFF_HAND != 0,
@@ -1931,7 +2097,15 @@ fn exec_play_combat_exchange(
     let tgt_ent = (c.target != NO_ID)
         .then(|| actors.get(&c.target).copied())
         .flatten();
-    let tgt_pos = tgt_ent.and_then(|e| world.get::<Player>(e).map(|p| p.0.origin));
+    let tgt_is_fighting = tgt_ent.is_some_and(|e| world.get::<Fighting>(e).is_some());
+    let tgt_pos = tgt_ent.and_then(|e| {
+        world.get::<Player>(e).map(|p| p.0.origin).or_else(|| {
+            world
+                .get::<Object>(e)
+                .and_then(|o| o.facts.as_deref())
+                .map(|f| math::scale(f.position, 1.0 / UNIT))
+        })
+    });
     if let (Some(a), Some(b)) = (att_pos, tgt_pos) {
         let dx = b[0] - a[0];
         let dy = b[1] - a[1];
@@ -1959,12 +2133,15 @@ fn exec_play_combat_exchange(
         });
     }
     ready_weapon_for_combat(world, att_ent);
-    if let Some(tgt_ent) = tgt_ent {
+    if let Some(tgt_ent) = tgt_ent
+        && tgt_is_fighting
+    {
         ready_weapon_for_combat(world, tgt_ent);
     }
     // A defender that walks or runs shows no guard or hurt clip, as in
     // KOTOR (`ground_nav::walks_or_runs`). The blow's damage is unchanged.
     if let Some(tgt_ent) = tgt_ent
+        && tgt_is_fighting
         && c.answer_row < blows::ROWS
         && !super::ground_nav::walks_or_runs(world, tgt_ent)
         && let Some(mut fighting) = world.entity_mut(tgt_ent).get_mut::<Fighting>()
@@ -2009,9 +2186,11 @@ fn exec_play_combat_exchange(
     let tick = world.resource::<Clock>().tick;
     let book = Arc::clone(&world.resource::<RuleBookRes>().0);
     let attacker_grip = super::ground_nav::grip_of_entity(world, att_ent, now, &book);
-    let defender_grip = tgt_ent.map_or(super::ground_nav::WeaponGripStyle::Unarmed, |e| {
-        super::ground_nav::grip_of_entity(world, e, now, &book)
-    });
+    let defender_grip = match tgt_ent {
+        Some(e) if tgt_is_fighting => super::ground_nav::grip_of_entity(world, e, now, &book),
+        Some(_) => super::ground_nav::WeaponGripStyle::Creature,
+        None => super::ground_nav::WeaponGripStyle::Unarmed,
+    };
     let kind = super::ground_nav::classify_exchange_kind(
         &c,
         attacker_grip,
@@ -2705,11 +2884,23 @@ fn exec_set_nav_goal(
     {
         return;
     }
+    let mut is_door_object = false;
+    let mut is_object_target = false;
     let point = if c.flags & nav_flags::USE_TARGET_ENTITY != 0 && c.target != NO_ID {
-        if let Some(&tgt_ent) = actors.get(&c.target)
-            && let Some(p) = world.get::<Player>(tgt_ent)
-        {
-            p.0.origin
+        if let Some(&tgt_ent) = actors.get(&c.target) {
+            if let Some(p) = world.get::<Player>(tgt_ent) {
+                p.0.origin
+            } else if let Some(facts) = world.get::<Object>(tgt_ent).and_then(|o| o.facts.clone()) {
+                is_object_target = true;
+                is_door_object = facts.kind == crate::module::ObjectKind::Door;
+                let att_pos_m = world
+                    .get::<Player>(actor_ent)
+                    .map_or([0.0; 3], |p| math::scale(p.0.origin, UNIT));
+                let goal_m = facts.nearest_use_point(att_pos_m).unwrap_or(facts.position);
+                math::scale(goal_m, 1.0 / UNIT)
+            } else {
+                return;
+            }
         } else {
             return;
         }
@@ -2719,16 +2910,22 @@ fn exec_set_nav_goal(
         }
         math::scale(c.point_m, 1.0 / UNIT)
     };
-    let range_m = if c.range_m.is_finite() {
+    let mut range_m = if c.range_m.is_finite() {
         c.range_m.clamp(0.1, 100.0)
     } else {
         1.5
     };
+    // For melee approaches to a door's walkable action point, stop near the
+    // action point rather than a full melee reach away from it.
+    if is_door_object && range_m <= 2.5 {
+        range_m = range_m.min(0.8);
+    }
     let range = range_m / UNIT;
     let run = c.flags & nav_flags::RUN != 0;
-    let target = (c.flags & nav_flags::USE_TARGET_ENTITY != 0 && c.target != NO_ID)
-        .then_some(SimId(c.target));
-    let face_target = c.flags & nav_flags::FACE_TARGET != 0;
+    let target =
+        (c.flags & nav_flags::USE_TARGET_ENTITY != 0 && c.target != NO_ID && !is_object_target)
+            .then_some(SimId(c.target));
+    let face_target = c.flags & nav_flags::FACE_TARGET != 0 || is_object_target;
     let owner_mod = mod_index.min(u32::from(u16::MAX)) as u16;
     world.resource_mut::<ModFacingGoals>().0.remove(&c.actor);
     world.resource_mut::<ModNavGoals>().0.insert(
@@ -3438,6 +3635,7 @@ pub(crate) fn dispatch_mode_changes(
         return;
     }
     let actors = ActorSnap::from_world(world, now);
+    let objects = ObjectTargetSnap::from_world(world);
     let door_states = collect_door_states(world);
     let level = world.resource::<Static>().0.clone();
     let book = Arc::clone(&world.resource::<RuleBookRes>().0);
@@ -3461,6 +3659,7 @@ pub(crate) fn dispatch_mode_changes(
             now,
             paused,
             &actors,
+            &objects,
             door_states.as_deref(),
             &level,
             &book,
@@ -3516,12 +3715,19 @@ fn door_used(world: &mut World) -> bool {
             _ => None,
         })
         .collect();
-    if doors.is_empty() {
+    let battered_ids: Vec<SimId> = world
+        .resource::<super::objects::Battered>()
+        .0
+        .iter()
+        .map(|b| b.object)
+        .collect();
+    if doors.is_empty() && battered_ids.is_empty() {
         return false;
     }
-    let mut objects = world.query::<&super::Object>();
-    objects.iter(world).any(|object| {
-        object.kind == crate::module::ObjectKind::Door && doors.contains(&object.index)
+    let mut objects = world.query::<(&Id, &super::Object)>();
+    objects.iter(world).any(|(id, object)| {
+        object.kind == crate::module::ObjectKind::Door
+            && (doors.contains(&object.index) || battered_ids.contains(&id.0))
     })
 }
 
@@ -3569,6 +3775,7 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
     }
 
     let actors = ActorSnap::from_world(world, now);
+    let objects = ObjectTargetSnap::from_world(world);
     let door_states = collect_door_states(world);
     let level = world.resource::<Static>().0.clone();
     let book = Arc::clone(&world.resource::<RuleBookRes>().0);
@@ -3603,6 +3810,7 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
                 &actions,
                 &extras,
                 &actors,
+                &objects,
                 door_states.as_deref(),
                 now,
                 false,
@@ -3615,10 +3823,13 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
     }
 
     // Re-snapshot actors only if `Action::Mod` ran and could have mutated state.
-    let actors = if has_mod_actions {
-        ActorSnap::from_world(world, now)
+    let (actors, objects) = if has_mod_actions {
+        (
+            ActorSnap::from_world(world, now),
+            ObjectTargetSnap::from_world(world),
+        )
     } else {
-        actors
+        (actors, objects)
     };
     // In co-op, only the characters at a Pazaak table stop; every other player
     // keeps fighting in Classic rounds. Skip the tick only when every controlled
@@ -3721,6 +3932,7 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
             now,
             false,
             &actors,
+            &objects,
             door_states.as_deref(),
             &level,
             &book,
@@ -3768,6 +3980,7 @@ pub(crate) fn run_paused_mod_actions(world: &mut World, actions: &[(Seat, Action
         return;
     }
     let actors = ActorSnap::from_world(world, now);
+    let objects = ObjectTargetSnap::from_world(world);
     let door_states = collect_door_states(world);
     let extras: BTreeMap<Seat, u64> = actions
         .iter()
@@ -3785,17 +3998,20 @@ pub(crate) fn run_paused_mod_actions(world: &mut World, actions: &[(Seat, Action
         actions,
         &extras,
         &actors,
+        &objects,
         door_states.as_deref(),
         now,
         true,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_mod_actions_with_v7(
     world: &mut World,
     actions: &[(Seat, Action)],
     extras: &BTreeMap<Seat, u64>,
     actors: &BTreeMap<u32, ActorSnap>,
+    objects: &BTreeMap<u32, ObjectTargetSnap>,
     door_states: Option<&[u8]>,
     now: u64,
     paused: bool,
@@ -3824,6 +4040,7 @@ fn run_mod_actions_with_v7(
             now,
             paused,
             actors,
+            objects,
             door_states,
             &level,
             &book,

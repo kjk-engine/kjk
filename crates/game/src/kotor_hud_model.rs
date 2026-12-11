@@ -85,7 +85,13 @@ pub enum HudTargetAction {
     Attack,
     Feat(u16),
     Power(u16),
-    Grenade { item_id: u32, spell_row: u16 },
+    Grenade {
+        item_id: u32,
+        spell_row: u16,
+    },
+    /// Non-combat engine choice on a bashable door/placeable (e.g. Security or
+    /// TSL Lock Mine), carrying its index in `target_view`'s `menu` list.
+    EngineChoice(usize),
 }
 
 /// One carried consumable or mine gathered from the live snapshot with its exact
@@ -215,9 +221,16 @@ impl KotorHudModel {
         true
     }
 
-    /// Moves gamepad target column selection left/right across `0..3`.
+    /// Moves gamepad target column selection left/right across the populated
+    /// target columns (all `0..3` when hostile, or the active columns).
     pub fn select_target_col(&mut self, delta: i32) {
-        self.selected_target_col = (self.selected_target_col as i32 + delta).rem_euclid(3) as usize;
+        let count = self
+            .target_cols
+            .iter()
+            .rposition(|c| !c.is_empty())
+            .map_or(3, |last| (last + 1).clamp(1, 3));
+        self.selected_target_col =
+            (self.selected_target_col as i32 + delta).rem_euclid(count as i32) as usize;
     }
 
     /// Currently selected entry of target column `col` (`0..3`).
@@ -227,6 +240,19 @@ impl KotorHudModel {
             return None;
         }
         entries.get(self.target_indices[col] % entries.len())
+    }
+
+    /// Returns the `target_view` `menu` index if `col`'s currently selected
+    /// entry is a non-combat [`HudTargetAction::EngineChoice`] (such as
+    /// Security or Lock Mine on a bashable door/placeable).
+    pub fn selected_engine_choice(&self, col: usize) -> Option<usize> {
+        if !self.target_active {
+            return None;
+        }
+        match self.selected_target(col)?.action {
+            HudTargetAction::EngineChoice(menu_idx) => Some(menu_idx),
+            _ => None,
+        }
     }
 
     /// Produces the `(input_name, payload)` for confirming action bar `slot`
@@ -303,6 +329,7 @@ impl KotorHudModel {
                 })
                 .to_vec(),
             )),
+            HudTargetAction::EngineChoice(_) => None,
         }
     }
 
@@ -651,46 +678,7 @@ impl KotorHudModel {
         });
 
         if let Some(sheet) = sheet {
-            let ranged = sheet.main_weapon().delivery.ranged();
-            let feat_lines: &[FeatLine] = if ranged {
-                &[
-                    FeatLine::RapidShot,
-                    FeatLine::PowerBlast,
-                    FeatLine::SniperShot,
-                ]
-            } else {
-                &[
-                    FeatLine::Flurry,
-                    FeatLine::PowerAttack,
-                    FeatLine::CriticalStrike,
-                    FeatLine::ShieldBreaker,
-                ]
-            };
-            for &line in feat_lines {
-                if let Some(row) = line.known(&sheet) {
-                    let (icon, label) = match assets.as_deref_mut() {
-                        Some(a) => {
-                            let Some(icon) = a.cell("feat", usize::from(row), "icon") else {
-                                continue;
-                            };
-                            if icon.is_empty() {
-                                continue;
-                            }
-                            let label = a
-                                .cell_text("feat", usize::from(row), "name")
-                                .unwrap_or_else(Vec::new);
-                            (icon, label)
-                        }
-                        None => (format!("feat_{row}"), format!("Feat {row}").into_bytes()),
-                    };
-                    cols[0].push(HudTargetEntry {
-                        icon,
-                        label,
-                        action: HudTargetAction::Feat(row),
-                        count: None,
-                    });
-                }
-            }
+            push_weapon_feats(&mut cols[0], &sheet, assets.as_deref_mut());
 
             // Column 1: Known offensive Force powers (`!force::on_own_side`).
             let library = level.scripts();
@@ -806,6 +794,116 @@ impl KotorHudModel {
                 None => TargetAction::default(),
             })
             .collect()
+    }
+
+    /// Rebuilds the Classic target menu for a bashable door or attackable
+    /// placeable: Column 0 holds Bash / Attack + the leader's weapon combat
+    /// feats (queued through `kotor-classic-rtwp` just like creature attacks,
+    /// working paused and unpaused), while subsequent columns hold any
+    /// non-combat lock actions (Security, TSL Lock Mine) as `EngineChoice`s.
+    pub fn rebuild_object_target_cols(
+        &mut self,
+        mut assets: Option<&mut ui::assets::GuiAssets>,
+        sheet: Option<Sheet>,
+        target_entity: u32,
+        primary_label: Vec<u8>,
+        extra_cols: [Vec<HudTargetEntry>; 2],
+        hostile: bool,
+    ) -> Vec<TargetAction> {
+        let mut cols: [Vec<HudTargetEntry>; 3] = std::array::from_fn(|_| Vec::new());
+        cols[0].push(HudTargetEntry {
+            icon: "i_attack".into(),
+            label: primary_label,
+            action: HudTargetAction::Attack,
+            count: None,
+        });
+        if let Some(sheet) = sheet {
+            push_weapon_feats(&mut cols[0], &sheet, assets.as_deref_mut());
+        }
+        let mut next_col = 1usize;
+        for extra in extra_cols {
+            if !extra.is_empty() && next_col < 3 {
+                cols[next_col] = extra;
+                next_col += 1;
+            }
+        }
+        for (i, list) in cols.iter().enumerate() {
+            if list.is_empty() {
+                self.target_indices[i] = 0;
+            } else {
+                self.target_indices[i] %= list.len();
+            }
+        }
+        if self.target_entity != target_entity
+            || cols.get(self.selected_target_col).is_none_or(Vec::is_empty)
+        {
+            self.selected_target_col = 0;
+        }
+        self.target_cols = cols;
+        self.target_entity = target_entity;
+        self.target_active = true;
+
+        let shown_cols = if hostile { 3 } else { next_col };
+        (0..shown_cols)
+            .map(|col| match self.selected_target(col) {
+                Some(entry) => TargetAction {
+                    icon: entry.icon.clone(),
+                    label: entry.label.clone(),
+                    cycle: self.target_cols[col].len() > 1,
+                    count: entry.count,
+                },
+                None => TargetAction::default(),
+            })
+            .collect()
+    }
+}
+
+/// Appends the leader's known weapon-appropriate combat feats (melee or
+/// ranged) into target column 0 (`Attack` / `Bash`).
+fn push_weapon_feats(
+    col0: &mut Vec<HudTargetEntry>,
+    sheet: &Sheet,
+    mut assets: Option<&mut ui::assets::GuiAssets>,
+) {
+    let ranged = sheet.main_weapon().delivery.ranged();
+    let feat_lines: &[FeatLine] = if ranged {
+        &[
+            FeatLine::RapidShot,
+            FeatLine::PowerBlast,
+            FeatLine::SniperShot,
+        ]
+    } else {
+        &[
+            FeatLine::Flurry,
+            FeatLine::PowerAttack,
+            FeatLine::CriticalStrike,
+            FeatLine::ShieldBreaker,
+        ]
+    };
+    for &line in feat_lines {
+        if let Some(row) = line.known(sheet) {
+            let (icon, label) = match assets.as_deref_mut() {
+                Some(a) => {
+                    let Some(icon) = a.cell("feat", usize::from(row), "icon") else {
+                        continue;
+                    };
+                    if icon.is_empty() {
+                        continue;
+                    }
+                    let label = a
+                        .cell_text("feat", usize::from(row), "name")
+                        .unwrap_or_else(Vec::new);
+                    (icon, label)
+                }
+                None => (format!("feat_{row}"), format!("Feat {row}").into_bytes()),
+            };
+            col0.push(HudTargetEntry {
+                icon,
+                label,
+                action: HudTargetAction::Feat(row),
+                count: None,
+            });
+        }
     }
 }
 

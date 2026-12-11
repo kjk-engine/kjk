@@ -116,6 +116,11 @@ impl Side<'_> {
         }
     }
 
+    /// A ranged weapon (blaster) in the right hand.
+    fn ranged(&self) -> bool {
+        self.sheet.main_weapon().delivery.ranged()
+    }
+
     /// A blade in the right hand: no baton, gun or bare hands.
     fn blade(&self) -> bool {
         matches!(
@@ -155,10 +160,23 @@ pub fn swing_name(class: u8, round: Round, variant: u8) -> String {
 }
 
 /// A feat attack's clip name for an attacker of `class` (K1's executable,
-/// no choice): Critical Strike's line, Flurry's, Power Attack's and Force
-/// Jump's; none for another feat or class.
+/// no choice): Critical Strike's line, Flurry's, Power Attack's, Force Jump's,
+/// and ranged Rapid Shot / Power Blast / Sniper Shot; none for another feat or
+/// class.
 pub fn feat_swing(feat: u16, class: u8) -> Option<String> {
     use crate::combat::sheet::feats;
+    if feats::RAPID_SHOT.contains(&feat) {
+        return match class {
+            0 | 5..=9 => Some(format!("b{class}a2")),
+            _ => None,
+        };
+    }
+    if feats::POWER_BLAST.contains(&feat) || feats::SNIPER_SHOT.contains(&feat) {
+        return match class {
+            0 | 5..=9 => Some(format!("b{class}a1")),
+            _ => None,
+        };
+    }
     let n = if feats::CRITICAL_STRIKE.contains(&feat) {
         1
     } else if feats::FLURRY_RANKS.contains(&feat) {
@@ -184,9 +202,11 @@ impl Table {
         self.rows.get(name).copied()
     }
 
-    /// The row `by` swings at `target`: its feat's clip where it uses one
-    /// that has one, else its round's set at the `variant` drawn by `die`
-    /// (1 to the set's size).
+    /// The row `by` swings or fires at `target`: its feat's clip where it uses
+    /// one that has one, else for ranged weapons `b{class}a{variant}` (falling
+    /// back to `b{class}a1`, e.g. `b0a1` for blaster-armed battle droids so
+    /// they never play melee `g0a1`/`g0a2`), else its melee round set at the
+    /// `variant` drawn by `die` (1 to the set's size).
     pub fn swing(
         &self,
         (by, target): (Side, Side),
@@ -199,6 +219,15 @@ impl Table {
             .and_then(|name| self.row(&name))
         {
             return Some(row);
+        }
+        if by.ranged() {
+            let v = die(2);
+            let preferred = format!("b{class}a{v}");
+            let fallback = format!("b{class}a1");
+            return self
+                .row(&preferred)
+                .or_else(|| self.row(&fallback))
+                .or_else(|| self.row("b0a1"));
         }
         let round = round(by, target);
         self.row(&swing_name(class, round, die(variants(round))))

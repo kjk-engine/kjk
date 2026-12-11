@@ -1812,7 +1812,7 @@ impl Engine<'_> {
     pub(super) fn position(&self, id: ObjectId) -> Option<[f32; 3]> {
         self.view
             .thing(id)
-            .map(|thing| thing.position)
+            .map(Thing::feet)
             .or_else(|| {
                 self.out
                     .made
@@ -2525,7 +2525,7 @@ impl Engine<'_> {
                 let id = object(args, 0);
                 let place = view
                     .thing(id)
-                    .map(|t| (t.position, t.yaw))
+                    .map(|t| (t.feet(), t.yaw))
                     .or_else(|| {
                         let lying = state.lying(&view.module.name, id)?;
                         Some((lying.at, lying.yaw))
@@ -6940,11 +6940,7 @@ impl Engine<'_> {
         }
         let pc = self.view.first_main_character(&self.state.party);
         let (at, yaw) = match self.view.thing(pc) {
-            Some(thing) => {
-                let [x, y, z] = thing.position;
-                let soles = z + crate::motion::SOLE_Z * collision::UNIT;
-                ([x, y, soles], thing.yaw)
-            }
+            Some(thing) => (thing.feet(), thing.yaw),
             None => {
                 let made = self.out.made.iter().find(|made| made.id == pc)?;
                 (made.at, made.yaw)

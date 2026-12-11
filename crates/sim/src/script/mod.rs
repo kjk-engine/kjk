@@ -2299,6 +2299,21 @@ pub struct Thing {
 }
 
 impl Thing {
+    /// Its Odyssey world-space feet / floor position (metres). Creatures store
+    /// Quake/JA hull-centre Z in `position` (`floor_z - SOLE_Z * UNIT`), so
+    /// NWScript coordinate queries (`GetPosition`, `GetLocation`,
+    /// `ActionPutDownItem`, remains spawns) must convert creatures to feet Z
+    /// while static objects (placeables, doors, waypoints) already sit on the
+    /// floor.
+    pub fn feet(&self) -> [f32; 3] {
+        let [x, y, z] = self.position;
+        if self.character.is_some() {
+            [x, y, z + crate::motion::SOLE_Z * collision::UNIT]
+        } else {
+            [x, y, z]
+        }
+    }
+
     /// Its tag, lowercase; empty for none.
     pub fn tag(&self) -> &str {
         self.facts.as_ref().map_or("", |facts| facts.tag.as_str())
@@ -4464,7 +4479,7 @@ impl Step<'_> {
         } else {
             self.state.carry(self.out, item, AREA.0);
             let lying = crate::inventory::Lying {
-                at: thing.position,
+                at: thing.feet(),
                 yaw: thing.yaw,
             };
             self.state.floor.insert(item.0, (module, lying));

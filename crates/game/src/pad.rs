@@ -2908,6 +2908,7 @@ fn navigate_kotor_hud(
     presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
     mod_inputs: Option<Res<crate::settings::ActiveModInputs>>,
     mut outgoing: Option<ResMut<crate::loot::Outgoing>>,
+    mut acted: Option<ResMut<crate::target_view::Acted>>,
 ) {
     let kotor_controls = mode_caps
         .as_deref()
@@ -2954,6 +2955,13 @@ fn navigate_kotor_hud(
             ));
         }
     });
+    if confirm
+        && let Some(menu_idx) = model.selected_engine_choice(model.selected_target_col.min(2))
+        && let Some(acted) = acted.as_deref_mut()
+    {
+        acted.0 = true;
+        acted.1 = Some(menu_idx);
+    }
     if let (Some(ui), Some(mod_id)) = (ui.as_deref_mut(), hud_mod.as_deref()) {
         model.publish_to_bus(&mut ui.vm.bus, mod_id);
     }

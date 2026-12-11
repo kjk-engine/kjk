@@ -6614,10 +6614,14 @@ fn place<T: Transforms>(
                 );
             }
             // In OdysseyNative mode a paired combat exchange (or combat-ready /
-            // CC base clip) plays over the gait. Avoid double-layering
-            // `shows_shown` (`fighter.acting`) on top of an active paired
-            // `ForceCast` exchange.
-            let suppress_shows = paired.as_ref().is_some_and(|p| p.is_force_cast);
+            // CC base clip) plays over the gait. Avoid double-layering combat
+            // `shows_shown` (`fighter.acting` with `ActingOrigin::Combat`) on
+            // top of an active paired exchange (ForceCast, BlasterFire, etc.),
+            // while still preserving non-combat scripted/death clips.
+            let suppress_shows = paired.as_ref().is_some_and(|p| {
+                p.is_force_cast
+                    || acting.is_some_and(|a| a.origin == sim::combat::idle::ActingOrigin::Combat)
+            });
             let paired = paired
                 .filter(|_| odyssey_native && at.alive)
                 .and_then(|paired| {

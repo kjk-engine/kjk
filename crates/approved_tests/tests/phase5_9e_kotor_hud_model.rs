@@ -1236,4 +1236,62 @@ mod hud_model_tests {
             (consumable_kind::GRENADE, 505, 77)
         );
     }
+
+    #[test]
+    fn object_target_menu_exposes_bash_feats_and_engine_choices() {
+        let mut sheet = sim::combat::sheet::Sheet::dev_jedi();
+        sheet.feats = sheet
+            .feats
+            .with(sim::combat::sheet::feats::POWER_ATTACK[0])
+            .with(sim::combat::sheet::feats::FLURRY[0]);
+
+        let security_entry = HudTargetEntry {
+            icon: "i_security".into(),
+            label: b"Security".to_vec(),
+            action: HudTargetAction::EngineChoice(1),
+            count: None,
+        };
+        let mut model = KotorHudModel {
+            selected_target_col: 2,
+            ..Default::default()
+        };
+        let actions = model.rebuild_object_target_cols(
+            None,
+            Some(sheet),
+            901,
+            b"Bash".to_vec(),
+            [vec![security_entry], Vec::new()],
+            false,
+        );
+
+        // No trailing ghost button for empty col 2: only Bash (col 0) and Security (col 1).
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].icon, "i_attack");
+        assert_eq!(actions[0].label, b"Bash");
+        assert!(actions[0].cycle, "col 0 cycles Bash + known melee feats");
+        assert_eq!(actions[1].icon, "i_security");
+        assert!(!actions[1].cycle);
+        assert_eq!(
+            model.selected_target_col, 0,
+            "switching to a door target resets selection to col 0 (Bash)"
+        );
+
+        // Confirming col 0 emits `queue_push` targeting the door entity.
+        let (name, payload) = model.confirm_target_col(0).expect("confirm Bash");
+        assert_eq!(name, "queue_push");
+        let pushed = decode_queue_push(&payload).expect("decode queue_push");
+        assert_eq!(pushed.target, 901);
+
+        // Cycling col 0 selects a melee feat and confirms via `use_feat`.
+        assert!(model.cycle_target(0, 1));
+        let (feat_name, feat_payload) = model.confirm_target_col(0).expect("confirm melee feat");
+        assert_eq!(feat_name, "use_feat");
+        let feat = decode_use_feat(&feat_payload).expect("decode use_feat");
+        assert_eq!(feat.target, 901);
+
+        // Col 1 is an EngineChoice(1) (Security): confirm_target_col returns None,
+        // and selected_engine_choice returns Some(1) for `target_view::Acted`.
+        assert!(model.confirm_target_col(1).is_none());
+        assert_eq!(model.selected_engine_choice(1), Some(1));
+    }
 }

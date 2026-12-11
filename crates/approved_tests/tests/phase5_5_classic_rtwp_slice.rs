@@ -1212,3 +1212,137 @@ fn approach_run(root: &Path, soldiers: &[[f32; 3]]) -> (Run, SimId, Vec<SimId>) 
     run.idle(1);
     (run, party[0], hostiles)
 }
+
+/// Regression test for report 102813: bashing a locked door through Classic
+/// RTwP works while paused (queues into the HUD queue without advancing time),
+/// resolves closed-door LOS cleanly (not occluded by the door's own brush),
+/// swings, damages through `Battering` / `world::objects`, breaks and opens the
+/// door, clears the queue, and never fires Enemy Sighted or Target Defeated.
+#[test]
+fn rtwp_bash_locked_door_queues_while_paused_and_breaks_open() {
+    let Some(root) = built() else {
+        return;
+    };
+    let ground = sim::determinism::proving_ground();
+    let mut data = (**ground.module().expect("proving ground module")).clone();
+    // Configure the proving ground's real door (index 0, with collision brush)
+    // as locked and bashable with 15 HP and 0 hardness so a Jedi breaks it in
+    // one or two rounds.
+    let door_pos = match &mut data.placements[0] {
+        sim::module::Placement::Own(obj) => {
+            obj.opens = sim::module::Opens::Locked;
+            obj.lock = Some(sim::module::Lock {
+                lockable: true,
+                open_dc: 20,
+                close_dc: 0,
+                key: String::new(),
+                key_required: false,
+                auto_remove_key: false,
+                rated: None,
+            });
+            obj.hit_points = Some((15, 15));
+            obj.toughness.hardness = 0;
+            obj.toughness.plot = false;
+            obj.use_points = vec![[-1.2, 0.0, 0.0], [1.2, 0.0, 0.0]];
+            obj.position
+        }
+        _ => panic!("proving ground placement 0 should be an owned door"),
+    };
+    // Place the player right in front of the door's use point.
+    data.entry = sim::module::Spot {
+        position: [door_pos[0] - 1.5, door_pos[1], door_pos[2]],
+        yaw: 0.0,
+    };
+    let level = ground.with_module(data).with_mods(Some(profile(root)));
+    let config = sim::WorldConfig {
+        sheet: sim::combat::sheet::Sheet::dev_jedi(),
+        ..sim::WorldConfig::one_seat()
+    };
+    let mut world = SimWorld::new(config, level).expect("proving ground world");
+    let last = world.snapshot();
+    let mut run = Run {
+        world,
+        tick: 0,
+        last,
+    };
+    let (party, _) = sides(&run.last);
+    let leader = party[0];
+    let door_id = run
+        .last
+        .entities
+        .iter()
+        .find(|e| e.object.is_some() && e.fighter.is_none())
+        .expect("proving ground door entity")
+        .id;
+
+    run.act(switch(true));
+    run.idle(1);
+    assert!(
+        run.last.paused_by.is_none(),
+        "a locked door must never trigger Enemy Sighted autopause"
+    );
+
+    // Pause, queue Bash on the locked door: must queue immediately without advancing time.
+    run.act(Action::Break);
+    let paused_at = run.last.time_ms;
+    assert!(run.last.paused_by.is_some());
+    run.act(mod_action(QUEUE_PUSH, attack(door_id.0, None)));
+    assert_eq!(
+        run.last.time_ms, paused_at,
+        "paused queue push takes no time"
+    );
+    let row = run.row(leader).expect("leader state while paused");
+    assert_eq!(
+        queue(&row),
+        vec![(1, door_id.0)],
+        "bash queued while paused"
+    );
+    assert_eq!(target(&row), door_id.0, "door targeted while paused");
+
+    // Unpause and step until the door breaks open (at most 10 s of game time).
+    run.act(Action::Resume);
+    let mut saw_exchange = false;
+    let mut autopauses = 0usize;
+    let mut broken = false;
+    for _ in 0..400 {
+        if run.last.paused_by.is_some() {
+            autopauses += 1;
+            run.act(Action::Resume);
+        } else {
+            run.idle(1);
+        }
+        if run
+            .last
+            .combat_exchanges
+            .iter()
+            .any(|ex| ex.attacker == leader && ex.defender == Some(door_id))
+        {
+            saw_exchange = true;
+        }
+        let door = run.last.get(door_id).expect("door entity");
+        let obj = door.object.expect("door object state");
+        if obj.state != 0 {
+            broken = true;
+            break;
+        }
+    }
+    assert!(saw_exchange, "bashed door must emit a CombatExchange");
+    assert!(broken, "bashed locked door must break and swing open");
+    assert_eq!(
+        autopauses, 0,
+        "bashing/breaking a locked door must not trigger Enemy Sighted or Target Defeated autopause"
+    );
+
+    // After breaking open, the next round clears target and queue cleanly.
+    run.idle(80);
+    let row_after = run.row(leader).expect("leader state after break");
+    assert!(
+        queue(&row_after).is_empty(),
+        "queue cleared once door opens"
+    );
+    assert_eq!(
+        target(&row_after),
+        mod_abi::NO_ID,
+        "target cleared once door opens"
+    );
+}

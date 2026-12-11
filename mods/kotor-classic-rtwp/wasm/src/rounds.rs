@@ -218,7 +218,7 @@ fn step(
         // the remaining 1.5-2.5 s before retargeting or sheathing weapons.
         let target_gone = matches!(st.round_kind, kind::ATTACK | kind::FEAT)
             && st.blows_len == 0
-            && !living_foe(id, st.round_target);
+            && !valid_attack_target(id, st.round_target);
         if cx.now < st.round_start_ms + round_ms && !target_gone {
             return;
         }
@@ -280,7 +280,8 @@ fn deliver(
     if st.blows_len == 0 {
         return;
     }
-    let foe_alive = living_foe(id, st.round_target);
+    let foe_alive = valid_attack_target(id, st.round_target);
+    let target_is_object = is_object_target(st.round_target);
     let elapsed = cx.now.saturating_sub(st.round_start_ms);
     let round_feat = feats::decode_feat(st.round_feat);
     let party = side & combatant_flags::PARTY != 0;
@@ -307,7 +308,7 @@ fn deliver(
                 let ineffective = deal(cx, id, me, st.round_target, round_feat, &blow);
                 // Trigger 6: Weapon Ineffective. It pauses once for each target,
                 // not on every blow that the target shrugs off.
-                if ineffective && party && !st.has(flags::INEFFECTIVE_SEEN) {
+                if ineffective && !target_is_object && party && !st.has(flags::INEFFECTIVE_SEEN) {
                     st.set(flags::INEFFECTIVE_SEEN, true);
                     if cx.triggers.weapon_ineffective {
                         pause.raise(autopause::WEAPON_INEFFECTIVE);
@@ -618,8 +619,10 @@ fn deal(
     }
 
     // Critical Strike / Sniper Shot 6.0 s Stun Fortitude save (on first
-    // main-hand landed hit, not only crits!).
+    // main-hand landed hit, not only crits!). Never applies to doors/placeables.
+    let target_is_object = is_object_target(target);
     if landed
+        && !target_is_object
         && blow.flags & blow_bits::STUN != 0
         && let (Some(att_sheet), Some(tgt_sheet)) = (host::sheet(id), host::sheet(target))
     {
@@ -649,8 +652,9 @@ fn deal(
     }
 
     // TSL Power Attack / Power Blast Knockback Fortitude save (on first
-    // main-hand critical hit).
+    // main-hand critical hit). Never applies to doors/placeables.
     if landed
+        && !target_is_object
         && blow.flags & blow_bits::KNOCKBACK != 0
         && let (Some(att_sheet), Some(tgt_sheet)) = (host::sheet(id), host::sheet(target))
     {
@@ -757,6 +761,25 @@ fn living_foe(id: u32, target: u32) -> bool {
         && host::relation(id, target) == relation::HOSTILE
 }
 
+/// Whether `target` is an intact bashable door or attackable placeable.
+fn bashable_object(target: u32) -> bool {
+    target != NO_ID
+        && host::summary(target)
+            .is_some_and(|s| s.life == 0 && s.actor_flags & actor_flags::OBJECT_TARGET != 0)
+}
+
+/// Whether `target` is a non-creature door or placeable (intact or broken).
+fn is_object_target(target: u32) -> bool {
+    target != NO_ID
+        && host::summary(target).is_some_and(|s| s.actor_flags & actor_flags::OBJECT_TARGET != 0)
+}
+
+/// Whether `target` is a valid weapon attack target for `id`: either a living
+/// hostile creature or an intact bashable door / attackable placeable.
+fn valid_attack_target(id: u32, target: u32) -> bool {
+    living_foe(id, target) || bashable_object(target)
+}
+
 /// Whether `target` is a party member in the player restrict mode (the
 /// envirosuit on K1's Manaan sea floor, the space suit on the Leviathan and
 /// TSL's Peragus asteroid walk). KOTOR's generic AI (`k_ai_master`) reads
@@ -802,14 +825,30 @@ fn next_action(
     }
     let keeps_attacking = st.has(flags::AUTO_ATTACK) && (cx.auto_requeue || !player);
     if !keeps_attacking && player {
-        if st.target != NO_ID && !living_foe(id, st.target) {
+        if st.target != NO_ID && !valid_attack_target(id, st.target) {
             st.target = NO_ID;
             st.set(flags::TARGET_ALIVE, false);
             cmd::set_target(id, NO_ID);
         }
         return None;
     }
-    if !living_foe(id, st.target) || suited(st.target) {
+    if !valid_attack_target(id, st.target) || suited(st.target) {
+        // When a bashed door or container breaks, stop cleanly rather than
+        // auto-acquiring enemies behind it.
+        if is_object_target(st.target) {
+            st.target = NO_ID;
+            st.set(
+                flags::AUTO_ATTACK
+                    | flags::TARGET_ALIVE
+                    | flags::FORCE_JUMP_PENDING
+                    | flags::FORCE_JUMP_TRIED,
+                false,
+            );
+            if me.target_id != NO_ID {
+                cmd::set_target(id, NO_ID);
+            }
+            return None;
+        }
         // The Target Defeated pause for the old target came from `step` on
         // the tick it fell. A Force Jump toward it does not carry over to
         // the new target, and a new target gets a fresh Force Jump attempt.
@@ -980,7 +1019,7 @@ fn attack_round(
     } else {
         slot.target
     };
-    if !living_foe(id, target) {
+    if !valid_attack_target(id, target) {
         st.pop();
         if slot.flags & slot_flags::SCRIPT != 0 {
             ai_bridge::failed(id, slot.kind, slot.target);
@@ -997,6 +1036,7 @@ fn attack_round(
     else {
         return;
     };
+    let object_target = foe.actor_flags & actor_flags::OBJECT_TARGET != 0;
     // Out of reach or out of sight: Force Jump if eligible (`10..=25 m` LOS,
     // regular ActionAttack, lightsaber, Force Jump feat), otherwise run to
     // the target first.
@@ -1005,7 +1045,8 @@ fn attack_round(
     let has_los = host::los(id, target);
     if dist_cm > reach_cm || !has_los {
         if !st.has(flags::NAV) {
-            let can_leap = slot.kind == kind::ATTACK
+            let can_leap = !object_target
+                && slot.kind == kind::ATTACK
                 && !st.has(flags::FORCE_JUMP_TRIED)
                 && has_los
                 && (1000..=2500).contains(&dist_cm)
@@ -1042,7 +1083,7 @@ fn attack_round(
     }
     // The melee stagger: the second fighter of a duel starts 1.5 seconds
     // after the first.
-    let melee = !d20::wields_ranged(&my_sheet) && !d20::wields_ranged(&foe_sheet);
+    let melee = !object_target && !d20::wields_ranged(&my_sheet) && !d20::wields_ranged(&foe_sheet);
     if melee && let Some(other) = ActorState::load(target) {
         let start = other.round_start_ms + crate::rules().stagger_ms;
         let dueling = other.has(flags::IN_ROUND) && other.round_target == id;
@@ -1129,14 +1170,16 @@ fn attack_round(
     }
     st.engaged_with = target;
     st.target = target;
-    st.set(flags::TARGET_ALIVE, true);
+    st.set(flags::TARGET_ALIVE, !object_target);
     if side & combatant_flags::PARTY != 0 {
         st.set(flags::AUTO_ATTACK, true);
     }
     if me.target_id != target {
         cmd::set_target(id, target);
     }
-    cmd::combat_until(target, cx.now + crate::rules().combat_hold_ms);
+    if !object_target {
+        cmd::combat_until(target, cx.now + crate::rules().combat_hold_ms);
+    }
     if round.mods.defense != 0 {
         let def_ms = if feat.is_some_and(|f| f.family == feats::Family::Critical) {
             crate::rules().special_attack_defense_ms

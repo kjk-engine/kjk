@@ -73,6 +73,11 @@ pub mod actor_flags {
     /// and TSL's Peragus asteroid walk. Both games then give the party no
     /// attack, no Force power, no combat feat and no item but plot items.
     pub const RESTRICTED: u32 = 1 << 17;
+    /// A bashable door or attackable placeable (`Object` without `Fighting`).
+    /// Never listed in `list_active_combatants`, so Enemy Sighted and companion
+    /// auto-aggro ignore it, while explicit Bash / Attack / Feat orders resolve
+    /// rounds against it through the object bashing pipeline.
+    pub const OBJECT_TARGET: u32 = 1 << 18;
 }
 
 /// Crowd-control condition bits in [`SimActorSummary::cc_flags`].

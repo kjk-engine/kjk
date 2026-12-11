@@ -898,9 +898,10 @@ fn roll_attack(
         damage_type: UNTYPED,
         ..Blow::default()
     };
+    let is_object = target.summary.actor_flags & actor_flags::OBJECT_TARGET != 0;
     // Both K1 and TSL run Blaster Bolt Deflection BEFORE natural-1 and AC miss
     // checks, so shots that would miss AC can still be deflected or reflected.
-    if ranged(w) {
+    if ranged(w) && !is_object {
         match check_bbd(att, target, w, total, game) {
             DeflectResult::None => {}
             DeflectResult::Deflected { deflect_total } => {
@@ -919,7 +920,7 @@ fn roll_attack(
             }
         }
     }
-    let hit = assured || d20 == 20 || (d20 != 1 && (mighty || total >= defense));
+    let hit = is_object || assured || d20 == 20 || (d20 != 1 && (mighty || total >= defense));
     if !hit {
         blow.outcome = outcome::MISS;
         return blow;
@@ -927,6 +928,7 @@ fn roll_attack(
     // Critical threat (spec sections 4.1 & 5.1). `w.crit_threat` already
     // includes Keen's doubling; Keen and Critical Strike / Sniper Shot stack
     // additively on base width W_0, then TSL Form (Ataru +1 / Soresu -1) shifts.
+    // Inanimate doors and placeables are immune to critical hits.
     let width_with_keen = i32::from(w.crit_threat.max(1));
     let base = if w.weapon_flags & weapon_flags::KEEN != 0 {
         (width_with_keen / 2).max(1)
@@ -936,7 +938,7 @@ fn roll_attack(
     let width =
         (width_with_keen + mods.threat_rank * base + forms_tsl::threat_delta(att.sheet, game))
             .clamp(1, 19);
-    let threat = d20 >= 21 - width && target.sheet.immunity_mask & IMMUNE_CRIT == 0;
+    let threat = !is_object && d20 >= 21 - width && target.sheet.immunity_mask & IMMUNE_CRIT == 0;
     // C1: Confirmation roll has no automatic result in either K1 or TSL: a 20
     // can fail and a 1 can confirm. TSL Juyo adds +4 (`crit_confirm_juyo_bonus_tsl`).
     let form_confirm = forms_tsl::crit_confirm_bonus(att.sheet, game);
@@ -1008,7 +1010,9 @@ fn reflected_bolt(shooter: &Side, hand: usize, game: u8) -> (i32, u8) {
 /// Immunity to sneak attacks or critical hits protects only in the first two
 /// cases.
 pub fn sneak_eligible(att: &Side, target: &Side, is_ranged: bool, dist_cm: i32, game: u8) -> bool {
-    if att.sheet.sneak_attack_dice == 0 {
+    if att.sheet.sneak_attack_dice == 0
+        || target.summary.actor_flags & actor_flags::OBJECT_TARGET != 0
+    {
         return false;
     }
     let rules = crate::rules();

@@ -2243,3 +2243,88 @@ fn ground_nav_keyed_walk_climbs_a_steep_walkmesh_face() {
         "the player never climbed the steep face (the player stands at {at:?})"
     );
 }
+
+/// Regression test for report 102633: blaster-armed creature/droid models
+/// (`creature = true`, weapon class 0) must play blaster firing clip `b0a1`,
+/// never melee creature clips `g0a1`/`g0a2`, while melee beasts keep
+/// `g0a1`/`g0a2` and ranged humanoids resolve `b5a1`/`b5a2`/`b7a1`/`b7a2`.
+#[test]
+fn ranged_creature_uses_blaster_clip_not_melee_g0() {
+    use sim::combat::rounds::{Side, Table};
+    use sim::combat::sheet::{Blaster, Delivery, Weapon, build, feats};
+    use std::collections::BTreeMap;
+
+    let mut rows = BTreeMap::new();
+    for &(name, row) in &[
+        ("b0a1", 10u16),
+        ("g0a1", 20),
+        ("g0a2", 21),
+        ("b5a1", 30),
+        ("b5a2", 31),
+        ("b7a1", 40),
+        ("b7a2", 41),
+    ] {
+        rows.insert(name.to_string(), row);
+    }
+    let table = Table {
+        rows,
+        answers: BTreeMap::new(),
+    };
+    let mut droid = Sheet::commoner();
+    droid.weapons[0] = Some(Weapon {
+        delivery: Delivery::Blaster(Blaster::Rifle),
+        ..Weapon::UNARMED
+    });
+    let beast = Sheet::commoner();
+    let target_sheet = Sheet::commoner();
+    let target = Side {
+        sheet: &target_sheet,
+        creature: false,
+    };
+
+    // Blaster-armed droid (`creature = true`, class 0) picks `b0a1`, never `g0a1`/`g0a2`.
+    let droid_side = Side {
+        sheet: &droid,
+        creature: true,
+    };
+    assert_eq!(table.swing((droid_side, target), None, |_| 1), Some(10));
+    assert_eq!(table.swing((droid_side, target), None, |_| 2), Some(10));
+
+    // Melee beast (`creature = true`, class 0) still picks `g0a1`/`g0a2`.
+    let beast_side = Side {
+        sheet: &beast,
+        creature: true,
+    };
+    assert_eq!(table.swing((beast_side, target), None, |_| 1), Some(20));
+    assert_eq!(table.swing((beast_side, target), None, |_| 2), Some(21));
+
+    // Ranged humanoid with blaster pistol (class 5) picks `b5a1`/`b5a2` and ranged feats.
+    let mut gunslinger = Sheet::commoner();
+    gunslinger.weapons[0] = Some(Weapon {
+        delivery: Delivery::Blaster(Blaster::Pistol),
+        build: build::ONE_HANDED,
+        ..Weapon::UNARMED
+    });
+    let gun_side = Side {
+        sheet: &gunslinger,
+        creature: false,
+    };
+    assert_eq!(table.swing((gun_side, target), None, |_| 1), Some(30));
+    assert_eq!(table.swing((gun_side, target), None, |_| 2), Some(31));
+    assert_eq!(
+        table.swing((gun_side, target), Some(feats::RAPID_SHOT[0]), |_| 1),
+        Some(31)
+    );
+    assert_eq!(
+        table.swing((gun_side, target), Some(feats::POWER_BLAST[0]), |_| 2),
+        Some(30)
+    );
+
+    // Two-handed blaster rifle (class 7) picks `b7a1`/`b7a2`.
+    let rifle_side = Side {
+        sheet: &droid,
+        creature: false,
+    };
+    assert_eq!(table.swing((rifle_side, target), None, |_| 1), Some(40));
+    assert_eq!(table.swing((rifle_side, target), None, |_| 2), Some(41));
+}
