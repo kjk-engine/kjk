@@ -1,0 +1,49 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "tat_m17ag",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_tat17_10czerk_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c02_tat17_xconser_02"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Czerka protocol officer and the angry local Dayso Cooh stand 1.5 m apart facing each other mid-argument, so a tense pair conversation fits."
+                        },
+                        {
+                            "npc_id":  "c01_tat17_10greet_01",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Greeta Holda greets arriving spacers at the Czerka office entrance and points them to the right desk, so she attends her post like a merchant host."
+                        },
+                        {
+                            "npc_id":  "c02_tat17_xconser_02",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c00_tat17_10czerk_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Dayso Cooh argues face to face with the Czerka protocol officer 1.5 m away, so he joins the same tense pair conversation."
+                        }
+                    ]
+}

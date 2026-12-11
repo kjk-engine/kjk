@@ -1,0 +1,35 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "kas_m23ab",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_kas23_jarak_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c01_kas23_woorwil_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Jaarak and Woorwill stand 1.7 m apart facing each other in a guarded household exchange, so Jaarak joins a tense pair conversation."
+                        },
+                        {
+                            "npc_id":  "c01_kas23_woorwil_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c00_kas23_jarak_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Woorwill thanks the outsider and grieves for Jaarak face to face 1.7 m away, so he holds the same pair conversation in a subdued tone."
+                        }
+                    ]
+}
