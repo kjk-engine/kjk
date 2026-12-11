@@ -114,6 +114,7 @@ impl Plugin for VolumetricsPlugin {
         load_internal_asset!(app, SHADER, "volumetrics.wesl", crate::shader_checks::wesl);
         app.init_resource::<FittedVolumeLights>()
             .init_resource::<VolumetricState>()
+            .add_plugins(crate::fog_grid::FogGridPlugin)
             .add_plugins((
                 ExtractComponentPlugin::<VolumetricsEnabled>::default(),
                 ExtractResourcePlugin::<VolumetricState>::default(),
@@ -186,6 +187,7 @@ fn gather_volumetric_lights(
     fitted: Res<FittedVolumeLights>,
     scene_lights: Option<Res<SceneLights>>,
     blades: Option<Res<BladeLights>>,
+    fog_grid: Res<crate::fog_grid::FogGridArea>,
     cameras: Query<(&GlobalTransform, Has<VolumetricsEnabled>), SceneCamera>,
     mut candidates: Local<Vec<(f32, VolLight)>>,
     mut state: ResMut<VolumetricState>,
@@ -312,6 +314,10 @@ fn gather_volumetric_lights(
         }
     }
 
+    // The fog grid lights the air from the lamps; this pass keeps the sun's shafts.
+    if fog_grid.tuning().is_some() {
+        candidates.clear();
+    }
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
     let budget = match visual.volumetrics_quality {
         crate::visual_settings::VolumetricsQuality::Low => 10,
@@ -793,6 +799,7 @@ fn pass(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    pass_times: Option<Res<crate::pass_times::PassTimes>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewVolumetricsCache>>,
     mut ctx: RenderContext,
 ) {
@@ -1046,6 +1053,12 @@ fn pass(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "volumetrics");
+    let pairs = pass_times
+        .as_deref()
+        .and_then(|times| times.pairs("volumetrics", 2));
+    if let (Some(times), Some(pairs)) = (&pass_times, &pairs) {
+        times.tie(ctx.command_encoder(), target.main_texture_view(), pairs);
+    }
     {
         let mut march_pass = ctx
             .command_encoder()
@@ -1061,7 +1074,7 @@ fn pass(
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: pairs.as_ref().map(|pairs| pairs.render(0)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1087,7 +1100,7 @@ fn pass(
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: pairs.as_ref().map(|pairs| pairs.render(1)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

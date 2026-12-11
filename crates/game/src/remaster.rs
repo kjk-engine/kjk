@@ -87,6 +87,9 @@ pub struct LightCone {
     pub bottom_radius: f32,
     pub tint: [f32; 3],
     pub alpha: f32,
+    /// Whether the fog grid draws this cone's lamp in the air instead of the
+    /// cone (`fog_grid = true`). The cone is then hidden while the grid runs.
+    pub to_grid: bool,
 }
 
 /// The falling rain (`rain_fall`), drawn only inside `zones`.
@@ -187,6 +190,9 @@ pub struct LookFile {
     pub traffic: Vec<TrafficLane>,
     pub cones: Vec<LightCone>,
     pub rain: Option<RainConfig>,
+    /// The fog grid's tuning (`[fog_grid]`), which turns the grid on in the
+    /// area when `KJK_FOG_GRID` is `auto`.
+    pub fog_grid: Option<crate::fog_grid::FogGridLook>,
 }
 
 fn get_f32(table: &toml_edit::Table, key: &str) -> Option<f32> {
@@ -324,6 +330,7 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         traffic: Vec::new(),
         cones: Vec::new(),
         rain: None,
+        fog_grid: crate::fog_grid::parse_look(table),
     };
     if let Some(arr) = table.get("steam").and_then(|v| v.as_array_of_tables()) {
         for entry in arr.iter() {
@@ -381,6 +388,10 @@ pub fn load_look(module: &str) -> Option<LookFile> {
                 bottom_radius: get_f32(entry, "bottom_radius").unwrap_or(2.6).max(0.1),
                 tint: get_vec3(entry, "tint").unwrap_or([0.85, 0.90, 0.96]),
                 alpha: get_f32(entry, "alpha").unwrap_or(0.07).clamp(0.005, 0.6),
+                to_grid: entry
+                    .get("fog_grid")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
             });
         }
     }
@@ -918,6 +929,7 @@ fn apply_remaster_on_scene(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut rain_materials: ResMut<Assets<RainMaterial>>,
+    mut fog_grid: ResMut<crate::fog_grid::FogGridArea>,
     old_atmos: Query<Entity, With<RemasterAtmosEntity>>,
 ) {
     if !is_active() {
@@ -931,9 +943,24 @@ fn apply_remaster_on_scene(
         commands.entity(e).despawn();
     }
     let module = crate::warmup::module_of(&scene.0.name);
+    let generation = fog_grid.generation.wrapping_add(1);
+    *fog_grid = crate::fog_grid::FogGridArea {
+        generation,
+        ..default()
+    };
     let Some(look) = load_look(&module) else {
         return;
     };
+    fog_grid.look = look.fog_grid.clone();
+    let grid_on = fog_grid.tuning().is_some();
+    let all_to_grid = fog_grid.hides_cones();
+    let cone_shown = |cone: &LightCone| !(grid_on && (all_to_grid || cone.to_grid));
+    fog_grid.cone_spots = look
+        .cones
+        .iter()
+        .filter(|cone| cone_shown(cone))
+        .map(|cone| game_to_bevy() * Vec3::from_array(cone.pos))
+        .collect();
     if let Some(visual) = visual.as_deref_mut() {
         if let Some(v) = look.exposure_bias {
             visual.exposure_bias = v.clamp(-1.0, 1.0);
@@ -1095,7 +1122,7 @@ fn apply_remaster_on_scene(
             .cone_tex
             .get_or_insert_with(|| images.add(make_cone_texture()))
             .clone();
-        for cone in &look.cones {
+        for cone in look.cones.iter().filter(|cone| cone_shown(cone)) {
             let origin_bevy = to_bevy * Vec3::from_array(cone.pos);
             let dir_bevy = (to_bevy * Vec3::from_array(cone.dir)).normalize_or_zero();
             let dir_bevy = if dir_bevy.length_squared() > 1e-4 {

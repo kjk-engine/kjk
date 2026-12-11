@@ -64,6 +64,8 @@ The view is divided into a grid of small 3D cells, about 160 by 90 by 64. Each f
 - In this step the density is still one number per area, from today's look file or the area's fog. The hand-placed cones are kept until the grid matches them.
 - **What David sees:** a halo round every lamp in the fog, and a haze lit by the city's lights in the distance.
 
+Built on 2026-12-11 (`crates/game/src/fog_grid.rs` and `fog_grid.wesl`). The grid is 160 by 90 by 64 cells and reaches 200 m. Each block of 5 by 5 by 4 cells finds the lights that reach it on the GPU, so it does not use the 32 by 18 screen tiles of `KJK_TILED_LIGHTS`, which hold only the 32 lights a surface is lit by. A long lamp lights the air along its length. An aimed lamp, such as a floodlight, gets a wider and dimmer core along a narrower beam. The grid runs in an area whose look file has a `[fog_grid]` table, and `KJK_FOG_GRID=on` or `off` turns it on or off everywhere. While it runs, the old pass draws only the sun's shafts. A hand-placed cone with `fog_grid = true` is hidden and its lamp is drawn by the grid. The other cones stay, and the grid leaves out the lamps within 1.5 m of them.
+
 ### 3. Weather that sets the air
 
 Each area gets a weather profile. Its defaults come from the area file: the fog's distances and colour, the chances of rain and snow, and the wind. A look file or a weather file can override any of it.
