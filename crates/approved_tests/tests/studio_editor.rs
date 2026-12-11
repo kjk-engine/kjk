@@ -3294,3 +3294,332 @@ fn studio_command_bus_parity_and_batch_undo() {
 
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[cfg(feature = "rig")]
+#[test]
+fn studio_rig_console_parse_with_edits_feeds_command_bus() {
+    let root = temp_dir("console-parse-with-edits");
+    let folder = root.join("cmds-bus-mod");
+    let project = Project::new(
+        "cmds-bus-mod",
+        "Cmds Bus Mod",
+        folder.clone(),
+        "k1",
+        "course",
+        "course",
+        git::empty(),
+    )
+    .expect("create project");
+    let mut editor = Editor::new(project);
+    let mut bus = CommandBus::new(false);
+
+    let script = "edit add box 0 4 0.5 2 2 1; edit role walkable; edit save; quit";
+    let parsed = console::parse_with_edits(script).expect("parse_with_edits");
+    assert!(
+        parsed
+            .iter()
+            .any(|cmd| matches!(cmd, console::Command::Quit)),
+        "expected Quit command"
+    );
+    let edits: Vec<&Vec<String>> = parsed
+        .iter()
+        .filter_map(|cmd| match cmd {
+            console::Command::Edit(words) => Some(words),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(edits.len(), 3, "expected 3 edit commands");
+
+    for words in &edits {
+        let line = words.join(" ");
+        bus.run_script_line(&mut editor, &line)
+            .unwrap_or_else(|err| panic!("script line `{line}` failed: {err}"));
+    }
+    assert_eq!(editor.project.area_file.boxes.len(), 1);
+    assert_eq!(editor.project.area_file.boxes[0].role, BoxRole::Walkable);
+    assert!(folder.join("mod.toml").is_file());
+    assert!(folder.join("areas/course.toml").is_file());
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(feature = "rig")]
+#[test]
+fn studio_rig_test_play_save_reload_after_adding_box() {
+    use collision::CollisionWorld;
+    use std::sync::Arc;
+
+    let root = temp_dir("test-play-save-reload");
+    let kjk_home = root.join("kjk-home");
+    let mod_folder = root.join("box-reload-demo");
+    let var = |name: &str| {
+        if name == "KJK_HOME" {
+            Some(kjk_home.to_string_lossy().into_owned())
+        } else {
+            None
+        }
+    };
+    let saves_dir = test_saves_folder("box-reload-demo", var).expect("test saves dir");
+    std::fs::create_dir_all(&saves_dir).expect("mkdir test saves");
+    let backups_dir = saves_dir.join("backups");
+
+    // 1. Build initial proving-ground world and save into `studio/test-saves/<mod-id>/`.
+    let stage_before =
+        kjk_game::stage::Stage::course(Arc::new(sim::motion::AnimTable::stand_in()), 1);
+    let mut world_before =
+        sim::SimWorld::new(sim::WorldConfig::one_seat(), stage_before.level.clone())
+            .expect("create initial course world");
+    let input = sim::TickInput::default();
+    for tick in 1..=10u64 {
+        let _ = sim::step(
+            &mut world_before,
+            tick,
+            &input,
+            8,
+            sim::StepReason::Authority,
+        );
+    }
+    let snap = world_before.snapshot();
+    let save = sim::Save {
+        hz: 30,
+        level: stage_before.level.id(),
+        snapshot: snap,
+        script: world_before.script_state().clone(),
+        stances: world_before.stance_ids(),
+        power_labels: world_before.power_labels(),
+        feat_labels: world_before.feat_labels(),
+        mods: Vec::new(),
+    };
+    let meta = saves::Meta {
+        name: "Studio box reload test".into(),
+        module: "course".into(),
+        area: "course".into(),
+        saved: 1_700_000_000,
+        seats: 1,
+        character: None,
+        blake3: None,
+        version: None,
+        build: None,
+        game: Some("k1".into()),
+        formats: None,
+        cheats: false,
+        mods: Vec::new(),
+    };
+    let slot = saves::write(&saves_dir, None, &save, &meta).expect("write save");
+
+    // 2. Edit the Studio project to add a solid collision box at (0, 4, 1) and save.
+    let project = Project::new(
+        "box-reload-demo",
+        "Box Reload Demo",
+        mod_folder.clone(),
+        "k1",
+        "course",
+        "course",
+        git::empty(),
+    )
+    .expect("create project");
+    let mut editor = Editor::new(project);
+    let mut bus = CommandBus::new(false);
+    let added_box = CollisionBox {
+        name: "test_wall".into(),
+        centre: [0.0, 4.0, 1.0],
+        size: [2.0, 2.0, 2.0],
+        yaw: 0.0,
+        role: BoxRole::Solid,
+    };
+    bus.dispatch(
+        &mut editor,
+        CommandSource::Window,
+        Command::Edit(Edit::AddBox(added_box.clone())),
+    )
+    .expect("add box");
+    bus.dispatch(&mut editor, CommandSource::Window, Command::Save)
+        .expect("save project");
+
+    // 3. Apply the saved AreaFile box to collision and reload under Fit policy.
+    let reopened = Project::open(&mod_folder).expect("reopen project");
+    let additions = session::area_additions::AreaAdditions {
+        area: Some(Arc::new(reopened.effective_area())),
+        ja_prop_triangles: Vec::new(),
+    };
+    let clip = session::area_additions::apply_clip(None, Some(&additions))
+        .expect("box should produce a non-empty clip");
+    assert!(
+        !clip.added.hulls.is_empty(),
+        "solid box must emit at least one clip hull"
+    );
+    let half = added_box.size.map(|v| v * 0.5);
+    let min = std::array::from_fn(|i| added_box.centre[i] - half[i]);
+    let max = std::array::from_fn(|i| added_box.centre[i] + half[i]);
+    let after_collision = kjk_game::course::course().with(collision::Brush::cuboid(min, max));
+    let trace = after_collision.trace(
+        [0.0, 0.0, 1.0],
+        [0.0, 6.0, 1.0],
+        &collision::Extents::POINT,
+        collision::Contents::PLAYER_SOLID,
+    );
+    assert!(
+        trace.fraction < 1.0 && (trace.end[1] - 3.0).abs() < 0.05,
+        "ray must hit the newly added solid box front face at y=3.0, got end={:?} frac={}",
+        trace.end,
+        trace.fraction
+    );
+
+    let level_after = sim::Level::new(
+        "course",
+        Arc::new(after_collision),
+        Arc::new(sim::motion::AnimTable::stand_in()),
+    );
+    let (mut world_after, loaded_meta, _backup) = saves::load_for_level(
+        &saves_dir,
+        &backups_dir,
+        &slot,
+        &level_after,
+        1,
+        None,
+        Arc::new(rules::RuleBook::default()),
+        sim::SaveLoadPolicy::Fit,
+    )
+    .expect("reload test save under SaveLoadPolicy::Fit after adding box");
+    assert_eq!(loaded_meta.module, "course");
+    for tick in 11..=20u64 {
+        let _ = sim::step(
+            &mut world_after,
+            tick,
+            &input,
+            8,
+            sim::StepReason::Authority,
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(feature = "rig")]
+#[test]
+fn studio_rig_cli_import_and_proving_ground_headless() {
+    use std::process::Command;
+
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workspace_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("workspace root");
+    let exe_name = if cfg!(windows) {
+        "kjk-studio.exe"
+    } else {
+        "kjk-studio"
+    };
+    let target_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent()?.parent().map(PathBuf::from))
+        .unwrap_or_else(|| workspace_root.join("target").join("debug"));
+    let studio_bin = target_dir.join(exe_name);
+    if !studio_bin.is_file() {
+        let is_release = target_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "release");
+        let mut build = Command::new("cargo");
+        build
+            .current_dir(workspace_root)
+            .args(["build", "-p", "studio"]);
+        if is_release {
+            build.arg("--release");
+        }
+        let status = build.status().expect("spawn cargo build -p studio");
+        assert!(status.success(), "cargo build -p studio failed");
+    }
+    assert!(
+        studio_bin.is_file(),
+        "expected kjk-studio binary at {}",
+        studio_bin.display()
+    );
+
+    let root = temp_dir("cli-import-and-proving-ground");
+    let kjk_home = root.join("kjk-home");
+
+    // 1. Exercise `kjk-studio import <old-project>` headless CLI.
+    let old_dir = root.join("legacy-proj");
+    std::fs::create_dir_all(&old_dir).expect("mkdir old project");
+    std::fs::write(
+        old_dir.join("project.toml"),
+        "name = \"Legacy Demo\"\ngame = \"k1\"\nmodule = \"danm13\"\narea = \"danm13\"\n",
+    )
+    .expect("write legacy project.toml");
+    std::fs::write(old_dir.join("danm13.git"), git::empty().write())
+        .expect("write legacy danm13.git");
+    std::fs::write(
+        old_dir.join("kjk-area.toml"),
+        "[[box]]\nname = \"legacy_box\"\ncentre = [1.0, 2.0, 0.5]\nsize = [2.0, 2.0, 1.0]\nyaw = 0.0\nrole = \"solid\"\n",
+    )
+    .expect("write legacy kjk-area.toml");
+    let imported_dest = root.join("imported-cli-demo");
+    let import_out = Command::new(&studio_bin)
+        .env("KJK_HOME", &kjk_home)
+        .args(["import"])
+        .arg(&old_dir)
+        .args(["--out"])
+        .arg(&imported_dest)
+        .args(["--id", "imported-cli-demo"])
+        .output()
+        .expect("run kjk-studio import");
+    assert!(
+        import_out.status.success(),
+        "kjk-studio import failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&import_out.stdout),
+        String::from_utf8_lossy(&import_out.stderr),
+    );
+    assert!(imported_dest.join("mod.toml").is_file());
+    assert!(imported_dest.join("areas/danm13.toml").is_file());
+
+    // 2. Exercise `kjk-studio k1 course --project ... --headless --cmds ...`
+    let demo_mod = root.join("demo-course");
+    let cmds =
+        "edit box 0 4 0.5 2 2 1; edit add light point 0 4 2; edit save; dump studio_dump; quit";
+    let run_out = Command::new(&studio_bin)
+        .env("KJK_HOME", &kjk_home)
+        .args(["k1", "course", "--project"])
+        .arg(&demo_mod)
+        .args(["--headless", "--cmds", cmds])
+        .output()
+        .expect("run kjk-studio headless proving ground");
+    assert!(
+        run_out.status.success(),
+        "kjk-studio headless run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr),
+    );
+    assert!(demo_mod.join("mod.toml").is_file(), "missing mod.toml");
+    let area_text = std::fs::read_to_string(demo_mod.join("areas/course.toml"))
+        .expect("read areas/course.toml");
+    assert!(
+        area_text.contains("box_1"),
+        "expected box_1 in areas/course.toml"
+    );
+    assert!(
+        area_text.contains("[[light]]"),
+        "expected [[light]] in areas/course.toml"
+    );
+    let logs_dir = kjk_home.join("logs");
+    let dump_path = std::fs::read_dir(&logs_dir)
+        .expect("read logs dir")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().join("studio_dump.json"))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("expected studio_dump.json under {}", logs_dir.display()));
+    let dump_text = std::fs::read_to_string(&dump_path).expect("read studio dump JSON");
+    let dump: serde_json::Value = serde_json::from_str(&dump_text).expect("parse studio dump JSON");
+    assert_eq!(
+        dump["facts"]["editor"]["boxes"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        dump["facts"]["editor"]["lighting"]["placed"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}

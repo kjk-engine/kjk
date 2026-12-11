@@ -766,8 +766,9 @@ pub(crate) fn setup(
     let (id, folder) = resolve_project_folder(name)?;
 
     let discovery = kjk_game::discover();
-    // Install-free proving-ground fallback for CI / headless short demo.
-    if module == "course" && discovery.get(game).is_none() && new_map.is_none() {
+    // Built-in proving-ground stage (no game install required; also works
+    // when an install is present since KOTOR has no `course` module).
+    if module == "course" && new_map.is_none() {
         return setup_proving_ground(game, &module, &id, folder);
     }
 
