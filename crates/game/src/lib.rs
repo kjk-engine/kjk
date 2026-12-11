@@ -157,6 +157,7 @@ mod message_log;
 pub mod minigame_bot;
 mod minigame_view;
 pub mod mod_hooks;
+pub mod mod_sync;
 pub mod model_fx;
 pub mod modules;
 mod motion_proxy;

@@ -69,6 +69,9 @@ pub struct LobbyHost {
     changing: Option<Mutex<Receiver<Result<Chosen, String>>>>,
     /// Why the last save chosen was refused, for the feedback line.
     notice: Option<String>,
+    /// Prepared Phase 4.7 co-op lobby sync catalog for this host's active
+    /// profile (after running the section 5.10 copied-room check).
+    sync_plan: Option<crate::mod_sync::HostSyncPlan>,
 }
 
 /// The game a save is of: its meta's word, else the game of the module it
@@ -407,6 +410,18 @@ pub fn open_with_profile(
         companions = ?chosen.companions.iter().map(|c| (c.npc, c.choice)).collect::<Vec<_>>(),
         "the lobby opened"
     );
+    let sync_plan = profile.map(|loaded| {
+        let plan = crate::mod_sync::build_host_sync_plan(loaded, discovery);
+        for skipped in &plan.skipped {
+            warn!(
+                target: "lobby",
+                mod_id = %skipped.mod_id,
+                reason = %skipped.reason,
+                "mod excluded from co-op lobby sync catalog"
+            );
+        }
+        plan
+    });
     let mut lobby = lobby_of(&chosen);
     lobby.allow_client_mods = allow_client_mods;
     lobby.set_client_mods(0, advertised.to_vec());
@@ -420,6 +435,7 @@ pub fn open_with_profile(
         sent: None,
         changing: None,
         notice: None,
+        sync_plan,
     })
 }
 
@@ -444,6 +460,12 @@ pub fn lobby_of(chosen: &Chosen) -> Lobby {
 }
 
 impl LobbyHost {
+    /// The host's prepared co-op lobby mod-sync catalog, if opened with a
+    /// profile.
+    pub fn sync_plan(&self) -> Option<&crate::mod_sync::HostSyncPlan> {
+        self.sync_plan.as_ref()
+    }
+
     /// Applies the server's lobby events, its players' delays, and a save
     /// read after Change Save.
     fn take_network(&mut self) {
