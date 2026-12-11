@@ -640,10 +640,15 @@ fn begin_laying(
             .iter()
             .find(|(of, _)| of == seat)
             .map_or(body, |&(_, own)| own);
+        let reach = user.character.and_then(|character| {
+            let sheets = (&character.worn, &character.sheet);
+            crate::traps::character_reach(Some(library), sheets, character.in_combat, book)
+        });
         let kits = kits(state, library.items());
-        let best = crate::traps::best_kit(kits.iter().map(|(_, row)| *row));
+        let rows = kits.iter().map(|(_, row)| *row);
+        let best = crate::traps::best_kit(&view.module.traps, rows, reach);
         let kit = best.and_then(|best| kits.iter().find(|(_, row)| *row == best));
-        let (Some(&(item, _)), Some(_)) = (kit, total(library, user, skills::DEMOLITIONS)) else {
+        let (Some(&(item, _)), Some(_)) = (kit, reach) else {
             refuse(out, tell);
             continue;
         };

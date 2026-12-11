@@ -860,13 +860,13 @@ fn entries(
     wheel: &Wheel,
     listed: &Listed,
     (means, snapshot): (&Means, &Snapshot),
-    library: Option<&sim::script::Library>,
+    level: &sim::Level,
 ) -> (Vec<ui::vm::WheelEntry>, Vec<ui::vm::WheelEntry>) {
     let chosen: crate::hud::Chosen = Shelf::ALL.map(|shelf| {
         let at = shelf as usize;
         listed.chosen[at].and_then(|chosen| listed.kinds[at].get(chosen).cloned())
     });
-    let mine = library.and_then(|library| sim::traps::laid_kit(&snapshot.goods, library.items()));
+    let mine = crate::hud::laid_kit(snapshot, level, (&means.sheet, means.fighter));
     let stock = crate::hud::Stock {
         chosen: &chosen,
         mine: mine.as_ref(),
@@ -969,8 +969,7 @@ fn show(
     let library = swap.level.scripts();
     let shown = with_bar(snapshot, own.0, &swap.level, |means, rules| {
         let listed = Listed::new(snapshot, (means, rules), library, picking.as_deref());
-        let library = library.map(|library| &**library);
-        entries(ui, &wheel, &listed, (means, snapshot), library)
+        entries(ui, &wheel, &listed, (means, snapshot), &swap.level)
     });
     ui.vm.wheel = shown.map(|(entries, arc)| ui::vm::WheelView {
         entries,

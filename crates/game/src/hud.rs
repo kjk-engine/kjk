@@ -345,6 +345,22 @@ pub(crate) const MINE_ICON: &str = "g_i_trapkit001";
 /// mode slot shows.
 const STEALTH_ICON: &str = "i_mistealth";
 
+/// The kit the character whose own sheet is `sheet` lays next, as the lay
+/// picks it (`sim::traps::laid_kit`). It is the deadliest kit the character
+/// can set. The catalog and `traps.2da` are those of `level`.
+pub(crate) fn laid_kit(
+    snapshot: &sim::Snapshot,
+    level: &sim::Level,
+    (sheet, fighter): (&sim::combat::Sheet, &sim::combat::Fighter),
+) -> Option<sim::traps::LaidKit> {
+    let (library, module) = level.scripts().zip(level.module())?;
+    let now = sim::combat::effects::sheet_now(*sheet, fighter, snapshot.time_ms);
+    let in_combat = fighter.in_combat(snapshot.time_ms);
+    let reach =
+        sim::traps::character_reach(Some(library), (sheet, &now), in_combat, &rules::DEFAULTS);
+    sim::traps::laid_kit(&snapshot.goods, library.items(), &module.traps, reach)
+}
+
 /// The icon of the first of `templates` that names an item.
 pub(crate) fn item_icon<'a>(
     assets: &mut ui::assets::GuiAssets,
@@ -1166,7 +1182,9 @@ fn show(
         library,
         picking.as_deref(),
     );
-    let mine = library.and_then(|library| sim::traps::laid_kit(&snapshot.goods, library.items()));
+    let mine = swap
+        .as_ref()
+        .and_then(|swap| laid_kit(snapshot, &swap.level, (&sheet, &fighter)));
     // How each bar slot stands, from what the character can use now, and
     // the devices the party carries.
     let (now, devices) = swap

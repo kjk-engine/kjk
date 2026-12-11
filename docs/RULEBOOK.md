@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `52938c777a0c127a`.
+Edition `2cc23229970cfb09`.
 
 ## Contents
 
@@ -10062,11 +10062,16 @@ If a check to recover a mine falls short of the DC by more than 5, the mine goes
 
 ### <a id="traps-lay"></a>Set Mine
 
-Set Mine places the most powerful mine in the party's inventory. Setting a
-mine takes 2 seconds, and the character must stand still. The check
-is made the same way as for disarming, against the mine's set DC. A
-character with 5 or more ranks in
-Demolitions gains a +2 bonus. The total of the
+Set Mine places the most powerful mine in the party's inventory that the
+character can set. Setting a mine takes 2 seconds, and the character
+must stand still. The check is made the same way as for disarming, against
+the mine's set DC. A character with 5 or more
+ranks in Demolitions gains a +2 bonus. A character
+can set a mine when the check could reach the mine's set DC with the best
+possible roll. Out of combat, that roll is 20.
+In combat, it is 20, the highest face of the die.
+If the character can set none of the party's mines, Set Mine tries the most
+powerful one. The total of the
 check is added to the mine's own detection and disarm DCs, so a well-set
 mine is harder to find and to disarm. The party may have at most
 15 mines set in one area.
