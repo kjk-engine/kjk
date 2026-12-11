@@ -17,4 +17,92 @@ Status legend:
 | `[x]` | `k1` | `tar_m03aa` | Taris — Lower City | Street life, guards, mechanics. Choreography validated OK, 0 warnings; 3 guard posts. Pixel-level visual QA pending Neon. |
 | `[x]` | `k1` | `danm13` | Dantooine — Jedi Enclave | Meditating Jedi, shop owners, courtyard pair. Choreography validated OK, 0 warnings; 8 active, 1 pair. Pixel-level visual QA pending Neon. |
 
-*(M3 Scene Dumper will auto-populate the full ~100+ K1 & TSL module table below once M1–M3 are verified.)*
+## Batch 2 - KOTOR 1 full sweep (text-only pass)
+
+All remaining KOTOR 1 modules with at least one [ELIGIBLE] NPC, from the full
+`living-world dump k1` run. The three pilot modules above are already done. Modules
+with zero eligible NPCs were skipped and are not listed here.
+
+| Status | Game | Module | Area Name | Notes |
+|---|---|---|---|---|
+| `[ ]` | `k1` | `danm14aa` | Dantooine - Courtyard | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `danm14ab` | Dantooine - Matale Grounds | Queued for Batch 2 (4 eligible NPCs). |
+| `[ ]` | `k1` | `danm14ac` | Dantooine - Grove | Queued for Batch 2 (5 eligible NPCs). |
+| `[ ]` | `k1` | `danm14ad` | Dantooine - Sandral Grounds | Queued for Batch 2 (5 eligible NPCs). |
+| `[ ]` | `k1` | `danm14ae` | Dantooine - Crystal Cave | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `danm15` | Dantooine - Ruins | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `danm16` | Dantooine - Sandral Estate | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `end_m01aa` | Endar Spire - Command Module | Queued for Batch 2 (5 eligible NPCs). |
+| `[ ]` | `k1` | `end_m01ab` | Endar Spire - Starboard Section | Queued for Batch 2 (3 eligible NPCs). |
+| `[ ]` | `k1` | `kas_m22aa` | Kashyyyk - Czerka Landing Port | Queued for Batch 2 (15 eligible NPCs). |
+| `[ ]` | `k1` | `kas_m22ab` | Kashyyyk - The Great Walkway | Queued for Batch 2 (5 eligible NPCs). |
+| `[ ]` | `k1` | `kas_m23aa` | Kashyyyk - Village of Rwookrrorro | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `kas_m23ab` | Kashyyyk - Woorwill's Home | Queued for Batch 2 (2 eligible NPCs). |
+| `[ ]` | `k1` | `kas_m23ac` | Kashyyyk - Worrroznor's Home | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `kas_m23ad` | Kashyyyk - Hall of the Chieftain | Queued for Batch 2 (9 eligible NPCs). |
+| `[ ]` | `k1` | `kas_m24aa` | Kashyyyk - Upper Shadowlands | Queued for Batch 2 (4 eligible NPCs). |
+| `[ ]` | `k1` | `kas_m25aa` | Kashyyyk - Lower Shadowlands | Queued for Batch 2 (5 eligible NPCs). |
+| `[ ]` | `k1` | `korr_m33aa` | Korriban - Dreshdae | Queued for Batch 2 (6 eligible NPCs). |
+| `[ ]` | `k1` | `korr_m33ab` | Korriban - Sith Academy Entrance | Queued for Batch 2 (2 eligible NPCs). |
+| `[ ]` | `k1` | `korr_m35aa` | Korriban - Sith Academy | Queued for Batch 2 (3 eligible NPCs). |
+| `[ ]` | `k1` | `korr_m36aa` | Korriban - Valley of Dark Lords | Queued for Batch 2 (3 eligible NPCs). |
+| `[ ]` | `k1` | `lev_m40aa` | Leviathan - Prison Block | Queued for Batch 2 (17 eligible NPCs). |
+| `[ ]` | `k1` | `lev_m40ab` | Leviathan - Command Deck | Queued for Batch 2 (3 eligible NPCs). |
+| `[ ]` | `k1` | `lev_m40ac` | Leviathan - Hangar | Queued for Batch 2 (16 eligible NPCs). |
+| `[ ]` | `k1` | `lev_m40ad` | Leviathan - Bridge | Queued for Batch 2 (5 eligible NPCs). |
+| `[ ]` | `k1` | `manm26aa` | Manaan - Ahto West | Queued for Batch 2 (4 eligible NPCs). |
+| `[ ]` | `k1` | `manm26ab` | Manaan - Ahto East | Queued for Batch 2 (4 eligible NPCs). |
+| `[ ]` | `k1` | `manm26ac` | Manaan - West Central | Queued for Batch 2 (3 eligible NPCs). |
+| `[ ]` | `k1` | `manm26ad` | Manaan - Docking Bay | Queued for Batch 2 (7 eligible NPCs). |
+| `[ ]` | `k1` | `manm26ae` | Manaan - East Central | Queued for Batch 2 (8 eligible NPCs). |
+| `[ ]` | `k1` | `manm26mg` | Manaan - Swoop Track | Queued for Batch 2 (3 eligible NPCs). |
+| `[ ]` | `k1` | `manm27aa` | Manaan - Sith Base | Queued for Batch 2 (9 eligible NPCs). |
+| `[ ]` | `k1` | `manm28aa` | Manaan - Hrakert Station | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `manm28ab` | Manaan - Sea Floor | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `manm28ac` | Manaan - Kolto Control | Queued for Batch 2 (2 eligible NPCs). |
+| `[ ]` | `k1` | `sta_m45aa` | Star Forge - Deck 1 | Queued for Batch 2 (6 eligible NPCs). |
+| `[ ]` | `k1` | `sta_m45ab` | Star Forge - Deck 2 | Queued for Batch 2 (2 eligible NPCs). |
+| `[ ]` | `k1` | `sta_m45ac` | Star Forge - Command Center | Queued for Batch 2 (3 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_03a` | m40ad | Queued for Batch 2 (13 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_06` | m40ad | Queued for Batch 2 (9 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_12` | Untitled | Queued for Batch 2 (5 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_14` | Untitled | Queued for Batch 2 (3 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_18` | Untitled | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_19` | Untitled | Queued for Batch 2 (4 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_42` | M12aa | Queued for Batch 2 (2 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_44` | M12aa | Queued for Batch 2 (2 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_50a` | Untitled | Queued for Batch 2 (5 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_51a` | Untitled | Queued for Batch 2 (7 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_54a` | Untitled | Queued for Batch 2 (5 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_55a` | Untitled | Queued for Batch 2 (2 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_56a` | Untitled | Queued for Batch 2 (10 eligible NPCs). |
+| `[ ]` | `k1` | `stunt_57` | Untitled | Queued for Batch 2 (5 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m02ab` | Taris - Upper City North | Queued for Batch 2 (3 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m02ac` | Taris - Upper City South | Queued for Batch 2 (4 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m02af` | Taris - Hideout | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m03ab` | Taris - Lower City Apartments | Queued for Batch 2 (3 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m03ad` | Taris - Lower City Apartments | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m03ae` | Taris - Javyar's Cantina | Queued for Batch 2 (11 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m03af` | Taris - Swoop Platform | Queued for Batch 2 (6 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m04aa` | Taris - Undercity | Queued for Batch 2 (17 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m05aa` | Taris - Lower Sewers | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m05ab` | Taris - Upper Sewers | Queued for Batch 2 (2 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m08aa` | Taris - Davik's Estate | Queued for Batch 2 (20 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m09aa` | Taris - Sith Base | Queued for Batch 2 (6 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m10aa` | Taris - Black Vulkar Base | Queued for Batch 2 (3 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m10ab` | Taris - Black Vulkar Base | Queued for Batch 2 (3 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m10ac` | Taris - Black Vulkar Base | Queued for Batch 2 (6 eligible NPCs). |
+| `[ ]` | `k1` | `tar_m11ab` | Taris - Hidden Bek Base | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `tat_m17aa` | Tatooine - Anchorhead | Queued for Batch 2 (25 eligible NPCs). |
+| `[ ]` | `k1` | `tat_m17ab` | Tatooine - Docking Bay | Queued for Batch 2 (4 eligible NPCs). |
+| `[ ]` | `k1` | `tat_m17ac` | Tatooine - Droid Shop | Queued for Batch 2 (2 eligible NPCs). |
+| `[ ]` | `k1` | `tat_m17ad` | Tatooine - Hunting Lodge | Queued for Batch 2 (4 eligible NPCs). |
+| `[ ]` | `k1` | `tat_m17ae` | Tatooine - Swoop Registration | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `tat_m17ag` | Tatooine - Czerka Office | Queued for Batch 2 (3 eligible NPCs). |
+| `[ ]` | `k1` | `tat_m18aa` | Tatooine - Dune Sea | Queued for Batch 2 (4 eligible NPCs). |
+| `[ ]` | `k1` | `tat_m18ac` | Tatooine - Eastern Dune Sea | Queued for Batch 2 (1 eligible NPCs). |
+| `[ ]` | `k1` | `tat_m20aa` | Tatooine - Sand People Enclave | Queued for Batch 2 (9 eligible NPCs). |
+| `[ ]` | `k1` | `unk_m41ad` | Unknown World - Temple Exterior | Queued for Batch 2 (4 eligible NPCs). |
+| `[ ]` | `k1` | `unk_m42aa` | Unknown World - Elder Settlement | Queued for Batch 2 (20 eligible NPCs). |
+| `[ ]` | `k1` | `unk_m43aa` | Unknown World - Rakatan Settlement | Queued for Batch 2 (27 eligible NPCs). |
+| `[ ]` | `k1` | `unk_m44aa` | Unknown World - Temple Main Floor | Queued for Batch 2 (10 eligible NPCs). |
