@@ -476,21 +476,23 @@ pub(crate) fn leave(
     let Some(leave) = ui_state.file.leaving.take() else {
         return;
     };
-    // Finding 49: stop any running child process before clearing recovery or
-    // touching project files.
-    crate::child::stop_all();
-    crate::recover::clear(&mut state);
     match leave {
         Leave::Quit => {
+            crate::child::stop_all();
+            crate::recover::clear(&mut state);
             info!(target: "studio", "closing kjk Studio");
             exit.write(AppExit::Success);
         }
         Leave::Picker => {
             if headless.0 {
+                crate::child::stop_all();
+                crate::recover::clear(&mut state);
                 info!(target: "studio", "returned to picker (headless)");
                 exit.write(AppExit::Success);
             } else {
                 ui_state.show_picker_overlay = true;
+                ui_state.picker_overlay_recents = Some(crate::picker::load_recent_projects());
+                ui_state.picker_overlay_error = None;
                 state.say("Opened project picker.");
             }
         }
@@ -499,9 +501,11 @@ pub(crate) fn leave(
             game,
             module,
         } => {
+            crate::child::stop_all();
             let folder_str = folder.to_string_lossy().into_owned();
             match crate::setup(&game, &module, Some(&folder_str), None).and_then(EditorState::new) {
                 Ok((new_state, scene)) => {
+                    crate::recover::clear(&mut state);
                     apply_switch(
                         &mut state,
                         &mut ui_state,
@@ -515,15 +519,18 @@ pub(crate) fn leave(
                     state.say(format!("Opened project \"{name}\" ({game} {module})."));
                 }
                 Err(why) => {
+                    crate::child::reset_stopped();
                     state.say(format!("Failed to open project: {why}"));
                 }
             }
         }
         Leave::SwitchLevel { module } => {
+            crate::child::stop_all();
             let game = state.editor.project.game.clone();
             let folder = state.editor.project.folder.to_string_lossy().into_owned();
             match crate::setup(&game, &module, Some(&folder), None).and_then(EditorState::new) {
                 Ok((new_state, scene)) => {
+                    crate::recover::clear(&mut state);
                     apply_switch(
                         &mut state,
                         &mut ui_state,
@@ -535,17 +542,20 @@ pub(crate) fn leave(
                     state.say(format!("Switched to level {module}."));
                 }
                 Err(why) => {
+                    crate::child::reset_stopped();
                     state.say(format!("Failed to switch to level {module}: {why}"));
                 }
             }
         }
         Leave::NewMap { name, base, title } => {
+            crate::child::stop_all();
             let game = state.editor.project.game.clone();
             let folder = state.editor.project.folder.to_string_lossy().into_owned();
             match crate::setup(&game, &name, Some(&folder), Some((&base, &title)))
                 .and_then(EditorState::new)
             {
                 Ok((new_state, scene)) => {
+                    crate::recover::clear(&mut state);
                     apply_switch(
                         &mut state,
                         &mut ui_state,
@@ -557,6 +567,7 @@ pub(crate) fn leave(
                     state.say(format!("Created new map {name} (base {base})."));
                 }
                 Err(why) => {
+                    crate::child::reset_stopped();
                     state.say(format!("Failed to create new map {name}: {why}"));
                 }
             }

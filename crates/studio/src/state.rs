@@ -3948,6 +3948,10 @@ fn command_words(
                 .arg(&project_folder)
                 .arg("--out")
                 .arg(&out_path);
+            let signing_key = configured_signing_key();
+            if let Some(key) = &signing_key {
+                pack.arg("--key").arg(key);
+            }
             let output = crate::child::output(pack)
                 .map_err(|err| format!("kjk mod pack did not start: {err}"))?;
             if !output.status.success() {
@@ -3959,8 +3963,13 @@ fn command_words(
                     out_msg.trim()
                 ));
             }
+            let verb = if signing_key.is_some() {
+                "Packed and signed"
+            } else {
+                "Packed"
+            };
             let said = format!(
-                "Packed mod \"{project_name}\" ({} files, {:.1} MiB) to {}.",
+                "{verb} mod \"{project_name}\" ({} files, {:.1} MiB) to {}.",
                 plan.entries.len(),
                 plan.total_bytes as f64 / (1024.0 * 1024.0),
                 out_path.display(),
@@ -5528,6 +5537,31 @@ fn at_arg(spot: ([f32; 3], f32)) -> String {
     format!("--at={}", at_value(spot))
 }
 
+/// Returns the configured Ed25519 signing key path when `KJK_SIGNING_KEY` is
+/// set or `<kjk>/studio/signing-key.toml` exists.
+fn configured_signing_key() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("KJK_SIGNING_KEY") {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    studio_core::studio_folder(|var| std::env::var(var).ok())
+        .map(|dir| dir.join("signing-key.toml"))
+        .filter(|path| path.is_file())
+}
+
+/// Returns the active unkept bake folder when a fresh bake is previewed and
+/// has not yet been saved into `<project>/bakes/<module>/`.
+fn fresh_bake(state: &EditorState) -> Option<PathBuf> {
+    let bake = state.bake.as_ref()?;
+    let kept = bake_kept(state);
+    if kept.as_deref() == Some(bake.as_path()) {
+        return None;
+    }
+    bake.is_dir().then(|| bake.clone())
+}
+
 /// Starts `kjk play` on the project's module, at its entry or at `spot`,
 /// using the project's ephemeral `--profile` and dedicated test-saves folder.
 fn play(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Result<(), String> {
@@ -5536,6 +5570,9 @@ fn play(state: &mut EditorState, spot: Option<([f32; 3], f32)>) -> Result<(), St
     let mut play = std::process::Command::new(&state.setup.program);
     play.args(lighting_args(state));
     play.arg(crate::child::profile_arg(&profile));
+    if let Some(bake) = fresh_bake(state) {
+        play.arg("--bake").arg(bake);
+    }
     play.arg("play");
     play.arg(format!("--stage={}", project.module));
     play.args(["--class", "jedi"]);

@@ -269,8 +269,16 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
             say(format!("Baking (targets from {file})…"));
         }
         (None, Some(share)) => {
+            struct RemoveDirOnDrop(PathBuf);
+            impl Drop for RemoveDirOnDrop {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
             say("Pass 1/2: measuring room brightness…".into());
             let first = bakes.join(format!("{label}-first"));
+            // Clean up the pass-1 scratch directory even if Pass 1 fails or cancels (finding 51).
+            let _clean_first = RemoveDirOnDrop(first.clone());
             let log = detail_bake(
                 plan,
                 None,
@@ -284,9 +292,7 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
                 share,
                 plan.entry.ceiling,
             );
-            // Finding 51: clean up the pass-1 scratch output directory immediately
-            // so pass 1 never leaves an uncleaned `{label}-first` directory behind.
-            let _ = std::fs::remove_dir_all(&first);
+            drop(_clean_first);
             if levels.is_empty() {
                 return Err(format!(
                     "Pass 1 returned no {} room brightness values.",

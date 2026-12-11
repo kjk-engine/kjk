@@ -81,7 +81,10 @@ pub fn output(mut command: Command) -> std::io::Result<Output> {
     {
         let mut running = lock(&RUNNING);
         if running.stopped {
-            let _ = lock(&child).kill();
+            drop(running);
+            let mut guard = lock(&child);
+            let _ = guard.kill();
+            let _ = guard.wait();
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
                 "Studio stopped child processes",
@@ -106,13 +109,19 @@ pub fn output(mut command: Command) -> std::io::Result<Output> {
     })
 }
 
-/// Stops every run still going and latches `stopped` so concurrent threads
-/// cannot spawn new children until `reset_stopped()` is called (finding 49).
+/// Stops every run still going, waits for each killed child outside the
+/// `RUNNING` lock, and latches `stopped` so concurrent threads cannot spawn
+/// new children until `reset_stopped()` is called (finding 49).
 pub fn stop_all() {
-    let mut running = lock(&RUNNING);
-    running.stopped = true;
-    for child in running.children.drain(..) {
-        let _ = lock(&child).kill();
+    let children: Vec<_> = {
+        let mut running = lock(&RUNNING);
+        running.stopped = true;
+        running.children.drain(..).collect()
+    };
+    for child in children {
+        let mut guard = lock(&child);
+        let _ = guard.kill();
+        let _ = guard.wait();
     }
 }
 

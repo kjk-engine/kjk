@@ -180,7 +180,7 @@ Saves created during test play are stored separately in `<kjk>/studio/test-saves
 
 kjk Studio has one export path: packing your mod folder as a `.kjkmod` archive.
 
-When you choose **Export mod** (or run the CLI commands yourself), Studio runs the same validation checks as `kjk mod check`, packs the folder with `kjk mod pack` (automatically stripping `.kjk-studio/`, `*.ndb`, `.git/`, `.claude/`, top-level `target/`, and OS junk files), and signs the archive if you have configured a signing key.
+When you choose **Export mod** (or run the CLI commands yourself), Studio runs the same validation checks as `kjk mod check`, packs the folder with `kjk mod pack` (automatically stripping `.kjk-studio/`, `*.ndb`, `.git/`, `.claude/`, top-level `target/`, and OS junk files), and passes `--key` to sign the archive when `KJK_SIGNING_KEY` is set or `<kjk>/studio/signing-key.toml` exists.
 
 ```sh
 kjk mod check ./my-adventure

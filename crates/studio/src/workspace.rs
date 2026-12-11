@@ -276,8 +276,14 @@ pub(crate) fn problems_panel(root: &mut egui::Ui, state: &EditorState, ui_state:
 /// "Open project…" (`file::Leave::Picker`) without restarting the process.
 pub(crate) fn picker_overlay(ctx: &egui::Context, state: &mut EditorState, ui_state: &mut UiState) {
     if !ui_state.show_picker_overlay {
+        ui_state.picker_overlay_recents = None;
+        ui_state.picker_overlay_error = None;
         return;
     }
+    let recents = ui_state
+        .picker_overlay_recents
+        .get_or_insert_with(crate::picker::load_recent_projects)
+        .clone();
     let mut open = true;
     let mut chosen: Option<crate::file::Leave> = None;
     egui::Window::new("Switch Project")
@@ -287,37 +293,50 @@ pub(crate) fn picker_overlay(ctx: &egui::Context, state: &mut EditorState, ui_st
         .show(ctx, |ui| {
             ui.label("Recent mod folders:");
             ui.add_space(4.0);
-            let recents = crate::picker::load_recent_projects();
             if recents.is_empty() {
                 ui.label(egui::RichText::new("No recent projects recorded yet.").weak());
             } else {
                 egui::ScrollArea::vertical()
                     .max_height(240.0)
                     .show(ui, |ui| {
-                        for entry in recents {
+                        for entry in &recents {
                             let label = format!("{} — {}", entry.name, entry.folder.display());
                             if ui.button(label).clicked() {
                                 chosen = Some(crate::file::Leave::OpenProject {
-                                    folder: entry.folder,
-                                    game: entry.game,
-                                    module: entry.module,
+                                    folder: entry.folder.clone(),
+                                    game: entry.game.clone(),
+                                    module: entry.module.clone(),
                                 });
                             }
                         }
                     });
+            }
+            if let Some(err) = &ui_state.picker_overlay_error {
+                ui.add_space(4.0);
+                ui.colored_label(crate::theme::ERROR, err);
             }
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("Open mod folder…").clicked()
                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
                 {
-                    let game = state.editor.project.game.clone();
-                    let module = state.editor.project.module.clone();
-                    chosen = Some(crate::file::Leave::OpenProject {
-                        folder,
-                        game,
-                        module,
-                    });
+                    match studio_core::Project::open(&folder) {
+                        Ok(project) => {
+                            ui_state.picker_overlay_error = None;
+                            crate::picker::record_recent(&folder);
+                            chosen = Some(crate::file::Leave::OpenProject {
+                                folder,
+                                game: project.game,
+                                module: project.module,
+                            });
+                        }
+                        Err(why) => {
+                            ui_state.picker_overlay_error = Some(format!(
+                                "{} is not a valid mod folder: {why}",
+                                folder.display()
+                            ));
+                        }
+                    }
                 }
                 if ui.button("Cancel").clicked() {
                     ui_state.show_picker_overlay = false;
@@ -329,6 +348,8 @@ pub(crate) fn picker_overlay(ctx: &egui::Context, state: &mut EditorState, ui_st
     }
     if let Some(leave) = chosen {
         ui_state.show_picker_overlay = false;
+        ui_state.picker_overlay_recents = None;
+        ui_state.picker_overlay_error = None;
         crate::file::want(state, &mut ui_state.file, leave);
     }
 }
