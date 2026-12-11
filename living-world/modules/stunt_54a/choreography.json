@@ -1,0 +1,77 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "stunt_54a",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_yoda",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "Vandar is a Jedi master who stands gravely among the command staff as the Republic battle is lost."
+                        },
+                        {
+                            "npc_id":  "c01_dodonna",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Admiral Dodonna keeps a tense watch at the battle screen, following the falling Republic line."
+                        },
+                        {
+                            "npc_id":  "c02_repoff1",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "This Republic officer keeps a focused watch as the battle unfolds on the display."
+                        },
+                        {
+                            "npc_id":  "c03_repoff",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The other Republic officer stands a focused watch over the command center."
+                        },
+                        {
+                            "npc_id":  "c04_repsold1",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Republic soldier stands a tense watch at his post during the battle."
+                        }
+                    ]
+}

@@ -1,0 +1,335 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "lev_m40aa",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_saulkarath401",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "Saul Karath is a captured officer held in the brig, and he stands quietly in his cell after the war turned against him."
+                        },
+                        {
+                            "npc_id":  "c01_sithcommander",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c02_sithtrooper1",
+                                                "c03_sithtrooper2"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Sith commander huddles with two troopers over the capture of Bastila and Carth, alert for treachery."
+                        },
+                        {
+                            "npc_id":  "c02_sithtrooper1",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c01_sithcommander",
+                                                "c03_sithtrooper2"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "This trooper joins the commander\u0027s huddle, reporting on the prisoners taken aboard the Leviathan."
+                        },
+                        {
+                            "npc_id":  "c03_sithtrooper2",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c01_sithcommander",
+                                                "c02_sithtrooper1"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "This trooper joins the commander\u0027s huddle, reporting on the capture and the search for treachery."
+                        },
+                        {
+                            "npc_id":  "c04_levrodian",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Rodian prisoner chatters from his cell, eager to bargain for his freedom and offer an ICE breaker."
+                        },
+                        {
+                            "npc_id":  "c05_lev40_starguard",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Sith trooper keeps a tense watch at his post guarding the prison block."
+                        },
+                        {
+                            "npc_id":  "c06_lev40_starguard",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Sith trooper keeps a focused watch over the deck near the power conductors."
+                        },
+                        {
+                            "npc_id":  "c07_lev40_starguard",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Sith trooper stands a lone focused watch at his post on the ship\u0027s deck."
+                        },
+                        {
+                            "npc_id":  "c08_lev40_starguard",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Sith trooper keeps a tense watch beside his fellow trooper at the prison block post."
+                        },
+                        {
+                            "npc_id":  "c09_lev40_starguard",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Sith trooper keeps an easy watch at his post near the hangar, armed but unhurried."
+                        },
+                        {
+                            "npc_id":  "c10_sithcomf",
+                            "preset":  "work_console",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  "p046_brigcomputer",
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith technician works at the brig terminal, monitoring the prison block."
+                        },
+                        {
+                            "npc_id":  "c11_sithcomm",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "The Sith communications technician stands at his post in a corridor, armed and attentive to his duties."
+                        },
+                        {
+                            "npc_id":  "c12_bastila",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "Bastila is a Jedi held captive on the Leviathan, and she meditates in her cell to keep her composure after the torturer\u0027s work."
+                        },
+                        {
+                            "npc_id":  "c13_lev40_torturer",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c14_carth",
+                            "preset":  "injured_or_exhausted",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Carth was tortured aboard the Leviathan and stands weary in the brig, barely recognized by old acquaintances."
+                        },
+                        {
+                            "npc_id":  "c15_starguard",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c16_decomdroid",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c17_lev40_idletech",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c18_lev40_idletech",
+                                                "c19_lev40_idletech"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "This technician huddles with two colleagues beside a zone console, conferring over work on the ship."
+                        },
+                        {
+                            "npc_id":  "c18_lev40_idletech",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c17_lev40_idletech",
+                                                "c19_lev40_idletech"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "This technician huddles with two colleagues beside a zone console, conferring over ship work."
+                        },
+                        {
+                            "npc_id":  "c19_lev40_idletech",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c17_lev40_idletech",
+                                                "c18_lev40_idletech"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "This technician huddles with two colleagues beside a zone console, conferring over ship work."
+                        },
+                        {
+                            "npc_id":  "c20_lev40_starslave",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c21_lev40_starslave",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c22_lev40_starslave",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        }
+                    ]
+}
