@@ -2536,8 +2536,13 @@ fn target(
         doors: &doors,
         walled: made.of_snapshot(level, snapshot),
     };
+    let specs = level.mods().map_or(&[][..], |mods| mods.sim_modes());
+    let ground_nav = sim::ActiveSimModes::new(snapshot.active_sim_modes.clone(), specs).ground_nav();
+    let (link_caps, eff_run_mps) =
+        sim::target::body_link_caps(level, snapshot, me, ground_nav, &rules::DEFAULTS);
+    let with_links = sim::walk::WithLinks::new(&walled, link_caps, ground_nav, eff_run_mps);
     // Nor does it leave the area by a way out but its target.
-    let state = sim::target::KeptIn::new(level, &walled, snapshot, index);
+    let state = sim::target::KeptIn::new(level, &with_links, snapshot, index);
     // A walk is timed on the sim's clock, not the frame's.
     let sim_ms = snapshot.time_ms;
     // A target that no longer offers the walk's choice ends it.
@@ -2590,7 +2595,7 @@ fn target(
         // controller in play shakes, so a click of the mouse does not.
         shakes.write(crate::pad::USED);
         let spot = spot(choice);
-        if Walk::near(&ps, spot) {
+        if Walk::near_on_level(level, &ps, spot, &rules::DEFAULTS) {
             act(&mut targeted, choice);
         } else {
             targeted.walk = Some(Walk::new(level, &state, &ps, index, spot, choice, sim_ms));
@@ -2600,6 +2605,14 @@ fn target(
     if let Some(mut walk) = targeted.walk {
         match walk.stride(level, &state, &ps, spot(walk.choice), sim_ms) {
             Stride::Steer(command) => {
+                if ground_nav
+                    && let Some((link_index, reverse)) = walk.take_pending_link_cross()
+                {
+                    outgoing.0.push(sim::action::Action::CrossLink {
+                        link_index,
+                        reverse,
+                    });
+                }
                 autopilot.command = Some(command);
                 targeted.walk = Some(walk);
             }

@@ -321,6 +321,9 @@ pub enum Action {
         who: crate::snapshot::SimId,
         style: u8,
     },
+    /// A player's routed target-walk in `GroundNav` mode requests crossing a
+    /// validated off-mesh navigation link (`target_view` -> `move_actors`).
+    CrossLink { link_index: u32, reverse: bool },
 }
 
 /// A rebuild's second class byte when it has none (`ArenaOrder::Rebuild`).
@@ -690,6 +693,7 @@ const SET_MOD_MODE: u8 = 82;
 const RETIRED_UNPAUSE: u8 = 83;
 const AI_STYLE: u8 = 84;
 const BASH: u8 = 85;
+const CROSS_LINK: u8 = 86;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -1190,6 +1194,14 @@ impl Action {
                 out.u32(who.0);
                 out.u8(*style);
             }
+            Action::CrossLink {
+                link_index,
+                reverse,
+            } => {
+                out.u8(CROSS_LINK);
+                out.u32(*link_index);
+                out.u8(u8::from(*reverse));
+            }
         }
     }
 
@@ -1473,6 +1485,19 @@ impl Action {
                 who: crate::snapshot::SimId(input.u32()?),
                 style: input.u8()?,
             },
+            CROSS_LINK => {
+                let link_index = input.u32()?;
+                let rev_at = input.at();
+                let reverse = match input.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(input.invalid("cross link reverse", rev_at)),
+                };
+                Action::CrossLink {
+                    link_index,
+                    reverse,
+                }
+            }
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -1544,7 +1569,8 @@ impl Action {
             | Action::DialogPick(_)
             | Action::Mod { .. }
             | Action::SetModMode { .. }
-            | Action::AiStyle { .. } => None,
+            | Action::AiStyle { .. }
+            | Action::CrossLink { .. } => None,
         }
     }
 

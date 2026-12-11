@@ -826,6 +826,90 @@ pub(super) fn move_actors(
             .get(&id.0.0)
             .copied()
             .filter(|c| c.phase != walk::LinkPhase::Approach);
+        // A player's routed target-walk in `GroundNav` mode (`target_view`,
+        // D3/D7/D27) requests crossing a specific validated link via
+        // `Action::CrossLink`. Manual WASD never emits this action.
+        if active_link.is_none()
+            && modes.ground_nav()
+            && let Some(seat_av) = seat
+            && fighting.0.alive()
+            && !fighting.0.force.stunned(clock.time_ms)
+            && !fighting.0.saber.floored()
+            && fighting.0.grapple.is_none()
+            && ps.ground.is_some()
+            && let Some((link_index, reverse)) = inputs.0.actions().iter().find_map(|(s, a)| {
+                if *s != seat_av.0 {
+                    return None;
+                }
+                match *a {
+                    Action::CrossLink {
+                        link_index,
+                        reverse,
+                    } => Some((link_index, reverse)),
+                    _ => None,
+                }
+            })
+            && let Some(nav) = level.0.nav()
+            && let Some(link) = nav.links.get(link_index as usize)
+        {
+            let req_speed = if reverse {
+                link.min_speed_rev_mps
+            } else {
+                Some(link.min_speed_fwd_mps)
+            };
+            if let Some(min_speed) = req_speed {
+                let is_legless =
+                    appearance.is_some_and(|app| legless(&level.0, app, rulebook));
+                let walk_only = fighting.0.effects.worn_traits & gear::traits::WALK_ONLY != 0;
+                let stealth_walk = fighting.0.covert.stealth
+                    && !sheet_of(sheet, object)
+                        .feats
+                        .has(crate::combat::sheet::feats::STEALTH_RUN);
+                let (caps, eff_run_mps) = super::ground_nav::actor_link_caps(
+                    rates(),
+                    &fighting.0,
+                    ps,
+                    is_legless,
+                    walk_only,
+                    stealth_walk,
+                    false,
+                    true,
+                    clock.time_ms,
+                    rulebook,
+                );
+                let allowed = match link.kind {
+                    collision::nav::LinkKind::Jump => {
+                        caps.can_jump && caps.max_run_mps >= min_speed
+                    }
+                    collision::nav::LinkKind::Drop => caps.can_drop,
+                };
+                let (leave_m, land_m) = if reverse {
+                    (link.to, link.from)
+                } else {
+                    (link.from, link.to)
+                };
+                let leave = walk::floor_to_origin(leave_m);
+                let land = walk::floor_to_origin(land_m);
+                let near_leave = math::flat_distance(ps.origin, leave)
+                    <= rulebook.walking.links.take_off
+                    && (ps.origin[2] - leave[2]).abs() <= motion::STEP_HEIGHT;
+                if allowed && near_leave {
+                    let crossing = walk::LinkCrossing::in_transit_arc(
+                        link_index,
+                        reverse,
+                        link.kind,
+                        leave,
+                        land,
+                        ps.origin,
+                        clock.time_ms,
+                        eff_run_mps,
+                        rulebook,
+                    );
+                    link_crossings.0.insert(id.0.0, crossing);
+                    active_link = Some(crossing);
+                }
+            }
+        }
         if active_link.is_some()
             && (!fighting.0.alive()
                 || fighting.0.force.stunned(clock.time_ms)

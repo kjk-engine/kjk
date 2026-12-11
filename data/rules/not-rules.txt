@@ -912,6 +912,7 @@ crates/sim/src/action.rs MOD_ACTION  # a player action's wire tag
 crates/sim/src/action.rs SET_MOD_MODE  # a player action's wire tag
 crates/sim/src/action.rs RETIRED_UNPAUSE  # retired player action wire tag kept for old replay decoding
 crates/sim/src/action.rs AI_STYLE  # a player action's wire tag
+crates/sim/src/action.rs CROSS_LINK  # a player action's wire tag
 crates/sim/src/replay.rs CONVERTING_OLDEST  # oldest replay format version the converting replay reader decodes, a format version
 crates/mod_abi/src/wasm.rs ABI_VERSION_V3  # previous mod ABI version still accepted for backward compatibility, a format version
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICE_PAYLOAD  # mod notice wire payload cap (bytes), an ABI limit

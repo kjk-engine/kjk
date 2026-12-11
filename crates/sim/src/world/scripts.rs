@@ -1139,6 +1139,7 @@ pub(super) fn scripts(
         minigame: game.0.as_ref().zip(level.minigame().map(|rules| &**rules)),
         held: held.world,
         combat_ai_replaced: modes.combat_ai_replaced_now(held.world),
+        has_nav_links: level.nav().is_some_and(|nav| !nav.links.is_empty()),
     };
     let state = &mut scripts.state;
     if std::mem::take(&mut state.seed_seen_datapads) {

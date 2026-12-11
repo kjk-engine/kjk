@@ -2589,6 +2589,9 @@ pub struct View<'a> {
     /// instead of leaving them to the game's real-time chooser
     /// (`Engine::leaves_talent_to_chooser`).
     pub combat_ai_replaced: bool,
+    /// Whether the active level's navigation mesh carries off-mesh links
+    /// (enabling height-aware move arrival on stacked storeys, Finding 22).
+    pub has_nav_links: bool,
 }
 
 /// Area-of-effect origin carried by a [`Cast`] so `GetSpellSaveDC` asks the
@@ -4021,7 +4024,11 @@ impl Step<'_> {
                         Some((at, _))
                             if flat(thing.position, at)
                                 <= (self.arrival(thing, to, *range))
-                                    .max(self.book.scripts.moves.arrival_floor) =>
+                                    .max(self.book.scripts.moves.arrival_floor)
+                                && (!self.view.has_nav_links
+                                    || (-self.book.walking.searches.floor_above_m
+                                        ..=self.book.walking.searches.floor_below_m)
+                                        .contains(&(thing.position[2] - at[2]))) =>
                         {
                             self.moved(thing, started, Ended::Arrived, at);
                             true
