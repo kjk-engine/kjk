@@ -1485,12 +1485,13 @@ of it runs: every path is gated on `SaberRules::duel`. A saved setting of
   it (and may: `duel::can_hold`); attack pressed with it never swings but
   aims the block and opens the perfect window. Held while running, it
   blocks at the normal run speed with at least `duel.meters.run_least`
-  Stamina. kjk has no sprint. Creatures block when not attacking
+  Stamina. kjk has no sprint. Creatures block when ready and not swinging,
+  winding up, returning from a swing, transitioning, bouncing, or knocked away
   (`Man::guards`), with a tighter front cone (`duel.block.npc_cone`), no
   lucky back-parry (`duel.block.fallback`), slower turning during swings and
-  recovery (`ai.tempo.swing_turn_rate`, `ai.tempo.recover_turn_rate`), and an
-  extra side-switch guard delay (`ai.duelling.tiers.side_switch_ms`) when a
-  follow-up arrives from a different side within
+  recovery (`ai.tempo.swing_turn_rate`, `ai.tempo.recover_turn_rate`),
+  and an extra side-switch guard delay (`ai.duelling.tiers.side_switch_ms`)
+  when a follow-up arrives from a different side within
   `ai.duelling.tiers.switch_window_ms`. Players block from the front
   (`duel.block.cone`), both using the hybrid torso-cylinder check
   (`duel::blade_in_front`).

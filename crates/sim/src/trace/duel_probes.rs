@@ -2844,7 +2844,10 @@ pub fn overhaul_probes() -> Checks {
                     .iter()
                     .find(|fr| fr.tick == tick)
                     .and_then(creature)
-                    .is_some_and(|f| f.saber.current_move.attack())
+                    .is_some_and(|f| {
+                        let mv = f.saber.current_move;
+                        mv.attack() || mv.in_between() || mv.bounce() || mv.knockaway()
+                    })
             } else {
                 false
             }

@@ -115,8 +115,9 @@ impl Man {
     }
 
     /// A creature that blocks of itself (`docs/SABER-RULES.md` 10): its
-    /// saber lit in hand (or a melee blade in a fight), standing free on the ground, not in a scene, a
-    /// special, a broken move or an attack.
+    /// saber lit in hand (or a melee blade in a fight), standing free on the ground, not in a scene,
+    /// a special, a broken move, a bounce, a knockaway, an attack, or an in-between swing phase
+    /// (windup, follow-through return, or chain transition).
     fn guards(&self, now: u64) -> bool {
         let saber = &self.f.saber;
         let mv = saber.current_move;
@@ -128,9 +129,12 @@ impl Man {
             && !saber.locked(now)
             && !mv.special()
             && !mv.broken()
+            && !mv.bounce()
+            && !mv.knockaway()
+            && !mv.attack()
+            && !mv.in_between()
             && self.ps.ground.is_some()
             && !motion::roll_playing(&self.ps, self.ps.legs.anim)
-            && !mv.attack()
     }
 }
 
