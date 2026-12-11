@@ -1624,6 +1624,11 @@ pub struct OdysseyParams {
     /// far in metres the occlusion reaches, w how much of the occlusion
     /// dims the highlights and reflections. All 0 without a height map.
     pub height_light: Vec4,
+    /// x: 1 when the `_rm` map holds no cavity (its blue channel is 0
+    /// everywhere), so its blue leaves the light whole; 0 when a blue of 0
+    /// is a fully closed recess. y: the height map's relief in metres, from
+    /// its deepest to its highest parts. z, w: unused.
+    pub relief: Vec4,
 }
 
 /// An Odyssey mesh's material. Its bind group is made by hand
@@ -2185,10 +2190,13 @@ impl OdysseyMaterial {
     }
 
     /// Attaches a companion PBR roughness/metalness/cavity texture (`_rm`).
-    pub fn pbr_rm(mut self, map: Option<Handle<Image>>) -> OdysseyMaterial {
+    /// `no_cavity` says that its blue channel holds no cavity
+    /// (`OdysseyParams::relief`).
+    pub fn pbr_rm(mut self, map: Option<Handle<Image>>, no_cavity: bool) -> OdysseyMaterial {
         self.pbr_rm = map;
         if self.pbr_rm.is_some() {
             self.params.flags |= HAS_PBR_RM;
+            self.params.relief.x = if no_cavity { 1.0 } else { 0.0 };
         }
         self
     }
@@ -2205,13 +2213,15 @@ impl OdysseyMaterial {
     }
 
     /// Attaches a companion height map (`<diffuse>_h`) under `KJK_REMASTER`,
-    /// with the `parallax` values of `MaterialParams::parallax` and the
-    /// `height_light` values of `MaterialParams::height_light`.
+    /// with the `parallax` values of `MaterialParams::parallax`, the
+    /// `height_light` values of `MaterialParams::height_light` and its relief
+    /// in metres (`MaterialParams::relief`).
     pub fn height_map(
         mut self,
         map: Option<Handle<Image>>,
         parallax: Vec4,
         height_light: Vec4,
+        relief: f32,
     ) -> OdysseyMaterial {
         if let Some(handle) = map
             && parallax.x > 0.0
@@ -2219,6 +2229,7 @@ impl OdysseyMaterial {
             self.height_map = Some(handle);
             self.params.parallax = parallax;
             self.params.height_light = height_light;
+            self.params.relief.y = relief;
         }
         self
     }
@@ -2373,6 +2384,7 @@ impl OdysseyMaterial {
                 wet: Vec4::ZERO,
                 rain: Vec4::ZERO,
                 height_light: Vec4::ZERO,
+                relief: Vec4::ZERO,
             },
             base,
             lightmap,

@@ -75,6 +75,10 @@ struct OdysseyParams {
     // shadows are, z how far the occlusion reaches in metres, w how much of
     // the occlusion dims highlights and reflections.
     height_light: vec4<f32>,
+    // x: 1 when the `_rm` map holds no cavity, so that its blue leaves the
+    // light whole. y: the height map's relief in metres
+    // (`material::OdysseyParams::relief`).
+    relief: vec4<f32>,
 }
 
 // What changes every frame, over a material's own values
@@ -2520,7 +2524,7 @@ fn derive_pbr(base_rgb: vec3<f32>, texel_a: f32, rm_texel: vec4<f32>) -> PbrProp
     if (params.flags & HAS_PBR_RM) != 0u {
         roughness = clamp(rm_texel.r, 0.05, 1.0);
         metalness = clamp(rm_texel.g, 0.0, 1.0);
-        cavity = select(clamp(rm_texel.b, 0.1, 1.0), 1.0, rm_texel.b < 0.004);
+        cavity = select(clamp(rm_texel.b, 0.1, 1.0), 1.0, params.relief.x > 0.5);
     } else if has_env && shiny > 0.04 {
         let gloss = smoothstep(0.08, 0.92, shiny);
         roughness = mix(0.76, 0.18, gloss * gloss);
@@ -2830,8 +2834,8 @@ fn parallax_shadow_from(light: vec3<f32>, power: f32, graze_low: f32, graze_high
 // the least slant of their march (`parallax_shadow_from`). At most
 // PARALLAX_LAMP_CAST of the lamps that give the most march; the others
 // lose as much as those lose on average.
-const PARALLAX_LAMP_GRAZE_LOW: f32 = 0.03;
-const PARALLAX_LAMP_GRAZE_HIGH: f32 = 0.12;
+const PARALLAX_LAMP_GRAZE_LOW: f32 = 0.0;
+const PARALLAX_LAMP_GRAZE_HIGH: f32 = 0.03;
 const PARALLAX_LAMP_RISE: f32 = 0.12;
 // A lamp's shadow darkens as a light at this slant's would, however low
 // the lamp: the march's slant would make a slanting lamp's shadow faint.
@@ -2933,20 +2937,27 @@ fn parallax_lamp_share(position: vec3<f32>, normal: vec3<f32>, room: u32) -> vec
 // steps along each, out to `params.height_light.z` metres.
 const PARALLAX_AO_WAYS: u32 = 8u;
 const PARALLAX_AO_STEPS: u32 = 4u;
-// A rise lower than this (metres) closes nothing, so that the grain of a
-// flat plate does not darken it.
-const PARALLAX_AO_GRAIN: f32 = 0.004;
+// A rise lower than this share of the map's relief (`params.relief.y`),
+// and at least PARALLAX_AO_GRAIN_LEAST metres, closes nothing, so that the
+// grain of a flat plate does not darken it.
+const PARALLAX_AO_GRAIN: f32 = 0.2;
+const PARALLAX_AO_GRAIN_LEAST: f32 = 0.001;
+// The share of the reach the highlights' occlusion looks out to.
+const PARALLAX_AO_NEAR: f32 = 0.25;
 
 // How much of the sky above the point `parallax_uv` found the height map
 // leaves open, from 0 to 1: 1 on an open plate, less at the foot of a
 // raised edge, in a corner and at the floor of a recess. Along each way
-// the steepest rise of the map within the radius closes part of the sky,
-// and a rise counts less the farther it stands.
-fn parallax_occlusion() -> f32 {
+// the steepest rise of the map within the reach closes part of the sky,
+// and a rise counts less the farther it stands. In x over the whole reach,
+// which darkens a recess's whole floor; in y over its nearest
+// PARALLAX_AO_NEAR, which darkens only the foot of the edges and the
+// corners, for the highlights and reflections.
+fn parallax_occlusion() -> vec2<f32> {
     let fade = parallax_hit.w;
     let power = params.height_light.x * fade;
     if power <= 0.001 {
-        return 1.0;
+        return vec2<f32>(1.0);
     }
     let reach = params.height_light.z;
     let depth = params.parallax.x;
@@ -2954,11 +2965,14 @@ fn parallax_occlusion() -> f32 {
     let per_metre = vec2<f32>(length(parallax_grad_u), length(parallax_grad_v));
     let dims = vec2<f32>(textureDimensions(height_texture));
     let here = parallax_hit.z;
+    let grain = max(params.relief.y * PARALLAX_AO_GRAIN, PARALLAX_AO_GRAIN_LEAST);
     var open = 0.0;
+    var open_near = 0.0;
     for (var w = 0u; w < PARALLAX_AO_WAYS; w++) {
         let angle = (f32(w) + 0.5) * (6.2831853 / f32(PARALLAX_AO_WAYS));
         let dir = vec2<f32>(cos(angle), sin(angle)) * per_metre;
         var closed = 0.0;
+        var closed_near = 0.0;
         for (var k = 1u; k <= PARALLAX_AO_STEPS; k++) {
             let t = f32(k) / f32(PARALLAX_AO_STEPS);
             let dist = reach * t * t;
@@ -2966,17 +2980,22 @@ fn parallax_occlusion() -> f32 {
             let texels = max(length(dir * dims) * gap, 1.0);
             let level = max(log2(texels) - 1.0, 0.0);
             let there = parallax_depth_level(parallax_hit.xy + dir * dist, level);
-            let rise = (here - there) * depth - PARALLAX_AO_GRAIN;
+            let rise = (here - there) * depth - grain;
             if rise > 0.0 {
                 let slope = rise / dist;
                 let sine = slope * inverseSqrt(1.0 + slope * slope);
                 closed = max(closed, sine * (1.0 - t * t * 0.5));
+                if t * t <= PARALLAX_AO_NEAR {
+                    closed_near = max(closed_near, sine);
+                }
             }
         }
         open = open + (1.0 - closed);
+        open_near = open_near + (1.0 - closed_near);
     }
     let sky = open / f32(PARALLAX_AO_WAYS);
-    return mix(1.0, sky * sky * sky, power);
+    let sky_near = open_near / f32(PARALLAX_AO_WAYS);
+    return mix(vec2<f32>(1.0), vec2<f32>(sky * sky * sky, sky_near * sky_near * sky_near), power);
 }
 
 fn compute_shading_normal(
@@ -6508,8 +6527,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     var height_spec_occ = 1.0;
 @if(HAS_HEIGHT_MAP) {
     if enhanced && raw_has_normal && !water {
-        height_occ = parallax_occlusion();
-        height_spec_occ = mix(1.0, height_occ, params.height_light.w);
+        let occlusion = parallax_occlusion();
+        height_occ = occlusion.x;
+        height_spec_occ = mix(1.0, occlusion.y, params.height_light.w);
         var light_dir = dom_dir;
         var light_weight = select(0.0, clamp(dir_str * 1.2, 0.0, 1.0), dir_str > 0.12);
         // The lamps near cast the height map's shadows each from where it

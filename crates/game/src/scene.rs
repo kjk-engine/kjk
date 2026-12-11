@@ -3049,6 +3049,13 @@ impl<'t> Spawner<'t> {
                     } else {
                         None
                     };
+                    let rm_no_cavity = rm_handle.is_some()
+                        && texture.is_some_and(|name| {
+                            let companion = format!("{}_rm", name.to_ascii_lowercase());
+                            self.irs
+                                .get(companion.as_str())
+                                .is_some_and(crate::remaster::rm_without_cavity)
+                        });
                     let dir_handle = lightmap.and_then(|name| {
                         let companion = format!("{name}{}", crate::viewer::DIR_LIGHTMAP_SUFFIX);
                         textures.get(companion.as_str()).cloned()
@@ -3059,6 +3066,7 @@ impl<'t> Spawner<'t> {
                         height_handle,
                         parallax,
                         height_light,
+                        height_relief,
                         remaster_water,
                         remaster_hf_density,
                         remaster_hf_y,
@@ -3072,6 +3080,20 @@ impl<'t> Spawner<'t> {
                             let companion = format!("{}_h", name.to_ascii_lowercase());
                             textures.get(companion.as_str()).cloned()
                         });
+                        // The occlusion reaches as far as the map's relief
+                        // times the look's reach.
+                        let relief = texture
+                            .and_then(|name| {
+                                let companion = format!("{}_h", name.to_ascii_lowercase());
+                                self.irs.get(companion.as_str())
+                            })
+                            .and_then(crate::remaster::height_relief)
+                            .unwrap_or(0.25)
+                            * look.parallax_depth;
+                        let occlusion_reach = (relief * look.height_occlusion_reach).clamp(
+                            crate::remaster::OCCLUSION_REACH_LEAST,
+                            crate::remaster::OCCLUSION_REACH_MOST,
+                        );
                         let w = if is_room && water_opt.is_none() {
                             look.water_amount
                         } else {
@@ -3090,9 +3112,10 @@ impl<'t> Spawner<'t> {
                             Vec4::new(
                                 look.height_occlusion,
                                 look.height_lamp_shadows,
-                                look.height_occlusion_radius,
+                                occlusion_reach,
                                 look.height_occlusion_specular,
                             ),
+                            relief,
                             w,
                             look.height_fog_density,
                             look.height_fog_floor_y,
@@ -3105,6 +3128,7 @@ impl<'t> Spawner<'t> {
                             None,
                             Vec4::ZERO,
                             Vec4::ZERO,
+                            0.0,
                             0.0,
                             0.0,
                             0.0,
@@ -3142,13 +3166,13 @@ impl<'t> Spawner<'t> {
                     .opaque_texture(opaque)
                     .linear_lightmap(linear_lightmap)
                     .bump_map(bump_handle, bump_is_normal, bump_scale)
-                    .pbr_rm(rm_handle)
+                    .pbr_rm(rm_handle, rm_no_cavity)
                     .paint(paint)
                     .wet(wet)
                     .rain(rain)
                     .dir_lightmap(dir_handle)
                     .emissive_map(emissive_handle, emissive_strength)
-                    .height_map(height_handle, parallax, height_light)
+                    .height_map(height_handle, parallax, height_light, height_relief)
                     .remaster_params(remaster_water, remaster_hf_density, remaster_hf_y)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
                     .opaque_water(
