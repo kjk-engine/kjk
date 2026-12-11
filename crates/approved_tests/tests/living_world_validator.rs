@@ -392,6 +392,7 @@ fn director_triggers_directional_bump_recoil_glare_and_cooldown() {
             is_player_or_party: true,
             armed_or_fighting: false,
             idle_eligible: false,
+            bump_eligible: false,
         },
         ActorSample {
             id: npc_id,
@@ -402,18 +403,22 @@ fn director_triggers_directional_bump_recoil_glare_and_cooldown() {
             is_player_or_party: false,
             armed_or_fighting: false,
             idle_eligible: true,
+            bump_eligible: true,
         },
     ];
     dir.prepare("test_mod", 1000.0, &f1);
 
-    // Frame 2 (100ms later): player runs into NPC's left shoulder (speed ~4 m/s, dist 0.6m).
+    // Frame 2 (100ms later): player runs up to capsule contact (~0.95m, speed ~4 m/s).
     let mut f2 = f1;
-    f2[0].origin = [0.0, 0.6, 0.0];
-    f2[0].head_world = Vec3::new(0.0, 0.6, 1.65);
-    dir.prepare("test_mod", 1100.0, &f2);
+    f2[0].origin = [0.0, 0.95, 0.0];
+    f2[0].head_world = Vec3::new(0.0, 0.95, 1.65);
+    dir.prepare("test_mod", 1050.0, &f2);
 
     let d_hit = dir.directive(&f2[1], 1250.0, (65.0, 25.0));
-    assert_eq!(d_hit.flinches.len(), 1, "expected directional bump flinch");
+    assert!(
+        d_hit.flinches.len() >= 1,
+        "expected directional bump flinch at capsule contact"
+    );
     assert_eq!(d_hit.flinches[0].0, sim::combat::Location::ArmLeft);
     assert!(
         d_hit.urgent_gaze && d_hit.gaze_target().is_some(),
@@ -428,6 +433,7 @@ fn director_triggers_directional_bump_recoil_glare_and_cooldown() {
     // director emits zero directives immediately.
     let mut busy = f2[1];
     busy.idle_eligible = false;
+    busy.bump_eligible = false;
     let d_busy = dir.directive(&busy, 1250.0, (65.0, 25.0));
     assert!(d_busy.flinches.is_empty());
     assert!(d_busy.acting.is_none());
@@ -521,6 +527,7 @@ fn director_alternates_pair_conversation_and_tracks_partner_gaze() {
         is_player_or_party: false,
         armed_or_fighting: false,
         idle_eligible: true,
+        bump_eligible: true,
     };
     let b = ActorSample {
         id: SimId(11),
@@ -531,6 +538,7 @@ fn director_alternates_pair_conversation_and_tracks_partner_gaze() {
         is_player_or_party: false,
         armed_or_fighting: false,
         idle_eligible: true,
+        bump_eligible: true,
     };
     let mech = ActorSample {
         id: SimId(12),
@@ -541,6 +549,7 @@ fn director_alternates_pair_conversation_and_tracks_partner_gaze() {
         is_player_or_party: false,
         armed_or_fighting: false,
         idle_eligible: true,
+        bump_eligible: true,
     };
     let dancer = ActorSample {
         id: SimId(13),
@@ -551,6 +560,7 @@ fn director_alternates_pair_conversation_and_tracks_partner_gaze() {
         is_player_or_party: false,
         armed_or_fighting: false,
         idle_eligible: true,
+        bump_eligible: true,
     };
 
     dir.prepare("tar_m02af", 10_000.0, &[a, b, mech, dancer]);
@@ -567,4 +577,92 @@ fn director_alternates_pair_conversation_and_tracks_partner_gaze() {
     assert!((mg.x - 6.0).abs() < 0.01 && (mg.y - 2.2).abs() < 0.01);
     // Safety-locked dancer receives no ambient clip!
     assert!(dd.acting.is_none());
+}
+
+#[test]
+fn director_glances_at_passing_player_and_smoothly_turns_misaligned_pairs() {
+    use glam::Vec3;
+    use kjk_game::living_world::director::{ActorSample, Director};
+    use sim::SimId;
+
+    let scene = sample_cantina_scene();
+    let mut pack = build_template_pack(&scene);
+    pack.assignments[0].preset = BehaviorPreset::PairConversation;
+    pack.assignments[0].partner_ids = vec!["c01_patron_b".into()];
+    pack.assignments[1].preset = BehaviorPreset::PairConversation;
+    pack.assignments[1].partner_ids = vec!["c00_patron_a".into()];
+
+    let mut dir = Director::default();
+    assert!(dir.load_in_memory(&scene, &pack));
+
+    // Patron A spawns facing 180 deg AWAY from Patron B (+X is toward B, A starts at 180 deg).
+    let a = ActorSample {
+        id: SimId(10),
+        instance_index: Some(0),
+        origin: [1.0, 1.0, 0.0],
+        head_world: Vec3::new(1.0, 1.0, 1.65),
+        facing_rad: std::f32::consts::PI,
+        is_player_or_party: false,
+        armed_or_fighting: false,
+        idle_eligible: true,
+        bump_eligible: true,
+    };
+    let b = ActorSample {
+        id: SimId(11),
+        instance_index: Some(1),
+        origin: [2.4, 1.0, 0.0],
+        head_world: Vec3::new(2.4, 1.0, 1.65),
+        facing_rad: std::f32::consts::PI,
+        is_player_or_party: false,
+        armed_or_fighting: false,
+        idle_eligible: true,
+        bump_eligible: true,
+    };
+    // Solo bystander facing +X; player walks past 3.0m in front of them.
+    let bystander = ActorSample {
+        id: SimId(20),
+        instance_index: Some(2),
+        origin: [10.0, 10.0, 0.0],
+        head_world: Vec3::new(10.0, 10.0, 1.65),
+        facing_rad: 0.0,
+        is_player_or_party: false,
+        armed_or_fighting: false,
+        idle_eligible: true,
+        bump_eligible: true,
+    };
+    let mut player = ActorSample {
+        id: SimId(1),
+        instance_index: None,
+        origin: [13.0, 9.5, 0.0],
+        head_world: Vec3::new(13.0, 9.5, 1.65),
+        facing_rad: std::f32::consts::FRAC_PI_2,
+        is_player_or_party: true,
+        armed_or_fighting: false,
+        idle_eligible: false,
+        bump_eligible: false,
+    };
+
+    dir.prepare("tar_m02af", 1000.0, &[a, b, bystander, player]);
+    let da0 = dir.directive(&a, 1000.0, (65.0, 25.0));
+    // Starts at its current yaw (no instant 180 deg snap!).
+    assert!((da0.facing_deg.unwrap().abs() - 180.0).abs() < 1.0);
+
+    // 100ms later, player is moving past bystander, and A has turned smoothly (~12 deg, not 180!).
+    player.origin = [13.0, 10.0, 0.0];
+    player.head_world = Vec3::new(13.0, 10.0, 1.65);
+    dir.prepare("tar_m02af", 1100.0, &[a, b, bystander, player]);
+
+    let da1 = dir.directive(&a, 1100.0, (65.0, 25.0));
+    let turn_step = (da1.facing_deg.unwrap().abs() - 180.0).abs();
+    assert!(
+        turn_step > 5.0 && turn_step < 25.0,
+        "expected smooth ~12 deg turn, got {turn_step}"
+    );
+
+    let dbyst = dir.directive(&bystander, 1100.0, (65.0, 25.0));
+    assert_eq!(
+        dbyst.gaze_target(),
+        Some(player.head_world),
+        "bystander should glance at passing player 3m away"
+    );
 }

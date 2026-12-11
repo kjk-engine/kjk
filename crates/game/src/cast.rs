@@ -4495,62 +4495,68 @@ impl Cast {
                     if !at.alive {
                         continue;
                     }
-                    let armed = at.fighter.is_none_or(|f| {
+                    let armed = at.fighter.is_some_and(|f| {
                         weapons::armed(&f, ms, fought.contains(&id), member.figure.equipped)
                     });
                     let ent = newest.and_then(|n| entity(n, id));
-                    let (instance_index, is_player_or_party, idle_eligible) = match (newest, ent) {
-                        (Some(newest), Some(ent)) => {
-                            let player = matches!(ent.kind, Kind::Avatar(_)) || newest.played(ent);
-                            let in_party = newest.in_party(ent);
-                            let inst = match ent.kind {
-                                Kind::Object(ObjectKind::Creature, idx) => Some(idx as usize),
-                                _ => None,
-                            };
-                            let in_talk = newest.talk.conversations.iter().any(|c| {
-                                let who = script_ncs::vm::ObjectId(id.0);
-                                c.holds(who) || c.speaker == who || c.owner == who
-                            });
-                            let now = newest.time_ms;
-                            let moving = at.state.velocity[0].hypot(at.state.velocity[1]) > 0.15;
-                            let able = ent.fighter.is_none_or(|f| {
-                                f.can_defend(now)
-                                    && f.grapple.is_none()
-                                    && !f.in_combat(now)
-                                    && f.target.is_none()
-                                    && !f.covert.stealth
-                                    && !f.hidden
-                                    && f.acting.is_none_or(|a| !a.playing(now))
-                            });
-                            let friendly = !head_look::hostile_to_party(
-                                newest,
-                                level,
-                                objects.get_or_init(|| Instances::in_snapshot(level, newest)),
-                                ent,
-                            );
-                            let eligible = !player
-                                && !in_party
-                                && !held
-                                && !in_talk
-                                && !newest.in_combat
-                                && !armed
-                                && !moving
-                                && !fought.contains(&id)
-                                && able
-                                && friendly;
-                            (inst, player || in_party, eligible)
-                        }
-                        _ => (None, false, false),
-                    };
+                    let (instance_index, is_player_or_party, idle_eligible, bump_eligible) =
+                        match (newest, ent) {
+                            (Some(newest), Some(ent)) => {
+                                let player =
+                                    matches!(ent.kind, Kind::Avatar(_)) || newest.played(ent);
+                                let in_party = newest.in_party(ent);
+                                let inst = match ent.kind {
+                                    Kind::Object(ObjectKind::Creature, idx) => Some(idx as usize),
+                                    _ => None,
+                                };
+                                let in_talk = newest.talk.conversations.iter().any(|c| {
+                                    let who = script_ncs::vm::ObjectId(id.0);
+                                    c.holds(who) || c.speaker == who || c.owner == who
+                                });
+                                let now = newest.time_ms;
+                                let moving =
+                                    at.state.velocity[0].hypot(at.state.velocity[1]) > 0.15;
+                                let standing_able = ent.fighter.is_none_or(|f| {
+                                    f.can_defend(now)
+                                        && f.grapple.is_none()
+                                        && !f.in_combat(now)
+                                        && f.target.is_none()
+                                        && !f.covert.stealth
+                                        && !f.hidden
+                                });
+                                let not_script_acting = ent
+                                    .fighter
+                                    .is_none_or(|f| f.acting.is_none_or(|a| !a.playing(now)));
+                                let friendly = !head_look::hostile_to_party(
+                                    newest,
+                                    level,
+                                    objects.get_or_init(|| Instances::in_snapshot(level, newest)),
+                                    ent,
+                                );
+                                let bump_ok = !player
+                                    && !in_party
+                                    && !held
+                                    && !in_talk
+                                    && !newest.in_combat
+                                    && !moving
+                                    && !fought.contains(&id)
+                                    && standing_able
+                                    && friendly;
+                                let idle_ok = bump_ok && !armed && not_script_acting;
+                                (inst, player || in_party, idle_ok, bump_ok)
+                            }
+                            _ => (None, false, false, false),
+                        };
                     samples.push(crate::living_world::director::ActorSample {
                         id,
                         instance_index,
                         origin: at.origin,
                         head_world: head_world(id, at.origin),
-                        facing_rad: member.figure.yaw().unwrap_or(at.view[1]),
+                        facing_rad: member.figure.yaw().unwrap_or(at.view[1]).to_radians(),
                         is_player_or_party,
                         armed_or_fighting: armed || fought.contains(&id),
                         idle_eligible,
+                        bump_eligible,
                     });
                 }
                 self.living_world.prepare(level.name(), ms, &samples);
@@ -4760,6 +4766,8 @@ impl Cast {
             let staged = newest.is_some_and(|newest| {
                 entity(newest, id).is_some_and(|e| staged_cut_for(newest, level, e))
             });
+            let lw_facing = lw_dir.as_ref().and_then(|lw| lw.facing_deg);
+            let has_flinches = !flinches.is_empty();
             placing.push(Placing {
                 id,
                 member,
@@ -4774,10 +4782,11 @@ impl Cast {
                 flinches,
                 sighted,
                 staged,
-                full: posing.contains(&id) || falls || in_place || death_plays,
+                full: posing.contains(&id) || falls || in_place || death_plays || has_flinches,
                 reach,
                 look,
                 talking: talking(&self.talking, id).or_else(|| lw_dir.and_then(|lw| lw.acting)),
+                facing_override: lw_facing,
                 touches: Vec::new(),
                 posed: None,
             });
@@ -5011,6 +5020,7 @@ struct Placing<'a> {
     reach: &'a [(Blade, Hand)],
     look: Option<Gaze>,
     talking: Option<Acting>,
+    facing_override: Option<f32>,
     /// A grapple finisher's grabber: where its hands hold its victim.
     touches: Vec<GrappleTouch>,
     posed: Option<Posed>,
@@ -5128,7 +5138,12 @@ impl Placing<'_> {
             grounding.as_ref(),
             (self.full, self.armed, self.reach, own),
             (stage.held, self.look, self.drawn, stage.rules),
-            (self.talking, &self.flinches, &self.touches),
+            (
+                self.talking,
+                self.facing_override,
+                &self.flinches,
+                &self.touches,
+            ),
             (stage.holdings.wielded(id), self.sighted),
             transforms,
         );
@@ -6230,7 +6245,12 @@ fn place<T: Transforms>(
     grounding: Option<&Grounding>,
     (pose, armed, reach, own): (bool, bool, &[(Blade, Hand)], bool),
     (world_held, look, drawn, rules): (bool, Option<Gaze>, Option<DrawPose>, SaberRules),
-    (talking, flinches, touches): (Option<Acting>, &[Flinch], &[GrappleTouch]),
+    (talking, facing_override, flinches, touches): (
+        Option<Acting>,
+        Option<f32>,
+        &[Flinch],
+        &[GrappleTouch],
+    ),
     (wielded, sighted): (Option<&Wielded>, Option<Vec3>),
     transforms: &mut T,
 ) -> Option<Posed> {
@@ -6344,8 +6364,8 @@ fn place<T: Transforms>(
             // which faces +Y, turns a quarter back to match. Under a KOTOR
             // clip (or while `gait` is still catching up to `legs_yaw`),
             // the body turns at `body.root` instead.
-            let turn_root = !shown.is_empty() || facing.is_some();
-            let faces = facing.or(figure.yaw()).unwrap_or(0.0);
+            let turn_root = !shown.is_empty() || facing.is_some() || facing_override.is_some();
+            let faces = facing_override.or(facing).or(figure.yaw()).unwrap_or(0.0);
             let facing_deg = faces + figure.rising_turn(ms);
             body.facing = Some(facing_deg);
             let yaw = if turn_root {

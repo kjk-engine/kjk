@@ -39,7 +39,6 @@ const ANIM_PAUSE_DRUNK: u16 = 13;
 const ANIM_USE_COMP_LP: u16 = 15;
 const ANIM_DANCE: u16 = 16;
 const ANIM_WELD: u16 = 25;
-const ANIM_TALK_INJ: u16 = 27;
 const ANIM_TINKER_KNEEL: u16 = 33;
 const ANIM_MEDITATE_SIT: u16 = 35;
 const ANIM_SIT_CHAIR: u16 = 36;
@@ -54,18 +53,31 @@ const ANIM_SALUTE: u16 = 104;
 const ANIM_GREETING: u16 = 106;
 const ANIM_USE_COMP: u16 = 113;
 
-/// Horizontal distance (metres) below which a moving actor bumps an idle NPC.
-const BUMP_RADIUS_M: f32 = 0.78;
-/// Minimum horizontal speed (m/s) of the bumper to trigger a physical bump.
-const BUMP_MIN_SPEED_MPS: f32 = 0.55;
+/// Horizontal distance (metres) below which a moving actor bumps a standing NPC.
+/// Must exceed two human collision-capsule radii (~0.85–1.0 m) so walking into
+/// someone triggers reliably at shoulder contact.
+const BUMP_RADIUS_M: f32 = 1.15;
+/// Minimum horizontal approach speed (m/s) to trigger a physical bump.
+const BUMP_MIN_SPEED_MPS: f32 = 0.30;
+/// Window (ms) over which recent approach velocity is remembered so collision
+/// deceleration on the contact frame does not swallow the bump.
+const BUMP_MOMENTUM_WINDOW_MS: f64 = 250.0;
 /// Cooldown (ms) before the same NPC can be bumped again (prevents stun-lock).
-const BUMP_COOLDOWN_MS: f64 = 2400.0;
+const BUMP_COOLDOWN_MS: f64 = 2200.0;
 /// How long (ms) the directional shoulder/chest flinch impulse stays active.
-const BUMP_FLINCH_WINDOW_MS: f64 = 450.0;
+const BUMP_FLINCH_WINDOW_MS: f64 = 600.0;
 /// How long (ms) the bumped NPC glares at the bumper.
-const BUMP_GLARE_MS: f64 = 1800.0;
+const BUMP_GLARE_MS: f64 = 2400.0;
 /// Radius (metres) within which bystanders glance toward an armed/fighting actor.
 const COMMOTION_RADIUS_M: f32 = 7.5;
+/// Radius (metres) within which idle NPCs glance at a passing player/companion.
+const PASSERBY_GLANCE_M: f32 = 4.2;
+/// Closer radius (metres) where even conversing NPCs briefly glance at the player.
+const PASSERBY_CLOSE_M: f32 = 2.2;
+/// Maximum distance (metres) at which a conversation partner counts as present.
+const PARTNER_MAX_DIST_M: f32 = 4.5;
+/// Smooth view-only body turn rate (degrees/sec) for pair/prop orientation.
+const BODY_TURN_DEG_S: f32 = 120.0;
 
 /// Whether Living World ambient & reactive behavior is enabled this run.
 /// Controlled by `KJK_LIVING_WORLD` (`off`/`0`/`no`/`false` disables it).
@@ -96,6 +108,10 @@ pub struct Directive {
     pub urgent_gaze: bool,
     /// Directional bump recoil impulses to append to `bolt_flinch`.
     pub flinches: Vec<(Location, Vec3, f32)>,
+    /// Smooth view-only body yaw override (degrees, KOTOR game convention: 0 = +X,
+    /// +90 = +Y) so paired NPCs face each other and prop workers face their prop
+    /// without snapping or mutating sim state.
+    pub facing_deg: Option<f32>,
 }
 
 impl Directive {
@@ -116,7 +132,12 @@ pub struct ActorSample {
     pub facing_rad: f32,
     pub is_player_or_party: bool,
     pub armed_or_fighting: bool,
+    /// True when the NPC is standing idle and free for ambient presets.
     pub idle_eligible: bool,
+    /// True when the NPC is standing/alive and free for reactive bumps &
+    /// passerby eye contact (includes script-locked cantina patrons who aren't
+    /// currently moving, fighting, or in dialogue).
+    pub bump_eligible: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +150,7 @@ struct LoadedAssignment {
     group_rank: usize,
     group_size: usize,
     target_prop_pos: Option<[f32; 3]>,
+    facing_override_deg: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -151,9 +173,17 @@ pub struct Director {
     loaded_module_name: String,
     loaded: Option<LoadedModule>,
     prev_positions: BTreeMap<SimId, ([f32; 3], f64)>,
+    /// Short-window peak horizontal velocity for each moving player/party member
+    /// so collision deceleration at the exact contact frame still fires bumps.
+    recent_vel: BTreeMap<SimId, (Vec3, f32, f64)>,
+    /// Smooth view-only body yaw state per NPC (`(current_yaw_deg, last_ms)`).
+    smoothed_yaw: BTreeMap<SimId, (f32, f64)>,
     bumps: BTreeMap<SimId, BumpState>,
     instance_to_sim: BTreeMap<usize, SimId>,
+    origins: BTreeMap<SimId, [f32; 3]>,
     heads: BTreeMap<SimId, Vec3>,
+    /// Active player/party actors this frame: `(id, origin, head_world, speed)`.
+    players: Vec<(SimId, [f32; 3], Vec3, f32)>,
     commotion_sources: Vec<(SimId, Vec3)>,
 }
 
@@ -168,12 +198,14 @@ impl Director {
         self.loaded_module_name = scene.module.to_ascii_lowercase();
         self.loaded = Some(index_pack(scene, pack));
         self.prev_positions.clear();
+        self.recent_vel.clear();
+        self.smoothed_yaw.clear();
         self.bumps.clear();
         true
     }
 
-    /// Updates module pack loading, bump detection, and commotion tracking
-    /// once per frame before posing bodies.
+    /// Updates module pack loading, bump detection, commotion tracking, and
+    /// smooth view-only body facing once per frame before posing bodies.
     pub fn prepare(&mut self, module_name: &str, ms: f64, actors: &[ActorSample]) {
         if !enabled() {
             return;
@@ -183,42 +215,67 @@ impl Director {
             self.loaded_module_name = norm_mod.clone();
             self.loaded = load_module_pack(&norm_mod);
             self.prev_positions.clear();
+            self.recent_vel.clear();
+            self.smoothed_yaw.clear();
             self.bumps.clear();
         }
 
         self.instance_to_sim.clear();
+        self.origins.clear();
         self.heads.clear();
+        self.players.clear();
         self.commotion_sources.clear();
 
-        // Compute horizontal velocities for moving players/party members.
+        // Compute horizontal velocities (with 250ms peak momentum buffer) for
+        // moving players/party members.
         let mut movers: Vec<(SimId, [f32; 3], Vec3, f32)> = Vec::new();
         for a in actors {
             if let Some(inst) = a.instance_index {
                 self.instance_to_sim.insert(inst, a.id);
             }
+            self.origins.insert(a.id, a.origin);
             self.heads.insert(a.id, a.head_world);
             if a.armed_or_fighting {
                 self.commotion_sources.push((a.id, a.head_world));
             }
             if a.is_player_or_party {
+                let mut cur_speed = 0.0f32;
+                let mut cur_vel = Vec3::ZERO;
                 if let Some(&(prev_pos, prev_ms)) = self.prev_positions.get(&a.id) {
                     let dt = ((ms - prev_ms) / 1000.0) as f32;
                     if dt > 0.001 && dt < 0.5 {
                         let vx = (a.origin[0] - prev_pos[0]) / dt;
                         let vy = (a.origin[1] - prev_pos[1]) / dt;
-                        let speed = (vx * vx + vy * vy).sqrt();
-                        if speed >= BUMP_MIN_SPEED_MPS {
-                            movers.push((a.id, a.origin, Vec3::new(vx, vy, 0.0), speed));
-                        }
+                        cur_speed = (vx * vx + vy * vy).sqrt();
+                        cur_vel = Vec3::new(vx, vy, 0.0);
                     }
                 }
                 self.prev_positions.insert(a.id, (a.origin, ms));
+
+                // Update short momentum window so decelerating against a
+                // collision capsule still preserves approach momentum.
+                let (eff_vel, eff_speed) = if cur_speed >= BUMP_MIN_SPEED_MPS {
+                    self.recent_vel.insert(a.id, (cur_vel, cur_speed, ms));
+                    (cur_vel, cur_speed)
+                } else if let Some(&(rv, rs, rms)) = self.recent_vel.get(&a.id)
+                    && ms >= rms
+                    && ms - rms <= BUMP_MOMENTUM_WINDOW_MS
+                {
+                    (rv, rs)
+                } else {
+                    (cur_vel, cur_speed)
+                };
+
+                self.players.push((a.id, a.origin, a.head_world, eff_speed));
+                if eff_speed >= BUMP_MIN_SPEED_MPS {
+                    movers.push((a.id, a.origin, eff_vel, eff_speed));
+                }
             }
         }
 
-        // Detect player/companion bumps into friendly idle NPCs.
+        // Detect player/companion bumps into any standing friendly/neutral NPC.
         for npc in actors {
-            if !npc.idle_eligible || npc.is_player_or_party {
+            if !npc.bump_eligible || npc.is_player_or_party {
                 continue;
             }
             if let Some(prev) = self.bumps.get(&npc.id)
@@ -234,14 +291,14 @@ impl Director {
                 let dy = npc.origin[1] - b_pos[1];
                 let dz = (npc.origin[2] - b_pos[2]).abs();
                 let dist = (dx * dx + dy * dy).sqrt();
-                if dist <= BUMP_RADIUS_M && dz < 1.2 {
+                if dist <= BUMP_RADIUS_M && dz < 1.3 {
                     let away = Vec3::new(dx, dy, 0.0)
                         .try_normalize()
                         .unwrap_or_else(|| b_vel.normalize_or_zero());
-                    // Require bumper to be moving roughly toward the NPC (not
-                    // walking cleanly away from them).
+                    // Require bumper to be moving roughly toward or brushing
+                    // past the NPC (not walking cleanly away).
                     let vel_dir = b_vel.normalize_or_zero();
-                    if vel_dir.dot(away) < 0.15 {
+                    if vel_dir.dot(away) < 0.05 {
                         continue;
                     }
                     let (location, reaction_anim) =
@@ -261,6 +318,30 @@ impl Director {
             }
         }
 
+        // Smoothly step view-only body facing for choreographed pair/prop NPCs
+        // so they orient naturally toward their partner/prop without ever snapping.
+        for npc in actors {
+            if !npc.idle_eligible || npc.is_player_or_party {
+                self.smoothed_yaw.remove(&npc.id);
+                continue;
+            }
+            let Some(desired) = self.desired_facing_deg(npc, ms) else {
+                self.smoothed_yaw.remove(&npc.id);
+                continue;
+            };
+            let current_deg = npc.facing_rad.to_degrees();
+            let entry = self.smoothed_yaw.entry(npc.id).or_insert((current_deg, ms));
+            let dt = ((ms - entry.1) / 1000.0).clamp(0.0, 0.25) as f32;
+            entry.1 = ms;
+            let delta = wrap_deg(desired - entry.0);
+            let max_step = BODY_TURN_DEG_S * dt;
+            if delta.abs() <= max_step {
+                entry.0 = desired;
+            } else {
+                entry.0 = wrap_deg(entry.0 + delta.signum() * max_step);
+            }
+        }
+
         // Expire old bump records cleanly.
         self.bumps
             .retain(|_, b| ms >= b.at_ms && ms - b.at_ms <= BUMP_COOLDOWN_MS);
@@ -268,17 +349,26 @@ impl Director {
 
     /// Computes this frame's view-only Living World directives for one creature.
     pub fn directive(&self, actor: &ActorSample, ms: f64, head_arc: (f32, f32)) -> Directive {
-        if !enabled() || !actor.idle_eligible || actor.is_player_or_party {
+        if !enabled() || actor.is_player_or_party || (!actor.idle_eligible && !actor.bump_eligible)
+        {
             return Directive::default();
         }
         let mut out = Directive::default();
 
         // 1. Reactive bump recoil + glare + annoyed one-shot reaction.
-        if let Some(bump) = self.bumps.get(&actor.id) {
+        if actor.bump_eligible
+            && let Some(bump) = self.bumps.get(&actor.id)
+        {
             let age = ms - bump.at_ms;
             if age >= 0.0 && age <= BUMP_FLINCH_WINDOW_MS {
                 out.flinches
                     .push((bump.location, bump.way, bump.at_ms as f32));
+                // Add a coupled chest shove when struck on the arm/shoulder so
+                // the physical bump reads clearly in third-person.
+                if matches!(bump.location, Location::ArmLeft | Location::ArmRight) {
+                    out.flinches
+                        .push((Location::Chest, bump.way, bump.at_ms as f32));
+                }
             }
             if age >= 0.0
                 && age <= BUMP_GLARE_MS
@@ -286,23 +376,23 @@ impl Director {
             {
                 out.gaze = Some(Gaze {
                     at: bumper_head,
-                    arc: (head_arc.0.max(65.0), head_arc.1),
-                    speed: 240.0,
+                    arc: (head_arc.0.max(70.0), head_arc.1.max(25.0)),
+                    speed: 280.0,
                 });
                 out.urgent_gaze = true;
             }
-            if age >= 120.0 && age <= 1550.0 {
+            if actor.idle_eligible && age >= 100.0 && age <= 1600.0 {
                 out.acting = Some(Acting {
                     animation: bump.reaction_anim,
-                    since: (bump.at_ms + 120.0) as u64,
-                    ms: 1400,
+                    since: (bump.at_ms + 100.0) as u64,
+                    ms: 1450,
                 });
                 return out;
             }
         }
 
         // 2. Nearby commotion / lightsaber ignition glance (within 7.5m).
-        if out.gaze.is_none() {
+        if out.gaze.is_none() && actor.bump_eligible {
             let my_pos = Vec3::from_array(actor.origin);
             let nearest = self
                 .commotion_sources
@@ -323,19 +413,54 @@ impl Director {
             }
         }
 
-        // 3. Choreographed module preset (or subtle default idle variety).
+        // 3. Choreographed module preset (only when `idle_eligible`).
         let assigned = actor
             .instance_index
             .and_then(|inst| self.loaded.as_ref()?.by_instance.get(&inst));
+        let in_active_pair = assigned.is_some_and(|e| {
+            matches!(
+                e.preset,
+                BehaviorPreset::PairConversation | BehaviorPreset::TrioHuddle
+            ) && self.has_present_partner(actor, e)
+        });
+
+        // 4. Natural passerby eye contact when a player/companion walks past.
+        if out.gaze.is_none() && actor.bump_eligible {
+            let max_r = if in_active_pair {
+                PASSERBY_CLOSE_M
+            } else {
+                PASSERBY_GLANCE_M
+            };
+            if let Some(player_head) = self.nearest_visible_player(actor, max_r) {
+                out.gaze = Some(Gaze {
+                    at: player_head,
+                    arc: (head_arc.0.max(60.0), head_arc.1.max(25.0)),
+                    speed: 135.0,
+                });
+                out.urgent_gaze = true;
+            }
+        }
+
+        if !actor.idle_eligible {
+            return out;
+        }
+
+        if let Some(&(yaw_deg, _)) = self.smoothed_yaw.get(&actor.id) {
+            out.facing_deg = Some(yaw_deg);
+        }
+
+        let player_near_front = self.nearest_visible_player(actor, 3.5).is_some();
 
         match assigned {
             Some(entry) if entry.preset == BehaviorPreset::DoNotTouch => {
                 // Respect safety-locked NPCs for ambient clips (bumps & gaze
-                // above still work naturally when idle).
+                // above still work naturally when standing).
             }
             Some(entry) => {
                 let seed = hash_u64(entry.npc_id.as_bytes());
-                out.acting = eval_preset_acting(entry, seed, ms);
+                let partner_present = self.has_present_partner(actor, entry);
+                out.acting =
+                    eval_preset_acting(entry, seed, ms, partner_present, player_near_front);
                 if out.gaze.is_none() {
                     out.gaze = self.eval_preset_gaze(entry, head_arc, ms);
                 }
@@ -349,6 +474,104 @@ impl Director {
         }
 
         out
+    }
+
+    fn has_present_partner(&self, actor: &ActorSample, entry: &LoadedAssignment) -> bool {
+        entry.partner_instances.iter().any(|&p_inst| {
+            let Some(&p_sim) = self.instance_to_sim.get(&p_inst) else {
+                return false;
+            };
+            let Some(&p_pos) = self.origins.get(&p_sim) else {
+                return false;
+            };
+            let dx = p_pos[0] - actor.origin[0];
+            let dy = p_pos[1] - actor.origin[1];
+            let dz = (p_pos[2] - actor.origin[2]).abs();
+            dx.hypot(dy) <= PARTNER_MAX_DIST_M && dz < 1.5
+        })
+    }
+
+    fn nearest_visible_player(&self, actor: &ActorSample, max_dist: f32) -> Option<Vec3> {
+        let yaw = self
+            .smoothed_yaw
+            .get(&actor.id)
+            .map_or(actor.facing_rad, |&(deg, _)| deg.to_radians());
+        let fwd = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+        // Front ~155 deg cone (cos(77.5 deg) ≈ 0.216).
+        const MIN_COS: f32 = 0.21;
+        let max_d2 = max_dist * max_dist;
+        self.players
+            .iter()
+            .filter_map(|&(pid, p_orig, p_head, p_speed)| {
+                if pid == actor.id {
+                    return None;
+                }
+                let dx = p_orig[0] - actor.origin[0];
+                let dy = p_orig[1] - actor.origin[1];
+                let dz = (p_orig[2] - actor.origin[2]).abs();
+                let d2 = dx * dx + dy * dy;
+                if d2 > max_d2 || d2 < 0.01 || dz > 1.8 {
+                    return None;
+                }
+                // If standing still far away (>2.8m), don't stare constantly.
+                if d2 > 2.8 * 2.8 && p_speed < 0.20 {
+                    return None;
+                }
+                let dir = Vec3::new(dx, dy, 0.0).normalize_or_zero();
+                if fwd.dot(dir) < MIN_COS {
+                    return None;
+                }
+                Some((d2, p_head))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, head)| head)
+    }
+
+    fn desired_facing_deg(&self, actor: &ActorSample, ms: f64) -> Option<f32> {
+        let inst = actor.instance_index?;
+        let entry = self.loaded.as_ref()?.by_instance.get(&inst)?;
+        if entry.preset == BehaviorPreset::DoNotTouch {
+            return None;
+        }
+        if let Some(yaw) = entry.facing_override_deg {
+            return Some(wrap_deg(yaw));
+        }
+        // Turn pair/trio members to actually face their conversation partner.
+        if matches!(
+            entry.preset,
+            BehaviorPreset::PairConversation | BehaviorPreset::TrioHuddle
+        ) && !entry.partner_instances.is_empty()
+        {
+            let pick = if entry.partner_instances.len() == 1 {
+                0
+            } else {
+                ((ms as u64 / 5500) as usize) % entry.partner_instances.len()
+            };
+            let p_inst = entry.partner_instances[pick];
+            let p_sim = *self.instance_to_sim.get(&p_inst)?;
+            let p_pos = *self.origins.get(&p_sim)?;
+            let dx = p_pos[0] - actor.origin[0];
+            let dy = p_pos[1] - actor.origin[1];
+            let dist = dx.hypot(dy);
+            if dist > 0.2 && dist <= PARTNER_MAX_DIST_M {
+                return Some(dy.atan2(dx).to_degrees());
+            }
+        }
+        // Turn console/prop workers to face their target placeable.
+        if matches!(
+            entry.preset,
+            BehaviorPreset::WorkConsole
+                | BehaviorPreset::InspectProp
+                | BehaviorPreset::TinkerRepair
+        ) && let Some(prop) = entry.target_prop_pos
+        {
+            let dx = prop[0] - actor.origin[0];
+            let dy = prop[1] - actor.origin[1];
+            if dx.hypot(dy) > 0.2 {
+                return Some(dy.atan2(dx).to_degrees());
+            }
+        }
+        None
     }
 
     fn eval_preset_gaze(
@@ -419,7 +642,13 @@ pub fn classify_bump_side(facing_rad: f32, push_way: Vec3, salt: u64) -> (Locati
 
 /// Deterministic, non-repetitive state machine turning a `BehaviorPreset` into
 /// smooth, naturally paced `Acting` accents layered over calm standing.
-fn eval_preset_acting(entry: &LoadedAssignment, seed: u64, ms: f64) -> Option<Acting> {
+fn eval_preset_acting(
+    entry: &LoadedAssignment,
+    seed: u64,
+    ms: f64,
+    partner_present: bool,
+    player_near_front: bool,
+) -> Option<Acting> {
     let now_ms = ms.max(0.0) as u64;
     let phase = (seed % 9000) as u64;
 
@@ -429,6 +658,10 @@ fn eval_preset_acting(entry: &LoadedAssignment, seed: u64, ms: f64) -> Option<Ac
         BehaviorPreset::CasualIdleVariety => eval_casual_variety(seed, ms),
 
         BehaviorPreset::PairConversation | BehaviorPreset::TrioHuddle => {
+            // Never talk into empty air if the partner moved away or died.
+            if !partner_present {
+                return eval_casual_variety(seed, ms);
+            }
             // Shared 5.5s turn-taking slots across the conversation group.
             let slot_len: u64 = 5500;
             let shifted = now_ms.saturating_add(entry.group_seed % slot_len);
@@ -556,17 +789,22 @@ fn eval_preset_acting(entry: &LoadedAssignment, seed: u64, ms: f64) -> Option<Ac
             let t = (now_ms + phase) % cycle;
             let cycle_start = now_ms.saturating_sub(t);
             let roll = mix64(seed ^ (now_ms / cycle));
-            if t < 2800 {
-                let anim = match roll % 4 {
-                    0 => ANIM_GREETING,
-                    1 => ANIM_TLK_NORM,
-                    2 => ANIM_HTURN_R,
-                    _ => ANIM_SCRATCH_HEAD,
+            if t < 2600 {
+                // Only wave/greet when a player is actually in front of the
+                // shopkeeper; never talk into empty air.
+                let anim = if player_near_front && roll % 2 == 0 {
+                    ANIM_GREETING
+                } else {
+                    match roll % 3 {
+                        0 => ANIM_HTURN_R,
+                        1 => ANIM_SCRATCH_HEAD,
+                        _ => ANIM_BORED,
+                    }
                 };
                 Some(Acting {
                     animation: anim,
                     since: cycle_start,
-                    ms: 2600,
+                    ms: 2400,
                 })
             } else {
                 None
@@ -602,23 +840,15 @@ fn eval_preset_acting(entry: &LoadedAssignment, seed: u64, ms: f64) -> Option<Ac
             let roll = mix64(seed ^ (now_ms / cycle));
             match entry.tone {
                 Some(Tone::Drunk) => Some(Acting {
-                    animation: if t < 9000 {
-                        ANIM_PAUSE_DRUNK
-                    } else {
-                        ANIM_TLK_LAUGH
-                    },
-                    since: if t < 9000 {
-                        cycle_start
-                    } else {
-                        cycle_start + 9000
-                    },
-                    ms: if t < 9000 { 9000 } else { 2600 },
+                    animation: ANIM_PAUSE_DRUNK,
+                    since: cycle_start,
+                    ms: 11_000,
                 }),
                 Some(Tone::Lively) if t < 4500 => Some(Acting {
-                    animation: if roll % 3 == 0 {
+                    animation: if roll % 2 == 0 {
                         ANIM_DANCE
                     } else {
-                        ANIM_TLK_LAUGH
+                        ANIM_BORED
                     },
                     since: cycle_start,
                     ms: 4200,
@@ -648,11 +878,7 @@ fn eval_preset_acting(entry: &LoadedAssignment, seed: u64, ms: f64) -> Option<Ac
         }),
 
         BehaviorPreset::InjuredOrExhausted => Some(Acting {
-            animation: if seed & 1 == 0 {
-                ANIM_PAUSE_TIRED
-            } else {
-                ANIM_TALK_INJ
-            },
+            animation: ANIM_PAUSE_TIRED,
             since: 0,
             ms: u32::MAX,
         }),
@@ -784,6 +1010,7 @@ fn index_pack(scene: &SceneDump, pack: &ChoreographyPack) -> LoadedModule {
                 group_rank,
                 group_size: group.len(),
                 target_prop_pos,
+                facing_override_deg: a.facing_override_deg,
             },
         );
     }
@@ -820,4 +1047,14 @@ fn mix64(mut x: u64) -> u64 {
     x ^= x >> 27;
     x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^ (x >> 31)
+}
+
+fn wrap_deg(mut deg: f32) -> f32 {
+    while deg > 180.0 {
+        deg -= 360.0;
+    }
+    while deg < -180.0 {
+        deg += 360.0;
+    }
+    deg
 }
