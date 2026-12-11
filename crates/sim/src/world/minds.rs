@@ -1833,7 +1833,7 @@ pub(super) fn think(
                 // planned afresh to where the place is now.
                 let ended = mind
                     .walker
-                    .is_some_and(|walker| walker.arrived_with_rules(ps, rulebook));
+                    .is_some_and(|walker| walker.arrived_with_rules(&level.0, ps, rulebook));
                 let moved = if ended { 0.0 } else { tasks.follow_replan };
                 // Within `FOLLOW_PACE` of its place and its leader not
                 // running, it walks there (at its leader's walk,
@@ -2463,7 +2463,7 @@ fn scripted_walk(
     let point = crate::walk::on_floor_walkmesh_with_rules(level, goal.point, book);
     let short = math::flat_distance(point, ps.origin) > goal.range.max(tasks.script_spot_m / UNIT);
     let walker = mind.walk_to(point, tasks.script_goal_moved);
-    let mut command = if short && walker.arrived_with_rules(ps, book) {
+    let mut command = if short && walker.arrived_with_rules(level, ps, book) {
         crate::walk::toward(ps, point)
     } else {
         walker.command_walkmesh_avoid_with_rules(level, ps, now, state, me, avoid_bodies, book)

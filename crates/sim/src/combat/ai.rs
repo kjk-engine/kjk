@@ -179,9 +179,17 @@ impl Mind {
     /// baseline for the new goal without counting against `reroutes`.
     pub fn walk_to(&mut self, goal: Vec3, moved: f32) -> &mut Walker {
         self.yield_step = None;
+        if self.walker.is_some_and(|walker| walker.is_crossing_link()) {
+            // Defer target-moved replans until the active link crossing finishes
+            // or aborts; keep the latest goal so the next segment routes to it.
+            let walker = self.walker.as_mut().expect("checked above");
+            walker.goal = goal;
+            return walker;
+        }
         let carry = self.walker.filter(|walker| {
             let d = [walker.goal[0] - goal[0], walker.goal[1] - goal[1]];
-            d[0] * d[0] + d[1] * d[1] > moved * moved
+            let dz = (walker.goal[2] - goal[2]).abs();
+            d[0] * d[0] + d[1] * d[1] > moved * moved || dz > 2.0 / collision::UNIT
         });
         if self.walker.is_none() || carry.is_some() {
             let mut next = Walker::new(goal);
