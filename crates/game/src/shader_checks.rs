@@ -12,8 +12,20 @@
 //! runtime checks for it (`checked`). wgpu then clamps every index into an
 //! array in the shader, and bounds every loop. Bevy's own shaders stay
 //! unchecked.
+//!
+//! `KJK_SHADER_DIR` makes kjk read its shaders from a folder instead of the
+//! copies built into the program, so that a change to a shader needs no
+//! build. `KJK_SHADER_DIR=src` names this crate's source folder in the
+//! checkout the program was built from. kjk then also watches those files
+//! while it runs, and a shader that changes is compiled again at once,
+//! with every pipeline that uses it.
 
+use bevy::prelude::*;
 use bevy::shader::{Shader, ValidateShader};
+use bevy::time::common_conditions::on_real_timer;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 /// Whether kjk's shaders are compiled with wgpu's runtime checks.
 /// `KJK_CHECKED_SHADERS=1` (or `on`) turns them on and `0` (or `off`)
@@ -41,11 +53,111 @@ pub fn wesl(source: impl Into<std::borrow::Cow<'static, str>>, path: impl AsRef<
     let name = std::path::Path::new(path)
         .file_name()
         .map_or_else(|| path.into(), |name| name.to_string_lossy());
+    match from_disk(&name) {
+        Some(source) => shader(source, &name),
+        None => shader(source, &name),
+    }
+}
+
+fn shader(source: impl Into<std::borrow::Cow<'static, str>>, name: &str) -> Shader {
     let mut shader = Shader::from_wesl(source, format!("embedded://kjk/{name}"));
     if checked() {
         shader.validate_shader = ValidateShader::Enabled;
     }
     shader
+}
+
+/// The folder that `KJK_SHADER_DIR` names, if it is set.
+pub fn shader_dir() -> Option<&'static Path> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::var_os("KJK_SHADER_DIR")?;
+        Some(if dir == "src" {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+        } else {
+            PathBuf::from(dir)
+        })
+    })
+    .as_deref()
+}
+
+/// The shaders read from `shader_dir`: the name each is registered under,
+/// its file, and the time the file was last written when it was read.
+static ON_DISK: Mutex<Vec<(String, PathBuf, SystemTime)>> = Mutex::new(Vec::new());
+
+/// A shader's source from `shader_dir`, or `None` when the folder is not
+/// set or has no such file.
+fn from_disk(name: &str) -> Option<String> {
+    let dir = shader_dir()?;
+    // The particles' shader is registered a second time under this name.
+    let file_name = match name {
+        "particles_listed_quads.wesl" => "particles.wesl",
+        name => name,
+    };
+    let file = dir.join(file_name);
+    let read = std::fs::read_to_string(&file).and_then(|source| {
+        let written = std::fs::metadata(&file)?.modified()?;
+        Ok((source, written))
+    });
+    match read {
+        Ok((source, written)) => {
+            ON_DISK
+                .lock()
+                .unwrap()
+                .push((name.to_owned(), file, written));
+            Some(source)
+        }
+        Err(err) => {
+            warn!(
+                "KJK_SHADER_DIR: {} not read, the built-in copy is used: {err}",
+                file.display()
+            );
+            None
+        }
+    }
+}
+
+/// Compiles a shader read from `shader_dir` again when its file changes.
+pub struct ShaderDiskPlugin;
+
+impl Plugin for ShaderDiskPlugin {
+    fn build(&self, app: &mut App) {
+        if let Some(dir) = shader_dir() {
+            info!("KJK_SHADER_DIR: shaders are read from {}", dir.display());
+            app.add_systems(
+                Update,
+                reload_changed.run_if(on_real_timer(Duration::from_millis(250))),
+            );
+        }
+    }
+}
+
+fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
+    let mut on_disk = ON_DISK.lock().unwrap();
+    for (name, file, seen) in on_disk.iter_mut() {
+        let Ok(written) = std::fs::metadata(&*file).and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        if written == *seen {
+            continue;
+        }
+        let Ok(source) = std::fs::read_to_string(&*file) else {
+            continue;
+        };
+        *seen = written;
+        let path = format!("embedded://kjk/{name}");
+        let ids: Vec<_> = shaders
+            .iter()
+            .filter(|(_, shader)| shader.path == path)
+            .map(|(id, _)| id)
+            .collect();
+        for id in ids {
+            if let Some(mut slot) = shaders.get_mut(id) {
+                *slot = shader(source.clone(), name);
+            }
+        }
+        info!("KJK_SHADER_DIR: {name} changed and is compiled again");
+    }
 }
 
 /// Every kjk shader, by its file name.
