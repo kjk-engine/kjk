@@ -423,6 +423,8 @@ pub(crate) const ANTIALIAS: &str = "display.msaa";
 /// The shadows setting, and its value that needs a card that traces rays.
 pub(crate) const SHADOWS_KEY: &str = "display.shadows";
 pub(crate) const ULTRA: &str = "ultra";
+/// The volumetrics setting, whose Ultra also needs a card that traces rays.
+pub(crate) const VOLUMETRICS_KEY: &str = "display.volumetrics";
 
 /// The lighting setting, its value that needs the lighting download.
 pub(crate) const LIGHTING_KEY: &str = "display.lighting";
@@ -448,8 +450,9 @@ fn movie_duels_offers(vm: &ViewModel, key: &str, value: &str) -> bool {
 }
 
 /// Whether a step comes to `value` of `key`. An anti-aliasing choice is
-/// offered when this machine has it (DLSS needs its card). Shadows at Ultra
-/// is offered when the card traces rays (`ViewModel::ultra_shadows`).
+/// offered when this machine has it (DLSS needs its card). Shadows and
+/// Volumetrics at Ultra are offered when the card traces rays
+/// (`ViewModel::ultra_shadows`).
 /// Lighting at Enhanced Lightmaps is offered when the lighting download is
 /// installed for the game (`ViewModel::baked_lighting`). A
 /// choice of Movie Duels' own is offered with Movie Duels installed
@@ -458,7 +461,7 @@ pub(crate) fn offered(vm: &ViewModel, key: &str, value: &str) -> bool {
     if key == ANTIALIAS {
         return vm.antialias.is_empty() || vm.antialias.iter().any(|offered| offered == value);
     }
-    if key == SHADOWS_KEY && value == ULTRA {
+    if (key == SHADOWS_KEY || key == VOLUMETRICS_KEY) && value == ULTRA {
         return vm.ultra_shadows;
     }
     if key == LIGHTING_KEY && value == BAKED {
