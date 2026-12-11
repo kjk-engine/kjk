@@ -68,6 +68,7 @@ pub mod effects_quality;
 mod emitter_view;
 mod executors;
 pub mod exposure;
+pub mod ext_anim;
 mod extract_gates;
 mod face;
 mod fade_view;

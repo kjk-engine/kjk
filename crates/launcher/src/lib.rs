@@ -382,6 +382,21 @@ enum Command {
         /// model that have the same names
         #[arg(long, requires = "clip")]
         clip_from: Option<String>,
+        /// k1 or tsl: external `.bvh`, `.glb`, or `.gltf` humanoid clip to
+        /// retarget onto the viewed KOTOR model
+        #[arg(long, conflicts_with = "clip")]
+        clip_file: Option<std::path::PathBuf>,
+        /// k1 or tsl: optional head model to attach at `headhook` (e.g.
+        /// `p_carthh` on `p_carthbb`, `p_bastilah` on `p_bastilabb`)
+        #[arg(long)]
+        head: Option<String>,
+        /// With `--clip-file`: zero horizontal root drift (for in-place idles)
+        #[arg(long, requires = "clip_file")]
+        in_place: bool,
+        /// With `--clip-file`: blend the last N seconds back to frame 0 for
+        /// seamless looping (e.g. `--loop-blend 0.25`)
+        #[arg(long, requires = "clip_file", default_value_t = 0.0)]
+        loop_blend: f32,
         /// k1 or tsl: the share of its own speed that the clip plays at,
         /// e.g. 0.25 for a quarter. A recording's frames follow it too
         #[arg(long, default_value_t = 1.0)]
@@ -933,6 +948,10 @@ pub fn run() -> ExitCode {
             module,
             clip,
             clip_from,
+            clip_file,
+            head,
+            in_place,
+            loop_blend,
             slow,
             loose,
             saber,
@@ -940,6 +959,26 @@ pub fn run() -> ExitCode {
             headless,
         }) => match if game.eq_ignore_ascii_case("ja") {
             viewer_ja::load(&discover(), &model, clip.as_deref(), saber.as_deref())
+        } else if let Some(path) = clip_file.as_deref() {
+            let options = kjk_game::ext_anim::RetargetOptions {
+                in_place,
+                loop_blend_secs: loop_blend,
+                transition_secs: 0.25,
+            };
+            viewer::load_model_playing_ext(
+                &discover(),
+                &game,
+                &model,
+                module.as_deref(),
+                head.as_deref(),
+                path,
+                &options,
+                loose.loose(slow),
+            )
+            .map(|(loaded, report)| {
+                eprintln!("{}", report.summary_line());
+                loaded
+            })
         } else {
             viewer::load_model_playing(
                 &discover(),

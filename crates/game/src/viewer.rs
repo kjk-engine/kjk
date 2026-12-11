@@ -2916,8 +2916,69 @@ pub fn load_model_playing(
         clip: playing,
         envmap: None,
     }];
-    let (textures, missing) = textures(&resolver, &models);
-    Ok(LoadedScene {
+    Ok(finish_model_scene(name, &resolver, models, loose))
+}
+
+/// Like [`load_model_playing`], but retargets an external `.bvh`, `.glb`, or
+/// `.gltf` humanoid clip onto the model and optionally attaches a separate
+/// KOTOR head model at `headhook` (e.g. `--head p_carthh` on `p_carthbb`).
+pub fn load_model_playing_ext(
+    discovery: &Discovery,
+    game: &str,
+    name: &str,
+    module: Option<&str>,
+    head: Option<&str>,
+    clip_file: &std::path::Path,
+    options: &crate::ext_anim::RetargetOptions,
+    loose: Option<crate::loose_view::Loose>,
+) -> Result<(LoadedScene, crate::ext_anim::RetargetReport), String> {
+    let game = game_of(game)?;
+    let resolver = resolver(discovery, game, module)?;
+    crate::loose_parts::solve_in_viewer(loose.as_ref());
+    let ir = model(&resolver, name)?.ok_or(format!("{name}.mdl: not found"))?;
+    let (retargeted, report) = crate::ext_anim::load_and_retarget(clip_file, &ir, options)?;
+    let clip = Some(Arc::new(retargeted));
+    let loose = crate::loose_parts::viewed(loose.as_ref(), &mut BTreeMap::new(), &resolver, &ir)?;
+    let mut models = vec![Placed {
+        ir: ir.clone(),
+        offset: [0.0; 3],
+        facing: 0.0,
+        is_static: false,
+        attach: None,
+        hook: None,
+        hook_local: None,
+        clip: clip.clone(),
+        envmap: None,
+    }];
+    if let Some(head_name) = head.filter(|h| !h.eq_ignore_ascii_case("none")) {
+        let head_ir = model(&resolver, head_name)?.ok_or(format!("{head_name}.mdl: not found"))?;
+        let hook_node = ir
+            .node_index(asset_odyssey::hooks::HEAD_HOOK)
+            .ok_or_else(|| format!("{name}.mdl: no headhook for --head {head_name}"))?;
+        let hook_world = ir.nodes[hook_node].world;
+        models.push(Placed {
+            ir: head_ir,
+            offset: [0.0; 3],
+            facing: 0.0,
+            is_static: false,
+            attach: Some(hook_world),
+            hook: Some((0, hook_node)),
+            hook_local: None,
+            clip,
+            envmap: None,
+        });
+    }
+    Ok((finish_model_scene(name, &resolver, models, loose), report))
+}
+
+fn finish_model_scene(
+    name: &str,
+    resolver: &Resolver,
+    models: Vec<Placed>,
+    loose: Option<crate::loose_view::Loose>,
+) -> LoadedScene {
+    let (textures, missing) = textures(resolver, &models);
+    LoadedScene {
         name: name.to_string(),
         models,
         textures,
@@ -2950,7 +3011,7 @@ pub fn load_model_playing(
         arms: BTreeMap::new(),
         loose,
         ..LoadedScene::default()
-    })
+    }
 }
 
 /// The clip named `wanted` (in any letter case) of `ir` or its supermodels.
