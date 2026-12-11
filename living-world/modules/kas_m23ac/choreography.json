@@ -1,0 +1,21 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "kas_m23ac",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_kas23_worrroz_01",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Worrroznor is a village elder in his home who speaks uneasily about the murder in his village, so he keeps a quiet, subdued idle."
+                        }
+                    ]
+}
