@@ -1646,17 +1646,14 @@ fn show(
         });
         me.next_level = next.map(|(class, picks, _)| (class, picks));
     }
-    // The level the member shown may take next, from its ranks now (a level
-    // taken, or another member shown, moves it on).
-    if let Some(me) = ui.vm.character.as_ref().filter(|me| me.may_level)
-        && ui
-            .vm
-            .levelup
-            .as_ref()
-            .map(|up| (up.who, up.level, up.unspent))
-            != Some((me.id, me.level.saturating_add(1), me.unspent))
-    {
-        ui.vm.levelup = Some(crate::script_screens::level_up(me, &made));
+    // The level the member shown may take next, from its class, scores and
+    // ranks now. A level taken, another member shown, a class a script adds
+    // or a save loaded during play each move it on.
+    if let Some(me) = ui.vm.character.as_ref().filter(|me| me.may_level) {
+        let up = crate::script_screens::level_up(me, &made);
+        if ui.vm.levelup.as_ref() != Some(&up) {
+            ui.vm.levelup = Some(up);
+        }
     }
     ui.vm.journal = library.map_or(Vec::new(), |library| {
         journal(
