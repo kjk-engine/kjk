@@ -94,6 +94,15 @@ Built on 2026-12-11 (`crates/game/src/weather_air.rs`). The profile lives in the
 
 The rain streaks, the steam and the game's particles read their light from the fog grid, and are fogged like the rest of the scene. This may replace the lit rain's screen-space light, which misses lights just off screen. It replaces it only if David prefers the result in clips.
 
+Built on 2026-12-11 (`crates/game/src/air_light.rs` and `air_light.wesl`), and not yet seen by David.
+
+- The fog grid fills a second grid of the same cells. Each cell holds the light that the lamps near it shine on a drop at the cell's middle. A drop nearer a lamp than `drop_core` metres (0.5 m by default) is lit about as much as a drop at that distance.
+- The rain streaks and the runoff read that grid at each drop's place. They read the grid of the frame before, because they are drawn before the grid. A drop under a lamp that is off screen lights up, and a drop in the dark between lamps stays dim. A far drop fades with the distance fog, as a surface at the same distance does.
+- The look file's `grid_light` sets how bright the grid makes a drop. A drop also keeps the `grid_surround` share of the old screen-space light. On the slice these are 6 and 0.7. Without that share, the rain over the middle of the landing pad, where few lamps reach, was fainter than the approved look.
+- The steam plumes take the same light, worked out on the CPU from the grid's list of lamps. Each puff's colour is its tint times one plus `steam_light` times the light. On the slice `steam_light` is 2.
+- `KJK_RAIN_LIGHT=screen` brings back the old screen-space light, so the two can be compared. Where the fog grid does not run, the rain takes the old light in either case.
+- Not done: the splashes still take their light from the floor under them, which is already lit by every lamp. The game's own particles keep the light probes' light, which does not depend on the screen either.
+
 ### 5. The sky's light in the far haze
 
 The bright parts of the skybox, such as the painted neon and the windows of the far towers, feed the far haze. The haze over the city then takes their colours, even though nothing near them can be lit.

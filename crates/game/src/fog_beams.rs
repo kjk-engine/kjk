@@ -41,7 +41,10 @@
 //! far its beam reaches in metres, `cone` the cosine of the beam's half
 //! angle, `gain` how bright it is against the grid's other aimed lamps, and
 //! `width` half the length of the line it shines from, in metres (0: a
-//! point). A wide panel of light then throws one clear beam.
+//! point). A wide panel of light then throws one clear beam. `glow` keeps
+//! the lamp's own light in the air as well, its glow round the lamp, at this
+//! share of its brightness (1 by default, 0 for the beam alone). The glow is
+//! not cut by the maps.
 //! `KJK_FOG_BEAMS=off` turns the maps and rays off.
 
 use std::sync::OnceLock;
@@ -79,6 +82,9 @@ const NEAR_M: f32 = 0.6;
 /// The widest an aimed lamp's single map may be, as the half angle in
 /// degrees. A lamp that shines wider gets a cube of six.
 const WIDEST_DEG: f32 = 70.0;
+/// How many maps a lamp shining from a line gets along it, such as a
+/// floodlight bank's strip. Its beam then comes from the whole strip.
+const LINE_MAPS: usize = 3;
 /// How far the sun's map reaches past the walkable rooms, in metres.
 const SUN_MARGIN_M: f32 = 30.0;
 /// The sun's map is at most this many metres on a side.
@@ -100,6 +106,8 @@ pub struct BeamMark {
     pub cone: Option<f32>,
     pub gain: f32,
     pub width: Option<f32>,
+    /// How bright the lamp's own glow in the air stays, beside its beam.
+    pub glow: f32,
 }
 
 /// A chosen light's light in the air, as the grid takes it.
@@ -146,6 +154,7 @@ pub fn parse_marks(table: &toml_edit::Table) -> Vec<BeamMark> {
                 cone: entry.get("cone").and_then(num).map(|v| v.clamp(0.0, 0.999)),
                 gain: entry.get("gain").and_then(num).unwrap_or(1.0).max(0.0),
                 width: entry.get("width").and_then(num).map(|v| v.max(0.0)),
+                glow: entry.get("glow").and_then(num).unwrap_or(1.0).max(0.0),
             })
         })
         .collect()
@@ -206,8 +215,11 @@ pub struct BeamMaps {
     pub lights: Vec<usize>,
     /// For each of `lights`, its light in the air.
     pub air: Vec<AirLight>,
-    /// For each of `lights`, its first face and how many it has.
-    slots: Vec<UVec2>,
+    /// For each of `lights`, how bright its own glow stays (`BeamMark::glow`).
+    pub glow: Vec<f32>,
+    /// For each of `lights`, its first face, how many it has, and 1 when they
+    /// stand along its line.
+    slots: Vec<UVec3>,
     faces: Vec<Face>,
     /// The sun's face, if it has one.
     sun_face: Option<u32>,
@@ -327,7 +339,7 @@ fn make_maps(
     }
     let started = std::time::Instant::now();
 
-    let mut chosen: Vec<(usize, AirLight)> = Vec::new();
+    let mut chosen: Vec<(usize, AirLight, f32)> = Vec::new();
     for (i, light) in fitted.0.iter().enumerate() {
         if light.air <= 0.0 || chosen.len() >= MAX_BEAMS {
             continue;
@@ -350,42 +362,72 @@ fn make_maps(
                 way = Vec4::ZERO;
             }
         }
+        let reach = mark
+            .reach
+            .unwrap_or(light.position_radius.w * tuning.reach);
+        // A beam from a line spreads the light of a beam from a point over
+        // the line's length, so a wide panel's beam is as bright to look
+        // through as a point's: the share of the beam's width a quarter of
+        // the way out, where the grid's beams are brightest, that a point's
+        // beam would fill.
+        let spread = if aimed && way.w > 0.0 {
+            let half_width = 0.25 * reach * aim.w.clamp(0.05, 0.999).acos().tan();
+            half_width / (half_width + way.w)
+        } else {
+            1.0
+        };
         chosen.push((
             i,
             AirLight {
                 pos,
-                reach: mark
-                    .reach
-                    .unwrap_or(light.position_radius.w * tuning.reach),
-                colour: light.colour * light.air * mark.gain,
+                reach,
+                colour: light.colour * light.air * mark.gain * spread,
                 aim,
                 way,
             },
+            mark.glow,
         ));
     }
 
     let mut faces: Vec<Face> = Vec::new();
-    let mut slots: Vec<UVec2> = Vec::new();
+    let mut slots: Vec<UVec3> = Vec::new();
     let mut lights: Vec<usize> = Vec::new();
     let mut air: Vec<AirLight> = Vec::new();
-    for &(i, light) in &chosen {
+    let mut glow: Vec<f32> = Vec::new();
+    for &(i, light, light_glow) in &chosen {
         let pos = light.pos;
         let far = light.reach + light.way.w.max(0.0);
         let first = faces.len() as u32;
         let cone = if light.aim.w > 0.0 { light.aim.w } else { -1.0 };
         // The grid's beam fades in from 0.2 under its cone (`fog_grid.wesl`).
         let half = (cone - 0.2).clamp(-1.0, 1.0).acos().to_degrees() + 5.0;
+        let mut along_line = 0;
         if light.aim.w > 0.0 && half <= WIDEST_DEG {
-            if faces.len() + 1 > MAX_FACES {
+            // A lamp along a line gets maps spread along it, one at the
+            // middle of each equal part of the line.
+            let (count, length) = if light.way.w > 0.05 {
+                (LINE_MAPS, light.way.w)
+            } else {
+                (1, 0.0)
+            };
+            if faces.len() + count > MAX_FACES {
                 break;
             }
-            faces.push(Face {
-                from_world: Face::looking(pos, light.aim.truncate(), Vec3::Y),
-                scale: 1.0 / half.to_radians().tan(),
-                ortho: false,
-                near: NEAR_M,
-                far,
-            });
+            along_line = u32::from(count > 1);
+            for k in 0..count {
+                let along = -length + (k as f32 + 0.5) * 2.0 * length / count as f32;
+                faces.push(Face {
+                    from_world: Face::looking(
+                        pos + light.way.truncate() * along,
+                        light.aim.truncate(),
+                        Vec3::Y,
+                    ),
+                    scale: 1.0 / half.to_radians().tan(),
+                    ortho: false,
+                    near: NEAR_M,
+                    far,
+                });
+            }
         } else {
             if faces.len() + 6 > MAX_FACES {
                 break;
@@ -407,9 +449,10 @@ fn make_maps(
                 });
             }
         }
-        slots.push(UVec2::new(first, faces.len() as u32 - first));
+        slots.push(UVec3::new(first, faces.len() as u32 - first, along_line));
         lights.push(i);
         air.push(light);
+        glow.push(light_glow);
         info!(
             "fog beams: light {i} at {:.1?} (game), reach {far:.1} m, aim {:.2?} cone {:.2}, length {:.1} m, {} faces",
             crate::scene::game_to_bevy().inverse() * pos,
@@ -456,6 +499,7 @@ fn make_maps(
     *maps = BeamMaps {
         lights,
         air,
+        glow,
         slots,
         faces,
         sun_face,
@@ -715,8 +759,8 @@ pub(crate) fn frame(maps: &BeamMaps, quality: VolumetricsQuality, traced: bool) 
         bytes.extend_from_slice(&word.to_le_bytes());
     }
     for k in 0..MAX_BEAMS {
-        let slot = maps.slots.get(k).copied().unwrap_or(UVec2::ZERO);
-        for word in [slot.x, slot.y, 0, 0] {
+        let slot = maps.slots.get(k).copied().unwrap_or(UVec3::ZERO);
+        for word in [slot.x, slot.y, slot.z, 0] {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
     }

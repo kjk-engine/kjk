@@ -62,6 +62,7 @@ use crate::scene::BladeLights;
 use crate::volumetrics::{FittedVolumeLights, VolumetricsEnabled, VolumetricsPass};
 
 const SHADER: Handle<Shader> = uuid_handle!("5d0b7c1e-93a4-4f62-b8e1-2c7a9f40d613");
+const AIR_LIGHT_SHADER: Handle<Shader> = uuid_handle!("7c2e5b10-3d6a-4f84-9e1b-0a8f4c6d2e37");
 
 /// The grid's cells across, down and in depth.
 const GRID_X: u32 = 160;
@@ -126,6 +127,13 @@ pub struct FogGridLook {
     /// cones are hidden (`replace_cones = true`, or `KJK_FOG_GRID_CONES=replace`).
     /// A single cone hands its lamp to the grid with `fog_grid = true`.
     pub replace_cones: bool,
+    /// The radius of a lamp's core in the light it shines on rain and steam
+    /// (`air_light.rs`), in metres. A drop nearer the lamp than this is lit
+    /// about as much as one at this distance.
+    pub drop_core: f32,
+    /// How much the lamps' light brightens the look file's steam plumes:
+    /// a puff's colour is its tint times one plus this times the light.
+    pub steam_light: f32,
 }
 
 impl Default for FogGridLook {
@@ -142,6 +150,8 @@ impl Default for FogGridLook {
             far: 200.0,
             history: 0.9,
             replace_cones: false,
+            drop_core: 0.5,
+            steam_light: 0.0,
         }
     }
 }
@@ -182,6 +192,12 @@ pub fn parse_look(table: &toml_edit::Table) -> Option<FogGridLook> {
             .get("replace_cones")
             .and_then(|v| v.as_bool())
             .unwrap_or(base.replace_cones),
+        drop_core: get_f32(grid, "drop_core")
+            .unwrap_or(base.drop_core)
+            .clamp(0.05, 10.0),
+        steam_light: get_f32(grid, "steam_light")
+            .unwrap_or(base.steam_light)
+            .max(0.0),
     };
     if let Some(cones) = cones_override() {
         look.replace_cones = cones;
@@ -292,6 +308,41 @@ impl FogGridFrame {
     pub(crate) fn active(&self) -> bool {
         self.tuning.is_some()
     }
+
+    /// The light the grid's lamps shine on a wisp of steam at `p`, as
+    /// `fog_grid.wesl`'s `drop_light` gives it to the rain, times the look
+    /// file's `steam_light`. None when the grid does not run or
+    /// `KJK_RAIN_LIGHT=screen`.
+    pub(crate) fn drop_light(&self, p: Vec3) -> Option<Vec3> {
+        let tuning = self.tuning.as_ref()?;
+        if crate::air_light::rain_light() != crate::air_light::RainLight::Grid {
+            return None;
+        }
+        let core2 = tuning.drop_core * tuning.drop_core;
+        let mut sum = Vec3::ZERO;
+        for light in &self.lights {
+            let rel = p - light.pos_radius.truncate();
+            let way = light.way.truncate();
+            let along = rel.dot(way).clamp(-light.way.w, light.way.w);
+            let d = rel - way * along;
+            let d2 = d.length_squared();
+            let r2 = light.pos_radius.w * light.pos_radius.w;
+            if d2 >= r2 {
+                continue;
+            }
+            let edge2 = d2 / r2;
+            let window = (1.0 - edge2 * edge2).clamp(0.0, 1.0);
+            let mut cone = 1.0;
+            if light.aim.w > 0.0 {
+                let out_cos = light.aim.truncate().dot(d / d2.max(1e-6).sqrt());
+                let t = ((out_cos - (light.aim.w - 0.2)) / 0.28).clamp(0.0, 1.0);
+                cone = t * t * (3.0 - 2.0 * t);
+            }
+            let core = light.colour_core.w;
+            sum += light.colour_core.truncate() * (window * window * cone * core * core / (core2 + d2));
+        }
+        Some(sum * tuning.steam_light)
+    }
 }
 
 pub struct FogGridPlugin;
@@ -299,6 +350,13 @@ pub struct FogGridPlugin;
 impl Plugin for FogGridPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "fog_grid.wesl", crate::shader_checks::wesl);
+        load_internal_asset!(
+            app,
+            AIR_LIGHT_SHADER,
+            "air_light.wesl",
+            crate::shader_checks::wesl
+        );
+        crate::air_light::init(app, UVec3::new(GRID_X, GRID_Y, GRID_Z));
         app.add_plugins(crate::fog_beams::FogBeamsPlugin)
             .init_resource::<FogGridArea>()
             .init_resource::<FogGridFrame>()
@@ -409,7 +467,12 @@ fn gather(
         ))
     };
     for (i, light) in fitted.0.iter().enumerate() {
-        if light.air <= 0.0 || beam_lights.contains(&i) {
+        // A lamp with a beam keeps its own glow at the share its mark gives.
+        let glow = beam_lights
+            .iter()
+            .position(|&b| b == i)
+            .map_or(1.0, |k| beam_maps.glow[k]);
+        if light.air * glow <= 0.0 {
             continue;
         }
         let pos = light.position_radius.truncate();
@@ -424,7 +487,7 @@ fn gather(
         scored.extend(make(
             pos,
             light.position_radius.w,
-            light.colour * light.air,
+            light.colour * light.air * glow,
             light.aim,
             light.way,
         ));
@@ -535,6 +598,7 @@ fn init(
                 bevy::render::render_resource::binding_types::storage_buffer_read_only::<
                     crate::rain::RainMapParams,
                 >(false),
+                texture_storage_3d(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
             ),
         ),
     );
@@ -660,10 +724,23 @@ fn prepare(
     frame: Res<FogGridFrame>,
     mut pipeline: ResMut<Pipeline>,
     views: Query<(Entity, &ExtractedView), With<VolumetricsEnabled>>,
+    queue: Res<RenderQueue>,
+    shader_buffers: Res<
+        bevy::render::render_asset::RenderAssets<bevy::render::storage::GpuShaderBuffer>,
+    >,
+    mut air_ready: Local<bool>,
 ) {
     if !frame.active() {
+        // The rain takes its light from the frame again.
+        if std::mem::take(&mut *air_ready)
+            && let Some(params) = shader_buffers.get(&crate::air_light::AIR_LIGHT_PARAMS)
+        {
+            let bytes = crate::air_light::params_bytes(Mat4::IDENTITY, Vec4::ZERO, Vec4::ZERO);
+            queue.write_buffer(&params.buffer, 0, &bytes);
+        }
         return;
     }
+    *air_ready = true;
     let pipeline = &mut *pipeline;
     let debug = debug_mode() != 0;
     let low = frame.low;
@@ -804,7 +881,7 @@ fn pack_uniform(
         clip_from_view.w_axis.z,
         clip_from_view.z_axis.z,
         clip_from_view.w_axis.w,
-        0.0,
+        tuning.drop_core,
     ]);
     let cam = world_from_view.w_axis.truncate();
     floats.extend_from_slice(&[cam.x, cam.y, cam.z, f32::from(u8::from(previous.is_some()))]);
@@ -997,6 +1074,21 @@ fn pass(
         }
         queue.write_buffer(&grid.lights, 0, &bytes);
     }
+    // The rain is drawn before this pass, so it reads the grid the last
+    // frame left, made from the last frame's camera.
+    if let Some(params) = shader_buffers.get(&crate::air_light::AIR_LIGHT_PARAMS) {
+        let far = tuning.far.max(NEAR * 4.0);
+        let (view_from_world, proj, ready) = match grid.previous {
+            Some((view_from_world, proj)) => (view_from_world, proj, 1.0),
+            None => (Mat4::IDENTITY, Vec4::ZERO, 0.0),
+        };
+        let bytes = crate::air_light::params_bytes(
+            view_from_world,
+            proj,
+            Vec4::new(NEAR, far, (far / NEAR).ln(), ready),
+        );
+        queue.write_buffer(&params.buffer, 0, &bytes);
+    }
     let world_from_view = extracted.world_from_view.to_matrix();
     let clip_from_view = extracted.clip_from_view;
     let uniform = pack_uniform(
@@ -1029,6 +1121,9 @@ fn pass(
     let Some(rain_params) = shader_buffers.get(&crate::rain::RAIN_MAP_PARAMS) else {
         return;
     };
+    let Some(air_light) = images.get(&crate::air_light::AIR_LIGHT) else {
+        return;
+    };
     let rain_map = images
         .get(&crate::rain::RAIN_MAP)
         .filter(|image| image.texture_descriptor.format == TextureFormat::R32Float)
@@ -1044,6 +1139,7 @@ fn pass(
             &grid.injected[current].view,
             rain_map,
             rain_params.buffer.as_entire_binding(),
+            &air_light.texture_view,
         )),
     );
     let integrate_bg = device.create_bind_group(

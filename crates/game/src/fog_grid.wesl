@@ -33,7 +33,8 @@ struct FogGrid {
     // The projection's x scale, y scale, x offset and y offset.
     proj: vec4<f32>,
     prev_proj: vec4<f32>,
-    // clip_from_view[3][2], [2][2] and [3][3], to turn depth into distance.
+    // clip_from_view[3][2], [2][2] and [3][3], to turn depth into distance;
+    // w: the core of a lamp's light on a drop (`air_light.rs`), in metres.
     depth_proj: vec4<f32>,
     // xyz: the camera, w: 1 when the previous frame's grid can be used.
     cam_pos: vec4<f32>,
@@ -91,7 +92,8 @@ struct FogBeams {
     // x: how many of the first lights have maps, y: 1 to trace rays toward
     // every lamp, z: the sun's face plus 1 (0: none), w: a map's size.
     counts: vec4<u32>,
-    // For each light with maps: x its first face, y how many.
+    // For each light with maps: x its first face, y how many, z 1 when they
+    // stand along the light's line.
     slots: array<vec4<u32>, 16>,
     faces: array<BeamFace, 24>,
 }
@@ -104,6 +106,7 @@ struct FogBeams {
 @group(0) @binding(4) var out_tex: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(5) var rain_heights: texture_2d<f32>;
 @group(0) @binding(6) var<storage, read> rain_params: rain_map::RainMapParams;
+@group(0) @binding(7) var air_out: texture_storage_3d<rgba16float, write>;
 @group(1) @binding(0) var<uniform> beams: FogBeams;
 @group(1) @binding(1) var beam_maps: texture_2d_array<f32>;
 }
@@ -239,11 +242,20 @@ fn face_lit(f: u32, world: vec3<f32>) -> f32 {
 }
 
 // How much of light `i`'s light reaches `world`, from its maps. A light
-// with six faces looks down each axis of the world.
-fn beam_lit(i: u32, at: vec3<f32>, world: vec3<f32>) -> f32 {
+// with six faces looks down each axis of the world. A light along a line,
+// such as a floodlight bank's strip, has maps spread along it, and the cell
+// blends the two nearest to `along`, where on the line its light comes from.
+fn beam_lit(i: u32, at: vec3<f32>, world: vec3<f32>, along: f32, half_length: f32) -> f32 {
     let slot = beams.slots[i];
     if slot.y == 0u {
         return 1.0;
+    }
+    if slot.z == 1u {
+        let n = f32(slot.y);
+        let t = clamp((along / max(half_length, 1e-3) + 1.0) * 0.5 * n - 0.5, 0.0, n - 1.0);
+        let k0 = u32(floor(t));
+        let k1 = min(k0 + 1u, slot.y - 1u);
+        return mix(face_lit(slot.x + k0, world), face_lit(slot.x + k1, world), t - f32(k0));
     }
     var f = slot.x;
     if slot.y == 6u {
@@ -346,8 +358,12 @@ fn inject(
     let world = (fog.world_from_view * vec4<f32>(ray * z, 1.0)).xyz;
     let to_cam = normalize(fog.cam_pos.xyz - world);
     let g = fog.fog.z;
+    let middle_uv = (vec2<f32>(cell.xy) + vec2<f32>(0.5)) / vec2<f32>(f32(GRID_X), f32(GRID_Y));
+    let middle = (fog.world_from_view * vec4<f32>(view_ray(middle_uv, fog.proj) * slice_depth(f32(cell.z) + 0.5), 1.0)).xyz;
+    let drop_core2 = fog.depth_proj.w * fog.depth_proj.w;
 
     var light_in = vec3<f32>(0.0);
+    var on_drop = vec3<f32>(0.0);
     for (var k = 0u; k < listed; k++) {
         let light = lights[block_lights[k]];
         let rel = world - light.pos_radius.xyz;
@@ -355,6 +371,7 @@ fn inject(
         let d = rel - light.way.xyz * along;
         let d2 = dot(d, d);
         let r2 = light.pos_radius.w * light.pos_radius.w;
+        on_drop += drop_light(light, middle, r2, drop_core2);
         if d2 >= r2 {
             continue;
         }
@@ -384,7 +401,7 @@ fn inject(
         }
 }
         if !traced && block_lights[k] < beams.counts.x {
-            seen *= beam_lit(block_lights[k], at, world);
+            seen *= beam_lit(block_lights[k], at, world, along, light.way.w);
         }
         light_in += light.colour_core.rgb * (seen * phase(dot(d * inv_d, to_cam), g));
     }
@@ -434,6 +451,40 @@ fn inject(
         }
     }
     textureStore(out_tex, cell, vec4<f32>(scatter, here));
+    let drop_light = vec4<f32>(sanitize(on_drop), 1.0);
+@if(!FOG_LOW) {
+    textureStore(air_out, cell, drop_light);
+}
+@if(FOG_LOW) {
+    // The air's light keeps the full grid's size (`air_light.rs`), so at Low
+    // each cell fills the 8 cells of the full grid it covers.
+    for (var k = 0u; k < 8u; k++) {
+        textureStore(air_out, cell * 2u + vec3<u32>(k & 1u, (k >> 1u) & 1u, k >> 2u), drop_light);
+    }
+}
+}
+
+// The light `light` shines on a drop at `p`: the light's own strength in
+// the air (its colour times its core squared) spread over a core of
+// `drop_core2` square metres instead, so it is the same as the air's away
+// from the lamp.
+fn drop_light(light: FogLight, p: vec3<f32>, r2: f32, drop_core2: f32) -> vec3<f32> {
+    let rel = p - light.pos_radius.xyz;
+    let along = clamp(dot(rel, light.way.xyz), -light.way.w, light.way.w);
+    let d = rel - light.way.xyz * along;
+    let d2 = dot(d, d);
+    if d2 >= r2 {
+        return vec3<f32>(0.0);
+    }
+    let edge2 = d2 / r2;
+    let window = saturate(1.0 - edge2 * edge2);
+    let core = light.colour_core.w;
+    var cone = 1.0;
+    if light.aim.w > 0.0 {
+        let out_cos = dot(light.aim.xyz, d * inverseSqrt(max(d2, 1e-6)));
+        cone = smoothstep(light.aim.w - 0.2, light.aim.w + 0.08, out_cos);
+    }
+    return light.colour_core.rgb * (window * window * cone * core * core / (drop_core2 + d2));
 }
 }
 

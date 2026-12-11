@@ -10,6 +10,7 @@
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import kjk::screen_copy::{on_frame, frame_at};
+import kjk::air_light;
 
 struct GpuLight {
     position_radius: vec4<f32>,
@@ -51,6 +52,8 @@ struct Runoff {
     // rain (`weather_air.rs`).
     clock: vec4<f32>,
     cones: array<RunoffCone, 8>,
+    // x 1 when the water takes the fog grid's light, y its gain.
+    grid: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> runoff: Runoff;
@@ -58,6 +61,9 @@ struct Runoff {
 // Three per drip point: (origin, seconds to land, negative when it does not),
 // (launch velocity, water), (the edge's far end, random number).
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<storage, read> points: array<vec4<f32>>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var air_texture: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var air_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<storage, read> air_params: air_light::AirLightParams;
 
 const SUN_RADIUS: f32 = 100.0;
 const MAX_LIGHTS: u32 = 32u;
@@ -104,7 +110,11 @@ fn decoded(colour: vec3<f32>) -> vec3<f32> {
 // a drop.
 fn water_light(at: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
     var sum = runoff.ambient.rgb;
-    let count = min(lights.count, MAX_LIGHTS);
+    var count = min(lights.count, MAX_LIGHTS);
+    if runoff.grid.x > 0.5 && air_light::ready(air_params) {
+        sum += runoff.grid.y * air_light::at(air_texture, air_sampler, air_params, at);
+        count = 0u;
+    }
     for (var i = 0u; i < count; i++) {
         let light = lights.lights[min(i, MAX_LIGHTS - 1u)];
         let radius = light.position_radius.w;
