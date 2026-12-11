@@ -33,22 +33,8 @@ use crate::state::{self, EditorState};
 pub const VAR: &str = "KJK_EDITOR_LINK";
 
 /// The variable that an editor sets for the editor it starts to open
-/// another level, when its link is on. The new editor then runs the lines
-/// that wait in the inbox (`Link::open`), because an agent may have sent
-/// them for the new level while the editor started again.
+/// another level, when its link is on.
 pub const KEEP_INBOX: &str = "KJK_EDITOR_LINK_KEEP_INBOX";
-
-/// What an editor this one starts is given as `VAR`, so its link is as
-/// this one's is: on with the same folder (`on`), or off (`None`). A link
-/// ticked in the toolbar would otherwise end when the editor starts again
-/// to open another level.
-pub fn carried(on: bool) -> Option<String> {
-    on.then(|| {
-        (std::env::var(VAR).ok())
-            .filter(|name| !name.is_empty() && name != "0")
-            .unwrap_or_else(|| "1".to_string())
-    })
-}
 
 /// How often the link writes the state and reads the inbox.
 const EVERY: Duration = Duration::from_millis(250);
@@ -262,6 +248,21 @@ impl Link {
         })
     }
 
+    /// Number of inbox commands answered in this session.
+    pub(crate) fn answered_count(&self) -> u64 {
+        self.answered
+    }
+
+    /// Whether a `begin`/`end` undo batch is currently open.
+    pub(crate) fn batch_open(&self) -> bool {
+        self.batch.is_some()
+    }
+
+    /// Recent `(sequence, command, answer)` entries for the Agent workspace log.
+    pub(crate) fn recent_answers(&self) -> &VecDeque<(u64, String, String)> {
+        &self.answers
+    }
+
     /// Runs the inbox's commands and writes the state, at most every
     /// `EVERY`.
     pub fn tick(
@@ -317,19 +318,29 @@ impl Link {
                         "camera takes five numbers: X Y Z YAW PITCH".to_string()
                     }
                 }
-                // The edits from `begin` to `end` are one undo step.
+                // The edits from `begin` to `end` are one undo step (routed through CommandBus).
                 ["begin"] => {
+                    let _ = state.bus.dispatch(
+                        &mut state.editor,
+                        studio_core::bus::CommandSource::AgentLink,
+                        studio_core::bus::Command::BeginBatch,
+                    );
                     self.batch = Some(state.editor.undo_depth());
                     self.stopped = None;
                     "ok".to_string()
                 }
                 ["end"] => match (self.batch.take(), self.stopped.take()) {
-                    (Some(depth), stopped) => {
-                        let made = state.editor.join_undo_since(depth);
+                    (Some(_depth), stopped) => {
+                        let outcome = state.bus.dispatch(
+                            &mut state.editor,
+                            studio_core::bus::CommandSource::AgentLink,
+                            studio_core::bus::Command::EndBatch,
+                        );
+                        let summary = outcome.map(|o| o.message).unwrap_or_else(|e| e);
                         match stopped {
-                            None => format!("ok: {made} edits are one undo step"),
+                            None => format!("ok: {summary}"),
                             Some(line) => format!(
-                                "the batch stopped at `{line}`: the {made} edits before it are one undo step, and the commands after it did not run"
+                                "the batch stopped at `{line}`: {summary}, and the commands after it did not run"
                             ),
                         }
                     }

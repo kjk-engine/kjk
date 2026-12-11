@@ -425,8 +425,9 @@ pub struct EditorState {
     /// panel was open.
     tables: std::sync::Mutex<BTreeMap<String, Option<Table>>>,
     install_are: std::sync::OnceLock<Option<fmt_odyssey::gff::Gff>>,
-    kinds_text: std::sync::OnceLock<String>,
     recovery_said: std::sync::OnceLock<String>,
+    /// Origin of the command currently executing through `bus`.
+    pub(crate) active_source: studio_core::bus::CommandSource,
     /// When the editor opened. The time of an edit in a run (`apply_run`)
     /// is counted from it.
     opened: std::time::Instant,
@@ -593,8 +594,8 @@ impl EditorState {
             rules_unsaved: false,
             tables: Default::default(),
             install_are: Default::default(),
-            kinds_text: Default::default(),
             recovery_said: Default::default(),
+            active_source: studio_core::bus::CommandSource::Window,
             opened: std::time::Instant::now(),
             hidden: Vec::new(),
             refusal: None,
@@ -782,22 +783,40 @@ impl EditorState {
     pub(crate) fn apply(&mut self, edit: Edit) {
         let (before, follows) = (self.editor.changes(), self.follows(&edit));
         self.talks_stale |= changes_talk(&edit);
-        if let Err(why) = self.editor.apply(edit) {
+        let source = if self.from_link {
+            studio_core::bus::CommandSource::AgentLink
+        } else {
+            self.active_source
+        };
+        if let Err(why) = self.bus.dispatch(
+            &mut self.editor,
+            source,
+            studio_core::bus::Command::Edit(edit),
+        ) {
             self.refuse(why);
         }
         self.followed_to(before, follows);
         self.quiet = 0;
     }
 
-    /// `edits` made as one, one undo step (`Editor::apply_many`): what is
-    /// done to everything selected.
+    /// `edits` made as one, one undo step (`CommandBus::dispatch(EditMany)`):
+    /// what is done to everything selected.
     pub(crate) fn apply_many(&mut self, edits: Vec<Edit>) {
         let (before, follows) = (
             self.editor.changes(),
             !edits.is_empty() && edits.iter().all(|edit| self.follows(edit)),
         );
         self.talks_stale |= edits.iter().any(changes_talk);
-        if let Err(why) = self.editor.apply_many(edits) {
+        let source = if self.from_link {
+            studio_core::bus::CommandSource::AgentLink
+        } else {
+            self.active_source
+        };
+        if let Err(why) = self.bus.dispatch(
+            &mut self.editor,
+            source,
+            studio_core::bus::Command::EditMany(edits),
+        ) {
             self.refuse(why);
         }
         self.followed_to(before, follows);
@@ -1125,7 +1144,7 @@ impl EditorState {
         }
     }
 
-    /// Makes `change` in the template of `target` (`Editor::change_template`).
+    /// Makes `change` in the template of `target` through `CommandBus`.
     pub(crate) fn change_template(&mut self, target: Target, change: Change) {
         let resolver = &self.setup.resolver;
         let read = |name: &str, restype: ResType| resolver.read(name, restype);
@@ -1136,10 +1155,17 @@ impl EditorState {
                     .iter()
                     .any(|(restype, _)| resolver.find(name, *restype).is_some())
         };
-        if let Err(why) = self
-            .editor
-            .change_template(target, &change, (&read, &taken))
-        {
+        let source = if self.from_link {
+            studio_core::bus::CommandSource::AgentLink
+        } else {
+            self.active_source
+        };
+        if let Err(why) = self.bus.dispatch_with_install(
+            &mut self.editor,
+            source,
+            studio_core::bus::Command::ChangeTemplate { target, change },
+            (&read, &taken),
+        ) {
             self.refuse(why);
         }
         self.quiet = 0;
@@ -3993,15 +4019,28 @@ fn command_words(
             state.apply_many(turns);
         }
         ["undo"] => {
-            if !state.editor.undo() {
-                return Err("nothing to undo".into());
-            }
+            let source = if state.from_link {
+                studio_core::bus::CommandSource::AgentLink
+            } else {
+                state.active_source
+            };
+            state
+                .bus
+                .dispatch(&mut state.editor, source, studio_core::bus::Command::Undo)?;
+            // Finding 88: conversation markers may depend on undone talk edits.
+            state.talks_stale = true;
             state.quiet = 0;
         }
         ["redo"] => {
-            if !state.editor.redo() {
-                return Err("nothing to redo".into());
-            }
+            let source = if state.from_link {
+                studio_core::bus::CommandSource::AgentLink
+            } else {
+                state.active_source
+            };
+            state
+                .bus
+                .dispatch(&mut state.editor, source, studio_core::bus::Command::Redo)?;
+            state.talks_stale = true;
             state.quiet = 0;
         }
         ["add", "light", shape, rest @ ..] => {
@@ -7562,13 +7601,15 @@ fn link_path(state: &EditorState, path: &str, of: agent_link::Use) -> Result<Pat
     Ok(PathBuf::from(path))
 }
 
-/// `edit` commands from `--cmds`, in order.
+/// `edit` commands from `--cmds`, in order, routed through `CommandBus`.
 pub(crate) fn commands_from_console(
     mut state: ResMut<EditorState>,
     mut requests: ResMut<console::EditRequests>,
     cameras: Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
 ) {
     let state = &mut *state;
+    let prev_source = state.active_source;
+    state.active_source = studio_core::bus::CommandSource::Script;
     for words in std::mem::take(&mut requests.0) {
         if let ["pick", x, y] = words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             let (Ok(x), Ok(y)) = (number(x), number(y)) else {
@@ -7588,6 +7629,7 @@ pub(crate) fn commands_from_console(
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         run(state, &words, &cameras);
     }
+    state.active_source = prev_source;
 }
 
 pub(crate) fn kind_name(kind: Kind) -> &'static str {

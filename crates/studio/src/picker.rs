@@ -83,6 +83,17 @@ pub(crate) fn record_recent(folder: &Path) {
     let _ = crate::write_atomic(&path, out.as_bytes());
 }
 
+/// Loads all valid recent project folders recorded in `recent-projects.toml`.
+pub(crate) fn load_recent_projects() -> Vec<Found> {
+    let mut out = Vec::new();
+    for folder in load_recent_paths() {
+        if let Some(found) = read_project_found(&folder) {
+            out.push(found);
+        }
+    }
+    out
+}
+
 fn load_recent_paths() -> Vec<PathBuf> {
     let Some(path) = recent_file() else {
         return Vec::new();

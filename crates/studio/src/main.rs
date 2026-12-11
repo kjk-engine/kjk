@@ -10,27 +10,40 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod agent;
+mod agent_ws;
+mod assets;
 mod bake;
 mod child;
 mod choose;
+mod conversations;
+mod details;
 mod elsewhere;
 mod file;
+mod gizmos;
+mod items;
 mod ja_rooms;
 mod keys;
 mod lamps;
+mod lighting;
 mod links;
 mod listen;
 mod markers;
+mod nav_links;
+mod outliner;
 mod picker;
 mod play_lighting;
 mod quest_links;
+mod quests;
 mod recover;
 mod script_edit;
 mod script_view;
+mod scripts_ws;
 mod state;
 mod theme;
 mod thumbs;
 mod ui;
+mod viewport;
+mod workspace;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
