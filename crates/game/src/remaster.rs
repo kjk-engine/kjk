@@ -194,6 +194,8 @@ pub struct LookFile {
     /// The fog grid's tuning (`[fog_grid]`), which turns the grid on in the
     /// area when `KJK_FOG_GRID` is `auto`.
     pub fog_grid: Option<crate::fog_grid::FogGridLook>,
+    /// The sky's light in the far haze (`[sky_haze]`, `sky_haze.rs`).
+    pub sky_haze: Option<crate::sky_haze::SkyHazeLook>,
 }
 
 fn get_f32(table: &toml_edit::Table, key: &str) -> Option<f32> {
@@ -332,6 +334,7 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         cones: Vec::new(),
         rain: None,
         fog_grid: crate::fog_grid::parse_look(table),
+        sky_haze: crate::sky_haze::parse_look(table),
     };
     if let Some(arr) = table.get("steam").and_then(|v| v.as_array_of_tables()) {
         for entry in arr.iter() {
