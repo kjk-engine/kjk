@@ -71,12 +71,6 @@ opening a pull request you agree to license your change under it.
 - A pull request does one thing. Unrelated changes go in their own pull
   requests. The description starts from a template: say what changes and
   how you tested it, and tick the checklist.
-- The number of pull requests you can have open at a time is limited, so
-  that each one gets a proper review. With no merged pull request here yet
-  you can have 1 open. After your first merge you can have 3 open. Anyone
-  with the triage role or higher has no limit. A pull request over the
-  limit is closed automatically with a comment, and you can reopen it when
-  one of your others is merged or closed.
 - Ask in an issue or on Discord before starting a large change, so you do
   not build something that cannot be merged.
 - The maintainer reviews and squash-merges: the pull request's title and
