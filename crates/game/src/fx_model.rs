@@ -573,13 +573,7 @@ impl Drawing<'_, '_> {
     /// meshes made after take theirs from these. Whether its meshes stood
     /// yet: none the frame it is spawned.
     pub fn fade(&mut self, spawned: &Spawned, alpha: f32) -> bool {
-        let meshes: Vec<Entity> = spawned
-            .nodes
-            .iter()
-            .filter_map(|node| self.children.get(*node).ok())
-            .flat_map(|kids| kids.iter())
-            .filter(|kid| self.mesh_materials.contains(*kid))
-            .collect();
+        let meshes = meshes_of(spawned, &self.children, &self.mesh_materials);
         for entity in &meshes {
             let Ok(mut handle) = self.mesh_materials.get_mut(*entity) else {
                 continue;
@@ -592,6 +586,47 @@ impl Drawing<'_, '_> {
                 faded.surface = Surface::Blend;
             }
             handle.0 = self.materials.add(faded);
+        }
+        !meshes.is_empty()
+    }
+
+    /// `spawned`'s meshes drawn from both sides. Their front faces are
+    /// drawn at `front` times their alpha, and their back faces at `back`
+    /// times theirs (`material::GpuAnimated::sides`). On the `first` call
+    /// each mesh takes a material of its own, so the other copies of the
+    /// model are drawn as before. A mesh whose clips key its alpha already
+    /// has a material of its own (`Lit`), and it keeps it. A mesh is drawn
+    /// from both sides only once its sides are set. Where no material
+    /// plugin runs, or no slot is left, the mesh stays as it was. It
+    /// returns whether the model's meshes stood yet. They do not on the
+    /// frame the model is spawned.
+    pub fn sides(&mut self, spawned: &Spawned, first: bool, (front, back): (f32, f32)) -> bool {
+        let Some(animated) = self.animated.as_deref_mut() else {
+            return false;
+        };
+        let keyed: Vec<AssetId<OdysseyMaterial>> =
+            (spawned.lit.iter().flatten()).map(Lit::material).collect();
+        let meshes = meshes_of(spawned, &self.children, &self.mesh_materials);
+        for entity in &meshes {
+            let Ok(mut handle) = self.mesh_materials.get_mut(*entity) else {
+                continue;
+            };
+            if first
+                && !keyed.contains(&handle.0.id())
+                && let Some(material) = self.materials.get(&handle.0).cloned()
+            {
+                let copy = self.materials.add(material);
+                if let Some(moving) = self.moving.as_deref_mut() {
+                    moving.copied(&handle.0, &copy);
+                }
+                handle.0 = copy;
+            }
+            if animated.sides(handle.0.id(), (front, back), &mut self.materials)
+                && first
+                && let Some(mut material) = self.materials.get_mut(&handle.0)
+            {
+                material.culled = false;
+            }
         }
         !meshes.is_empty()
     }
@@ -726,6 +761,19 @@ impl Drawing<'_, '_> {
             }
         }
     }
+}
+
+/// The entities that draw `spawned`'s meshes.
+fn meshes_of(
+    spawned: &Spawned,
+    children: &Query<&Children>,
+    mesh_materials: &Query<&mut MeshMaterial3d<OdysseyMaterial>>,
+) -> Vec<Entity> {
+    (spawned.nodes.iter())
+        .filter_map(|node| children.get(*node).ok())
+        .flat_map(|kids| kids.iter())
+        .filter(|kid| mesh_materials.contains(*kid))
+        .collect()
 }
 
 /// A model whose effects `Drawing::begin_effects` began this frame. The

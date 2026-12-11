@@ -55,10 +55,12 @@ struct OdysseyParams {
 
 // What changes every frame, over a material's own values
 // (`material::GpuAnimated`): rgb the self-illumination keyed (where uv.z
-// is 1), a times the tint's alpha; uv.xy added to the UVs.
+// is 1), a times the tint's alpha; uv.xy added to the UVs. sides.x
+// multiplies the front faces' alpha, and sides.y the back faces' alpha.
 struct Animated {
     illum_alpha: vec4<f32>,
     uv: vec4<f32>,
+    sides: vec4<f32>,
 }
 
 struct LightList {
@@ -4626,7 +4628,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     // Its slot's values over its own (slot 0, none, leaves them).
     let moving = animated[min(params.slot, ANIMATED_SLOTS - 1u)];
-    let tint = vec4<f32>(params.tint.rgb, params.tint.a * moving.illum_alpha.a);
+@if(TWO_SIDED) {
+    let side = select(moving.sides.y, moving.sides.x, is_front);
+    if side <= 0.0 {
+        discard;
+    }
+} @else {
+    let side = moving.sides.x;
+}
+    let tint = vec4<f32>(params.tint.rgb, params.tint.a * moving.illum_alpha.a * side);
 @if(VERTEX_UVS_A) {
     let uv = in.uv + params.uv_offset + moving.uv.xy;
 } @else {

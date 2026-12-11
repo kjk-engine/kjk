@@ -768,13 +768,18 @@ impl LightList {
 
 /// A slot of `ANIMATED`, over its material's own values: its UV offset
 /// added, its alpha times the tint's, its self-illumination in place of
-/// the material's where a clip keys it.
+/// the material's where a clip keys it, and its alpha on each side.
 #[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
 pub struct GpuAnimated {
     /// rgb: the self-illumination keyed, a: multiplies the tint's alpha.
     pub illum_alpha: Vec4,
     /// xy: added to the UVs, z: 1 where the self-illumination is keyed.
     pub uv: Vec4,
+    /// x multiplies the alpha of its front faces, and y multiplies the
+    /// alpha of its back faces. A face whose number is 0 is not drawn at
+    /// all. Only a material drawn from both sides (`OdysseyMaterial::culled`
+    /// false) shows its back faces.
+    pub sides: Vec4,
 }
 
 impl GpuAnimated {
@@ -782,6 +787,7 @@ impl GpuAnimated {
     const NONE: GpuAnimated = GpuAnimated {
         illum_alpha: Vec4::new(0.0, 0.0, 0.0, 1.0),
         uv: Vec4::ZERO,
+        sides: Vec4::new(1.0, 1.0, 0.0, 0.0),
     };
 }
 
@@ -891,9 +897,30 @@ impl Animated {
         let now = GpuAnimated {
             illum_alpha: illum.extend(alpha),
             uv: Vec4::new(slot.uv.x, slot.uv.y, 1.0, 0.0),
+            sides: slot.sides,
         };
         if *slot != now {
             *slot = now;
+            self.changed = true;
+        }
+        true
+    }
+
+    /// `material`'s front faces drawn at `front` times their alpha and its
+    /// back faces at `back` times theirs (`GpuAnimated::sides`); false when
+    /// no slot was left for it.
+    pub fn sides(
+        &mut self,
+        material: AssetId<OdysseyMaterial>,
+        (front, back): (f32, f32),
+        materials: &mut Assets<OdysseyMaterial>,
+    ) -> bool {
+        let Some(slot) = self.slot(material, materials, |_| {}) else {
+            return false;
+        };
+        let sides = &mut self.slots[slot].sides;
+        if (sides.x, sides.y) != (front, back) {
+            (sides.x, sides.y) = (front, back);
             self.changed = true;
         }
         true
@@ -4203,6 +4230,9 @@ impl Material for OdysseyMaterial {
                 } else if key.cut {
                     fragment.shader_defs.push("CUT_ZERO_ALPHA".into());
                 }
+                if !key.culled {
+                    fragment.shader_defs.push("TWO_SIDED".into());
+                }
                 if key.a2c && descriptor.multisample.count > 1 && overdraw_debug() == 0 {
                     fragment.shader_defs.push("A2C_PREPASS".into());
                 }
@@ -4311,6 +4341,12 @@ impl Material for OdysseyMaterial {
             }
             if !key.depth_write && !key.particles {
                 fragment.shader_defs.push("TRANSPARENT_SURFACE".into());
+            }
+            // Only a surface drawn from both sides can drop one side
+            // (`GpuAnimated::sides`). A shader that may discard loses the
+            // early depth test, so the others do not take the test.
+            if !key.culled {
+                fragment.shader_defs.push("TWO_SIDED".into());
             }
             if key.room_unlit {
                 fragment.shader_defs.push("ROOM_SURFACE".into());
