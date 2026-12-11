@@ -193,6 +193,7 @@ pub mod ssr;
 pub mod view_mods;
 pub mod volumetrics;
 pub mod fog_grid;
+pub mod sky_haze;
 pub mod water_sdf;
 pub mod water_spectrum;
 pub use minigame_view::takes_view;

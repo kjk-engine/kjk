@@ -421,6 +421,7 @@ impl Plugin for ScenePlugin {
             .add_plugins((
                 crate::rain_splashes::RainSplashesPlugin,
                 crate::detail_normals::DetailNormalsPlugin,
+                crate::sky_haze::SkyHazePlugin,
             ))
             .add_systems(Startup, spawn_camera)
             .add_systems(Update, crate::walk::step)
