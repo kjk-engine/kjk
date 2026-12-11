@@ -912,6 +912,7 @@ crates/sim/src/action.rs MOD_ACTION  # a player action's wire tag
 crates/sim/src/action.rs SET_MOD_MODE  # a player action's wire tag
 crates/sim/src/action.rs RETIRED_UNPAUSE  # retired player action wire tag kept for old replay decoding
 crates/sim/src/action.rs AI_STYLE  # a player action's wire tag
+crates/sim/src/action.rs CROSS_LINK  # a player action's wire tag
 crates/sim/src/replay.rs CONVERTING_OLDEST  # oldest replay format version the converting replay reader decodes, a format version
 crates/mod_abi/src/wasm.rs ABI_VERSION_V3  # previous mod ABI version still accepted for backward compatibility, a format version
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICE_PAYLOAD  # mod notice wire payload cap (bytes), an ABI limit
@@ -1295,6 +1296,7 @@ crates/sim/src/world/ground_nav.rs GROUND_NAV_MOVE_EPS  # floating-point zero th
 crates/sim/src/world/ground_nav.rs GROUND_NAV_TURN_DEG_S  # smooth yaw turn speed in ground_nav mode (degrees/s)
 crates/sim/src/world/ground_nav.rs MAX_FORCE_LEAPS  # hard cap on ForceLeap arcs in the air and in Snapshot::force_leaps, a memory bound
 crates/sim/src/world/ground_nav.rs MAX_MOD_NAV_GOALS  # hard cap on active mod nav goals persisted in Snapshot::mod_nav_goals, a memory bound
+crates/sim/src/walk.rs MAX_LINK_CROSSINGS  # hard cap on active navigation link crossings persisted in Snapshot::link_crossings, a memory bound
 crates/sim/src/world/ground_nav.rs MAX_REPLICATED_EXCHANGES  # hard cap on active replicated CombatExchange entries in Snapshot
 crates/sim/src/world/ground_nav.rs WAIST_Z  # the height of the thin ray that tests a step for a body the level already holds, a test point
 crates/sim/src/world/ground_nav.rs WALL_END_PROBES  # how many spots along a wall the search for its end looks at, a search resolution

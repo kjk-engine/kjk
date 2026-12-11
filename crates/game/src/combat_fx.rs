@@ -230,6 +230,16 @@ pub struct Setup {
     blends: BTreeMap<String, EffectBlend>,
 }
 
+impl Setup {
+    /// Merges another loaded effect set (such as mod ambient effects) into this one.
+    pub fn extend(&mut self, other: Setup) {
+        self.named.extend(other.named);
+        self.runners.extend(other.runners);
+        self.textures.extend(other.textures);
+        self.blends.extend(other.blends);
+    }
+}
+
 /// Reads `named` for the other views' `Bursts`, with `shaders` no effect
 /// names; what is missing or not
 /// supported goes to the notes.

@@ -33,15 +33,7 @@ pub(crate) fn kind(game: Game, product: &str) -> String {
     format!("import/{}/{product}", game.key())
 }
 
-/// The templates' and the voices' keys for an install so fingerprinted.
-fn keys(print: &Fingerprint) -> (Key, Key) {
-    let world = print.world().digest;
-    // The rulebook's edition: its table changes are in the templates read.
-    let edition = rules::EDITION.to_le_bytes();
-    let templates = Key::of(
-        &format!("{}/{}", imported::TEMPLATES_FORMAT, sim::pack::VERSION),
-        &[&world, &edition],
-    );
+fn voices_key(print: &Fingerprint, profile: Option<[u8; 32]>) -> Key {
     let mut voices: Vec<&[u8]> = VOICE_FOLDERS
         .iter()
         .map(|folder| {
@@ -60,7 +52,54 @@ fn keys(print: &Fingerprint) -> (Key, Key) {
             voices.push(digest.as_bytes());
         }
     }
-    (templates, Key::of(imported::VOICES_FORMAT, &voices))
+    if let Some(profile) = &profile {
+        voices.push(b"profile");
+        voices.push(profile);
+    }
+    Key::of(imported::VOICES_FORMAT, &voices)
+}
+
+/// The templates' and the voices' keys for an install so fingerprinted.
+/// Includes the install's full world digest (`install.world(print)`, covering
+/// `full_profile_digest`) so a mod never poisons the stock template cache
+/// (finding 1).
+fn keys(install: &Install, print: &Fingerprint) -> (Key, Key) {
+    let world = install.world(print).digest;
+    // The rulebook's edition: its table changes are in the templates read.
+    let edition = rules::EDITION.to_le_bytes();
+    let templates = Key::of(
+        &format!("{}/{}", imported::TEMPLATES_FORMAT, sim::pack::VERSION),
+        &[&world, &edition],
+    );
+    (templates, voices_key(print, install.full_profile_digest()))
+}
+
+/// The template and area-bake cache keys (`(templates_key, world_digest)`)
+/// that `area_cache` uses for `install`. Every cache key that a mod can change
+/// includes `full_profile_digest` (finding 1).
+pub fn area_cache_keys(install: &Install) -> Option<(Key, [u8; 32])> {
+    let fingerprint = (!install.is_profiled())
+        .then(|| install.fingerprint())
+        .flatten();
+    match fingerprint {
+        Some(print) => {
+            let (templates, _) = keys(install, print);
+            Some((templates, install.world(print).digest))
+        }
+        None => {
+            let world = install.fast_world_digest()?;
+            let edition = rules::EDITION.to_le_bytes();
+            let templates = Key::of(
+                &format!(
+                    "{}/{}/meta-v1",
+                    imported::TEMPLATES_FORMAT,
+                    sim::pack::VERSION
+                ),
+                &[&world, &edition],
+            );
+            Some((templates, world))
+        }
+    }
 }
 
 /// The plans' cache for this install: with the import's products, made
@@ -82,7 +121,7 @@ pub(crate) fn area_cache(install: &Install, from_store: bool) -> session::AreaCa
         .flatten();
     let (templates, voices, world) = match fingerprint {
         Some(print) => {
-            let (templates, voices) = keys(print);
+            let (templates, voices) = keys(install, print);
             (templates, Some(voices), install.world(print).digest)
         }
         None => {
@@ -224,7 +263,7 @@ pub fn prepare(
         print.cached,
         started.elapsed().as_secs_f64()
     ));
-    let (templates_key, voices_key) = keys(&print);
+    let (templates_key, voices_key) = keys(installer.install(), &print);
     let base = installer.base_resolver()?;
 
     let started = Instant::now();
@@ -376,10 +415,10 @@ pub fn voices_key_probes() -> sim::probe::Checks {
         ("workshop/485537937/streamvoice".into(), ("ccc".into(), 5)),
     ]));
 
-    let base_k = keys(&base_only).1;
-    let copy_k = keys(&base_copy).1;
-    let workshop_k = keys(&with_workshop).1;
-    let modified_k = keys(&modified_workshop).1;
+    let base_k = voices_key(&base_only, None);
+    let copy_k = voices_key(&base_copy, None);
+    let workshop_k = voices_key(&with_workshop, None);
+    let modified_k = voices_key(&modified_workshop, None);
 
     vec![
         (

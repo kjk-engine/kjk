@@ -100,9 +100,6 @@ pub(crate) struct PlayArgs {
     /// Academy's) or `advanced` (kjk's Advanced rules; docs/SABER-RULES.md)
     #[arg(long, value_parser = parse_saber_rules)]
     saber_rules: Option<sim::combat::saber::SaberRules>,
-    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
-    #[arg(long)]
-    profile: Option<std::path::PathBuf>,
 }
 
 /// Where a run starts, and the state it starts in, set by hand. `kjk play`
@@ -115,7 +112,8 @@ pub(crate) struct Start {
     /// `arena@MODULE`, the arena's Jedi and keys on a real area (lit
     /// `end_m01ab`, dark `lev_m40ac`: the combat lights' test beds), or
     /// `sandbox`, the same in the Star Forge's partly lit hall (the main
-    /// menu options' Debug), with a terminal that edits the character.
+    /// menu options' Debug), with a terminal that edits the character, or
+    /// `ja:LEVEL`, a Jedi Academy level such as `ja:t1_sour`, to walk in.
     /// `kjk play`'s is `course` when it is left out
     #[arg(long)]
     pub(crate) stage: Option<String>,
@@ -318,7 +316,12 @@ pub(crate) fn parse_made(text: &str) -> Result<(u8, String, String), String> {
 }
 
 /// `kjk play`: the stage (or a recording) loaded while the window opens.
-pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
+pub(crate) fn run(
+    args: PlayArgs,
+    size: (u32, u32),
+    profile_flag: Option<&std::path::Path>,
+    bake: Option<std::path::PathBuf>,
+) -> ExitCode {
     let PlayArgs {
         start,
         body,
@@ -338,12 +341,15 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
         seat,
         aim,
         saber_rules,
-        profile,
     } = args;
-    let profile = match crate::cli_profile::load_flag(profile.as_deref()) {
+    let profile = match crate::cli_profile::load_flag(profile_flag) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    let run_profile = profile_flag
+        .zip(profile.as_ref())
+        .map(|(path, loaded)| (path.to_path_buf(), std::sync::Arc::clone(loaded)));
+    let run_bake = bake.clone();
     let Start {
         stage,
         arrive,
@@ -491,6 +497,7 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
             })
             .or(kit.then_some(persona::Made::Kit)),
         profile,
+        bake,
     };
     runtime::open_screens(installs::game_of_module_for(
         &discover(),
@@ -502,6 +509,8 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
         headless,
         size,
         Some(options.stage),
+        run_profile,
+        run_bake,
         || {
             play::load(&discover(), &options).map(|mut loaded| {
                 loaded.view.audit_log = audit_log;

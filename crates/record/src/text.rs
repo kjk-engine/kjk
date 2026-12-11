@@ -17,8 +17,7 @@
 //! The text is stored as bytes in the talk table's code page.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use fmt_odyssey::text::CodePage;
 use fmt_odyssey::tlk::{LENT_FLAG, TEXT_PRESENT, TlkEntry};
@@ -26,6 +25,7 @@ use toml_edit::DocumentMut;
 
 use crate::id::RecordId;
 use crate::patch::{FieldOp, FieldValue, RecordPatch};
+use crate::pkg::ModSource;
 use crate::powers::toml_files;
 
 /// One line a mod adds to the talk table, as its text file writes it.
@@ -78,10 +78,10 @@ pub fn text_key(value: &str) -> Option<(&str, &str)> {
     (id_valid && valid_key(key)).then_some((id, key))
 }
 
-/// The `text/*.toml` files of the mod folder `mod_dir`, as `(relative
-/// path, full path)` pairs sorted by name.
-pub fn text_files(mod_dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    toml_files(mod_dir, "text")
+/// The `text/*.toml` files of the mod at `mod_root` (a mod folder or a
+/// packed mod), by their paths inside the mod, sorted by name.
+pub fn text_files(mod_root: &Path) -> Result<Vec<String>, String> {
+    toml_files(mod_root, "text")
 }
 
 /// The lines of one text file's TOML, added by the mod `by`. `display`
@@ -126,13 +126,18 @@ pub fn parse_text_toml(text: &str, display: &str, by: &str) -> Result<Vec<TextLi
         .collect()
 }
 
-/// Every line the mod `by` in `mod_dir` adds, sorted by key. A key that two
-/// of the mod's text files define is an error.
-pub fn mod_text_lines(mod_dir: &Path, by: &str) -> Result<Vec<TextLine>, String> {
+/// Every line the mod `by` at `mod_root` (a mod folder or a packed mod)
+/// adds, sorted by key. A key that two of the mod's text files define is an
+/// error.
+pub fn mod_text_lines(mod_root: &Path, by: &str) -> Result<Vec<TextLine>, String> {
+    mod_text_lines_in(&ModSource::open(mod_root)?, by)
+}
+
+/// Every line the mod `by` adds, read from its opened `source`, as
+/// [`mod_text_lines`] says.
+pub fn mod_text_lines_in(source: &ModSource, by: &str) -> Result<Vec<TextLine>, String> {
     let mut lines: BTreeMap<String, TextLine> = BTreeMap::new();
-    for (rel, full) in text_files(mod_dir)? {
-        let text = fs::read_to_string(&full)
-            .map_err(|err| format!("reading {}: {err}", full.display()))?;
+    for (rel, text) in source.texts("text", ".toml", false)? {
         for line in parse_text_toml(&text, &format!("{by}/{rel}"), by)? {
             if lines.contains_key(&line.key) {
                 return Err(format!(

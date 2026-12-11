@@ -4,16 +4,21 @@ mod stamp;
 use std::path::{Path, PathBuf};
 
 /// Stamps the commit into the binary as `KJK_GIT_SHA` (`game/stamp.rs`),
-/// stamped again when any crate's source changes but the save editor's
-/// (`edit`, `save_editor`: kjk is not built of them, so editing them never
-/// rebuilds it); on Windows, builds in the icon (`kjk.rc`); with Steam, puts
-/// Steam's library beside the binary.
+/// stamped again when any crate's source changes except the editors
+/// (`edit`, `save_editor`, `studio_core`, `studio`: kjk is not built of
+/// them, so editing them never rebuilds it); on Windows, builds in the icon
+/// (`kjk.rc`); with Steam, puts Steam's library beside the binary.
 fn main() {
     let sources: Vec<PathBuf> = std::fs::read_dir("..")
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| !matches!(entry.file_name().to_str(), Some("edit" | "save_editor")))
+        .filter(|entry| {
+            !matches!(
+                entry.file_name().to_str(),
+                Some("edit" | "save_editor" | "studio_core" | "studio")
+            )
+        })
         .map(|entry| entry.path())
         .collect();
     stamp::git_sha(&sources);

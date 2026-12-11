@@ -14,10 +14,11 @@
 //! (`sim::combat::force::SHAPE_NAMES` and `force::refusal`), and `kjk mod
 //! check` reports both.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use toml_edit::{DocumentMut, Item, TableLike};
+
+use crate::pkg::ModSource;
 pub use vfs::profile::PowerShape;
 
 /// The keys of one `[[power]]` entry.
@@ -79,47 +80,30 @@ fn shape(entry: &dyn TableLike, display: &str, by: &str) -> Result<PowerShape, S
     })
 }
 
-/// The `powers/*.toml` files of the mod folder `mod_dir`, as `(relative
-/// path, full path)` pairs sorted by name. None when the mod has no
-/// `powers` folder.
-pub fn power_files(mod_dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    toml_files(mod_dir, "powers")
+/// The `powers/*.toml` files of the mod at `mod_root` (a mod folder or a
+/// packed mod), by their paths inside the mod, sorted by name. None when
+/// the mod has no `powers` folder.
+pub fn power_files(mod_root: &Path) -> Result<Vec<String>, String> {
+    toml_files(mod_root, "powers")
 }
 
-/// The `.toml` files directly inside the folder `folder` of the mod folder
-/// `mod_dir`, as `(relative path, full path)` pairs sorted by name. None
-/// when the mod has no such folder.
-pub(crate) fn toml_files(mod_dir: &Path, folder: &str) -> Result<Vec<(String, PathBuf)>, String> {
-    let dir = mod_dir.join(folder);
-    if !dir.is_dir() {
-        return Ok(Vec::new());
-    }
-    let mut files: Vec<(String, PathBuf)> = fs::read_dir(&dir)
-        .map_err(|err| format!("reading {}: {err}", dir.display()))?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.is_file()
-                && path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
-        })
-        .filter_map(|path| {
-            let name = path.file_name()?.to_str()?.to_string();
-            Some((format!("{folder}/{name}"), path))
-        })
-        .collect();
-    files.sort();
-    Ok(files)
+/// The `.toml` files directly inside the folder `folder` of the mod at
+/// `mod_root` (a mod folder or a packed mod), by their paths inside the
+/// mod, sorted by name. None when the mod has no such folder.
+pub(crate) fn toml_files(mod_root: &Path, folder: &str) -> Result<Vec<String>, String> {
+    ModSource::open(mod_root)?.names(folder, ".toml", false)
 }
 
-/// Every power shape the mod `by` in `mod_dir` declares, file by file in
-/// name order.
-pub fn mod_power_shapes(mod_dir: &Path, by: &str) -> Result<Vec<PowerShape>, String> {
+/// Every power shape the mod `by` at `mod_root` (a mod folder or a packed
+/// mod) declares, file by file in name order.
+pub fn mod_power_shapes(mod_root: &Path, by: &str) -> Result<Vec<PowerShape>, String> {
+    mod_power_shapes_in(&ModSource::open(mod_root)?, by)
+}
+
+/// Every power shape the mod `by` declares, read from its opened `source`.
+pub fn mod_power_shapes_in(source: &ModSource, by: &str) -> Result<Vec<PowerShape>, String> {
     let mut shapes = Vec::new();
-    for (rel, full) in power_files(mod_dir)? {
-        let text = fs::read_to_string(&full)
-            .map_err(|err| format!("reading {}: {err}", full.display()))?;
+    for (rel, text) in source.texts("powers", ".toml", false)? {
         shapes.extend(parse_power_toml(&text, &format!("{by}/{rel}"), by)?);
     }
     Ok(shapes)

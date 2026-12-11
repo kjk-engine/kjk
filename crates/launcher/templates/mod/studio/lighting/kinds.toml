@@ -1,0 +1,3 @@
+# Light fitting kinds for kjk Studio.
+# Add [[kind]] entries to override how a light fitting texture emits light.
+schema_version = 1

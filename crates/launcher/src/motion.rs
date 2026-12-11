@@ -533,7 +533,7 @@ pub fn sweep(discovery: &vfs::Discovery, game: &str, modules: &[String]) -> std:
         let installer =
             crate::lifecycle::Installer::new(discovery, kind, std::sync::Arc::new(anims))?;
         let modules = if modules.is_empty() {
-            installer.modules()
+            installer.base_resolver()?.all_modules()
         } else {
             modules.to_vec()
         };

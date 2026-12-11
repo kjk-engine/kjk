@@ -36,8 +36,12 @@ bink = { path = "crates/bink" }
 script_ncs = { path = "crates/script_ncs" }
 script_host = { path = "crates/script_host" }
 store = { path = "crates/store" }
+fonts = { path = "crates/fonts" }
 patcher = { path = "crates/patcher" }
 record = { path = "crates/record" }
+level_data = { path = "crates/level_data" }
+map_build = { path = "crates/map_build" }
+studio_core = { path = "crates/studio_core" }
 ui = { path = "crates/ui" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
@@ -78,7 +82,7 @@ reflink-copy = "0.1.33"
 # The save editor's window (`crates/save_editor`, its `app` feature alone):
 # OpenGL through glow, X11 and Wayland for Linux and the Steam Deck's
 # desktop; tables that draw only the rows in view. No fonts of egui's own
-# (`default_fonts` off): the editor reads the system's (`model::fonts`).
+# (`default_fonts` off): the editor reads the system's (the `fonts` crate).
 eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11"] }
 egui = "0.37"
 egui_extras = { version = "0.37", default-features = false }
@@ -212,3 +216,9 @@ bevy_shader = { path = "third_party/bevy_shader" }
 wgpu-core = { path = "third_party/wgpu-core" }
 gilrs = { path = "third_party/gilrs" }
 gilrs-core = { path = "third_party/gilrs-core" }
+# kjk Studio's move, rotate and scale handles (transform-gizmo-egui), carried
+# in third_party/ with egui's default_fonts omitted so OFL-1.1 / Ubuntu font
+# licences stay out of the dependency graph until Studio moves to egui 0.37
+# (third_party/README.md).
+transform-gizmo = { path = "third_party/transform-gizmo" }
+transform-gizmo-egui = { path = "third_party/transform-gizmo-egui" }

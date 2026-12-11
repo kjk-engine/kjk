@@ -112,7 +112,7 @@ type Module = (String, Vec<codex::Placed>);
 fn bestiary(index: &DirIndex, base: &Resolver, game: &str) -> Vec<Module> {
     let templates = codex::templates(&ResolverSource(base));
     let mut out = Vec::new();
-    for module in Resolver::modules(index) {
+    for module in base.all_modules() {
         let Ok(resolver) = base.with_module(index, &module) else {
             continue;
         };

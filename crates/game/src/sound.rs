@@ -209,6 +209,12 @@ pub fn kotor_music_file(resolver: &Resolver, resref: &str) -> Option<Vec<u8>> {
 }
 
 impl Bank {
+    /// Merges another loaded sound bank into this one.
+    pub fn extend(&mut self, other: Bank) {
+        self.clips.extend(other.clips);
+        self.not_read.extend(other.not_read);
+    }
+
     /// KOTOR 1's sounds by resref (WAVs), named `k1/<resref>`.
     pub fn load_kotor(
         &mut self,

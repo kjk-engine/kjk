@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use fmt_odyssey::ResType;
 use fmt_odyssey::text::code_page;
@@ -18,46 +19,102 @@ use fmt_odyssey::twoda::TwoDa;
 use rules::rows::INSTALL_COLUMN;
 use script_ncs::Catalog;
 use script_ncs::compile::{compile_items, defines_entry, items, lexer, parse};
-use vfs::resolver::{Layer, Resolver};
+use vfs::kjkm::KjkmArchive;
+use vfs::resolver::{Layer, Location, Resolver};
 use vfs::{DirIndex, Game};
+
+use crate::pkg::ModSource;
 
 /// The start of a constant that names a table's row.
 const ROW_PREFIX: &str = "ROW_";
 
-/// One `.nss` file a mod folder serves.
+/// One `.nss` file a mod serves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModScript {
     /// The script's name, the file's name without `.nss`.
     pub resref: String,
-    /// The file's path inside the mod folder, in lower case.
+    /// The file's path inside the mod, in lower case.
     pub rel: String,
-    pub path: PathBuf,
+    /// Where the file's bytes are.
+    pub file: ScriptFile,
 }
 
-/// The `.nss` files the mod folder `mod_dir` serves, one for each script
-/// name, sorted by name. The folder serves a script as the resolver serves
-/// the folder's other files (`Resolver::base_with_profile`). A file at its
-/// top level comes first. A file at the top level of its `override` folder
-/// comes next. A KOTOR 2 mod's `override` folder also serves the files one
-/// folder further down, as the game's own does, after its top level and
-/// the first subfolder in name order first. `nwscript.nss` is not a script.
-pub fn mod_scripts(mod_dir: &Path, game: Game) -> Result<Vec<ModScript>, String> {
-    let index = DirIndex::build(mod_dir)
-        .map_err(|err| format!("reading the mod folder {}: {err}", mod_dir.display()))?;
+/// Where the bytes of a mod's script are: a file in a mod folder, or an
+/// entry of a packed mod (`.kjkmod`), whose path is the script's `rel`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScriptFile {
+    Disk(PathBuf),
+    Entry(Arc<KjkmArchive>),
+}
+
+impl ModScript {
+    /// The script's source.
+    pub fn read(&self) -> Result<Vec<u8>, String> {
+        match &self.file {
+            ScriptFile::Disk(path) => {
+                std::fs::read(path).map_err(|err| format!("reading {}: {err}", path.display()))
+            }
+            ScriptFile::Entry(archive) => archive
+                .read_entry_bounded(&self.rel, vfs::kjkm::MAX_ENTRY_UNCOMPRESSED as u64)
+                .map_err(|err| format!("reading {}: {err}", self.rel)),
+        }
+    }
+
+    /// Whether the resolver's copy at `location` is this script's file.
+    fn is_at(&self, location: &Location) -> bool {
+        match (&self.file, &location.kjkm) {
+            (ScriptFile::Disk(path), None) => same_file(path, &location.path),
+            (ScriptFile::Entry(archive), Some((other, entry))) => {
+                *entry == self.rel && archive.mod_digest() == other.mod_digest()
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The `.nss` files the mod at `mod_root` serves, a mod folder or a packed
+/// mod (`mod_scripts_in`).
+pub fn mod_scripts(mod_root: &Path, game: Game) -> Result<Vec<ModScript>, String> {
+    let source = ModSource::open(mod_root)
+        .map_err(|err| format!("reading the mod {}: {err}", mod_root.display()))?;
+    mod_scripts_in(&source, game)
+}
+
+/// The `.nss` files the mod `source` serves, one for each script name,
+/// sorted by name. The mod serves a script as the resolver serves the mod's
+/// other files (`Resolver::base_with_profile`). A file at its top level
+/// comes first. A file at the top level of its `override` folder comes
+/// next. A KOTOR 2 mod's `override` folder also serves the files one folder
+/// further down, as the game's own does, after its top level and the first
+/// subfolder in name order first. `nwscript.nss` is not a script.
+pub fn mod_scripts_in(source: &ModSource, game: Game) -> Result<Vec<ModScript>, String> {
+    let files: Vec<(String, ScriptFile)> = match source {
+        ModSource::Dir(root) => DirIndex::of_mod_folder(root)
+            .map_err(|err| format!("reading the mod folder {}: {err}", root.display()))?
+            .iter()
+            .map(|(rel, path)| (rel.to_string(), ScriptFile::Disk(path.to_path_buf())))
+            .collect(),
+        ModSource::Archive(archive) => archive
+            .entries()
+            .iter()
+            .map(|entry| (entry.path.clone(), ScriptFile::Entry(archive.clone())))
+            .collect(),
+    };
     let deepest = if game == Game::Kotor2 { 3 } else { 2 };
-    let mut found: Vec<(usize, ModScript)> = index
-        .iter()
-        .filter_map(|(rel, path)| {
+    let mut found: Vec<(usize, ModScript)> = files
+        .into_iter()
+        .filter_map(|(rel, file)| {
             let parts: Vec<&str> = rel.split('/').collect();
             let served = parts.len() == 1 || (parts[0] == "override" && parts.len() <= deepest);
             let resref = parts.last()?.strip_suffix(".nss")?;
             (served && resref != "nwscript").then(|| {
+                let depth = parts.len();
                 let script = ModScript {
                     resref: resref.to_string(),
-                    rel: rel.to_string(),
-                    path: path.to_path_buf(),
+                    rel: rel.clone(),
+                    file,
                 };
-                (parts.len(), script)
+                (depth, script)
             })
         })
         .collect();
@@ -175,11 +232,9 @@ impl<'a> Compiler<'a> {
             .flat_map(|(_, scripts)| scripts)
             .filter(|script| script.resref == name)
             .collect();
-        let a_mods = copies
-            .iter()
-            .any(|script| same_file(&script.path, &served.location.path));
+        let a_mods = copies.iter().any(|script| script.is_at(served.location));
         match copies.last() {
-            Some(last) if a_mods => std::fs::read(&last.path).ok(),
+            Some(last) if a_mods => last.read().ok(),
             _ => self.resolver.read(&name, ResType::NSS),
         }
     }
@@ -193,7 +248,7 @@ impl<'a> Compiler<'a> {
         let Some(source) = self.resolver.find(&script.resref, ResType::NSS) else {
             return false;
         };
-        if !same_file(&source.location.path, &script.path) {
+        if !script.is_at(source.location) {
             return false;
         }
         let at = |layer: &Layer| {
@@ -210,8 +265,7 @@ impl<'a> Compiler<'a> {
     /// error that names the mod `by`, the file and the line. The script and
     /// each file it includes are read and parsed once.
     pub fn compile(&self, script: &ModScript, by: &str) -> Result<Option<Vec<u8>>, String> {
-        let source = std::fs::read(&script.path)
-            .map_err(|err| format!("reading {}: {err}", script.path.display()))?;
+        let source = script.read()?;
         let names = RefCell::new(row_names(&source));
         let read = |include: &str| {
             let bytes = self.include(include)?;
@@ -248,10 +302,24 @@ pub fn compile_mod_scripts(
     game: Game,
     mods: &[(&str, &Path)],
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let sources = mods
+        .iter()
+        .map(|(by, dir)| Ok((*by, ModSource::open(dir)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    compile_mod_scripts_in(resolver, game, &sources)
+}
+
+/// Like [`compile_mod_scripts`], with each mod's opened source in place of
+/// its folder.
+pub fn compile_mod_scripts_in(
+    resolver: &Resolver,
+    game: Game,
+    mods: &[(&str, ModSource)],
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut compiled = BTreeMap::new();
     let scripts = mods
         .iter()
-        .map(|(by, dir)| Ok((by.to_string(), mod_scripts(dir, game)?)))
+        .map(|(by, source)| Ok((by.to_string(), mod_scripts_in(source, game)?)))
         .collect::<Result<Vec<_>, String>>()?;
     if scripts.iter().all(|(_, scripts)| scripts.is_empty()) {
         return Ok(compiled);

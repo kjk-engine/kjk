@@ -948,9 +948,11 @@ pub(crate) fn assemble(
         world_conversations: before.world_conversations,
         // The next step lists them again from the scripts' party table.
         ai_styles: before.ai_styles.clone(),
-        // Active mod nav and facing goals belong to the previous area's walkmesh.
+        // Active mod nav, facing goals, and off-mesh link crossings belong to
+        // the previous area's walkmesh.
         mod_nav_goals: Vec::new(),
         mod_facing_goals: Vec::new(),
+        link_crossings: Vec::new(),
         // An arrival is never lost.
         lost: None,
         // A new area: no fight, no break, no proposal (`world::party`).

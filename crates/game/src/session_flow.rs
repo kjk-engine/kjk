@@ -35,6 +35,25 @@ static CAME_BACK: AtomicBool = AtomicBool::new(false);
 /// (`back_to_menu_saying`), carried across the restart (`--notice`).
 static NOTICE: Mutex<Option<String>> = Mutex::new(None);
 
+/// Active `--profile` and `--bake` options carried from [`crate::runtime::RunOptions`]
+/// into the app for sessions launched from the main menu, `--load`, or a co-op lobby.
+#[derive(Resource, Clone, Default)]
+pub struct RunContext {
+    pub profile: Option<(
+        std::path::PathBuf,
+        std::sync::Arc<crate::profile::LoadedProfile>,
+    )>,
+    pub bake: Option<std::path::PathBuf>,
+}
+
+impl RunContext {
+    fn loaded_profile(&self) -> Option<std::sync::Arc<crate::profile::LoadedProfile>> {
+        self.profile
+            .as_ref()
+            .map(|(_, profile)| std::sync::Arc::clone(profile))
+    }
+}
+
 fn take(slot: &Mutex<Option<String>>) -> Option<String> {
     slot.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -90,18 +109,41 @@ pub fn skips_logos() -> bool {
             .is_some()
 }
 
+/// The command-line arguments passed when restarting into the main menu.
+pub fn restart_into_menu_args(
+    notice: Option<&str>,
+    profile: Option<&std::path::Path>,
+    bake: Option<&std::path::Path>,
+) -> Vec<std::ffi::OsString> {
+    let mut args = vec![std::ffi::OsString::from("--back-to-menu")];
+    if let Some(profile) = profile {
+        args.push(std::ffi::OsString::from("--profile"));
+        args.push(profile.as_os_str().to_os_string());
+    }
+    if let Some(bake) = bake {
+        args.push(std::ffi::OsString::from("--bake"));
+        args.push(bake.as_os_str().to_os_string());
+    }
+    if let Some(notice) = notice {
+        args.push(std::ffi::OsString::from("--notice"));
+        args.push(std::ffi::OsString::from(notice));
+    }
+    args
+}
+
 /// This program again, on its main menu, in place of this process (on
-/// Windows, beside it as this one ends).
-pub fn restart_into_menu() -> std::io::Error {
+/// Windows, beside it as this one ends), keeping `profile` and `bake` when given.
+pub fn restart_into_menu(
+    profile: Option<&std::path::Path>,
+    bake: Option<&std::path::Path>,
+) -> std::io::Error {
     let program = match std::env::current_exe() {
         Ok(program) => program,
         Err(error) => return error,
     };
     let mut command = std::process::Command::new(program);
-    command.arg("--back-to-menu");
-    if let Some(notice) = take_notice() {
-        command.arg("--notice").arg(notice);
-    }
+    let notice = take_notice();
+    command.args(restart_into_menu_args(notice.as_deref(), profile, bake));
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -198,6 +240,7 @@ impl SessionFlowPlugin {
 impl Plugin for SessionFlowPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Flow>()
+            .init_resource::<RunContext>()
             .add_systems(
                 Update,
                 (crate::lobby_host::frame, crate::lobby_guest::frame, start)
@@ -293,7 +336,7 @@ fn show_loading(ui: &mut Ui, image: Option<String>) {
 }
 
 /// `kjk play`'s options on `stage`, the new game's module, alone.
-fn solo_options(stage: &str) -> Result<play::Options<'_>, String> {
+fn solo_options<'a>(stage: &'a str, context: &RunContext) -> Result<play::Options<'a>, String> {
     Ok(play::Options {
         aim: None,
         stage,
@@ -324,14 +367,15 @@ fn solo_options(stage: &str) -> Result<play::Options<'_>, String> {
         inexact: None,
         story: None,
         made: None,
-        profile: None,
+        profile: context.loaded_profile(),
+        bake: context.bake.clone(),
     })
 }
 
 /// Prepares `intent` on a thread of its own; what it does goes to
 /// `sender`, then the session (or why not). A `player`'s game keeps the
 /// seat tokens of the hosts it joins (`seat_tokens`).
-fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
+fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver<Progress> {
     let (sender, receiver) = channel();
     // The options may have changed on the menu since the program started.
     if !matches!(intent, SessionIntent::Join { .. }) {
@@ -345,25 +389,26 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
         let conditions = crate::netem_conditions(None);
         // A save's world, read here; the character it was made with goes
         // to the flow (`character::Made`).
-        let read = |id: Option<String>| -> Result<Option<sim::Save>, String> {
-            let Some(id) = id else {
-                return Ok(None);
+        let read =
+            |id: Option<String>| -> Result<Option<(sim::Save, Vec<saves::SavedModMeta>)>, String> {
+                let Some(id) = id else {
+                    return Ok(None);
+                };
+                let (save, meta) = crate::save_view::read(&id)?;
+                let origin =
+                    crate::save_view::folder().and_then(|root| saves::copies::origin(&root, &id));
+                status(match origin {
+                    Some(copy) => format!(
+                        "Loading {}, a copy from {} (build {})",
+                        meta.name, copy.from, copy.build
+                    ),
+                    None => format!("Loading {}", meta.name),
+                });
+                if let Some(made) = meta.character {
+                    let _ = sender.send(Progress::Made(made));
+                }
+                Ok(Some((save, meta.mods)))
             };
-            let (save, meta) = crate::save_view::read(&id)?;
-            let origin =
-                crate::save_view::folder().and_then(|root| saves::copies::origin(&root, &id));
-            status(match origin {
-                Some(copy) => format!(
-                    "Loading {}, a copy from {} (build {})",
-                    meta.name, copy.from, copy.build
-                ),
-                None => format!("Loading {}", meta.name),
-            });
-            if let Some(made) = meta.character {
-                let _ = sender.send(Progress::Made(made));
-            }
-            Ok(Some(save))
-        };
         // A save that does not decode, or whose world cannot be made
         // exactly (`sim::Save::world`), offered its story when it has one.
         let offer = |id: &str, why: &str| {
@@ -384,29 +429,42 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
             } => {
                 let id = save.clone().unwrap_or_else(String::new);
                 let inexact = |why: &str| offer(&id, why);
-                read(save).inspect_err(|why| inexact(why)).and_then(|save| {
-                    let stage = new_game(campaign);
-                    let globals = if save.is_none() {
-                        status(format!("Loading {stage}"));
-                        crate::menu_figure::new_game_globals(campaign)
-                    } else {
-                        Vec::new()
-                    };
-                    let options = play::Options {
-                        save: save.as_ref(),
-                        inexact: Some(&inexact),
-                        made: character.as_ref().map(crate::persona::Made::Desc),
-                        globals: &globals,
-                        ..solo_options(stage)?
-                    };
-                    play::load(&discovery, &options)
-                })
+                read(save)
+                    .inspect_err(|why| inexact(why))
+                    .and_then(|loaded_save| {
+                        let (save, save_mods) = match loaded_save {
+                            Some((save, mods)) => (Some(save), mods),
+                            None => (None, Vec::new()),
+                        };
+                        let stage = new_game(campaign);
+                        let globals = if save.is_none() {
+                            status(format!("Loading {stage}"));
+                            crate::menu_figure::new_game_globals(campaign)
+                        } else {
+                            Vec::new()
+                        };
+                        let options = play::Options {
+                            save: save.as_ref(),
+                            inexact: Some(&inexact),
+                            made: character.as_ref().map(crate::persona::Made::Desc),
+                            globals: &globals,
+                            ..solo_options(stage, &context)?
+                        };
+                        let saved = save.is_some();
+                        play::load(&discovery, &options).map_err(|why| {
+                            if saved {
+                                mod_gone_for(why, true, &save_mods, options.profile.as_deref())
+                            } else {
+                                why
+                            }
+                        })
+                    })
             }
             SessionIntent::Restore { save: id } => {
                 restore(&id, &status, &sender).and_then(|story| {
                     let options = play::Options {
                         story: Some(&story),
-                        ..solo_options(new_game(None))?
+                        ..solo_options(new_game(None), &context)?
                     };
                     play::load(&discovery, &options)
                 })
@@ -423,19 +481,33 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                 if let Some(id) = &save {
                     status(format!("Loading {id}"));
                 }
+                let save_mods: Vec<saves::SavedModMeta> = save
+                    .as_deref()
+                    .and_then(|id| crate::save_view::read(id).ok())
+                    .map(|(_, meta)| meta.mods)
+                    .unwrap_or_else(Vec::new);
+                let saved = save.is_some();
+                let profile = context.loaded_profile();
                 let opened = crate::lobby_host::choose(&discovery, save, character, campaign)
                     .and_then(|chosen| {
                         if let Some(made) = &chosen.character {
                             let _ = sender.send(Progress::Made(made.clone()));
                         }
-                        crate::lobby_host::open(&discovery, chosen, port, &status)
+                        crate::lobby_host::open_with_profile(
+                            &discovery,
+                            chosen,
+                            port,
+                            profile.as_deref(),
+                            true,
+                            &status,
+                        )
                     });
                 match opened {
                     Ok(host) => {
                         let _ = sender.send(Progress::Lobby(Box::new(host)));
                         return;
                     }
-                    Err(why) => Err(why),
+                    Err(why) => Err(mod_gone_for(why, saved, &save_mods, profile.as_deref())),
                 }
             }
             SessionIntent::Join { address, name } => {
@@ -454,14 +526,15 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                             trace: None,
                             remember: player,
                             status: &status,
-                            profile: None,
+                            profile: context.loaded_profile(),
+                            bake: context.bake.clone(),
                         },
                     )
                 })
             }
             SessionIntent::Sandbox => {
                 status("Loading the combat sandbox".into());
-                solo_options(crate::arena::SANDBOX).and_then(|options| {
+                solo_options(crate::arena::SANDBOX, &context).and_then(|options| {
                     let options = play::Options {
                         sheet: crate::arena::sheet(),
                         ..options
@@ -471,7 +544,7 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
             }
             SessionIntent::Warp { module, arrival } => {
                 status(format!("Loading {module}"));
-                solo_options(&module).and_then(|options| {
+                solo_options(&module, &context).and_then(|options| {
                     let options = play::Options {
                         arrive: arrival.as_deref(),
                         ..options
@@ -495,6 +568,7 @@ pub(crate) fn host_from_lobby(
     game: vfs::Game,
     port: u16,
     net: crate::solo::OpenNet,
+    context: RunContext,
 ) -> Receiver<Progress> {
     let (sender, receiver) = channel();
     std::thread::spawn(move || {
@@ -535,7 +609,8 @@ pub(crate) fn host_from_lobby(
                     steam: true,
                     status: &status,
                     lobby: Some(net),
-                    profile: None,
+                    profile: context.loaded_profile(),
+                    bake: context.bake.clone(),
                     allow_client_mods: None,
                 },
             )
@@ -578,7 +653,7 @@ fn restore(
 fn start(
     mut ui: ResMut<Ui>,
     mut intents: ResMut<UiIntents>,
-    mut flow: ResMut<Flow>,
+    (mut flow, context): (ResMut<Flow>, Res<RunContext>),
     (mut made, player): (
         ResMut<crate::character::Made>,
         Option<Res<crate::crash::PlayerRun>>,
@@ -688,7 +763,7 @@ fn start(
                 };
                 show_loading(&mut ui, image);
                 let player = player.as_ref().is_some_and(|player| player.0);
-                flow.job = Some(Mutex::new(prepare(session, player)));
+                flow.job = Some(Mutex::new(prepare(session, player, context.clone())));
             }
             Intent::Session(session) => {
                 warn!(target: "session", ?session, "a session is already starting");
@@ -824,6 +899,66 @@ fn finish(world: &mut World) {
             };
             world.resource_mut::<Flow>().asking = asking;
         }
+    }
+}
+
+/// Why a game did not start, said for the player when its level is not in
+/// the game's folder (`vfs::resolver::ResolveError::missing_module`). Most
+/// often a mod added the level and is not installed now. A game's own
+/// level can be missing too, from a damaged install, so the message names
+/// both. `saved` is whether the game loads a save. A hosted new game loads
+/// none, and its message speaks of starting the game. Any other reason is
+/// left as it is.
+pub fn mod_gone(why: String, saved: bool) -> String {
+    mod_gone_for(why, saved, &[], None)
+}
+
+/// Like [`mod_gone`], also checking the save's recorded `meta.mods` against
+/// `active` so that when a save's level is missing, the message names the
+/// missing mod(s) from the save.
+pub fn mod_gone_for(
+    why: String,
+    saved: bool,
+    save_mods: &[saves::SavedModMeta],
+    active: Option<&crate::profile::LoadedProfile>,
+) -> String {
+    match vfs::resolver::ResolveError::missing_module(&why) {
+        Some(level) if saved => {
+            let active_ids: std::collections::BTreeSet<String> = active
+                .into_iter()
+                .flat_map(|loaded| loaded.solved_mods.iter())
+                .map(|m| m.manifest.id.to_ascii_lowercase())
+                .collect();
+            let mut missing: Vec<&str> = Vec::new();
+            for m in save_mods {
+                let key = m.id.to_ascii_lowercase();
+                if !active_ids.contains(&key)
+                    && !missing.iter().any(|seen| seen.eq_ignore_ascii_case(&m.id))
+                {
+                    missing.push(&m.id);
+                }
+            }
+            match missing.as_slice() {
+                [] => format!(
+                    "Can't load save: level \"{level}\" is missing. If it came from a mod, \
+                     reinstall that mod; otherwise, verify your game files."
+                ),
+                [only] => format!(
+                    "Can't load save: level \"{level}\" is missing. Mod \"{only}\" from this \
+                     save is not active; reinstall or enable it, or verify your game files."
+                ),
+                many => format!(
+                    "Can't load save: level \"{level}\" is missing. Mods from this save are not \
+                     active ({}); reinstall or enable them, or verify your game files.",
+                    many.join(", ")
+                ),
+            }
+        }
+        Some(level) => format!(
+            "Can't start the new game. The level \"{level}\" is missing. If a mod added it, \
+             reinstall that mod. Otherwise, verify your game files."
+        ),
+        None => why,
     }
 }
 

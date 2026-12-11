@@ -1,0 +1,218 @@
+name: studio
+
+# kjk Studio's checks (`crates/studio`, `crates/studio_core`, `crates/level_data`,
+# `crates/map_build`, and the proving-ground headless short demo on Linux and
+# Windows), kept separate from `ci.yml` so engine-only PRs do not build Bevy+egui.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/studio/**"
+      - "crates/studio_core/**"
+      - "crates/level_data/**"
+      - "crates/map_build/**"
+      - "crates/fonts/**"
+      - "crates/game/**"
+      - "crates/vfs/**"
+      - "crates/record/**"
+      - "crates/console/**"
+      - "crates/sim/**"
+      - "crates/collision/**"
+      - "crates/asset_odyssey/**"
+      - "crates/asset_ja/**"
+      - "crates/fmt_odyssey/**"
+      - "crates/fmt_ja/**"
+      - "crates/script_ncs/**"
+      - "crates/store/**"
+      - "crates/approved_tests/tests/studio_editor.rs"
+      - "third_party/transform-gizmo/**"
+      - "third_party/transform-gizmo-egui/**"
+      - ".github/workflows/studio.yml"
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/studio/**"
+      - "crates/studio_core/**"
+      - "crates/level_data/**"
+      - "crates/map_build/**"
+      - "crates/fonts/**"
+      - "crates/game/**"
+      - "crates/vfs/**"
+      - "crates/record/**"
+      - "crates/console/**"
+      - "crates/sim/**"
+      - "crates/collision/**"
+      - "crates/asset_odyssey/**"
+      - "crates/asset_ja/**"
+      - "crates/fmt_odyssey/**"
+      - "crates/fmt_ja/**"
+      - "crates/script_ncs/**"
+      - "crates/store/**"
+      - "crates/approved_tests/tests/studio_editor.rs"
+      - "third_party/transform-gizmo/**"
+      - "third_party/transform-gizmo-egui/**"
+      - ".github/workflows/studio.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: studio-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  studio-checks:
+    name: studio checks (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Linux packages
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev
+
+      - name: clippy
+        run: cargo clippy -p studio -p studio_core -p level_data -p map_build --all-targets -- -D warnings
+
+      - name: studio_editor tests
+        run: cargo test --release -p approved_tests --test studio_editor
+
+  studio-short-demo:
+    name: proving-ground short demo (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev mesa-vulkan-drivers
+
+      - name: Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+
+      - name: Use lld-link on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "RUSTFLAGS=-Clinker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link: $lld"
+          }
+
+      - name: Build kjk and kjk-studio
+        run: cargo build --release -p launcher -p studio --no-default-features --features launcher/editor_tools
+
+      - name: Run proving-ground headless short demo (Linux)
+        if: runner.os == 'Linux'
+        env:
+          KJK_RAYS: "off"
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          export KJK_HOME="$WORK/kjk-home"
+          MOD="$WORK/demo-course"
+          ./target/release/kjk-studio k1 course \
+            --project "$MOD" \
+            --headless \
+            --cmds "edit box 0 4 0.5 2 2 1; edit add light point 0 4 2; edit save; quit"
+          test -f "$MOD/mod.toml"
+          test -f "$MOD/areas/course.toml"
+          grep -q 'demo-course.box-1' "$MOD/areas/course.toml"
+          grep -q '\[\[light\]\]' "$MOD/areas/course.toml"
+          ./target/release/kjk mod check "$MOD"
+          ./target/release/kjk mod pack "$MOD" --out "$WORK/demo-course.kjkmod"
+          ./target/release/kjk mod verify "$WORK/demo-course.kjkmod"
+          PROFILE="$WORK/demo-profile.toml"
+          cat > "$PROFILE" <<EOF
+          schema_version = 1
+          name = "studio-demo"
+          game = "k1"
+
+          [[layers]]
+          name = "demo-course"
+          kind = "mod_folder"
+          path = "$MOD"
+          EOF
+          KJK_SAVES="$KJK_HOME/studio/test-saves/demo-course" \
+            ./target/release/kjk --profile="$PROFILE" play --stage=course --headless --cmds "wait 30f; quit"
+
+      - name: Run proving-ground headless short demo (Windows)
+        if: runner.os == 'Windows'
+        env:
+          KJK_RAYS: "off"
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $work = Join-Path $env:RUNNER_TEMP "kjk-studio-short-demo"
+          if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+          New-Item -ItemType Directory -Path $work | Out-Null
+          $env:KJK_HOME = Join-Path $work "kjk-home"
+          $mod = Join-Path $work "demo-course"
+          $modPosix = $mod -replace '\\', '/'
+          & .\target\release\kjk-studio.exe k1 course `
+            --project $mod `
+            --headless `
+            --cmds "edit box 0 4 0.5 2 2 1; edit add light point 0 4 2; edit save; quit"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path (Join-Path $mod "mod.toml"))) { throw "missing mod.toml" }
+          $areaPath = Join-Path $mod "areas\course.toml"
+          if (-not (Test-Path $areaPath)) { throw "missing areas/course.toml" }
+          $areaText = Get-Content -Raw $areaPath
+          if ($areaText -notmatch 'demo-course\.box-1') { throw "missing demo-course.box-1 in areas/course.toml" }
+          if ($areaText -notmatch '\[\[light\]\]') { throw "missing light in areas/course.toml" }
+          & .\target\release\kjk.exe mod check $mod
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = Join-Path $work "demo-course.kjkmod"
+          & .\target\release\kjk.exe mod pack $mod --out $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\target\release\kjk.exe mod verify $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $profile = Join-Path $work "demo-profile.toml"
+          @"
+          schema_version = 1
+          name = "studio-demo"
+          game = "k1"
+
+          [[layers]]
+          name = "demo-course"
+          kind = "mod_folder"
+          path = "$modPosix"
+          "@ | Set-Content -Encoding UTF8 $profile
+          $env:KJK_SAVES = Join-Path $env:KJK_HOME "studio\test-saves\demo-course"
+          & .\target\release\kjk.exe "--profile=$profile" play --stage=course --headless --cmds "wait 30f; quit"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

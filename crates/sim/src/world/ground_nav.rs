@@ -711,6 +711,26 @@ impl ActiveForceLeaps {
     }
 }
 
+/// Active off-mesh navigation link crossings by actor `SimId.0`, mirrored into
+/// [`crate::snapshot::Snapshot::link_crossings`].
+#[derive(Resource, Debug, Clone, Default)]
+pub(crate) struct ActiveLinkCrossings(pub BTreeMap<u32, walk::LinkCrossing>);
+
+impl ActiveLinkCrossings {
+    pub fn from_snapshot(list: &[(SimId, walk::LinkCrossing)]) -> Self {
+        Self(
+            list.iter()
+                .map(|(id, crossing)| (id.0, *crossing))
+                .collect(),
+        )
+    }
+
+    /// Crossings in ascending actor id order for snapshot persistence.
+    pub fn to_snapshot(&self) -> Vec<(SimId, walk::LinkCrossing)> {
+        self.0.iter().map(|(&id, &c)| (SimId(id), c)).collect()
+    }
+}
+
 /// Whether `object` is drawn with a creature model rather than a humanoid
 /// body that holds weapons: it has a natural attack, or a body bulk of its
 /// own.
@@ -811,6 +831,58 @@ pub fn target_speed_mps(
     let rates = rates.unwrap_or((DEFAULT_KOTOR_WALK_MPS, DEFAULT_KOTOR_RUN_MPS));
     let mult = kotor_speed_multiplier(fighter, ps, now, book);
     walk::kotor_speed_with_rules(rates, mult, running, book)
+}
+
+/// Computes an actor's navigation link capabilities and effective speed (m/s)
+/// from its movement rates, droid legless flag, walk-only/stealth-walk state,
+/// wandering state, active locomotion mode, and live rule book.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn actor_link_caps(
+    rates: Option<(f32, f32)>,
+    fighter: &Fighter,
+    ps: &MotionState,
+    legless: bool,
+    walk_only: bool,
+    stealth_walk: bool,
+    wandering: bool,
+    ground_nav: bool,
+    now: u64,
+    book: &rules::RuleBook,
+) -> (collision::nav::LinkCaps, f32) {
+    if wandering {
+        return (collision::nav::LinkCaps::NONE, 0.0);
+    }
+    if let Some((walk, run)) = rates
+        && walk <= 0.0
+        && run <= 0.0
+    {
+        return (collision::nav::LinkCaps::NONE, 0.0);
+    }
+    let mult = kotor_speed_multiplier(fighter, ps, now, book);
+    let run_mps = match rates {
+        Some(r) => walk::kotor_speed_with_rules(r, mult, true, book),
+        None if ground_nav => walk::kotor_speed_with_rules(
+            (DEFAULT_KOTOR_WALK_MPS, DEFAULT_KOTOR_RUN_MPS),
+            mult,
+            true,
+            book,
+        ),
+        None => (ps.run_speed * UNIT).max(book.walking.pace.least_run),
+    };
+    if legless || walk_only || stealth_walk {
+        let walk_mps = match rates {
+            Some(r) => walk::kotor_speed_with_rules(r, mult, false, book),
+            None if ground_nav => walk::kotor_speed_with_rules(
+                (DEFAULT_KOTOR_WALK_MPS, DEFAULT_KOTOR_RUN_MPS),
+                mult,
+                false,
+                book,
+            ),
+            None => (run_mps * 0.5).max(book.walking.pace.least_walk),
+        };
+        return (collision::nav::LinkCaps::DROPS_ONLY, walk_mps.max(1.0));
+    }
+    (collision::nav::LinkCaps::with_run_speed(run_mps), run_mps)
 }
 
 /// Whether `seat` sent manual directional input (`WASD` / stick) this tick.
@@ -1766,6 +1838,141 @@ pub(crate) fn step_force_leap(
     false
 }
 
+/// Outcome of one `GroundNav` link crossing arc tick ([`step_link_arc`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkArcStep {
+    /// Still advancing along the deterministic arc.
+    InFlight,
+    /// Landed cleanly on walkable floor at `crossing.land`.
+    Landed,
+    /// Struck a solid wall mid-arc and dropped down onto walkable floor.
+    Aborted,
+}
+
+/// Advances one tick of a `GroundNav` off-mesh navigation link crossing arc
+/// (`LinkKind::Jump` parabolic sweep or `LinkKind::Drop` gravity descent).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_link_arc(
+    crossing: walk::LinkCrossing,
+    level: &super::Level,
+    world: &dyn CollisionWorld,
+    ps: &mut MotionState,
+    now: u64,
+    msec: u32,
+    book: &rules::RuleBook,
+) -> LinkArcStep {
+    let elapsed = now.saturating_sub(crossing.phase_since_ms);
+    let dur = u64::from(crossing.arc_duration_ms.max(1));
+    let t = (elapsed as f32 / dur as f32).clamp(0.0, 1.0);
+    let dt_s = (msec as f32 / 1000.0).max(1e-4);
+
+    let x = crossing.arc_start[0] + (crossing.land[0] - crossing.arc_start[0]) * t;
+    let y = crossing.arc_start[1] + (crossing.land[1] - crossing.arc_start[1]) * t;
+    let z0 = crossing.arc_start[2];
+    let z1 = crossing.land[2];
+    let z = match crossing.kind {
+        collision::nav::LinkKind::Jump => {
+            let z_peak = crossing
+                .arc_apex_units
+                .max(z0.max(z1) + book.walking.links.arc_lip_m / UNIT);
+            let a = (z_peak - z0).max(0.0);
+            let b = (z_peak - z1).max(0.0);
+            let s = a.sqrt() + b.sqrt();
+            if s > 1e-4 {
+                let t_up = a.sqrt() / s;
+                z_peak - (s * (t - t_up)).powi(2)
+            } else {
+                z0 + (z1 - z0) * t
+            }
+        }
+        collision::nav::LinkKind::Drop => {
+            if z1 < z0 {
+                z0 + (z1 - z0) * t * t
+            } else {
+                z0 + (z1 - z0) * t
+            }
+        }
+    };
+    let desired = [x, y, z];
+
+    let half = book.movement.body.half_width * UNIT;
+    let shape = Shape::Upright(Extents {
+        mins: [-half, -half, book.movement.body.sole_z * UNIT],
+        maxs: [half, half, motion::STAND_HEIGHT * UNIT],
+    });
+    let trace = world.sweep(
+        math::scale(ps.origin, UNIT),
+        math::scale(desired, UNIT),
+        &shape,
+        Contents::PLAYER_SOLID,
+    );
+    let hit_wall = !trace.start_solid
+        && trace.fraction < 1.0
+        && trace.plane.normal[2] < motion::WALKABLE_NORMAL_Z;
+
+    let dx = crossing.land[0] - crossing.arc_start[0];
+    let dy = crossing.land[1] - crossing.arc_start[1];
+    if dx * dx + dy * dy > 1e-6 {
+        ps.face(math::atan2_deg(dy, dx));
+    }
+    ps.maxs_z = motion::STAND_HEIGHT;
+    ps.flags &= !(motion_flags::DUCKED | motion_flags::KNOCKBACK_HOLD | motion_flags::ROLLING);
+
+    if hit_wall {
+        let hit_pos = math::scale(trace.end, 1.0 / UNIT);
+        // Drop straight down from the wall impact to walkable floor.
+        let down_from = math::scale(hit_pos, UNIT);
+        let down_to = [down_from[0], down_from[1], down_from[2] - 20.0];
+        let fall = world.sweep(down_from, down_to, &shape, Contents::PLAYER_SOLID);
+        let dropped = math::scale(fall.end, 1.0 / UNIT);
+        let floor_hit = floor_z_at(level, world, dropped, motion::STAND_HEIGHT, book);
+        let walkable_fall =
+            fall.fraction < 1.0 && fall.plane.normal[2] >= motion::WALKABLE_NORMAL_Z;
+        let land_z = floor_hit
+            .or_else(|| walkable_fall.then_some(dropped[2]))
+            .unwrap_or(crossing.arc_start[2]);
+        let safe_xy = if floor_hit.is_some() || walkable_fall {
+            [dropped[0], dropped[1]]
+        } else {
+            [crossing.arc_start[0], crossing.arc_start[1]]
+        };
+        ps.origin = [safe_xy[0], safe_xy[1], land_z];
+        ps.velocity = [0.0; 3];
+        ps.ground = Some(Ground::World);
+        ps.in_air_anim = false;
+        ps.takeoff_z = 0.0;
+        ps.hold_ms = 0;
+        ps.legs.anim = Anim::BOTH_STAND1;
+        ps.flags |= motion_flags::CARRIED;
+        return LinkArcStep::Aborted;
+    }
+
+    if t >= 1.0 {
+        let land_z = floor_z_at(level, world, crossing.land, motion::STAND_HEIGHT, book)
+            .unwrap_or(crossing.land[2]);
+        ps.origin = [crossing.land[0], crossing.land[1], land_z];
+        ps.velocity = [0.0; 3];
+        ps.ground = Some(Ground::World);
+        ps.in_air_anim = false;
+        ps.takeoff_z = 0.0;
+        ps.hold_ms = 0;
+        ps.legs.anim = Anim::BOTH_STAND1;
+        ps.flags |= motion_flags::CARRIED;
+        return LinkArcStep::Landed;
+    }
+
+    ps.velocity = [
+        (desired[0] - ps.origin[0]) / dt_s,
+        (desired[1] - ps.origin[1]) / dt_s,
+        (desired[2] - ps.origin[2]) / dt_s,
+    ];
+    ps.origin = desired;
+    ps.ground = None;
+    ps.in_air_anim = true;
+    ps.legs.anim = Anim::BOTH_JUMP1;
+    LinkArcStep::InFlight
+}
+
 /// Records the landing combat exchange and `Acting` event when the `ForceLeap`
 /// `arc` finishes landing on the walkmesh. If the leaper died in the air, no
 /// exchange is recorded.
@@ -1868,15 +2075,29 @@ pub(crate) fn cancel_all_force_leaps(world: &mut World) {
 /// are handled by earlier and later steps of `modes::transition`.
 pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: bool) {
     let book = std::sync::Arc::clone(&world.resource::<super::RuleBookRes>().0);
+    let level = world.resource::<super::Static>().0.clone();
     let max_speed_units = if entering_ground_nav {
         (DEFAULT_KOTOR_RUN_MPS * book.walking.pace.most_multiplier) / UNIT
     } else {
         book.movement.ground.base_speed * book.walking.pace.most_multiplier
     };
 
-    let mut q = world.query::<(&mut Player, &mut Fighting)>();
-    for (mut player, mut fighting) in q.iter_mut(world) {
+    // Cancel any active navigation link crossings cleanly before sanitizing
+    // physics so actors switching mid-jump or mid-drop recover onto walkable
+    // floor with zero stuck flags.
+    let had_link: BTreeMap<u32, walk::LinkCrossing> = world
+        .get_resource_mut::<ActiveLinkCrossings>()
+        .map_or_else(BTreeMap::new, |mut crossings| {
+            std::mem::take(&mut crossings.0)
+        });
+
+    let mut q = world.query::<(&super::Id, &mut Player, &mut Fighting)>();
+    for (id, mut player, mut fighting) in q.iter_mut(world) {
         let ps = &mut player.0;
+        let was_crossing = had_link
+            .get(&id.0.0)
+            .is_some_and(|c| c.phase != walk::LinkPhase::Approach)
+            || fighting.0.mind.walker.is_some_and(|w| w.is_crossing_link());
         // Clamp horizontal velocity cleanly; zero vertical velocity when
         // grounded or rising in either direction so gravity settles cleanly.
         let horiz = (ps.velocity[0] * ps.velocity[0] + ps.velocity[1] * ps.velocity[1]).sqrt();
@@ -1887,6 +2108,68 @@ pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: 
         }
         if ps.ground.is_some() || ps.velocity[2] > 0.0 {
             ps.velocity[2] = 0.0;
+        }
+        // If switched mid-link-crossing while airborne, settle cleanly onto the
+        // link's walkable interior floor (the nearer of `land` or a stepped-back
+        // spot behind `leave`, falling back to nearest NavMesh floor) so the
+        // actor never hangs half off a cliff edge or falls into the void.
+        if was_crossing && ps.ground.is_none() {
+            let mut recovered = None;
+            if let Some(crossing) = had_link.get(&id.0.0).copied() {
+                let d_leave = math::flat_distance(ps.origin, crossing.leave);
+                let d_land = math::flat_distance(ps.origin, crossing.land);
+                let chosen = if d_land < d_leave {
+                    crossing.land
+                } else {
+                    let dx = crossing.land[0] - crossing.leave[0];
+                    let dy = crossing.land[1] - crossing.leave[1];
+                    let len = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
+                    let back = [
+                        crossing.leave[0] - (dx / len) * 24.0,
+                        crossing.leave[1] - (dy / len) * 24.0,
+                        crossing.leave[2],
+                    ];
+                    let leave_soles = [
+                        crossing.leave[0] * UNIT,
+                        crossing.leave[1] * UNIT,
+                        (crossing.leave[2] + motion::SOLE_Z) * UNIT,
+                    ];
+                    let back_soles = [
+                        back[0] * UNIT,
+                        back[1] * UNIT,
+                        (back[2] + motion::SOLE_Z) * UNIT,
+                    ];
+                    if level
+                        .nav()
+                        .is_some_and(|nav| nav.keeps_to(leave_soles, back_soles))
+                    {
+                        back
+                    } else {
+                        crossing.leave
+                    }
+                };
+                recovered = Some(chosen);
+            } else if let Some(nav) = level.nav()
+                && let Some(spot_m) = nav.nearest_profile(
+                    [
+                        ps.origin[0] * UNIT,
+                        ps.origin[1] * UNIT,
+                        (ps.origin[2] + motion::SOLE_Z) * UNIT,
+                    ],
+                    10.0,
+                    10.0,
+                    10.0,
+                    collision::nav::NavProfile::Walkmesh,
+                )
+            {
+                recovered = Some(walk::floor_to_origin(spot_m));
+            }
+            if let Some(mut spot) = recovered {
+                spot[2] += book.walking.walker.lift;
+                ps.origin = spot;
+                ps.velocity = [0.0; 3];
+                ps.ground = Some(Ground::World);
+            }
         }
         // Clear transient crouch/jump/carry/knockback-hold state so neither mode
         // inherits stuck physics flags while preserving `ps.view` bit-exact.

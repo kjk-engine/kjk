@@ -3,8 +3,6 @@
 //! data and no `rig` feature. The probe group "saber styles" runs the styles
 //! in real duels.
 
-use std::path::PathBuf;
-
 use record::{ModManifest, parse_style_toml, styles_allowed};
 use sim::SimId;
 use sim::combat::saber::Style;
@@ -514,10 +512,7 @@ fn style_files_are_checked() {
         ))
         .unwrap()
     };
-    let files = [(
-        "form-zero.toml".to_string(),
-        PathBuf::from("form-zero.toml"),
-    )];
+    let files = ["styles/form-zero.toml".to_string()];
     let games = [
         ("k1", &files[..], true),
         ("tsl", &files[..], true),

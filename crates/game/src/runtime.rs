@@ -14,7 +14,7 @@ use bevy::app::ScheduleRunnerPlugin;
 use bevy::log::{BoxedLayer, LogPlugin, tracing_subscriber};
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
-use bevy::window::ExitCondition;
+use bevy::window::{ExitCondition, WindowMode};
 use bevy::winit::WinitPlugin;
 use console::{CaptureTarget, Command, ConsolePlugin, DumpFacts, RunFolder};
 use ui::assets::GuiAssets;
@@ -34,7 +34,33 @@ pub struct RunOptions {
     /// to the manifest when the run ends.
     pub games: Box<dyn FnOnce() -> serde_json::Value + Send>,
     pub scene: Scene,
+    /// What a program built on the game adds to its app (the level editor's
+    /// plugins, `crates/level_editor`), after the game's own.
+    pub plugins: Option<AddPlugins>,
+    /// The program decides what a request to close the window does (the
+    /// level editor asks first about changes not saved); without it the
+    /// window closes.
+    pub asks_before_closing: bool,
+    /// The run opens a mixer even when its scene has no thunder to play.
+    /// The level editor plays a level's music, its ambient sound and its
+    /// sound objects through it, for its user to hear them.
+    pub sound: bool,
+    /// The title of a window opened by a tool, such as kjk Studio, which
+    /// sets it from milestone M4 of its port. No command of `kjk` sets it.
+    /// Such a window is never a player's run (`crash::PlayerRun`). It opens
+    /// as a normal window,
+    /// maximized, with a title bar and a close button, whatever display
+    /// mode the game is set to. Without a title the run opens as the game
+    /// does, in the player's display mode.
+    pub tool_window: Option<&'static str>,
+    /// Active `--profile` (path and loaded state) for main-menu and `--load` sessions.
+    pub profile: Option<(PathBuf, std::sync::Arc<crate::profile::LoadedProfile>)>,
+    /// Active `--bake <folder>` override for main-menu and `--load` sessions.
+    pub bake: Option<PathBuf>,
 }
+
+/// Adds a program's own plugins to the game's app (`RunOptions::plugins`).
+pub type AddPlugins = Box<dyn FnOnce(&mut App) + Send>;
 
 /// What the run shows.
 pub enum Scene {
@@ -148,7 +174,11 @@ pub fn run(options: RunOptions) -> AppExit {
     };
     eprintln!("run folder: {}", folder.display());
     crate::crash::install_hook(folder.clone(), crate::crash::facts());
-    let player = crate::crash::PlayerRun::of(options.headless, &options.script);
+    let player = crate::crash::PlayerRun::of(
+        options.headless,
+        &options.script,
+        options.tool_window.is_some(),
+    );
     let mut backup = None;
     if player.0 {
         crate::crash::mark(&folder, crate::crash::PLAYER);
@@ -161,6 +191,10 @@ pub fn run(options: RunOptions) -> AppExit {
         app.insert_resource(backup);
     }
     app.insert_resource(RunFolder(folder.clone()))
+        .insert_resource(crate::session_flow::RunContext {
+            profile: options.profile,
+            bake: options.bake,
+        })
         .insert_resource(player)
         .insert_resource(Manifest(serde_json::json!({
             "run": folder.file_name().map(|name| name.to_string_lossy().into_owned()),
@@ -191,8 +225,10 @@ pub fn run(options: RunOptions) -> AppExit {
         }),
         _ => None,
     };
-    // A viewer whose scene has thunder to play hears it.
-    let thunder = matches!(&options.scene, Scene::Loaded(scene)
+    // A viewer whose scene has thunder to play hears it, and so does a run
+    // that asks for sound.
+    let thunder = options.sound
+        || matches!(&options.scene, Scene::Loaded(scene)
         if scene.weather.lightning.as_ref().is_some_and(|lightning| !lightning.thunder.is_empty()));
     let mut launch = None;
     let sim = match options.scene {
@@ -281,11 +317,24 @@ pub fn run(options: RunOptions) -> AppExit {
             },
         ));
     } else {
-        app.add_plugins(base_plugins.set(WindowPlugin {
-            primary_window: Some(Window {
+        let window = match options.tool_window {
+            Some(title) => {
+                let mut window = Window {
+                    title: title.into(),
+                    mode: WindowMode::Windowed,
+                    ..game_window()
+                };
+                window.set_maximized(true);
+                window
+            }
+            None => Window {
                 mode: crate::display::opening_mode(),
                 ..game_window()
-            }),
+            },
+        };
+        app.add_plugins(base_plugins.set(WindowPlugin {
+            primary_window: Some(window),
+            close_when_requested: !options.asks_before_closing,
             ..default()
         }))
         .add_plugins(crate::window_icon::WindowIconPlugin)
@@ -354,7 +403,10 @@ pub fn run(options: RunOptions) -> AppExit {
         app.add_plugins((
             crate::sim_host::SimHostPlugin::dormant(),
             crate::play_view::PlayViewPlugin,
-            crate::combat_fx::CombatFxPlugin,
+            (
+                crate::combat_fx::CombatFxPlugin,
+                crate::ambient_fx::AmbientFxPlugin,
+            ),
             crate::sound::SoundPlugin,
             (
                 crate::blade_fx::BladeFxPlugin,
@@ -491,6 +543,9 @@ pub fn run(options: RunOptions) -> AppExit {
         )
             .chain(),
     );
+    if let Some(plugins) = options.plugins {
+        plugins(&mut app);
+    }
     if menu {
         app.add_systems(Startup, crate::crash::notice);
     }
@@ -502,7 +557,9 @@ pub fn run(options: RunOptions) -> AppExit {
     let exit = app.run();
     crate::crash::stop_watchdog();
     crate::crash::mark(&folder, crate::crash::ENDED);
-    if !options.headless && exit.is_success() {
+    // A tool's window opens windowed and never tries the player's display
+    // settings, so it cannot tell whether a display on trial works.
+    if !options.headless && options.tool_window.is_none() && exit.is_success() {
         crate::display::ended_well();
     }
     if let Ok(games) = games.join() {

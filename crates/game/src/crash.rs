@@ -31,16 +31,20 @@ const CRASHES_KEPT: usize = 10;
 
 /// Whether the run is a player's: a window and no script (`kjk`, `kjk
 /// play`, `host`, `join`). Only those back saves up, autosave and tell of
-/// a crash; the panic hook and the breadcrumbs are every run's.
+/// a crash; the panic hook and the breadcrumbs are every run's. A window
+/// opened by a tool, such as kjk Studio, is never a player's run, even
+/// though it has a window and no script. Such a tool sets
+/// `RunOptions::tool_window`. kjk Studio starts to set it in milestone M4
+/// of its port, and no command of `kjk` sets it.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerRun(pub bool);
 
 impl PlayerRun {
     /// A probe's run plays a player's with `KJK_PLAYER_RUN=1`.
-    pub fn of(headless: bool, script: &str) -> Self {
+    pub fn of(headless: bool, script: &str, tool_window: bool) -> Self {
         let forced = cfg!(feature = "probes")
             && std::env::var("KJK_PLAYER_RUN").is_ok_and(|value| value == "1");
-        Self(forced || !headless && script.trim().is_empty())
+        Self(forced || !headless && !tool_window && script.trim().is_empty())
     }
 }
 

@@ -207,7 +207,7 @@ fn run_cast_global(
     let instances = sim::instance::Instances::default();
     let intents = BTreeMap::new();
     let picks = BTreeMap::new();
-    let leads = |_, _| true;
+    let leads = |_, _, _| true;
     let sees = |_, _| true;
     let floor = |_| Some(0.0);
     let spot = |_, b| b;
@@ -241,6 +241,7 @@ fn run_cast_global(
         minigame: None,
         held: false,
         combat_ai_replaced: false,
+        has_nav_links: false,
     };
     let mut state = State::default();
     let mut report = Report::default();

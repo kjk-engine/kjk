@@ -100,7 +100,8 @@ pub fn sweep(discovery: &Discovery, game: &str, seconds: u64, only: Option<&str>
         let installer = crate::lifecycle::Installer::new(discovery, game, anims)?;
         let options = coverage(seconds);
         let modules: Vec<String> = installer
-            .modules()
+            .base_resolver()?
+            .all_modules()
             .into_iter()
             .filter(|module| only.is_none_or(|only| module.starts_with(only)))
             .collect();

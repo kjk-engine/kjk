@@ -2722,6 +2722,9 @@ impl Settings {
 
     /// The original game's lighting, or kjk's own with glow (the options'
     /// Lighting), for the area drawn now (`lighting_bakes::chosen`).
+    ///
+    /// `KJK_LIGHTING` (`rolloff::forced`, `kjk --lighting`) lights the run
+    /// as it says in place of the options, without changing them.
     pub fn lighting(&self) -> crate::rolloff::LightingMode {
         self.lighting_for(crate::lighting_bakes::chosen())
     }
@@ -2735,6 +2738,9 @@ impl Settings {
     fn lighting_for(&self, lightmaps: bool) -> crate::rolloff::LightingMode {
         if lightmaps {
             return crate::rolloff::LightingMode::Baked;
+        }
+        if let Some(forced) = crate::rolloff::forced() {
+            return crate::rolloff::LightingMode::named(forced);
         }
         let value = self.values.get("display.lighting");
         crate::rolloff::LightingMode::named(value.map_or("classic", String::as_str))
@@ -3547,7 +3553,7 @@ impl Plugin for SettingsPlugin {
                 (
                     apply.after(crate::ui_view::Stepped),
                     sync_mod_inputs,
-                    follow_area,
+                    follow_area.before(crate::scene::spawn_scene),
                 ),
             );
     }
@@ -3689,6 +3695,7 @@ fn follow_area(
     };
     let fitted = crate::fitted_lights::in_shaders();
     crate::lighting_bakes::note_shown(scene.0.lightmaps);
+    crate::fitted_lights::note_scene_mode(scene.0.lighting_mode);
     if crate::fitted_lights::in_shaders() != fitted
         && let Some(mut materials) = materials
     {

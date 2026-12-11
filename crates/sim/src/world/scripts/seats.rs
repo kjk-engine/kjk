@@ -108,7 +108,7 @@ pub(super) fn seat_actions(
             // The party's calls are `world::party`'s.
             Action::Break | Action::Resume | Action::Ready | Action::Force => continue,
             // A switch of `[sim]` modes is `world::modes`'.
-            Action::SetModMode { .. } => continue,
+            Action::SetModMode { .. } | Action::CrossLink { .. } => continue,
             // A revive is `world::falls`'.
             // Traps' (`world::traps`), which also runs a bash.
             Action::Revive(_)

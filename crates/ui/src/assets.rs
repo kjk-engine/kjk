@@ -1600,6 +1600,23 @@ impl GuiAssets {
         self.text(Source::Campaign, strref)
     }
 
+    /// A 2DA cell that is a strref, as its text, or the cell as written
+    /// where it is no number (`strref_or_words`). No talk table has the
+    /// words of a mod's own row (a new planet's name on the galaxy map), so
+    /// a mod writes them into the cell itself.
+    pub fn cell_text_or_written(
+        &mut self,
+        table: &str,
+        row: usize,
+        column: &str,
+    ) -> Option<Vec<u8>> {
+        let cell = self.table(table)?.text(row, column)?;
+        match strref_or_words(&cell) {
+            Ok(strref) => self.text(Source::Campaign, strref?),
+            Err(words) => Some(words.as_bytes().to_vec()),
+        }
+    }
+
     /// Every layout's name, after precedence.
     pub fn layouts(&self) -> Vec<String> {
         let gui = ResType::GUI;
@@ -2664,4 +2681,18 @@ pub(crate) fn format_weapon_damage(
     }
     line.extend(format!("{}-{}", dice, dice * sides).into_bytes());
     line
+}
+
+/// What a 2DA cell that `GuiAssets::cell_text_or_written` reads holds. A
+/// cell that is a whole number, and nothing else, is a strref: `Ok` with
+/// the strref, or with none when the number is below 0 or too large. Any
+/// other cell is words written into it, `Err` with the words. A cell such
+/// as "3 Moons" used to be read as the strref 3, because only its leading
+/// digits were read.
+pub fn strref_or_words(cell: &str) -> Result<Option<u32>, &str> {
+    let cell = cell.trim();
+    match cell.parse::<i64>() {
+        Ok(number) => Ok(u32::try_from(number).ok()),
+        Err(_) => Err(cell),
+    }
 }

@@ -95,11 +95,25 @@ pub fn load(
     module: &str,
     clip: ClipChoice,
 ) -> Result<Loaded, String> {
+    load_with_profile(discovery, game, module, clip, None)
+}
+
+pub fn load_with_profile(
+    discovery: &Discovery,
+    game: &str,
+    module: &str,
+    clip: ClipChoice,
+    profile: Option<&kjk_game::profile::LoadedProfile>,
+) -> Result<Loaded, String> {
     let game = Game::from_key(game)
         .filter(|game| *game != Game::JediAcademy)
         .ok_or("use k1 or tsl")?;
     let module = module.to_ascii_lowercase();
-    let resolver = crate::viewer::resolver(discovery, game, Some(&module))?;
+    let install = match profile.filter(|loaded| loaded.profile.game == game) {
+        Some(loaded) => kjk_game::installs::open_with_profile(discovery, game, loaded, None)?,
+        None => kjk_game::installs::open(discovery, game)?,
+    };
+    let resolver = install.resolver(Some(&module))?;
     let (clip, clip_source) = match clip {
         ClipChoice::BuiltIn => match collision_odyssey::built_in_clip(game.key(), &module)? {
             Some(clip) => (
@@ -116,6 +130,18 @@ pub fn load(
             (Some(clip), path.display().to_string())
         }
         ClipChoice::None => (None, "none (--no-clip)".to_string()),
+    };
+    let level_data = install.level_data();
+    let area_data = level_data.area(&module).cloned().map(std::sync::Arc::new);
+    let ja_prop_triangles = level_data.ja_prop_triangles(&module).to_vec();
+    let clip = if area_data.is_some() || !ja_prop_triangles.is_empty() {
+        let additions = session::AreaAdditions {
+            area: area_data,
+            ja_prop_triangles,
+        };
+        session::area_additions::apply_clip(clip, Some(&additions))
+    } else {
+        clip
     };
     let started = Instant::now();
     let built = collision_odyssey::build_module(
@@ -148,7 +174,7 @@ fn build_all(discovery: &Discovery, game: &str, clip: ClipChoice) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let names = match vfs::DirIndex::of_install(install) {
-        Ok(index) => crate::modules::module_names(&index),
+        Ok(index) => vfs::resolver::Resolver::modules_of_install(&index),
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::FAILURE;

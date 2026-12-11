@@ -109,6 +109,8 @@ pub struct Options<'a> {
     pub made: Option<crate::persona::Made<'a>>,
     /// Optional validated mod staging profile and runtime rulebook overlay.
     pub profile: Option<Arc<crate::profile::LoadedProfile>>,
+    /// Optional `--bake <folder>` override for baked lightmaps.
+    pub bake: Option<std::path::PathBuf>,
 }
 
 /// Everything a play run needs: the scene to draw, the sim to host, the
@@ -376,6 +378,12 @@ pub fn compose(
     );
     let (mut fog, mut cameras, mut cutscene_models) = (None, Vec::new(), BTreeMap::new());
     let mut instance_models = BTreeMap::new();
+    let mut lamps = Vec::new();
+    let mut sun = None;
+    let mut game = None;
+    let mut ambient_effects = Vec::new();
+    let mut lighting_mode = crate::fitted_lights::Mode::Off;
+    let mut level_data = Arc::new(crate::level_data::LevelData::default());
     let mut pull_backs = Vec::new();
     let mut map = None;
     let mut own_fx = Vec::new();
@@ -402,8 +410,14 @@ pub fn compose(
         own_fx = module.own_fx;
         grass = module.grass;
         weather = module.weather;
+        ambient_effects = module.ambient_effects;
+        sun = module.sun;
+        game = module.game;
         doors = module.doors;
         instance_models = module.instance_models;
+        lamps = module.lamps;
+        lighting_mode = module.lighting_mode;
+        level_data = module.level_data;
         pull_backs = module.pull_backs;
         map = module.map;
         creature_views = module.creature_views;
@@ -463,6 +477,7 @@ pub fn compose(
     let scene = LoadedScene {
         loose: None,
         name,
+        game,
         models,
         textures,
         images: Default::default(),
@@ -473,6 +488,8 @@ pub fn compose(
         probes,
         lightmaps,
         baked,
+        lighting_mode,
+        level_data,
         dark_unlit,
         stored_lightmaps,
         fitted_lights,
@@ -499,10 +516,13 @@ pub fn compose(
         effects: viewer::Effects::default(),
         doors,
         instance_models,
+        lamps,
+        sun,
         creature_views,
         arms,
         grass,
         weather,
+        ambient_effects,
         sound,
     };
     (scene, bodies)
@@ -679,17 +699,33 @@ pub fn load_for(
     // without Jedi Academy (`JaAssets::StandIn`). With Jedi Academy
     // installed, every profile loads its files, so the cast can still
     // switch between the two rig modes while the game runs.
+    let ja_installed = discovery.get(vfs::Game::JediAcademy).is_some();
+    if let Some(loaded) = options.profile.as_deref() {
+        crate::installs::check_ja_assets_requirement(&loaded.solved_mods, ja_installed)?;
+    }
+    let proving_ground_stand_in = !ja_installed
+        && options.replay.is_none()
+        && options.save.is_none()
+        && options.story.is_none()
+        && options.stage == "course";
     let odyssey_profile = !crate::installs::ja_required_for_profile(options.profile.as_deref());
     let ja_assets = session::odyssey_anim::JaAssets::plan(
-        discovery.get(vfs::Game::JediAcademy).is_some(),
-        odyssey_profile,
+        ja_installed,
+        odyssey_profile || proving_ground_stand_in,
     );
     let stand_in = ja_assets == session::odyssey_anim::JaAssets::StandIn;
     let stack = &if stand_in {
-        bevy::log::info!(
-            target: "installs",
-            "Jedi Academy is not installed: the Odyssey-native profile runs on stand-ins"
-        );
+        if proving_ground_stand_in && !odyssey_profile {
+            bevy::log::info!(
+                target: "installs",
+                "Jedi Academy is not installed: proving ground runs on stand-ins"
+            );
+        } else {
+            bevy::log::info!(
+                target: "installs",
+                "Jedi Academy is not installed: the Odyssey-native profile runs on stand-ins"
+            );
+        }
         vfs::ja::JaStack {
             pk3s: Vec::new(),
             folders: Vec::new(),
@@ -786,10 +822,11 @@ pub fn load_for(
         .unwrap_or_else(|| Arc::new(rules::RuleBook::defaults()));
     let (stage, ja) = std::thread::scope(|scope| {
         let profile = options.profile.as_deref();
+        let bake = options.bake.as_deref();
         let stage_anims = Arc::new(anims.clone());
         let stage = scope.spawn(move || {
             timed("kotor stage", || {
-                Stage::named_with_profile(
+                Stage::named_with_profile_and_bake(
                     discovery,
                     stage_name,
                     arrive,
@@ -798,6 +835,7 @@ pub fn load_for(
                     seats,
                     players,
                     profile,
+                    bake,
                 )
             })
         });
@@ -818,7 +856,7 @@ pub fn load_for(
         sabers,
         blade_textures,
         lost_blade_textures,
-        effects,
+        mut effects,
         powers,
         blades,
         mut sounds,
@@ -830,6 +868,17 @@ pub fn load_for(
         anims.get(sim::motion::Anim::BOTH_ROLL_F).length_ms()
     )];
     notes.extend(ja_notes);
+    if let Some(installer) = stage.installer.as_ref() {
+        let ambient = crate::ambient_fx::names(Some(installer.level_data()));
+        if !ambient.is_empty() {
+            let extra_fx = crate::combat_fx::load(&own, &ambient, &[], &mut notes);
+            let extra_sounds: Vec<String> = extra_fx.sounds().map(String::from).collect();
+            if !extra_sounds.is_empty() {
+                sounds.extend(crate::sound::load(&own, extra_sounds, &mut notes));
+            }
+            effects.extend(extra_fx);
+        }
+    }
     // KOTOR 1 for the bodies and the weapons (JA's own body on the course
     // goes without both).
     // The module stage's installer has the base layers open already.
@@ -893,6 +942,24 @@ pub fn load_for(
             (world, Some(first))
         }
         (None, None, None) => {
+            // A stage whose module no plan installs (a Jedi Academy
+            // level's) arrives at the place asked for: its module's entry
+            // is moved there.
+            let at_entry = (options.at)
+                .filter(|_| stage.plan.is_none())
+                .and_then(|at| Some((at, stage.level.module()?.as_ref().clone())));
+            if let Some((at, module)) = at_entry {
+                let entry = sim::module::Spot {
+                    position: at.soles,
+                    yaw: at.facing,
+                };
+                stage.level = stage
+                    .level
+                    .clone()
+                    .with_module(sim::module::ModuleData { entry, ..module });
+            }
+            let at_entry =
+                (options.at).is_some() && stage.plan.is_none() && stage.level.module().is_some();
             let (world, first) = stage.world_with_rules(1, Arc::clone(&active_rules))?;
             let mut world =
                 stage::with_followers(world, options.followers, stage.installer.as_deref())?;
@@ -945,7 +1012,7 @@ pub fn load_for(
             // A companion talked to (`--party`) is there once it joins; any
             // other is talked to first, as before.
             let talk_later = !options.party.is_empty();
-            if let Some(at) = options.at {
+            if let Some(at) = options.at.filter(|_| !at_entry) {
                 crate::by_hand::place(&mut world, at)?;
             }
             if let Some(talk) = options.talk.as_ref().filter(|_| !talk_later) {
@@ -983,9 +1050,10 @@ pub fn load_for(
     let (mut seat_models, mut body_rigs) = (Vec::new(), Vec::new());
     let weapon_sabers = crate::weapons::sheet_lightsabers(&options.sheet);
     let mut made = crate::loose_parts::Wearables::new();
+    let stand_in_body = stage.name == "course" && resolver.is_err() && options.bodies.is_empty();
     for wear in &wears {
         let ja = wear.body.eq_ignore_ascii_case("ja");
-        let (mut body_models, found, lost, body_rig): Body = if ja {
+        let (mut body_models, found, lost, body_rig): Body = if ja || stand_in_body {
             let skin = viewer_ja::skin_beside(&own, stage::JA_BODY);
             let ir = asset_ja::model(&glm, gla, &skin);
             let models = vec![Placed::at(ir, stage.spawn)];
@@ -1007,7 +1075,11 @@ pub fn load_for(
         missing.extend(lost);
         // The sheet's weapons in the body's hands (hung again as the sheet
         // holds them once the player is drawn, `cast`).
-        let held = hang(&mut body_models, &weapon_models, ja.then_some(&rig.hands));
+        let held = hang(
+            &mut body_models,
+            &weapon_models,
+            (ja || stand_in_body).then_some(&rig.hands),
+        );
         if let Ok(resolver) = &resolver {
             let held_models = held.iter().flatten().map(|&model| &body_models[model]);
             let (found, lost) = viewer::textures(resolver, held_models);

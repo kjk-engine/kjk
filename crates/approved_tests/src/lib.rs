@@ -8,6 +8,7 @@
 //! need kjk's library: `--features rig`.
 
 pub mod sim_areas;
+pub mod studio_fixture;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

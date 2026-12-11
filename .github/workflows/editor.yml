@@ -12,12 +12,14 @@ on:
     branches: [main]
     paths:
       - "crates/edit/**"
+      - "crates/fonts/**"
       - "crates/save_editor/**"
       - "crates/saves/**"
       - ".github/workflows/editor.yml"
   pull_request:
     paths:
       - "crates/edit/**"
+      - "crates/fonts/**"
       - "crates/save_editor/**"
       - "crates/saves/**"
       - ".github/workflows/editor.yml"

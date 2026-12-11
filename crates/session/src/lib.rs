@@ -14,6 +14,7 @@
 //!
 //! See `docs/LIFECYCLE.md`.
 
+pub mod area_additions;
 pub mod classes;
 pub mod codex;
 pub mod combat_mode;
@@ -50,6 +51,7 @@ use asset_odyssey::module::{AreaIr, ModuleIr, ModuleRefusal, Source};
 use sim::motion::AnimTable;
 use sim::{Announcement, InstallError, Level, Mismatch, SimWorld, WorldConfig};
 
+pub use area_additions::AreaAdditions;
 pub use items::item_catalog;
 pub use library::{
     clip_names, clip_probes, gather_probes, health_regeneration, mod_power_shapes, regeneration,
@@ -531,6 +533,21 @@ pub fn plan_with(
     cache: Option<&AreaCache>,
     progress: &dyn Fn(f32),
 ) -> Result<Plan, PlanError> {
+    plan_with_additions(source, request, anims, overrides, cache, None, progress)
+}
+
+/// Like [`plan_with`], applying optional Studio [`AreaAdditions`] (boxes,
+/// solid props and panels, and solid Jedi Academy prop triangles) from the
+/// install's `LevelData` when building collision and navigation faces.
+pub fn plan_with_additions(
+    source: &dyn Source,
+    request: &Request,
+    anims: Arc<AnimTable>,
+    overrides: Overrides,
+    cache: Option<&AreaCache>,
+    additions: Option<&AreaAdditions>,
+    progress: &dyn Fn(f32),
+) -> Result<Plan, PlanError> {
     let started = Instant::now();
     let module = request.module.as_str();
     let ir = ModuleIr::build(module, source)
@@ -712,7 +729,7 @@ pub fn plan_with(
                         let from_store = baked.is_some();
                         let built = match baked {
                             Some(baked) => baked,
-                            None => build_area(source, request, area_ir, progress)?,
+                            None => build_area(source, request, area_ir, additions, progress)?,
                         };
                         if let Some(cache) = cache {
                             if !from_store {
@@ -897,16 +914,18 @@ const PLAN_NAV: f32 = 0.7;
 /// How far it has got once the area is built and kept.
 const PLAN_BUILT: f32 = 0.9;
 
-/// An area's collision (with the module's built-in clip) and its
-/// navigation mesh.
+/// An area's collision (with the module's built-in clip and any Studio
+/// [`AreaAdditions`]) and its navigation mesh.
 fn build_area(
     source: &dyn Source,
     request: &Request,
     area: &AreaIr,
+    additions: Option<&AreaAdditions>,
     progress: &dyn Fn(f32),
 ) -> Result<Area, PlanError> {
     let clip = collision_odyssey::built_in_clip(&request.game, &request.module)
         .map_err(PlanError::Data)?;
+    let clip = area_additions::apply_clip(clip, additions);
     let surfaces = collision_odyssey::Surfaces::read(source).ok_or(PlanError::NoSurfaces)?;
     let loader = collision_odyssey::Loader { source };
     let built = collision_odyssey::build_area(
@@ -917,7 +936,7 @@ fn build_area(
         &request.collision.options(),
     );
     progress(PLAN_COLLISION);
-    let walkable = built.nav_faces();
+    let walkable = area_additions::edit_nav_faces(built.nav_faces(), additions);
     let mut nav = collision::nav::NavMesh::build_with_walk_radius(
         &walkable,
         sim::walk::CLEARANCE * collision::UNIT,
@@ -931,6 +950,7 @@ fn build_area(
             .is_some_and(|inst| inst.kind == asset_odyssey::module::Kind::Placeable)
     });
     nav.add_obstacles(&built.unwalkable_faces(&surfaces));
+    area_additions::apply_nav_links(&mut nav, &built.level, additions);
     Ok(Area {
         collision: Arc::new(built.level),
         nav: Arc::new(nav),

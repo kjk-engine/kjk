@@ -232,6 +232,61 @@ concern (one asked the Elders' gate on the Unknown World to take the
 player out mid-scene). A party member opens nothing while the world is
 held (scene mode), so its walks route round a closed door, or have no way and end.
 
+**Navigation links.** A mod's area file (`areas/<module>.toml`) can add
+off-mesh `Jump` and `Drop` links to a module's `NavMesh` (`NavMesh::add_links`,
+`session::area_additions::apply_nav_links`). Each endpoint snaps to its
+walkable face and is checked against the area's solid geometry by
+`collision::jumps::link_lands` (up to `PLAIN_JUMP_RISE`, 1.27 m, with no
+crouch-lift; drops allow any downward distance and up to a step up). Each
+accepted link keeps its forward and optional reverse minimum running speed
+(`min_speed_fwd_mps`, `min_speed_rev_mps`) and whether a `JaBox` body fits at
+both ends (`ja_valid`). A mesh with no links encodes bit-identically to a mesh
+built without link support, keeps the same digest, and short-circuits every
+link check in planning, arrival, and movement.
+
+Unified A* (`NavMesh::route_profile_with_links`) searches walkable portals and
+links in one graph, adding `walking.links.jump_penalty_mm` (default 3000 mm)
+for a jump and `walking.links.drop_penalty_mm` (default 1500 mm) for a drop so
+same-island shortcuts are chosen only when they beat walking round by more than
+the penalty. Each route passes the actor's `LinkCaps` (`can_jump`, `can_drop`,
+`max_run_mps`) and an optional landing predicate (`link_ok`, used in combat so
+duel fighters never jump or drop out of a duel ring). Actors with `NOMOVE`
+speeds or running `ActionRandomWalk` (`wandering`) get `LinkCaps::NONE`;
+legless droids, `WALK_ONLY` gear, and stealth-walking characters get
+`can_jump = false` and `can_drop = true`; every other actor's `max_run_mps` is
+its real effective run speed from `creaturespeed.2da`, disguises, and active
+effects.
+
+When a route includes a link, `Walker` tracks it through three explicit phases
+in `LinkCrossing`: `Approach` walks up to the take-off point without skipping
+it on a nearby stall; `AlignAndRunUp` (used for `Jump` links in `JaDefault`
+only) turns toward the landing, accelerates to `walking.links.run_up` times the
+actor's real effective run speed, and presses jump within
+`walking.links.take_off` (walking scripted moves temporarily run for a jump
+link and keep walk speed for a drop); and `InTransit` monitors landing within
+`walking.links.land_radius`, pit-falls below the landing storey, and dedicated
+phase timeouts (`align_timeout_ms`, `jump_timeout_ms`, `drop_timeout_ms`).
+Leaving `Approach` resets walker escalation so a prior stuck stage never
+deadlocks a crossing. When a mesh has links, arrival and corner checks also
+verify vertical storey (`on_floor_of`) so stacked floors never satisfy a goal
+on another storey. In combat (`minds::fight`), an active crossing forces
+`hunting = true` so rolls, evades, and sidesteps never bypass ledge or ring
+guards.
+
+Active crossings are mirrored in `ActiveLinkCrossings` and serialized in
+`Snapshot::link_crossings` (left out of `Snapshot::first_party_hash()` so
+zero-link recordings stay bit-exact). `world::move_actors` checks active
+crossings before `kotor_step_at_with_rules` so KOTOR's walkmesh walker never
+runs on a crossing tick. In `GroundNav` mode, routed actors cross via
+`ground_nav::step_link_arc`, a deterministic swept `Shape::Upright` parabolic
+jump arc (clearing the higher endpoint by `walking.links.arc_lip_m`) or
+gravity-descent drop arc that drops cleanly to walkable floor on a mid-arc wall
+hit; manual WASD stays clamped to the walkmesh, while clicking or using a
+target across a link in `target_view` sends a validated `Action::CrossLink`.
+Switching locomotion modes (`GroundNav` and `JaDefault`) mid-crossing clears
+`ActiveLinkCrossings` and recovers the actor onto walkable floor with no stuck
+movement flags.
+
 ```bash
 kjk collision nav k1 end_m01aa     # the bake twice, 500 routes checked leg by leg
 kjk collision walk k1 end_m01aa    # 50 walks through move_body, doors opened by use

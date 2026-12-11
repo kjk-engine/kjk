@@ -1,0 +1,23 @@
+[package]
+name = "map_build"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Lazy builder and resolver provider for new KOTOR maps and Jedi Academy rooms."
+
+[dependencies]
+asset_ja.workspace = true
+asset_odyssey.workspace = true
+blake3.workspace = true
+collision.workspace = true
+fmt_ja.workspace = true
+fmt_odyssey.workspace = true
+image.workspace = true
+level_data.workspace = true
+store.workspace = true
+vfs.workspace = true
+
+[lints]
+workspace = true

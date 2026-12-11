@@ -255,6 +255,20 @@ fn fill(save: &mut Save, ground: &Level) {
                 owner_mod: 2,
             },
         )];
+        snapshot.link_crossings = vec![(
+            first_id,
+            crate::walk::LinkCrossing::in_transit_arc(
+                0,
+                false,
+                collision::nav::LinkKind::Jump,
+                [16.0, 0.0, 0.0],
+                [96.0, 0.0, 12.0],
+                [16.0, 0.0, 0.0],
+                snapshot.time_ms,
+                4.0,
+                &rules::DEFAULTS,
+            ),
+        )];
     }
     if let Some(first_id) = snapshot.entities.first().map(|e| e.id) {
         snapshot
@@ -551,6 +565,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         ai_styles: _,
         mod_nav_goals: _,
         mod_facing_goals: _,
+        link_crossings: _,
         shared: _,
         authority: _,
         next_id: _,
@@ -569,7 +584,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, shared, authority, next_id, next_cell,
+        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, shared, authority, next_id, next_cell,
         active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
     );
     let State {

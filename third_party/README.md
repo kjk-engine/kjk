@@ -197,3 +197,29 @@ The copies are `gilrs` 0.11.2 and `gilrs-core` 0.6.8 from crates.io
 
 The copies can be removed once upstream `gilrs` and `gilrs-core` release these
 fixes on crates.io.
+
+## transform-gizmo 0.11.0 and transform-gizmo-egui 0.11.0
+
+The copies are transform-gizmo 0.11.0 and transform-gizmo-egui 0.11.0 from
+crates.io (https://github.com/urholaukkarinen/transform-gizmo, by Urho
+Laukkarinen), under MIT OR Apache-2.0. They draw kjk Studio's move, rotate and
+scale handles. The licence files in each folder are the project's own, from its
+repository. The crates.io packages leave them out.
+
+Two changes are carried in these copies:
+
+1. Their `epaint` and `egui` dependencies take no default features. The
+   default features pull egui's own fonts into the program, under OFL-1.1
+   and the Ubuntu font licence, which kjk's licence list (`about.toml`) does
+   not take. kjk Studio draws with the system's fonts instead.
+2. `transform-gizmo-egui`'s example dependency (`eframe`) is gone.
+
+The copies are for egui 0.36 alone. From egui 0.37 on, egui and epaint ship
+their fonts only to a program that asks for them, so the crates.io packages
+need no change. `bevy_egui` and `transform-gizmo` have no release for egui
+0.37 yet. When both have one, kjk Studio moves to egui 0.37, and these two
+folders and their `[patch.crates-io]` entries are removed. kjk Studio and the
+save editor are then built on one egui.
+
+To move one of them to a newer version, copy the new package from cargo's
+registry over its folder and make the same changes again.

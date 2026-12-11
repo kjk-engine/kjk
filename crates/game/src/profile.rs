@@ -39,6 +39,14 @@ pub struct LoadedProfile {
     pub rules: Arc<RuleBook>,
     pub applied_rule_files: Vec<PathBuf>,
     pub applied_rule_count: usize,
+    /// How many rule values the rule files of the profile's mod folders and
+    /// packed mods set. The profile's own `rules_override` is not counted.
+    /// When it is above 0, the rule book is part of `sim_profile_digest`.
+    pub mod_rule_count: usize,
+    /// The opened source of each mod folder and packed mod of the profile.
+    /// Each packed mod is read from disk once, when the profile loads, and
+    /// every reader of an install open reads it from here.
+    pub sources: record::ModSources,
 }
 
 impl LoadedProfile {
@@ -55,8 +63,12 @@ impl LoadedProfile {
         built_indices: &BTreeMap<PathBuf, Arc<DirIndex>>,
         stock: &StockTxiLookup,
     ) -> Result<Self, String> {
-        let sim_mod_indices =
-            record::sim_mod_indices_with_stock(&self.solved_mods, Some(built_indices), Some(stock));
+        let sim_mod_indices = record::sim_mod_indices_with_stock(
+            &self.solved_mods,
+            Some(built_indices),
+            Some(stock),
+            &self.sources,
+        );
         if sim_mod_indices == self.sim_mod_indices {
             return Ok(self.clone());
         }
@@ -127,6 +139,7 @@ impl LoadedProfile {
 
         let mut mod_entries = Vec::new();
         let mut plain_folders = Vec::new();
+        let mut sources = record::ModSources::default();
 
         for (idx, layer) in profile.layers.iter().enumerate() {
             if !layer.enabled {
@@ -145,6 +158,7 @@ impl LoadedProfile {
                             folder.display()
                         ));
                     }
+                    sources.insert(folder.clone(), record::ModSource::Dir(folder.clone()));
                     let manifest_path = folder.join("mod.toml");
                     if manifest_path.is_file() {
                         let manifest = record::ModManifest::from_file(&manifest_path)?;
@@ -181,6 +195,7 @@ impl LoadedProfile {
                             ));
                         }
                     }
+                    sources.insert(archive_path.clone(), source);
                     mod_entries.push(record::ModEntry {
                         manifest,
                         root: archive_path,
@@ -207,7 +222,11 @@ impl LoadedProfile {
         let solved =
             record::solve_order(&mod_entries, Some(profile.game)).map_err(|err| err.to_string())?;
         let solved_mods = solved.mods;
-        let sim_mod_indices = record::sim_mod_indices(&solved_mods);
+        for m in &solved_mods {
+            record::check_level_files(&m.manifest, &sources.get(&m.root)?)?;
+        }
+        let sim_mod_indices =
+            record::sim_mod_indices_with_stock(&solved_mods, None, None, &sources);
         let (sim_mod_index_map, client_only_mods) =
             split_mod_labels(&solved_mods, &sim_mod_indices);
         let inputs =
@@ -246,51 +265,30 @@ impl LoadedProfile {
         let mut applied_rule_files = Vec::new();
         let mut applied_rule_count = 0usize;
 
+        // A mod folder and a packed mod both read the `.toml` files at the top
+        // of `rules/`, in path order. Files in folders below `rules/` are not
+        // rule files (`docs/modding-sdk/tier1-spec.md`, section 3).
         for (folder, owner) in ordered_rule_folders {
-            if folder.is_file() {
-                // Direct zero-extraction `KJKM` v1 archive (`LayerKind::KjkMod`, PR 4.4).
-                let source = record::ModSource::open(&folder)?;
-                let rule_entries = source.list_subdir("rules", "toml")?;
-                for rel in rule_entries {
-                    let text = source.read_to_string(&rel, 2 * 1024 * 1024)?;
-                    let changed = match owner {
-                        Some(id) => book.apply_mod_toml(&text, id),
-                        None => book.apply_toml(&text),
-                    }
-                    .map_err(|err| format!("{}::{rel}: {err}", folder.display()))?;
-                    applied_rule_files.push(folder.join(&rel));
-                    applied_rule_count += changed;
-                }
+            if !folder.is_file() && !folder.join("rules").is_dir() {
                 continue;
             }
-            let rules_dir = folder.join("rules");
-            if !rules_dir.is_dir() {
-                continue;
-            }
-            let mut entries: Vec<PathBuf> = fs::read_dir(&rules_dir)
-                .map_err(|err| format!("reading mod rules dir {}: {err}", rules_dir.display()))?
-                .filter_map(|entry| entry.ok().map(|e| e.path()))
-                .filter(|path| {
-                    path.is_file()
-                        && path
-                            .extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
-                })
-                .collect();
-            entries.sort();
-            for file in entries {
-                let text = fs::read_to_string(&file)
-                    .map_err(|err| format!("reading mod rule overlay {}: {err}", file.display()))?;
+            let source = sources.get(&folder)?;
+            for (rel, text) in source.texts("rules", ".toml", false)? {
+                let shown = match &source {
+                    record::ModSource::Dir(_) => folder.join(&rel).display().to_string(),
+                    record::ModSource::Archive(_) => format!("{}::{rel}", folder.display()),
+                };
                 let changed = match owner {
                     Some(id) => book.apply_mod_toml(&text, id),
                     None => book.apply_toml(&text),
                 }
-                .map_err(|err| format!("{}: {err}", file.display()))?;
-                applied_rule_files.push(file);
+                .map_err(|err| format!("{shown}: {err}"))?;
+                applied_rule_files.push(folder.join(&rel));
                 applied_rule_count += changed;
             }
         }
+
+        let mod_rule_count = applied_rule_count;
 
         if let Some(rel) = &profile.rules_override {
             let override_path = resolve_path(&base_dir, rel);
@@ -323,6 +321,8 @@ impl LoadedProfile {
             rules: Arc::new(book),
             applied_rule_files,
             applied_rule_count,
+            mod_rule_count,
+            sources,
         })
     }
 }

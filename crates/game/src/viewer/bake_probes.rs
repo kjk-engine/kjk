@@ -197,7 +197,7 @@ fn folder_of(pngs: &[&str], stored: &[&str]) -> BakeFolder {
     let names = || pngs.iter().chain(stored).map(|name| (*name).to_string());
     BakeFolder {
         lightmaps: (pngs.iter())
-            .map(|name| ((*name).to_string(), path.join(format!("{name}.png"))))
+            .map(|name| ((*name).to_string(), format!("{name}.png")))
             .collect(),
         dir_lightmaps: BTreeMap::new(),
         fills: names().map(|name| (name, 0.5)).collect(),
@@ -205,7 +205,7 @@ fn folder_of(pngs: &[&str], stored: &[&str]) -> BakeFolder {
         unlit: false,
         stored: stored.iter().map(|name| (*name).to_string()).collect(),
         stamp: None,
-        path,
+        source: crate::level_data::BakeSource::Dir(path),
     }
 }
 
@@ -246,7 +246,12 @@ fn a_room_lightmap_without_a_fitting_png_shows_its_stored_light() -> Result<Stri
     };
     let (with_fit, without_fit) = (used(Some(fitted)), used(None));
     let rooms: BTreeSet<String> = ROOM_LIGHTMAPS.map(String::from).into();
-    let png = |name: &str| folder.lightmaps.get(name).map(|path| Picture::Png(path));
+    let png = |name: &str| {
+        folder
+            .lightmaps
+            .get(name)
+            .map(|file| Picture::Png(file.as_str()))
+    };
     let cases = [
         ("a matching PNG", &with_fit, "lm0", png("lm0")),
         (

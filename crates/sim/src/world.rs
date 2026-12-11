@@ -783,7 +783,7 @@ fn object_bulk(object: Option<&Object>) -> Option<&Bulk> {
 
 /// `creaturespeed.2da`'s `PLAYER` and `DEFAULT` rows, as the level's
 /// library has them (none without one).
-fn move_rates(level: &Level) -> crate::script::MoveRates {
+pub(crate) fn move_rates(level: &Level) -> crate::script::MoveRates {
     level
         .scripts()
         .map_or_else(Default::default, |library| library.move_rates())
@@ -791,7 +791,7 @@ fn move_rates(level: &Level) -> crate::script::MoveRates {
 
 /// The walk (m/s) of a body of `appearance.2da` row `appearance` its player
 /// drives (`Library::drive_walk`), where the level's library knows it.
-fn drive_walk(level: &Level, appearance: u16) -> Option<f32> {
+pub(crate) fn drive_walk(level: &Level, appearance: u16) -> Option<f32> {
     level
         .scripts()
         .and_then(|library| library.drive_walk(appearance))
@@ -799,7 +799,7 @@ fn drive_walk(level: &Level, appearance: u16) -> Option<f32> {
 
 /// Whether a body of `appearance.2da` row `appearance` has no legs to jump
 /// with (`script::Library::legless_with_rules`).
-fn legless(level: &Level, appearance: u16, book: &rules::RuleBook) -> bool {
+pub(crate) fn legless(level: &Level, appearance: u16, book: &rules::RuleBook) -> bool {
     (level.scripts()).is_some_and(|library| library.legless_with_rules(appearance, book))
 }
 
@@ -807,7 +807,7 @@ fn legless(level: &Level, appearance: u16, book: &rules::RuleBook) -> bool {
 /// `appearance` moves at: the row's `creaturespeed.2da` rates, its walk the
 /// row's `driveanimwalk` while its player drives it (`driven`, as a body's
 /// own appearance's, `walk::rates`). None for a row the tables don't give.
-fn disguise_rates(level: &Level, appearance: u16, driven: bool) -> Option<(f32, f32)> {
+pub(crate) fn disguise_rates(level: &Level, appearance: u16, driven: bool) -> Option<(f32, f32)> {
     let library = level.scripts()?;
     let (walk, run) = library.appearance_rates(appearance)?;
     let walk = (library.drive_walk(appearance))

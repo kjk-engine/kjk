@@ -642,16 +642,17 @@ fn old_unpause_snapshot_loads() {
         }
         out.extend_from_slice(&current[cursor..ai_styles_at]);
         // Decrement snapshot version (bytes 4..8) to PHASE5_9C_MODE_SWITCH
-        // (past PHASE5_9D_COOP_CLASSIC, PHASE5_9G_FORCE_RULES, PHASE5_9H_COMBAT_RULES).
+        // (past PHASE5_9D_COOP_CLASSIC, PHASE5_9G_FORCE_RULES, PHASE5_9H_COMBAT_RULES,
+        // and PORT_KJK_STUDIO_NAV_LINKS).
         let ver = u32::from_le_bytes(out[4..8].try_into().unwrap());
-        out[4..8].copy_from_slice(&(ver - 3).to_le_bytes());
+        out[4..8].copy_from_slice(&(ver - 4).to_le_bytes());
         // Insert retired 9-byte unpause field.
         out.push(rule_byte);
         out.extend_from_slice(&ready_mask.to_le_bytes());
-        // Copy ai_styles + mod_nav_goals + mod_facing_goals, skip Phase D's 5 bytes,
-        // copy remaining cold/mod sections.
+        // Copy ai_styles + mod_nav_goals + mod_facing_goals, skip Phase D's 5 bytes
+        // plus M3's 2-byte empty `link_crossings` length, copy remaining cold/mod sections.
         out.extend_from_slice(&current[ai_styles_at..phase_d_tail_at]);
-        out.extend_from_slice(&current[phase_d_tail_at + 5..]);
+        out.extend_from_slice(&current[phase_d_tail_at + 7..]);
         out
     };
 

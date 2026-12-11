@@ -16,6 +16,7 @@ use record::{
 use rules::RuleBook;
 use serde_json::json;
 use sim::combat::mod_powers::{self, Declared, Defined};
+use vfs::kjkm::MAX_ENTRY_UNCOMPRESSED;
 use vfs::profile::{LayerKind, Profile, ProfileLayer};
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Game};
@@ -28,6 +29,8 @@ pub enum ModTemplate {
     Tier1Records,
     #[value(name = "tier1-hybrid")]
     Tier1Hybrid,
+    #[value(name = "studio")]
+    Studio,
 }
 
 impl ModTemplate {
@@ -36,6 +39,7 @@ impl ModTemplate {
             ModTemplate::Tier1Rules => "tier1-rules",
             ModTemplate::Tier1Records => "tier1-records",
             ModTemplate::Tier1Hybrid => "tier1-hybrid",
+            ModTemplate::Studio => "studio",
         }
     }
 
@@ -95,6 +99,21 @@ impl ModTemplate {
                     include_str!("../templates/mod/tier1-hybrid/README.md"),
                 ),
             ],
+            ModTemplate::Studio => &[
+                ("mod.toml", include_str!("../templates/mod/studio/mod.toml")),
+                (
+                    "areas/example.toml",
+                    include_str!("../templates/mod/studio/areas/example.toml"),
+                ),
+                (
+                    "lighting/kinds.toml",
+                    include_str!("../templates/mod/studio/lighting/kinds.toml"),
+                ),
+                (
+                    "README.md",
+                    include_str!("../templates/mod/studio/README.md"),
+                ),
+            ],
         }
     }
 }
@@ -111,7 +130,7 @@ pub enum ModCommand {
     New {
         /// Target folder for the new mod (must not already contain files).
         dir: PathBuf,
-        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`).
+        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`, `studio`).
         #[arg(long, value_enum)]
         template: ModTemplate,
         /// Target game key (`k1`, `tsl`, or `ja`).
@@ -424,7 +443,7 @@ pub fn exec_new(
     if game == Game::JediAcademy
         && matches!(
             template,
-            ModTemplate::Tier1Records | ModTemplate::Tier1Hybrid
+            ModTemplate::Tier1Records | ModTemplate::Tier1Hybrid | ModTemplate::Studio
         )
     {
         return (
@@ -572,7 +591,7 @@ pub fn exec_check_with_discovery(
         };
         check_single_mod(path, mod_dir, format, strict, discovery)
     } else {
-        check_profile(path, format, strict)
+        check_profile(path, format, strict, discovery)
     }
 }
 
@@ -588,9 +607,19 @@ fn check_single_mod(
         Ok(m) => m,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let source = record::ModSource::Dir(mod_dir.to_path_buf());
+    let level = match record::check_level_files(&manifest, &source) {
+        Ok(level) => level,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
 
     let mut book = RuleBook::defaults();
     let mut warnings = Vec::new();
+    if level.files > 0
+        && let Err(err) = area_links_checked(&[(&manifest, mod_dir)], &mut warnings)
+    {
+        return check_error(display_path, "mod", format, &err);
+    }
 
     let (rule_files, rule_changes) = match validate_mod_rules(mod_dir, &manifest.id, &mut book) {
         Ok(res) => res,
@@ -740,6 +769,35 @@ fn check_single_mod(
         ));
     }
 
+    let ja_check = match ja_assets_checked(&[(&manifest, mod_dir)], discovery) {
+        Ok(check) => check,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    let map_check = match maps_and_cuts_checked(
+        manifest.game,
+        &[(&manifest, mod_dir)],
+        true,
+        discovery,
+        &mut warnings,
+    ) {
+        Ok(check) => check,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    let mut skipped_checks = Vec::new();
+    if scripts.compiled.is_none() {
+        skipped_checks.push(scripts.said(manifest.game));
+    }
+    if ja_check.checked.is_none()
+        && let Some(line) = ja_check.said()
+    {
+        skipped_checks.push(line);
+    }
+    if map_check.kotor_checked.is_none()
+        && let Some(line) = map_check.said(manifest.game)
+    {
+        skipped_checks.push(line);
+    }
+
     let ok = !strict || warnings.is_empty();
     let code = if ok {
         ExitCode::SUCCESS
@@ -753,6 +811,12 @@ fn check_single_mod(
         record::ModSimImpact::SimAffecting => "sim-affecting",
         record::ModSimImpact::ClientOnly => "client-only",
     };
+    let ja_clause = ja_check
+        .said()
+        .map_or_else(String::new, |line| format!(", {line}"));
+    let map_clause = map_check
+        .said(manifest.game)
+        .map_or_else(String::new, |line| format!(", {line}"));
 
     let out = match format {
         OutputFormat::Json => json!({
@@ -776,12 +840,17 @@ fn check_single_mod(
             "view_wasm_modules": view_wasm_modules,
             "ui_layouts": ui_layouts,
             "text_lines": text_count,
+            "level_files": level.files,
+            "level_capabilities": level.needs.iter().map(|need| need.key()).collect::<Vec<_>>(),
+            "ja_assets_checked": ja_check.checked,
+            "kotor_map_rooms_checked": map_check.kotor_checked,
+            "skipped_checks": skipped_checks,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {}, {} warning(s)",
+            "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s){}{}, {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             manifest.id,
             manifest.version,
@@ -797,6 +866,9 @@ fn check_single_mod(
             style_count,
             wasm_hooks.len(),
             text_count,
+            level.files,
+            ja_clause,
+            map_clause,
             scripts.said(manifest.game),
             warnings.len(),
         ),
@@ -906,12 +978,7 @@ fn profile_table(loaded: &LoadedProfile) -> impl Fn(&str) -> Defined + '_ {
 
 /// The warning for a mod `id` whose capability `name` (`claimed`) does not
 /// match whether it has `name/*.toml` files (`files`), if they differ.
-fn capability_mismatch(
-    id: &str,
-    name: &str,
-    claimed: bool,
-    files: &[(String, PathBuf)],
-) -> Option<String> {
+fn capability_mismatch(id: &str, name: &str, claimed: bool, files: &[String]) -> Option<String> {
     match (claimed, files.is_empty()) {
         (true, true) => Some(format!(
             "{id}: `capabilities.{name} = true` but no `{name}/*.toml` files found"
@@ -969,7 +1036,12 @@ fn styles_checked(mods: &[(&ModManifest, &Path)]) -> Result<(usize, Vec<String>)
     Ok((styles.len(), warnings))
 }
 
-fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, String) {
+fn check_profile(
+    path: &Path,
+    format: OutputFormat,
+    strict: bool,
+    discovery: &vfs::Discovery,
+) -> (ExitCode, String) {
     let loaded = match LoadedProfile::from_file(path) {
         Ok(loaded) => loaded,
         Err(err) => return check_error(path, "profile", format, &err),
@@ -1112,6 +1184,37 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         }
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let (level_files, level_changes) = match profile_level_files_checked(&mods) {
+        Ok(res) => res,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    if level_files > 0
+        && let Err(err) = area_links_checked(&mods, &mut warnings)
+    {
+        return check_error(path, "profile", format, &err);
+    }
+    let ja_check = match ja_assets_checked(&mods, discovery) {
+        Ok(check) => check,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let map_check = match maps_and_cuts_checked(game, &mods, false, discovery, &mut warnings) {
+        Ok(check) => check,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let mut skipped_checks = Vec::new();
+    if scripts.compiled.is_none() {
+        skipped_checks.push(scripts.said(loaded.profile.game));
+    }
+    if ja_check.checked.is_none()
+        && let Some(line) = ja_check.said()
+    {
+        skipped_checks.push(line);
+    }
+    if map_check.kotor_checked.is_none()
+        && let Some(line) = map_check.said(loaded.profile.game)
+    {
+        skipped_checks.push(line);
+    }
 
     let ok = !strict || (conflicts.is_empty() && warnings.is_empty());
     let code = if ok {
@@ -1125,6 +1228,12 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         .iter()
         .map(|m| m.manifest.id.as_str())
         .collect();
+    let ja_clause = ja_check
+        .said()
+        .map_or_else(String::new, |line| format!(", {line}"));
+    let map_clause = map_check
+        .said(loaded.profile.game)
+        .map_or_else(String::new, |line| format!(", {line}"));
     let out = match format {
         OutputFormat::Json => json!({
             "status": if ok { "ok" } else { "error" },
@@ -1144,13 +1253,18 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             "view_wasm_modules": view_wasm_modules,
             "ui_layouts": ui_layouts,
             "text_lines": text_count,
+            "level_files": level_files,
+            "level_changes": level_changes,
+            "ja_assets_checked": ja_check.checked,
+            "kotor_map_rooms_checked": map_check.kotor_checked,
+            "skipped_checks": skipped_checks,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
             "edition": format!("{:016x}", loaded.rules.edition()),
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {}, {} warning(s)",
+            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s), {} level replacement(s){}{}, {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             loaded.profile.name,
             loaded.profile.game.key(),
@@ -1163,14 +1277,24 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             style_count,
             wasm_hooks.len(),
             text_count,
+            level_files,
+            level_changes.len(),
+            ja_clause,
+            map_clause,
             scripts.said(loaded.profile.game),
             warnings.len(),
         ),
     };
-    let out = match (format, warnings.is_empty()) {
-        (OutputFormat::Text, false) => format!("{out}\n{}", warning_lines(&warnings)),
-        _ => out,
-    };
+    let mut out = out;
+    if matches!(format, OutputFormat::Text) {
+        if !level_changes.is_empty() {
+            let lines: Vec<String> = level_changes.iter().map(ToString::to_string).collect();
+            out = format!("{out}\n{}", lines.join("\n"));
+        }
+        if !warnings.is_empty() {
+            out = format!("{out}\n{}", warning_lines(&warnings));
+        }
+    }
     (code, out)
 }
 
@@ -1184,11 +1308,24 @@ fn ui_assets_checked(
     let mut tokens = ui::tokens::UiTokens::embedded().as_ref().clone();
     let mut owners = BTreeMap::new();
     let mut diags = Vec::new();
-    for &(manifest, dir) in mods {
-        let tokens_path = dir.join("ui").join("tokens.json");
-        if tokens_path.is_file() {
-            let json = fs::read_to_string(&tokens_path)
-                .map_err(|e| format!("{}: read {}: {e}", manifest.id, tokens_path.display()))?;
+    // Each mod's source and every file under its `ui/` folder, read once
+    // from a mod folder and a packed mod alike.
+    let sources = mods
+        .iter()
+        .map(|&(manifest, dir)| {
+            let source = record::ModSource::open(dir)?;
+            let files = source.names("ui", "", true)?;
+            Ok((manifest, source, files))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    for (manifest, source, files) in &sources {
+        let tokens_file = files
+            .iter()
+            .find(|rel| rel.eq_ignore_ascii_case("ui/tokens.json"));
+        if let Some(rel) = tokens_file {
+            let json = source
+                .read_to_string(rel, MAX_ENTRY_UNCOMPRESSED as u64)
+                .map_err(|e| format!("{}: read ui/tokens.json: {e}", manifest.id))?;
             tokens
                 .apply_override_json(&manifest.id, &json, &mut owners, &mut diags)
                 .map_err(|e| format!("{}: ui/tokens.json: {e}", manifest.id))?;
@@ -1206,7 +1343,7 @@ fn ui_assets_checked(
         std::collections::BTreeMap::new();
     let mut surface_layout_mods: std::collections::BTreeMap<ui::assets::Surface, Vec<&str>> =
         std::collections::BTreeMap::new();
-    for &(manifest, dir) in mods {
+    for (manifest, source, files) in &sources {
         for surface in ui::assets::Surface::ALL {
             if manifest.replaces.iter().any(|r| r == surface.as_str()) {
                 surface_replacers
@@ -1215,8 +1352,7 @@ fn ui_assets_checked(
                     .push(manifest.id.as_str());
             }
         }
-        let ui_dir = dir.join("ui");
-        if !ui_dir.is_dir() {
+        if files.is_empty() {
             if manifest.capabilities.ui {
                 warnings.push(format!(
                     "{}: `capabilities.ui = true` but no `ui/` folder found",
@@ -1225,15 +1361,12 @@ fn ui_assets_checked(
             }
             continue;
         }
-        let mut toml_files: Vec<PathBuf> = fs::read_dir(&ui_dir)
-            .map_err(|e| format!("{}: read {}: {e}", manifest.id, ui_dir.display()))?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("toml"))
-            .collect();
-        toml_files.sort();
-        for path in toml_files {
-            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+        let layouts = files.iter().filter_map(|rel| {
+            let name = rel.get("ui/".len()..)?;
+            (!name.contains('/') && name.to_ascii_lowercase().ends_with(".toml"))
+                .then_some((rel, name))
+        });
+        for (rel, file_name) in layouts {
             for surface in ui::assets::Surface::ALL {
                 let stem = format!("{}.toml", surface.layout_name());
                 if file_name.eq_ignore_ascii_case(&stem) {
@@ -1243,8 +1376,9 @@ fn ui_assets_checked(
                         .push(manifest.id.as_str());
                 }
             }
-            let text = fs::read_to_string(&path)
-                .map_err(|e| format!("{}: read {}: {e}", manifest.id, path.display()))?;
+            let text = source
+                .read_to_string(rel, MAX_ENTRY_UNCOMPRESSED as u64)
+                .map_err(|e| format!("{}: read {rel}: {e}", manifest.id))?;
             let label = format!("{}/ui/{file_name}", manifest.id);
             ui::layout_files::parse(&label, &text, &layout_tokens)?;
             layout_count += 1;
@@ -1322,17 +1456,13 @@ fn inputs_checked(
     Ok(())
 }
 
-/// Every record patch of `mods` (each a manifest and its folder), with the
-/// ID of its mod, in load order.
+/// Every record patch of `mods` (each a manifest and its folder or packed
+/// archive), with the ID of its mod, in load order.
 fn mods_patches(mods: &[(&ModManifest, &Path)]) -> Result<Vec<(String, RecordPatch)>, String> {
     let mut patches = Vec::new();
-    for (manifest, dir) in mods {
-        let records = dir.join("records");
-        if !records.is_dir() {
-            continue;
-        }
-        for (rel, full) in collect_rec_files(&records, &records).map_err(|err| err.to_string())? {
-            let parsed = parse_record_file(&full, &format!("{}/records/{rel}", manifest.id))?;
+    for (manifest, root) in mods {
+        for (rel, text) in record::mod_record_files(root)? {
+            let parsed = record::parse_record_toml(&text, &format!("{}/{rel}", manifest.id))?;
             patches.extend(parsed.into_iter().map(|p| (manifest.id.clone(), p)));
         }
     }
@@ -1417,6 +1547,518 @@ impl ScriptCheck {
             ),
         }
     }
+}
+
+/// What `kjk mod check` found of Jedi Academy assets referenced by mods'
+/// level files (`areas/*.toml` Jedi Academy props and effects, or the
+/// `ja_assets` capability; decision D25).
+pub(crate) struct JaCheck {
+    /// How many Jedi Academy assets were verified against an install, or
+    /// `None` when checks were skipped because Jedi Academy is missing.
+    checked: Option<usize>,
+    /// Why checks were skipped when `checked` is `None`.
+    not_checked: &'static str,
+}
+
+impl JaCheck {
+    fn skipped(why: &'static str) -> Self {
+        Self {
+            checked: None,
+            not_checked: why,
+        }
+    }
+
+    fn said(&self) -> Option<String> {
+        match self.checked {
+            Some(0) => None,
+            Some(count) => Some(format!("{count} Jedi Academy asset(s) checked")),
+            None => Some(format!(
+                "Jedi Academy asset checks skipped, because {}",
+                self.not_checked
+            )),
+        }
+    }
+}
+
+/// What `kjk mod check` found of KOTOR source rooms referenced by `maps/*.toml`.
+pub(crate) struct MapRoomCheck {
+    /// How many KOTOR room models were verified against the stock install, or
+    /// `None` when checks were skipped because no game install was found.
+    kotor_checked: Option<usize>,
+    /// Why checks were skipped when `kotor_checked` is `None`.
+    not_checked: &'static str,
+}
+
+impl MapRoomCheck {
+    fn skipped(why: &'static str) -> Self {
+        Self {
+            kotor_checked: None,
+            not_checked: why,
+        }
+    }
+
+    fn said(&self, game: Game) -> Option<String> {
+        match self.kotor_checked {
+            Some(0) => None,
+            Some(count) => Some(format!("{count} KOTOR map room(s) checked")),
+            None => Some(format!(
+                "KOTOR map room checks skipped, because {}",
+                self.not_checked.replace("{game}", game.key())
+            )),
+        }
+    }
+}
+
+/// Validates every mod's level files (`areas/`, `lighting/`, `bakes/`,
+/// `maps/`, `ja/`) offline and merges `areas/`, `maps/`, `ja/cuts/`,
+/// `lighting/kinds.toml` and `bakes/` across `mods` in load order so every
+/// entry or unit that a later mod replaces or removes in an earlier mod is
+/// reported.
+fn profile_level_files_checked(
+    mods: &[(&ModManifest, &Path)],
+) -> Result<(usize, Vec<level_data::Change>), String> {
+    let mut total_files = 0usize;
+    let mut area_layers: BTreeMap<String, Vec<(String, level_data::AreaFile)>> = BTreeMap::new();
+    let mut map_layers: BTreeMap<String, Vec<(String, level_data::MapFile)>> = BTreeMap::new();
+    let mut cut_layers: BTreeMap<String, Vec<(String, level_data::CutFile)>> = BTreeMap::new();
+    let mut kind_layers: Vec<(String, level_data::KindsFile)> = Vec::new();
+    let mut bake_layers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for &(manifest, root) in mods {
+        let source = record::ModSource::open(root)?;
+        let summary = record::check_level_files(manifest, &source)?;
+        total_files += summary.files;
+        if summary.files == 0 {
+            continue;
+        }
+        for (rel, text) in source.texts("areas", ".toml", false)? {
+            if let Some(Ok(level_data::LevelPath::Area(module))) = level_data::LevelPath::of(&rel) {
+                let area = level_data::AreaFile::parse(&text)
+                    .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+                area_layers
+                    .entry(module)
+                    .or_default()
+                    .push((manifest.id.clone(), area));
+            }
+        }
+        for (rel, text) in source.texts("maps", ".toml", false)? {
+            if let Some(Ok(level_data::LevelPath::Map(module))) = level_data::LevelPath::of(&rel) {
+                let map = level_data::MapFile::parse(&text)
+                    .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+                map_layers
+                    .entry(module)
+                    .or_default()
+                    .push((manifest.id.clone(), map));
+            }
+        }
+        for (rel, text) in source.texts("ja/cuts", ".toml", false)? {
+            if let Some(Ok(level_data::LevelPath::Cut(stem))) = level_data::LevelPath::of(&rel) {
+                let cut = level_data::CutFile::parse(&text)
+                    .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+                cut_layers
+                    .entry(stem)
+                    .or_default()
+                    .push((manifest.id.clone(), cut));
+            }
+        }
+        for (rel, text) in source.texts("lighting", ".toml", false)? {
+            if rel.eq_ignore_ascii_case("lighting/kinds.toml") {
+                let kinds = level_data::KindsFile::parse(&text)
+                    .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+                kind_layers.push((manifest.id.clone(), kinds));
+            }
+        }
+        let mut bake_modules = BTreeSet::new();
+        for rel in source.list_subdir("bakes", "")? {
+            if let Some(Ok(level_data::LevelPath::Bake { module, .. })) =
+                level_data::LevelPath::of(&rel)
+            {
+                bake_modules.insert(module);
+            }
+        }
+        for module in bake_modules {
+            bake_layers
+                .entry(module)
+                .or_default()
+                .push(manifest.id.clone());
+        }
+    }
+
+    let mut changes = Vec::new();
+    for layers in area_layers.values() {
+        if let Some(merged) =
+            level_data::merge_areas(layers.iter().map(|(id, area)| (id.as_str(), area)))
+        {
+            changes.extend(merged.changes);
+        }
+    }
+    for (module, layers) in &map_layers {
+        let file = format!("maps/{module}.toml");
+        if let Some(merged) =
+            level_data::merge_unit(&file, layers.iter().map(|(id, map)| (id.as_str(), map)))
+        {
+            changes.extend(merged.changes);
+        }
+    }
+    for (stem, layers) in &cut_layers {
+        let file = format!("ja/cuts/{stem}.toml");
+        if let Some(merged) =
+            level_data::merge_unit(&file, layers.iter().map(|(id, cut)| (id.as_str(), cut)))
+        {
+            changes.extend(merged.changes);
+        }
+    }
+    let merged_kinds =
+        level_data::merge_kinds(kind_layers.iter().map(|(id, kinds)| (id.as_str(), kinds)));
+    changes.extend(merged_kinds.changes);
+    for (module, owners) in bake_layers {
+        let file = format!("bakes/{module}/");
+        let mut prev: Option<String> = None;
+        for by in owners {
+            if let Some(from) = prev.replace(by.clone()) {
+                changes.push(level_data::Change {
+                    file: file.clone(),
+                    entry: String::new(),
+                    from,
+                    by,
+                    removed: false,
+                });
+            }
+        }
+    }
+    Ok((total_files, changes))
+}
+
+/// Validates navigation links in every mod's `areas/<module>.toml` against
+/// `collision::jumps::min_run_speed_mps` (decisions D6 and D22). Refuses
+/// links whose rise exceeds 1.27 m or whose minimum running speed exceeds
+/// `JA_RUN_SPEED_MPS` (6.35 m/s), and emits a warning when a jump link needs
+/// more than KOTOR's normal 4.0 m/s running speed.
+fn area_links_checked(
+    mods: &[(&ModManifest, &Path)],
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    use collision::jumps::{JA_RUN_SPEED_MPS, KOTOR_RUN_SPEED_MPS, PLAIN_JUMP, min_run_speed_mps};
+    use level_data::area::LinkKind;
+
+    for &(manifest, root) in mods {
+        let source = record::ModSource::open(root)?;
+        for (rel, text) in source.texts("areas", ".toml", false)? {
+            if !matches!(
+                level_data::LevelPath::of(&rel),
+                Some(Ok(level_data::LevelPath::Area(_)))
+            ) {
+                continue;
+            }
+            let area = level_data::AreaFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            for link in &area.links {
+                let drop = link.kind == LinkKind::Drop;
+                let min_speed =
+                    min_run_speed_mps(link.from, link.to, PLAIN_JUMP, drop).map_err(|why| {
+                        format!("mod {}: {rel}: link {:?}: {why}", manifest.id, link.name)
+                    })?;
+                if link.kind == LinkKind::Jump {
+                    if min_speed > JA_RUN_SPEED_MPS {
+                        return Err(format!(
+                            "mod {}: {rel}: jump link {:?} needs at least {min_speed:.2} m/s, which exceeds the maximum running speed of {JA_RUN_SPEED_MPS:.2} m/s",
+                            manifest.id, link.name
+                        ));
+                    }
+                    if min_speed > KOTOR_RUN_SPEED_MPS {
+                        warnings.push(format!(
+                            "mod {}: {rel}: jump link {:?} needs at least {min_speed:.2} m/s, above KOTOR's normal {KOTOR_RUN_SPEED_MPS:.1} m/s running speed",
+                            manifest.id, link.name
+                        ));
+                    } else if let Ok(rev_speed) =
+                        min_run_speed_mps(link.to, link.from, PLAIN_JUMP, false)
+                        && rev_speed > KOTOR_RUN_SPEED_MPS
+                        && rev_speed <= JA_RUN_SPEED_MPS
+                    {
+                        warnings.push(format!(
+                            "mod {}: {rel}: jump link {:?} return jump needs at least {rev_speed:.2} m/s, above KOTOR's normal {KOTOR_RUN_SPEED_MPS:.1} m/s running speed",
+                            manifest.id, link.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks every map recipe (`maps/<module>.toml`) across `mods`:
+/// - Every Jedi Academy room must name a cut (and a room within that cut)
+///   provided by the mod or a required mod.
+/// - Every KOTOR room must name a room model that exists in the stock game
+///   install (skipped cleanly without a warning when no install is present).
+pub(crate) fn maps_and_cuts_checked(
+    game: Game,
+    mods: &[(&ModManifest, &Path)],
+    alone: bool,
+    discovery: &vfs::Discovery,
+    warnings: &mut Vec<String>,
+) -> Result<MapRoomCheck, String> {
+    let mut maps: BTreeMap<String, (String, String, level_data::MapFile)> = BTreeMap::new();
+    let mut cuts_by_level: BTreeMap<String, level_data::CutFile> = BTreeMap::new();
+    let mut has_unfound_required = false;
+
+    for &(manifest, root) in mods {
+        let source = record::ModSource::open(root)?;
+        for (rel, text) in source.texts("ja/cuts", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Cut(_))) = level_data::LevelPath::of(&rel) else {
+                continue;
+            };
+            let cut = level_data::CutFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            cuts_by_level.insert(map_build::ja_files::level_path(&cut.level), cut);
+        }
+        for (rel, text) in source.texts("maps", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Map(module))) = level_data::LevelPath::of(&rel)
+            else {
+                continue;
+            };
+            let map = level_data::MapFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            maps.insert(module, (manifest.id.clone(), rel, map));
+        }
+
+        // When checking a single mod that declares required mods, also load
+        // cuts from any required mod sitting beside it on disk.
+        if alone && !manifest.requires_mods.is_empty() {
+            let parent = root.parent();
+            for req_id in &manifest.requires_mods {
+                let found_req = parent.and_then(|dir| find_sibling_mod(dir, req_id));
+                let Some(req_path) = found_req else {
+                    has_unfound_required = true;
+                    continue;
+                };
+                if let Ok(req_source) = record::ModSource::open(&req_path)
+                    && let Ok(req_cuts) = req_source.texts("ja/cuts", ".toml", false)
+                {
+                    for (rel, text) in req_cuts {
+                        if let Some(Ok(level_data::LevelPath::Cut(_))) =
+                            level_data::LevelPath::of(&rel)
+                            && let Ok(cut) = level_data::CutFile::parse(&text)
+                        {
+                            cuts_by_level
+                                .entry(map_build::ja_files::level_path(&cut.level))
+                                .or_insert(cut);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut kotor_rooms: Vec<(String, String, String)> = Vec::new();
+    for (mod_id, rel, map) in maps.values() {
+        for room in &map.rooms {
+            match &room.source {
+                level_data::map::RoomSource::Ja { level, room: name } => {
+                    let norm = map_build::ja_files::level_path(level);
+                    match cuts_by_level.get(&norm) {
+                        Some(cut) => {
+                            let valid_room =
+                                cut.rest == *name || cut.rooms.iter().any(|r| r == name);
+                            if !valid_room {
+                                return Err(format!(
+                                    "mod {mod_id}: {rel}: Jedi Academy room {name:?} is not defined in the cut for `{norm}`"
+                                ));
+                            }
+                        }
+                        None if alone && has_unfound_required => {
+                            warnings.push(format!(
+                                "mod {mod_id}: {rel}: no cut for Jedi Academy level `{norm}` was found in this mod. A required mod must provide it; check the profile to verify"
+                            ));
+                        }
+                        None => {
+                            return Err(format!(
+                                "mod {mod_id}: {rel}: Jedi Academy room {name:?} references `{norm}`, which has no cut file in `ja/cuts/`"
+                            ));
+                        }
+                    }
+                }
+                level_data::map::RoomSource::Kotor { model } => {
+                    kotor_rooms.push((mod_id.clone(), rel.clone(), model.clone()));
+                }
+            }
+        }
+    }
+
+    if kotor_rooms.is_empty() || !matches!(game, Game::Kotor1 | Game::Kotor2) {
+        return Ok(MapRoomCheck {
+            kotor_checked: Some(0),
+            not_checked: "",
+        });
+    }
+    let Some(found) = discovery.get(game) else {
+        return Ok(MapRoomCheck::skipped("no {game} install was found"));
+    };
+    let index = DirIndex::of_install(found).map_err(|err| err.to_string())?;
+    let stock = map_build::StockKotorSource::new(game, &index, TextureQuality::High);
+    for (mod_id, rel, model) in &kotor_rooms {
+        if !stock.has_room(model)? {
+            return Err(format!(
+                "mod {mod_id}: {rel}: KOTOR room model `{model}` was not found in the stock {} install",
+                game.key()
+            ));
+        }
+    }
+    Ok(MapRoomCheck {
+        kotor_checked: Some(kotor_rooms.len()),
+        not_checked: "",
+    })
+}
+
+/// Finds a sibling required mod in `dir` by folder name, exact `{req_id}.kjkmod`,
+/// or a versioned `{req_id}-*.kjkmod` archive produced by `kjk mod pack`.
+fn find_sibling_mod(dir: &Path, req_id: &str) -> Option<PathBuf> {
+    let folder = dir.join(req_id);
+    if folder.is_dir() {
+        return Some(folder);
+    }
+    let packed = dir.join(format!("{req_id}.kjkmod"));
+    if packed.is_file() {
+        return Some(packed);
+    }
+    let prefix = format!("{req_id}-");
+    let mut candidates: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".kjkmod"))
+        })
+        .collect();
+    candidates.sort();
+    for path in &candidates {
+        if let Ok(source) = record::ModSource::open(path)
+            && let Ok(bytes) = source.read_file("mod.toml", 64 * 1024)
+            && let Ok(text) = std::str::from_utf8(&bytes)
+            && let Ok(manifest) = record::ModManifest::from_toml(text)
+            && manifest.id == req_id
+        {
+            return Some(path.clone());
+        }
+    }
+    candidates.into_iter().next()
+}
+
+/// Checks Jedi Academy prop models, ambient effects, cut `.bsp` digests and
+/// map sky boxes referenced in `mods` against an installed Jedi Academy copy
+/// (decision D25). When no Jedi Academy install is found, returns
+/// [`JaCheck::skipped`] without adding a warning so `kjk mod check --strict`
+/// still passes.
+pub(crate) fn ja_assets_checked(
+    mods: &[(&ModManifest, &Path)],
+    discovery: &vfs::Discovery,
+) -> Result<JaCheck, String> {
+    let mut needs_ja = false;
+    let mut refs: Vec<(String, String, String)> = Vec::new();
+    let mut cuts: BTreeMap<String, (String, String, level_data::CutFile)> = BTreeMap::new();
+    let mut skies: BTreeMap<String, Option<(String, String, String, String)>> = BTreeMap::new();
+    for &(manifest, root) in mods {
+        if manifest.capabilities.ja_assets {
+            needs_ja = true;
+        }
+        let source = record::ModSource::open(root)?;
+        for (rel, text) in source.texts("areas", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Area(_))) = level_data::LevelPath::of(&rel) else {
+                continue;
+            };
+            let area = level_data::AreaFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            for prop in &area.props {
+                if prop.source == level_data::area::Source::Ja {
+                    needs_ja = true;
+                    refs.push((
+                        manifest.id.clone(),
+                        rel.clone(),
+                        fmt_ja::game_path(&prop.model),
+                    ));
+                }
+            }
+            for effect in &area.effects {
+                needs_ja = true;
+                refs.push((
+                    manifest.id.clone(),
+                    rel.clone(),
+                    format!("effects/{}.efx", effect.played_name()),
+                ));
+            }
+        }
+        for (rel, text) in source.texts("ja/cuts", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Cut(_))) = level_data::LevelPath::of(&rel) else {
+                continue;
+            };
+            let cut = level_data::CutFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            needs_ja = true;
+            cuts.insert(
+                map_build::ja_files::level_path(&cut.level),
+                (manifest.id.clone(), rel, cut),
+            );
+        }
+        for (rel, text) in source.texts("maps", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Map(module))) = level_data::LevelPath::of(&rel)
+            else {
+                continue;
+            };
+            let map = level_data::MapFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            if map
+                .rooms
+                .iter()
+                .any(|room| matches!(room.source, level_data::map::RoomSource::Ja { .. }))
+            {
+                needs_ja = true;
+            }
+            let entry = map.ja_sky.map(|farbox| {
+                needs_ja = true;
+                (manifest.id.clone(), rel, map.module, farbox)
+            });
+            skies.insert(module, entry);
+        }
+    }
+    if !needs_ja {
+        return Ok(JaCheck {
+            checked: Some(0),
+            not_checked: "",
+        });
+    }
+    let Some(found) = discovery.get(Game::JediAcademy) else {
+        return Ok(JaCheck::skipped("no Jedi Academy install was found"));
+    };
+    let index = DirIndex::of_install(found).map_err(|err| err.to_string())?;
+    let stack = vfs::ja::JaStack::open(&index);
+    let base = stack.base();
+    for (mod_id, rel, asset) in &refs {
+        if !base.contains_key(asset.as_str()) {
+            return Err(format!(
+                "mod {mod_id}: {rel}: Jedi Academy asset `{asset}` was not found in the Jedi Academy install"
+            ));
+        }
+    }
+    let files = map_build::ja_files::Files::with_store(&stack, None);
+    for (mod_id, rel, cut) in cuts.values() {
+        map_build::check_ja_cut_digest(&files, cut)
+            .map_err(|err| format!("mod {mod_id}: {rel}: {err}"))?;
+    }
+    let mut sky_count = 0usize;
+    for (mod_id, rel, module, farbox) in skies.values().flatten() {
+        map_build::ja::build_sky(&files, module, farbox)
+            .map_err(|err| format!("mod {mod_id}: {rel}: {err}"))?;
+        sky_count += 1;
+    }
+    Ok(JaCheck {
+        checked: Some(refs.len() + cuts.len() + sky_count),
+        not_checked: "",
+    })
 }
 
 /// Compiles the scripts of the solved mods `mods` against the clean install

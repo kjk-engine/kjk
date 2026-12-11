@@ -29,6 +29,7 @@ mod aim_pose;
 pub mod aim_pose_probes;
 pub mod alignment_look;
 pub mod ambience;
+pub mod ambient_fx;
 pub mod ambient_occlusion;
 pub mod anim_audit_log;
 pub mod arena;
@@ -120,9 +121,11 @@ pub mod import_verbs;
 pub mod installs;
 mod ja_footsteps;
 pub mod kotor_hud_model;
+pub mod lamps;
 mod landing_fx;
 pub mod launch_times;
 pub mod leader_view;
+pub mod level_data;
 pub mod lifecycle;
 mod lifecycle_view;
 #[cfg(feature = "probes")]
@@ -154,6 +157,7 @@ mod message_log;
 pub mod minigame_bot;
 mod minigame_view;
 pub mod mod_hooks;
+pub mod mod_sync;
 pub mod model_fx;
 pub mod modules;
 mod motion_proxy;
@@ -182,6 +186,7 @@ mod prepasses;
 mod probe_kit;
 pub mod profile;
 pub mod progress;
+pub mod project_props;
 mod quad_list;
 mod ragdolls;
 pub mod recoil;
@@ -195,6 +200,7 @@ mod rulebook_text;
 pub mod scripted_input;
 pub mod splash;
 pub mod ssr;
+pub mod sun;
 pub mod view_mods;
 pub mod volumetrics;
 pub mod water_sdf;
@@ -258,6 +264,7 @@ mod sim_view;
 pub mod sim_worker;
 pub mod skeleton;
 mod skin_once;
+mod sky_box;
 pub mod solo;
 pub mod stim_fx;
 #[cfg(feature = "probes")]
@@ -371,6 +378,7 @@ fn net_play_options<'a>(
         seat: 0,
         made: None,
         profile: None,
+        bake: None,
     }
 }
 
@@ -420,6 +428,8 @@ pub struct HostSpec<'a> {
     pub lobby: Option<solo::OpenNet>,
     /// Optional validated mod staging profile and runtime rulebook overlay.
     pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
+    /// Optional `--bake <folder>` override for baked lightmaps.
+    pub bake: Option<std::path::PathBuf>,
     /// Overrides whether the host allows client-only mods (`None` defaults to
     /// `false` on duel and other player-against-player stages and `true` in
     /// co-op).
@@ -502,6 +512,7 @@ pub fn host_session(
         globals,
         made: spec.made.map(persona::Made::Desc),
         profile: spec.profile.clone(),
+        bake: spec.bake.clone(),
         ..net_play_options(spec.stage, spec.arrive, spec.moves, spec.seats, spec.sheet)
     };
     let mut loaded = play::load(discovery, &play_options)?;
@@ -721,6 +732,8 @@ pub struct JoinSpec<'a> {
     pub status: &'a (dyn Fn(String) + Sync),
     /// Optional validated mod staging profile and runtime rulebook overlay.
     pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
+    /// Optional `--bake <folder>` override for baked lightmaps.
+    pub bake: Option<std::path::PathBuf>,
 }
 
 /// A joined session ready to run: the host answered, its stage loaded
@@ -801,6 +814,7 @@ pub fn join_session(
         trace: spec.trace,
         sim_blades: spec.sim_blades,
         profile: spec.profile,
+        bake: spec.bake,
         ..net_play_options(
             &stage,
             arrive.as_deref(),
