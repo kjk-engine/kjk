@@ -25,11 +25,11 @@ with zero eligible NPCs were skipped and are not listed here.
 
 | Status | Game | Module | Area Name | Notes |
 |---|---|---|---|---|
-| `[ ]` | `k1` | `danm14aa` | Dantooine - Courtyard | Queued for Batch 2 (1 eligible NPCs). |
+| `[x]` | `k1` | `danm14aa` | Dantooine - Courtyard | Choreographed (1 eligible). Validator OK, 0 warnings; 1 active, 21 locked or non-humanoid. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `danm14ab` | Dantooine - Matale Grounds | Queued for Batch 2 (4 eligible NPCs). |
 | `[ ]` | `k1` | `danm14ac` | Dantooine - Grove | Queued for Batch 2 (5 eligible NPCs). |
-| `[ ]` | `k1` | `danm14ad` | Dantooine - Sandral Grounds | Queued for Batch 2 (5 eligible NPCs). |
-| `[ ]` | `k1` | `danm14ae` | Dantooine - Crystal Cave | Queued for Batch 2 (1 eligible NPCs). |
+| `[x]` | `k1` | `danm14ad` | Dantooine - Sandral Grounds | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active, 1 pair. Text-only batch, screenshots skipped. |
+| `[x]` | `k1` | `danm14ae` | Dantooine - Crystal Cave | Choreographed (1 eligible). Validator OK, 0 warnings; 0 active (corpse left to the engine), 9 do_not_touch. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `danm15` | Dantooine - Ruins | Queued for Batch 2 (1 eligible NPCs). |
 | `[ ]` | `k1` | `danm16` | Dantooine - Sandral Estate | Queued for Batch 2 (1 eligible NPCs). |
 | `[ ]` | `k1` | `end_m01aa` | Endar Spire - Command Module | Queued for Batch 2 (5 eligible NPCs). |
@@ -55,13 +55,13 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[x]` | `k1` | `manm26ac` | Manaan - West Central | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `manm26ad` | Manaan - Docking Bay | Choreographed (7 eligible). Validator OK, 0 warnings; 7 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `manm26ae` | Manaan - East Central | Queued for Batch 2 (8 eligible NPCs). |
-| `[ ]` | `k1` | `manm26mg` | Manaan - Swoop Track | Queued for Batch 2 (3 eligible NPCs). |
+| `[x]` | `k1` | `manm26mg` | Manaan - Swoop Track | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active, 0 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `manm27aa` | Manaan - Sith Base | Queued for Batch 2 (9 eligible NPCs). |
 | `[ ]` | `k1` | `manm28aa` | Manaan - Hrakert Station | Queued for Batch 2 (1 eligible NPCs). |
 | `[ ]` | `k1` | `manm28ab` | Manaan - Sea Floor | Queued for Batch 2 (1 eligible NPCs). |
 | `[ ]` | `k1` | `manm28ac` | Manaan - Kolto Control | Queued for Batch 2 (2 eligible NPCs). |
 | `[ ]` | `k1` | `sta_m45aa` | Star Forge - Deck 1 | Queued for Batch 2 (6 eligible NPCs). |
-| `[ ]` | `k1` | `sta_m45ab` | Star Forge - Deck 2 | Queued for Batch 2 (2 eligible NPCs). |
+| `[x]` | `k1` | `sta_m45ab` | Star Forge - Deck 2 | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active, 10 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `sta_m45ac` | Star Forge - Command Center | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `stunt_03a` | m40ad | Queued for Batch 2 (13 eligible NPCs). |
 | `[ ]` | `k1` | `stunt_06` | m40ad | Queued for Batch 2 (9 eligible NPCs). |

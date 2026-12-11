@@ -1,0 +1,49 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "manm26mg",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_repoff",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Republic Officer stands a focused watch over the Swoop Track, keeping an eye on the racers and the post."
+                        },
+                        {
+                            "npc_id":  "c01_repoff",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Republic Officer holds a tense guard post at the Swoop Track, alert to whatever runs past."
+                        },
+                        {
+                            "npc_id":  "c02_repoff",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Republic Officer keeps a relaxed, casual watch at the Swoop Track post."
+                        }
+                    ]
+}
