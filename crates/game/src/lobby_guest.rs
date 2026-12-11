@@ -33,7 +33,7 @@ struct Bridge {
     /// The host started the game.
     starting: bool,
     /// What this player chose, for the join thread to send.
-    outbox: Vec<LobbyIntent>,
+    outbox: Vec<Chosen>,
 }
 
 static BRIDGE: Mutex<Option<Bridge>> = Mutex::new(None);
@@ -59,7 +59,7 @@ pub fn script(script: Script) {
 
 /// What the script does with the lobby as the host sent it: its choices
 /// put in the outbox, as a player's would be.
-fn scripted(own: u8, lobby: &Lobby, outbox: &mut Vec<LobbyIntent>) {
+fn scripted(own: u8, lobby: &Lobby, outbox: &mut Vec<Chosen>) {
     let mut script = SCRIPT.lock().unwrap_or_else(PoisonError::into_inner);
     let Some((kind, swapped)) = script.as_mut() else {
         return;
@@ -73,8 +73,11 @@ fn scripted(own: u8, lobby: &Lobby, outbox: &mut Vec<LobbyIntent>) {
             .and_then(Option::as_ref)
             .is_some_and(|slot| slot.ready);
         outbox.push(match plays {
-            false if swapped.is_none() => LobbyIntent::Choose(LobbyPick::Hero),
-            true if !ready => LobbyIntent::Ready(true),
+            false if swapped.is_none() => Chosen::Pick {
+                pick: Pick::Hero,
+                swap: true,
+            },
+            true if !ready => Chosen::Ready(true),
             _ => return,
         });
         // Asked once: the host's answer comes with the next lobby state.
@@ -88,7 +91,10 @@ fn scripted(own: u8, lobby: &Lobby, outbox: &mut Vec<LobbyIntent>) {
         });
         if let Some(npc) = theirs {
             *swapped = Some(npc);
-            outbox.push(LobbyIntent::Choose(LobbyPick::Companion(npc)));
+            outbox.push(Chosen::Pick {
+                pick: Pick::Companion(npc),
+                swap: true,
+            });
         }
         return;
     }
@@ -99,7 +105,7 @@ fn scripted(own: u8, lobby: &Lobby, outbox: &mut Vec<LobbyIntent>) {
         .and_then(Option::as_ref)
         .is_some_and(|slot| slot.ready);
     if done && !ready {
-        outbox.push(LobbyIntent::Ready(true));
+        outbox.push(Chosen::Ready(true));
     }
 }
 
@@ -128,15 +134,17 @@ pub(crate) fn ended() {
 }
 
 /// What this player chose, as the join thread sends it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Chosen {
-    /// The story's character or a companion, and whether another player
-    /// plays them (the two swap).
+    /// The story's character, a companion, a saved Co-PC, or a new Co-PC, and
+    /// whether another player plays them (the two swap).
     Pick {
         pick: Pick,
         swap: bool,
     },
     Ready(bool),
+    SubmitCharacter(session::lobby::LobbyCharacter),
+    Creating(bool),
     Leave,
 }
 
@@ -145,6 +153,8 @@ pub(crate) fn pick_of(pick: LobbyPick) -> Pick {
     match pick {
         LobbyPick::Hero => Pick::Hero,
         LobbyPick::Companion(npc) => Pick::Companion(npc),
+        LobbyPick::CustomPc(slot) => Pick::CustomPc(slot),
+        LobbyPick::NewPc => Pick::NewPc,
     }
 }
 
@@ -154,6 +164,8 @@ pub(crate) fn swaps(lobby: &Lobby, own: u8, pick: Pick) -> bool {
     let wanted = match pick {
         Pick::Hero => Playing::Hero,
         Pick::Companion(npc) => Playing::Companion(npc),
+        Pick::CustomPc(slot) => Playing::CustomPc(slot),
+        Pick::NewPc => return false,
     };
     (lobby.seats().iter()).any(|(slot, _, playing)| *slot != usize::from(own) && *playing == wanted)
 }
@@ -164,23 +176,7 @@ pub(crate) fn chosen() -> Vec<Chosen> {
     let Some(shared) = shared.as_mut() else {
         return Vec::new();
     };
-    let lobby = shared.lobby.as_ref();
-    let outbox = std::mem::take(&mut shared.outbox);
-    outbox
-        .into_iter()
-        .filter_map(|intent| match intent {
-            LobbyIntent::Choose(pick) => {
-                let pick = pick_of(pick);
-                Some(Chosen::Pick {
-                    pick,
-                    swap: lobby.is_some_and(|(own, lobby)| swaps(lobby, *own, pick)),
-                })
-            }
-            LobbyIntent::Ready(on) => Some(Chosen::Ready(on)),
-            LobbyIntent::Leave => Some(Chosen::Leave),
-            _ => None,
-        })
-        .collect()
+    std::mem::take(&mut shared.outbox)
 }
 
 /// The guest's lobby each frame: a new state shown, the lobby screen
@@ -199,22 +195,44 @@ pub(crate) fn frame(world: &mut World) {
     };
     let taken: Vec<Intent> = std::mem::take(&mut world.resource_mut::<UiIntents>().0);
     let mut rest = Vec::new();
-    let mut chosen = Vec::new();
+    let mut lobby_intents = Vec::new();
     for intent in taken {
         match intent {
-            Intent::Lobby(intent) => chosen.push(intent),
+            Intent::Lobby(intent) => lobby_intents.push(intent),
             other => rest.push(other),
         }
     }
     world.resource_mut::<UiIntents>().0 = rest;
-    let leaving = chosen.contains(&LobbyIntent::Leave);
-    if let Some(shared) = bridge().as_mut() {
-        shared.outbox.extend(chosen);
-    }
+    let leaving = lobby_intents.contains(&LobbyIntent::Leave);
+    let open_chargen = lobby_intents.contains(&LobbyIntent::CreateCharacter);
     let mut ui = world.resource_mut::<Ui>();
-    let ui = &mut *ui;
+    if let Some(shared) = bridge().as_mut() {
+        let lobby_ref = shared.lobby.as_ref();
+        for intent in lobby_intents {
+            match intent {
+                LobbyIntent::Choose(pick) => {
+                    let pick = pick_of(pick);
+                    shared.outbox.push(Chosen::Pick {
+                        pick,
+                        swap: lobby_ref.is_some_and(|(own, lobby)| swaps(lobby, *own, pick)),
+                    });
+                }
+                LobbyIntent::Ready(on) => shared.outbox.push(Chosen::Ready(on)),
+                LobbyIntent::Leave => shared.outbox.push(Chosen::Leave),
+                LobbyIntent::CreateCharacter => shared.outbox.push(Chosen::Creating(true)),
+                LobbyIntent::Creating(on) => shared.outbox.push(Chosen::Creating(on)),
+                LobbyIntent::SubmitCharacter(desc) => {
+                    let ch = crate::lobby_host::lobby_character(&desc, ui.assets.as_mut());
+                    shared.outbox.push(Chosen::SubmitCharacter(ch));
+                }
+                _ => {}
+            }
+        }
+    }
     if starting || leaving {
+        let ui = &mut *ui;
         if ui.vm.lobby.take().is_some() {
+            ui.stack.close("chargen");
             ui.stack.close("lobby");
             ui.vm.session.status = ui::strings::LOBBY_LOADING_HOST.to_string();
         }
@@ -223,6 +241,16 @@ pub(crate) fn frame(world: &mut World) {
     let Some((slot, lobby)) = state else {
         return;
     };
+    if open_chargen {
+        let game = match lobby.summary.as_ref().map(|s| s.game) {
+            Some(session::lobby::Game::Tsl) => vfs::Game::Kotor2,
+            _ => vfs::Game::Kotor1,
+        };
+        crate::runtime::set_campaign(&mut ui, game);
+        let ui = &mut *ui;
+        ui.stack.open("chargen:lobby", &ui.vm);
+    }
+    let ui = &mut *ui;
     ui.vm.lobby = Some(crate::lobby_host::view(&lobby, usize::from(slot)));
     if !ui.stack.has("lobby") {
         ui.stack.open("lobby", &ui.vm);

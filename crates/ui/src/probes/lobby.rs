@@ -12,8 +12,8 @@ use crate::paint::{ControlState, Painter, Palette};
 use crate::screen::Screen;
 use crate::screens::lobby::Lobby;
 use crate::vm::{
-    LobbyCompanionState, LobbyCompanionView, LobbyHeroView, LobbySaveView, LobbySlotState,
-    LobbySlotView, LobbyView, ViewModel,
+    LobbyCompanionState, LobbyCompanionView, LobbyHeroView, LobbyPcView, LobbySaveView,
+    LobbySlotState, LobbySlotView, LobbyView, ViewModel,
 };
 
 /// The host plays the main character, Dax. Carth is played by Mia (slot 1),
@@ -68,10 +68,17 @@ fn sample(own_slot: usize) -> ViewModel {
                 companion(2, "Mission Vao", LobbyCompanionState::Free),
                 companion(3, "Zaalbar", LobbyCompanionState::Unavailable),
             ],
+            pcs: Vec::new(),
+            is_new_game: false,
+            can_start: true,
+            own_has_character: false,
+            no_room: false,
+            multi_pc: false,
             slots: [
                 slot("host", "Dax", LobbySlotState::Host, None),
                 slot("Mia", "Carth Onasi", LobbySlotState::Choosing, Some(32)),
                 slot("Kalle", "Bastila Shan", LobbySlotState::Ready, Some(48)),
+                None,
             ],
             address: "192.168.1.20 : 7777".into(),
             steam: true,
@@ -93,7 +100,7 @@ fn mia_plays_dax(own_slot: usize) -> ViewModel {
             slot: 0,
             player: "host".into(),
         };
-        let [host, mia, _] = &mut lobby.slots;
+        let [host, mia, ..] = &mut lobby.slots;
         if let (Some(host), Some(mia)) = (host, mia) {
             std::mem::swap(&mut host.character, &mut mia.character);
         }
@@ -217,8 +224,13 @@ fn words_shown() -> Vec<Check> {
 fn presses() -> Check {
     let host = sample(0);
     let guest = sample(2);
+    // A guest for whom every place for a new character is taken.
+    let mut full = sample(2);
+    if let Some(lobby) = full.lobby.as_mut() {
+        lobby.no_room = true;
+    }
     let greyed = |vm: &ViewModel, tag| state(&mut Lobby::default(), vm, None, tag).look.greyed;
-    let cases: [(&str, &ViewModel, &str, Vec<Intent>); 17] = [
+    let cases: [(&str, &ViewModel, &str, Vec<Intent>); 19] = [
         (
             "host saber",
             &host,
@@ -276,6 +288,13 @@ fn presses() -> Check {
             "BTN_DONE",
             lobby(LobbyIntent::Ready(false)),
         ),
+        (
+            "guest create",
+            &guest,
+            "BTN_CREATE",
+            lobby(LobbyIntent::CreateCharacter),
+        ),
+        ("guest create with no room", &full, "BTN_CREATE", Vec::new()),
     ];
     let wrong: Vec<String> = (cases.iter())
         .filter_map(|(name, vm, tag, want)| {
@@ -298,13 +317,20 @@ fn presses() -> Check {
         !state(&mut Lobby::default(), &guest, None, "LBL_CHAR3").hidden,
         state(&mut Lobby::default(), &guest, None, "LBL_NA3").hidden,
     ];
-    let ok = wrong.is_empty() && greys == [true, true, true, true, false] && away == [true; 4];
+    // The guest with no room sees why on the greyed button.
+    let no_room = state(&mut Lobby::default(), &full, None, "BTN_CREATE");
+    let told = no_room.disabled
+        && words(&full, None, "BTN_CREATE").contains(crate::strings::LOBBY_NO_ROOM);
+    let ok =
+        wrong.is_empty() && greys == [true, true, true, true, false] && away == [true; 4] && told;
     check(
         "lobby_presses",
         if ok {
             Ok(format!("{} presses as wanted", cases.len()))
         } else {
-            Err(format!("{wrong:?}, greyed {greys:?}, taken away {away:?}"))
+            Err(format!(
+                "{wrong:?}, greyed {greys:?}, taken away {away:?}, no room told {told}"
+            ))
         },
     )
 }
@@ -646,6 +672,126 @@ fn twelve_companions() -> Check {
     )
 }
 
+/// Multi-PC lobby: 4 slots, `LobbySlotState::Creating`, new-game `BTN_CREATE`
+/// and clicking a saved `pcs` entry (`LobbyPick::CustomPc`).
+fn multi_pc() -> Check {
+    let mut vm = sample(1);
+    if let Some(l) = vm.lobby.as_mut() {
+        l.is_new_game = true;
+        l.multi_pc = true;
+        l.own_has_character = false;
+        l.pcs.push(LobbyPcView {
+            slot: 1,
+            name: b"SavedKira".to_vec(),
+            portrait: Some("po_pfhc01".into()),
+            state: LobbyCompanionState::Free,
+            owner: "Kira".into(),
+            own: false,
+            owner_here: false,
+        });
+        l.slots[3] = Some(LobbySlotView {
+            player: "Rev".into(),
+            character: b"New Character".to_vec(),
+            class_level: Vec::new(),
+            portrait: None,
+            droid: false,
+            state: LobbySlotState::Creating,
+            delay_ms: None,
+        });
+    }
+    let creating_text = words(&vm, None, "LBL_SLOT3");
+    let create_press = pressed(&vm, "BTN_CREATE");
+    // Place 0 is Hero, place 1 is `pcs[0]` (`CustomPc(1)`).
+    let pc_pick = pressed(&vm, "BTN_NPC1");
+
+    let mut host_vm = sample(0);
+    if let Some(l) = host_vm.lobby.as_mut() {
+        l.is_new_game = true;
+        l.can_start = false;
+    }
+    let host_create = pressed(&host_vm, "BTN_CREATE");
+    let start_disabled = state(&mut Lobby::default(), &host_vm, None, "BTN_DONE").disabled;
+    // Only the host plays the main character in a lobby of the players'
+    // own characters: a guest's choice of it does nothing.
+    let hero_pick = pressed(&vm, "BTN_NPC0");
+    // The host's choice of a saved character nobody plays asks whether to
+    // retire it, and the box's Retire retires it.
+    let mut retire_vm = vm.clone();
+    if let Some(l) = retire_vm.lobby.as_mut() {
+        l.host = true;
+        l.own_slot = 0;
+    }
+    let retire_ask = pressed(&retire_vm, "BTN_NPC1");
+    let mut retired = Vec::new();
+    if let Some(mut asked) = crate::screens::lobby::RetireConfirm::new("1", &retire_vm) {
+        asked.press("BTN_OK", &retire_vm, &mut retired);
+    }
+
+    let ok = creating_text.contains("Creating...")
+        && create_press == lobby(LobbyIntent::CreateCharacter)
+        && host_create == lobby(LobbyIntent::CreateCharacter)
+        && start_disabled
+        && pc_pick == lobby(LobbyIntent::Choose(LobbyPick::CustomPc(1)))
+        && hero_pick.is_empty()
+        && retire_ask
+            == [Intent::OpenFor(
+                crate::screens::lobby::RETIRE_ASK,
+                "1".into(),
+            )]
+        && retired == [Intent::Lobby(LobbyIntent::Retire(1)), Intent::Close];
+    check(
+        "lobby_multi_pc",
+        if ok {
+            Ok("4 slots, Creating... label, BTN_CREATE and CustomPc pick work".into())
+        } else {
+            Err(format!(
+                "creating {creating_text:?}, create {create_press:?}, host {host_create:?}, disabled {start_disabled}, pick {pc_pick:?}, main character {hero_pick:?}, retire {retire_ask:?} then {retired:?}"
+            ))
+        },
+    )
+}
+
+/// The own-character screen: its first row is the question, and each row
+/// after it picks its choice and closes the screen.
+fn own_character() -> Check {
+    use crate::intent::GameAction;
+    use crate::vm::{OwnCharacterView, OwnChoice, OwnPick};
+    let choice = |pick| OwnChoice {
+        words: b"choice".to_vec(),
+        pick,
+    };
+    let vm = ViewModel {
+        own_character: Some(OwnCharacterView {
+            choices: [OwnPick::Create, OwnPick::Claim(2), OwnPick::Companion]
+                .map(choice)
+                .to_vec(),
+        }),
+        ..ViewModel::default()
+    };
+    let mut screen = crate::screens::own_character::OwnCharacter;
+    let picked: Vec<Vec<Intent>> = (0..4)
+        .map(|row| {
+            let mut out = Vec::new();
+            screen.row("LB_MESSAGE", row, &vm, &mut out);
+            out
+        })
+        .collect();
+    let want = [
+        Vec::new(),
+        vec![Intent::Close, Intent::Open("chargen:midgame")],
+        vec![Intent::Close, Intent::Game(GameAction::ClaimPc(2))],
+        vec![Intent::Close, Intent::Game(GameAction::PlayCompanion)],
+    ];
+    check(
+        "own_character_choices",
+        if picked == want {
+            Ok("the question, then New Character, a claim and a companion".into())
+        } else {
+            Err(format!("{picked:?}"))
+        },
+    )
+}
+
 pub(super) fn all() -> Vec<Check> {
     let mut checks = words_shown();
     checks.extend(guest_plays_main_character());
@@ -657,6 +803,8 @@ pub(super) fn all() -> Vec<Check> {
         built(),
         twelve_companions(),
         labels_in_columns(),
+        multi_pc(),
+        own_character(),
     ]);
     checks
 }

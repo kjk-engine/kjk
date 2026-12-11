@@ -40,6 +40,29 @@ pub struct Creation {
     pub choices: Choices,
 }
 
+impl Creation {
+    pub(crate) fn encode(&self, out: &mut crate::wire::Writer) {
+        self.persona.encode(out);
+        for ability in self.abilities {
+            out.u8(ability);
+        }
+        self.choices.encode(out);
+    }
+
+    pub(crate) fn decode(
+        input: &mut crate::wire::Reader,
+    ) -> Result<Self, crate::wire::DecodeError> {
+        let persona = Persona::decode_one(input)?;
+        let abilities = input.array()?;
+        let choices = Choices::decode(input)?;
+        Ok(Creation {
+            persona,
+            abilities,
+            choices,
+        })
+    }
+}
+
 /// What raising a score from `score` costs.
 pub fn cost(score: u8) -> u8 {
     let [least, most] = rules::progression::creation::RAISE_COST;
@@ -97,16 +120,60 @@ pub enum Refused {
     Scores,
     /// Its first level is not the class's to take (`Classes::take`).
     Level,
+    /// A class no character starts in (`Classes::may_start`), or one the
+    /// game's creation screen does not offer (`starting_classes`).
+    Class,
+    /// A name longer than `NAME_BYTES`.
+    Name,
+}
+
+/// The longest name a character made by a player may have, in bytes.
+pub const NAME_BYTES: usize = crate::snapshot::PLAYER_NAME_BYTES;
+
+/// The `classes.2da` rows the game's creation screen offers: K1's
+/// Scoundrel, Scout and Soldier, TSL's Consular, Sentinel and Guardian.
+pub fn starting_classes(game: crate::combat::passive::Game) -> &'static [u8] {
+    match game {
+        crate::combat::passive::Game::K1 => &K1_STARTING,
+        crate::combat::passive::Game::Tsl => &TSL_STARTING,
+    }
+}
+
+const K1_STARTING: [u8; 3] = [0, 1, 2];
+const TSL_STARTING: [u8; 3] = [3, 4, 5];
+
+/// `sheet` for a character a guest made in `game`, refused as well for a
+/// class the game's creation screen does not offer and for a name longer
+/// than `NAME_BYTES`: a guest's machine sends its creation, and the host
+/// takes only what its own creation screen could have made.
+pub fn sheet_in(
+    classes: &Classes,
+    game: crate::combat::passive::Game,
+    creation: &Creation,
+    faction: u8,
+) -> Result<(Sheet, Career, u8), Refused> {
+    if !starting_classes(game).contains(&creation.choices.class) {
+        return Err(Refused::Class);
+    }
+    if creation.persona.name.len() > NAME_BYTES {
+        return Err(Refused::Name);
+    }
+    sheet(classes, creation, faction)
 }
 
 /// The sheet and career `creation` starts with, and the skill points it
 /// leaves unspent: a level-0 character of its scores, of `faction`, taking
-/// its first level.
+/// its first level. Refused for scores the creation screen cannot make,
+/// for a class no character starts in (`Classes::may_start`) and for a
+/// first level the class does not offer.
 pub fn sheet(
     classes: &Classes,
     creation: &Creation,
     faction: u8,
 ) -> Result<(Sheet, Career, u8), Refused> {
+    if !classes.may_start(creation.choices.class) {
+        return Err(Refused::Class);
+    }
     let recommended = classes
         .classes
         .get(usize::from(creation.choices.class))

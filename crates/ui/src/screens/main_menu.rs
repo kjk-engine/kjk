@@ -23,9 +23,8 @@ use crate::vm::{SceneView, ViewModel};
 
 pub struct MainMenu;
 
-/// The seats a hosted game has unless told otherwise: KOTOR's party (I30
-/// P1), the host and two guests.
-pub const SEATS: u8 = 3;
+/// The seats a hosted game has unless told otherwise: four players.
+pub const SEATS: u8 = 4;
 
 /// The first four buttons, always the same: Solo, Host, Join, Options.
 const TOP: [(&str, &str, &str); 4] = [

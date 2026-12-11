@@ -37,7 +37,7 @@ pub(crate) fn looks(snapshot: &Snapshot, level: &sim::Level) -> Vec<(SimId, SimI
         let entity = entity(snapshot, id)?;
         match entity.kind {
             Kind::Avatar(seat) => {
-                let (row, _) = sim::persona::dressed(snapshot, seat)?;
+                let (row, _) = sim::persona::dressed_slot(snapshot, seat.0)?;
                 Some(scripts.head_arc(row))
             }
             _ => Some(objects.of_entity(entity)?.body?.head_arc_h),

@@ -71,7 +71,8 @@
       "world/jams",
       "world/minigame",
       "world/arena/",
-      "world/cheats"
+      "world/cheats",
+      "world/co_pcs"
     ],
     "shared": [
       "lib",

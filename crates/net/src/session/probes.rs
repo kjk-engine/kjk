@@ -368,6 +368,7 @@ fn credentials(name: &str) -> Credentials {
         name: name.to_string(),
         reconnect: None,
         client_mods: crate::wire::ClientModsSummary::default(),
+        player: 0,
     }
 }
 
@@ -833,6 +834,8 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 | ServerEvent::LobbyChoose { .. }
                 | ServerEvent::LobbyReady { .. }
                 | ServerEvent::LobbyClientMods { .. }
+                | ServerEvent::LobbySubmitCharacter { .. }
+                | ServerEvent::LobbyCreating { .. }
                 | ServerEvent::Moved { .. } => {}
             }
         }

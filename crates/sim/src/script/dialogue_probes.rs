@@ -345,6 +345,7 @@ pub fn conversation() -> Conversation {
             from_ms: 1400,
             until_ms: 2900,
         }),
+        initiator: ObjectId(2),
     }
 }
 

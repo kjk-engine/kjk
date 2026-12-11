@@ -7,7 +7,7 @@ use super::menus::{keys, root, typed};
 use super::paint::{Fake, button};
 use super::{Check, check, expect};
 use crate::input::{Key, UiInput};
-use crate::intent::{CharacterDesc, Intent, SessionIntent};
+use crate::intent::{CharacterDesc, GameAction, Intent, LobbyIntent, SessionIntent};
 use crate::paint::CellLook;
 use crate::screen::Stack;
 use crate::vm::{ChargenView, ClassView, Entry, PicksView, PortraitView, ViewModel};
@@ -872,7 +872,48 @@ pub(super) fn all() -> Vec<Check> {
         class_tiles(),
         class_tiles_turn_back(),
         k1_skill_points(),
+        multi_pc_paths(),
     ]
+}
+
+/// Lobby (`chargen:lobby`) and mid-game (`chargen:midgame`) Co-PC creation
+/// screens emit `LobbyIntent::SubmitCharacter` / `Creating(false)` and
+/// `GameAction::CreateCharacter`.
+fn multi_pc_paths() -> Check {
+    let mut assets = Fake::new();
+    layouts(&mut assets);
+    let vm = chargen_vm();
+    let want_desc = made().expect("sample character desc");
+
+    let mut lobby_stack = Stack::new(crate::screens::open);
+    lobby_stack.open("chargen:lobby", &vm);
+    lobby_stack.step(&mut assets, &vm, &keys(&[]));
+    let submitted = quick(&mut lobby_stack, &mut assets, &vm);
+
+    let mut cancel_stack = Stack::new(crate::screens::open);
+    cancel_stack.open("chargen:lobby", &vm);
+    cancel_stack.step(&mut assets, &vm, &keys(&[]));
+    let canceled = presses(&mut cancel_stack, &mut assets, &vm, &["BTN_BACK"]);
+
+    let mut mid_stack = Stack::new(crate::screens::open);
+    mid_stack.open("chargen:midgame", &vm);
+    mid_stack.step(&mut assets, &vm, &keys(&[]));
+    let midgame = quick(&mut mid_stack, &mut assets, &vm);
+
+    let ok = submitted
+        == vec![Intent::Lobby(LobbyIntent::SubmitCharacter(
+            want_desc.clone(),
+        ))]
+        && canceled == vec![Intent::Lobby(LobbyIntent::Creating(false))]
+        && midgame == vec![Intent::Game(GameAction::CreateCharacter(want_desc))];
+    check(
+        "chargen_multi_pc_paths",
+        expect(
+            &format!("submitted {submitted:?}, canceled {canceled:?}, midgame {midgame:?}"),
+            ok,
+        )
+        .map(|()| "chargen:lobby and chargen:midgame emit the expected intents".into()),
+    )
 }
 
 /// Level-1 KOTOR 1 skill points in creation halve only the class base

@@ -178,6 +178,21 @@ fn fill(save: &mut Save, ground: &Level) {
         rule: crate::cheats::Rule::All,
         used: true,
     };
+    snapshot.multi_pc = true;
+    snapshot.pc_roster.push(crate::snapshot::PcEntry {
+        slot: 1,
+        player: crate::snapshot::PlayerId(7),
+        name: "FixtureGuest".into(),
+        seat: Some(crate::Seat(2)),
+        doing: crate::snapshot::PcDoing::Following,
+        hidden: true,
+        pending_tier: 1,
+    });
+    snapshot.seat_players.push(crate::snapshot::SeatPlayer {
+        seat: crate::Seat(2),
+        player: crate::snapshot::PlayerId(7),
+        name: "FixtureGuest".into(),
+    });
     let fighter = snapshot
         .entities
         .iter_mut()
@@ -248,6 +263,10 @@ fn fill(save: &mut Save, ground: &Level) {
     script.gold = 250;
     script.hints.gameplay = 4;
     script.hints.story[0] = 2;
+    script.pc_jedi_unlocked = true;
+    script.pc_prestige_unlocked = true;
+    script.pc_saber_mirrored = true;
+    script.pc_robe_mirrored = true;
     script.purses.insert(2, 15);
     script.components = 4;
     script.chemicals = 6;
@@ -476,6 +495,9 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         waiting: _,
         damage_taken: _,
         cheats: _,
+        multi_pc: _,
+        pc_roster: _,
+        seat_players: _,
         shared: _,
         authority: _,
         next_id: _,
@@ -491,7 +513,8 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, cheats, shared, authority, next_id, next_cell,
+        targeted_blocks, waiting, damage_taken, cheats, multi_pc, pc_roster, seat_players,
+        shared, authority, next_id, next_cell,
         mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
     );
     let State {
@@ -580,6 +603,10 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         credits_started: _,
         seen_templates: _,
         seed_seen_datapads: _,
+        pc_jedi_unlocked: _,
+        pc_prestige_unlocked: _,
+        pc_saber_mirrored: _,
+        pc_robe_mirrored: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,
@@ -595,6 +622,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         chemicals, hoards, beats, transit, movies, movie_runs, no_clicks_until,
         keep_stealth, summary_owed, return_button, encounters, encounter_creatures, floor,
         cost_multipliers, button_mash, subscreen, hints, credits_started, seen_templates,
+        pc_jedi_unlocked, pc_prestige_unlocked, pc_saber_mirrored, pc_robe_mirrored,
     );
     out
 }

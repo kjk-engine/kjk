@@ -35,6 +35,7 @@ pub mod message;
 pub mod new_or_load;
 pub mod options;
 pub mod options_in_game;
+pub mod own_character;
 pub mod pages;
 pub mod party;
 pub mod pazaak;
@@ -160,6 +161,9 @@ pub const SCREENS: &[Registered] = &[
     worded("return_confirm", |then, _| {
         boxed(map::ReturnConfirm::new(then?)?)
     }),
+    worded("retire_confirm", |then, vm| {
+        boxed(lobby::RetireConfirm::new(then?, vm)?)
+    }),
     worded("quit_confirm", |then, _| {
         boxed(options_in_game::Quit::new(then?)?)
     }),
@@ -240,6 +244,7 @@ pub const SCREENS: &[Registered] = &[
     screen("host", |_| boxed(new_or_load::NewOrLoad::host())),
     screen("loading", |_| boxed(loading::Loading)).stands_in(loading::stand_in),
     screen("lobby", |vm| boxed(lobby::Lobby::new(vm))).stands_in(lobby::stand_in),
+    screen(own_character::NAME, |_| boxed(own_character::OwnCharacter)),
     screen("report", |_| boxed(report::Report::default())),
     screen("message", |vm| {
         boxed(message::Message::new(

@@ -374,6 +374,13 @@ pub struct State {
     /// True after decoding an older save before `seen_templates` existed so
     /// the next step with an item catalog seeds carried datapads (not saved).
     pub(crate) seed_seen_datapads: bool,
+    /// Multi-PC progression flags (saved under `FEAT_MULTI_PC_COOP`):
+    /// whether the Protagonist has unlocked Jedi (1st prestige) and/or Prestige (2nd tier),
+    /// and whether the first non-plot lightsaber / Jedi robe has already been mirrored.
+    pub pc_jedi_unlocked: bool,
+    pub pc_prestige_unlocked: bool,
+    pub pc_saber_mirrored: bool,
+    pub pc_robe_mirrored: bool,
 }
 
 /// Where the loading screen's hints stand, as the games save them. Each
@@ -1202,6 +1209,11 @@ impl State {
         }
         out.u8(self.galaxy.current.unwrap_or(u8::MAX));
         out.u8(u8::from(self.seed_seen_datapads));
+        let pc_flags = u8::from(self.pc_jedi_unlocked)
+            | (u8::from(self.pc_prestige_unlocked) << 1)
+            | (u8::from(self.pc_saber_mirrored) << 2)
+            | (u8::from(self.pc_robe_mirrored) << 3);
+        out.u8(pc_flags);
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1567,6 +1579,13 @@ impl State {
             state.seed_seen_datapads = input.u8()? != 0;
         } else {
             state.seed_seen_datapads = true;
+        }
+        if input.since(crate::since::save::FEAT_MULTI_PC_COOP) {
+            let pc_flags = input.u8()?;
+            state.pc_jedi_unlocked = pc_flags & 1 != 0;
+            state.pc_prestige_unlocked = pc_flags & 2 != 0;
+            state.pc_saber_mirrored = pc_flags & 4 != 0;
+            state.pc_robe_mirrored = pc_flags & 8 != 0;
         }
         Ok(state)
     }

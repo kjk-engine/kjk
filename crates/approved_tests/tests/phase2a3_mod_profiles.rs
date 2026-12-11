@@ -643,6 +643,7 @@ fn wasm_mods_take_one_group() {
             },
         ],
         client_mods: net::handshake::ClientModsSummary::default(),
+        player: 0,
     };
     for peer in &peers {
         let theirs = full_world(peer);

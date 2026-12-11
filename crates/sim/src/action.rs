@@ -299,6 +299,48 @@ pub enum Action {
         tag: u16,
         payload: Vec<u8>,
     },
+    /// A guest makes a character of its own in a multi-PC session
+    /// (`world::co_pcs`, `SimWorld::spawn_guest_pc`). The character is the
+    /// player's the host says sits in the seat: a client never names a
+    /// player.
+    CreateCharacter {
+        creation: Box<crate::creation::Creation>,
+    },
+    /// A guest plays the guest's character in `slot` (`PcEntry::slot`,
+    /// `SimWorld::claim_pc`).
+    ClaimPc { slot: u8 },
+    /// A guest's character picks the second class the protagonist's
+    /// `AddMultiClass` unlocked for it (K1's Jedi classes, TSL's prestige
+    /// classes): one pick for each unlock (`PcEntry::pending_tier`).
+    PickMulticlass {
+        who: crate::snapshot::SimId,
+        class: u8,
+    },
+    /// The guest's body stood beside the first seat's, when it is stuck:
+    /// refused in combat, while it is down, and while a conversation or a
+    /// cutscene holds the world.
+    WarpToLeader,
+    /// An order only the host gives (`HostOrder`). The world carries it out
+    /// only from the first seat. The host's server drops every one a
+    /// player's game sends, and the host puts its own orders in the ticks
+    /// it steps, so a recording of the session replays them.
+    Host(HostOrder),
+}
+
+/// What the host orders about who plays in the session (`Action::Host`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostOrder {
+    /// `player` sits in `seat` now, named `name` (`PlayerId::NONE`: nobody
+    /// does, the player left). With `own` set the player plays their own
+    /// character from the seat, if the roster has one. Without it their
+    /// character stays where it is, parked after a load, because the
+    /// player chose to play something else (`SimWorld::seat_player`).
+    SeatPlayer {
+        seat: crate::input::Seat,
+        player: crate::snapshot::PlayerId,
+        name: String,
+        own: bool,
+    },
 }
 
 /// A rebuild's second class byte when it has none (`ArenaOrder::Rebuild`).
@@ -660,7 +702,11 @@ const JOIN_TALKS: u8 = 72;
 const SCREEN: u8 = 73;
 const DIALOG_PICK: u8 = 74;
 const CHEAT: u8 = 75;
-// Tags 76..=80 are reserved for pull request 883 (Multi-PC co-op).
+const CREATE_CHARACTER: u8 = 76;
+const CLAIM_PC: u8 = 77;
+const PICK_MULTICLASS: u8 = 78;
+const WARP_TO_LEADER: u8 = 79;
+const HOST: u8 = 80;
 const MOD_ACTION: u8 = 81;
 
 /// A cheat order's optional object: `u32::MAX` for none.
@@ -1148,6 +1194,33 @@ impl Action {
                 out.u8(len as u8);
                 out.bytes(&payload[..len]);
             }
+            Action::CreateCharacter { creation } => {
+                out.u8(CREATE_CHARACTER);
+                creation.encode(out);
+            }
+            Action::ClaimPc { slot } => {
+                out.u8(CLAIM_PC);
+                out.u8(*slot);
+            }
+            Action::PickMulticlass { who, class } => {
+                out.u8(PICK_MULTICLASS);
+                out.u32(who.0);
+                out.u8(*class);
+            }
+            Action::WarpToLeader => out.u8(WARP_TO_LEADER),
+            Action::Host(HostOrder::SeatPlayer {
+                seat,
+                player,
+                name,
+                own,
+            }) => {
+                out.u8(HOST);
+                out.u8(0);
+                out.u8(seat.0);
+                out.u64(player.0);
+                out.string(name);
+                out.u8(u8::from(*own));
+            }
         }
     }
 
@@ -1401,6 +1474,39 @@ impl Action {
                     payload,
                 }
             }
+            CREATE_CHARACTER => Action::CreateCharacter {
+                creation: Box::new(crate::creation::Creation::decode(input)?),
+            },
+            CLAIM_PC => Action::ClaimPc { slot: input.u8()? },
+            PICK_MULTICLASS => Action::PickMulticlass {
+                who: crate::snapshot::SimId(input.u32()?),
+                class: input.u8()?,
+            },
+            WARP_TO_LEADER => Action::WarpToLeader,
+            HOST => match input.u8()? {
+                0 => {
+                    let seat = crate::input::Seat(input.u8()?);
+                    let player = crate::snapshot::PlayerId(input.u64()?);
+                    let at = input.at();
+                    let name = input.string()?;
+                    if seat.0 >= crate::MAX_SEATS || name.len() > crate::snapshot::PLAYER_NAME_BYTES
+                    {
+                        return Err(input.invalid("host order", at));
+                    }
+                    let own = match input.u8()? {
+                        0 => false,
+                        1 => true,
+                        _ => return Err(input.invalid("host order", at)),
+                    };
+                    Action::Host(HostOrder::SeatPlayer {
+                        seat,
+                        player,
+                        name,
+                        own,
+                    })
+                }
+                _ => return Err(input.invalid("host order", at)),
+            },
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -1469,7 +1575,12 @@ impl Action {
             | Action::JoinTalks(_)
             | Action::Screen(_)
             | Action::DialogPick(_)
-            | Action::Mod { .. } => None,
+            | Action::Mod { .. }
+            | Action::CreateCharacter { .. }
+            | Action::ClaimPc { .. }
+            | Action::PickMulticlass { .. }
+            | Action::WarpToLeader
+            | Action::Host(_) => None,
         }
     }
 

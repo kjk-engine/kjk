@@ -232,6 +232,27 @@ fn show(
         };
     }
     ui.vm.bark = shown.map(|(view, _)| view);
+    // A badge over each other player's body: none over this player's own,
+    // which the player knows already.
+    ui.vm.badges = if snapshot.seats() <= 1 {
+        Vec::new()
+    } else if let Some(camera) = camera {
+        (0..snapshot.seats())
+            .filter(|s| *s != seat.0)
+            .filter_map(|s| {
+                let body = snapshot
+                    .body(sim::Seat(s))
+                    .filter(|entity| !snapshot.away(entity))?;
+                let over = over(snapshot, body.id, 0.25, None, &places, camera)?;
+                Some(ui::vm::OverheadBadge {
+                    text: format!("P{}", s + 1).into_bytes(),
+                    over,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 }
 
 /// The bark range's probes (`kjk sim probes --only "bark range"`, issue

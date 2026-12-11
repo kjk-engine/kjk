@@ -795,11 +795,34 @@ pub fn worn_sheet(snapshot: &Snapshot, entity: &EntityState, level: &sim::Level)
 pub fn party_of(snapshot: &Snapshot, seat: Seat) -> Vec<&EntityState> {
     let body = snapshot.body(seat);
     let own = snapshot.own(seat).filter(|own| snapshot.in_party(own));
+    let mut co_pcs: Vec<&EntityState> = snapshot
+        .entities
+        .iter()
+        .filter(|entity| {
+            matches!(entity.kind, Kind::Avatar(_))
+                && !snapshot.away(entity)
+                && snapshot.in_party(entity)
+                && Some(entity.id) != own.map(|o| o.id)
+        })
+        .collect();
+    co_pcs.sort_by_key(|entity| match entity.kind {
+        Kind::Avatar(slot) => slot.0,
+        _ => u8::MAX,
+    });
     let followers = snapshot
         .entities
         .iter()
         .filter(|entity| snapshot.follows(entity, seat));
-    let mut party: Vec<&EntityState> = own.into_iter().chain(followers).collect();
+    let mut party: Vec<&EntityState> = own.into_iter().chain(co_pcs).chain(followers).collect();
+    let mut seen = Vec::with_capacity(party.len());
+    party.retain(|member| {
+        if seen.contains(&member.id) {
+            false
+        } else {
+            seen.push(member.id);
+            true
+        }
+    });
     if let Some(body) = body {
         match party.iter().position(|member| member.id == body.id) {
             Some(at) => party.rotate_left(at),
@@ -3256,9 +3279,9 @@ impl Cast {
 
     /// Each seat's body (the scene composes one per seat, standing at the
     /// stage's spawn, its head and weapons hung under it) shown only while
-    /// `snapshot` has that seat's own character, undisguised: a seat that
-    /// plays a companion, watches or has left draws no figure of its own.
-    /// Seats shown this frame.
+    /// `snapshot` has that slot's character active and undisguised: an `Away`
+    /// seat, a watcher or one that left draws no figure of its own. Returns
+    /// seats shown this frame.
     pub fn show_seats(
         &self,
         snapshot: &Snapshot,
@@ -3271,7 +3294,9 @@ impl Cast {
             else {
                 continue;
             };
-            let has = snapshot.own(seat).filter(|entity| !snapshot.away(entity));
+            let has = snapshot
+                .avatar(seat.0)
+                .filter(|entity| !snapshot.away(entity));
             // A disguised seat is drawn in the disguise's body.
             let own = has.is_some_and(|entity| {
                 !self.disguised(entity.id) && !entity.fighter.is_some_and(|f| f.hidden)
@@ -3280,6 +3305,71 @@ impl Cast {
             show(visibility, *root, own);
         }
         shown
+    }
+
+    /// In a multi-PC session, hides each guest's character that takes no
+    /// part in a staged cutscene (an animated conversation, or one shot
+    /// through a camera model), so the shot shows only those the scene
+    /// names. A guest's character the story hides is out of the area
+    /// already (`PcEntry::hidden`), so only those standing in it are looked
+    /// at. Every guest's character counts, the first one of a game of two
+    /// players too.
+    pub fn hide_cutscene_guests(
+        &self,
+        snapshot: &Snapshot,
+        level: &sim::Level,
+        models: &[Option<(Entity, Vec<Entity>)>],
+        visibility: &mut Query<&mut Visibility>,
+    ) {
+        if !snapshot.multi_pc || snapshot.talk.conversations.is_empty() {
+            return;
+        }
+        let Some(scripts) = level.scripts() else {
+            return;
+        };
+        let mut cutscene = false;
+        let mut participants: Vec<SimId> = Vec::new();
+        for talk in &snapshot.talk.conversations {
+            let Some(dlg) = scripts.dialogue(&talk.dialog) else {
+                continue;
+            };
+            if !dlg.animated_cut && dlg.camera_model.is_empty() {
+                continue;
+            }
+            cutscene = true;
+            let pair = line_pair(snapshot, talk);
+            participants.extend([
+                SimId(talk.pc.0),
+                SimId(talk.initiator.0),
+                pair.speaker,
+                pair.listener,
+                pair.player,
+            ]);
+            participants.extend(talk.joined.iter().map(|id| SimId(id.0)));
+        }
+        if !cutscene {
+            return;
+        }
+        for pc in snapshot.pc_roster.iter().filter(|pc| pc.in_world()) {
+            let Some(entity) = snapshot.avatar(pc.slot).filter(|e| !snapshot.away(e)) else {
+                continue;
+            };
+            if participants.contains(&entity.id) {
+                continue;
+            }
+            if let Some((root, _)) = self
+                .bodies
+                .of(Seat(pc.slot))
+                .and_then(|at| models.get(at)?.as_ref())
+            {
+                show(visibility, *root, false);
+            }
+            if let Some(Some(member)) = self.members.get(&entity.id)
+                && member.own.is_some()
+            {
+                show(visibility, member.body.root, false);
+            }
+        }
     }
 
     /// Whether character `id` is drawn in a disguise's body.

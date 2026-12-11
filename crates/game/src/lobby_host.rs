@@ -14,9 +14,12 @@
 //! **Start** fixes the collision and saber rules the lobby chose (both are
 //! the host's settings), writes the chosen party into the save as party
 //! changes its scripts make as it loads, seeds each seat's companion
-//! (`sim::Save::seat_companions`), and loads the world with three seats on
-//! the session's thread. The lobby's players are kept and welcomed as the
-//! world begins (`net::session::Server::begin`).
+//! (`sim::Save::seat_companions`), and loads the world with the lobby's
+//! four seats on the session's thread. The players' own characters the
+//! lobby chose go to the world as a plan (`pc_plan`, `co_pcs::Plan`). The
+//! lobby's players are kept and welcomed as the world begins
+//! (`net::session::Server::begin`). Start asks the lobby again whether it
+//! may start (`session::lobby::Lobby::not_ready`) and says why not.
 //!
 //! The command line's hosts (`kjk host`, `cargo xtask duo`, the chain) go
 //! straight into the game, as before: `HostSpec::lobby` is `None` for them.
@@ -52,6 +55,8 @@ pub struct Chosen {
     pub companions: Vec<Companion>,
     /// The companions in the save's party now.
     pub current: Vec<u8>,
+    /// Existing saved Guest Co-PCs (`slot > 0`) from `save.snapshot.pc_roster`.
+    pub pcs: Vec<session::lobby::LobbyPc>,
 }
 
 /// The host's lobby: its state, the save, and the network open for it.
@@ -67,8 +72,12 @@ pub struct LobbyHost {
     sent: Option<Lobby>,
     /// A save being read after Change Save.
     changing: Option<Mutex<Receiver<Result<Chosen, String>>>>,
-    /// Why the last save chosen was refused, for the feedback line.
+    /// Why the last save chosen was refused, or why Start was, for the
+    /// feedback line.
     notice: Option<String>,
+    /// The saved characters the host retired in this lobby, by slot: the
+    /// world retires them once it is made (`co_pcs::Plan::retired`).
+    retired: Vec<u8>,
 }
 
 /// The game a save is of: its meta's word, else the game of the module it
@@ -131,6 +140,7 @@ pub fn choose(
     let save = read.as_ref().map(|(save, _)| save);
     let (summary, companions, current) =
         summarize(save, meta, character.as_ref(), game, assets.as_mut());
+    let pcs = save.map_or_else(Vec::new, |save| describe_pcs(save, assets.as_mut()));
     Ok(Chosen {
         id,
         save: read.map(|(save, _)| save),
@@ -139,6 +149,7 @@ pub fn choose(
         summary,
         companions,
         current,
+        pcs,
     })
 }
 
@@ -275,6 +286,105 @@ fn main_character(
     }
 }
 
+/// Converts a UI `CharacterDesc` into a serializable `LobbyCharacter` using
+/// loaded `assets` for class display text.
+pub fn lobby_character(
+    desc: &CharacterDesc,
+    assets: Option<&mut ui::assets::GuiAssets>,
+) -> session::lobby::LobbyCharacter {
+    let class_name = assets
+        .and_then(|a| a.cell_text("classes", usize::from(desc.class), "name"))
+        .unwrap_or_else(Vec::new);
+    session::lobby::LobbyCharacter {
+        class: desc.class,
+        female: desc.female,
+        portrait: desc.portrait.clone(),
+        abilities: desc.abilities,
+        skills: desc.skills,
+        name: desc.name.clone(),
+        feats: desc.feats.clone(),
+        class_name,
+    }
+}
+
+/// Converts a `LobbyCharacter` back into a UI/creation `CharacterDesc`.
+pub fn character_desc(ch: &session::lobby::LobbyCharacter) -> CharacterDesc {
+    CharacterDesc {
+        class: ch.class,
+        female: ch.female,
+        portrait: ch.portrait.clone(),
+        abilities: ch.abilities,
+        skills: ch.skills,
+        name: ch.name.clone(),
+        feats: ch.feats.clone(),
+    }
+}
+
+/// The guests' characters of `save` described for the lobby screen: each
+/// roster entry, and each body of a guest seat (slot 1 to 3) that the
+/// roster does not list, which a save of a session where every guest
+/// played a body of their own has (`Guests::Avatars`). The world makes
+/// such a body a parked character of no player when the session turns
+/// into a multi-PC one (`SimWorld::set_multi_pc`), so a guest may claim it.
+fn describe_pcs(
+    save: &sim::Save,
+    mut assets: Option<&mut ui::assets::GuiAssets>,
+) -> Vec<session::lobby::LobbyPc> {
+    let snapshot = &save.snapshot;
+    let bodies = (snapshot.entities.iter()).filter_map(|entity| match entity.kind {
+        sim::Kind::Avatar(slot) if (1..=session::lobby::MOST_GUEST_PCS as u8).contains(&slot.0) => {
+            Some(slot.0)
+        }
+        _ => None,
+    });
+    let mut slots: Vec<u8> = (snapshot.pc_roster.iter())
+        .map(|entry| entry.slot)
+        .filter(|slot| *slot > 0)
+        .chain(bodies)
+        .collect();
+    slots.sort_unstable();
+    slots.dedup();
+    slots
+        .into_iter()
+        .map(|slot| {
+            let entry = snapshot.pc_entry(slot);
+            let persona = sim::persona::of(&snapshot.personas, sim::Seat(slot));
+            let body = snapshot.avatar(slot);
+            let career = body.and_then(|b| save.script.careers.get(&b.id.0));
+            let (class_row, level) = career.map_or((None, 1), |c| of_career(c));
+            let level = body
+                .and_then(|b| b.sheet.as_ref())
+                .map(|s| s.level)
+                .filter(|&l| l > 0)
+                .unwrap_or(level.max(1));
+            let owner = entry.map_or_else(String::new, |entry| entry.name.clone());
+            let name = persona
+                .map(|p| fmt_odyssey::code_page_bytes(&p.name))
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| fmt_odyssey::code_page_bytes(&owner));
+            let class = assets
+                .as_deref_mut()
+                .zip(class_row)
+                .and_then(|(a, row)| a.cell_text("classes", usize::from(row), "name"))
+                .unwrap_or_else(Vec::new);
+            let portrait = assets
+                .as_deref_mut()
+                .zip(persona)
+                .and_then(|(a, p)| a.portrait(usize::from(p.portrait), 0))
+                .unwrap_or_else(String::new);
+            session::lobby::LobbyPc {
+                slot,
+                name,
+                class,
+                level,
+                portrait,
+                owner,
+                player: entry.map_or(sim::PlayerId::NONE, |entry| entry.player),
+            }
+        })
+        .collect()
+}
+
 /// The recruited companions of `save` as the lobby shows them, each with
 /// its answer from the shared choice rule (`party_choice::choices`), and the
 /// companions in its party now. The area forbids a party change when the
@@ -396,7 +506,13 @@ pub fn open_with_profile(
     let address = std::net::SocketAddr::new(std::net::Ipv6Addr::UNSPECIFIED.into(), port);
     let socket = crate::listen_socket(address, true)?;
     let socket = net::netem::Netem::new(socket, crate::netem_conditions(None)?);
-    let net = OpenNet::open_with_policy(socket, SLOTS as u8, credentials, None, allow_client_mods)?;
+    let net = OpenNet::open_with_policy(
+        socket,
+        session::lobby::LOBBY_SEATS,
+        credentials,
+        None,
+        allow_client_mods,
+    )?;
     let steam = net.steam();
     let port = net.address().map_or(port, |address| address.port());
     let address =
@@ -420,6 +536,7 @@ pub fn open_with_profile(
         sent: None,
         changing: None,
         notice: None,
+        retired: Vec::new(),
     })
 }
 
@@ -435,12 +552,27 @@ pub fn lobby_of(chosen: &Chosen) -> Lobby {
     let mut lobby = Lobby::new(host_name(), saber_rules, settings.collision());
     lobby.show_replies = settings.on(ui::screens::options::SHOW_REPLIES);
     lobby.cheats = crate::console_view::coop_rule(Some(&settings));
+    take_save(&mut lobby, chosen);
+    lobby
+}
+
+/// `lobby` on the save `chosen`: its players' own characters first, so
+/// each guest's default is the one rule's (`Lobby::reset`), then the save,
+/// then the main character a new game was made with. The lobby is one of
+/// the players' own characters by the save's own flag, and always for a
+/// new game.
+fn take_save(lobby: &mut Lobby, chosen: &Chosen) {
+    let new_game = chosen.save.is_none();
+    let party_pcs = (chosen.save.as_ref()).is_none_or(|save| save.snapshot.multi_pc);
+    lobby.set_multi_pc(party_pcs, new_game, chosen.pcs.clone());
     lobby.reset(
         chosen.summary.clone(),
         chosen.companions.clone(),
         &chosen.current,
     );
-    lobby
+    if let Some(desc) = &chosen.character {
+        lobby.submit_character(0, lobby_character(desc, None));
+    }
 }
 
 impl LobbyHost {
@@ -470,11 +602,8 @@ impl LobbyHost {
         match read {
             Some(Ok(Ok(chosen))) => {
                 self.changing = None;
-                self.lobby.reset(
-                    chosen.summary.clone(),
-                    chosen.companions.clone(),
-                    &chosen.current,
-                );
+                self.retired.clear();
+                take_save(&mut self.lobby, &chosen);
                 self.chosen = chosen;
             }
             Some(Ok(Err(why))) => {
@@ -491,11 +620,12 @@ impl LobbyHost {
     fn take_event(&mut self, event: net::session::ServerEvent) {
         use net::session::ServerEvent as Event;
         match event {
-            Event::LobbyJoined { slot, name } => {
+            Event::LobbyJoined { slot, name, player } => {
                 let mods = self.net.as_ref().map_or_else(Vec::new, |net| {
                     net.with_server(|server| server.slot_client_mods(slot))
                 });
-                self.lobby.join_at_with_mods(slot, name.clone(), mods);
+                self.lobby
+                    .join_at_with_mods(slot, name.clone(), sim::PlayerId(player), mods);
                 let playing = self.lobby.playing(slot);
                 info!(target: "lobby", slot, name, ?playing, "a player joined the lobby");
             }
@@ -511,6 +641,11 @@ impl LobbyHost {
                 info!(target: "lobby", slot, ?pick, swap, made, seats = ?self.lobby.seats(), "a player chose");
             }
             Event::LobbyReady { slot, on } => self.lobby.ready(slot, on),
+            Event::LobbySubmitCharacter { slot, character } => {
+                let is_new = self.lobby.submit_character(slot, *character);
+                info!(target: "lobby", slot, is_new, "a player submitted a custom character");
+            }
+            Event::LobbyCreating { slot, on } => self.lobby.set_creating(slot, on),
             Event::Refused { peer, refusal } => {
                 info!(target: "lobby", ?peer, %refusal, "a player was refused");
             }
@@ -555,11 +690,7 @@ impl LobbyHost {
 /// none, the host too). A lobby whose story's character nobody plays gives
 /// it to the host first, so the game never starts without it.
 pub fn started(save: &sim::Save, lobby: &Lobby) -> Result<sim::Save, String> {
-    let mut lobby = lobby.clone();
-    if lobby.keep_one_hero() {
-        warn!(target: "lobby", "nobody played the story's character at the start: the host plays it");
-    }
-    let lobby = &lobby;
+    let lobby = &settled(lobby);
     let mut save = save.clone();
     // A companion leading the party plays the story's character from its
     // place in the party, which the lobby does not list: it stays.
@@ -585,17 +716,67 @@ pub fn started(save: &sim::Save, lobby: &Lobby) -> Result<sim::Save, String> {
         })
         .collect();
     save.seat_companions(&seats);
-    save.plan_for(u8::try_from(1 + seats.len()).unwrap_or(u8::MAX));
+    let active_custom_pcs = lobby
+        .seats()
+        .iter()
+        .filter(|(_, _, playing)| matches!(playing, Playing::CustomPc(_) | Playing::NewPc))
+        .count();
+    save.plan_for(u8::try_from(1 + seats.len() + active_custom_pcs).unwrap_or(u8::MAX));
     Ok(save)
+}
+
+/// `lobby` as it starts: exactly one player plays the story's character
+/// (`Lobby::keep_one_hero`, the host when nobody does). Everything the
+/// start reads of the lobby reads it settled, so no two players sit in the
+/// first seat.
+fn settled(lobby: &Lobby) -> Lobby {
+    let mut lobby = lobby.clone();
+    if lobby.keep_one_hero() {
+        warn!(target: "lobby", "nobody played the story's character at the start: the host plays it");
+    }
+    lobby
+}
+
+/// What `lobby` chose about the players' own characters, as the world is
+/// to be given it once made (`co_pcs::Plan`): every guest in their seat by
+/// their lasting id, the characters guests made and took, and the saved
+/// characters the host retired (`retired`). A guest who plays a companion
+/// or flies a droid is seated too, so a character of theirs the save has
+/// stays theirs. The first seat is the protagonist's alone: no guest's
+/// character goes there.
+pub fn pc_plan(lobby: &Lobby, retired: &[u8]) -> crate::co_pcs::Plan {
+    let lobby = settled(lobby);
+    let mut plan = crate::co_pcs::Plan {
+        multi_pc: lobby.multi_pc(),
+        retired: retired.to_vec(),
+        ..crate::co_pcs::Plan::default()
+    };
+    for (slot, seat, playing) in lobby.seats() {
+        let Some(place) = lobby.slots[slot].as_ref().filter(|_| seat != 0) else {
+            continue;
+        };
+        let seat = sim::Seat(seat);
+        if !place.player.is_none() {
+            plan.players.push(crate::co_pcs::Seated {
+                seat,
+                player: place.player,
+                name: place.name.clone(),
+            });
+        }
+        match (playing, &place.character) {
+            (Playing::NewPc, Some(made)) => plan.made.push((seat, character_desc(made))),
+            (Playing::CustomPc(pc_slot), _) => plan.claimed.push((seat, pc_slot)),
+            _ => {}
+        }
+    }
+    plan
 }
 
 /// Each occupied slot's simulation seat when `lobby` starts, as the
 /// session's server seats its players (`solo::OpenNet::seat_slots`): the
 /// story's character's player first (the host, when nobody plays it).
 fn seat_slots(lobby: &Lobby) -> Vec<(usize, sim::Seat)> {
-    let mut lobby = lobby.clone();
-    lobby.keep_one_hero();
-    (lobby.seats().into_iter())
+    (settled(lobby).seats().into_iter())
         .map(|(slot, seat, _)| (slot, sim::Seat(seat)))
         .collect()
 }
@@ -650,21 +831,29 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
     });
     let slots = std::array::from_fn(|slot| {
         let place = lobby.slots[slot].as_ref()?;
-        let state = match (slot, place.ready, place.delay_ms) {
+        let state = match (slot, place.creating, place.ready, place.delay_ms) {
+            (_, true, ..) => LobbySlotState::Creating,
             (0, ..) => LobbySlotState::Host,
-            (_, true, _) => LobbySlotState::Ready,
-            (_, false, 0) => LobbySlotState::Connecting,
+            (_, false, true, _) => LobbySlotState::Ready,
+            (_, false, false, 0) => LobbySlotState::Connecting,
             _ => LobbySlotState::Choosing,
         };
         let (character, class_level, portrait, droid) = match place.playing {
-            Playing::Hero => (
-                summary.map_or_else(Vec::new, |summary| summary.hero.clone()),
-                summary.map_or_else(Vec::new, |summary| {
-                    self::class_level(&summary.hero_class, summary.hero_level)
-                }),
-                summary.map(|summary| summary.hero_portrait.clone()),
-                false,
-            ),
+            Playing::Hero => match (&place.character, summary) {
+                (Some(ch), _) if lobby.is_new_game => (
+                    fmt_odyssey::code_page_bytes(&ch.name),
+                    self::class_level(&ch.class_name, 1),
+                    Some(ch.portrait.clone()),
+                    false,
+                ),
+                (_, Some(summary)) => (
+                    summary.hero.clone(),
+                    self::class_level(&summary.hero_class, summary.hero_level),
+                    Some(summary.hero_portrait.clone()),
+                    false,
+                ),
+                _ => (Vec::new(), Vec::new(), None, false),
+            },
             Playing::Companion(npc) => match companion(npc) {
                 Some(companion) => (
                     companion.name.clone(),
@@ -680,6 +869,29 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
                 None,
                 true,
             ),
+            Playing::CustomPc(pc_slot) => match lobby.pcs.iter().find(|pc| pc.slot == pc_slot) {
+                Some(pc) => (
+                    pc.name.clone(),
+                    self::class_level(&pc.class, pc.level),
+                    (!pc.portrait.is_empty()).then(|| pc.portrait.clone()),
+                    false,
+                ),
+                None => (Vec::new(), Vec::new(), None, false),
+            },
+            Playing::NewPc => match &place.character {
+                Some(ch) => (
+                    fmt_odyssey::code_page_bytes(&ch.name),
+                    self::class_level(&ch.class_name, 1),
+                    (!ch.portrait.is_empty()).then(|| ch.portrait.clone()),
+                    false,
+                ),
+                None => (
+                    ui::strings::bytes(ui::strings::LOBBY_NEEDS_CHAR),
+                    Vec::new(),
+                    None,
+                    false,
+                ),
+            },
         };
         Some(LobbySlotView {
             player: place.name.clone(),
@@ -691,6 +903,38 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
             delay_ms: (slot > 0).then_some(place.delay_ms),
         })
     });
+    // The lasting id of the player in `slot`, if anyone sits there.
+    let player_in = |slot: usize| lobby.slots[slot].as_ref().map(|place| place.player);
+    let own_player = player_in(own_slot).filter(|player| !player.is_none());
+    let pcs = (lobby.pcs.iter())
+        .map(|pc| {
+            let played = (0..SLOTS).find_map(|slot| {
+                let place = lobby.slots[slot].as_ref()?;
+                (place.playing == Playing::CustomPc(pc.slot)).then(|| (slot, place.name.clone()))
+            });
+            let state = match played {
+                Some((slot, player)) => LobbyCompanionState::Played { slot, player },
+                None => LobbyCompanionState::Free,
+            };
+            let own = own_player == Some(pc.player);
+            ui::vm::LobbyPcView {
+                slot: pc.slot,
+                name: pc.name.clone(),
+                portrait: (!pc.portrait.is_empty()).then(|| pc.portrait.clone()),
+                state,
+                owner: pc.owner.clone(),
+                own,
+                owner_here: !own
+                    && !pc.player.is_none()
+                    && (0..SLOTS).any(|slot| player_in(slot) == Some(pc.player)),
+            }
+        })
+        .collect();
+    let own_has_character = lobby
+        .slots
+        .get(own_slot)
+        .and_then(Option::as_ref)
+        .is_some_and(|slot| slot.character.is_some());
     let save = summary.map(|summary| LobbySaveView {
         name: summary.save.clone(),
         area: summary.area.clone(),
@@ -717,6 +961,12 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
         cheats: crate::console_view::rule_key(lobby.cheats).to_string(),
         hero,
         companions,
+        pcs,
+        is_new_game: lobby.is_new_game,
+        can_start: lobby.can_start(),
+        own_has_character,
+        no_room: !lobby.room_for_new(own_slot),
+        multi_pc: lobby.multi_pc(),
         slots,
         address: String::new(),
         steam: false,
@@ -729,6 +979,13 @@ fn apply(host: &mut LobbyHost, intent: &LobbyIntent, intents: &mut Vec<Intent>) 
     match intent {
         LobbyIntent::Fill(npc) => {
             host.lobby.fill(*npc);
+        }
+        LobbyIntent::Retire(pc_slot) => {
+            let retired = host.lobby.retire(*pc_slot);
+            if retired {
+                host.retired.push(*pc_slot);
+            }
+            info!(target: "lobby", pc_slot, retired, "the host retired a saved character");
         }
         LobbyIntent::SaberRules(rules) => {
             host.lobby.saber_rules = rules.clone();
@@ -769,6 +1026,9 @@ fn apply(host: &mut LobbyHost, intent: &LobbyIntent, intents: &mut Vec<Intent>) 
             info!(target: "lobby", ?pick, swap, made, seats = ?host.lobby.seats(), "the host chose");
         }
         LobbyIntent::Ready(_)
+        | LobbyIntent::CreateCharacter
+        | LobbyIntent::SubmitCharacter(_)
+        | LobbyIntent::Creating(_)
         | LobbyIntent::ChangeSave
         | LobbyIntent::Start
         | LobbyIntent::Leave => {}
@@ -794,6 +1054,29 @@ pub(crate) fn frame(world: &mut World) {
                 let mut ui = world.resource_mut::<Ui>();
                 let ui = &mut *ui;
                 ui.stack.open("host", &ui.vm);
+            }
+            Intent::Lobby(LobbyIntent::CreateCharacter) => {
+                host.lobby.set_creating(0, true);
+                let mut ui = world.resource_mut::<Ui>();
+                crate::runtime::set_campaign(&mut ui, host.chosen.game);
+                let ui = &mut *ui;
+                ui.stack.open("chargen:lobby", &ui.vm);
+            }
+            Intent::Lobby(LobbyIntent::SubmitCharacter(desc)) => {
+                let mut ui = world.resource_mut::<Ui>();
+                let ch = lobby_character(&desc, ui.assets.as_mut());
+                if host.lobby.is_new_game {
+                    if let Some(summary) = host.lobby.summary.as_mut() {
+                        summary.hero = fmt_odyssey::code_page_bytes(&ch.name);
+                        summary.hero_class = ch.class_name.clone();
+                        summary.hero_portrait = ch.portrait.clone();
+                    }
+                    host.chosen.character = Some(desc);
+                }
+                host.lobby.submit_character(0, ch);
+            }
+            Intent::Lobby(LobbyIntent::Creating(on)) => {
+                host.lobby.set_creating(0, on);
             }
             Intent::Lobby(intent) => apply(&mut host, &intent, &mut rest),
             Intent::Session(SessionIntent::Host {
@@ -869,8 +1152,19 @@ fn leave(world: &mut World, mut host: LobbyHost) {
 }
 
 /// Start: the guests are told, the lobby's settings are fixed, and the
-/// world loads with three seats on the session's thread.
+/// world loads with the lobby's four seats on the session's thread. The
+/// host asks the lobby again whether it may start (`Lobby::not_ready`),
+/// whatever its screen showed: a lobby that may not stays open and says
+/// why.
 fn start(world: &mut World, mut host: LobbyHost) {
+    if let Some(why) = host.lobby.not_ready() {
+        info!(target: "lobby", %why, "Start refused");
+        let mut ui = world.resource_mut::<Ui>();
+        ui.vm.lobby = Some(host.view());
+        ui.vm.feedback.push(why.to_string());
+        world.insert_resource(host);
+        return;
+    }
     let Some(mut net) = host.net.take() else {
         return;
     };
@@ -886,6 +1180,7 @@ fn start(world: &mut World, mut host: LobbyHost) {
     };
     info!(target: "lobby", party = ?host.lobby.party(), seats = ?host.lobby.seats(), "the host started the game");
     let chosen = &host.chosen;
+    let pcs = pc_plan(&host.lobby, &host.retired);
     let image = Some(format!(
         "load_{}",
         (save.as_ref().and_then(|save| save.snapshot.place.as_ref())).map_or_else(
@@ -901,6 +1196,7 @@ fn start(world: &mut World, mut host: LobbyHost) {
     let job = crate::session_flow::host_from_lobby(
         save,
         chosen.character.clone(),
+        pcs,
         chosen.game,
         host.port,
         net,
@@ -1033,9 +1329,58 @@ mod probes {
             summarize(Some(&save), None, Some(&character), Install::Kotor1, None);
         let mut lobby = Lobby::new("host".into(), "ja".into(), Collision::Limited);
         lobby.reset(summary, companions, &current);
-        lobby.join("Mia".into());
-        lobby.join("Kalle".into());
+        join_two(&mut lobby);
         lobby
+    }
+
+    /// Mia and Kalle join `lobby` in turn.
+    fn join_two(lobby: &mut Lobby) {
+        for (guest, name) in ["Mia", "Kalle"].into_iter().enumerate() {
+            lobby.join(name.into(), session::lobby::probes::player(guest));
+        }
+    }
+
+    /// The plans Start makes (`pc_plan`): two guests of one name, each with
+    /// a character they made, are two players; a broken lobby whose guest
+    /// also plays the main character still seats nobody's own character in
+    /// the first seat.
+    fn plans() -> sim::probe::Checks {
+        use session::lobby::probes::{made, own_lobby};
+        let (a, b) = (sim::PlayerId(7), sim::PlayerId(8));
+        let mut twins = own_lobby(&[], &[("Mia", a), ("Mia", b)]);
+        twins.set_multi_pc(true, true, Vec::new());
+        let made_both = twins.submit_character(1, made()) && twins.submit_character(2, made());
+        let plan = pc_plan(&twins, &[]);
+        let ids: Vec<(u8, u64)> = (plan.players.iter())
+            .map(|sat| (sat.seat.0, sat.player.0))
+            .collect();
+        let made_seats: Vec<u8> = plan.made.iter().map(|(seat, _)| seat.0).collect();
+        let mut broken = own_lobby(&[(1, a)], &[("Mia", a), ("Kim", b)]);
+        if let Some(place) = broken.slots[2].as_mut() {
+            place.playing = Playing::Hero;
+        }
+        let first = pc_plan(&broken, &[9]);
+        let at_first = (first.claimed.iter().map(|(seat, _)| *seat))
+            .chain(first.players.iter().map(|sat| sat.seat))
+            .any(|seat| seat == sim::Seat(0));
+        vec![
+            (
+                "lobby_plan_two_players_of_one_name",
+                sim::probe::check(
+                    made_both && plan.multi_pc && ids == [(1, 7), (2, 8)] && made_seats == [1, 2],
+                    format!(
+                        "made {made_both}, players {ids:?}, characters made in seats {made_seats:?}"
+                    ),
+                ),
+            ),
+            (
+                "lobby_plan_never_puts_a_guest_first",
+                sim::probe::check(
+                    !at_first && first.claimed == [(sim::Seat(1), 1)] && first.retired == [9],
+                    format!("{first:?}"),
+                ),
+            ),
+        ]
     }
 
     /// The party changes `save` has queued, each as its last routine and
@@ -1177,8 +1522,7 @@ mod probes {
         let described = summarize(Some(&one), None, Some(&character()), Install::Kotor1, None);
         let mut droid = Lobby::new("host".into(), "ja".into(), Collision::Limited);
         droid.reset(described.0, described.1, &described.2);
-        droid.join("Mia".into());
-        droid.join("Kalle".into());
+        join_two(&mut droid);
         droid.choose(2, Pick::Hero, true);
         let planned = started(&one, &droid).map(|after| {
             let players = after.snapshot.place.as_ref().map(|place| place.players);
@@ -1260,6 +1604,7 @@ mod probes {
             });
             checks.push((name, result));
         }
+        checks.extend(plans());
         checks
     }
 }

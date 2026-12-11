@@ -8,6 +8,12 @@
 //! OK and Cancel), and OK ends the game for the main menu (`ReallyQuit`).
 //! A second button under it quits to the desktop, asking the same (issue
 //! 48; the games leave that to the main menu's Exit).
+//!
+//! A guest of a multi-PC session has two more buttons under those: Your
+//! Character opens their choice of what to play (`own_character`), and Go
+//! to the Leader sends their character to stand beside the party's leader
+//! (`GameAction::WarpToLeader`, which the host refuses in combat, for a
+//! character who is down, and during a conversation).
 
 use fmt_odyssey::gui::{Control, Gui};
 
@@ -25,6 +31,9 @@ use crate::vm::{BreakButton, ViewModel};
 const DESKTOP: &str = "BTN_QUITDESKTOP";
 /// The button to the Interface page, made from `BTN_SOUND` (`shape`).
 const INTERFACE: &str = crate::screens::options::INTERFACE_BUTTON;
+/// A multi-PC guest's buttons, made below `DESKTOP` in turn (`shape`).
+const OWN: &str = "BTN_OWNCHARACTER";
+const WARP: &str = "BTN_WARPTOLEADER";
 /// The box that asks before quitting, and what it quits to.
 const ASK: &str = "quit_confirm";
 const TO_MENU: &str = "menu";
@@ -53,6 +62,9 @@ impl Page for OptionsInGame {
             "BTN_QUIT" => text(strings::QUIT_TO_MENU),
             DESKTOP => text(strings::QUIT_TO_DESKTOP),
             INTERFACE => text(strings::INTERFACE),
+            OWN | WARP if vm.own_character.is_none() => crate::screens::tab::hidden(),
+            OWN => text(strings::OWN_CHARACTER),
+            WARP => text(strings::WARP_TO_LEADER),
             _ => ControlState::default(),
         }
     }
@@ -71,6 +83,12 @@ impl Page for OptionsInGame {
             DESKTOP => out.push(Intent::OpenFor(ASK, TO_DESKTOP.into())),
             "BTN_SAVEGAME" => out.push(Intent::Open("save")),
             "BTN_LOADGAME" => out.push(Intent::Open("load")),
+            OWN if vm.own_character.is_some() => {
+                out.push(Intent::Open(crate::screens::own_character::NAME));
+            }
+            WARP if vm.own_character.is_some() => {
+                out.extend([Intent::Game(GameAction::WarpToLeader), Intent::CloseAll]);
+            }
             "BTN_GAMEPLAY" => out.push(Intent::Open("options_gameplay")),
             "BTN_FEEDBACK" => out.push(Intent::Open("options_feedback")),
             "BTN_GRAPHICS" => out.push(Intent::Open("options_graphics")),
@@ -84,9 +102,10 @@ impl Page for OptionsInGame {
         Some("BTN_GAMEPLAY")
     }
 
-    /// `BTN_QUIT`'s copy one button's pitch below it (`copy_below`), and
-    /// the Interface page's button under Sound, as on the main options
-    /// page. The two quit buttons move down a pitch to make room for it.
+    /// `BTN_QUIT`'s copy one button's pitch below it (`copy_below`), the
+    /// Interface page's button under Sound, as on the main options page (the
+    /// two quit buttons move down a pitch to make room for it), and the
+    /// guest's two buttons below `DESKTOP`.
     fn shape(&self, gui: &mut Gui) {
         crate::screens::copy_below(gui, "BTN_QUIT", DESKTOP);
         let (Some(sound), Some(graphics)) = (gui.find("BTN_SOUND"), gui.find("BTN_GRAPHICS"))
@@ -104,6 +123,8 @@ impl Page for OptionsInGame {
             }
         }
         crate::screens::copy_below(gui, "BTN_SOUND", INTERFACE);
+        crate::screens::copy_below(gui, DESKTOP, OWN);
+        crate::screens::copy_below(gui, OWN, WARP);
     }
 }
 

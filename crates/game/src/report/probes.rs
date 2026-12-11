@@ -208,10 +208,19 @@ fn no_identity() -> Result<String, String> {
     check(found.is_empty(), format!("found {found:?}"))
 }
 
+/// A report's settings keep neither the host id nor the secret player id.
 fn drop_host_id() -> Result<String, String> {
-    let kept = settings_text(r#"{"host.id":"0011223344556677","sound.music":"0.5"}"#);
+    let kept = settings_text(
+        r#"{"host.id":"0011223344556677","player.id":"8899aabbccddeeff","sound.music":"0.5"}"#,
+    );
+    let gone = [
+        "host.id",
+        "0011223344556677",
+        "player.id",
+        "8899aabbccddeeff",
+    ];
     check(
-        !kept.contains("host.id") && kept.contains("sound.music"),
+        gone.iter().all(|text| !kept.contains(text)) && kept.contains("sound.music"),
         kept,
     )
 }

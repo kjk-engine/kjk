@@ -1,6 +1,7 @@
 //! The crate's probes (`kjk sim probes`).
 
 use super::*;
+use crate::story::StoryCharacter;
 use sim::probe::check;
 
 /// A refusal case: its name, the refusal expected, the change made.
@@ -235,7 +236,9 @@ pub fn refusal_probes() -> Vec<(&'static str, Result<String, String>)> {
 /// - a story without hints starts each at its first row;
 /// - a new game starts every hint at its first row with no module visited;
 /// - the hint rows go down their columns and start over at a blank cell,
-///   and KOTOR 2's planets keep their own rows.
+///   and KOTOR 2's planets keep their own rows;
+/// - a story of a multi-PC save restored for a player alone holds one seat
+///   and parks the guests' characters.
 pub fn story_probes() -> sim::probe::Checks {
     let (level, save) = sim::fixtures::kitchen_sink();
     let story = Story::of(&save, &level);
@@ -251,6 +254,8 @@ pub fn story_probes() -> sim::probe::Checks {
         ("story_missing_is_none", missing_is_none(&root)),
         ("formats_without_story_read", old_formats()),
         ("story_restores_sink", restores_sink(&level, &save)),
+        ("story_restores_guest_parked", restores_guest_parked()),
+        ("story_guests_checked", story_guests_checked()),
         (
             "story_restores_roster_module",
             restores_roster_module(&level, &save),
@@ -637,6 +642,155 @@ fn round_trip(
             "differ {differ:?}, place {off:.2} m off, lost {said:?}, unsaid {unsaid:?}, excluded {named:?}"
         ),
     )
+}
+
+/// The story of a multi-PC save on the proving ground: a guest's character
+/// in slot 1, played from seat 2, of player 21, its second class still to
+/// pick.
+fn guest_story() -> Result<(Story, sim::Level), String> {
+    let level = sim::determinism::proving_ground();
+    let config = sim::WorldConfig {
+        seats: 4,
+        guests: sim::Guests::PartyPcs,
+        ..sim::WorldConfig::one_seat()
+    };
+    let mut world = sim::SimWorld::new(config, level.clone()).map_err(|why| why.to_string())?;
+    let mut snapshot = world.snapshot();
+    let mut guest = snapshot.avatar(0).cloned().ok_or("no protagonist")?;
+    guest.id = snapshot.take_id();
+    guest.kind = sim::Kind::Avatar(sim::Seat(1));
+    snapshot.entities.push(guest);
+    snapshot.pc_roster.push(sim::PcEntry {
+        slot: 1,
+        player: sim::PlayerId(21),
+        name: "guest".into(),
+        seat: Some(sim::Seat(2)),
+        doing: sim::PcDoing::Played,
+        hidden: false,
+        pending_tier: 1,
+    });
+    let save = sim::Save {
+        hz: sim::TICK_HZ,
+        level: level.id(),
+        snapshot,
+        script: world.script_state().clone(),
+        stances: world.stance_ids(),
+        power_labels: Vec::new(),
+        feat_labels: Vec::new(),
+        mods: Vec::new(),
+    };
+    Ok((Story::of(&save, &level), level))
+}
+
+/// A story of a multi-PC save restored for a player alone: the guest's
+/// character holds no seat (`Story::seats`), so the world holds one, and it
+/// comes back parked, bound to no seat, still its player's, its second
+/// class still to pick.
+fn restores_guest_parked() -> Result<String, String> {
+    let (story, level) = guest_story()?;
+    let seats = story.seats();
+    let (mut restored, _) = story.restore(&level, 1, &|_| None)?;
+    let after = restored.snapshot();
+    let entry = after.pc_entry(1).cloned();
+    let parked = entry.as_ref().is_some_and(|entry| {
+        entry.doing == sim::PcDoing::Parked
+            && entry.seat.is_none()
+            && entry.player == sim::PlayerId(21)
+            && entry.pending_tier == 1
+    });
+    let away = after.avatar(1).is_some_and(|body| after.away(body));
+    check(
+        seats == 1 && after.seats_held == 1 && after.multi_pc && parked && away,
+        format!(
+            "story seats {seats}, held {}, multi-PC {}, entry {entry:?}, out of the area {away}",
+            after.seats_held, after.multi_pc
+        ),
+    )
+}
+
+/// A story's guests' characters and its multi-PC flag as a restore reads
+/// them. A guest's character outside slots 1 to 3, two in one slot, and
+/// two of one player are refused with an error. The flag is the story's
+/// own: a multi-PC story whose only guest's character is gone stays
+/// multi-PC, and a story of companions alone does not become one. A story
+/// written before the flag and `co_pc` were kept, whose guest's character
+/// has an owner's name, is read as multi-PC with that character parked.
+fn story_guests_checked() -> Result<String, String> {
+    let (story, level) = guest_story()?;
+    let guest = |story: &Story| {
+        (story.party.iter())
+            .position(StoryCharacter::is_co_pc)
+            .ok_or("no guest's character in the story")
+    };
+    type Spoil = fn(&mut Story, usize);
+    let refused: [(&str, Spoil); 4] = [
+        ("slot 0", |story, at| story.party[at].seat = Some(0)),
+        ("slot 4", |story, at| story.party[at].seat = Some(4)),
+        ("two in one slot", |story, at| {
+            let twin = story.party[at].clone();
+            story.party.push(StoryCharacter { player: 22, ..twin });
+        }),
+        ("two of one player", |story, at| {
+            let twin = story.party[at].clone();
+            story.party.push(StoryCharacter {
+                seat: Some(2),
+                ..twin
+            });
+        }),
+    ];
+    let mut lines = Vec::new();
+    let mut ok = true;
+    for (name, spoil) in refused {
+        let mut bad = story.clone();
+        spoil(&mut bad, guest(&story)?);
+        let error = bad.restore(&level, 1, &|_| None).err();
+        ok &= error.is_some();
+        lines.push(format!("{name}: refused {error:?}"));
+    }
+    type Flagged = (&'static str, fn(&mut Story, usize), bool);
+    let flags: [Flagged; 3] = [
+        (
+            "its guest gone",
+            |story, at| {
+                story.party.remove(at);
+            },
+            true,
+        ),
+        (
+            "of companions alone",
+            |story, at| {
+                story.party.remove(at);
+                story.multi_pc = Some(false);
+            },
+            false,
+        ),
+        (
+            "written before the flag",
+            |story, at| {
+                let character = &mut story.party[at];
+                character.co_pc = false;
+                character.owner = std::mem::take(&mut character.player_name);
+                character.player = 0;
+                story.multi_pc = None;
+            },
+            true,
+        ),
+    ];
+    for (name, change, want) in flags {
+        let mut changed = story.clone();
+        change(&mut changed, guest(&story)?);
+        let (mut restored, _) = changed.restore(&level, 1, &|_| None)?;
+        let after = restored.snapshot();
+        let fine = after.multi_pc == want
+            && (!want
+                || after
+                    .pc_roster
+                    .iter()
+                    .all(|e| e.doing == sim::PcDoing::Parked));
+        ok &= fine;
+        lines.push(format!("{name}: multi-PC {} {fine}", after.multi_pc));
+    }
+    check(ok, lines.join("; "))
 }
 
 fn restores_sink(level: &sim::Level, save: &sim::Save) -> Result<String, String> {

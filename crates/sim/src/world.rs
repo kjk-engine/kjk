@@ -58,6 +58,7 @@ pub mod cheats;
     reason = "checks and traces set up their own cases on one machine"
 )]
 pub mod cheats_probes;
+pub(crate) mod co_pcs;
 pub mod containers;
 #[cfg(feature = "probes")]
 pub mod coop_items;
@@ -125,6 +126,12 @@ pub mod hold_probes;
 #[cfg(feature = "probes")]
 pub mod medpac_hit_probes;
 mod minigame;
+#[cfg(feature = "probes")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "checks and traces set up their own cases on one machine"
+)]
+pub mod multi_pc_probes;
 #[cfg(feature = "probes")]
 pub mod own_item_probes;
 #[cfg(feature = "probes")]
@@ -250,6 +257,10 @@ pub enum StepReason {
 /// stands in it as one bit per seat (`ObjectState::tenants`).
 pub const MAX_SEATS: u8 = 64;
 
+/// Maximum total player-created main characters in a co-op party
+/// (1 Story Protagonist in slot 0 + up to 3 Guest Co-PCs in slots `1..4`).
+pub const MAX_PARTY_PCS: u8 = 4;
+
 /// What the seats past the first play (I30 P2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Guests {
@@ -258,6 +269,10 @@ pub enum Guests {
     /// Seat 0's player only; the others drive the party's companions
     /// (`drivers`), or watch while none is free.
     Companions,
+    /// Multi-PC co-op: Seat 0 is the Story Protagonist; each guest may
+    /// create or claim their own Custom Main Character (up to
+    /// `MAX_PARTY_PCS`) or drive a party companion.
+    PartyPcs,
 }
 
 /// What a new world starts with.
@@ -513,10 +528,22 @@ struct Id(SimId);
 #[derive(Component)]
 struct Avatar(Seat);
 
+/// A player character's slot, which every player character carries: the
+/// protagonist's is 0. Outside a multi-PC session it is its seat's number.
+/// In one, a guest's character keeps its slot (1 to 3) whatever seat plays
+/// it, so its snapshot kind (`Kind::Avatar(Seat(slot))`) and its persona
+/// stay its own (`co_pcs`).
+#[derive(Component)]
+struct PcSlot(u8);
+
+pub(crate) use co_pcs::PcRoster;
+
 /// A seat's own character while the seat plays another (`switch`: the
 /// creature `SwitchPlayerCharacter` named): no `Avatar`, out of the party,
 /// still the snapshot's avatar (`Kind::Avatar`). A world restored from a
-/// snapshot benches an avatar whose seat drives a creature.
+/// snapshot benches an avatar whose seat drives a creature. A guest's
+/// character in a multi-PC session that no seat plays carries its slot
+/// here, never a seat (`co_pcs`): `own_seat` gives the seat bound to it.
 #[derive(Component)]
 struct Benched(Seat);
 
@@ -1111,13 +1138,23 @@ impl SimWorld {
         // The made character starts in the stance set its table row gives.
         let tsl = self.level().game() == crate::combat::passive::Game::Tsl;
         let stance = stances::made_with(self.saber_rules(), self.level(), stances::SEAT);
-        let mut players = self
-            .world
-            .query::<(&Id, &Avatar, &mut PlayerSheet, &mut Fighting)>();
+        let mut players = self.world.query_filtered::<(
+            &Id,
+            Option<&PcSlot>,
+            Option<&Avatar>,
+            Option<&Benched>,
+            &mut PlayerSheet,
+            &mut Fighting,
+        ), bevy_ecs::query::Allow<Away>>();
         let (id, mut sheet, mut fighting) = players
             .iter_mut(&mut self.world)
-            .find(|(_, avatar, ..)| avatar.0 == seat)
-            .map(|(id, _, sheet, fighting)| (id.0, sheet, fighting))
+            .find(|(_, pc_slot, avatar, benched, ..)| {
+                pc_slot
+                    .map(|p| Seat(p.0))
+                    .or_else(|| avatar.map(|a| a.0).or(benched.map(|b| b.0)))
+                    == Some(seat)
+            })
+            .map(|(id, _, _, _, sheet, fighting)| (id.0, sheet, fighting))
             .ok_or(format!("seat {} has no character", seat.0))?;
         let (mut made, career, unspent) =
             crate::creation::sheet(&classes, creation, sheet.0.faction)
@@ -1136,19 +1173,22 @@ impl SimWorld {
         }
         // A new game tells the campaign's scripts the made character's level
         // and alignment where its globals keep them (TSL's `G_PC_LEVEL`,
-        // `G_PC_Align_Val`; K1 declares neither).
-        let declared = |name: &str| {
-            self.level().module().is_some_and(|module| {
-                module.globals.get(&name.to_ascii_lowercase())
-                    == Some(&crate::module::Global::Number)
-            })
-        };
-        for (name, value) in [
-            ("G_PC_LEVEL", made.level),
-            ("G_PC_Align_Val", made.good_evil),
-        ] {
-            if declared(name) {
-                crate::script::set_global(&mut state.numbers, name, i32::from(value));
+        // `G_PC_Align_Val`; K1 declares neither). Only Slot 0 (the Story
+        // Protagonist) owns those globals.
+        if seat == LEADER_SEAT {
+            let declared = |name: &str| {
+                self.level().module().is_some_and(|module| {
+                    module.globals.get(&name.to_ascii_lowercase())
+                        == Some(&crate::module::Global::Number)
+                })
+            };
+            for (name, value) in [
+                ("G_PC_LEVEL", made.level),
+                ("G_PC_Align_Val", made.good_evil),
+            ] {
+                if declared(name) {
+                    crate::script::set_global(&mut state.numbers, name, i32::from(value));
+                }
             }
         }
         self.set_script_state(state);
@@ -1709,6 +1749,23 @@ fn door_states(level: &Level, objects: &Query<&Object>) -> Option<Vec<u8>> {
 /// (`combat::ai::Mind::leader`).
 fn in_party(avatar: Option<&Avatar>, fighter: &Fighter) -> bool {
     avatar.is_some() || fighter.mind.leader.is_some()
+}
+
+/// The seat whose own character a body is: the seat its `Avatar` or its
+/// `Benched` names, or, for a guest's character in a multi-PC session, the
+/// seat bound to its slot now (`co_pcs`), whose `Benched` names a slot.
+fn own_seat(
+    roster: &PcRoster,
+    avatar: Option<&Avatar>,
+    benched: Option<&Benched>,
+    slot: Option<&PcSlot>,
+) -> Option<Seat> {
+    match slot.filter(|slot| roster.on && slot.0 > 0) {
+        Some(slot) => roster.entry(slot.0).and_then(|entry| entry.seat),
+        None => avatar
+            .map(|avatar| avatar.0)
+            .or(benched.map(|benched| benched.0)),
+    }
 }
 
 /// `in_party` for a snapshot's character: with friendly fire off, the

@@ -1817,6 +1817,21 @@ pub struct Snapshot {
     /// The session's cheat rule, and whether a cheat was ever carried out
     /// outside an arena level (`world::cheats`).
     pub cheats: crate::cheats::Cheats,
+    /// Whether the session is a multi-PC one (`world::Guests::PartyPcs`): its
+    /// guests may make or claim characters of their own (`pc_roster`). A
+    /// world made for `Guests::PartyPcs` sets it, so does a save loaded with
+    /// a roster, and the host may set it when a lobby starts a multi-PC
+    /// session on an older save (`SimWorld::set_multi_pc`).
+    pub multi_pc: bool,
+    /// The guests' own characters (Co-PCs) in a multi-PC session, by slot.
+    /// The story's protagonist is slot 0 and is never listed here. Empty
+    /// in any other session.
+    pub pc_roster: Vec<PcEntry>,
+    /// Which player sits in which seat, as the host told the world
+    /// (`SimWorld::seat_player`). It binds each player's character to the
+    /// seat the player sits in now. A save keeps it, but a world loaded from
+    /// a save starts with it empty (`Save::world`).
+    pub seat_players: Vec<SeatPlayer>,
     pub(crate) shared: SimRng,
     pub(crate) authority: SimRng,
     pub(crate) next_id: u32,
@@ -1839,6 +1854,132 @@ pub struct Snapshot {
     /// Authority-only deferred mod events carried across ticks (PR 4.3 / 4.5).
     /// Omitted from `Snapshot::hash()`, covered by `Snapshot::authority_hash()`.
     pub deferred_mod_events: Vec<sim_core::cold_cx::DeferredModEvent>,
+}
+
+/// A player's lasting identity, given by the host and never sent by a
+/// client. The value 0 is no player (`PlayerId::NONE`).
+///
+/// It is a one-way hash of what the player's game proves to the host: the
+/// secret id its install keeps (`PlayerId::of_install`), or the Steam ID
+/// that Steam vouches for (`PlayerId::of_steam`). Every client sees these
+/// ids in the snapshot and the lobby. A client that reads another player's
+/// id cannot join as that player, because the host hashes whatever a game
+/// sends, and nobody can find the secret that hashes to an id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct PlayerId(pub u64);
+
+impl PlayerId {
+    /// No player: a character made before the host told the world who sits
+    /// where, or the seat of nobody.
+    pub const NONE: PlayerId = PlayerId(0);
+
+    pub fn is_none(self) -> bool {
+        self == PlayerId::NONE
+    }
+
+    /// The id of the player whose game sent the secret id `secret`, which
+    /// its install made at random and shows nobody. A game that sends 0
+    /// has no id.
+    pub fn of_install(secret: u64) -> PlayerId {
+        PlayerId::hashed(b"install", secret)
+    }
+
+    /// The id of the player whose connection Steam vouches comes from the
+    /// Steam account `steam`. It differs from every install's id, so a
+    /// game that sends a Steam ID as its secret does not become that
+    /// Steam player.
+    pub fn of_steam(steam: u64) -> PlayerId {
+        PlayerId::hashed(b"steam", steam)
+    }
+
+    /// The first 8 bytes of a BLAKE3 hash of `kind` and `value`, never 0.
+    fn hashed(kind: &[u8], value: u64) -> PlayerId {
+        if value == 0 {
+            return PlayerId::NONE;
+        }
+        let mut hasher = blake3::Hasher::new_derive_key("kjk player id 2026-11-29");
+        hasher.update(kind);
+        hasher.update(&value.to_le_bytes());
+        let hash = hasher.finalize();
+        let mut first = [0u8; 8];
+        first.copy_from_slice(&hash.as_bytes()[..8]);
+        PlayerId(u64::from_le_bytes(first).max(1))
+    }
+}
+
+/// The longest player name a roster entry or a seat keeps, in bytes.
+pub const PLAYER_NAME_BYTES: usize = 64;
+
+/// What a guest's character (a Co-PC) is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PcDoing {
+    /// Its seat (`PcEntry::seat`) plays it.
+    Played,
+    /// It follows the party on its own mind: its player plays a companion
+    /// meanwhile, or its player left (no seat).
+    Following,
+    /// It is out of the area, kept with all its gear until a player claims
+    /// it again.
+    #[default]
+    Parked,
+}
+
+/// One guest's character (a Co-PC) in a multi-PC session. Slot 0 is the
+/// story's protagonist and has no entry; the entries cover slots 1 to 3.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PcEntry {
+    /// Its slot (1 to 3). Its body is `Kind::Avatar(Seat(slot))` and its
+    /// persona is kept under `Seat(slot)`, whatever seat plays it.
+    pub slot: u8,
+    /// The player whose character it is. A player who plays another
+    /// player's character (a loan, `Action::ClaimPc`) does not change it.
+    pub player: PlayerId,
+    /// That player's name as last seen, for the lobby (at most
+    /// `PLAYER_NAME_BYTES` bytes).
+    pub name: String,
+    /// The seat bound to it now. This is never read from a save: a load
+    /// clears it and the seat-to-player table binds it again.
+    pub seat: Option<Seat>,
+    /// What the character is doing.
+    pub doing: PcDoing,
+    /// Whether the story hides it right now: the first seat plays another
+    /// character (`SwitchPlayerCharacter`), a minigame runs, or it waits
+    /// out a conversation that holds the world before it comes in.
+    pub hidden: bool,
+    /// The second classes it may still pick (`Action::PickMulticlass`): one
+    /// for each the protagonist took up (`AddMultiClass`) since.
+    pub pending_tier: u8,
+}
+
+impl PcEntry {
+    /// Whether its body stands in the area.
+    pub fn in_world(&self) -> bool {
+        !self.hidden && self.doing != PcDoing::Parked
+    }
+
+    /// The seat that plays it now, if one does and it stands in the area.
+    pub fn played_by(&self) -> Option<Seat> {
+        self.seat
+            .filter(|_| self.in_world() && self.doing == PcDoing::Played)
+    }
+}
+
+/// A seat and the player the host says sits in it (`SimWorld::seat_player`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatPlayer {
+    pub seat: Seat,
+    pub player: PlayerId,
+    /// The player's name (at most `PLAYER_NAME_BYTES` bytes).
+    pub name: String,
+}
+
+/// `name` cut to at most `PLAYER_NAME_BYTES` bytes, at a character's edge.
+pub fn player_name(name: &str) -> String {
+    let mut end = name.len().min(PLAYER_NAME_BYTES);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name[..end].to_string()
 }
 
 /// A companion kept for the seat that drove it (I31): its `NPC_*` number
@@ -2054,18 +2195,66 @@ impl Snapshot {
             .chain(self.departing.iter().map(|going| &going.entity))
     }
 
+    /// The roster entry of the guest's character in `slot` (1 to 3).
+    pub fn pc_entry(&self, slot: u8) -> Option<&PcEntry> {
+        self.pc_roster.iter().find(|entry| entry.slot == slot)
+    }
+
+    /// The roster entry bound to `seat` now.
+    pub fn pc_of_seat(&self, seat: Seat) -> Option<&PcEntry> {
+        self.pc_roster.iter().find(|entry| entry.seat == Some(seat))
+    }
+
+    /// The player the host says sits in `seat`, if it said.
+    pub fn player_of(&self, seat: Seat) -> Option<&SeatPlayer> {
+        self.seat_players.iter().find(|sat| sat.seat == seat)
+    }
+
+    /// The slot of `seat`'s own character: 0 for the first seat. Outside a
+    /// multi-PC session every seat's own character has the seat's number;
+    /// in one, a guest's is the slot bound to it, if any.
+    pub fn slot_for_seat(&self, seat: Seat) -> Option<u8> {
+        if seat == crate::world::LEADER_SEAT {
+            Some(0)
+        } else if !self.multi_pc {
+            Some(seat.0)
+        } else {
+            self.pc_of_seat(seat).map(|entry| entry.slot)
+        }
+    }
+
+    /// The body of the player character in `slot`: the protagonist for 0,
+    /// a guest's character for 1 to 3.
+    pub fn avatar(&self, slot: u8) -> Option<&EntityState> {
+        self.entities
+            .iter()
+            .find(|entity| entity.kind == Kind::Avatar(Seat(slot)))
+    }
+
     /// Whether `entity` is a seat's own character while the seat plays
-    /// another (`world::switch`).
+    /// another (`world::switch`), or a guest's character no seat plays now
+    /// (it follows the party, or it is out of the area).
     pub fn benched(&self, entity: &EntityState) -> bool {
         match entity.kind {
-            Kind::Avatar(seat) => self.driven(seat).is_some(),
+            Kind::Avatar(slot) => match self.pc_entry(slot.0) {
+                Some(entry) => entry
+                    .played_by()
+                    .is_none_or(|seat| self.driven(seat).is_some()),
+                None => self.driven(slot).is_some(),
+            },
             _ => false,
         }
     }
 
     /// Whether `entity` is benched out of the area, as its game has it
-    /// (`world::switch::leaves_area`: TSL's, not K1's).
+    /// (`world::switch::leaves_area`: TSL's, not K1's), or a guest's
+    /// character out of the area (`PcEntry::in_world`).
     pub fn away(&self, entity: &EntityState) -> bool {
+        if let Kind::Avatar(slot) = entity.kind
+            && let Some(entry) = self.pc_entry(slot.0)
+        {
+            return !entry.in_world();
+        }
         let game = self.place.as_ref().map_or_else(Default::default, |place| {
             crate::combat::passive::Game::named(&place.game)
         });
@@ -2086,13 +2275,18 @@ impl Snapshot {
     /// which goes before the one it is switched to; else the creature it
     /// drives (a companion, I30 P2; for the first seat, the one it is
     /// switched to, `world::switch`, its own character benched meanwhile),
-    /// else its avatar; `None` while it watches (P3).
+    /// else its own character when it plays it (a guest's character that
+    /// follows the party or is out of the area is not its body); `None`
+    /// while it watches (P3).
     pub fn body(&self, seat: Seat) -> Option<&EntityState> {
         self.leading
             .filter(|_| seat == crate::world::LEADER_SEAT)
             .and_then(|id| self.get(id))
             .or_else(|| self.driven(seat))
-            .or_else(|| self.own(seat))
+            .or_else(|| {
+                self.own(seat)
+                    .filter(|entity| !self.away(entity) && !self.benched(entity))
+            })
     }
 
     /// The seat whose commands act through `entity`, if any. It is worked
@@ -2111,7 +2305,12 @@ impl Snapshot {
     fn carried(&self, entity: &EntityState) -> Option<Seat> {
         let driver = entity.fighter.and_then(|fighter| fighter.mind.driver);
         driver.or(match entity.kind {
-            Kind::Avatar(seat) if self.driven(seat).is_none() => Some(seat),
+            Kind::Avatar(slot) => match self.pc_entry(slot.0) {
+                Some(entry) => entry
+                    .played_by()
+                    .filter(|&seat| self.driven(seat).is_none()),
+                None => self.driven(slot).is_none().then_some(slot),
+            },
             _ => None,
         })
     }
@@ -2155,8 +2354,14 @@ impl Snapshot {
     /// Whether `entity` is in the party as the sim has it
     /// (`world::party_member`): a seat's own character benched while the
     /// seat plays another (`world::switch`) is not; one standing while a
-    /// companion leads is.
+    /// companion leads is. A guest's character is in the party while it
+    /// stands in the area, played or following on its own mind.
     pub fn in_party(&self, entity: &EntityState) -> bool {
+        if let Kind::Avatar(slot) = entity.kind
+            && let Some(entry) = self.pc_entry(slot.0)
+        {
+            return entry.in_world();
+        }
         crate::world::party_member(entity) && !self.benched(entity)
     }
 
@@ -2300,9 +2505,10 @@ impl Snapshot {
 
     /// `seat`'s own character (its avatar), whatever body it moves.
     pub fn own(&self, seat: Seat) -> Option<&EntityState> {
+        let slot = self.slot_for_seat(seat)?;
         self.entities
             .iter()
-            .find(|entity| entity.kind == Kind::Avatar(seat))
+            .find(|entity| entity.kind == Kind::Avatar(Seat(slot)))
     }
 
     /// The conversation `seat`'s screen shows (R1): the one its body stands
@@ -2824,6 +3030,7 @@ impl Snapshot {
         out.u16(self.damage_taken.party());
         out.u16(self.damage_taken.enemies());
         self.cheats.encode(out);
+        encode_party_pcs(self.multi_pc, &self.pc_roster, &self.seat_players, out);
     }
 
     fn encode_tail_cold_parts(&self) -> [Arc<[u8]>; 7] {
@@ -2926,6 +3133,7 @@ impl Snapshot {
             waiting,
             damage_taken,
             cheats,
+            (multi_pc, pc_roster, seat_players),
         ) = if current {
             let lost = read_fixed(&mut input, &0, |input| input.u64(), "lost flag")?;
             let in_combat = decode_bool(&mut input, "in combat flag")?;
@@ -2954,6 +3162,12 @@ impl Snapshot {
             // game sends it, and no cheat was used.
             let cheats = if input.since(crate::since::snapshot::CONSOLE) {
                 crate::cheats::Cheats::decode(&mut input)?
+            } else {
+                Default::default()
+            };
+            // Older snapshots are of no multi-PC session.
+            let party_pcs = if input.since(crate::since::snapshot::FEAT_MULTI_PC_COOP) {
+                decode_party_pcs(&mut input)?
             } else {
                 Default::default()
             };
@@ -2991,6 +3205,7 @@ impl Snapshot {
                 waiting,
                 damage_taken,
                 cheats,
+                party_pcs,
             )
         } else {
             let spawned = Arc::new(decode_spawned(&mut input)?);
@@ -3082,6 +3297,7 @@ impl Snapshot {
                 waiting,
                 damage_taken,
                 cheats,
+                Default::default(),
             )
         };
         let has_phase4_state = input.since(crate::since::snapshot::PHASE4_MOD_STATE_AND_MANIFEST);
@@ -3183,6 +3399,9 @@ impl Snapshot {
             waiting,
             damage_taken,
             cheats,
+            multi_pc,
+            pc_roster,
+            seat_players,
             shared,
             authority,
             next_id,
@@ -4695,4 +4914,121 @@ impl Presented {
             }
         })
     }
+}
+
+/// A roster entry's `doing` on the wire.
+const DOINGS: [PcDoing; 3] = [PcDoing::Played, PcDoing::Following, PcDoing::Parked];
+
+/// Whether the session is a multi-PC one, its roster in slot order, and
+/// its seat-to-player table in seat order (`Snapshot::multi_pc`,
+/// `pc_roster`, `seat_players`).
+fn encode_party_pcs(multi_pc: bool, roster: &[PcEntry], players: &[SeatPlayer], out: &mut Writer) {
+    out.u8(u8::from(multi_pc));
+    let mut roster: Vec<&PcEntry> = roster.iter().collect();
+    roster.sort_by_key(|entry| entry.slot);
+    out.u8(u8::try_from(roster.len()).expect("a roster of at most three"));
+    for entry in roster {
+        out.u8(entry.slot);
+        out.u64(entry.player.0);
+        out.string(&entry.name);
+        write_fixed(out, entry.seat.as_ref(), &Seat(0), |seat, out| {
+            out.u8(seat.0)
+        });
+        let doing = DOINGS.iter().position(|doing| *doing == entry.doing);
+        out.u8(doing.and_then(|at| u8::try_from(at).ok()).unwrap_or(0));
+        out.u8(u8::from(entry.hidden));
+        out.u8(entry.pending_tier);
+    }
+    let mut players: Vec<&SeatPlayer> = players.iter().collect();
+    players.sort_by_key(|sat| sat.seat);
+    out.u8(u8::try_from(players.len()).expect("fewer seats than 256"));
+    for sat in players {
+        out.u8(sat.seat.0);
+        out.u64(sat.player.0);
+        out.string(&sat.name);
+    }
+}
+
+/// `encode_party_pcs`'s, refused where a slot is outside 1 to 3, a slot
+/// repeats or is out of order, there are more than three entries, a seat
+/// is past `MAX_SEATS`, the first seat is bound to a slot, two entries are
+/// bound to one seat, two entries name one player, or a name is longer
+/// than `PLAYER_NAME_BYTES`.
+fn decode_party_pcs(
+    input: &mut Reader<'_>,
+) -> Result<(bool, Vec<PcEntry>, Vec<SeatPlayer>), DecodeError> {
+    let multi_pc = decode_bool(input, "multi-PC flag")?;
+    let most = usize::from(crate::world::MAX_PARTY_PCS - 1);
+    let seat_in = |seat: u8| seat < crate::MAX_SEATS;
+    let name = |input: &mut Reader<'_>, what| {
+        let at = input.at();
+        let name = input.string()?;
+        if name.len() > PLAYER_NAME_BYTES {
+            return Err(input.invalid(what, at));
+        }
+        Ok(name)
+    };
+    let at = input.at();
+    let count = usize::from(input.u8()?);
+    if count > most {
+        return Err(input.invalid("roster size", at));
+    }
+    let mut roster: Vec<PcEntry> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let at = input.at();
+        let slot = input.u8()?;
+        if !(1..crate::world::MAX_PARTY_PCS).contains(&slot)
+            || roster.last().is_some_and(|last| last.slot >= slot)
+        {
+            return Err(input.invalid("roster slot", at));
+        }
+        let player = PlayerId(input.u64()?);
+        let name = name(input, "roster name")?;
+        let at = input.at();
+        let seat = read_fixed(
+            input,
+            &Seat(0),
+            |input| Ok(Seat(input.u8()?)),
+            "roster seat",
+        )?;
+        if seat.is_some_and(|seat| {
+            !seat_in(seat.0)
+                || seat == crate::world::LEADER_SEAT
+                || roster.iter().any(|entry| entry.seat == Some(seat))
+        }) {
+            return Err(input.invalid("roster seat", at));
+        }
+        if !player.is_none() && roster.iter().any(|entry| entry.player == player) {
+            return Err(input.invalid("roster player", at));
+        }
+        let at = input.at();
+        let doing = *DOINGS
+            .get(usize::from(input.u8()?))
+            .ok_or_else(|| input.invalid("roster doing", at))?;
+        let hidden = decode_bool(input, "roster hidden flag")?;
+        let pending_tier = input.u8()?;
+        roster.push(PcEntry {
+            slot,
+            player,
+            name,
+            seat,
+            doing,
+            hidden,
+            pending_tier,
+        });
+    }
+    let mut players: Vec<SeatPlayer> = Vec::new();
+    for _ in 0..input.u8()? {
+        let at = input.at();
+        let seat = Seat(input.u8()?);
+        if !seat_in(seat.0) || players.last().is_some_and(|last| last.seat >= seat) {
+            return Err(input.invalid("seat player seat", at));
+        }
+        players.push(SeatPlayer {
+            seat,
+            player: PlayerId(input.u64()?),
+            name: name(input, "seat player name")?,
+        });
+    }
+    Ok((multi_pc, roster, players))
 }

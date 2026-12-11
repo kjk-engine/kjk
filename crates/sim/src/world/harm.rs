@@ -34,6 +34,7 @@ pub(super) fn hurt(
         mut progressed,
         hooks,
         mut mod_components,
+        pc_roster,
     ): (
         Res<scene::Held>,
         Res<Talking>,
@@ -43,10 +44,11 @@ pub(super) fn hurt(
         ResMut<super::Progressed>,
         Res<crate::hooks::Hooks>,
         ResMut<crate::components::ModComponentTables>,
+        Res<super::PcRoster>,
     ),
     mut states_ended: ResMut<scripts::StatesEnded>,
     // A benched character is out of the area in TSL (`Away`): found here too.
-    benched: Query<(&Benched, &PlayerSheet), bevy_ecs::query::Allow<Away>>,
+    benched: Query<(&Benched, &PlayerSheet, Option<&super::PcSlot>), bevy_ecs::query::Allow<Away>>,
     mut actors: Query<(
         &Id,
         Option<&Avatar>,
@@ -66,8 +68,10 @@ pub(super) fn hurt(
     let aids = |seat: Seat| {
         benched
             .iter()
-            .find(|(bench, _)| bench.0 == seat)
-            .map_or(0, |(_, sheet)| {
+            .find(|(bench, _, slot)| {
+                super::own_seat(&pc_roster, None, Some(bench), *slot) == Some(seat)
+            })
+            .map_or(0, |(_, sheet, _)| {
                 sheet.0.flags
                     & (crate::combat::sheet::flags::IMMORTAL | crate::combat::sheet::flags::MIGHTY)
             })
@@ -123,6 +127,14 @@ pub(super) fn hurt(
     let shapes = force::Shapes::of(level.0.scripts().map(|library| &**library));
     let applied = std::mem::take(&mut scripts.state.applied);
     let count = applied.len() as u32;
+    // In a TSL formal duel (`Party::forfeit`) only the first seat's body
+    // fights: an effect a guest's body or a party member on its own mind
+    // applied takes nothing from a creature outside the party
+    // (`duel_spares`). That holds whether or not the effect still names the
+    // power it came from: a power's impact script that delays its damage
+    // (`DelayCommand`, `AssignCommand`) applies it outside the cast.
+    let duel = scripts.state.party.forfeit != 0;
+    let lent = super::lent(&scripts.state.party);
     for (index, applied) in applied.into_iter().enumerate() {
         remove(&mut actors, index as u32, index as u32 + 1);
         #[cfg(feature = "probes")]
@@ -134,6 +146,17 @@ pub(super) fn hurt(
                 shapes.of_row(applied.spell),
                 Some((force::Power::Lightning | force::Power::Drain, _))
             );
+        let sides = |at: usize| {
+            let (id, avatar, .., fighting) = &actors[at];
+            let seat = super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent);
+            (super::in_party(*avatar, &fighting.0), seat)
+        };
+        if duel
+            && let (Some(at), Some(caster)) = (at, find(&actors, by))
+            && duel_spares(sides(caster), sides(at).0)
+        {
+            continue;
+        }
         // A poison decides its link (`EffectLinkEffects`): kept off where
         // it lands (Knight Valor and up, the improved resistance, a
         // Fortitude save against its DC: Affliction's average poison, DC
@@ -888,6 +911,17 @@ pub(super) fn hurt(
         });
         let (target_sheet, target_side) = who[at];
         let target_party = target_side.party;
+        // In a TSL formal duel only the first seat's body fights
+        // (`duel_spares`): its blows, shots and Force powers. A scene's own
+        // damage still lands.
+        let story = matches!(hit.source, Source::Script { cast: false, .. });
+        if scripts.state.party.forfeit != 0
+            && !story
+            && attacker
+                .is_some_and(|by| duel_spares((who[by].1.party, attacker_seat), target_party))
+        {
+            continue;
+        }
         // A creature outside the party lands its attack on its target
         // whatever their standing, a faction friend too: KOTOR's attack and
         // its damage ask none (a script's `ActionAttack` on an ally).
@@ -1907,4 +1941,14 @@ pub(super) fn shield_blow_with_rules(
         point: None,
         direction: None,
     }
+}
+
+/// Whether a TSL formal duel (`Party::forfeit`) spares a target of
+/// `target_party` from an attacker in the party `party` and played by
+/// `seat`: only the first seat's body fights the duelist, so a guest's body
+/// and a party member on its own mind spare every creature outside the
+/// party. The duel's own rules (`script::party::forfeit`) hold the first
+/// seat alone.
+pub(super) fn duel_spares((party, seat): (bool, Option<Seat>), target_party: bool) -> bool {
+    party && seat != Some(LEADER_SEAT) && !target_party
 }

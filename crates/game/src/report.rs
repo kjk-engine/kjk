@@ -185,11 +185,13 @@ fn scrub_run(run: &str) -> String {
 }
 
 /// The settings' file without this install's host id (which would tie
-/// every report from one machine together).
+/// every report from one machine together) and without its secret player
+/// id (which nobody but the hosts it joins may see).
 pub fn settings_text(json: &str) -> String {
     let mut values: std::collections::BTreeMap<String, String> =
         serde_json::from_str(json).unwrap_or_else(|_| std::collections::BTreeMap::new());
     values.remove(crate::settings::HOST_ID);
+    values.remove(crate::settings::PLAYER_ID);
     serde_json::to_string_pretty(&values).expect("strings serialize")
 }
 

@@ -32,11 +32,22 @@ pub(in crate::world) fn apply(
     mut players: Query<(&Id, &mut Player)>,
     mut objects: Query<(&Id, &mut Object)>,
     mut fighters: Query<(&Id, &mut Fighting)>,
-    mut sheets: Query<(&Id, &mut PlayerSheet)>,
     (lives, mut placed, mut shut): (
         Query<&crate::world::Lifetime>,
         Query<(&Id, &mut Placed), Without<Player>>,
         ResMut<crate::world::shut_in::DoorShut>,
+    ),
+    (mut pc_roster, mut sheets): (
+        ResMut<crate::world::PcRoster>,
+        Query<
+            (
+                &Id,
+                Option<&crate::world::PcSlot>,
+                Has<Away>,
+                &mut PlayerSheet,
+            ),
+            bevy_ecs::query::Allow<Away>,
+        >,
     ),
 ) {
     // The doors as they stand, for a jump's place.
@@ -439,6 +450,44 @@ pub(in crate::world) fn apply(
                     ps.origin = free;
                     ps.velocity = [0.0; 3];
                     ps.face(yaw);
+                    // In a multi-PC session the protagonist's jump takes the
+                    // guests' characters in the area along, but in a TSL
+                    // formal duel (`party.forfeit`).
+                    let protag_jump = sheets
+                        .iter()
+                        .any(|(id, slot, ..)| id.0.0 == who.0 && slot.is_some_and(|s| s.0 == 0));
+                    if protag_jump && pc_roster.on && scripts.state.party.forfeit == 0 {
+                        let guest_ids: Vec<SimId> = sheets
+                            .iter()
+                            .filter(|(_, slot, away, _)| slot.is_some_and(|s| s.0 > 0) && !*away)
+                            .map(|(id, ..)| id.0)
+                            .collect();
+                        for guest_id in guest_ids {
+                            let taken: Vec<([f32; 3], f32)> = players
+                                .iter()
+                                .filter(|(id, _)| id.0 != guest_id && stands(id.0))
+                                .map(|(id, player)| (player.0.origin, mine + space(id.0.0)))
+                                .collect();
+                            let guest_spot = level.0.with(states.as_deref(), |world| {
+                                crate::install::jump_place(
+                                    &level.0,
+                                    world,
+                                    to,
+                                    &taken,
+                                    (mine * collision::UNIT, crate::install::JUMP),
+                                )
+                            });
+                            if let Some(spot) = guest_spot
+                                && let Some((_, mut guest_player)) =
+                                    players.iter_mut().find(|(id, _)| id.0 == guest_id)
+                            {
+                                let ps = &mut guest_player.0;
+                                ps.origin = spot;
+                                ps.velocity = [0.0; 3];
+                                ps.face(yaw);
+                            }
+                        }
+                    }
                     if let Some((_, mut fighting)) =
                         fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                     {
@@ -802,7 +851,9 @@ pub(in crate::world) fn apply(
                 {
                     join(&mut fighting.0, joins);
                 }
-                if let Some((_, mut ps)) = sheets.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                if let Some((.., mut ps)) = sheets
+                    .iter_mut()
+                    .find(|(id, _, away, _)| !*away && id.0.0 == who.0)
                     && ps.0.flags & crate::combat::sheet::flags::TSL != 0
                 {
                     if joins {
@@ -1105,6 +1156,60 @@ pub(in crate::world) fn apply(
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
                     fighting.0.covert.stealth = false;
+                }
+            }
+            // What a script did to the protagonist of a multi-PC session,
+            // given to every guest's character, those parked too.
+            Change::MirrorAlignment { good_evil } => {
+                for (_, slot, _, mut sheet) in &mut sheets {
+                    if pc_roster.on && slot.is_some_and(|s| s.0 > 0) {
+                        sheet.0.good_evil = good_evil;
+                    }
+                }
+            }
+            Change::MirrorFeat { feat } => {
+                for (_, slot, _, mut sheet) in &mut sheets {
+                    if pc_roster.on
+                        && slot.is_some_and(|s| s.0 > 0)
+                        && !sheet.0.feats.has(feat)
+                        && feat < crate::combat::sheet::Feats::ROWS
+                    {
+                        sheet.0.feats.insert(feat);
+                        let levels = sheet.0.level;
+                        crate::combat::passive::learn(&mut sheet.0, feat, levels);
+                    }
+                }
+            }
+            Change::MirrorSpell { row } => {
+                for (_, slot, _, mut sheet) in &mut sheets {
+                    if pc_roster.on
+                        && slot.is_some_and(|s| s.0 > 0)
+                        && row < crate::combat::sheet::Powers::ROWS
+                    {
+                        sheet.0.powers.insert(row);
+                    }
+                }
+            }
+            Change::PcTierUnlock => {
+                for entry in &mut pc_roster.entries {
+                    entry.pending_tier = entry.pending_tier.saturating_add(1);
+                }
+            }
+            Change::ConsumePcTier { slot } => {
+                if let Some(entry) = pc_roster.entries.iter_mut().find(|e| e.slot == slot) {
+                    entry.pending_tier = entry.pending_tier.saturating_sub(1);
+                }
+            }
+            Change::MirrorPcGear { saber, robe } => {
+                if let Some(library) = level.0.scripts() {
+                    let copies = pc_roster.entries.len();
+                    crate::script::items::grant_mirrored_pc_gear(
+                        &mut scripts.state,
+                        library.items(),
+                        saber,
+                        robe,
+                        copies,
+                    );
                 }
             }
         }

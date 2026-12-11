@@ -109,6 +109,9 @@ pub struct Options<'a> {
     pub made: Option<crate::persona::Made<'a>>,
     /// Optional validated mod staging profile and runtime rulebook overlay.
     pub profile: Option<Arc<crate::profile::LoadedProfile>>,
+    /// What the co-op lobby chose about the players' own characters,
+    /// applied once the world is made (`co_pcs::Plan::apply`).
+    pub pcs: Option<&'a crate::co_pcs::Plan>,
 }
 
 /// Everything a play run needs: the scene to draw, the sim to host, the
@@ -744,7 +747,10 @@ pub fn load_for(
             .and_then(|start| start.place.as_ref())
             .map(|place| place.players)
             .or(story_seats)
-            .unwrap_or(1)
+            .unwrap_or_else(|| {
+                let made = options.pcs.map_or(0, |plan| plan.made.len());
+                u8::try_from(1 + made).unwrap_or(u8::MAX)
+            })
     });
     let active_rules = options
         .profile
@@ -938,6 +944,24 @@ pub fn load_for(
     if options.profile.is_some() {
         world.set_rules(Arc::clone(&active_rules));
     }
+    // The game's player portraits: a guest's new character is checked
+    // against them, here and for each one a guest makes later
+    // (`co_pcs::check`).
+    let portraits = (resolver.as_ref().ok()).and_then(|resolver| {
+        session::portraits::Portraits::read(&crate::modules::ResolverSource(resolver))
+    });
+    // A lobby that seats guests' own characters starts a multi-PC session,
+    // on an older save too. A loaded save parks every guest's character:
+    // each player is seated first, so their own character is bound to their
+    // seat again, then the characters chosen are taken and made. A save
+    // loaded with no plan (a player alone) keeps the friends' characters
+    // parked.
+    let told = (options.pcs)
+        .map(|plan| plan.apply(&mut world, portraits.as_ref()))
+        .unwrap_or_else(Vec::new);
+    for (seat, why) in &told {
+        bevy::log::warn!(target: "play", seat = seat.0, why, "a player's own character was refused");
+    }
     let bodies_started = std::time::Instant::now();
     let tsl = world.level().game() == sim::combat::passive::Game::Tsl;
     let wears = wears(
@@ -1103,6 +1127,7 @@ pub fn load_for(
                 loaded.inputs.clone()
             }),
         view_profile: resolved_profile,
+        pcs: crate::sim_host::PcSetup { told, portraits },
     };
     let view = PlayViewSetup {
         bodies,

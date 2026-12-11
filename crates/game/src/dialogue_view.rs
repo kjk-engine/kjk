@@ -406,7 +406,7 @@ impl<'a> Fill<'a> {
     /// For the player in `seat`, else (no seat, or one with no persona) the
     /// first seat's.
     fn seat(snapshot: &'a sim::Snapshot, seat: Option<sim::Seat>) -> Fill<'a> {
-        let persona = |seat| sim::persona::of(&snapshot.personas, seat);
+        let persona = |seat| sim::persona::of_seat(snapshot, seat);
         Fill {
             told: &snapshot.talk,
             pc: seat.and_then(persona).or_else(|| persona(sim::Seat(0))),

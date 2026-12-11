@@ -711,6 +711,12 @@ pub struct LevelUpView {
     pub unspent: u8,
     /// The feats and powers it may pick.
     pub picks: PicksView,
+    /// Pending multi-class tier (`1` = K1 Jedi, `2` = TSL Prestige; `0` none).
+    pub pending_tier: u8,
+    /// Fixed Co-PC slot (`Some(0..4)` for a PC) when choosing multiclass.
+    pub pc_slot: Option<u8>,
+    /// Offered `(class_row, localized_name)` choices while `pending_tier > 0`.
+    pub multiclass_options: Vec<(u8, Vec<u8>)>,
 }
 
 /// What a level may pick: the feats and powers it may (by `feat.2da` and
@@ -1224,12 +1230,45 @@ pub struct LobbyView {
     pub hero: Option<LobbyHeroView>,
     /// Every recruited companion, in the party selection screen's order.
     pub companions: Vec<LobbyCompanionView>,
-    /// The three player slots, the host's first.
-    pub slots: [Option<LobbySlotView>; 3],
+    /// Saved custom Co-PCs that can be claimed in a loaded game lobby.
+    pub pcs: Vec<LobbyPcView>,
+    /// True while configuring a brand-new co-op campaign in the lobby.
+    pub is_new_game: bool,
+    /// Whether the host can currently start (no one actively creating).
+    pub can_start: bool,
+    /// Whether this player has already submitted a custom character.
+    pub own_has_character: bool,
+    /// Whether this player may not make a new character: they have a saved
+    /// character of their own, or every place for the players' own
+    /// characters is taken (`session::lobby::Lobby::room_for_new`).
+    pub no_room: bool,
+    /// The lobby seats the players' own characters
+    /// (`session::lobby::Lobby::multi_pc`): only the host plays the main
+    /// character then.
+    pub multi_pc: bool,
+    /// The four player slots, the host's first.
+    pub slots: [Option<LobbySlotView>; 4],
     /// Where friends join ("192.168.1.20 : 7777"), shown to the host.
     pub address: String,
     /// Steam is running, so Invite Friends is offered.
     pub steam: bool,
+}
+
+/// A saved custom Co-PC from a loaded save shown in the lobby selector.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LobbyPcView {
+    pub slot: u8,
+    pub name: Vec<u8>,
+    pub portrait: Option<String>,
+    pub state: LobbyCompanionState,
+    /// Its player's name as the save last saw it.
+    pub owner: String,
+    /// It is the viewing player's own character.
+    pub own: bool,
+    /// Its own player is in the lobby, in another slot: nobody else may
+    /// take it.
+    pub owner_here: bool,
 }
 
 /// The save a lobby is about to play: its name, area and game, when it was
@@ -1302,6 +1341,7 @@ pub enum LobbySlotState {
     #[default]
     Choosing,
     Ready,
+    Creating,
     /// The guest's connection has measured no round trip yet.
     Connecting,
 }
@@ -1901,6 +1941,13 @@ pub struct ViewModel {
     /// (View ABI v2, projected in `PostUpdate` before `ui_view::Floated`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub world_markers: Vec<WorldMarkerView>,
+    /// The badges over the other players' bodies (`P1` to `P4`); none in
+    /// a game of one player.
+    pub badges: Vec<OverheadBadge>,
+    /// What this guest of a multi-PC session may play instead
+    /// (`screens::own_character`); none for the host, and outside such a
+    /// session.
+    pub own_character: Option<OwnCharacterView>,
 }
 
 /// One projected screen-space marker emitted by a `[view_wasm]` mod.
@@ -1913,6 +1960,41 @@ pub struct WorldMarkerView {
     pub size_px: f32,
     /// Visual style (`0` = reticle, `1` = diamond, `2` = corner brackets).
     pub style: u32,
+}
+
+/// The choices of a guest of a multi-PC session (`screens::own_character`):
+/// a new character, their own parked one, a parked one of a player who is
+/// not there, or a companion. The menu offers the screen while this is
+/// shown, and the guest may warp to the party's leader.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OwnCharacterView {
+    pub choices: Vec<OwnChoice>,
+}
+
+/// One choice of `OwnCharacterView`: its words, and what it picks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OwnChoice {
+    pub words: Vec<u8>,
+    pub pick: OwnPick,
+}
+
+/// What a choice of `OwnCharacterView` picks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OwnPick {
+    /// Make a new character (`chargen:midgame`).
+    Create,
+    /// Play the parked character in this slot.
+    Claim(u8),
+    /// Play a companion no player plays.
+    Companion,
+}
+
+/// An overhead player badge rendered above a co-op teammate in the 3D scene.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverheadBadge {
+    pub text: Vec<u8>,
+    pub over: [f32; 2],
 }
 
 /// A blaster's crosshair as play shows it: the gun's shape, the spread the

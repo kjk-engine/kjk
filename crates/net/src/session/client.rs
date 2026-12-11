@@ -1553,7 +1553,9 @@ impl Client {
             | Message::Action(_)
             | Message::Choose { .. }
             | Message::Ready(_)
-            | Message::ClientMods(_) => {}
+            | Message::ClientMods(_)
+            | Message::SubmitCharacter(_)
+            | Message::Creating(_) => {}
         }
     }
 
@@ -1567,6 +1569,16 @@ impl Client {
     /// Sets this player's Ready mark in the host's lobby.
     pub fn ready(&mut self, on: bool) {
         self.send_lobby(&Message::Ready(on));
+    }
+
+    /// Submits this player's custom character to the host's lobby.
+    pub fn submit_character(&mut self, character: ::session::lobby::LobbyCharacter) {
+        self.send_lobby(&Message::SubmitCharacter(Box::new(character)));
+    }
+
+    /// Sets whether this player is creating a character in the host's lobby.
+    pub fn creating(&mut self, on: bool) {
+        self.send_lobby(&Message::Creating(on));
     }
 
     fn send_lobby(&mut self, message: &Message<'_>) {

@@ -10,13 +10,13 @@ use crate::draw::{DrawList, TextureId};
 use crate::paint::{Painter, Palette, rect_of};
 use crate::screens::floaty::{OverheadArt, bars};
 use crate::screens::hud::{
-    BarArt, BusyMark, FEAT, FloatHold, SOLO, SWAP, action_keys, backed, bar_extra, busy,
+    BarArt, BusyMark, FEAT, FloatHold, SOLO, SWAP, action_keys, backed, badges, bar_extra, busy,
     busy_marks, crosshair, cycle_badges, duel_bars, effect_icons, float_at, floated, known, place,
-    portrait_at, solo_at, solo_beside_portrait, state, to_top, watch_at,
+    portrait_at, portraits_extra, solo_at, solo_beside_portrait, state, to_top, watch_at,
 };
 use crate::vm::{
-    Bar, BarSlot, Busy, DuelBars, EffectIcon, HudView, KeyLabel, MemberView, OverheadView,
-    RequestsView, TargetAction, TargetView, ViewModel,
+    Bar, BarSlot, Busy, DuelBars, EffectIcon, HudView, KeyLabel, MemberView, OverheadBadge,
+    OverheadView, RequestsView, TargetAction, TargetView, ViewModel,
 };
 
 fn at(gui: &Gui, tag: &str) -> Option<(i32, i32)> {
@@ -1424,7 +1424,62 @@ pub(super) fn floating_block() -> Vec<Check> {
             Some((300, 174)),
             Some((3, 174)),
         ];
+    // Multi-PC 6-portrait HUD expansion (solo/<=3 unchanged, 6 adds LBL_CHAR4..=6) & overhead badges.
+    let mut base_gui = root(
+        800,
+        600,
+        vec![
+            button("LBL_CHAR1", [10, 520, 50, 50], b""),
+            button("LBL_CHAR2", [70, 520, 50, 50], b""),
+            button("LBL_CHAR3", [130, 520, 50, 50], b""),
+            button("LBL_MOULDING3", [100, 500, 400, 80], b""),
+            button("LBL_ACTIONDESC", [100, 500, 200, 20], b""),
+            button("BTN_ACTION0", [400, 520, 36, 60], b""),
+        ],
+    );
+    let mut solo_gui = base_gui.clone();
+    portraits_extra(&mut solo_gui, 3);
+    let solo_unchanged =
+        solo_gui.find("LBL_CHAR4").is_none() && at(&solo_gui, "LBL_CHAR1") == Some((10, 520));
+    portraits_extra(&mut base_gui, 6);
+    let expanded_ok = (1..=6).all(|n| base_gui.find(&format!("LBL_CHAR{n}")).is_some())
+        && at(&base_gui, "LBL_CHAR1") == Some((10, 520))
+        && at(&base_gui, "LBL_CHAR3") == Some((130, 520));
+    let mut fake = Fake::new();
+    let mut empty_out = DrawList::default();
+    badges(
+        &base_gui,
+        &ViewModel::default(),
+        &mut Painter::new(&mut fake, Palette::k1()),
+        &mut empty_out,
+    );
+    let mut badge_out = DrawList::default();
+    let badge_vm = ViewModel {
+        badges: vec![OverheadBadge {
+            text: vec![1, 2],
+            over: [0.5, 0.4],
+        }],
+        ..ViewModel::default()
+    };
+    badges(
+        &base_gui,
+        &badge_vm,
+        &mut Painter::new(&mut fake, Palette::k1()),
+        &mut badge_out,
+    );
     vec![
+        check(
+            "hud_multi_pc_portraits_and_badges",
+            expect(
+                &format!(
+                    "solo_unchanged {solo_unchanged}, expanded_ok {expanded_ok}, empty_quads {}, badge_quads {}",
+                    empty_out.quads.len(),
+                    badge_out.quads.len()
+                ),
+                solo_unchanged && expanded_ok && empty_out.quads.is_empty() && !badge_out.quads.is_empty(),
+            )
+            .map(|()| "portraits_extra preserves <=3 and expands 4..=6; badges draw only when present".into()),
+        ),
         check(
             "hud_target_block_holds_under_pointer",
             expect(&format!("frame by frame {held:?}"), holds)

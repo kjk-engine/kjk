@@ -2617,6 +2617,8 @@ fn draw(
         retired.0.extend(blades);
     }
     let seat_bodies = view.cast.show_seats(newest, &view.models, &mut visibility);
+    view.cast
+        .hide_cutscene_guests(newest, &view.level, &view.models, &mut visibility);
     guns.0 = view.cast.guns();
     roots.0 = view.cast.roots();
     heights.0 = view.cast.heights();

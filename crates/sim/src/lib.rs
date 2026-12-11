@@ -109,9 +109,10 @@ pub use sim_core::{CellId, DecodeError, SimId, SimRng, SnapshotHash};
 pub use snapshot::FORMAT as SNAPSHOT_FORMAT;
 pub use snapshot::{
     AreaSound, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade, Feedback, Going,
-    Kill, Kind, ObjectState, Parts, Place, Presented, PresentedEntity, Progress, ReadyCheck,
-    RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash, Stashed, Status, StatusKind, Track,
-    Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin, room_key, sound, trap,
+    Kill, Kind, ObjectState, PLAYER_NAME_BYTES, Parts, PcDoing, PcEntry, Place, PlayerId,
+    Presented, PresentedEntity, Progress, ReadyCheck, RequestWait, RoomAnim, Screens, SeatPlayer,
+    Snapshot, Spawned, Stash, Stashed, Status, StatusKind, Track, Transit, Transition, WorldFadeIn,
+    cannot_equip, lock, look, pin, player_name, room_key, sound, trap,
 };
 pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
@@ -177,6 +178,8 @@ pub use world::locks;
 pub use world::made_waypoint_probes;
 #[cfg(feature = "probes")]
 pub use world::medpac_hit_probes;
+#[cfg(feature = "probes")]
+pub use world::multi_pc_probes as multi_pc;
 pub use world::objects;
 #[cfg(feature = "probes")]
 pub use world::own_item_probes;

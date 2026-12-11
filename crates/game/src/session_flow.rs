@@ -325,6 +325,7 @@ fn solo_options(stage: &str) -> Result<play::Options<'_>, String> {
         story: None,
         made: None,
         profile: None,
+        pcs: None,
     })
 }
 
@@ -487,11 +488,13 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
 }
 
 /// The host's lobby started: the world of `save` (none: a new game of
-/// `game`, made as `character`) loads with the lobby's three seats on a
-/// thread of its own, its players kept on `net`.
+/// `game`, made as `character`) loads with the lobby's four seats on a
+/// thread of its own, its players kept on `net`, and the players' own
+/// characters as the lobby chose them (`pcs`).
 pub(crate) fn host_from_lobby(
     save: Option<sim::Save>,
     character: Option<ui::intent::CharacterDesc>,
+    pcs: crate::co_pcs::Plan,
     game: vfs::Game,
     port: u16,
     net: crate::solo::OpenNet,
@@ -514,8 +517,8 @@ pub(crate) fn host_from_lobby(
                 crate::HostSpec {
                     stage: new_game(Some(game)),
                     arrive: None,
-                    seats: session::lobby::SLOTS as u8,
-                    guests: sim::Guests::Companions,
+                    seats: session::lobby::PARTY_PC_SEATS,
+                    guests: sim::Guests::PartyPcs,
                     address: std::net::SocketAddr::new(
                         std::net::Ipv6Addr::UNSPECIFIED.into(),
                         port,
@@ -532,6 +535,7 @@ pub(crate) fn host_from_lobby(
                     },
                     password: None,
                     made: character.as_ref(),
+                    pcs: Some(&pcs),
                     steam: true,
                     status: &status,
                     lobby: Some(net),

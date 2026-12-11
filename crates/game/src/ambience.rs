@@ -1931,7 +1931,7 @@ fn appearance_of(
         .as_ref()
         .and_then(|fighter| fighter.look.appearance);
     changed.or_else(|| match entity.kind {
-        Kind::Avatar(seat) => sim::persona::dressed(current, seat).map(|(row, _)| row),
+        Kind::Avatar(seat) => sim::persona::dressed_slot(current, seat.0).map(|(row, _)| row),
         Kind::Object(ObjectKind::Creature, _) => {
             Some(instances.of_entity(entity)?.body?.appearance)
         }

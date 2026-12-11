@@ -562,15 +562,42 @@ pub(crate) fn assemble(
     };
     stash.sort_by(|a, b| a.place.module.cmp(&b.place.module));
 
+    // The guests' characters (`world::co_pcs`): one whose player left is
+    // parked, and all are hidden on the way into a minigame. The first step
+    // in the area works out again whether the story hides them.
+    let mut pc_roster = before.pc_roster.clone();
+    crate::world::co_pcs::park_unbound(&mut pc_roster);
+    for entry in &mut pc_roster {
+        entry.hidden |= minigame;
+    }
+    let is_away_pc = |entity: &EntityState| -> bool {
+        let Kind::Avatar(slot) = entity.kind else {
+            return false;
+        };
+        pc_roster
+            .iter()
+            .find(|entry| entry.slot == slot.0)
+            .is_some_and(|entry| !entry.in_world())
+    };
+
     // The players, where they arrive.
     let states = level.states(objects(&entities));
     let spot = onto_walkmesh(level, arrival_spot(&module, arrival, &instances, &entities));
     let mut avatars: Vec<&EntityState> = before
         .entities
         .iter()
-        .filter(|entity| matches!(entity.kind, Kind::Avatar(_)))
+        .filter(|entity| matches!(entity.kind, Kind::Avatar(_)) && !is_away_pc(entity))
+        .collect();
+    let mut away_avatars: Vec<&EntityState> = before
+        .entities
+        .iter()
+        .filter(|entity| matches!(entity.kind, Kind::Avatar(_)) && is_away_pc(entity))
         .collect();
     avatars.sort_by_key(|entity| match entity.kind {
+        Kind::Avatar(seat) => seat,
+        _ => unreachable!("filtered to avatars"),
+    });
+    away_avatars.sort_by_key(|entity| match entity.kind {
         Kind::Avatar(seat) => seat,
         _ => unreachable!("filtered to avatars"),
     });
@@ -744,6 +771,30 @@ pub(crate) fn assemble(
             missile: None,
         });
     }
+    // Parked (`away`) Guest Co-PCs still travel across module transitions so their
+    // EntityId, sheet, and gear remain intact until the party returns to normal play.
+    let parked_origin = origins
+        .first()
+        .copied()
+        .unwrap_or_else(|| math::scale(soles, 1.0 / UNIT));
+    for avatar in away_avatars {
+        let mut player = MotionState::standing(parked_origin, spot.yaw);
+        player.set_view([0.0, spot.yaw, 0.0]);
+        entities.push(EntityState {
+            id: avatar.id,
+            kind: avatar.kind,
+            position: math::scale(parked_origin, UNIT),
+            velocity: [0.0; 3],
+            player: Some(player),
+            retarget_ms: 0,
+            life_ms: None,
+            going: None,
+            object: None,
+            fighter: arrived(avatar.fighter),
+            sheet: avatar.sheet,
+            missile: None,
+        });
+    }
     // A seat playing a creature (`world::switch`): that creature, the
     // scripts' PC, arrives where its seat's player does, and the seat's own
     // benched character stands in the creature's place: TSL's Atton, played
@@ -753,13 +804,19 @@ pub(crate) fn assemble(
         .iter()
         .enumerate()
         .filter_map(|(at, entity)| match entity.kind {
-            Kind::Avatar(seat) => entities
-                .iter()
-                .position(|other| {
-                    matches!(other.kind, Kind::Object(..))
-                        && other.fighter.and_then(|f| f.mind.driver) == Some(seat)
-                })
-                .map(|creature| (at, creature)),
+            Kind::Avatar(slot) => {
+                let seat = match pc_roster.iter().find(|entry| entry.slot == slot.0) {
+                    Some(entry) => entry.played_by()?,
+                    None => slot,
+                };
+                entities
+                    .iter()
+                    .position(|other| {
+                        matches!(other.kind, Kind::Object(..))
+                            && other.fighter.and_then(|f| f.mind.driver) == Some(seat)
+                    })
+                    .map(|creature| (at, creature))
+            }
             _ => None,
         })
         .collect();
@@ -789,7 +846,10 @@ pub(crate) fn assemble(
         .iter()
         .filter_map(|entity| {
             let seat = match entity.kind {
-                Kind::Avatar(seat) => seat,
+                Kind::Avatar(slot) => match pc_roster.iter().find(|entry| entry.slot == slot.0) {
+                    Some(entry) => entry.played_by()?,
+                    None => slot,
+                },
                 _ => entity.fighter?.mind.driver?,
             };
             Some((crate::party::bit(seat), entity.player?))
@@ -888,6 +948,9 @@ pub(crate) fn assemble(
         targeted_blocks: before.targeted_blocks,
         damage_taken: before.damage_taken,
         cheats: before.cheats,
+        multi_pc: before.multi_pc,
+        pc_roster,
+        seat_players: before.seat_players.clone(),
         // An arrival is never lost.
         lost: None,
         // A new area: no fight, no break, no proposal (`world::party`).

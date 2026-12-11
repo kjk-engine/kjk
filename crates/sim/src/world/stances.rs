@@ -200,10 +200,12 @@ pub(super) fn picks(
     rules: Res<Rules>,
     level: Res<Static>,
     module: Res<Module>,
+    pc_roster: Res<super::PcRoster>,
     mut fighters: Query<(
         &Id,
         Option<&Avatar>,
         Option<&Benched>,
+        Option<&super::PcSlot>,
         Option<&Object>,
         &mut Fighting,
     )>,
@@ -218,14 +220,12 @@ pub(super) fn picks(
         if usize::from(set) > sets.len() {
             continue;
         }
-        let Some((_, avatar, benched, object, mut fighting)) =
+        let Some((_, avatar, benched, slot, object, mut fighting)) =
             fighters.iter_mut().find(|(id, ..)| id.0 == whom)
         else {
             continue;
         };
-        let own = avatar
-            .map(|avatar| avatar.0)
-            .or(benched.map(|benched| benched.0));
+        let own = super::own_seat(&pc_roster, avatar, benched, slot);
         let allowed = own == Some(*seat) || (*seat == LEADER_SEAT && in_party(avatar, &fighting.0));
         if !allowed {
             continue;
@@ -234,7 +234,7 @@ pub(super) fn picks(
             0 => {
                 let (template, tag, player) = named(
                     &module.instances,
-                    own.is_some(),
+                    own.is_some() || slot.is_some(),
                     object.map(|object| object.index),
                 );
                 sets.row_for(template, tag, player)

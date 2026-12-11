@@ -202,8 +202,9 @@ fn socket_for(host: Peer, clock: net::io::Clock) -> Result<Socket, String> {
 /// seat back. When the host still hears that seat's player
 /// (`Refusal::InUse`) for as long as it takes to time one out, another
 /// game on this machine plays it, and this one joins again without the
-/// token, as a new player. The token the host gives is kept for the next
-/// start.
+/// token. The host then refuses it while the other game is heard from,
+/// because both send this install's id (`Refusal::SamePlayer`). The token
+/// the host gives is kept for the next start.
 pub fn connect(
     host: Peer,
     credentials: net::handshake::Credentials,
@@ -494,6 +495,8 @@ fn send_chosen(client: &mut Client) -> Option<Attempt> {
         match chosen {
             Chosen::Pick { pick, swap } => client.choose(pick, swap),
             Chosen::Ready(on) => client.ready(on),
+            Chosen::SubmitCharacter(ch) => client.submit_character(ch),
+            Chosen::Creating(on) => client.creating(on),
             Chosen::Leave => {
                 client.leave(crate::solo::now(), net::handshake::Refusal::Left);
                 return Some(Attempt::Failed(crate::lobby_guest::LEFT.to_string()));

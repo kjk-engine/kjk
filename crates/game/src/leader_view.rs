@@ -100,6 +100,16 @@ fn lead(
                 .is_some_and(|actions| actions.pressed(action))
     };
     let key = pressed(crate::settings::Action::Leader);
+    // A guest's character goes to the party's leader. The host refuses it
+    // in combat, for a character who is down, and during a conversation,
+    // and tells the guest why (`Notice::PcRefused`).
+    if !first
+        && snapshot.multi_pc
+        && pressed(crate::settings::Action::WarpToLeader)
+        && let Some(outgoing) = outgoing.as_deref_mut()
+    {
+        outgoing.0.push(Action::WarpToLeader);
+    }
     let ends_solo = solo_clicked && !busy && snapshot.solo;
     if first
         && (pressed(crate::settings::Action::Solo) || ends_solo)
@@ -129,7 +139,7 @@ fn chosen(snapshot: &sim::Snapshot, own: Seat, clicked: Option<u32>, key: bool) 
         if first {
             leads(member)
         } else {
-            takes(snapshot, member)
+            takes(snapshot, own, member)
         }
     };
     let party = crate::cast::bar_of(snapshot, own);
@@ -175,23 +185,38 @@ pub fn probes() -> sim::probe::Checks {
     ]
 }
 
+/// What the guest in `own` takes when they ask for a companion without
+/// naming one (the own-character screen's "Play a companion"): the first
+/// member their leader key would take (`Action::Play`).
+pub(crate) fn takes_companion(snapshot: &sim::Snapshot, own: Seat) -> Option<Action> {
+    chosen(snapshot, own, None, true).filter(|_| own != Seat(0))
+}
+
 /// Whether the first seat may lead through `member`: standing, and no
-/// guest's to play (I30 P2). The character the first seat is switched to
-/// (`world::switch`) is driven by that seat itself, and takes the lead
-/// back.
+/// guest's to play (I30 P2). A guest's own character is never one: the
+/// first seat's leader key goes round the protagonist and the companions
+/// alone. The character the first seat is switched to (`world::switch`) is
+/// driven by that seat itself, and takes the lead back.
 fn leads(member: &sim::EntityState) -> bool {
-    member.fighter.is_none_or(|fighter| {
-        fighter.alive() && fighter.mind.driver.is_none_or(|seat| seat == Seat(0))
-    })
+    crate::co_pcs::guest_slot(member).is_none()
+        && member.fighter.is_none_or(|fighter| {
+            fighter.alive() && fighter.mind.driver.is_none_or(|seat| seat == Seat(0))
+        })
 }
 
 /// Whether another seat may take `member` (`Action::Play`): a companion
-/// standing, played by no seat and not leading the party. The host decides
-/// the rest (`sim::world::drivers`).
-fn takes(snapshot: &sim::Snapshot, member: &sim::EntityState) -> bool {
-    matches!(member.kind, sim::Kind::Object(..))
+/// standing, played by no seat and not leading the party, or that seat's own
+/// standing Co-PC while hot-swapped to a companion. The host decides the rest
+/// (`sim::world::drivers`).
+fn takes(snapshot: &sim::Snapshot, own: Seat, member: &sim::EntityState) -> bool {
+    let companion = matches!(member.kind, sim::Kind::Object(..))
         && snapshot.leading != Some(member.id)
         && member
             .fighter
-            .is_some_and(|fighter| fighter.alive() && fighter.mind.driver.is_none())
+            .is_some_and(|fighter| fighter.alive() && fighter.mind.driver.is_none());
+    let own_co_pc = crate::co_pcs::is_own(snapshot, own, member)
+        && member
+            .fighter
+            .is_some_and(|fighter| fighter.alive() && fighter.mind.driver.is_none());
+    companion || own_co_pc
 }

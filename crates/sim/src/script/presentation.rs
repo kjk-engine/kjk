@@ -528,7 +528,32 @@ impl Engine<'_> {
             let (to, yaw) = (thing.position, thing.yaw);
             self.out.changes.push(Change::Jump { who, to, yaw });
         }
+        if self.mirrors_to_guests(who) {
+            self.mirror_appearance(who, appearance);
+        }
         Value::Int(0)
+    }
+
+    /// The protagonist's new appearance (an envirosuit, a disguise a script
+    /// puts on) given to each guest's character in the area, by the rule of
+    /// `ChangeObjectAppearance`: one wearing a disguise item of its own keeps
+    /// its look. The protagonist's own appearance back gives each guest's
+    /// character its own appearance back.
+    fn mirror_appearance(&mut self, protagonist: ObjectId, appearance: u16) {
+        let own = (self.view.thing(protagonist))
+            .and_then(|thing| thing.persona.as_ref())
+            .map(|persona| persona.appearance);
+        let mirrored = (own != Some(appearance)).then_some(appearance);
+        let guests: Vec<ObjectId> = self.view.co_pcs.iter().map(|pc| pc.id).collect();
+        for guest in guests {
+            if let Some((look, false)) = self.look_of(guest) {
+                let look = crate::combat::Look {
+                    appearance: mirrored,
+                    ..look
+                };
+                self.out.changes.push(Change::Look { who: guest, look });
+            }
+        }
     }
 
     /// `DuplicateHeadAppearance`: the creature takes the head of the other's

@@ -38,12 +38,33 @@ impl Persona {
         self.gender == FEMALE
     }
 
-    fn encode(&self, out: &mut Writer) {
+    pub(crate) fn encode(&self, out: &mut Writer) {
         out.u8(self.seat.0);
         out.u16(self.appearance);
         out.u8(self.gender);
         out.u16(self.portrait);
         out.string(&self.name);
+    }
+
+    pub(crate) fn decode_one(input: &mut Reader) -> Result<Persona, DecodeError> {
+        let at = input.at();
+        let seat = Seat(input.u8()?);
+        if seat.0 >= crate::MAX_SEATS {
+            return Err(input.invalid("persona seat", at));
+        }
+        let appearance = input.u16()?;
+        let at = input.at();
+        let gender = input.u8()?;
+        if gender > GENDERS {
+            return Err(input.invalid("persona gender", at));
+        }
+        Ok(Persona {
+            seat,
+            appearance,
+            gender,
+            portrait: input.u16()?,
+            name: input.string()?,
+        })
     }
 }
 
@@ -97,16 +118,26 @@ pub fn of(personas: &[Persona], seat: Seat) -> Option<&Persona> {
         .map(|at| &personas[at])
 }
 
+/// The persona of `seat`'s own character in `snapshot`: in a multi-PC
+/// session a guest's is kept under its character's slot
+/// (`Snapshot::slot_for_seat`), not under its seat.
+pub fn of_seat(snapshot: &crate::Snapshot, seat: Seat) -> Option<&Persona> {
+    of(&snapshot.personas, Seat(snapshot.slot_for_seat(seat)?))
+}
+
 /// What seat `seat`'s body is dressed as in `snapshot`: its persona's
 /// appearance and the template of the body armour its own character wears
 /// (none: its underclothes), if it has a persona and a character.
 pub fn dressed(snapshot: &crate::Snapshot, seat: Seat) -> Option<(u16, Option<String>)> {
-    let persona = of(&snapshot.personas, seat)?;
-    let own = snapshot
-        .entities
-        .iter()
-        .find(|entity| entity.kind == crate::Kind::Avatar(seat))?
-        .id;
-    let armour = snapshot.worn(own.0, crate::inventory::slots::BODY);
+    dressed_slot(snapshot, snapshot.slot_for_seat(seat)?)
+}
+
+/// `dressed` for the player character in `slot` (`Kind::Avatar(Seat(slot))`,
+/// whatever seat plays it): its persona's appearance and the template of
+/// the body armour it wears.
+pub fn dressed_slot(snapshot: &crate::Snapshot, slot: u8) -> Option<(u16, Option<String>)> {
+    let own = snapshot.avatar(slot)?;
+    let persona = of(&snapshot.personas, Seat(slot))?;
+    let armour = snapshot.worn(own.id.0, crate::inventory::slots::BODY);
     Some((persona.appearance, armour.map(str::to_string)))
 }

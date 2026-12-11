@@ -178,7 +178,7 @@ fn level_up_control(tag: &str) -> Option<(usize, bool)> {
         _ => return None,
     };
     let place = slot.parse::<usize>().ok()?;
-    (1..=3).contains(&place).then_some((place - 1, arrow))
+    (1..=6).contains(&place).then_some((place - 1, arrow))
 }
 
 /// The status icons, each shown while lit (`HudView::lit`).
@@ -1736,20 +1736,79 @@ fn share((current, most): (i32, i32)) -> f32 {
 /// A companion's controls, by prefix: its frame, portrait, button, bars.
 const COMPANION: [&str; 5] = ["LBL_BACK", "LBL_CHAR", "BTN_CHAR", "PB_VIT", "PB_FORCE"];
 
-/// A companion's control: its place in the party (the HUD's second and
-/// third portraits are its first and second companions) and its prefix.
+/// A companion's control: its place in the party (slots `2..=6` map to party
+/// indices `1..=5`) and its prefix.
 fn companion(tag: &str) -> Option<(usize, &'static str)> {
     COMPANION.iter().find_map(|prefix| {
         let place = tag.strip_prefix(prefix)?.parse::<usize>().ok()?;
-        (2..=3).contains(&place).then_some((place - 1, *prefix))
+        (2..=6).contains(&place).then_some((place - 1, *prefix))
     })
 }
 
+/// Dynamically clone portrait widgets for slots `4..=count` (`4..=6`) when a
+/// Multi-PC co-op party exceeds 3 members, preserving solo/standard `<= 3`
+/// layouts bit-for-bit untouched.
+pub fn portraits_extra(gui: &mut Gui, count: usize) {
+    let count = count.min(6);
+    if count <= 3 {
+        return;
+    }
+    let Some((c2, c3)) = gui.find("LBL_CHAR2").zip(gui.find("LBL_CHAR3")) else {
+        return;
+    };
+    let [r2, r3] = [c2.extent, c3.extent];
+    let step_x = r3.left - r2.left;
+    let step_y = r3.top - r2.top;
+    // If continuing horizontally would collide with the action bar frame, wrap into a second row above.
+    let bar_left = gui
+        .find("LBL_MOULDING3")
+        .or_else(|| gui.find("BTN_ACTION0"))
+        .map_or(gui.extent.width, |c| c.extent.left);
+    let suffixes = [
+        "LBL_BACK",
+        "LBL_CHAR",
+        "BTN_CHAR",
+        "PB_VIT",
+        "PB_FORCE",
+        "LBL_LEVELUP",
+        "LBL_LVLUPBG",
+        "LBL_CMBTEFCTINC",
+        "LBL_CMBTEFCTRED",
+        "LBL_DEBILATATED",
+    ];
+    let template_controls: Vec<(String, Control)> = suffixes
+        .iter()
+        .filter_map(|&prefix| Some((prefix.to_string(), gui.find(&format!("{prefix}3"))?.clone())))
+        .collect();
+    if template_controls.is_empty() {
+        return;
+    }
+    let mut extra = Vec::new();
+    for slot in 4..=count {
+        let k = (slot - 3) as i32;
+        let cand_left = r3.left + step_x * k;
+        let (dx, dy) = if step_x.abs() >= step_y.abs() && cand_left + r3.width > bar_left - 4 {
+            let row_dx = r2.left + step_x * (k - 1).max(0) - r3.left;
+            let row_dy = -(r3.height + 8);
+            (row_dx, row_dy)
+        } else {
+            (step_x * k, step_y * k)
+        };
+        for (prefix, tmpl) in &template_controls {
+            let mut copy = tmpl.clone();
+            copy.tag = format!("{prefix}{slot}");
+            copy.extent.left += dx;
+            copy.extent.top += dy;
+            extra.push(copy);
+        }
+    }
+    gui.controls.extend(extra);
+}
+
 /// The companion (its body, `MemberView::id`) whose portrait is at
-/// `point` (layout pixels of `gui`, placed by `place`): the second or
-/// third portrait, when shown (KOTOR's click there makes that one lead).
+/// `point` (layout pixels of `gui`, placed by `place`): slots `2..=6`.
 pub fn portrait_at(gui: &Gui, vm: &ViewModel, [x, y]: [f32; 2]) -> Option<u32> {
-    (1..=2usize)
+    (1..=5usize)
         .find(|&place| {
             vm.party.get(place).is_some()
                 && ["BTN_CHAR", "LBL_CHAR"].iter().any(|prefix| {
@@ -1870,7 +1929,7 @@ pub struct BusyMark {
 /// and where its icon stands: its portrait's top right.
 fn placed_marks(gui: &Gui, vm: &ViewModel) -> Vec<(usize, Busy, [f32; 4])> {
     let own = vm.hud.as_ref().and_then(|hud| hud.busy);
-    let companions = (1..=2).map(|place| vm.party.get(place).and_then(|member| member.busy));
+    let companions = (1..=5).map(|place| vm.party.get(place).and_then(|member| member.busy));
     (0..)
         .zip(std::iter::once(own).chain(companions))
         .filter_map(|(place, busy)| {
@@ -1955,7 +2014,7 @@ pub fn effect_icons(gui: &Gui, vm: &ViewModel) -> Vec<StackedIcon> {
         return Vec::new();
     }
     let mut icons = Vec::new();
-    for (place, member) in vm.party.iter().enumerate().take(3) {
+    for (place, member) in vm.party.iter().enumerate().take(6) {
         if member.debilitated {
             continue;
         }
@@ -2168,7 +2227,7 @@ pub fn busy(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut DrawList
 /// player, and the name: the portrait's bottom left, "P2" for the second
 /// seat's player, as co-op games name their players.
 pub fn player_marks(gui: &Gui, vm: &ViewModel) -> Vec<([f32; 4], Vec<u8>)> {
-    (1..=2usize)
+    (1..=5usize)
         .filter_map(|place| {
             let seat = vm.party.get(place)?.played_by?;
             let portrait = gui.find(&format!("LBL_CHAR{}", place + 1))?;
@@ -2178,6 +2237,24 @@ pub fn player_marks(gui: &Gui, vm: &ViewModel) -> Vec<([f32; 4], Vec<u8>)> {
             Some((rect, format!("P{}", u16::from(seat) + 1).into_bytes()))
         })
         .collect()
+}
+
+/// Subtle co-op overhead player badges (`P1`..`P4`) rendered over teammates in 3D space.
+pub fn badges(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut DrawList) {
+    let (frame_w, frame_h) = gui.frame();
+    for badge in &vm.badges {
+        let [px, py] = [
+            badge.over[0] * frame_w as f32,
+            badge.over[1] * frame_h as f32,
+        ];
+        label(
+            gui,
+            &badge.text,
+            &|[w, h]| [px - w / 2.0, py - h - 2.0],
+            painter,
+            out,
+        );
+    }
 }
 
 /// The players' names over their portraits drawn (`player_marks`).
