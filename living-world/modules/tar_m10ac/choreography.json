@@ -1,0 +1,287 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "tar_m10ac",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_tar10_garagehead",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c01_tar10_vulkguard",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c02_tar10_vulkguard",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c03_tar10_vulkpat001",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c04_tar10_vulkpat002",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c05_vulkargang",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c06_vulkargang",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c07_kandonark101",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c08_kandonark102",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c09_kandonguard02",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Kandon\u0027s bodyguard keeps a focused watch at his post beside the zone controller."
+                        },
+                        {
+                            "npc_id":  "c10_kandonguard02",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Kandon\u0027s bodyguard keeps a tense watch at his post beside the zone controller."
+                        },
+                        {
+                            "npc_id":  "c11_vulkargang",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c12_vulkargang",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c13_vulkargang",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c14_vulkjunkdroid",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c15_vulkjunkdroid2",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c16_tar10_swoopguard",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c17_tar10_swoopguard"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "This Vulkar guard stands facing his fellow guard, and the two chat while posted at the base."
+                        },
+                        {
+                            "npc_id":  "c17_tar10_swoopguard",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c16_tar10_swoopguard"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "This Vulkar guard stands facing his fellow guard, and the two chat while posted at the base."
+                        },
+                        {
+                            "npc_id":  "c18_tar10_swoopguard",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c19_tar10_swoopguard"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "This Vulkar guard stands facing his fellow guard, and the two confer with a tense edge."
+                        },
+                        {
+                            "npc_id":  "c19_tar10_swoopguard",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c18_tar10_swoopguard"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "This Vulkar guard stands facing his fellow guard, and the two confer with a tense edge."
+                        }
+                    ]
+}

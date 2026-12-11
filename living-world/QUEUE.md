@@ -30,7 +30,7 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `danm14ac` | Dantooine - Grove | Queued for Batch 2 (5 eligible NPCs). |
 | `[x]` | `k1` | `danm14ad` | Dantooine - Sandral Grounds | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `danm14ae` | Dantooine - Crystal Cave | Choreographed (1 eligible). Validator OK, 0 warnings; 0 active (corpse left to the engine), 9 do_not_touch. Text-only batch, screenshots skipped. |
-| `[ ]` | `k1` | `danm15` | Dantooine - Ruins | Queued for Batch 2 (1 eligible NPCs). |
+| `[x]` | `k1` | `danm15` | Dantooine - Ruins | Choreographed (1 eligible). Validator OK, 0 warnings; 0 active (corpse left to the engine), 5 do_not_touch. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `danm16` | Dantooine - Sandral Estate | Queued for Batch 2 (1 eligible NPCs). |
 | `[ ]` | `k1` | `end_m01aa` | Endar Spire - Command Module | Queued for Batch 2 (5 eligible NPCs). |
 | `[x]` | `k1` | `end_m01ab` | Endar Spire - Starboard Section | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active, 7 locked. Text-only batch, screenshots skipped. |
@@ -40,14 +40,14 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[x]` | `k1` | `kas_m23ab` | Kashyyyk - Woorwill's Home | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `kas_m23ac` | Kashyyyk - Worrroznor's Home | Choreographed (1 eligible). Validator OK, 0 warnings; 1 active, 0 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `kas_m23ad` | Kashyyyk - Hall of the Chieftain | Choreographed (9 eligible). Validator OK, 0 warnings; 9 active, 0 locked. Text-only batch, screenshots skipped. |
-| `[ ]` | `k1` | `kas_m24aa` | Kashyyyk - Upper Shadowlands | Queued for Batch 2 (4 eligible NPCs). |
+| `[x]` | `k1` | `kas_m24aa` | Kashyyyk - Upper Shadowlands | Choreographed (4 eligible). Validator OK, 0 warnings; 4 active, 25 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `kas_m25aa` | Kashyyyk - Lower Shadowlands | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `korr_m33aa` | Korriban - Dreshdae | Choreographed (6 eligible). Validator OK, 0 warnings; 6 active, 24 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `korr_m33ab` | Korriban - Sith Academy Entrance | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `korr_m35aa` | Korriban - Sith Academy | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `korr_m36aa` | Korriban - Valley of Dark Lords | Queued for Batch 2 (3 eligible NPCs). |
-| `[ ]` | `k1` | `lev_m40aa` | Leviathan - Prison Block | Queued for Batch 2 (17 eligible NPCs). |
-| `[ ]` | `k1` | `lev_m40ab` | Leviathan - Command Deck | Queued for Batch 2 (3 eligible NPCs). |
+| `[x]` | `k1` | `lev_m40aa` | Leviathan - Prison Block | Choreographed (17 eligible). Validator OK, 0 warnings; 17 active, 6 locked, 2 trios. Text-only batch, screenshots skipped. |
+| `[x]` | `k1` | `lev_m40ab` | Leviathan - Command Deck | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active, 28 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `lev_m40ac` | Leviathan - Hangar | Choreographed (16 eligible). Validator OK, 0 warnings; 16 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `lev_m40ad` | Leviathan - Bridge | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active, 7 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `manm26aa` | Manaan - Ahto West | Choreographed (4 eligible). Validator OK, 0 warnings; 11 active, 18 locked. Text-only batch, screenshots skipped. |
@@ -73,7 +73,7 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `stunt_44` | M12aa | Queued for Batch 2 (2 eligible NPCs). |
 | `[x]` | `k1` | `stunt_50a` | Untitled | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active, 0 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `stunt_51a` | Untitled | Choreographed (7 eligible). Validator OK, 0 warnings; 7 active, 2 locked. Text-only batch, screenshots skipped. |
-| `[ ]` | `k1` | `stunt_54a` | Untitled | Queued for Batch 2 (5 eligible NPCs). |
+| `[x]` | `k1` | `stunt_54a` | Untitled | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active, 0 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `stunt_55a` | Untitled | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active, 2 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `stunt_56a` | Untitled | Choreographed (10 eligible). Validator OK, 0 warnings; 10 active, 2 locked, 1 pair. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `stunt_57` | Untitled | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active, 0 locked. Text-only batch, screenshots skipped. |
@@ -91,13 +91,13 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[x]` | `k1` | `tar_m09aa` | Taris - Sith Base | Choreographed (6 eligible). Validator OK, 0 warnings; 6 active, 29 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `tar_m10aa` | Taris - Black Vulkar Base | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `tar_m10ab` | Taris - Black Vulkar Base | Queued for Batch 2 (3 eligible NPCs). |
-| `[ ]` | `k1` | `tar_m10ac` | Taris - Black Vulkar Base | Queued for Batch 2 (6 eligible NPCs). |
+| `[x]` | `k1` | `tar_m10ac` | Taris - Black Vulkar Base | Choreographed (6 eligible). Validator OK, 0 warnings; 6 active, 14 locked, 2 pairs. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `tar_m11ab` | Taris - Hidden Bek Base | Choreographed (1 eligible). Validator OK, 0 warnings; 1 active, 1 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `tat_m17aa` | Tatooine - Anchorhead | Choreographed (25 eligible). Validator OK, 0 warnings; 25 active, 6 pairs, 1 trio. Text-only batch, screenshots skipped. |
-| `[ ]` | `k1` | `tat_m17ab` | Tatooine - Docking Bay | Queued for Batch 2 (4 eligible NPCs). |
-| `[ ]` | `k1` | `tat_m17ac` | Tatooine - Droid Shop | Queued for Batch 2 (2 eligible NPCs). |
+| `[x]` | `k1` | `tat_m17ab` | Tatooine - Docking Bay | Choreographed (4 eligible). Validator OK, 0 warnings; 5 active, 4 locked. Text-only batch, screenshots skipped. |
+| `[x]` | `k1` | `tat_m17ac` | Tatooine - Droid Shop | Choreographed (2 eligible). Validator OK, 0 warnings; 3 active, 2 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `tat_m17ad` | Tatooine - Hunting Lodge | Choreographed (4 eligible). Validator OK, 0 warnings; 4 active, 4 non-humanoid. Text-only batch, screenshots skipped. |
-| `[ ]` | `k1` | `tat_m17ae` | Tatooine - Swoop Registration | Queued for Batch 2 (1 eligible NPCs). |
+| `[x]` | `k1` | `tat_m17ae` | Tatooine - Swoop Registration | Choreographed (1 eligible). Validator OK, 0 warnings; 1 active, 7 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `tat_m17ag` | Tatooine - Czerka Office | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `tat_m18aa` | Tatooine - Dune Sea | Choreographed (4 eligible). Validator OK, 0 warnings; 4 active, 10 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `tat_m18ac` | Tatooine - Eastern Dune Sea | Choreographed (1 eligible). Validator OK, 0 warnings; 1 active, 6 locked. Text-only batch, screenshots skipped. |
@@ -105,4 +105,4 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `unk_m41ad` | Unknown World - Temple Exterior | Queued for Batch 2 (4 eligible NPCs). |
 | `[x]` | `k1` | `unk_m42aa` | Unknown World - Elder Settlement | Choreographed (20 eligible). Validator OK, 0 warnings; 20 active, 1 pair, 8 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `unk_m43aa` | Unknown World - Rakatan Settlement | Queued for Batch 2 (27 eligible NPCs). |
-| `[ ]` | `k1` | `unk_m44aa` | Unknown World - Temple Main Floor | Queued for Batch 2 (10 eligible NPCs). |
+| `[x]` | `k1` | `unk_m44aa` | Unknown World - Temple Main Floor | Choreographed (10 eligible). Validator OK, 0 warnings; 10 active, 21 locked. Text-only batch, screenshots skipped. |
