@@ -1238,6 +1238,8 @@ crates/mod_abi/src/sim_v7.rs WHIRLWIND  # Sim ABI v7 crowd-control bit flag
 crates/mod_abi/src/sim_v7.rs MANUAL_MOVE  # Sim ABI v7 actor bit flag: the player steers the character with the movement keys
 crates/mod_abi/src/sim_v7.rs LAY_MINE  # Sim ABI v7 SimCmd opcode tag
 crates/mod_abi/src/sim_v7.rs MINE  # Sim ABI v7 consumable kind tag
+crates/mod_abi/src/sim_v7.rs OBJECT_TARGET  # Sim ABI v7 actor bit flag marking a bashable door or attackable placeable
+crates/mod_abi/src/sim_v7.rs REFLECTED  # Sim ABI v7 PlayCombatExchange bit flag marking a reflected blaster bolt
 crates/mod_abi/src/view.rs TSL  # View ABI frame_flags bit indicating a KOTOR 2 (TSL) session
 crates/mod_abi/src/kotor_hud.rs CLICK_MOVE  # KOTOR HUD wire payload kind tag
 crates/mod_abi/src/kotor_hud.rs CLICK_MOVE_LEN  # KOTOR HUD wire payload byte length
@@ -1277,6 +1279,7 @@ crates/sim/src/world/ground_nav.rs ALL  # enum wire table order for CombatExchan
 crates/sim/src/world/ground_nav.rs DEFAULT_KOTOR_RUN_MPS  # fallback PLAYER creaturespeed.2da run rate when level has no table
 crates/sim/src/world/ground_nav.rs DEFAULT_KOTOR_WALK_MPS  # fallback PLAYER creaturespeed.2da walk rate when level has no table
 crates/sim/src/world/ground_nav.rs EXCHANGE_FLAG_DEFLECTED  # bit flag on CombatExchange::flags marking a deflected blaster bolt
+crates/sim/src/world/ground_nav.rs EXCHANGE_FLAG_REFLECTED  # bit flag on CombatExchange::flags marking a reflected blaster bolt
 crates/sim/src/world/ground_nav.rs FORCE_LEAP_APEX_RATIO  # ballistic ForceLeap arc apex height ratio, a trajectory clamp
 crates/sim/src/world/ground_nav.rs FORCE_LEAP_EXCHANGE_MS  # duration of replicated ForceLeap landing choreography exchange (ms)
 crates/sim/src/world/ground_nav.rs FORCE_LEAP_HIT_MS  # hit moment of replicated ForceLeap landing choreography exchange (ms)
@@ -1300,6 +1303,7 @@ crates/sim/src/world/modes.rs STRIP_TABLE  # button-stripping capability lookup 
 crates/sim/src/world/sim_v7.rs DEFAULT_EXCHANGE_DURATION_MS  # Sim ABI v7 fallback exchange animation duration when guest passes 0, a host clamp
 crates/sim/src/world/sim_v7.rs DEFAULT_MELEE_REACH_M  # Sim ABI v7 melee weapon reach reported in SimActorSummary/WeaponView, a view fallback
 crates/sim/src/world/sim_v7.rs DEFAULT_RANGED_REACH_M  # Sim ABI v7 ranged weapon reach fallback when baseitems.2da gives 0, a view fallback
+crates/sim/src/world/sim_v7.rs GRENADE_RELEASE_MS  # release timing (ms) of KOTOR's throwgren animation clip before spawning the lobbed bolt
 crates/sim/src/world/sim_v7.rs MAX_BUFFERED_MOD_RECORDS  # Sim ABI v7 per-world ring cap on buffered mod combat logs/feedback/exchanges, a memory bound
 crates/sim/src/world/sim_v7.rs MAX_EXCHANGE_DURATION_MS  # Sim ABI v7 upper clamp on PlayCombatExchange duration (ms), a sandbox bound
 crates/sim/src/world/sim_v7.rs MAX_MOD_BLOW_DAMAGE  # Sim ABI v7 upper clamp on DealCombatBlow damage points, a sandbox bound
@@ -1307,3 +1311,4 @@ crates/sim/src/world/sim_v7.rs MAX_TEMP_ATTACKS_DELTA  # Sim ABI v7 upper clamp 
 crates/sim/src/world/sim_v7.rs MAX_TEMP_MOD_DELTA  # Sim ABI v7 upper clamp on ApplyTempRoundMod stat delta, a sandbox bound
 crates/sim/src/world/sim_v7.rs MAX_TEMP_MOD_DURATION_MS  # Sim ABI v7 upper clamp on temporary round mod / combat_until lookahead (ms), a sandbox bound
 crates/sim/src/world/sim_v7.rs MAX_TEMP_SHIELD_POINTS  # Sim ABI v7 upper clamp on ApplyTempRoundMod shield pool points, a sandbox bound
+crates/sim/src/world/sim_v7.rs PENDING_GRENADE_LOB  # internal PendingCast::flags bit marking a Classic grenade throw awaiting its animation release moment
