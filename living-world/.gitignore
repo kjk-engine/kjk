@@ -1,0 +1,7 @@
+# Extracted game data (NPC names/dialogue from dialog.tlk, module dumps, and
+# rendered screenshots) stays machine-local and is NEVER committed to git.
+# Only declarative `choreography.json` and `PROGRESS.md` are tracked!
+modules/*/scene_dump.json
+modules/*/scene_cards.md
+modules/*/choreography.template.json
+modules/*/screenshots/

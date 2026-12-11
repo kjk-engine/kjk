@@ -370,3 +370,201 @@ fn scene_cards_markdown_renders_rooms_locks_and_cameras() {
     assert!(md.contains("p000_console"));
     assert!(md.contains("screenshot shot_01"));
 }
+
+#[test]
+fn director_triggers_directional_bump_recoil_glare_and_cooldown() {
+    use glam::Vec3;
+    use kjk_game::living_world::director::{ActorSample, Director};
+    use sim::SimId;
+
+    let mut dir = Director::default();
+    let player_id = SimId(1);
+    let npc_id = SimId(2);
+
+    // Frame 1: player approaching NPC from the NPC's left (+Y when NPC faces +X).
+    let f1 = [
+        ActorSample {
+            id: player_id,
+            instance_index: None,
+            origin: [0.0, 1.0, 0.0],
+            head_world: Vec3::new(0.0, 1.0, 1.65),
+            facing_rad: -std::f32::consts::FRAC_PI_2,
+            is_player_or_party: true,
+            armed_or_fighting: false,
+            idle_eligible: false,
+        },
+        ActorSample {
+            id: npc_id,
+            instance_index: Some(0),
+            origin: [0.0, 0.0, 0.0],
+            head_world: Vec3::new(0.0, 0.0, 1.65),
+            facing_rad: 0.0, // facing +X; +Y is NPC's left shoulder
+            is_player_or_party: false,
+            armed_or_fighting: false,
+            idle_eligible: true,
+        },
+    ];
+    dir.prepare("test_mod", 1000.0, &f1);
+
+    // Frame 2 (100ms later): player runs into NPC's left shoulder (speed ~4 m/s, dist 0.6m).
+    let mut f2 = f1;
+    f2[0].origin = [0.0, 0.6, 0.0];
+    f2[0].head_world = Vec3::new(0.0, 0.6, 1.65);
+    dir.prepare("test_mod", 1100.0, &f2);
+
+    let d_hit = dir.directive(&f2[1], 1250.0, (65.0, 25.0));
+    assert_eq!(d_hit.flinches.len(), 1, "expected directional bump flinch");
+    assert_eq!(d_hit.flinches[0].0, sim::combat::Location::ArmLeft);
+    assert!(
+        d_hit.urgent_gaze && d_hit.gaze_target().is_some(),
+        "expected urgent glare"
+    );
+    assert!(
+        d_hit.acting.is_some(),
+        "expected annoyed glance/reaction clip"
+    );
+
+    // Instant yield: when NPC becomes ineligible (e.g., enters dialogue/combat),
+    // director emits zero directives immediately.
+    let mut busy = f2[1];
+    busy.idle_eligible = false;
+    let d_busy = dir.directive(&busy, 1250.0, (65.0, 25.0));
+    assert!(d_busy.flinches.is_empty());
+    assert!(d_busy.acting.is_none());
+    assert!(d_busy.gaze_target().is_none());
+}
+
+#[test]
+fn director_alternates_pair_conversation_and_tracks_partner_gaze() {
+    use glam::Vec3;
+    use kjk_game::living_world::director::{ActorSample, Director};
+    use sim::SimId;
+
+    let scene = sample_cantina_scene();
+    let pack = ChoreographyPack {
+        schema_version: SCHEMA_VERSION,
+        game: "k1".into(),
+        module: "tar_m02af".into(),
+        assignments: vec![
+            NpcAssignment {
+                npc_id: "c00_patron_a".into(),
+                preset: BehaviorPreset::PairConversation,
+                partner_ids: vec!["c01_patron_b".into()],
+                target_placeable_id: None,
+                tone: Some(Tone::Lively),
+                facing_override_deg: None,
+                clip_override: None,
+                allow_script_override: false,
+                confidence: 0.95,
+                rationale: "pair".into(),
+            },
+            NpcAssignment {
+                npc_id: "c01_patron_b".into(),
+                preset: BehaviorPreset::PairConversation,
+                partner_ids: vec!["c00_patron_a".into()],
+                target_placeable_id: None,
+                tone: Some(Tone::Lively),
+                facing_override_deg: None,
+                clip_override: None,
+                allow_script_override: false,
+                confidence: 0.95,
+                rationale: "pair".into(),
+            },
+            NpcAssignment {
+                npc_id: "c02_mech".into(),
+                preset: BehaviorPreset::WorkConsole,
+                partner_ids: Vec::new(),
+                target_placeable_id: Some("p000_console".into()),
+                tone: Some(Tone::Focused),
+                facing_override_deg: None,
+                clip_override: None,
+                allow_script_override: false,
+                confidence: 0.95,
+                rationale: "console".into(),
+            },
+            NpcAssignment {
+                npc_id: "c03_scripted_dancer".into(),
+                preset: BehaviorPreset::DoNotTouch,
+                partner_ids: Vec::new(),
+                target_placeable_id: None,
+                tone: None,
+                facing_override_deg: None,
+                clip_override: None,
+                allow_script_override: false,
+                confidence: 1.0,
+                rationale: "scripted".into(),
+            },
+            NpcAssignment {
+                npc_id: "c04_droid".into(),
+                preset: BehaviorPreset::DoNotTouch,
+                partner_ids: Vec::new(),
+                target_placeable_id: None,
+                tone: None,
+                facing_override_deg: None,
+                clip_override: None,
+                allow_script_override: false,
+                confidence: 1.0,
+                rationale: "droid".into(),
+            },
+        ],
+    };
+
+    let mut dir = Director::default();
+    assert!(dir.load_in_memory(&scene, &pack));
+
+    let a = ActorSample {
+        id: SimId(10),
+        instance_index: Some(0),
+        origin: [1.0, 1.0, 0.0],
+        head_world: Vec3::new(1.0, 1.0, 1.65),
+        facing_rad: 0.0,
+        is_player_or_party: false,
+        armed_or_fighting: false,
+        idle_eligible: true,
+    };
+    let b = ActorSample {
+        id: SimId(11),
+        instance_index: Some(1),
+        origin: [2.4, 1.0, 0.0],
+        head_world: Vec3::new(2.4, 1.0, 1.65),
+        facing_rad: std::f32::consts::PI,
+        is_player_or_party: false,
+        armed_or_fighting: false,
+        idle_eligible: true,
+    };
+    let mech = ActorSample {
+        id: SimId(12),
+        instance_index: Some(2),
+        origin: [6.0, 1.0, 0.0],
+        head_world: Vec3::new(6.0, 1.0, 1.65),
+        facing_rad: std::f32::consts::FRAC_PI_2,
+        is_player_or_party: false,
+        armed_or_fighting: false,
+        idle_eligible: true,
+    };
+    let dancer = ActorSample {
+        id: SimId(13),
+        instance_index: Some(3),
+        origin: [12.0, 1.0, 0.0],
+        head_world: Vec3::new(12.0, 1.0, 1.65),
+        facing_rad: 0.0,
+        is_player_or_party: false,
+        armed_or_fighting: false,
+        idle_eligible: true,
+    };
+
+    dir.prepare("tar_m02af", 10_000.0, &[a, b, mech, dancer]);
+    let da = dir.directive(&a, 10_000.0, (65.0, 25.0));
+    let db = dir.directive(&b, 10_000.0, (65.0, 25.0));
+    let dm = dir.directive(&mech, 10_000.0, (65.0, 25.0));
+    let dd = dir.directive(&dancer, 10_000.0, (65.0, 25.0));
+
+    // Partners gaze directly at each other's head!
+    assert_eq!(da.gaze_target().expect("a gaze"), b.head_world);
+    assert_eq!(db.gaze_target().expect("b gaze"), a.head_world);
+    // Mechanic gazes at console prop!
+    let mg = dm.gaze_target().expect("mech gaze");
+    assert!((mg.x - 6.0).abs() < 0.01 && (mg.y - 2.2).abs() < 0.01);
+    // Safety-locked dancer receives no ambient clip!
+    assert!(dd.acting.is_none());
+}

@@ -20,10 +20,10 @@
 
 | Milestone | Owner | Goal | Status |
 |---|---|---|---|
-| **M1: Retargeter & Clip Gallery** | Neon | Pure-Rust `.bvh` & `.glb`/`.gltf` → KOTOR humanoid (`AnimationIr`) retargeter in `crates/game/src/ext_anim/`, wired into `kjk view --clip-file --head` for live & headless visual checks | **Prototype Ready** |
-| **M2: Reactive World + Ambient Director Slice** | Neon | View-side bump recoil (using `ragdoll` capsules), procedural head look-at, saber/combat startle, and Ambient Director tested in Taris Cantina (`tar_m02af`) | **Next** |
-| **M3: Scene Dumper + Validator + Pilot Pack** | Neon | `kjk living-world dump` (`fmt_odyssey` + `script_ncs` script safety scanner + Vision QA camera shots) and `kjk living-world validate` CLI | **Done** |
-| **M4: OpenCode Multimodal Pilot (3–5 Modules)** | OpenCode → Neon verifies | Run local model on `tar_m02af`, `tar_m03aa`, `danm13` with Vision QA screenshots; Neon audits & tunes rules | Pending |
+| **M1: Retargeter & Clip Gallery** | Neon | Pure-Rust `.bvh` & `.glb`/`.gltf` → KOTOR humanoid (`AnimationIr`) retargeter in `crates/game/src/ext_anim/`, wired into `kjk view --clip-file --clip-name --head` + 46 CC0 Quaternius clips | **Done** |
+| **M2: Reactive World + Ambient Director Slice** | Neon | View-only directional bump recoil (`bolt_flinch`), annoyed bump glare, lightsaber/combat commotion gaze, and deterministic choreography Director wired into `Cast::place_all` | **Done** |
+| **M3: Scene Dumper + Validator + Pilot Pack** | Neon | `kjk living-world dump` (`fmt_odyssey` + custom-script scanner + Vision QA camera shots) and `kjk living-world validate` CLI | **Done** |
+| **M4: OpenCode Multimodal Pilot (3–5 Modules)** | OpenCode → Neon verifies | Run Qwen 4 on `tar_m02ae`, `tar_m03aa`, `danm13` with Vision QA screenshots; Neon audits & tunes rules | **Ready for Handover!** |
 | **M5: Full K1 + TSL Overnight Scale-Up** | OpenCode → Neon verifies | Process all ~100+ K1/TSL modules in batches via `QUEUE.md` | Pending |
 
 ---

@@ -301,6 +301,17 @@ fn bearing_deg(from: [f32; 3], facing_rad: f32, to: [f32; 3]) -> f32 {
     normalize_deg((world_angle - facing_rad).to_degrees())
 }
 
+/// Generic Bioware/Obsidian default creature scripts whose compiled bytecode
+/// includes unused `ActionPlayAnimation`/`ActionMoveTo*` branches for every
+/// static NPC in the game. Skipping them ensures `[LOCK:SCRIPTED]` flags only
+/// genuinely custom-animated or custom-patrolling NPCs (and M2's runtime
+/// Director still yields instantaneously if any default script plays an
+/// `Acting` clip or moves an NPC at runtime).
+fn is_generic_default_script(resref: &str) -> bool {
+    let s = resref.to_ascii_lowercase();
+    s.starts_with("k_def_") || s.starts_with("k_ai_") || s.starts_with("k_hen_")
+}
+
 fn scan_scripts(
     scripts: &[(String, String)],
     source: &dyn Source,
@@ -311,8 +322,17 @@ fn scan_scripts(
         return flags;
     };
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    for (_, resref) in scripts {
-        if resref.is_empty() {
+    for (event, resref) in scripts {
+        if resref.is_empty() || is_generic_default_script(resref) {
+            continue;
+        }
+        // Only spawn, heartbeat, and user-defined scripts drive ongoing idle
+        // choreography (combat/death/dialogue scripts run only on those events).
+        let ev = event.to_ascii_lowercase();
+        if !matches!(
+            ev.as_str(),
+            "scriptspawn" | "scriptheartbeat" | "scriptuserdefine"
+        ) {
             continue;
         }
         let Some(bytes) = source.read(resref, ResType::NCS) else {

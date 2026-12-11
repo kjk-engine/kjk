@@ -2858,6 +2858,8 @@ pub struct Cast {
     /// The bodies posed this frame whose robes or capes the solver moves
     /// (`loose_parts`).
     pub(crate) worn: Vec<crate::loose_parts::Worn>,
+    /// View-only Living World Ambient Director & reactive bump controller.
+    living_world: crate::living_world::director::Director,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2981,6 +2983,7 @@ impl Cast {
             posed_feet: BTreeMap::new(),
             clip_step_walkers: std::collections::BTreeSet::new(),
             worn: Vec::new(),
+            living_world: crate::living_world::director::Director::default(),
         }
     }
 
@@ -4481,6 +4484,80 @@ impl Cast {
                 .collect()
         });
         let render_ms = ms;
+        let lw_samples: BTreeMap<SimId, crate::living_world::director::ActorSample> =
+            if crate::living_world::director::enabled() {
+                let mut samples = Vec::with_capacity(self.members.len());
+                for (&id, member) in &self.members {
+                    let Some(member) = member else { continue };
+                    let Some(at) = blended_for(history, id, ms, own) else {
+                        continue;
+                    };
+                    if !at.alive {
+                        continue;
+                    }
+                    let armed = at.fighter.is_none_or(|f| {
+                        weapons::armed(&f, ms, fought.contains(&id), member.figure.equipped)
+                    });
+                    let ent = newest.and_then(|n| entity(n, id));
+                    let (instance_index, is_player_or_party, idle_eligible) = match (newest, ent) {
+                        (Some(newest), Some(ent)) => {
+                            let player = matches!(ent.kind, Kind::Avatar(_)) || newest.played(ent);
+                            let in_party = newest.in_party(ent);
+                            let inst = match ent.kind {
+                                Kind::Object(ObjectKind::Creature, idx) => Some(idx as usize),
+                                _ => None,
+                            };
+                            let in_talk = newest.talk.conversations.iter().any(|c| {
+                                let who = script_ncs::vm::ObjectId(id.0);
+                                c.holds(who) || c.speaker == who || c.owner == who
+                            });
+                            let now = newest.time_ms;
+                            let moving = at.state.velocity[0].hypot(at.state.velocity[1]) > 0.15;
+                            let able = ent.fighter.is_none_or(|f| {
+                                f.can_defend(now)
+                                    && f.grapple.is_none()
+                                    && !f.in_combat(now)
+                                    && f.target.is_none()
+                                    && !f.covert.stealth
+                                    && !f.hidden
+                                    && f.acting.is_none_or(|a| !a.playing(now))
+                            });
+                            let friendly = !head_look::hostile_to_party(
+                                newest,
+                                level,
+                                objects.get_or_init(|| Instances::in_snapshot(level, newest)),
+                                ent,
+                            );
+                            let eligible = !player
+                                && !in_party
+                                && !held
+                                && !in_talk
+                                && !newest.in_combat
+                                && !armed
+                                && !moving
+                                && !fought.contains(&id)
+                                && able
+                                && friendly;
+                            (inst, player || in_party, eligible)
+                        }
+                        _ => (None, false, false),
+                    };
+                    samples.push(crate::living_world::director::ActorSample {
+                        id,
+                        instance_index,
+                        origin: at.origin,
+                        head_world: head_world(id, at.origin),
+                        facing_rad: member.figure.yaw().unwrap_or(at.view[1]),
+                        is_player_or_party,
+                        armed_or_fighting: armed || fought.contains(&id),
+                        idle_eligible,
+                    });
+                }
+                self.living_world.prepare(level.name(), ms, &samples);
+                samples.into_iter().map(|s| (s.id, s)).collect()
+            } else {
+                BTreeMap::new()
+            };
         let mut placing = Vec::new();
         for (&id, member) in &mut self.members {
             let Some(member) = member else {
@@ -4638,9 +4715,21 @@ impl Cast {
                     speed: head_look::GLANCE_TURN_DEG_S,
                 })
             });
-            let look = talk_look.or(glancing);
-            // The bolts that struck it lately, while it lives.
-            let flinches: Vec<(Location, Vec3, f32)> =
+            let lw_dir = lw_samples.get(&id).map(|sample| {
+                let arc_h = newest
+                    .and_then(|n| entity(n, id).and_then(|e| glance_arc(n, e)))
+                    .filter(|arc| *arc > 0.0)
+                    .unwrap_or(65.0);
+                self.living_world.directive(sample, ms, (arc_h, arc_v))
+            });
+            let look = match lw_dir.as_ref() {
+                Some(lw) if lw.urgent_gaze => talk_look.or(lw.gaze).or(glancing),
+                Some(lw) => talk_look.or(glancing).or(lw.gaze),
+                None => talk_look.or(glancing),
+            };
+            // The bolts that struck it lately, while it lives, plus reactive
+            // Living World bump recoils.
+            let mut flinches: Vec<(Location, Vec3, f32)> =
                 if self.bolt_hits.is_empty() || still || !at.alive {
                     Vec::new()
                 } else {
@@ -4649,6 +4738,12 @@ impl Cast {
                         .map(|hit| (hit.location, hit.way, hit.ms as f32))
                         .collect()
                 };
+            if let Some(lw) = &lw_dir
+                && !still
+                && at.alive
+            {
+                flinches.extend_from_slice(&lw.flinches);
+            }
             // The own gun seen from behind aims at the point under the
             // crosshair, found only while a gun is out.
             let seen_from_behind = Some(id) == me && self.eye.is_none();
@@ -4682,7 +4777,7 @@ impl Cast {
                 full: posing.contains(&id) || falls || in_place || death_plays,
                 reach,
                 look,
-                talking: talking(&self.talking, id),
+                talking: talking(&self.talking, id).or_else(|| lw_dir.and_then(|lw| lw.acting)),
                 touches: Vec::new(),
                 posed: None,
             });

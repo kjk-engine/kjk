@@ -41,7 +41,7 @@ Whenever Neon adds new `.bvh` / `.glb` / `.gltf` clips to `living-world/samples/
 
 ```powershell
 # Dump the 3 pilot modules first:
-cargo run -p launcher -- living-world dump k1 tar_m02af --out living-world/modules
+cargo run -p launcher -- living-world dump k1 tar_m02ae --out living-world/modules
 cargo run -p launcher -- living-world dump k1 tar_m03aa --out living-world/modules
 cargo run -p launcher -- living-world dump k1 danm13 --out living-world/modules
 

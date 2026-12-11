@@ -2,6 +2,7 @@
 //! deterministic validator shared between the OpenCode local-model workflow
 //! (M3/M4) and the view-layer Ambient Director (M2).
 
+pub mod director;
 pub mod dump;
 pub mod schema;
 

@@ -13,8 +13,8 @@ Status legend:
 
 | Status | Game | Module | Area Name | Notes |
 |---|---|---|---|---|
-| `[ ]` | `k1` | `tar_m02af` | Taris — Upper City Cantina | Primary vertical slice — run `living-world dump k1 tar_m02af` first |
-| `[ ]` | `k1` | `tar_m03aa` | Taris — Lower City | Dense street, guards, mechanics, gang pairs |
-| `[ ]` | `k1` | `danm13` | Dantooine — Jedi Enclave | Meditating Jedi, console operators, courtyard strolls/pairs |
+| `[ ]` | `k1` | `tar_m02ae` | Taris — Upper City Cantina | Primary vertical slice (40 NPCs: patrons, Pazaak, bartenders, duelers) |
+| `[ ]` | `k1` | `tar_m03aa` | Taris — Lower City | Street life, guards, mechanics, gang pairs |
+| `[ ]` | `k1` | `danm13` | Dantooine — Jedi Enclave | Meditating Jedi, console operators, courtyard pairs |
 
 *(M3 Scene Dumper will auto-populate the full ~100+ K1 & TSL module table below once M1–M3 are verified.)*
