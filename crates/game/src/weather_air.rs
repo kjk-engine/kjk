@@ -27,6 +27,10 @@
 //! ones at the profile's `rain`, so an area looks exactly as its look file
 //! made it when it rains as hard as the look file says.
 //!
+//! A script's `rain` command (`console::RainSet`) sets the intensity on the
+//! film clock instead, whatever the roll gives, so a film can show the rain
+//! coming slowly.
+//!
 //! `KJK_RAIN_INTENSITY` sets how hard it rains when the roll gives rain.
 //! `KJK_WEATHER` forces the roll: `rain`, `clear`, or `roll` (the default).
 //! `KJK_WEATHER_ROLL_S` makes the roll come every that many seconds instead
@@ -628,6 +632,7 @@ fn step(
     mut rains: Option<ResMut<Assets<crate::rain_fall::RainMaterial>>>,
     mut runoff: Option<ResMut<Assets<crate::rain_runoff::RunoffMaterial>>>,
     (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
+    (timeline, scripted): (Res<console::Timeline>, Res<console::RainSet>),
 ) {
     let Some(profile) = area.profile.as_ref() else {
         return;
@@ -657,7 +662,12 @@ fn step(
             (from - rate).max(to)
         }
     };
-    if now.started {
+    if let Some(ramp) = scripted.0 {
+        let r = ramp.at(timeline.0.unwrap_or(0.0) as f32).clamp(0.0, 1.0);
+        now.intensity = r;
+        now.air_intensity = if weather.indoors { 0.0 } else { r };
+        now.started = true;
+    } else if now.started {
         now.intensity = toward(now.intensity, target);
         now.air_intensity = toward(now.air_intensity, air_target);
     } else {
