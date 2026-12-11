@@ -803,7 +803,7 @@ impl KotorHudModel {
     /// non-combat lock actions (Security, TSL Lock Mine) as `EngineChoice`s.
     pub fn rebuild_object_target_cols(
         &mut self,
-        mut assets: Option<&mut ui::assets::GuiAssets>,
+        assets: Option<&mut ui::assets::GuiAssets>,
         sheet: Option<Sheet>,
         target_entity: u32,
         primary_label: Vec<u8>,
@@ -818,7 +818,7 @@ impl KotorHudModel {
             count: None,
         });
         if let Some(sheet) = sheet {
-            push_weapon_feats(&mut cols[0], &sheet, assets.as_deref_mut());
+            push_weapon_feats(&mut cols[0], &sheet, assets);
         }
         let mut next_col = 1usize;
         for extra in extra_cols {
