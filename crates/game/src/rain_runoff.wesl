@@ -1,12 +1,15 @@
 // Rain running off the meshes (`rain_runoff.rs`). Each drip point draws
 // `SLOTS` quads, numbered in their vertices' z. A point with little water
 // lets drops hang under its edge and fall. A point past the stream's water
-// pours a ribbon along its arc, broken into dashes as it falls. The splash
+// pours a ribbon along its arc, broken into dashes as it falls. A point
+// past the sheet's water hangs a sheet of water off its stretch of edge
+// (`sheet_vertex`, `sheet_fragment`). The splash
 // system (`rain_splashes`) splashes where they land. The debug view draws
 // each drip edge instead, coloured by its water.
 
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
+import kjk::screen_copy::{on_frame, frame_at};
 
 struct GpuLight {
     position_radius: vec4<f32>,
@@ -66,6 +69,10 @@ const DROP: u32 = 0u;
 const BEAD: u32 = 1u;
 const EDGE: u32 = 3u;
 const STREAM: u32 = 4u;
+// A sheet's rows down its fall (`rain_runoff::SHEET_ROWS`).
+const SHEET_ROWS: u32 = 16u;
+// The longest a sheet is drawn down its fall (seconds).
+const SHEET_FALL_S: f32 = 1.0;
 
 struct Vertex {
     @location(0) position: vec3<f32>,
@@ -170,6 +177,17 @@ fn side_of(axis: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
         side = cross(vec3<f32>(1.0, 0.0, 0.0), to_eye);
     }
     return normalize(side);
+}
+
+fn hash1(n: f32) -> f32 {
+    return fract(sin(n * 127.1) * 43758.5453);
+}
+
+// Smooth noise along a line, from 0 to 1.
+fn noise1(x: f32) -> f32 {
+    let i = floor(x);
+    let f = x - i;
+    return mix(hash1(i), hash1(i + 1.0), f * f * (3.0 - 2.0 * f));
 }
 
 // Blue for the odd drop, through cyan, green and yellow, to red for a
@@ -332,10 +350,184 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         // dashes that move with the water, timed by when it left the edge.
         let across = exp(-x * x * 3.0);
         let broken = in.extra.z;
-        let beat = fract(in.extra.y * 11.0 + in.extra.w * 17.0);
-        let on = mix(1.0, 0.4, broken);
+        let beat = fract(in.extra.y * (9.0 + 5.0 * in.extra.w) + in.extra.w * 17.0);
+        let on = mix(1.0, 0.18, broken);
         let dash = 1.0 - smoothstep(on - 0.12, on, beat) * broken;
         shape = across * dash;
     }
     return vec4<f32>(in.light * shape, 0.0);
+}
+
+struct SheetOut {
+    @builtin(position) clip: vec4<f32>,
+    // x where on its edge (metres along the edge's way, the same on every
+    // piece of a straight edge), y the seconds the water has fallen.
+    @location(0) at: vec2<f32>,
+    @location(1) light: vec3<f32>,
+    // x the point's random number, y how heavy its flow is (1 to 3), z the
+    // water's speed (metres a second), w where across its piece (-1.35 to
+    // 1.35).
+    @location(2) extra: vec4<f32>,
+    // The camera's distance (metres).
+    @location(3) distance: f32,
+}
+
+// A sheet of water hanging off a drip point's stretch of edge: one quad
+// across the edge per row, the rows following the fall's arc down.
+@vertex
+fn sheet_vertex(vertex: Vertex) -> SheetOut {
+    var out: SheetOut;
+    out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.at = vec2<f32>(0.0);
+    out.light = vec3<f32>(0.0);
+    out.extra = vec4<f32>(0.0);
+    let id = u32(vertex.position.z);
+    let corner = vertex.position.xy;
+    let point = id / SHEET_ROWS;
+    let row = id % SHEET_ROWS;
+    if point >= runoff.counts.x {
+        return out;
+    }
+    let last = arrayLength(&points) - 1u;
+    let p0 = points[min(point * 3u, last)];
+    let p1 = points[min(point * 3u + 1u, last)];
+    let p2 = points[min(point * 3u + 2u, last)];
+    let origin = p0.xyz;
+    let fall_s = min(abs(p0.w), SHEET_FALL_S);
+    let launch = p1.xyz;
+    let half_edge = p2.xyz - origin;
+    let edge_way = half_edge / max(length(half_edge), 1e-3);
+    // Each piece reaches a third past its ends and fades there, so the
+    // pieces of one edge blend into one sheet.
+    let across = corner.x * 2.0 * 1.35;
+    let start = origin + half_edge * across;
+    let u = fall_s * (f32(row) + corner.y + 0.5) / f32(SHEET_ROWS);
+    let at = arc(start, launch, u);
+    out.clip = position_world_to_clip(at);
+    out.at = vec2<f32>(dot(start, edge_way), u);
+    let to_eye = view.world_position - origin;
+    out.light = water_light(origin, to_eye / max(length(to_eye), 0.05)) * runoff.tint.rgb;
+    out.extra = vec4<f32>(p2.w, clamp(sqrt(p1.w / runoff.flow.w), 1.0, 3.0), length(arc_velocity(launch, u)), across);
+    out.distance = length(view.world_position - at);
+    return out;
+}
+
+fn hash2v(c: vec2<f32>, k: f32) -> f32 {
+    return fract(sin(dot(c, vec2<f32>(127.1, 311.7)) + k * 74.7) * 43758.5453);
+}
+
+// The sheet breaks as a real one does. Under the edge it is whole for 20
+// to 40 cm, with a bright lip where it leaves the edge. Lower down, holes
+// open at seeds fixed in the water (along the edge, and when the water left
+// it) and widen sideways at the speed a free edge of the sheet pulls back.
+// The water gathers at a hole's edge into an uneven rope; where two holes
+// meet, the rope left between them is a stream, which thins as the water
+// speeds up and beads into drops. Everything is laid out in the water's own
+// coordinates, so it falls with the water.
+//
+// The sheet is full of air: streaks running down it scatter the lights, so
+// from afar it reads as a pale streaky band. Close up its body is clearer
+// and bends the frame behind it.
+@fragment
+fn sheet_fragment(in: SheetOut) -> @location(0) vec4<f32> {
+    let x = in.at.x;
+    let age = in.at.y;
+    let seed = in.extra.x;
+    let full = in.extra.y;
+    let speed = max(in.extra.z, 0.3);
+    let time = runoff.clock.x;
+    let left = time - age;
+    let heavy = (full - 1.0) * 0.5;
+
+    // Along the edge, a light sheet is short pieces with gaps between them,
+    // which join into one curtain as the flow grows.
+    let pieces = noise1(x * 1.3 + seed * 5.0 + time * 0.05);
+    let along = smoothstep(mix(0.55, -0.2, heavy), mix(0.7, 0.0, heavy), pieces);
+
+    // The free edge's speed, `sqrt(2 sigma U / (rho q))`, for flows of 1 to
+    // 3 litres a second per metre of edge.
+    let pull = 0.65 * sqrt(speed / 3.0) / sqrt(full);
+    let cell_x = mix(0.22, 0.35, heavy);
+    let cell_e = 0.12;
+    // Seconds of fall the sheet stays whole: 20 cm at the least sheet, 40 at
+    // the heaviest.
+    let whole = mix(0.17, 0.26, heavy);
+
+    let cx = floor(x / cell_x);
+    let ce = floor(left / cell_e);
+    var d1 = 1.0e3;
+    var d2 = 1.0e3;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let c = vec2<f32>(cx + f32(i), ce + f32(j));
+            if hash2v(c, seed) > 0.7 {
+                continue;
+            }
+            let x0 = (c.x + 0.15 + 0.7 * hash2v(c, seed + 1.0)) * cell_x;
+            let e0 = (c.y + hash2v(c, seed + 2.0)) * cell_e;
+            let born = whole + 0.15 * hash2v(c, seed + 3.0);
+            let grow = 0.8 + 0.4 * hash2v(c, seed + 4.0);
+            let radius = pull * grow * (age - born);
+            if radius <= 0.0 {
+                continue;
+            }
+            let d = length(vec2<f32>(x - x0, 0.4 * speed * (left - e0))) - radius;
+            if d < d1 {
+                d2 = d1;
+                d1 = d;
+            } else if d < d2 {
+                d2 = d;
+            }
+        }
+    }
+
+    let pixel = max(fwidth(x), 1e-4);
+    // The rope round a hole is thicker the wider the hole has grown, and
+    // uneven along its length.
+    let lumpy = 0.6 + 0.8 * noise1(x * 23.0 + left * 9.0 + seed * 3.0);
+    let rope_w = max((0.006 + 0.03 * saturate(-d1 + 0.02)) * lumpy, 2.0 * pixel);
+    var cover = 0.0;
+    var rope = 0.0;
+    if d1 > 0.0 {
+        // The sheet, thickening toward a hole into its rope.
+        rope = 1.0 - smoothstep(0.0, rope_w, d1);
+        cover = 1.0;
+    } else {
+        // Inside a hole: the water left between two holes is a stream.
+        let gap = d2 - d1;
+        let lig_w = max(0.012 * lumpy / sqrt(max(speed / 3.0, 0.5)), 2.0 * pixel);
+        let stream = 1.0 - smoothstep(lig_w * 0.3, lig_w * 0.5 + pixel, gap * 0.5);
+        // The stream beads into drops spaced 9 radii apart once it has
+        // stood a while.
+        let radius_m = lig_w * 0.25;
+        let beading = saturate((-d1 / pull - 0.05) / 0.3);
+        let phase = speed * left / (9.02 * radius_m) + hash1(floor(x / cell_x) + seed * 7.0) * 6.28;
+        let kept = mix(1.0, smoothstep(-0.6, -0.2, sin(phase)), beading);
+        // The hole's own edge stays soft: the sheet thins into it.
+        let soft = 1.0 - smoothstep(0.0, 0.025, -d1);
+        cover = max(stream * kept, soft * 0.5);
+        rope = stream * kept;
+    }
+    let ends = 1.0 - smoothstep(0.7, 1.35, abs(in.extra.w));
+    let fade = 1.0 - smoothstep(SHEET_FALL_S * 0.8, SHEET_FALL_S, age);
+    cover *= ends * fade * along;
+    if cover <= 0.002 {
+        discard;
+    }
+
+    // Air in the water: streaks along the flow that slide down with it.
+    let fine = noise1(x / 0.012 + seed * 17.0);
+    let coarse = noise1(x / 0.05 + seed * 7.0 + left * 0.6);
+    let slide = 0.6 + 0.4 * noise1(speed * left / 0.25 + x * 3.0);
+    let streaks = pow(fine * 0.5 + coarse * 0.5, 3.0) * 3.0 * slide;
+    // The lip where the water leaves the edge.
+    let lip = 1.0 - smoothstep(0.0, 0.04, age);
+    // Farther away the air reads more than the clear water.
+    let far = smoothstep(4.0, 18.0, in.distance);
+    let air = mix(0.25, 0.6, far) * streaks + rope * 0.9 + lip * 0.8;
+    let bend = (0.002 + 0.006 * rope) * vec2<f32>(coarse * 2.0 - 1.0, 0.0) * (1.0 - far);
+    let behind = frame_at(on_frame(in.clip.xy) + bend).rgb;
+    let glint = in.light * runoff.look.x * 0.12 * air;
+    let clear = mix(0.95, 0.8, rope);
+    return vec4<f32>(behind * clear * mix(vec3<f32>(1.0), runoff.tint.rgb, 0.2) + glint, cover);
 }

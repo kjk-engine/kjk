@@ -25,7 +25,9 @@
 //! water lets drops hang under the edge and fall almost straight down. A
 //! point with more than `stream_at` keeps the film's speed and pours in a
 //! thin ribbon along a ballistic arc, under gravity and the look file's
-//! wind. The arc is traced against the meshes on the CPU, so the shader
+//! wind. A point with more than `sheet_at` hangs a thin sheet off its
+//! stretch of edge, which splits into wandering fingers and pours on as
+//! streams. The arc is traced against the meshes on the CPU, so the shader
 //! knows when the water lands. The splash system (`rain_splashes`) splashes
 //! there, from extra slots timed to the drops (`ExtraSplashes`).
 //!
@@ -102,6 +104,8 @@ struct RunoffLook {
     /// The catching area (square metres, times the rain amount) past which
     /// an edge pours a stream instead of dripping.
     stream_at: f32,
+    /// The catching area past which an edge hangs a sheet.
+    sheet_at: f32,
     /// The least catching area a drip point needs to be drawn.
     least: f32,
     max_points: usize,
@@ -194,6 +198,7 @@ fn read_look(module: &str) -> Option<RunoffLook> {
             .unwrap_or(6.0)
             .clamp(0.01, 1000.0),
         stream_at: get_f32(own, "stream_at").unwrap_or(1.5).clamp(0.01, 1000.0),
+        sheet_at: get_f32(own, "sheet_at").unwrap_or(5.0).clamp(0.01, 1000.0),
         least: get_f32(own, "least").unwrap_or(0.01).max(0.0),
         max_points: get_f32(own, "max_points")
             .unwrap_or(4000.0)
@@ -916,7 +921,8 @@ pub struct RunoffParams {
     /// x a drop's width, y a stream's, z the streak's time, w the drag's.
     shape: Vec4,
     /// x drops a second per unit of water, y the water a stream needs, z
-    /// how much brighter a drop is near the camera.
+    /// how much brighter a drop is near the camera, w the water a sheet
+    /// needs.
     flow: Vec4,
     /// x the brightness, y the area lights' gain, z the cones', w the
     /// cones' count.
@@ -967,12 +973,82 @@ impl Material for RunoffMaterial {
         _key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = None;
+        descriptor.vertex.entry_point = Some("vertex".into());
         if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.entry_point = Some("fragment".into());
             for target in fragment.targets.iter_mut().flatten() {
                 target.blend = Some(BlendState {
                     color: BlendComponent {
                         src_factor: BlendFactor::One,
                         dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                    alpha: BlendComponent {
+                        src_factor: BlendFactor::Zero,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                });
+            }
+        }
+        if let Some(depth) = descriptor.depth_stencil.as_mut() {
+            depth.depth_write_enabled = Some(false);
+        }
+        Ok(())
+    }
+}
+
+/// The sheets of water the wettest drip points hang (`sheet_vertex` and
+/// `sheet_fragment`). They show the frame behind them, so they are drawn
+/// in the transmissive phase, after everything else, like the heat haze.
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub struct SheetMaterial {
+    #[uniform(0)]
+    params: RunoffParams,
+    #[storage(1, read_only, visibility(vertex))]
+    lights: Handle<ShaderBuffer>,
+    #[storage(2, read_only, visibility(vertex))]
+    points: Handle<ShaderBuffer>,
+}
+
+impl Material for SheetMaterial {
+    fn vertex_shader() -> ShaderRef {
+        ShaderRef::Handle(SHADER)
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Handle(SHADER)
+    }
+
+    /// With the alpha mode left opaque, this puts it in the transmissive
+    /// phase; `specialize` sets its blend.
+    fn reads_view_transmission_texture(&self) -> bool {
+        true
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
+    fn specialize(
+        _pipeline: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        descriptor.vertex.entry_point = Some("sheet_vertex".into());
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.entry_point = Some("sheet_fragment".into());
+            for target in fragment.targets.iter_mut().flatten() {
+                target.blend = Some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::SrcAlpha,
+                        dst_factor: BlendFactor::OneMinusSrcAlpha,
                         operation: BlendOperation::Add,
                     },
                     alpha: BlendComponent {
@@ -1019,6 +1095,37 @@ fn quads_mesh(count: u32) -> Mesh {
 #[derive(Component)]
 struct RunoffEntity;
 
+/// Rows a sheet is drawn in down its fall (`rain_runoff.wesl`'s
+/// `SHEET_ROWS`).
+const SHEET_ROWS: u32 = 16;
+
+/// The sheets of the drip points `sheets`: `SHEET_ROWS` quads each, every
+/// vertex holding its corner in x and y and its point's row in z.
+fn sheet_mesh(sheets: &[u32]) -> Mesh {
+    let mut positions = Vec::with_capacity(sheets.len() * SHEET_ROWS as usize * 4);
+    let mut indices = Vec::with_capacity(sheets.len() * SHEET_ROWS as usize * 6);
+    for &point in sheets {
+        for row in 0..SHEET_ROWS {
+            let id = (point * SHEET_ROWS + row) as f32;
+            let first = positions.len() as u32;
+            positions.extend_from_slice(&[
+                [-0.5, -0.5, id],
+                [0.5, -0.5, id],
+                [0.5, 0.5, id],
+                [-0.5, 0.5, id],
+            ]);
+            indices.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
+        }
+    }
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
 /// The splash slots for where `p`'s water lands. A drip point's splashes
 /// land with its drops, as `rain_runoff.wesl` times them. A stream's land
 /// at random, a little apart.
@@ -1029,7 +1136,11 @@ fn splash_slots(p: &Point, seed: f32, look: &RunoffLook) -> Vec<crate::rain_spla
         (
             1.0 / (STREAM_SPLASHES * heavy),
             seed,
-            0.03 * heavy,
+            if p.water >= look.sheet_at {
+                (p.other - p.origin).length().max(0.03 * heavy)
+            } else {
+                0.03 * heavy
+            },
             look.splash_gain * 2.0 * heavy,
         )
     } else {
@@ -1067,6 +1178,7 @@ fn spawn_runoff(
     mut splashes: ResMut<crate::rain_splashes::ExtraSplashes>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<RunoffMaterial>>,
+    mut sheet_materials: ResMut<Assets<SheetMaterial>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     for e in &old {
@@ -1106,7 +1218,12 @@ fn spawn_runoff(
         counts: UVec4::new(points.len() as u32, SLOTS, u32::from(debug), 0),
         fall: look.wind.extend(GRAVITY),
         shape: Vec4::new(look.drop_width, look.stream_width, look.streak_s, DRAG_S),
-        flow: Vec4::new(look.drops_per_m2, look.stream_at, look.near_gain, 0.0),
+        flow: Vec4::new(
+            look.drops_per_m2,
+            look.stream_at,
+            look.near_gain,
+            look.sheet_at,
+        ),
         look: Vec4::new(
             look.brightness,
             look.light_gain,
@@ -1125,10 +1242,29 @@ fn spawn_runoff(
             colour: colour.extend(1.0),
         };
     }
+    let sheets: Vec<u32> = (0..points.len() as u32)
+        .filter(|&i| !debug && points[i as usize].water >= look.sheet_at)
+        .collect();
+    let points_buffer = buffers.add(ShaderBuffer::new(bytes, RenderAssetUsages::default()));
+    if !sheets.is_empty() {
+        commands.spawn((
+            Mesh3d(meshes.add(sheet_mesh(&sheets))),
+            MeshMaterial3d(sheet_materials.add(SheetMaterial {
+                params: params.clone(),
+                lights: AREA_LIGHTS,
+                points: points_buffer.clone(),
+            })),
+            Transform::IDENTITY,
+            Aabb::from_min_max(Vec3::splat(-1.0e4), Vec3::splat(1.0e4)),
+            NoFrustumCulling,
+            SceneEntity,
+            RunoffEntity,
+        ));
+    }
     let material = materials.add(RunoffMaterial {
         params,
         lights: AREA_LIGHTS,
-        points: buffers.add(ShaderBuffer::new(bytes, RenderAssetUsages::default())),
+        points: points_buffer,
     });
     commands.spawn((
         Mesh3d(meshes.add(quads_mesh(points.len() as u32))),
@@ -1145,10 +1281,17 @@ fn spawn_runoff(
 fn tick_clock(
     time: Res<Time>,
     runoff: Query<&MeshMaterial3d<RunoffMaterial>, With<RunoffEntity>>,
+    sheets: Query<&MeshMaterial3d<SheetMaterial>, With<RunoffEntity>>,
     mut materials: ResMut<Assets<RunoffMaterial>>,
+    mut sheet_materials: ResMut<Assets<SheetMaterial>>,
 ) {
     for material in &runoff {
         if let Some(mut material) = materials.get_mut(&material.0) {
+            material.params.clock.x = time.elapsed_secs();
+        }
+    }
+    for material in &sheets {
+        if let Some(mut material) = sheet_materials.get_mut(&material.0) {
             material.params.clock.x = time.elapsed_secs();
         }
     }
@@ -1159,15 +1302,18 @@ pub struct RainRunoffPlugin;
 impl Plugin for RainRunoffPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "rain_runoff.wesl", crate::shader_checks::wesl);
-        app.add_plugins(MaterialPlugin::<RunoffMaterial>::default())
-            .add_systems(
-                Update,
-                (
-                    spawn_runoff
-                        .after(crate::rain::update_rain_map)
-                        .run_if(resource_exists_and_changed::<SceneContent>),
-                    tick_clock,
-                ),
-            );
+        app.add_plugins((
+            MaterialPlugin::<RunoffMaterial>::default(),
+            MaterialPlugin::<SheetMaterial>::default(),
+        ))
+        .add_systems(
+            Update,
+            (
+                spawn_runoff
+                    .after(crate::rain::update_rain_map)
+                    .run_if(resource_exists_and_changed::<SceneContent>),
+                tick_clock,
+            ),
+        );
     }
 }
