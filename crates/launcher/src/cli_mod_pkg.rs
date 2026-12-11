@@ -373,19 +373,20 @@ pub fn pack_sync_warnings(
         .map(|path| {
             format!(
                 "{path} is not sent to players who join a game. The mod is marked \
-                 redistributable, but co-op mod sync refuses game archive files (.rim, .erf, .mod) and dialog.tlk."
+                 redistributable, but co-op mod sync refuses commercial game archive, save, and executable files."
             )
         })
         .collect();
 
     if affects_sim && archive_bytes > net::mod_sync::MAX_SYNC_ARCHIVE_BYTES {
         const MIB_F64: f64 = (1024 * 1024) as f64;
-        let archive_mib = archive_bytes as f64 / MIB_F64;
+        // Round up to 0.1 MiB so an archive slightly above 64 MiB never prints "64.0 MiB".
+        let archive_mib = ((archive_bytes as f64 / MIB_F64) * 10.0).ceil() / 10.0;
         let bake_bytes: u64 = archive
             .entries()
             .iter()
             .filter(|entry| entry.path.starts_with("bakes/"))
-            .map(|entry| u64::from(entry.uncompressed_len))
+            .map(|entry| u64::from(entry.compressed_len))
             .fold(0u64, u64::saturating_add);
         if bake_bytes > 0 {
             let bake_mib = bake_bytes as f64 / MIB_F64;

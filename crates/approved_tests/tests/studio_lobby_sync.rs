@@ -175,6 +175,9 @@ fn synthetic_kotor_install(scratch: &Scratch, name: &str, game: Game) -> (PathBu
     let (mdl1, mdx1) = synthetic_room_model("m13aa_01a", 1.0, "dan_wall", "m13aa_01a_lm0");
     let wok1 = synthetic_walkmesh(1.0);
     let lm1 = solid_tga(4, 4, [20, 40, 60, 255]);
+    let med_tex = solid_tga(4, 4, [11, 22, 33, 255]);
+    let low_tex = solid_tga(4, 4, [44, 55, 66, 255]);
+    let shadowed_rim_wok = synthetic_walkmesh(3.25);
 
     let patch_erf = write_erf(
         ErfKind::Erf,
@@ -188,6 +191,17 @@ fn synthetic_kotor_install(scratch: &Scratch, name: &str, game: Game) -> (PathBu
     )
     .expect("patch.erf writes");
 
+    let tpb_erf = write_erf(
+        ErfKind::Erf,
+        &[("med_wall".to_string(), ResType::TGA, med_tex)],
+    )
+    .expect("swpc_tex_tpb.erf writes");
+    let tpc_erf = write_erf(
+        ErfKind::Erf,
+        &[("low_wall".to_string(), ResType::TGA, low_tex)],
+    )
+    .expect("swpc_tex_tpc.erf writes");
+
     let stock_mod = write_erf(
         ErfKind::Mod,
         &[(
@@ -197,6 +211,7 @@ fn synthetic_kotor_install(scratch: &Scratch, name: &str, game: Game) -> (PathBu
         )],
     )
     .expect("danm13.mod writes");
+    let stock_rim = synthetic_rim(&[("rim_room", ResType::WOK, &shadowed_rim_wok)]);
 
     let key = empty_chitin_key();
     let tlk = minimal_tlk();
@@ -207,7 +222,10 @@ fn synthetic_kotor_install(scratch: &Scratch, name: &str, game: Game) -> (PathBu
             ("dialog.tlk", &tlk),
             ("data/models.bif", b"BIFFV1  "),
             ("patch.erf", &patch_erf),
+            ("texturepacks/swpc_tex_tpb.erf", &tpb_erf),
+            ("texturepacks/swpc_tex_tpc.erf", &tpc_erf),
             ("modules/danm13.mod", &stock_mod),
+            ("modules/danm13.rim", &stock_rim),
             ("streamwaves/placeholder.wav", b"RIFF"),
         ],
     );
@@ -226,6 +244,32 @@ fn synthetic_kotor_install(scratch: &Scratch, name: &str, game: Game) -> (PathBu
         refusals: Vec::new(),
     };
     (root, discovery)
+}
+
+/// Builds a minimal valid `RIM V1.0` archive holding `entries`.
+fn synthetic_rim(entries: &[(&str, ResType, &[u8])]) -> Vec<u8> {
+    const HEADER_LEN: usize = 120;
+    const RECORD_LEN: usize = 32;
+    let table_offset = HEADER_LEN;
+    let data_start = table_offset + entries.len() * RECORD_LEN;
+    let mut out = vec![0u8; data_start];
+    out[..8].copy_from_slice(b"RIM V1.0");
+    out[12..16].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+    out[16..20].copy_from_slice(&(table_offset as u32).to_le_bytes());
+    for (idx, (resref, restype, payload)) in entries.iter().enumerate() {
+        let offset = out.len() as u32;
+        let size = payload.len() as u32;
+        out.extend_from_slice(payload);
+        let rec = table_offset + idx * RECORD_LEN;
+        let name = resref.as_bytes();
+        let copy = name.len().min(16);
+        out[rec..rec + copy].copy_from_slice(&name[..copy]);
+        out[rec + 16..rec + 18].copy_from_slice(&(restype.0 as u16).to_le_bytes());
+        out[rec + 20..rec + 24].copy_from_slice(&(idx as u32).to_le_bytes());
+        out[rec + 24..rec + 28].copy_from_slice(&offset.to_le_bytes());
+        out[rec + 28..rec + 32].copy_from_slice(&size.to_le_bytes());
+    }
+    out
 }
 
 fn sample_studio_manifest(mod_id: &str, redistributable: bool, caps: &str) -> String {
@@ -549,6 +593,10 @@ fn copied_room_never_synced() {
         matches!(err, CopiedRoomError::Copied(ref hit) if hit.mod_path == "override/disguised_room.wok" && hit.stock_resref == "m13aa_01a"),
         "unexpected error: {err:?}"
     );
+    assert!(
+        err.to_string().contains(".wok") && !err.to_string().contains("0x07e7"),
+        "error text should show extension rather than raw hex: {err}"
+    );
 
     // Case 2: Loose copied stock lightmap TGA in `override/`.
     let loose_lm_manifest = sample_studio_manifest("copied-loose-lm", true, "assets = true");
@@ -575,34 +623,92 @@ fn copied_room_never_synced() {
         "unexpected error: {err:?}"
     );
 
-    // Case 3: Copied stock walkmesh inside `modules/stolen.mod`.
+    // Case 2b: Copied textures from Medium (`swpc_tex_tpb.erf`) and Low (`swpc_tex_tpc.erf`) packs
+    // and walkmesh from a stock `modules/*.rim` shadowed by `modules/*.mod` are all refused.
+    for (label, rel, payload, expected_stock) in [
+        (
+            "copied-tpb",
+            "override/med_copy.tga",
+            solid_tga(4, 4, [11, 22, 33, 255]),
+            "med_wall",
+        ),
+        (
+            "copied-tpc",
+            "override/low_copy.tga",
+            solid_tga(4, 4, [44, 55, 66, 255]),
+            "low_wall",
+        ),
+        (
+            "copied-shadowed-rim",
+            "override/rim_copy.wok",
+            synthetic_walkmesh(3.25),
+            "rim_room",
+        ),
+    ] {
+        let m = sample_studio_manifest(label, true, "assets = true");
+        let b = KjkmArchive::pack_entries(
+            &[
+                ("mod.toml".to_string(), m.into_bytes()),
+                (rel.to_string(), payload),
+            ],
+            Compression::Store,
+        )
+        .expect("pack");
+        let a = KjkmArchive::from_bytes(Arc::from(b.as_slice())).expect("parse");
+        let err = check_archive_copied_stock_rooms(label, Game::Kotor1, true, &a, &discovery)
+            .expect_err("copied stock resource must be refused");
+        assert!(
+            matches!(err, CopiedRoomError::Copied(ref hit) if hit.stock_resref == expected_stock),
+            "{label}: unexpected error: {err:?}"
+        );
+    }
+
+    // Case 3: Copied stock walkmesh inside `modules/stolen.mod`, `lips/danm13_loc.mod`,
+    // and `modules/stolen.rim` are all caught.
     let stolen_mod_erf = write_erf(
         ErfKind::Mod,
-        &[("renamed_room".to_string(), ResType::WOK, stock_wok)],
+        &[("renamed_room".to_string(), ResType::WOK, stock_wok.clone())],
     )
     .expect("erf");
-    let mod_manifest = sample_studio_manifest("copied-erf-mod", true, "assets = true");
-    let mod_bytes = KjkmArchive::pack_entries(
-        &[
-            ("mod.toml".to_string(), mod_manifest.into_bytes()),
-            ("modules/stolen.mod".to_string(), stolen_mod_erf),
-        ],
-        Compression::Store,
-    )
-    .expect("pack mod");
-    let mod_archive = KjkmArchive::from_bytes(Arc::from(mod_bytes.as_slice())).expect("parse");
-    let err = check_archive_copied_stock_rooms(
-        "copied-erf-mod",
-        Game::Kotor1,
-        true,
-        &mod_archive,
-        &discovery,
-    )
-    .expect_err("copied stock room inside modules/*.mod must be refused");
-    assert!(
-        matches!(err, CopiedRoomError::Copied(ref hit) if hit.mod_resref == "renamed_room"),
-        "unexpected error: {err:?}"
-    );
+    let stolen_rim = synthetic_rim(&[("rim_copy", ResType::WOK, &stock_wok)]);
+    for (label, rel, container_bytes, expected_resref) in [
+        (
+            "copied-erf-mod",
+            "modules/stolen.mod",
+            &stolen_mod_erf,
+            "renamed_room",
+        ),
+        (
+            "copied-lips-mod",
+            "lips/danm13_loc.mod",
+            &stolen_mod_erf,
+            "renamed_room",
+        ),
+        (
+            "copied-mod-rim",
+            "modules/stolen.rim",
+            &stolen_rim,
+            "rim_copy",
+        ),
+    ] {
+        let mod_manifest = sample_studio_manifest(label, true, "assets = true");
+        let mod_bytes = KjkmArchive::pack_entries(
+            &[
+                ("mod.toml".to_string(), mod_manifest.into_bytes()),
+                (rel.to_string(), container_bytes.clone()),
+            ],
+            Compression::Store,
+        )
+        .expect("pack container");
+        let mod_archive = KjkmArchive::from_bytes(Arc::from(mod_bytes.as_slice())).expect("parse");
+        let err =
+            check_archive_copied_stock_rooms(label, Game::Kotor1, true, &mod_archive, &discovery)
+                .expect_err("copied stock room inside container must be refused");
+        assert!(
+            matches!(err, CopiedRoomError::Copied(ref hit) if hit.mod_resref == expected_resref),
+            "{label}: unexpected error: {err:?}"
+        );
+    }
 
     // Case 4: Missing stock install fails closed when room-file candidates exist (D26).
     let custom_manifest = sample_studio_manifest("custom-room-asset", true, "assets = true");
@@ -1006,6 +1112,97 @@ mod rig {
         );
         Credentials::check(&host_creds, &guest_creds_after)
             .expect("synced guest passes Credentials::check");
+
+        // 7. Verify `build_host_sync_plan` serves the mounted in-memory archive bytes
+        //    even if the `.kjkmod` file on disk is stripped/corrupted after load.
+        fs::write(&sim_path, &sim_unsigned).expect("strip signature on disk after mount");
+        let after_tamper_plan = build_host_sync_plan(&host_loaded, &discovery);
+        assert!(after_tamper_plan.skipped.is_empty());
+        let after_offer = after_tamper_plan
+            .catalog
+            .build_offer(0xC003, rules::EDITION);
+        assert!(
+            after_offer.mods[0].signature.is_some(),
+            "host must serve the mounted signed in-memory bytes, not tampered disk bytes"
+        );
+
+        // 8. Verify `profile_with_synced_archives(Some(&base), ...)` handles:
+        //    (a) re-enabling a matching disabled KjkMod layer,
+        //    (b) superseding an existing ModFolder with the same mod_id, and
+        //    (c) falling back to a clean game profile when base.game != game.
+        let old_folder = scratch.folder(
+            "old-studio-sim-folder",
+            &[
+                (
+                    "mod.toml",
+                    sample_studio_manifest("studio-sim-mod", true, "areas = true").as_bytes(),
+                ),
+                ("areas/danm13.toml", sample_studio_area_toml().as_bytes()),
+            ],
+        );
+        let base_with_disabled_and_dup = Profile {
+            schema_version: Profile::SCHEMA_VERSION,
+            name: "guest-base".to_string(),
+            game: Game::Kotor1,
+            layers: vec![
+                ProfileLayer {
+                    name: "base".to_string(),
+                    kind: LayerKind::Install,
+                    path: None,
+                    namespace: None,
+                    enabled: true,
+                },
+                ProfileLayer {
+                    name: "disabled-synced".to_string(),
+                    kind: LayerKind::KjkMod,
+                    path: Some(synced_paths[0].clone()),
+                    namespace: None,
+                    enabled: false,
+                },
+                ProfileLayer {
+                    name: "old-loose".to_string(),
+                    kind: LayerKind::ModFolder,
+                    path: Some(old_folder),
+                    namespace: None,
+                    enabled: true,
+                },
+            ],
+            rules_override: None,
+        };
+        let merged = profile_with_synced_archives(
+            Some(&base_with_disabled_and_dup),
+            Game::Kotor1,
+            &synced_paths,
+        );
+        assert_eq!(merged.game, Game::Kotor1);
+        let kjkmod_layers: Vec<_> = merged
+            .layers
+            .iter()
+            .filter(|l| l.kind == LayerKind::KjkMod)
+            .collect();
+        assert_eq!(kjkmod_layers.len(), 1);
+        assert!(
+            kjkmod_layers[0].enabled,
+            "disabled matching layer must be enabled"
+        );
+        assert!(
+            merged.layers.iter().all(|l| l.kind != LayerKind::ModFolder),
+            "existing loose ModFolder with same mod_id must be superseded"
+        );
+        LoadedProfile::from_profile_with_trust(merged, None, &trust_ring, &tofu)
+            .expect("merged synced profile solves cleanly without duplicate mod_id");
+
+        let wrong_game_base = Profile {
+            schema_version: Profile::SCHEMA_VERSION,
+            name: "tsl-base".to_string(),
+            game: Game::Kotor2,
+            layers: Vec::new(),
+            rules_override: None,
+        };
+        let fallback =
+            profile_with_synced_archives(Some(&wrong_game_base), Game::Kotor1, &synced_paths);
+        assert_eq!(fallback.game, Game::Kotor1);
+        assert!(fallback.layers.iter().any(|l| l.kind == LayerKind::Install));
     }
 
     /// Verifies that:
@@ -1034,13 +1231,66 @@ mod rig {
                     "areas/danm13.toml".to_string(),
                     sample_studio_area_toml().as_bytes().to_vec(),
                 ),
-                ("override/copied_room.wok".to_string(), stock_wok),
+                ("override/copied_room.wok".to_string(), stock_wok.clone()),
             ],
             Compression::Store,
         )
         .expect("pack copied");
         let copied_path = scratch.path().join("host-copied-room.kjkmod");
         fs::write(&copied_path, &copied_bytes).expect("write copied archive");
+
+        // Also test a `modules/stolen.mod` containing a copied stock walkmesh through `build_host_sync_plan`.
+        let stolen_mod_erf = write_erf(
+            ErfKind::Mod,
+            &[("renamed_room".to_string(), ResType::WOK, stock_wok)],
+        )
+        .expect("stolen erf");
+        let mod_manifest_toml =
+            sample_studio_manifest("host-copied-mod", true, "areas = true\nassets = true");
+        let copied_mod_bytes = KjkmArchive::pack_entries(
+            &[
+                ("mod.toml".to_string(), mod_manifest_toml.into_bytes()),
+                (
+                    "areas/danm13.toml".to_string(),
+                    sample_studio_area_toml().as_bytes().to_vec(),
+                ),
+                ("modules/stolen.mod".to_string(), stolen_mod_erf),
+            ],
+            Compression::Store,
+        )
+        .expect("pack copied mod");
+        let copied_mod_path = scratch.path().join("host-copied-mod.kjkmod");
+        fs::write(&copied_mod_path, &copied_mod_bytes).expect("write copied mod archive");
+
+        // Also test LooseFolder, NotRedistributable, and rules_override UnsyncableLayer skips.
+        let loose_folder = scratch.folder(
+            "loose-sim-mod",
+            &[
+                (
+                    "mod.toml",
+                    sample_studio_manifest("loose-sim-mod", true, "areas = true").as_bytes(),
+                ),
+                ("areas/danm13.toml", sample_studio_area_toml().as_bytes()),
+            ],
+        );
+        let non_redist_bytes = KjkmArchive::pack_entries(
+            &[
+                (
+                    "mod.toml".to_string(),
+                    sample_studio_manifest("private-sim-mod", false, "areas = true").into_bytes(),
+                ),
+                (
+                    "areas/danm13.toml".to_string(),
+                    sample_studio_area_toml().as_bytes().to_vec(),
+                ),
+            ],
+            Compression::Store,
+        )
+        .expect("pack private");
+        let non_redist_path = scratch.path().join("private-sim-mod.kjkmod");
+        fs::write(&non_redist_path, &non_redist_bytes).expect("write private");
+        let rules_override_path = scratch.path().join("custom-rules.toml");
+        fs::write(&rules_override_path, "").expect("write rules override");
 
         let profile_spec = Profile {
             schema_version: Profile::SCHEMA_VERSION,
@@ -1061,26 +1311,77 @@ mod rig {
                     namespace: None,
                     enabled: true,
                 },
+                ProfileLayer {
+                    kind: LayerKind::KjkMod,
+                    name: "host-copied-mod".to_string(),
+                    path: Some(copied_mod_path),
+                    namespace: None,
+                    enabled: true,
+                },
+                ProfileLayer {
+                    kind: LayerKind::ModFolder,
+                    name: "loose-sim-mod".to_string(),
+                    path: Some(loose_folder),
+                    namespace: None,
+                    enabled: true,
+                },
+                ProfileLayer {
+                    kind: LayerKind::KjkMod,
+                    name: "private-sim-mod".to_string(),
+                    path: Some(non_redist_path),
+                    namespace: None,
+                    enabled: true,
+                },
             ],
-            rules_override: None,
+            rules_override: Some(rules_override_path),
         };
         let loaded = LoadedProfile::from_profile_with_trust(profile_spec, None, &trust_ring, &tofu)
             .expect("load profile");
         let plan = build_host_sync_plan(&loaded, &discovery);
-        assert_eq!(plan.required_sim_mods, vec!["host-copied-room"]);
         assert!(
             plan.catalog.is_empty(),
-            "copied-room archive must never enter SyncCatalog"
+            "refused/unsyncable mods must never enter SyncCatalog"
         );
         assert!(!plan.covers_all_required());
-        assert_eq!(plan.skipped.len(), 1);
+        let skip_for = |id: &str| {
+            plan.skipped
+                .iter()
+                .find(|s| s.mod_id == id)
+                .map(|s| &s.reason)
+                .unwrap_or_else(|| {
+                    panic!("expected skipped entry for {id}, got {:?}", plan.skipped)
+                })
+        };
+        assert!(matches!(
+            skip_for("host-copied-room"),
+            HostSyncSkipReason::CopiedStockRoom(CopiedRoomError::Copied(_))
+        ));
+        assert!(matches!(
+            skip_for("host-copied-mod"),
+            HostSyncSkipReason::CopiedStockRoom(CopiedRoomError::Copied(_))
+        ));
+        assert_eq!(skip_for("loose-sim-mod"), &HostSyncSkipReason::LooseFolder);
+        assert_eq!(
+            skip_for("private-sim-mod"),
+            &HostSyncSkipReason::NotRedistributable
+        );
+        assert_eq!(
+            skip_for("rules_override"),
+            &HostSyncSkipReason::UnsyncableLayer {
+                kind: "rules_override"
+            }
+        );
+
+        // `view_capabilities_of` reflects `[view_wasm]` + `view_look_steer`.
+        let view_manifest = record::ModManifest::from_toml(
+            "[mod]\nid = \"view-cap\"\nname = \"View Cap\"\nversion = \"1.0.0\"\ngame = \"k1\"\nengine_api = \"0.4\"\n\n\
+             [capabilities]\nview_wasm = true\nview_look_steer = true\n\n\
+             [view_wasm]\nmodule = \"view.wasm\"\npriority = 0\n",
+        )
+        .expect("view manifest");
+        let view_caps = kjk_game::mod_sync::view_capabilities_of(&view_manifest);
         assert!(
-            matches!(
-                plan.skipped[0].reason,
-                HostSyncSkipReason::CopiedStockRoom(CopiedRoomError::Copied(_))
-            ),
-            "expected CopiedStockRoom, got {:?}",
-            plan.skipped[0].reason
+            view_caps.has_view_wasm && view_caps.camera && view_caps.audio && view_caps.look_steer
         );
 
         // `kjk mod pack` JSON output includes `limits.sync_limit_bytes == 64 MiB`
@@ -1162,6 +1463,30 @@ mod rig {
         ))
         .unwrap();
         let over_limit = MAX_SYNC_ARCHIVE_BYTES + 2 * 1024 * 1024;
+        // Exact boundary `== 64 MiB` emits no size warning; `64 MiB + 1 B` warns as `64.1 MiB` (never `64.0 MiB`).
+        assert!(
+            pack_sync_warnings(
+                &sim_redist_manifest,
+                &clean_archive,
+                MAX_SYNC_ARCHIVE_BYTES,
+                true,
+            )
+            .is_empty(),
+            "archive at exact 64 MiB boundary must not emit sync size warning"
+        );
+        let one_byte_over = pack_sync_warnings(
+            &sim_redist_manifest,
+            &clean_archive,
+            MAX_SYNC_ARCHIVE_BYTES + 1,
+            true,
+        );
+        assert_eq!(one_byte_over.len(), 1);
+        assert!(
+            one_byte_over[0].contains("64.1 MiB") && !one_byte_over[0].contains("64.0 MiB"),
+            "64 MiB + 1 B must round up to 64.1 MiB: {}",
+            one_byte_over[0]
+        );
+
         let warns = pack_sync_warnings(&sim_redist_manifest, &clean_archive, over_limit, true);
         assert_eq!(warns.len(), 1, "expected 64 MiB warning: {warns:?}");
         assert!(
@@ -1171,6 +1496,77 @@ mod rig {
             "warning must name 64 MiB and suggest moving bakes to a client-only mod: {}",
             warns[0]
         );
+
+        // Deflate-compressed bakes report compressed bake size (never larger than archive_mib).
+        let deflate_dir = scratch.folder(
+            "pack-deflate-bakes",
+            &[
+                (
+                    "mod.toml",
+                    sample_studio_manifest(
+                        "pack-deflate-bakes",
+                        true,
+                        "areas = true\nlighting = true",
+                    )
+                    .as_bytes(),
+                ),
+                ("areas/danm13.toml", sample_studio_area_toml().as_bytes()),
+                // 2 MiB of zeros compresses to a few kilobytes under Deflate.
+                ("bakes/danm13/m13aa_01a.klm", &vec![0u8; 2 * 1024 * 1024]),
+            ],
+        );
+        let deflate_out = scratch.path().join("pack-deflate-bakes.kjkmod");
+        let (code, def_json) = exec_pack_with_discovery(
+            &deflate_dir,
+            Some(&deflate_out),
+            PackCompression::Deflate,
+            None,
+            OutputFormat::Json,
+            &discovery,
+        );
+        assert_eq!(code, ExitCode::SUCCESS, "{def_json}");
+        let deflate_archive = KjkmArchive::open(&deflate_out).expect("open deflate archive");
+        let def_warns = pack_sync_warnings(
+            &sim_redist_manifest,
+            &deflate_archive,
+            MAX_SYNC_ARCHIVE_BYTES + 1024 * 1024,
+            true,
+        );
+        assert_eq!(def_warns.len(), 1);
+        assert!(
+            def_warns[0].contains("including 0.0 MiB of lightmap bakes"),
+            "compressed bakes must use compressed_len, not 2.0 MiB uncompressed: {}",
+            def_warns[0]
+        );
+
+        // Archive without `bakes/` still warns above 64 MiB using the general wording.
+        let no_bakes_bytes = KjkmArchive::pack_entries(
+            &[
+                (
+                    "mod.toml".to_string(),
+                    sample_studio_manifest("no-bakes-mod", true, "areas = true").into_bytes(),
+                ),
+                (
+                    "areas/danm13.toml".to_string(),
+                    sample_studio_area_toml().as_bytes().to_vec(),
+                ),
+            ],
+            Compression::Store,
+        )
+        .expect("pack no bakes");
+        let no_bakes_archive =
+            KjkmArchive::from_bytes(Arc::from(no_bakes_bytes.as_slice())).expect("parse");
+        let no_bakes_warns =
+            pack_sync_warnings(&sim_redist_manifest, &no_bakes_archive, over_limit, true);
+        assert_eq!(no_bakes_warns.len(), 1);
+        assert!(
+            no_bakes_warns[0].contains("64 MiB")
+                && no_bakes_warns[0].contains("client-only")
+                && !no_bakes_warns[0].contains("including"),
+            "no-bakes warning should omit `(including ...)`: {}",
+            no_bakes_warns[0]
+        );
+
         assert!(
             pack_sync_warnings(&sim_redist_manifest, &clean_archive, over_limit, false).is_empty(),
             "client-only mod should not trigger sim sync size warning"

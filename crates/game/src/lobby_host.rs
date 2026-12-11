@@ -410,18 +410,20 @@ pub fn open_with_profile(
         companions = ?chosen.companions.iter().map(|c| (c.npc, c.choice)).collect::<Vec<_>>(),
         "the lobby opened"
     );
-    let sync_plan = profile.map(|loaded| {
-        let plan = crate::mod_sync::build_host_sync_plan(loaded, discovery);
-        for skipped in &plan.skipped {
-            warn!(
-                target: "lobby",
-                mod_id = %skipped.mod_id,
-                reason = %skipped.reason,
-                "mod excluded from co-op lobby sync catalog"
-            );
-        }
-        plan
-    });
+    let sync_plan = profile
+        .filter(|loaded| loaded.profile.game == chosen.game)
+        .map(|loaded| {
+            let plan = crate::mod_sync::build_host_sync_plan(loaded, discovery);
+            for skipped in &plan.skipped {
+                warn!(
+                    target: "lobby",
+                    mod_id = %skipped.mod_id,
+                    reason = %skipped.reason,
+                    "mod excluded from co-op lobby sync catalog"
+                );
+            }
+            plan
+        });
     let mut lobby = lobby_of(&chosen);
     lobby.allow_client_mods = allow_client_mods;
     lobby.set_client_mods(0, advertised.to_vec());
@@ -460,8 +462,11 @@ pub fn lobby_of(chosen: &Chosen) -> Lobby {
 }
 
 impl LobbyHost {
-    /// The host's prepared co-op lobby mod-sync catalog, if opened with a
-    /// profile.
+    /// The host's prepared co-op lobby mod-sync catalog for this save's game,
+    /// if opened with a matching profile.
+    ///
+    /// Live wire delivery of `SyncOffer` / `SyncChunk` messages awaits
+    /// `net::session::Server` transport integration.
     pub fn sync_plan(&self) -> Option<&crate::mod_sync::HostSyncPlan> {
         self.sync_plan.as_ref()
     }
