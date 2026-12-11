@@ -12,12 +12,12 @@ Status legend: `[ ]` untested · `[~]` in progress · `[x]` verified clean on ma
 |---|---|---|---|---|---|---|
 | `[x]` | `Idle_Talking_Loop` | Social / Talk | Yes | **PASS** (Neon visual check) | **PASS** (Neon visual check) | Clean hand gesturing, natural female collars, grounded feet |
 | `[x]` | `Fixing_Kneeling` | Work / Tinker | Yes | **PASS** (Neon visual check) | pending | Kneeling on one knee tinkering; clean wrists & head pitch |
-| `[x]` | `Idle_Loop` | Idle | Yes | **PASS** (OpenCode QA) | **PASS** (OpenCode QA) | Relaxed standing idle. Animation plays (frame diff ~2). Coherent standing silhouette on both rigs; feet on a consistent ground line. Pixel-level retarget check pending Neon. |
-| `[x]` | `Interact` | Work / Console | No | **PASS** (OpenCode QA) | **PASS** (OpenCode QA) | Standing console interaction. Animation plays. Coherent figure with a reaching gesture. Pixel-level retarget check pending Neon. |
+| `[x]` | `Idle_Loop` | Idle | Yes | **PASS** (Neon pixel check) | **PASS** (OpenCode QA) | Relaxed standing idle (slightly wide Quaternius stance); clean arms, wrists & grounded boots. |
+| `[x]` | `Interact` | Work / Console | No | **PASS** (Neon pixel check) | **PASS** (OpenCode QA) | Clean left-hand console reach, zero wrist twist, natural elbow & shoulder. |
 | `[x]` | `PickUp_Table` | Work / Prop | No | **PASS** (OpenCode QA) | **PASS** (OpenCode QA) | Reaching onto a table or counter. Large arm motion (frame diff ~5–6); the reaching arm shows in the silhouette. Pixel-level retarget check pending Neon. |
 | `[x]` | `Sitting_Idle_Loop` | Sit / Lounge | Yes | **PASS** (OpenCode QA) | **PASS** (OpenCode QA) | Seated idle. Seated silhouette: head low, thighs forward, lower legs down. Motion is very subtle (frame diff 0.1–0.8); Neon to confirm it reads as a living idle, not frozen. View mode has no chair. Pixel-level retarget check pending Neon. |
-| `[x]` | `Sitting_Talking_Loop` | Sit / Social | Yes | **PASS** (OpenCode QA) | **PASS** (OpenCode QA) | Seated conversation. Seated silhouette with a raised gesturing arm. Animation plays. Pixel-level retarget check pending Neon. |
-| `[x]` | `Hit_Chest` | Reactive Bump | No | **PASS** (OpenCode QA) | **PASS** (OpenCode QA) | Front torso impact recoil. Recoil silhouette with the arms flung outward. Animation plays. Pixel-level retarget check pending Neon. |
+| `[x]` | `Sitting_Talking_Loop` | Sit / Social | Yes | **PASS** (OpenCode QA) | **PASS** (Neon pixel check) | Clean seated posture & gesturing on female skeleton; natural collars, wrists & boots. |
+| `[x]` | `Hit_Chest` | Reactive Bump | No | **PASS** (Neon pixel check) | **PASS** (OpenCode QA) | Crisp torso/head impact recoil with arms flung outward; great for hard bump / shockwave reactions. |
 | `[x]` | `Hit_Head` | Reactive Bump | No | **PASS** (OpenCode QA) | **PASS** (OpenCode QA) | Upper/head flinch recoil. Flinch silhouette. Animation plays. Pixel-level retarget check pending Neon. |
 | `[ ]` | `Walk_Loop` | Locomotion | Yes | pending | pending | Casual walk cycle |
 | `[ ]` | `Walk_Formal_Loop` | Locomotion | Yes | pending | pending | Formal/guard patrol walk |
