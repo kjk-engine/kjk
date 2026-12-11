@@ -89,6 +89,33 @@ says = "Removed. It lights nothing."
 reason = "The owner's second check: it stays too bright whatever it is given."
 
 [[fitting]]
+game = "tsl"
+texture = "dxn_flora1"
+on = "room"
+form = "glows"
+lamp = false
+says = "Removed. The plants glow but light nothing."
+reason = "Dxun's glowing plants. The owner decided on 11 December 2026 that glowing plants are emissive only. Before, the 48 largest pieces of each mesh had a light, and keeping every piece would have added about 1,330 lights in each of 401dxn and 402dxn."
+
+[[fitting]]
+game = "k1"
+texture = "lda_fall"
+on = "room"
+form = "glows"
+lamp = false
+says = "Removed. The falling leaves glow but light nothing."
+reason = "Leaves drawn falling through the air, not a lamp. As Dxun's plants, they are emissive only (11 December 2026)."
+
+[[fitting]]
+game = "k1"
+texture = "lts_logwal02"
+on = "room"
+form = "glows"
+lamp = false
+says = "Removed. The wall glows but lights nothing."
+reason = "A plain wall of Taris, not a lamp. The general rules made each of its pieces a faint light (11 December 2026)."
+
+[[fitting]]
 game = "k1"
 texture = "plc_btlclrs"
 on = "placeable"

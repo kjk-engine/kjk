@@ -239,6 +239,11 @@ reach = 2.0
 strength = 0.4
 
 [[kind]]
+texture = "lda_fall"
+on = "room"
+lamp = false
+
+[[kind]]
 texture = "lda_light03"
 on = "room"
 form = "point"
@@ -1104,10 +1109,7 @@ strength = 0.4
 [[kind]]
 texture = "lts_logwal02"
 on = "room"
-form = "faint"
-colour = [1.0, 1.0, 1.0]
-reach = 2.0
-strength = 0.4
+lamp = false
 
 [[kind]]
 texture = "lts_lolit01"
