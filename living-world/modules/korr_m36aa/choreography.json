@@ -1,0 +1,203 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "korr_m36aa",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_kor36_sitharchef",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c01_kor36_sitharcheo",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c02_kor36_sitharchef",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c03_kor36_sitharcheo",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c04_kor36_sitharchef",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c05_kor36_sitharcheo",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c06_kor36_sithstudf",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c07_kor36_sithstudm",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c08_kor36_dakvesser",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c09_kor36_sithfreed2",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c10_kor36_sithguard1",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.85,
+                            "rationale":  "A Sith Guard watches the valley path and warns visitors about the tuk\u0027ata pack beasts."
+                        },
+                        {
+                            "npc_id":  "c11_kor36_sithguard1",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A second Sith Guard stands his post near the valley and repeats the tomb directions."
+                        },
+                        {
+                            "npc_id":  "c12_kor36_sithguard",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.85,
+                            "rationale":  "The armed Sith Patrol guards the Valley of the Dark Lords and points travelers toward the tombs."
+                        },
+                        {
+                            "npc_id":  "c13_kor36_sithassass",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        }
+                    ]
+}

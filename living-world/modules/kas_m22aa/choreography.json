@@ -1,0 +1,231 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "kas_m22aa",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_kas22_czerkag_01",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.85,
+                            "rationale":  "The Czerka Guard Captain holds his post at the landing port and warns spacers about Katarn attacks."
+                        },
+                        {
+                            "npc_id":  "c01_kas22_czerkag_02",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.85,
+                            "rationale":  "A Czerka patrol guard watches the landing port approach and shooes passing spacers along."
+                        },
+                        {
+                            "npc_id":  "c02_kas22_czerkag_03",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Czerka patrol guard stands his post near the liaison officer and keeps the area clear."
+                        },
+                        {
+                            "npc_id":  "c03_kas22_czerkag_04",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.85,
+                            "rationale":  "A Czerka patrol guard keeps watch on the path toward the rebel speakers."
+                        },
+                        {
+                            "npc_id":  "c04_kas22_eli_01",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Eli Gand attends his wares at the outpost and greets every customer who walks in."
+                        },
+                        {
+                            "npc_id":  "c05_kas22_dasol_01",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Matton Dasol, now the manager of Eli Gand\u0027s outpost, attends the business post while strained by his debt."
+                        },
+                        {
+                            "npc_id":  "c06_kas22_janos_01",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "Janos Wertka hosts arriving ships at the landing port and invites them to his office in the information center."
+                        },
+                        {
+                            "npc_id":  "c07_kas22_czerkas_01",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Czerka scientist is busy packing and warns visitors that the guards are trigger-happy."
+                        },
+                        {
+                            "npc_id":  "c08_kas22_czerkam_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c15_kas22_czerkam_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Two Czerka merchants stand face to face and confer over the contracts they must decipher."
+                        },
+                        {
+                            "npc_id":  "c09_kas22_czerka2_01",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Czerka guard stands by the captain and defers every question to him."
+                        },
+                        {
+                            "npc_id":  "c10_kas22_xczerka_01",
+                            "preset":  "work_console",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  "p000_infoterm",
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The junior Czerka scientist works at the information terminal and keeps his mouth shut."
+                        },
+                        {
+                            "npc_id":  "c11_kas22_xglobal_01",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Czerka liaison officer grumbles about the kolto deposit and the planet\u0027s kolto shortage."
+                        },
+                        {
+                            "npc_id":  "c12_kas22_xxpazaa_01",
+                            "preset":  "inspect_prop",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  "p021_pazaakcards",
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Fodo Medoo studies his pazaak cards between matches with the spacer."
+                        },
+                        {
+                            "npc_id":  "c13_kas22_xglobal_02",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Czerka liaison officer laments the kolto shortage in a subdued mood."
+                        },
+                        {
+                            "npc_id":  "c14_kas22_xglobal_03",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Czerka liaison officer frets about the kolto deposit near the information terminal."
+                        },
+                        {
+                            "npc_id":  "c15_kas22_czerkam_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c08_kas22_czerkam_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The second Czerka merchant confers with his colleague about the contracts on their desks."
+                        }
+                    ]
+}
