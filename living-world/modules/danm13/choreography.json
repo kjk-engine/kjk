@@ -1,0 +1,315 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "danm13",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_dan13_ahlan",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement"
+                        },
+                        {
+                            "npc_id":  "c01_dan13_belaya",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Belaya is an enclave Jedi master with no nearby duties; seated meditation fits the quiet Dantooine order."
+                        },
+                        {
+                            "npc_id":  "c02_dan13_crattis",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Crattis Yurkal welcomes travellers to his shop; he attends his merchant post among the enclave\u0027s stalls."
+                        },
+                        {
+                            "npc_id":  "c03_dan13_dorak",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c13_dan13_vandar"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Dorak and Vandar Tokare stand 2.3 m apart facing each other as Council masters weighing the Padawan\u0027s vision; a focused pair conversation fits."
+                        },
+                        {
+                            "npc_id":  "c04_dan13_jedim2",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement"
+                        },
+                        {
+                            "npc_id":  "c05_dan13_jedif2",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement"
+                        },
+                        {
+                            "npc_id":  "c06_dan13_jedif",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement"
+                        },
+                        {
+                            "npc_id":  "c07_dan13_jedim",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement"
+                        },
+                        {
+                            "npc_id":  "c08_dan13_jdroid",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.9,
+                            "rationale":  "A Jedi gate droid; its native droid animation set already animates it, so Living World idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c09_dan13_karal",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Karal Kaar owns the Aratech Droids outpost; a focused merchant attend matches his formal business manner 5.5 m from Crattis\u0027s shop."
+                        },
+                        {
+                            "npc_id":  "c10_lurarka",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement"
+                        },
+                        {
+                            "npc_id":  "c11_dan13_pdroid",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.9,
+                            "rationale":  "A protocol droid; its native droid animation set already animates it, so Living World idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c12_dan13_pdroid",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.9,
+                            "rationale":  "A protocol droid; its native droid animation set already animates it, so Living World idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c13_dan13_vandar",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c03_dan13_dorak"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Dorak and Vandar Tokare stand 2.3 m apart facing each other as Council masters weighing the Padawan\u0027s vision; a focused pair conversation fits."
+                        },
+                        {
+                            "npc_id":  "c14_dan13_vrook",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Vrook Lamar is a Council master standing beside the courtyard; a subdued meditation keeps him present without disturbing the Dorak-Vandar consultation 2.3 m away."
+                        },
+                        {
+                            "npc_id":  "c15_dan13_zhar",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement"
+                        },
+                        {
+                            "npc_id":  "c16_dan13_solaa",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "Sol\u0027aa is a travelling Pazaak player looking for entertainment; a casual patron idle fits her social enclave presence."
+                        },
+                        {
+                            "npc_id":  "c17_dan13_ambdrd02",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.9,
+                            "rationale":  "A protocol droid; its native droid animation set already animates it, so Living World idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c18_dan13_ambdrd01",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.9,
+                            "rationale":  "A protocol droid; its native droid animation set already animates it, so Living World idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c19_dan13_ambdrd03",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement"
+                        },
+                        {
+                            "npc_id":  "c20_dan13_ambdrd03",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement"
+                        },
+                        {
+                            "npc_id":  "c21_deesra",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Deesra is a Jedi master counselling the Padawan; a subdued seated meditation fits his contemplative presence in the enclave."
+                        }
+                    ]
+}
