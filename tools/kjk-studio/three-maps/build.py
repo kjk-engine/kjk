@@ -1,33 +1,32 @@
 #!/usr/bin/env python3
-"""Builds the Three Halls in kjk's level editor: three new maps in one project.
+"""Builds the Three Halls in kjk Studio: three new maps in one mod folder.
 
-This is a benchmark of the level editor (docs/LEVEL-EDIT.md), not a test of
-the game. The Three Halls is an adventure of three new maps, a hub and two
-wings, reached from Dreshdae on Korriban. All four levels are in one
-project. The benchmark passes when:
+This is a benchmark of kjk Studio (docs/modding-sdk/studio/GUIDE.md), not a
+test of the game. The Three Halls is an adventure of three new maps, a hub and
+two wings, reached from Dreshdae on Korriban. All four levels live in one
+Studio mod folder. The benchmark passes when:
 
 - every command is answered ok,
-- the project holds the four levels, three of them new maps,
-- the project exports as one mod, with a module for each map,
-- with --play: kjk walks from Dreshdae into the hub, to each wing and
-  back, and out to Dreshdae again, with no person at the controls.
+- the project holds the four levels, three of them new map recipes,
+- the project passes `kjk mod check` and packs into one `.kjkmod` archive,
+- with --play: `kjk --profile` walks from Dreshdae into the hub, to each wing
+  and back, and out to Dreshdae again, with no person at the controls.
 
-It needs KOTOR 1 installed where kjk finds it, and a built editor and kjk:
+It needs KOTOR 1 installed where kjk finds it, and built kjk and kjk Studio:
 
-    cargo build --release -p launcher --bin kjk -p level_editor --bin kjk-sdk
-    python tools/level-editor/three-maps/build.py --play
+    cargo build --release -p launcher --bin kjk -p studio --bin kjk-studio
+    python3 tools/kjk-studio/three-maps/build.py --headless --play
 
-The editor runs with a kjk folder of its own, made for the run and removed
-after it. The walk needs the mod in a game folder, and the benchmark never
-writes into the real one: it makes a stand-in beside the run's kjk folder,
-where each of the game's files is a hard link and only override and the
-new modules are the mod's.
+kjk Studio runs with a kjk folder of its own, made for the run and removed
+after it. With --play, kjk mounts the mod through a temporary `--profile` file
+so the game install is never copied or modified.
 
-    --editor PATH    the editor to run (default: target/release)
-    --kjk PATH       the kjk to play with (default: target/release)
-    --play           also walk the adventure in kjk
+    --editor PATH    the kjk-studio program to run (default: target/release)
+    --kjk PATH       the kjk program to play with (default: target/release)
+    --headless       run kjk-studio without opening a window
+    --play           also walk the adventure in kjk via --profile
     --keep           keep the run's folder, and say where it is
-    --export-to DIR  also copy the exported mod to this folder
+    --export-to DIR  copy the saved mod folder (without .kjk-studio/) to DIR
 """
 
 import argparse
@@ -42,9 +41,9 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 sys.path.insert(0, os.path.join(HERE, "..", "tomb-replay"))
-import replay  # noqa: E402  (the link's helper, shared with the tomb replay)
+import replay  # noqa: E402  (the link and profile helpers, shared with tomb-replay)
 
-PROJECT = "kje_trio"
+MOD_ID = "kje_trio"
 HUB = "kje_hub"
 MAPS = [HUB, "kje_wing_a", "kje_wing_b"]
 GAME_LEVEL = "korr_m33aa"
@@ -72,7 +71,7 @@ def paragraphs():
 
 
 def wait_level(link, module, seconds=180):
-    """Waits until a restarted editor shows the level `module`."""
+    """Waits until kjk Studio has switched to the level `module`."""
     began = time.time()
     while time.time() - began < seconds:
         try:
@@ -83,45 +82,11 @@ def wait_level(link, module, seconds=180):
         except (OSError, SystemExit):
             pass
         time.sleep(0.4)
-    raise SystemExit("the editor did not open the level %s" % module)
-
-
-def stand_for(source, target):
-    """Makes `target` stand for the game's file `source` without changing it.
-
-    A hard link costs no space, but it only works inside one drive. A game
-    on another drive than the run's folder gets a symbolic link, and a copy
-    where the system allows neither.
-    """
-    for make in (os.link, os.symlink):
-        try:
-            make(source, target)
-            return
-        except OSError:
-            pass
-    shutil.copy2(source, target)
-
-
-def put(source, target):
-    """Copies the mod's file `source` to `target` in the stand-in.
-
-    A file of that name in the stand-in is a link to the game's own file
-    (`stand_for`). A copy over it would write through the link into the
-    game's folder, so the link is taken away first.
-    """
-    if os.path.lexists(target):
-        os.remove(target)
-    shutil.copy(source, target)
+    raise SystemExit("kjk Studio did not open the level %s" % module)
 
 
 def stop(link, editor):
-    """Stops the editor this run started, and no other program.
-
-    The editor starts itself again for each further map, so the one that
-    runs at the end is not the process this script started. It is asked to
-    quit through its link, which only this run's editor reads. The process
-    this script started is ended if it still runs.
-    """
+    """Stops the kjk Studio process this run started."""
     try:
         fresh = os.path.join(link.folder, "inbox.tmp")
         with open(fresh, "w", encoding="utf-8", newline="\n") as file:
@@ -133,32 +98,11 @@ def stop(link, editor):
         editor.wait(10)
     except subprocess.TimeoutExpired:
         editor.kill()
-    # The editor that took over reads its link a few times a second.
-    time.sleep(3)
-
-
-def stand_in(real, to, mod):
-    """A stand-in for the game's folder with the mod installed in it."""
-    for folder, dirs, files in os.walk(real):
-        inside = os.path.relpath(folder, real)
-        top = inside.split(os.sep)[0].lower()
-        target = to if inside == "." else os.path.join(to, inside)
-        os.makedirs(target, exist_ok=True)
-        if top in ("override", "saves", "movies"):
-            dirs[:] = []
-            continue
-        for name in files:
-            stand_for(os.path.join(folder, name), os.path.join(target, name))
-    for name in os.listdir(to):
-        if name.lower() == "override":
-            shutil.rmtree(os.path.join(to, name))
-    shutil.copytree(os.path.join(mod, "override"), os.path.join(to, "override"))
-    for name in os.listdir(os.path.join(mod, "modules")):
-        put(os.path.join(mod, "modules", name), os.path.join(to, "modules", name))
+    time.sleep(1)
 
 
 def game_folder(kjk):
-    """Where kjk finds KOTOR 1, as `kjk installs` says it."""
+    """Where kjk finds KOTOR 1, as `kjk games` reports it."""
     done = subprocess.run([kjk, "games"], capture_output=True, text=True, errors="replace")
     for line in (done.stdout + done.stderr).splitlines():
         found = re.search(r"k1\b.*?([A-Za-z]:\\[^\r\n]*|/[^\r\n]*)$", line.strip())
@@ -171,14 +115,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     suffix = ".exe" if os.name == "nt" else ""
     release = os.path.join(REPO, "target", "release")
-    parser.add_argument("--editor", default=os.path.join(release, "kjk-sdk" + suffix))
+    parser.add_argument("--editor", default=os.path.join(release, "kjk-studio" + suffix))
     parser.add_argument("--kjk", default=os.path.join(release, "kjk" + suffix))
+    parser.add_argument("--headless", action="store_true")
     parser.add_argument("--play", action="store_true")
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("--export-to")
     args = parser.parse_args()
     if not os.path.isfile(args.editor):
-        raise SystemExit("%s is not there: build the editor first" % args.editor)
+        raise SystemExit("%s is not there: build kjk-studio first" % args.editor)
 
     run = tempfile.mkdtemp(prefix="kjk-three-maps-")
     home = os.path.join(run, "kjk")
@@ -186,13 +131,14 @@ def main():
     settings = os.path.join(replay.kjk_folder(), "settings.json")
     if os.path.isfile(settings):
         shutil.copy(settings, home)
+    mod_folder = os.path.join(home, "studio", "projects", MOD_ID)
     env = dict(os.environ, KJK_HOME=home, KJK_EDITOR_LINK="1")
-    log = open(os.path.join(run, "editor.log"), "w")
+    log = open(os.path.join(run, "studio.log"), "w", encoding="utf-8")
     began = time.time()
-    editor = subprocess.Popen(
-        [args.editor, "k1", HUB, "--project", PROJECT, "--new-map", "korr_m38ab", "--title", "The Three Halls"],
-        env=env, stdout=log, stderr=log, cwd=REPO,
-    )
+    cmd = [args.editor, "k1", HUB, "--mod-dir", mod_folder, "--new-map", "korr_m38ab", "--title", "The Three Halls"]
+    if args.headless:
+        cmd.append("--headless")
+    editor = subprocess.Popen(cmd, env=env, stdout=log, stderr=log, cwd=REPO)
     link = replay.Link(home)
     failed = []
 
@@ -203,7 +149,7 @@ def main():
 
     try:
         link.wait(180)
-        sent, refused, restarts = 0, [], 0
+        sent, refused, switches = 0, [], 0
         for step in paragraphs():
             if step[0] == "@settle":
                 # The rooms' floor is built a moment after they are added.
@@ -215,7 +161,7 @@ def main():
                 sent += 2
                 refused += [(line, answer) for line, answer in zip(("save", step[0]), answers) if not answer.startswith("ok")]
                 wait_level(link, step[1])
-                restarts += 1
+                switches += 1
                 continue
             lines = step
             if any("{entry}" in line for line in lines):
@@ -233,44 +179,67 @@ def main():
         for line, answer in refused[:12]:
             print("   refused: %s -> %s" % (line[:90], answer[:200]))
         check("every command is answered ok", not refused,
-              "%d commands, %d restarts of the editor, %d refused" % (sent, restarts, len(refused)))
+              "%d commands, %d level switches, %d refused" % (sent, switches, len(refused)))
 
-        # The project's levels.
+        # The project's levels and map recipes.
         link.send(["save", "level"])
         level = link.file("level.json")
         levels = sorted(module for module, _ in level.get("levels_of_the_project", []))
         check("the project holds the four levels", levels == sorted(MAPS + [GAME_LEVEL]), levels)
-        folder = os.path.join(home, "projects", PROJECT)
-        maps = sorted(name[:-4] for name in os.listdir(os.path.join(folder, "modules")) if name.endswith(".mod"))
-        check("three of them are new maps", maps == sorted(MAPS), maps)
+        folder = link.read().get("folder") or mod_folder
+        maps_dir = os.path.join(folder, "maps")
+        maps = sorted(name[:-5] for name in os.listdir(maps_dir) if name.endswith(".toml")) if os.path.isdir(maps_dir) else []
+        check("three of them are new map recipes", maps == sorted(MAPS), maps)
 
-        # The export.
+        # Mod folder layout and export.
         answer = link.send(["export"])[0]
-        mod = os.path.join(home, "exports", PROJECT)
-        there = [os.path.isfile(os.path.join(mod, "modules", name + ".mod")) for name in MAPS]
-        there += [os.path.isfile(os.path.join(mod, "override", name)) for name in (
-            "kjk-mod-%s.toml" % PROJECT, "kjk-journal-%s.jrl" % PROJECT, "kje_trio_seal.uti", "m33aa.git")]
-        check("the project exports as one mod", answer.startswith("ok") and all(there), (answer[:60], there))
+        there = [os.path.isfile(os.path.join(folder, "maps", name + ".toml")) for name in MAPS]
+        there += [
+            os.path.isfile(os.path.join(folder, "mod.toml")),
+            os.path.isfile(os.path.join(folder, "records", "quests.rec.toml")),
+            os.path.isfile(os.path.join(folder, "override", "kje_trio_seal.uti")),
+            os.path.isfile(os.path.join(folder, "override", "m33aa.git")),
+        ]
+        check("the project exports as one mod", answer.startswith("ok") and all(there), (answer[:80], there))
         check("the mod brings no copy of the game's journal",
-              not os.path.exists(os.path.join(mod, "override", "global.jrl")), "")
+              not os.path.exists(os.path.join(folder, "override", "global.jrl")), "")
+
+        archive = os.path.join(run, "%s.kjkmod" % MOD_ID)
+        if os.path.isfile(args.kjk):
+            chk = subprocess.run([args.kjk, "mod", "check", folder], env=env, capture_output=True, text=True)
+            check("kjk mod check passes", chk.returncode == 0, (chk.stdout + chk.stderr).strip())
+            packed = subprocess.run(
+                [args.kjk, "mod", "pack", folder, "--out", archive],
+                env=env, capture_output=True, text=True,
+            )
+            verified = subprocess.run(
+                [args.kjk, "mod", "verify", archive],
+                env=env, capture_output=True, text=True,
+            ) if packed.returncode == 0 else packed
+            check("kjk mod pack and verify pass", packed.returncode == 0 and verified.returncode == 0,
+                  (packed.stdout + packed.stderr + verified.stdout + verified.stderr).strip())
+
         link.send(["ui quit"])
         time.sleep(2)
         if args.export_to:
-            shutil.rmtree(args.export_to, ignore_errors=True)
-            shutil.copytree(mod, args.export_to)
+            replay.copy_mod_folder(folder, args.export_to)
 
-        # The walk.
+        # The walk, mounted via --profile (never mutating the game install).
         if args.play:
             real = game_folder(args.kjk)
-            shadow = os.path.join(run, "k1")
             before = sum(len(files) for _, _, files in os.walk(real))
-            stand_in(real, shadow, mod)
-            play_env = dict(os.environ, KJK_KOTOR1=shadow, KJK_HOME=os.path.join(run, "play-home"))
-            os.makedirs(play_env["KJK_HOME"])
+            play_home = os.path.join(run, "play-home")
+            os.makedirs(play_home)
             if os.path.isfile(settings):
-                shutil.copy(settings, play_env["KJK_HOME"])
+                shutil.copy(settings, play_home)
+            mount_target = archive if os.path.isfile(archive) else folder
+            profile_path = replay.write_profile(
+                os.path.join(run, "three-maps.toml"), "k1", mount_target, MOD_ID, name="three-maps-bench",
+            )
+            play_env = dict(os.environ, KJK_HOME=play_home)
             done = subprocess.run(
-                [args.kjk, "playthrough", "k1", GAME_LEVEL, ROUTE, "--god", "--goal-seconds", "120"],
+                [args.kjk, "--profile", profile_path, "playthrough", "k1", GAME_LEVEL, ROUTE,
+                 "--god", "--goal-seconds", "120"],
                 env=play_env, capture_output=True, text=True, errors="replace", cwd=run, timeout=1500,
             )
             out = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in (done.stdout + done.stderr).splitlines()]

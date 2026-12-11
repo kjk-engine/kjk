@@ -1,7 +1,7 @@
-# The Tomb of Vessk Tarn, as commands for the level editor's agent link.
+# The Tomb of Vessk Tarn, as commands for kjk Studio's agent link.
 # replay.py sends each paragraph as one batch. A batch holds at most 200
-# lines, the number of answers the link keeps. {scripts} is the folder of
-# the tomb's scripts.
+# lines, the number of answers the link keeps. {scripts} is a copy of
+# the tomb's scripts staged inside the agent link folder.
 
 # The 17 rooms of Naga Sadow's tomb, each where its own level has it.
 add room m39aa_01 home

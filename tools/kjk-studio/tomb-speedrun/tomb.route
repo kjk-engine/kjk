@@ -1,5 +1,5 @@
 # The Tomb of Vessk Tarn played from the Valley of the Dark Lords to the
-# reward, for `kjk playthrough k1 korr_m36aa tomb.route --god --mighty`.
+# reward, for `kjk --profile <profile.toml> playthrough k1 korr_m36aa tomb.route --god --mighty`.
 exit kje_vt_in          # the way in, in the valley
 use kje_vt_pad          # the dead explorer's datapad: the quest begins
 to kje_vt_warn          # through the crossing, which moves the quest on

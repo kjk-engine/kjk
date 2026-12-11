@@ -1,27 +1,27 @@
 #!/usr/bin/env python3
-"""Builds a big level in kjk's level editor and measures how the editor holds it.
+"""Builds a big level in kjk Studio and measures how the editor holds it.
 
-This is a benchmark of the level editor (docs/LEVEL-EDIT.md). It makes a
-new map of the 17 rooms of Naga Sadow's tomb and fills it through the agent
-link with 1,000 objects, 200 lights and 50 conversations. It then reads the
-editor's own timings (`timings` in the link's live.json) and passes when:
+This is a benchmark of kjk Studio (docs/modding-sdk/studio/GUIDE.md). It makes
+a new map of the 17 rooms of Naga Sadow's tomb and fills it through the agent
+link with 1,000 objects, 200 lights and 50 conversations. It then reads
+Studio's own timings (`timings` in the link's live.json) and passes when:
 
 - every command is answered ok,
 - the level holds what was asked for,
-- the editor draws 60 frames a second while idle (a frame within 17.5 ms),
+- kjk Studio draws 60 frames a second while idle (a frame within 17.5 ms),
 - a save takes under 2 seconds,
 - the scene is drawn again after an edit in under 1 second.
 
-It needs KOTOR 1 installed where kjk finds it, a built editor, and a
-window: the frame rate of a run without a window says nothing.
+It needs KOTOR 1 installed where kjk finds it, a built kjk-studio program, and
+a window: the frame rate of a run without a window says nothing.
 
-    cargo build --release -p level_editor --bin kjk-sdk
-    python tools/level-editor/big-level/measure.py
+    cargo build --release -p studio --bin kjk-studio
+    python3 tools/kjk-studio/big-level/measure.py
 
-The editor runs with a kjk folder of its own, made for the run and removed
+kjk Studio runs with a kjk folder of its own, made for the run and removed
 after it.
 
-    --editor PATH   the editor to run (default: target/release)
+    --editor PATH   the kjk-studio program to run (default: target/release)
     --objects N     how many objects (default 1000)
     --lights N      how many lights (default 200)
     --talks N       how many conversations (default 50)
@@ -53,21 +53,21 @@ FRAME_MS, SAVE_MS, REDRAW_MS = 17.5, 2000.0, 1000.0
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     suffix = ".exe" if os.name == "nt" else ""
-    parser.add_argument("--editor", default=os.path.join(REPO, "target", "release", "kjk-sdk" + suffix))
+    parser.add_argument("--editor", default=os.path.join(REPO, "target", "release", "kjk-studio" + suffix))
     parser.add_argument("--objects", type=int, default=1000)
     parser.add_argument("--lights", type=int, default=200)
     parser.add_argument("--talks", type=int, default=50)
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
     if not os.path.isfile(args.editor):
-        raise SystemExit("%s is not there: build the editor first" % args.editor)
+        raise SystemExit("%s is not there: build kjk-studio first" % args.editor)
 
     home = tempfile.mkdtemp(prefix="kjk-big-level-")
     settings = os.path.join(replay.kjk_folder(), "settings.json")
     if os.path.isfile(settings):
         shutil.copy(settings, home)
     env = dict(os.environ, KJK_HOME=home, KJK_EDITOR_LINK="1")
-    log = open(os.path.join(home, "editor.log"), "w")
+    log = open(os.path.join(home, "studio.log"), "w", encoding="utf-8")
     began = time.time()
     editor = subprocess.Popen(
         [args.editor, "k1", MAP, "--new-map", "korr_m38ab", "--title", "The big level"],
@@ -161,11 +161,19 @@ def main():
         save_ms = link.read()["timings"]["save_ms"]
         check("a save takes under 2 seconds", 0 < save_ms < SAVE_MS, "%.0f ms" % save_ms)
 
-        # An edit, and the scene drawn again.
-        link.send(["select placeable 0", "move %s %s %s" % tuple(places[3])])
+        # Trigger a full scene redraw (finding 60: moving a single placeable hits
+        # the transform-only fast path without updating redraw_ms).
+        link.send(["level"])
+        redraws_before = link.file("level.json").get("redraws", 0)
+        bx, by, bz = places[3]
+        link.send(["add box %s %s %s 1 1 1" % (bx, by, bz)])
         settled()
+        link.send(["level"])
+        redraws_after = link.file("level.json").get("redraws", 0)
         redraw_ms = link.read()["timings"]["redraw_ms"]
-        check("the scene is drawn again in under 1 second", 0 < redraw_ms < REDRAW_MS, "%.0f ms" % redraw_ms)
+        check("the scene is drawn again in under 1 second",
+              redraws_after > redraws_before and 0 < redraw_ms < REDRAW_MS,
+              "%.0f ms (redraws %d -> %d)" % (redraw_ms, redraws_before, redraws_after))
 
         # Idle.
         link.send(["select none"])
@@ -173,7 +181,7 @@ def main():
         frames = [link.read()["timings"] for _ in range(4) if not time.sleep(1.5)]
         frame_ms = max(frame["frame_ms"] for frame in frames)
         worst = max(frame["frame_worst_ms"] for frame in frames)
-        check("the editor draws 60 frames a second while idle", 0 < frame_ms <= FRAME_MS,
+        check("kjk Studio draws 60 frames a second while idle", 0 < frame_ms <= FRAME_MS,
               "%.1f ms a frame (%.0f a second), the longest %.1f ms" % (frame_ms, 1000 / frame_ms if frame_ms else 0, worst))
         print("     adding an object took %.0f ms on average" % (1000 * took_objects / max(1, args.objects)))
         link.send(["ui quit"])

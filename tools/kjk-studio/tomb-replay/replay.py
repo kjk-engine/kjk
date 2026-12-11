@@ -1,29 +1,32 @@
 #!/usr/bin/env python3
-"""Rebuilds the Tomb of Vessk Tarn in kjk's level editor and checks the result.
+"""Rebuilds the Tomb of Vessk Tarn in kjk Studio and checks the result.
 
-This is a benchmark of the level editor (docs/LEVEL-EDIT.md), not a test of
-the game. It starts the editor on a new map, sends the commands of
-commands.txt through the agent link (docs/LEVEL-EDIT-AGENT.md), and passes
-when:
+This is a benchmark of kjk Studio (docs/modding-sdk/studio/GUIDE.md), not a
+test of the game. It starts kjk Studio on a new map, sends the commands of
+commands.txt through the agent link (docs/modding-sdk/studio/AGENT.md), and
+passes when:
 
 - every command is answered ok,
 - the level's facts are the ones expected.json holds,
 - a trial of the terminal's quiz with the right answers opens the seal,
-- the level exports as a mod.
+- the saved mod folder holds its manifest, map recipe, area file, quests,
+  templates, and scripts, and passes `kjk mod check` and `kjk mod pack`.
 
-It needs KOTOR 1 installed where kjk finds it, and a built editor:
+It needs KOTOR 1 installed where kjk finds it, and built kjk and kjk Studio:
 
-    cargo build --release -p launcher --bin kjk -p level_editor --bin kjk-sdk
-    python tools/level-editor/tomb-replay/replay.py
+    cargo build --release -p launcher --bin kjk -p studio --bin kjk-studio
+    python3 tools/kjk-studio/tomb-replay/replay.py --headless
 
-The editor runs with a kjk folder of its own, made for the run and removed
+kjk Studio runs with a kjk folder of its own, made for the run and removed
 after it, so nothing of the user's projects or settings is touched. The
 user's settings.json is copied into it, so the same installs are found.
 
-    --editor PATH        the editor to run (default: target/release)
+    --editor PATH        the kjk-studio program to run (default: target/release)
+    --kjk PATH           the kjk program for mod check/pack/verify (default: target/release)
+    --headless           run kjk-studio without opening a window
     --keep               keep the run's kjk folder, and say where it is
     --write-expected     write expected.json from this run, to be reviewed
-    --export-to DIR      also copy the exported mod to this folder
+    --export-to DIR      copy the saved mod folder (without .kjk-studio/) to DIR
 """
 
 import argparse
@@ -53,12 +56,83 @@ def kjk_folder():
     return os.path.expanduser("~/.config/kjk")
 
 
+def toml_string(value):
+    """Formats a Python string as a TOML basic string."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return '"%s"' % escaped
+
+
+def write_profile(path, game, mod_path, mod_id, name="studio-bench"):
+    """Writes a clean-install kjk profile mounting one mod folder or .kjkmod archive."""
+    abs_mod = os.path.abspath(mod_path)
+    kind = "kjkmod" if os.path.isfile(abs_mod) and abs_mod.lower().endswith(".kjkmod") else "mod_folder"
+    content = "\n".join([
+        "schema_version = 1",
+        "name = %s" % toml_string(name),
+        "game = %s" % toml_string(game),
+        "",
+        "[[layers]]",
+        'name = "install"',
+        'kind = "install"',
+        "enabled = true",
+        "",
+        "[[layers]]",
+        'name = "override"',
+        'kind = "override"',
+        "enabled = false",
+        "",
+        "[[layers]]",
+        'name = "workshop"',
+        'kind = "workshop"',
+        "enabled = false",
+        "",
+        "[[layers]]",
+        "name = %s" % toml_string(mod_id),
+        "kind = %s" % toml_string(kind),
+        "path = %s" % toml_string(abs_mod),
+        "enabled = true",
+        "",
+    ])
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as file:
+        file.write(content)
+    return path
+
+
+def copy_mod_folder(source, destination):
+    """Copies a Studio mod folder without editor-only .kjk-studio/ or *.ndb files."""
+    if os.path.exists(destination):
+        shutil.rmtree(destination)
+
+    def ignore(_folder, names):
+        return [
+            name for name in names
+            if name == ".kjk-studio" or name.lower().endswith(".ndb")
+        ]
+
+    shutil.copytree(source, destination, ignore=ignore)
+
+
 class Link:
-    """The editor's agent link in one kjk folder."""
+    """kjk Studio's agent link in one kjk folder."""
 
     def __init__(self, home):
-        self.folder = os.path.join(home, "editor-link")
+        self.home = home
+        self.candidates = [
+            os.path.join(home, "studio", "editor-link"),
+            os.path.join(home, "editor-link"),
+        ]
+        self.folder = self.candidates[0]
         self.live = os.path.join(self.folder, "live.json")
+
+    def _select_existing_folder(self):
+        for candidate in self.candidates:
+            live = os.path.join(candidate, "live.json")
+            if os.path.exists(live):
+                self.folder = candidate
+                self.live = live
+                return True
+        return False
 
     def read(self):
         for _ in range(100):
@@ -72,11 +146,11 @@ class Link:
     def wait(self, seconds):
         began = time.time()
         while time.time() - began < seconds:
-            if os.path.exists(self.live) and "answered" in self.read():
+            if self._select_existing_folder() and "answered" in self.read():
                 time.sleep(1.5)
                 return time.time() - began
             time.sleep(0.5)
-        raise SystemExit("the editor did not start its agent link")
+        raise SystemExit("kjk Studio did not start its agent link")
 
     def send(self, lines, seconds=60):
         """Sends one batch and returns each line's answer."""
@@ -97,6 +171,23 @@ class Link:
     def file(self, name):
         with open(os.path.join(self.folder, name), encoding="utf-8") as file:
             return json.load(file)
+
+
+def stage_scripts_in_link(link):
+    """Copies benchmark .nss scripts inside the agent link folder (finding 62).
+
+    `studio_core::agent_link::check_path` allows `script text` to read only
+    from the link's own folder or the open project folder. Staging the
+    scripts inside `link.folder` keeps every path inside that boundary.
+    """
+    source = os.path.join(HERE, "scripts")
+    target = os.path.join(link.folder, "scripts")
+    os.makedirs(target, exist_ok=True)
+    for name in sorted(os.listdir(source)):
+        src_file = os.path.join(source, name)
+        if os.path.isfile(src_file):
+            shutil.copy2(src_file, os.path.join(target, name))
+    return target
 
 
 def batches(scripts):
@@ -146,25 +237,28 @@ def facts_of(level):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     suffix = ".exe" if os.name == "nt" else ""
-    parser.add_argument("--editor", default=os.path.join(REPO, "target", "release", "kjk-sdk" + suffix))
+    release = os.path.join(REPO, "target", "release")
+    parser.add_argument("--editor", default=os.path.join(release, "kjk-studio" + suffix))
+    parser.add_argument("--kjk", default=os.path.join(release, "kjk" + suffix))
+    parser.add_argument("--headless", action="store_true")
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("--write-expected", action="store_true")
     parser.add_argument("--export-to")
     args = parser.parse_args()
     if not os.path.isfile(args.editor):
-        raise SystemExit("%s is not there: build the editor first" % args.editor)
+        raise SystemExit("%s is not there: build kjk-studio first" % args.editor)
 
     home = tempfile.mkdtemp(prefix="kjk-tomb-replay-")
     settings = os.path.join(kjk_folder(), "settings.json")
     if os.path.isfile(settings):
         shutil.copy(settings, home)
     env = dict(os.environ, KJK_HOME=home, KJK_EDITOR_LINK="1")
-    log = open(os.path.join(home, "editor.log"), "w")
+    log = open(os.path.join(home, "studio.log"), "w", encoding="utf-8")
     began = time.time()
-    editor = subprocess.Popen(
-        [args.editor, "k1", MAP, "--new-map", BASE, "--title", "Tomb of Vessk Tarn"],
-        env=env, stdout=log, stderr=log, cwd=REPO,
-    )
+    cmd = [args.editor, "k1", MAP, "--new-map", BASE, "--title", "Tomb of Vessk Tarn"]
+    if args.headless:
+        cmd.append("--headless")
+    editor = subprocess.Popen(cmd, env=env, stdout=log, stderr=log, cwd=REPO)
     link = Link(home)
     failed = []
 
@@ -175,12 +269,15 @@ def main():
 
     try:
         started = link.wait(180)
-        print("the editor started in %.0f s" % started)
+        print("kjk Studio started in %.0f s" % started)
+
+        # Stage scripts inside the agent link folder so `script text` passes path checks (finding 62).
+        link_scripts = stage_scripts_in_link(link)
 
         # The commands.
         sent, refused = 0, []
         building = time.time()
-        for lines in batches(os.path.join(HERE, "scripts")):
+        for lines in batches(link_scripts):
             answers = link.send(lines)
             sent += len(lines)
             for line, answer in zip(lines, answers):
@@ -244,11 +341,8 @@ def main():
         lines = " | ".join(right["lines"])
         check("the right answers open the seal", right["ok"] and "kje_vessk at 30" in lines and "seal is open" in lines,
               [line.strip()[:90] for line in right["lines"] if "journal" in line or "E3" in line])
-        # The trial lists what the scripts called: the seal is unlocked.
         unlocked = [line.strip()[:90] for line in right["lines"] if "SetLocked" in line]
         check("the trial shows the script unlocking the seal", bool(unlocked), unlocked[:2])
-        # A new map starts without its base level's scripts, which its own
-        # module does not have.
         check("the trial names no missing script", "missing script" not in lines,
               [line.strip()[:90] for line in right["lines"] if "missing" in line])
         wrong = quiz("1")
@@ -256,26 +350,43 @@ def main():
         check("a wrong answer does not", wrong["ok"] and "kje_vessk at 30" not in lines and "not what a Sith knows" in lines,
               [line.strip()[:90] for line in wrong["lines"] if "E4" in line])
 
-        # The export.
-        answer = link.send(["export"])[0]
-        mod = os.path.join(home, "exports", MAP)
+        # The saved mod folder and packed archive.
+        live = link.read()
+        mod_folder = live.get("folder") or os.path.join(home, "studio", "projects", MAP)
         there = [
-            os.path.isfile(os.path.join(mod, "modules", MAP + ".mod")),
-            os.path.isfile(os.path.join(mod, "override", "kjk-area-%s.toml" % MAP)),
-            # The mod's own quests, in a file of its own name, and what the
-            # mod says of itself. It brings no copy of the game's journal.
-            os.path.isfile(os.path.join(mod, "override", "kjk-journal-%s.jrl" % MAP)),
-            os.path.isfile(os.path.join(mod, "override", "kjk-mod-%s.toml" % MAP)),
-            not os.path.exists(os.path.join(mod, "override", "global.jrl")),
-            os.path.isfile(os.path.join(mod, "override", "kje_vt_shroud.uti")),
-            os.path.isfile(os.path.join(mod, "override", "m36aa.git")),
-            # A creature copied from another level of the game.
-            os.path.isfile(os.path.join(mod, "override", "k37_enc_dire.utc")),
+            os.path.isfile(os.path.join(mod_folder, "mod.toml")),
+            os.path.isfile(os.path.join(mod_folder, "maps", "%s.toml" % MAP)),
+            os.path.isfile(os.path.join(mod_folder, "areas", "%s.toml" % MAP)),
+            os.path.isfile(os.path.join(mod_folder, "records", "quests.rec.toml")),
+            not os.path.exists(os.path.join(mod_folder, "override", "global.jrl")),
+            os.path.isfile(os.path.join(mod_folder, "override", "kje_vt_shroud.uti")),
+            os.path.isfile(os.path.join(mod_folder, "override", "m36aa.git")),
+            os.path.isfile(os.path.join(mod_folder, "override", "k37_enc_dire.utc")),
+            os.path.isfile(os.path.join(mod_folder, "override", "kje_vt_open.nss")),
         ]
-        check("the level exports as a mod", answer.startswith("ok") and all(there), (answer, there))
+        check("the project saves as a mod folder", all(there), (mod_folder, there))
+
+        answer = link.send(["export"])[0]
+        check("Studio exports the mod", answer.startswith("ok"), answer)
+
+        if os.path.isfile(args.kjk):
+            chk = subprocess.run([args.kjk, "mod", "check", mod_folder], env=env, capture_output=True, text=True)
+            check("kjk mod check passes", chk.returncode == 0, (chk.stdout + chk.stderr).strip())
+            archive = os.path.join(home, "studio", "exports", "%s.kjkmod" % MAP)
+            os.makedirs(os.path.dirname(archive), exist_ok=True)
+            packed = subprocess.run(
+                [args.kjk, "mod", "pack", mod_folder, "--out", archive],
+                env=env, capture_output=True, text=True,
+            )
+            verified = subprocess.run(
+                [args.kjk, "mod", "verify", archive],
+                env=env, capture_output=True, text=True,
+            ) if packed.returncode == 0 else packed
+            check("kjk mod pack and verify pass", packed.returncode == 0 and verified.returncode == 0,
+                  (packed.stdout + packed.stderr + verified.stdout + verified.stderr).strip())
+
         if args.export_to:
-            shutil.rmtree(args.export_to, ignore_errors=True)
-            shutil.copytree(mod, args.export_to)
+            copy_mod_folder(mod_folder, args.export_to)
 
         live = link.read()
         check("nothing is left unsaved", live["unsaved"] is False, live["unsaved"])

@@ -1,28 +1,30 @@
 #!/usr/bin/env python3
 """Plays the Tomb of Vessk Tarn from the valley to its reward, with no person at the controls.
 
-This is a benchmark of the level editor (docs/LEVEL-EDIT.md): it shows that
-a level built in the editor can be played through. It builds the tomb
-(tomb-replay), installs the exported mod into a stand-in for the game's
-folder, and has `kjk playthrough` walk tomb.route: into the tomb from the
-Valley of the Dark Lords, the datapad, the carvings, the terminal's quiz,
-the guardian and the reward. It passes when:
+This is a benchmark of kjk Studio (docs/modding-sdk/studio/GUIDE.md): it shows
+that a level built in Studio can be played through. It builds the tomb
+(tomb-replay), mounts the mod folder or `.kjkmod` archive through a temporary
+`--profile` file, and has `kjk --profile <file> playthrough` walk tomb.route:
+into the tomb from the Valley of the Dark Lords, the datapad, the carvings,
+the terminal's quiz, the guardian and the reward. It passes when:
 
 - every goal of the route is met,
 - the tomb's quest is closed (its entry 40),
 - the party carries the reward and the datapad.
 
-It needs KOTOR 1 installed where kjk finds it, and a built editor and kjk:
+It needs KOTOR 1 installed where kjk finds it, and built kjk and kjk Studio:
 
-    cargo build --release -p launcher --bin kjk -p level_editor --bin kjk-sdk
-    python tools/level-editor/tomb-speedrun/run.py
+    cargo build --release -p launcher --bin kjk -p studio --bin kjk-studio
+    python3 tools/kjk-studio/tomb-speedrun/run.py --headless
 
-It never writes into the game's own folder. The stand-in holds a hard link
-to each of the game's files, and only its override folder and the new
-module are the mod's.
+It never writes into or clones the game's own folder. The mod is mounted
+through a clean-install `--profile` file.
 
-    --mod DIR   play this exported mod instead of building the tomb first
-    --keep      keep the run's folder, and say where it is
+    --mod PATH     play this mod folder or .kjkmod archive instead of building the tomb first
+    --editor PATH  the kjk-studio program to build with (default: target/release)
+    --kjk PATH     the kjk program to play with (default: target/release)
+    --headless     run kjk-studio without opening a window when building the tomb
+    --keep         keep the run's folder, and say where it is
 """
 
 import argparse
@@ -63,11 +65,15 @@ def journals(node):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    suffix = ".exe" if os.name == "nt" else ""
+    release = os.path.join(REPO, "target", "release")
     parser.add_argument("--mod")
+    parser.add_argument("--editor", default=os.path.join(release, "kjk-studio" + suffix))
+    parser.add_argument("--kjk", default=os.path.join(release, "kjk" + suffix))
+    parser.add_argument("--headless", action="store_true")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
-    suffix = ".exe" if os.name == "nt" else ""
-    kjk = os.path.join(REPO, "target", "release", "kjk" + suffix)
+    kjk = args.kjk
     run = tempfile.mkdtemp(prefix="kjk-tomb-speedrun-")
     began = time.time()
     failed = []
@@ -81,27 +87,34 @@ def main():
         mod = args.mod
         if not mod:
             mod = os.path.join(run, "tomb")
-            done = subprocess.run(
-                [sys.executable, os.path.join(HERE, "..", "tomb-replay", "replay.py"), "--export-to", mod],
-                capture_output=True, text=True, errors="replace",
-            )
-            built = done.returncode == 0 and os.path.isdir(os.path.join(mod, "override"))
+            replay_cmd = [
+                sys.executable,
+                os.path.join(HERE, "..", "tomb-replay", "replay.py"),
+                "--editor", args.editor,
+                "--kjk", kjk,
+                "--export-to", mod,
+            ]
+            if args.headless:
+                replay_cmd.append("--headless")
+            done = subprocess.run(replay_cmd, capture_output=True, text=True, errors="replace")
+            built = done.returncode == 0 and os.path.isfile(os.path.join(mod, "mod.toml"))
             check("the tomb builds", built, done.stdout.strip().splitlines()[-1:])
             if not built:
                 raise SystemExit(done.stdout[-2000:])
 
         real = build.game_folder(kjk)
         before = sum(len(files) for _, _, files in os.walk(real))
-        game = os.path.join(run, "k1")
-        build.stand_in(real, game, mod)
         home = os.path.join(run, "play-home")
         os.makedirs(home)
         settings = os.path.join(replay.kjk_folder(), "settings.json")
         if os.path.isfile(settings):
             shutil.copy(settings, home)
-        env = dict(os.environ, KJK_KOTOR1=game, KJK_HOME=home)
+        profile_path = replay.write_profile(
+            os.path.join(run, "tomb-speedrun.toml"), "k1", mod, replay.MAP, name="tomb-speedrun",
+        )
+        env = dict(os.environ, KJK_HOME=home)
         done = subprocess.run(
-            [kjk, "playthrough", "k1", START, os.path.join(HERE, "tomb.route"),
+            [kjk, "--profile", profile_path, "playthrough", "k1", START, os.path.join(HERE, "tomb.route"),
              "--god", "--mighty", "--class", "jedi", "--goal-seconds", "150"],
             env=env, capture_output=True, text=True, errors="replace", cwd=run, timeout=1800,
         )
