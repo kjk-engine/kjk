@@ -154,6 +154,19 @@ pub struct LookFile {
     /// The distances, in metres, past which parallax starts to fade and
     /// is gone, so that the far hull does not swim as the camera moves.
     pub parallax_fade: [f32; 2],
+    /// How much the recesses and the corners of a height map darken the
+    /// light that reaches them, from 0 (none) to 1 (`KJK_HEIGHT_OCCLUSION`).
+    pub height_occlusion: f32,
+    /// How far, in metres, a raised part of a height map darkens the
+    /// recess next to it (`KJK_HEIGHT_OCCLUSION_RADIUS`).
+    pub height_occlusion_radius: f32,
+    /// How much of the occlusion also dims the highlights and reflections,
+    /// from 0 to 1 (`KJK_HEIGHT_OCCLUSION_SPECULAR`).
+    pub height_occlusion_specular: f32,
+    /// How dark the shadows are that the raised parts of a height map cast
+    /// from the area's nearest lamps, from 0 (none) to 1
+    /// (`KJK_HEIGHT_LAMP_SHADOWS`).
+    pub height_lamp_shadows: f32,
     /// Whether ray-traced reflections fill what screen-space reflections
     /// miss. `KJK_RT_REFLECTIONS` wins when it is set.
     pub rt_reflections: Option<bool>,
@@ -228,6 +241,14 @@ fn tuned(table: &toml_edit::Table, key: &str, env: &str) -> Option<f32> {
         .or_else(|| get_f32(table, key))
 }
 
+/// `tuned`, where the variable may also be `off` for 0.
+fn switch(table: &toml_edit::Table, key: &str, env: &str) -> Option<f32> {
+    match std::env::var(env) {
+        Ok(v) if v.trim().eq_ignore_ascii_case("off") => Some(0.0),
+        _ => tuned(table, key, env),
+    }
+}
+
 impl LookFile {
     /// How much rain falls against the look file's drop counts and splash
     /// rate: 1 at an intensity of 0.6 (heavy rain), 2.5 at 1 (a downpour)
@@ -290,6 +311,18 @@ pub fn load_look(module: &str) -> Option<LookFile> {
                     .max(near + 1.0),
             ]
         },
+        height_occlusion: switch(table, "height_occlusion", "KJK_HEIGHT_OCCLUSION")
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0),
+        height_occlusion_radius: tuned(table, "height_occlusion_radius", "KJK_HEIGHT_OCCLUSION_RADIUS")
+            .unwrap_or(0.08)
+            .clamp(0.005, 1.0),
+        height_occlusion_specular: tuned(table, "height_occlusion_specular", "KJK_HEIGHT_OCCLUSION_SPECULAR")
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0),
+        height_lamp_shadows: switch(table, "height_lamp_shadows", "KJK_HEIGHT_LAMP_SHADOWS")
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0),
         rt_reflections: table.get("rt_reflections").and_then(|v| v.as_bool()),
         env_strength: get_f32(table, "env_strength"),
         env_origin: get_vec3(table, "env_origin"),
@@ -506,7 +539,7 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         look.water_amount = (look.water_amount * fill).min(1.0);
     }
     info!(
-        "KJK_REMASTER: loaded {} (water={:.2}, emissive={:.2}, parallax={:.3} shadow={:.2} fade={:.0}..{:.0}, paint={:?}, wet={:?}, height_fog={:.2}, steam={}, traffic={}, cones={}, rain={})",
+        "KJK_REMASTER: loaded {} (water={:.2}, emissive={:.2}, parallax={:.3} shadow={:.2} fade={:.0}..{:.0}, height occlusion={:.2} radius={:.3} specular={:.2} lamp shadows={:.2}, paint={:?}, wet={:?}, height_fog={:.2}, steam={}, traffic={}, cones={}, rain={})",
         path.display(),
         look.water_amount,
         look.emissive_strength,
@@ -514,6 +547,10 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         look.parallax_shadow,
         look.parallax_fade[0],
         look.parallax_fade[1],
+        look.height_occlusion,
+        look.height_occlusion_radius,
+        look.height_occlusion_specular,
+        look.height_lamp_shadows,
         look.paint.to_array(),
         look.wet.to_array(),
         look.height_fog_density,

@@ -70,6 +70,11 @@ struct OdysseyParams {
     // The rain falling on it (`material::OdysseyParams::rain`): x how much,
     // 1 in heavy rain and 2.5 in a downpour, y 1 where the look has rain.
     rain: vec4<f32>,
+    // The light the height map takes away (`material::OdysseyParams::
+    // height_light`): x how much its recesses darken, y how dark its lamp
+    // shadows are, z how far the occlusion reaches in metres, w how much of
+    // the occlusion dims highlights and reflections.
+    height_light: vec4<f32>,
 }
 
 // What changes every frame, over a material's own values
@@ -2785,14 +2790,25 @@ fn parallax_wall_colour(colour: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
 // the open, darker where an edge stands over the ray, softer the farther
 // the edge is.
 fn parallax_shadow(light: vec3<f32>) -> f32 {
+    return parallax_shadow_from(light, params.parallax.y, PARALLAX_SHADOW_GRAZE_LOW, PARALLAX_SHADOW_GRAZE_HIGH, 0.0);
+}
+
+// `parallax_shadow` with its own strength, and the light's cosines to the
+// surface between which the shadow fades in. A lamp just above a wall
+// lights it at a slant, where its shadows are longest, so the lamps'
+// shadows fade in at a lower slant than the main light's. The march's
+// slant stops at PARALLAX_LAMP_RISE, so it never crosses the texture
+// farther than a light at that slant would. Its darkness is figured at a
+// slant of at least `soft_rise`.
+fn parallax_shadow_from(light: vec3<f32>, power: f32, graze_low: f32, graze_high: f32, soft_rise: f32) -> f32 {
     let fade = parallax_hit.w;
     let ndotl = dot(parallax_normal, light);
-    let strength = params.parallax.y * fade * (1.0 - parallax_wall)
-        * smoothstep(PARALLAX_SHADOW_GRAZE_LOW, PARALLAX_SHADOW_GRAZE_HIGH, ndotl);
+    let strength = power * fade * (1.0 - parallax_wall)
+        * smoothstep(graze_low, graze_high, ndotl);
     if strength <= 0.001 {
         return 1.0;
     }
-    let rise = ndotl;
+    let rise = max(ndotl, PARALLAX_LAMP_RISE);
     let bias = PARALLAX_SHADOW_BIAS / params.parallax.x;
     let near = PARALLAX_SHADOW_NEAR / params.parallax.x;
     let reach = parallax_hit.z + PARALLAX_RAISE;
@@ -2806,8 +2822,161 @@ fn parallax_shadow(light: vec3<f32>) -> f32 {
         let over = parallax_hit.z - up - parallax_depth_at(parallax_hit.xy + shift * up, duv.xy, duv.zw);
         blocked = max(blocked, (over - bias) / max(up, near));
     }
-    let lit = 1.0 - clamp(blocked * PARALLAX_SHADOW_SOFT * rise, 0.0, 1.0);
+    let lit = 1.0 - clamp(blocked * PARALLAX_SHADOW_SOFT * max(rise, soft_rise), 0.0, 1.0);
     return mix(1.0, lit, strength);
+}
+
+// The lamps' shadows: the slant at which they start and are whole, and
+// the least slant of their march (`parallax_shadow_from`). At most
+// PARALLAX_LAMP_CAST of the lamps that give the most march; the others
+// lose as much as those lose on average.
+const PARALLAX_LAMP_GRAZE_LOW: f32 = 0.03;
+const PARALLAX_LAMP_GRAZE_HIGH: f32 = 0.12;
+const PARALLAX_LAMP_RISE: f32 = 0.12;
+// A lamp's shadow darkens as a light at this slant's would, however low
+// the lamp: the march's slant would make a slanting lamp's shadow faint.
+const PARALLAX_LAMP_SOFT_RISE: f32 = 0.5;
+const PARALLAX_LAMP_CAST: u32 = 4u;
+
+// The share of the area's light fittings' direct light that reaches the
+// point `parallax_uv` found past the height map's raised parts, from 0 to
+// 1, in x; and in y 1 when any fitting reaches the point, else 0.
+fn parallax_lamp_share(position: vec3<f32>, normal: vec3<f32>, room: u32) -> vec2<f32> {
+@if(FITTED_LIGHTS) {
+    let head = fitted[0];
+    if head.x == 0u || parallax_hit.w <= 0.001 {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let frame = bitcast<vec4<f32>>(fitted[1]);
+    let cell = floor((position.xz - frame.xy) * frame.z);
+    if cell.x < 0.0 || cell.y < 0.0 || cell.x >= f32(head.x) || cell.y >= f32(head.y) {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let listed = fitted_word(FITTED_CELLS + u32(cell.y) * head.x + u32(cell.x));
+    let count = listed & 0xfffu;
+    let first = head.z + 2u * (listed >> 12u);
+    var linked = vec4<u32>(0xffffffffu);
+    if room < VIS_ROOMS {
+        linked = fitted[2u + room];
+    }
+    var ways: array<vec3<f32>, 4>;
+    var gives: array<f32, 4>;
+    var sum = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let place = bitcast<vec4<f32>>(fitted[first + 2u * i]);
+        let away = place.xyz - position;
+        if dot(away, away) >= place.w * place.w {
+            continue;
+        }
+        let rest = fitted[first + 2u * i + 1u];
+        let own = rest.w >> 24u;
+        if own < VIS_ROOMS && (linked[own / 32u] & (1u << (own % 32u))) == 0u {
+            continue;
+        }
+        let radius = bitcast<f32>(rest.y);
+        if radius >= SUN_RADIUS {
+            continue;
+        }
+        let way = unpack4x8snorm(rest.z);
+        let half = place.w - radius;
+        let to_light = away + way.xyz * clamp(-dot(away, way.xyz), -half, half);
+        let square = dot(to_light, to_light);
+        let edge = square / max(radius * radius, 1e-8);
+        if edge >= 1.0 {
+            continue;
+        }
+        let toward = to_light * inverseSqrt(max(square, 1e-8));
+        let facing = max(0.0, dot(normal, toward));
+        if facing <= 0.0 {
+            continue;
+        }
+        var cone = 1.0;
+        if way.w > 0.0 {
+            let out = -dot(unpack4x8snorm(rest.w).xyz, toward);
+            cone = 0.33 + 0.67 * smoothstep(way.w - 0.5, way.w + 0.1, out);
+        }
+        let window = 1.0 - edge * edge;
+        let falloff = window * window / (1.0 + edge / (FIGHT_CORE * FIGHT_CORE));
+        let colour = vec3<f32>(vec3<u32>(rest.x, rest.x >> 10u, rest.x >> 20u) & vec3<u32>(1023u));
+        let weight = dot(colour, LUMA) * falloff * facing * cone;
+        sum = sum + weight;
+        var weakest = 0u;
+        for (var k = 1u; k < PARALLAX_LAMP_CAST; k++) {
+            if gives[k] < gives[weakest] {
+                weakest = k;
+            }
+        }
+        if weight > gives[weakest] {
+            gives[weakest] = weight;
+            ways[weakest] = toward;
+        }
+    }
+    if sum <= 1e-4 {
+        return vec2<f32>(1.0, 0.0);
+    }
+    var traced = 0.0;
+    var kept = 0.0;
+    for (var k = 0u; k < PARALLAX_LAMP_CAST; k++) {
+        if gives[k] <= 0.0 {
+            continue;
+        }
+        kept = kept + gives[k] * parallax_shadow_from(ways[k], params.height_light.y, PARALLAX_LAMP_GRAZE_LOW, PARALLAX_LAMP_GRAZE_HIGH, PARALLAX_LAMP_SOFT_RISE);
+        traced = traced + gives[k];
+    }
+    return vec2<f32>(saturate(kept / max(traced, 1e-6)), 1.0);
+} @else {
+    return vec2<f32>(1.0, 0.0);
+}
+}
+
+// The occlusion's march: this many ways around the point, this many
+// steps along each, out to `params.height_light.z` metres.
+const PARALLAX_AO_WAYS: u32 = 8u;
+const PARALLAX_AO_STEPS: u32 = 4u;
+// A rise lower than this (metres) closes nothing, so that the grain of a
+// flat plate does not darken it.
+const PARALLAX_AO_GRAIN: f32 = 0.004;
+
+// How much of the sky above the point `parallax_uv` found the height map
+// leaves open, from 0 to 1: 1 on an open plate, less at the foot of a
+// raised edge, in a corner and at the floor of a recess. Along each way
+// the steepest rise of the map within the radius closes part of the sky,
+// and a rise counts less the farther it stands.
+fn parallax_occlusion() -> f32 {
+    let fade = parallax_hit.w;
+    let power = params.height_light.x * fade;
+    if power <= 0.001 {
+        return 1.0;
+    }
+    let reach = params.height_light.z;
+    let depth = params.parallax.x;
+    // UVs per metre along u and v.
+    let per_metre = vec2<f32>(length(parallax_grad_u), length(parallax_grad_v));
+    let dims = vec2<f32>(textureDimensions(height_texture));
+    let here = parallax_hit.z;
+    var open = 0.0;
+    for (var w = 0u; w < PARALLAX_AO_WAYS; w++) {
+        let angle = (f32(w) + 0.5) * (6.2831853 / f32(PARALLAX_AO_WAYS));
+        let dir = vec2<f32>(cos(angle), sin(angle)) * per_metre;
+        var closed = 0.0;
+        for (var k = 1u; k <= PARALLAX_AO_STEPS; k++) {
+            let t = f32(k) / f32(PARALLAX_AO_STEPS);
+            let dist = reach * t * t;
+            let gap = reach * 2.0 * t / f32(PARALLAX_AO_STEPS);
+            let texels = max(length(dir * dims) * gap, 1.0);
+            let level = max(log2(texels) - 1.0, 0.0);
+            let there = parallax_depth_level(parallax_hit.xy + dir * dist, level);
+            let rise = (here - there) * depth - PARALLAX_AO_GRAIN;
+            if rise > 0.0 {
+                let slope = rise / dist;
+                let sine = slope * inverseSqrt(1.0 + slope * slope);
+                closed = max(closed, sine * (1.0 - t * t * 0.5));
+            }
+        }
+        open = open + (1.0 - closed);
+    }
+    let sky = open / f32(PARALLAX_AO_WAYS);
+    return mix(1.0, sky * sky * sky, power);
 }
 
 fn compute_shading_normal(
@@ -6332,17 +6501,35 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     // The height map's raised parts shade the baked light from its main
     // direction: the sun where it reaches, else the directional lightmap's.
     var parallax_vis = 1.0;
+    // The height map's own occlusion: its recesses and corners see less of
+    // the light around them (`parallax_occlusion`), and less of what they
+    // mirror.
+    var height_occ = 1.0;
+    var height_spec_occ = 1.0;
 @if(HAS_HEIGHT_MAP) {
     if enhanced && raw_has_normal && !water {
+        height_occ = parallax_occlusion();
+        height_spec_occ = mix(1.0, height_occ, params.height_light.w);
         var light_dir = dom_dir;
         var light_weight = select(0.0, clamp(dir_str * 1.2, 0.0, 1.0), dir_str > 0.12);
+        // The lamps near cast the height map's shadows each from where it
+        // hangs. Where they reach, they stand for the baked light's main
+        // direction. What they light comes back from the walls around in
+        // part (FITTED_BOUNCE), and that part is not shadowed.
+        if params.height_light.y > 0.001 {
+            let lamps = parallax_lamp_share(in.world_position.xyz, geom_normal, mesh_room(in.instance_index));
+            if lamps.y > 0.5 {
+                light_weight = 0.0;
+                parallax_vis = mix(FITTED_BOUNCE, 1.0, lamps.x);
+            }
+        }
         if probe_list.sun_way.w > 0.5 {
             let sun_t = select(1.0, smoothstep(0.02, 0.28, lightmap_texel.a), (params.flags & HAS_LIGHTMAP) != 0u);
             light_dir = safe_normalize(mix(light_dir, probe_list.sun_way.xyz, sun_t), probe_list.sun_way.xyz);
             light_weight = mix(light_weight, 1.0, sun_t);
         }
         if light_weight > 0.01 {
-            parallax_vis = mix(1.0, parallax_shadow(light_dir), light_weight);
+            parallax_vis = parallax_vis * mix(1.0, parallax_shadow(light_dir), light_weight);
         }
     }
 }
@@ -6355,9 +6542,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         // light would. A fragment that no fight's light reaches keeps its
         // stored colour bit for bit.
         var extra = vec3<f32>(0.0);
-        let surface_vis = contact_vis * parallax_vis;
+        let surface_vis = contact_vis * parallax_vis * height_occ;
         let hdr_over = (baked_over + hybrid_over) * surface_vis;
-        pbr_spec = pbr_spec * surface_vis;
+        pbr_spec = pbr_spec * (contact_vis * parallax_vis * height_spec_occ);
         if surface_vis < 0.999 {
             let keep_glow = min(self_lit, colour);
             let cs_gamma = pow(max(surface_vis, 1e-4), 1.0 / 2.2);
@@ -6385,7 +6572,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             let local_luma = ext_luma;
             let env_vis = clamp(local_luma * 1.15 + 0.015, 0.015, 1.15);
             let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
-            extra = extra + decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
+            extra = extra + decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65 * height_spec_occ);
         }
         // A shiny surface also mirrors the light itself. The texture's
         // alpha masks that as it masks the env map.

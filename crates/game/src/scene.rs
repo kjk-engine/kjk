@@ -3058,6 +3058,7 @@ impl<'t> Spawner<'t> {
                         emissive_strength,
                         height_handle,
                         parallax,
+                        height_light,
                         remaster_water,
                         remaster_hf_density,
                         remaster_hf_y,
@@ -3086,13 +3087,19 @@ impl<'t> Spawner<'t> {
                                 look.parallax_fade[0],
                                 look.parallax_fade[1],
                             ),
+                            Vec4::new(
+                                look.height_occlusion,
+                                look.height_lamp_shadows,
+                                look.height_occlusion_radius,
+                                look.height_occlusion_specular,
+                            ),
                             w,
                             look.height_fog_density,
                             look.height_fog_floor_y,
                             look.paint,
                         )
                     } else {
-                        (None, 0.0, None, Vec4::ZERO, 0.0, 0.0, 0.0, Vec4::ZERO)
+                        (None, 0.0, None, Vec4::ZERO, Vec4::ZERO, 0.0, 0.0, 0.0, Vec4::ZERO)
                     };
                     let wet = match self.remaster {
                         Some(ref look)
@@ -3131,7 +3138,7 @@ impl<'t> Spawner<'t> {
                     .rain(rain)
                     .dir_lightmap(dir_handle)
                     .emissive_map(emissive_handle, emissive_strength)
-                    .height_map(height_handle, parallax)
+                    .height_map(height_handle, parallax, height_light)
                     .remaster_params(remaster_water, remaster_hf_density, remaster_hf_y)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
                     .opaque_water(
