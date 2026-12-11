@@ -163,7 +163,7 @@ pub(crate) struct Keys {
     pub forward: i8,
     pub right: i8,
     pub buttons: u16,
-    pub holds: u8,
+    pub holds: u16,
 }
 
 /// What it tried, for the facts.

@@ -362,6 +362,25 @@ impl Played {
             .is_some_and(|index| usize::from(index) < PARRIES.len() * QUADRANTS.len())
     }
 
+    /// Whether this is the pose of a held block: JA's own parry toward the
+    /// way its holder moves, or a set's standing guard, parry or standing
+    /// guard while moving. A perfect parry, a broken parry, an attempt at a
+    /// perfect block and the aimed block of a holder standing still are
+    /// not, and neither is a set's sequence that stands for one of JA's
+    /// own.
+    pub fn guards(self) -> bool {
+        let parries = (PARRIES.len() * QUADRANTS.len()) as u16;
+        if (JA_PARRY..JA_PARRY + parries).contains(&self.0) {
+            return true;
+        }
+        self.0
+            .checked_sub(FIRST_SET)
+            .filter(|&number| usize::from(number) < MAX_SETS * SEQUENCES)
+            .is_some_and(|number| {
+                (STANDING_AT..PERFECT_AT).contains(&(usize::from(number) % SEQUENCES))
+            })
+    }
+
     /// Whether this is a set's perfect parry at `index` of `PERFECT`. The
     /// aimed block of a holder standing still shows a place of the same
     /// row (`AIMED_STILL`), which is no parry being played.
@@ -751,6 +770,26 @@ fn guard_pose(
     }
     .or_else(|| parry(set, table, blades, guard.way?))
     .or_else(|| parry(set, table, blades, Quadrant::Top))
+}
+
+/// One pose of a held block for `blades` (an index of `STANDING` and
+/// `PARRIES`), whatever way its holder moves. With no `quadrant` it is the
+/// pose of a holder that stands still (`guard_pose`): the set's standing
+/// guard, or JA's top parry where the set has none. With a `quadrant` it is
+/// the parry toward it. The view shows a body looked through its own eyes
+/// in this one pose for as long as its block is held.
+pub fn held_pose(
+    set: Option<(u8, &StanceSet)>,
+    table: &AnimTable,
+    blades: usize,
+    quadrant: Option<Quadrant>,
+) -> Option<(Played, Sequence)> {
+    match quadrant {
+        None => {
+            from_set(set, STANDING_AT + blades).or_else(|| parry(set, table, blades, Quadrant::Top))
+        }
+        Some(quadrant) => parry(set, table, blades, quadrant),
+    }
 }
 
 /// A held block's parry for `blades` toward `quadrant`. The set's own

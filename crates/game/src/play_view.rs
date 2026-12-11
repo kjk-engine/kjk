@@ -437,6 +437,10 @@ pub struct ShotTaken {
     pub shot: Option<TalkShot>,
     pub soles: Vec3,
     pub me: Option<SimId>,
+    /// Through the own eyes, the view angles the body holds its weapons and
+    /// a readied grenade along (degrees). These are the sim's, without the
+    /// free look's turn of the head (`camera_tune::Orbit::first`).
+    pub held_view: Option<[f32; 3]>,
 }
 
 fn own_body(
@@ -762,6 +766,9 @@ pub(crate) struct View {
     /// The third-person camera had the view last frame: the own player's,
     /// no conversation's, the own eyes' or a fixed one's.
     following: bool,
+    /// The player looked through the own eyes last frame. The orbit key
+    /// then turns the head alone (`camera_tune::Orbit::first`).
+    own_eyes: bool,
     first: FirstPerson,
     /// A `camera` command took the camera: it stays where it was put.
     fixed: bool,
@@ -968,7 +975,7 @@ impl Plugin for PlayViewPlugin {
             .add_systems(Update, stance_picks.run_if(resource_exists::<View>))
             .add_systems(
                 PostUpdate,
-                first_person::unseen_layers
+                (first_person::unseen_layers, first_person::near_cut_tags)
                     .after(Drawn)
                     .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
             )
@@ -1144,6 +1151,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             swapped: false,
             snap_camera: false,
             following: false,
+            own_eyes: false,
             holstered: true,
             grenade_kept_ms: None,
             hands: Hands::Away,
@@ -1200,15 +1208,22 @@ fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 
 /// Where the camera's 4-unit box from `from` to `to` (units) stops in the
 /// level with its doors, if short.
-fn stop_short(
+fn stop_short(walls: (&sim::Level, Option<&[u8]>), from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
+    stop_short_by(walls, CAMERA_BOX, from, to)
+}
+
+/// Where a camera's box of half size `size` (units) from `from` to `to`
+/// (units) stops in the level with its doors, if short.
+fn stop_short_by(
     (level, doors): (&sim::Level, Option<&[u8]>),
+    size: f32,
     from: [f32; 3],
     to: [f32; 3],
 ) -> [f32; 3] {
     let metres = |v: [f32; 3]| v.map(|x| x * UNIT);
     let extents = Extents {
-        mins: [-CAMERA_BOX * UNIT; 3],
-        maxs: [CAMERA_BOX * UNIT; 3],
+        mins: [-size * UNIT; 3],
+        maxs: [size * UNIT; 3],
     };
     let hit = level.with_unremembered(doors, |world| {
         world.trace(
@@ -1247,16 +1262,20 @@ fn chase(ideal: [f32; 3], old: [f32; 3], keep: f32) -> [f32; 3] {
 /// camera that uses the default camera's settings has the default
 /// framing. The `watched` body's raise of its gun (`Shooting::aim_share`)
 /// then takes it as far into the aimed framing (`Framing::aimed`), eased
-/// the way the aim pose eases it.
+/// the way the aim pose eases it. A raise by a special shot (`special`, 0
+/// to 1, `cast::Figure::special_raise`) takes it there too, when it is the
+/// further of the two.
 fn watched_framing(
     tune: &crate::camera_tune::CameraTune,
     (armed, gun): (f32, f32),
     watched: Option<&sim::combat::Fighter>,
+    special: f32,
 ) -> crate::camera_tune::Framing {
     let own = tune.framing;
     let raised = watched
         .filter(|fighter| fighter.alive())
-        .map_or(0.0, |fighter| fighter.shooting.aim_share());
+        .map_or(0.0, |fighter| fighter.shooting.aim_share())
+        .max(special);
     let eased = crate::aim_pose::eased;
     let weapon = tune
         .melee
@@ -1909,7 +1928,14 @@ impl View {
             }
         }
         let blends = (self.camera.armed, self.camera.gun);
-        let mut framing = watched_framing(&self.tune, blends, at.fighter.as_ref());
+        // Looking through the own eyes, a gun special narrows the view as
+        // [Aim] does, since it raises the gun as [Aim] does
+        // (`aim_pose::lift`).
+        let special = (self.camera_mode == CameraMode::First)
+            .then(|| self.watched.and_then(|id| self.cast.figure(id)))
+            .flatten()
+            .map_or(0.0, |figure| figure.special_raise(ms));
+        let mut framing = watched_framing(&self.tune, blends, at.fighter.as_ref(), special);
         // Locked on, the camera's aim point is lower (`LOCK_HEIGHT`), easing
         // there over `LOCK_FRAMING_MS` and back as the lock goes: an enemy
         // close by, or off to the side over the shoulder, is looked at less
@@ -2304,6 +2330,7 @@ fn view_keys(
         .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_RIG));
     let zoom = orbit.map_or(0.0, |mut orbit| {
         orbit.free = view.following;
+        orbit.first = view.own_eyes;
         // The character stands while the camera turns around it only with
         // its weapons put away, the player's options standing and Always
         // Face Forward off: the melee and guns cameras always face forward.
@@ -2809,16 +2836,87 @@ fn draw(
     }
     let own = view.own.at(view.me);
     // Where the sim's blades are, for the hands that grip them to reach.
-    let reach =
-        sim_blades::in_hands_of(&view.level, (&view.history, ms), &view.close, own.as_ref());
-    // The own gun held up before the eyes the player looked through last
-    // frame (`first_person`).
-    view.cast.eye = view.first.shown();
+    // A body looked through its own eyes holds its held block in one pose,
+    // and its hands reach for that pose's blades.
+    let drawn: Vec<(SimId, Option<cast::BlockReach>)> = (view.close.iter())
+        .map(|&id| {
+            let block = view.cast.figure(id).and_then(cast::Figure::block_reach);
+            (id, block)
+        })
+        .collect();
+    let reach: cast::Reaching =
+        sim_blades::in_hands_of(&view.level, (&view.history, ms), &drawn, own.as_ref());
+    // The own gun is held up before the eyes the player looks through, as
+    // they are planned for this frame before the body is posed
+    // (`first_person::FirstPerson::plan`). The camera takes the same eyes
+    // once the body is posed.
+    let planning = own_planning(view, (shown_ms, ms), own.as_ref(), time.delta_secs());
+    let planned = planning.as_ref().and_then(|planning| {
+        let shown = view.first.plan(planning)?;
+        // The eye keeps far enough from a wall that the corners of the
+        // view's near plane stay out of it (`first_person_box`).
+        let from = planning.eye_height / UNIT;
+        let eye = stop_short_by(
+            (&view.level, view.doors.as_deref()),
+            first_person_box(view.first.near()),
+            from.to_array(),
+            (from + shown / UNIT).to_array(),
+        );
+        let kept = Vec3::from_array(eye) * UNIT - planning.eye_height;
+        view.first.kept(kept);
+        Some(kept)
+    });
+    view.cast.eye = planned;
     // Sync dismemberment settings & own player id for swing-accurate severing.
     view.cast.ragdolls.dismember_mode = duel_opts
         .as_deref()
         .map_or(crate::settings::DismemberMode::Full, |o| o.dismemberment);
     view.cast.ragdolls.own_player = view.me;
+    // A script's screen shake turns the camera, and so does the shake of
+    // the player's own perfect block (`blade_fx::ClashShake`). A script's
+    // shake runs on the world's clock, the perfect block's on the real one,
+    // so that the perfect block's slow motion does not stretch it.
+    let roll = crate::view_rng::mix32_salted(ms.to_bits() as u32, 0x5ac3);
+    let real_s = time.elapsed().as_secs_f64();
+    let real_ms = real_s * 1000.0;
+    let shake_on = duel_opts.as_deref().is_none_or(|o| o.camera_shake);
+    let shakes = [
+        (screen.as_ref().and_then(|screen| screen.shake), ms),
+        (
+            clash.filter(|_| shake_on).and_then(|clash| clash.0),
+            real_ms,
+        ),
+    ];
+    let mut shaken = (shakes.into_iter()).fold([0.0; 2], |[pitch, yaw], (shake, now)| {
+        let [p, y] = shake.map_or([0.0; 2], |shake| {
+            shake.angles(now, [roll & 1 == 1, roll & 2 == 2])
+        });
+        [pitch + p, yaw + y]
+    });
+    if shake_on {
+        let cam_rot = cameras
+            .single()
+            .ok()
+            .and_then(|(e, _)| globals.get(e).ok())
+            .map_or(Quat::IDENTITY, |gt| gt.to_scale_rotation_translation().1);
+        let (py, pp) = punch.angles(cam_rot * Vec3::X, cam_rot * Vec3::Y, real_s);
+        shaken[0] += pp;
+        shaken[1] += py;
+    }
+    // A watching seat (no body of its own, or down) aims at nothing.
+    let watching = view.watched != view.me;
+    // The own gun held up before the eyes turns with the camera through a
+    // shake and the own gun's kick (`camera_turn`), so it keeps its place
+    // in the view.
+    let own_kick = view
+        .me
+        .filter(|_| !watching)
+        .and_then(|me| own_shooting(view, me));
+    view.cast.eye_turn = camera_turn(
+        shaken,
+        own_kick.as_ref().map(|(shooting, _)| shooting),
+        own_kick.map_or(0.0, |(_, ms)| ms),
+    );
     // The bolts that struck bodies lately: the bodies flinch from them.
     view.cast.bolt_hits = bolt_hits.map_or_else(Vec::new, |hits| hits.0.clone());
     let posed = view.cast.draw(
@@ -2971,11 +3069,8 @@ fn draw(
             shown_blades.as_deref().unwrap_or(&[]),
         );
     }
-    // A watching seat (no body of its own, or down) aims at nothing.
-    let watching = view.watched != view.me;
-    // Knight and Master Speed widen the view (`script_fx::OwnScreen`). A
-    // script's screen shake turns it, and so does the shake of the player's
-    // own perfect block (`blade_fx::ClashShake`).
+    // Knight and Master Speed widen the view (`script_fx::OwnScreen`). The
+    // shakes turn it (`shaken`, worked out before the bodies were posed).
     let wide = framed_fov(&view.camera, &view.tune);
     let fov = screen.as_ref().map_or(wide, |screen| screen.fov(wide, ms));
     // A medpac or a stim landing kicks the view out a little and eases it
@@ -2984,35 +3079,6 @@ fn draw(
         + stim
             .as_deref()
             .map_or(0.0, crate::stim_fx::StimFx::fov_kick);
-    let roll = crate::view_rng::mix32_salted(ms.to_bits() as u32, 0x5ac3);
-    // A script's shake runs on the world's clock, the perfect block's on the
-    // real one, so that the perfect block's slow motion does not stretch it.
-    let real_s = time.elapsed().as_secs_f64();
-    let real_ms = real_s * 1000.0;
-    let shake_on = duel_opts.as_deref().is_none_or(|o| o.camera_shake);
-    let shakes = [
-        (screen.as_ref().and_then(|screen| screen.shake), ms),
-        (
-            clash.filter(|_| shake_on).and_then(|clash| clash.0),
-            real_ms,
-        ),
-    ];
-    let mut shaken = (shakes.into_iter()).fold([0.0; 2], |[pitch, yaw], (shake, now)| {
-        let [p, y] = shake.map_or([0.0; 2], |shake| {
-            shake.angles(now, [roll & 1 == 1, roll & 2 == 2])
-        });
-        [pitch + p, yaw + y]
-    });
-    if shake_on {
-        let cam_rot = cameras
-            .single()
-            .ok()
-            .and_then(|(e, _)| globals.get(e).ok())
-            .map_or(Quat::IDENTITY, |gt| gt.to_scale_rotation_translation().1);
-        let (py, pp) = punch.angles(cam_rot * Vec3::X, cam_rot * Vec3::Y, real_s);
-        shaken[0] += pp;
-        shaken[1] += py;
-    }
     let talk = (!view.fixed)
         .then(|| {
             talk_camera(
@@ -3041,10 +3107,18 @@ fn draw(
         .filter(|_| view.camera_mode == CameraMode::First && talk.is_none())
         .filter(|_| !watching && !view.fixed && photo.is_none())
         .and_then(|me| view.cast.drawn_body(me)?.kotor);
+    // Free look turns the head alone, away from where the body faces and
+    // aims (`camera_tune::Orbit::first`).
+    let free_look = view.orbit != [0.0; 2];
     let first = body.and_then(|body| {
+        let planning = planning.as_ref()?;
         let mut eye_height = at.origin;
         eye_height[2] += at.state.eye_height;
-        let angles = at.view;
+        let angles = if free_look {
+            looked_around(at.view, view.orbit)
+        } else {
+            at.view
+        };
         let drawn = first_person::Drawn {
             place: &|entity| first_person::place(entity, &transforms, &parents),
             hung: &|node| first_person::hung(node, &children, &scene_models),
@@ -3052,20 +3126,25 @@ fn draw(
         };
         let looking = first_person::Looking {
             body,
-            eye_height: Vec3::from_array(eye_height) * UNIT,
-            angles,
-            blade: view
+            planning,
+            // The weapons the body holds are not cut near the eye
+            // (`first_person::NEAR_CUT_TAG`).
+            weapons: view
                 .me
-                .and_then(|me| view.cast.figure(me))
-                .is_some_and(cast::Figure::blade),
-            stepped: view.me.map_or(0.0, |me| {
-                first_person::stepped(&view.history, me, (shown_ms, ms))
-            }),
-            dt: time.delta_secs(),
+                .map_or_else(Vec::new, |me| view.cast.weapon_roots(me)),
+            under: view.me.map_or(0.0, |me| view.cast.drawn_under(me)),
         };
-        let eye = view.first.eye(&looking, &drawn, &mut commands)?;
-        let eye = stop_short(
+        let (eye, planned) = view.first.eye(&looking, &drawn, &mut commands)?;
+        // A planned eye was kept from the walls before the body was posed.
+        // On the first frame through the eyes it is kept from them here: the
+        // eye keeps far enough from a wall that the corners of the view's
+        // near plane stay out of it (`first_person_box`).
+        if planned {
+            return Some((eye.to_array(), angles));
+        }
+        let eye = stop_short_by(
             (&view.level, view.doors.as_deref()),
+            first_person_box(view.first.near()),
             eye_height,
             (eye / UNIT).to_array(),
         );
@@ -3074,7 +3153,27 @@ fn draw(
     if first.is_none() {
         view.first.show(&mut commands);
     }
+    view.own_eyes = first.is_some();
     eyes.0 = view.me.filter(|_| first.is_some());
+    // Looking through the own eyes with a blade in hand, the view is wider,
+    // so more of each swing shows (`first_person::FirstPerson::widening`).
+    let fov = if first.is_some() {
+        fov * view.first.widening()
+    } else {
+        fov
+    };
+    // The view looked through, for the blade brought into view on the next
+    // frame (`fp_hands::hand_in_view`).
+    if first.is_some() {
+        let aspect = (cameras.iter())
+            .find_map(|(_, projection)| match projection {
+                Projection::Perspective(perspective) => Some(perspective.aspect_ratio),
+                _ => None,
+            })
+            .unwrap_or(1.6);
+        let tall = (fov / 2.0).to_radians().tan();
+        view.cast.eye_view = [tall, tall * aspect];
+    }
     // The own gun's kick turns the view with the line its shots leave
     // along (`sim::combat::bloom`).
     let own = view
@@ -3087,7 +3186,12 @@ fn draw(
             .me
             .filter(|_| !watching && talk.is_none())
             .and_then(|me| own_at(view, me));
-        fire.reticle = own.and_then(|(own, ms)| crate::reticle_view::of(own, &objects, ms, fov));
+        // Looking around through the own eyes, the crosshair is gone: the
+        // gun still aims where the body faces.
+        let looking_around = first.is_some() && free_look;
+        fire.reticle = own
+            .filter(|_| !looking_around)
+            .and_then(|(own, ms)| crate::reticle_view::of(own, &objects, ms, fov));
     }
     let shaken = camera_turn(
         shaken,
@@ -3154,6 +3258,7 @@ fn draw(
         active.0 = mod_active;
     }
     taken_shot.shot = shot;
+    taken_shot.held_view = first.map(|_| at.view);
     aim.0 = aimed.filter(|_| !watching);
     aim.1 = view.hands;
     // Walk mode starts where play's own camera first stands, behind the
@@ -3172,6 +3277,14 @@ fn draw(
             view.fixed = true;
         }
     }
+    // The own character's weapon in hand stays out after a fight until the
+    // holster key puts it away, in first and in third person
+    // (`sim::holds::KEEP_OUT`). The low ready's bit is the holster key's
+    // to set (`holster_view`). While the player looks through the own eyes
+    // in first person, a gun raised to the eye fires from the crosshair line
+    // (`sim::holds::EYES`), under which the gun is held. Its bolt then flies
+    // along the sights.
+    camera_aim.1 = own_holds(camera_aim.1, first.is_some());
     // The own commands' crosshair line: the camera's ray off the player's
     // third-person line, while a camera of the player's looks along its
     // view (its eyes', JA's); none for a conversation's or a fixed one, nor
@@ -3322,6 +3435,42 @@ fn own_at(view: &View, me: SimId) -> Option<(&sim::EntityState, f64)> {
     Some((cast::entity(shown, me)?, ms))
 }
 
+/// What the eye the player looks through follows this frame, known before
+/// the body is posed (`first_person::Planning`): the camera's subject as
+/// blended at `ms`, the steps the player took since `shown_ms`, and the
+/// frame's `dt` seconds. The free look turns the view the eye leans along.
+/// None with no one to look through.
+fn own_planning(
+    view: &View,
+    (shown_ms, ms): (f64, f64),
+    own: Option<&cast::Own<'_>>,
+    dt: f32,
+) -> Option<first_person::Planning> {
+    let at = view.subject(ms, own)?;
+    let mut eye_height = at.origin;
+    eye_height[2] += at.state.eye_height;
+    let free_look = view.orbit != [0.0; 2];
+    let angles = if free_look {
+        looked_around(at.view, view.orbit)
+    } else {
+        at.view
+    };
+    let figure = view.me.and_then(|me| view.cast.figure(me));
+    Some(first_person::Planning {
+        eye_height: Vec3::from_array(eye_height) * UNIT,
+        over_origin: at.state.eye_height * UNIT,
+        angles,
+        blade: figure.is_some_and(cast::Figure::blade),
+        stepped: view.me.map_or(0.0, |me| {
+            first_person::stepped(&view.history, me, (shown_ms, ms))
+        }),
+        dt,
+        tumbling: at.alive && sim::motion::tumbles(&at.state),
+        sighted: figure.map_or(0.0, cast::Figure::sighted),
+        gun: figure.is_some_and(cast::Figure::gun),
+    })
+}
+
 /// The own character's shooting as the own time shows it, and that time.
 fn own_shooting(view: &View, me: SimId) -> Option<(sim::combat::specials::Shooting, f64)> {
     let (own, ms) = own_at(view, me)?;
@@ -3356,7 +3505,35 @@ pub fn kick_probes() -> sim::probe::Checks {
                 format!("{alone:?} (want the shake)"),
             ),
         ),
+        ("gun_turns_with_camera", gun_turns_with_camera()),
     ]
+}
+
+/// The gun held before the own eyes turns with the camera's turn
+/// (`cast::view_turn`). A view 10° down and 30° to the left, turned by a
+/// kick 1.2° up and 0.3° to the left, takes its forward, its right and its
+/// up to the turned view's. With no turn it does not turn at all.
+#[cfg(feature = "probes")]
+fn gun_turns_with_camera() -> Result<String, String> {
+    let view = [10.0, 30.0, 0.0];
+    let turn = [-1.2, 0.3];
+    let turned = cast::view_turn(view, turn);
+    let axes = |angles: [f32; 3]| {
+        let (forward, right, up) = collision::trig::angle_vectors(angles);
+        [forward, right, up].map(Vec3::from_array)
+    };
+    let (from, to) = (
+        axes(view),
+        axes([view[0] + turn[0], view[1] + turn[1], 0.0]),
+    );
+    let off = (0..3)
+        .map(|i| (turned * from[i]).distance(to[i]))
+        .fold(0.0_f32, f32::max);
+    let still = cast::view_turn(view, [0.0; 2]) == Quat::IDENTITY;
+    sim::probe::check(
+        off < 1e-5 && still,
+        format!("the turned view's axes are {off:.2e} off the camera's; no turn keeps it {still}"),
+    )
 }
 
 /// The probes of the over-the-shoulder camera under an uneven ceiling
@@ -3820,6 +3997,52 @@ fn ceiling_search_ignores_walls_and_slopes_behind() -> Result<String, String> {
     )
 }
 
+/// The hold bits the view adds to every command of its player's own
+/// character (`sim_host::CameraAim`), from the bits it added the frame
+/// before (`was`) and whether the player looks through the own eyes in
+/// first person (`eyes`).
+///
+/// - `KEEP_OUT` is always held, so the weapon in hand stays out after a
+///   fight until the holster key puts it away.
+/// - The low ready's `LOWERED` stays as the holster key left it
+///   (`holster_view`).
+/// - `EYES` is held while the player looks through the own eyes. A gun
+///   raised to the eye then fires from the crosshair line, under which the
+///   view holds it, so its bolt flies along the sights (`sim::shot_muzzle`).
+pub(crate) fn own_holds(was: u16, eyes: bool) -> u16 {
+    let eyes = if eyes { sim::holds::EYES } else { 0 };
+    sim::holds::KEEP_OUT | (was & sim::holds::LOWERED) | eyes
+}
+
+/// The probe of the own commands' hold bits (`own_holds`, `kjk sim probes
+/// --only "first person guns"`). Through the own eyes the commands hold
+/// `EYES`, and seen from behind they do not. Going from the eyes to the
+/// camera behind drops `EYES` again. `KEEP_OUT` is held either way. The low
+/// ready's bit stays as it was, held or not.
+#[cfg(feature = "probes")]
+pub(crate) fn own_eyes_held() -> Result<String, String> {
+    use sim::holds::{EYES, KEEP_OUT, LOWERED};
+    let cases = [
+        (0, true, KEEP_OUT | EYES),
+        (0, false, KEEP_OUT),
+        (KEEP_OUT | EYES, false, KEEP_OUT),
+        (LOWERED, true, KEEP_OUT | LOWERED | EYES),
+        (LOWERED | EYES, false, KEEP_OUT | LOWERED),
+    ];
+    let wrong: Vec<_> = cases
+        .iter()
+        .filter(|&&(was, eyes, wanted)| own_holds(was, eyes) != wanted)
+        .map(|&(was, eyes, wanted)| (was, eyes, own_holds(was, eyes), wanted))
+        .collect();
+    sim::probe::check(
+        wrong.is_empty(),
+        format!(
+            "{} cases; wrong (was, through the eyes, got, wanted): {wrong:?}",
+            cases.len()
+        ),
+    )
+}
+
 /// The probes of the camera while the watched character aims (run with
 /// the aim pose's, `kjk sim probes --only "aim pose"`). The aimed framing
 /// comes in closer, moves out over the shoulder and narrows the field of
@@ -3935,7 +4158,7 @@ fn aim_frames() -> Result<Vec<(crate::camera_tune::Framing, ThirdPerson)>, Strin
     for step in 0..settle + aim {
         fighter.shooting.aim_step(step >= settle, AIM_STEP_MS);
         at.fighter = Some(fighter);
-        let framing = watched_framing(&tune, (1.0, 1.0), at.fighter.as_ref());
+        let framing = watched_framing(&tune, (1.0, 1.0), at.fighter.as_ref(), 0.0);
         let frame_ms = AIM_STEP_MS as f32;
         let damps = tune.tracking.damps();
         follow_camera(
@@ -5613,6 +5836,7 @@ fn place_camera(
         ),
     };
     let (location, angles, fov) = shot;
+    let own_eyes = photo.is_none() && talk.is_none() && first.is_some();
     // A screen shake turns the camera, not where it aims, and not the
     // photo camera.
     let shaken = if photo.is_some() { [0.0; 2] } else { shaken };
@@ -5629,9 +5853,33 @@ fn place_camera(
         }
         if let Projection::Perspective(perspective) = &mut *projection {
             perspective.fov = fov.to_radians();
+            // Through the own eyes the view starts farther out, so an arm
+            // swinging past the eye is not drawn across the screen.
+            perspective.near = if own_eyes {
+                view.first.near()
+            } else {
+                crate::scene::view_clip().near
+            };
         }
     }
     (Some(shot), aim, mod_active)
+}
+
+/// The view angles `view` (degrees: pitch down, yaw left, roll) with the
+/// head turned by the free look's `orbit` (degrees: yaw left, pitch down).
+/// The pitch stays within the sim's own limits.
+fn looked_around(view: [f32; 3], [yaw, pitch]: [f32; 2]) -> [f32; 3] {
+    [(view[0] + pitch).clamp(-89.0, 89.0), view[1] + yaw, view[2]]
+}
+
+/// The half size of the first-person eye's box against the walls (units)
+/// for a view that starts `near` metres from the eye. The corners of the
+/// near plane stand about 1.7 times as far from the eye as its middle,
+/// across a wide screen with the view widened for a blade. The box keeps
+/// the eye at least that far from a wall, and never nearer than the third
+/// person camera's 4 units.
+fn first_person_box(near: f32) -> f32 {
+    (near * 1.9 / UNIT).max(CAMERA_BOX)
 }
 
 /// How wide the camera sees (degrees up and down) before the screen's own
@@ -5709,10 +5957,14 @@ fn camera_shot(
     let shot = match (talk, first, mode) {
         (Some(talking), ..) => talking,
         (None, Some((eye, angles)), _) => {
-            aim = Some(sim::target::Look {
-                from: eye,
-                forward: sim::math::angle_vectors(angles).0,
-            });
+            // Looking around (free look), the eye aims at nothing: the
+            // attacks go where the character faces.
+            if orbit == [0.0; 2] {
+                aim = Some(sim::target::Look {
+                    from: eye,
+                    forward: sim::math::angle_vectors(angles).0,
+                });
+            }
             (eye, angles, fov)
         }
         (None, None, CameraMode::Third | CameraMode::First) => {

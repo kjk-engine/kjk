@@ -786,11 +786,26 @@ impl Move<'_, '_> {
             return;
         }
         self.ignite(arms);
+        // A put-away flourish still playing, such as the low ready's, is cut
+        // short, so that the draw flourish plays from the ready stance.
+        self.cut_put_away(arms);
         if matches!(arms.fighter.saber.current_move, READY | NONE | PUTAWAY) {
             self.begin_saber_move(arms, DRAW);
             if arms.fighter.saber.current_move == DRAW {
                 arms.fighter.weapon_wait_ms = arms.fighter.weapon_wait_ms.max(self.ps.torso.timer);
             }
+        }
+    }
+
+    /// Cuts a put-away flourish short (`PUTAWAY`): the torso is freed,
+    /// nothing waits on it, and the blade stands ready. A blade lit while
+    /// its put-away still plays would otherwise keep the put-away as its
+    /// move, and neither the draw flourish nor the holster key would take.
+    pub(super) fn cut_put_away(&mut self, arms: &mut Arms) {
+        if arms.fighter.saber.current_move == PUTAWAY {
+            arms.fighter.weapon_wait_ms = 0;
+            self.ps.torso.timer = 0;
+            self.begin_saber_move(arms, READY);
         }
     }
 

@@ -29,7 +29,7 @@
 //! - `tick [N] [key=value]`: N ticks of commands, keys by seat (`f0 r0 u0
 //!   b0 t0 w0 p0`, `f1 ...`: the axes, the buttons as names joined by `+`
 //!   (`attack alt walk use style force grip lightning drain`), the duel
-//!   modes' held bits (`h0=block+kick`), the degrees
+//!   modes' held bits and the low ready (`h0=block+kick`, `h0=low`), the degrees
 //!   turned from looking at the other, the weapon hand, the power row the
 //!   force button casts);
 //! - `until SEAT locked|unlocked|down|gripped|disarmed N [key=value]`: up to N ticks, ending
@@ -484,7 +484,7 @@ struct Keys {
     power: u16,
     /// The held bits beyond the buttons (`Command::holds`: `block kick aim
     /// feat`).
-    holds: u8,
+    holds: u16,
     /// Degrees looked up (negative) or down from where it would look.
     pitch: f32,
     /// A creature to look at (its number among the placed) instead of the
@@ -498,7 +498,7 @@ struct Keys {
 /// `Command::holds` bits the names also press. The word `alt` holds the
 /// alternate attack and a blaster's aim. The word `feat` holds a blaster's
 /// feat attack.
-fn button_names(word: &str) -> Result<(u16, u8), String> {
+fn button_names(word: &str) -> Result<(u16, u16), String> {
     if let Ok(bits) = word.parse::<u16>() {
         return Ok((bits, 0));
     }
@@ -532,7 +532,7 @@ fn button_names(word: &str) -> Result<(u16, u8), String> {
 }
 
 /// `Command::holds` by names joined by `+` (`block kick aim feat`).
-fn hold_names(word: &str) -> Result<u8, String> {
+fn hold_names(word: &str) -> Result<u16, String> {
     let mut bits = 0;
     for name in word.split('+') {
         bits |= match name {
@@ -540,6 +540,7 @@ fn hold_names(word: &str) -> Result<u8, String> {
             "kick" => crate::input::holds::KICK,
             "aim" => crate::input::holds::AIM,
             "feat" => crate::input::holds::FEAT,
+            "low" => crate::input::holds::LOWERED,
             "grab" => crate::input::holds::GRAB,
             other => return Err(format!("no hold {other}")),
         };

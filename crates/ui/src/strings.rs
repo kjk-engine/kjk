@@ -148,6 +148,18 @@ pub const DISMEMBERMENT_CLASSIC: &str = "Classic";
 pub const DISMEMBERMENT_FULL: &str = "Full";
 pub const DISMEMBER_HITSTOP: &str = "Dismemberment hit-stop";
 pub const CAMERA_SHAKE: &str = "Combat camera shake";
+pub const AIM_SIGHTS: &str = "Aim down the sights";
+pub const PISTOL_GRIP: &str = "Pistol grip";
+pub const PISTOL_GRIP_HELP: &str = "This option applies to the first-person view. It sets how your character holds a single pistol, at the hip, in the low ready and at the sights alike. With Two hands, the left hand wraps the right hand on the grip, and at the hip the pistol is held high in front of the chest. With One hand, your character holds the pistol in the right hand alone. The saber style key switches the grip while you play. Two pistols are always held one in each hand.";
+pub const TWO_HANDS: &str = "Two hands";
+pub const ONE_HAND: &str = "One hand";
+pub const LOW_READY_AUTO: &str = "Automatic low ready";
+pub const LOW_READY_AUTO_HELP: &str = "Out of a fight, your gun goes to the low ready by itself after the time that this row sets. The time can be 4, 6, 8 or 10 seconds. The wait starts again each time you fire, hold Aim, charge a shot, deal or take a blow, or tap the low ready or holster key to raise the gun. Your gun stays up while a fight is near you and while you have a target locked. With Off, your gun goes to the low ready only when you tap the low ready or holster key. This option never lowers a lightsaber or any other melee weapon. Select this row to change to the next choice.";
+pub const LOW_READY_4: &str = "4 seconds";
+pub const LOW_READY_6: &str = "6 seconds";
+pub const LOW_READY_8: &str = "8 seconds";
+pub const LOW_READY_10: &str = "10 seconds";
+pub const LOW_READY_OFF: &str = "Off";
 pub const HILT: &str = "Hilt";
 pub const STAFF: &str = "Double-bladed hilt";
 pub const HILT_KOTOR: &str = "KOTOR";
@@ -321,6 +333,7 @@ pub const DISMEMBERMENT_HELP: &str = "Controls how often killing slashes slice e
 pub const DISMEMBER_HITSTOP_HELP: &str = "Adds a brief impact freeze on heavy dismemberments, decapitations, multi-kills and the final kill of a fight. Solo play only.";
 pub const CAMERA_SHAKE_HELP: &str =
     "Adds brief camera impact shakes on perfect blocks and lightsaber dismemberments.";
+pub const AIM_SIGHTS_HELP: &str = "This option applies to the first-person view. When it is ticked, holding Aim raises a rifle, a repeating blaster or a pistol to your character's eye, and you look along its sights. A heavy repeating blaster is never raised to the eye. When it is not ticked, holding Aim pulls the gun a little closer to the middle of the screen instead.\n\nAim always slows your character to a walk and steadies the shot, whatever this option says.";
 /// What the sabers' page says of the saber rules while a game runs.
 pub const SABER_RULES_FIXED: &str =
     "The combat rules are chosen before a game starts. Change them from the main menu.";

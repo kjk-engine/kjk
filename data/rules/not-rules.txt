@@ -400,6 +400,7 @@ crates/sim/src/input.rs AIM  # bit flag: a held command button
 crates/sim/src/input.rs ALT_ATTACK  # bit flag: a command button
 crates/sim/src/input.rs ATTACK  # bit flag: a command button
 crates/sim/src/input.rs BLOCK  # bit flag: a held command button
+crates/sim/src/input.rs EYES  # bit flag: a held command state (the player looks through the character's eyes)
 crates/sim/src/input.rs FEAT  # bit flag: a held command button
 crates/sim/src/input.rs FORCE_DRAIN  # bit flag: a command button
 crates/sim/src/input.rs FORCE_GRIP  # bit flag: a command button
@@ -407,9 +408,11 @@ crates/sim/src/input.rs FORCE_LIGHTNING  # bit flag: a command button
 crates/sim/src/input.rs FORCE_POWER  # bit flag: a command button
 crates/sim/src/input.rs GRAB  # bit flag: a held command button
 crates/sim/src/input.rs GRENADE  # bit flag: a command button
+crates/sim/src/input.rs KEEP_OUT  # bit flag: a held command button
 crates/sim/src/input.rs KICK  # bit flag: a held command button
 crates/sim/src/input.rs LAUNCHER  # bit flag: a held command button
 crates/sim/src/input.rs LAY_MINE  # bit flag: a command button
+crates/sim/src/input.rs LOWERED  # bit flag: a held command state (the player lowered the weapon)
 crates/sim/src/input.rs MEDPAC  # bit flag: a command button
 crates/sim/src/input.rs SABER_STYLE  # bit flag: a command button
 crates/sim/src/input.rs SEATS  # a wire size: the seats a `Seat` can name
@@ -763,6 +766,7 @@ crates/sim/src/world/feats.rs HURT  # a probe's stage: the companion's hit point
 crates/sim/src/world/feats.rs MASTER_TOUGHNESS  # a probe's fixture
 crates/sim/src/world/feats.rs START  # a probe's fixture
 crates/sim/src/world/feats.rs XP  # a probe's fixture
+crates/sim/src/world/firing.rs SIGHTS_REACH  # a clamp on the line the own-eyes view sends, no rule a playtest tunes
 crates/sim/src/world/galaxy.rs DANTOOINE  # the check's planets.2da row
 crates/sim/src/world/galaxy.rs ENDING  # the check's movie names (a_playgoodmovie's)
 crates/sim/src/world/galaxy.rs LIVE  # the check's live packages and their planetary.2da rows

@@ -80,7 +80,7 @@ pub(crate) struct Keys {
     /// The power the power button casts (`Command::force`).
     force: u16,
     /// The duel modes' held keys (`Command::holds`: block, kick).
-    holds: u8,
+    holds: u16,
     /// Aims at the middle of the other's body box instead of its chest
     /// (`mind::chest`). The hit-location rules count a hit at the chest
     /// point's height on the front of the box as an arm hit.
@@ -115,7 +115,7 @@ impl Keys {
         Keys { up, ..self }
     }
 
-    pub(crate) fn holding(self, holds: u8) -> Keys {
+    pub(crate) fn holding(self, holds: u16) -> Keys {
         Keys { holds, ..self }
     }
 

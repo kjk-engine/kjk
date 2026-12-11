@@ -703,7 +703,9 @@ fn track_meshes(
     for (entity, tag) in &tagged {
         models.forget(entity);
         if tag.value & OWNER_TAG != 0 {
-            let model = tag.value & !OWNER_TAG;
+            // The own body looked through also carries the near cut's bit
+            // (`first_person::NEAR_CUT_TAG`), which is no part of the model.
+            let model = tag.value & !(OWNER_TAG | crate::first_person::NEAR_CUT_TAG);
             models.of.entry(model).or_default().push(entity);
             models.model_of.insert(entity, model);
         }

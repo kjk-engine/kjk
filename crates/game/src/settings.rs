@@ -49,6 +49,9 @@ pub enum Action {
     PreviousInteraction,
     NextInteraction,
     Security,
+    /// A single blade's next style (`sim::buttons::SABER_STYLE`). With a
+    /// single pistol out, it switches the pistol between one hand and two
+    /// instead (`grip_view`).
     SaberStyle,
     /// The next feat attack of the weapon in hand (`feat_view`).
     NextFeat,
@@ -83,7 +86,9 @@ pub enum Action {
     /// (`sim_host::share_button`), so this key throws the lightsaber there.
     /// Pressed with attack, it starts the kata.
     DuelAltAttack,
-    /// Put the weapon in hand away (`sim::action::Action::Holster`).
+    /// A tap puts the weapon in hand in the low ready or takes it out, and
+    /// a hold puts it away. With the weapon away, a press draws it
+    /// (`holster_view`, `sim::action::Action::Holster`).
     Holster,
     /// Exchange the weapon sets (`sim::action::Action::SwitchWeapons`).
     SwitchWeapons,
@@ -124,8 +129,12 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     /// Held: the mouse (a pad's right stick) turns the camera around the
-    /// character, not the character (`camera_tune::Orbit`).
+    /// character, not the character (`camera_tune::Orbit`). Through the own
+    /// eyes it turns the head alone (free look).
     Orbit,
+    /// A second key that does what Orbit does. It has no key until the
+    /// player binds one.
+    FreeLook,
     /// The camera's shoulder to the other side.
     SwapShoulder,
     /// Lock the camera onto the enemy nearest the middle of the screen, or
@@ -253,7 +262,7 @@ pub fn mod_key_binding(raw: &str) -> Option<Binding> {
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 68] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 69] = [
     (
         Action::Forward,
         "forward",
@@ -369,7 +378,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 68] = [
     (
         Action::SaberStyle,
         "saber_style",
-        "Saber style",
+        "Saber style or pistol grip",
         Some(Input::Key(KeyCode::KeyL)),
         false,
     ),
@@ -495,7 +504,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 68] = [
     (
         Action::Holster,
         "holster",
-        "Draw or holster weapon",
+        "Low ready or holster weapon",
         Some(Input::Key(KeyCode::KeyH)),
         false,
     ),
@@ -654,6 +663,13 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 68] = [
         "orbit",
         "Look around (hold)",
         Some(Input::Key(KeyCode::AltLeft)),
+        false,
+    ),
+    (
+        Action::FreeLook,
+        "free_look",
+        "Free look (hold)",
+        None,
         false,
     ),
     (
@@ -1330,7 +1346,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 89] = [
+const DEFAULTS: [(&str, &str); 92] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1419,6 +1435,9 @@ const DEFAULTS: [(&str, &str); 89] = [
     (DISMEMBERMENT, "full"),
     (DISMEMBER_HITSTOP, "true"),
     (CAMERA_SHAKE, "true"),
+    (AIM_SIGHTS, "true"),
+    (PISTOL_GRIP, "two"),
+    (LOW_READY_AUTO, "4"),
     (ui::screens::options::JOIN_TALKS, "true"),
     (ui::screens::options::SHOW_REPLIES, "true"),
     (HILT_SINGLE, ""),
@@ -1493,6 +1512,18 @@ impl DismemberMode {
         }
     }
 }
+
+/// Whether [Aim] raises a gun to the eye in the first-person view
+/// (`fp_hands::sights_on`): `true` or `false`, true while unset.
+const AIM_SIGHTS: &str = ui::screens::options::AIM_SIGHTS;
+/// How a single pistol is held in the first-person view, at the hip and at
+/// the sights alike (`fp_hands::pistol_grip`): `two` or `one`, two while
+/// unset.
+const PISTOL_GRIP: &str = ui::screens::options::PISTOL_GRIP;
+/// How many seconds a player's own gun waits, out of a fight, before it
+/// goes to the low ready by itself (`fp_hands::low_ready_after_ms`): `4`,
+/// `6`, `8`, `10` or `off`, 4 while unset.
+const LOW_READY_AUTO: &str = ui::screens::options::LOW_READY_AUTO;
 /// Whether characters use Movie Duels' stances and guards
 /// (`stance_sets::wanted`): `true` or `false`, true while unset.
 pub(crate) const STANCE_SETS: &str = "game.stance_sets";
@@ -1763,6 +1794,9 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             DAMAGE_PARTY,
             DAMAGE_ENEMIES,
             ui::screens::options::JOIN_TALKS,
+            AIM_SIGHTS,
+            PISTOL_GRIP,
+            LOW_READY_AUTO,
         ],
         "options_mouse" => &["mouse.sensitivity", "camera.invert"],
         "options_controller" => &[
@@ -2608,6 +2642,35 @@ impl Settings {
         let mut settings = Settings::defaults();
         settings.values.extend(stored());
         settings
+    }
+
+    /// Whether [Aim] raises a gun to the eye in the first-person view
+    /// (`fp_hands::sights_on`), the "Aim down the sights" option.
+    pub fn aim_sights(&self) -> bool {
+        self.on(AIM_SIGHTS)
+    }
+
+    /// Whether a single pistol is held in both hands in the first-person
+    /// view (`fp_hands::pistol_grip`), the "Pistol grip" option. Anything
+    /// but `one` counts as two hands.
+    pub fn pistol_grip(&self) -> bool {
+        self.values
+            .get(PISTOL_GRIP)
+            .is_none_or(|value| value != "one")
+    }
+
+    /// How long (ms) a player's own gun waits, out of a fight, before it
+    /// goes to the low ready by itself (`fp_hands::low_ready_after_ms`), the
+    /// "Automatic low ready" option. None while the option is off. A value
+    /// that the option does not have counts as 4 seconds.
+    pub fn low_ready_after_ms(&self) -> Option<u32> {
+        match self.values.get(LOW_READY_AUTO).map(String::as_str) {
+            Some("off") => None,
+            Some("6") => Some(6000),
+            Some("8") => Some(8000),
+            Some("10") => Some(10_000),
+            _ => Some(4000),
+        }
     }
 
     /// The duel options (`DuelOptions`).
@@ -3516,6 +3579,9 @@ impl Plugin for SettingsPlugin {
             app.insert_resource(reset);
         }
         crate::scene::set_anisotropy(settings.anisotropy());
+        crate::fp_hands::set_sights(settings.aim_sights());
+        crate::fp_hands::set_pistol_grip(settings.pistol_grip());
+        crate::fp_hands::set_low_ready_after(settings.low_ready_after_ms());
         let initial_mods = app
             .world()
             .get_resource::<ActiveModInputs>()
@@ -3545,13 +3611,20 @@ impl Plugin for SettingsPlugin {
             .add_systems(
                 Update,
                 (
-                    apply.after(crate::ui_view::Stepped),
+                    apply.after(crate::ui_view::Stepped).in_set(Applied),
                     sync_mod_inputs,
                     follow_area,
                 ),
             );
     }
 }
+
+/// The settings' system that applies the settings sent this frame
+/// (`apply`). A system that sends a setting in `Update` after the screens
+/// stepped must run before this set. Otherwise the setting can wait until
+/// the end of the frame, where `ui_view` drops it unread.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Applied;
 
 /// The settings as the screens show them.
 fn show(settings: Res<Settings>, mod_inputs: Option<Res<ActiveModInputs>>, ui: Option<ResMut<Ui>>) {
@@ -3665,6 +3738,9 @@ pub(crate) fn apply(
         occlusion.set_if_neq(settings.ambient_occlusion());
         visual.set_if_neq(settings.visual_settings());
         crate::scene::set_anisotropy(settings.anisotropy());
+        crate::fp_hands::set_sights(settings.aim_sights());
+        crate::fp_hands::set_pistol_grip(settings.pistol_grip());
+        crate::fp_hands::set_low_ready_after(settings.low_ready_after_ms());
         cloth.set_if_neq(settings.cloth());
         camera.set_if_neq(settings.camera());
         if let Some(mut ui) = ui {

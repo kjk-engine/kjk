@@ -652,8 +652,10 @@ see = "game::alignment_look::aligned"
 title = "Idle Animations"
 summary = """
 A character plays an idle animation when it stands still, is not hurt, has
-its weapon at rest, and the view is not turning. Any action ends the idle
-animation. A scripted animation replaces the idle animation while it plays.
+its weapon at rest, and the view is not turning. A character who holds a gun
+out plays no idle animation, as the idle animations lower the gun as if it
+were put away. Any action ends the idle animation. A scripted animation
+replaces the idle animation while it plays.
 """
 
 [idle.rest_ms]

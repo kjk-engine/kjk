@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `aca83259d56d91d0`.
+Edition `77550c34c9ae0013`.
 
 ## Contents
 
@@ -389,7 +389,18 @@ which action [Use] does. On a controller, press left or right on the D-pad
 to choose. While a controller is in use, the target's panel shows
 those two buttons beside its actions.
 
-[Draw or holster weapon] takes the weapon in hand, or puts it away.
+[Low ready or holster weapon] works by a press, a tap or a hold. A tap is
+a press let go within 0.4 seconds, and a hold keeps the key down for 0.4
+seconds. With the weapon put away, a press takes it in hand in the low
+ready. With the weapon out, a tap puts it in the low ready, and a second
+tap takes it out of the low ready. A hold puts the weapon away. A gun in
+the low ready is held low before the body. A lightsaber goes into the low
+ready with the flourish that putting it away plays, and stays in the hand
+with its blade off. A tap lights it again with the flourish that drawing
+it plays. A lightsaber taken in hand from away comes out unlit, with no
+flourish. Any other melee weapon in the low ready stays in the hand.
+Aiming, an attack, a block or a feat attack also ends the low ready. An
+attack or a block lights a lightsaber at once, with no flourish.
 [Switch weapons] changes to the other weapon set. [Right hand] and
 [Left hand] choose which hand to use.
 
@@ -406,8 +417,11 @@ Abilities page opens the action bar setup screen. On that screen the player
 puts Force powers, feat attacks, items, mines and stealth mode on the bar.
 [Stealth mode] acts at once.
 
-[Saber style] changes the lightsaber style. [Next feat attack] changes the
-feat attack of the weapon in hand. [Next Form] changes the lightsaber Form.
+[Saber style or pistol grip] changes the lightsaber style. With a single
+pistol out, it switches the pistol between one hand and two instead, at
+the hip and at the sights alike. It sets the same choice as the Combat
+option "Pistol grip". [Next feat attack] changes the feat attack of the
+weapon in hand. [Next Form] changes the lightsaber Form.
 [Solo mode] makes the companions stay where they stand instead of following,
 until the key is pressed again. [First person] switches to the first person
 view and back.
@@ -433,25 +447,25 @@ damage.
 
 ### <a id="controls-styles"></a>Saber Styles
 
-[Saber style] changes the style of a single lightsaber. There are three
-styles. The fast style requires Flurry. The medium style requires Critical
-Strike, or only proficiency with the weapon. The strong style requires Power
-Attack.
+[Saber style or pistol grip] changes the style of a single lightsaber. There
+are three styles. The fast style requires Flurry. The medium style requires
+Critical Strike, or only proficiency with the weapon. The strong style
+requires Power Attack.
 
 Flurry, Critical Strike and Power Attack on the action bar or the power wheel
 also switch the style of a single blade. Flurry switches to the fast style,
 Critical Strike to the medium style and Power Attack to the strong style.
 
-With a double-bladed lightsaber, [Saber style] turns the second blade off and
-on. With one blade lit, it fights like a single lightsaber. It then has no
-special attacks except the fast style's lunge. A character with two weapons
-always fights in the dual style.
+With a double-bladed lightsaber, [Saber style or pistol grip] turns the
+second blade off and on. With one blade lit, it fights like a single
+lightsaber. It then has no special attacks except the fast style's lunge. A
+character with two weapons always fights in the dual style.
 
 A style change made during a swing takes effect when the swing ends. 
 [Next feat attack] chooses which melee feat a character with two weapons or a
 double-bladed lightsaber uses. Each press moves on to the next feat the
 character knows, and then to no feat. With a single blade, [Next feat attack]
-changes the style in the same way as [Saber style].
+changes the style in the same way as [Saber style or pistol grip].
 
 ### <a id="controls-specials"></a>Special Attacks
 
@@ -734,12 +748,12 @@ it to throw the grenade. The throw reaches full strength after
 that readying put away. A weapon that was already in its holster stays there.
 
 [Alt attack] puts a readied grenade away without throwing it. Choosing
-grenades again on the bar or the wheel also puts it away. So do [Draw or
-holster weapon], [Switch weapons], and using a Force power, a feat attack,
+grenades again on the bar or the wheel also puts it away. So do [Low ready
+or holster weapon], [Switch weapons], and using a Force power, a feat attack,
 another kind of item, mines or stealth mode. The grenade is also put away
 when the character runs out of grenades or goes down, when the player takes
 control of another party member, and when a conversation, a cutscene or a
-movie starts. After [Draw or holster weapon], after going down, and after a
+movie starts. After [Low ready or holster weapon], after going down, and after a
 change of party member, the weapon stays in its holster. In every other case
 the character draws the weapon again if readying put it away.
 
@@ -1338,8 +1352,10 @@ letters, and `texmevil` for a body of letter `n`.
 ### <a id="combat-idle"></a>Idle Animations
 
 A character plays an idle animation when it stands still, is not hurt, has
-its weapon at rest, and the view is not turning. Any action ends the idle
-animation. A scripted animation replaces the idle animation while it plays.
+its weapon at rest, and the view is not turning. A character who holds a gun
+out plays no idle animation, as the idle animations lower the gun as if it
+were put away. Any action ends the idle animation. A scripted animation
+replaces the idle animation while it plays.
 
 <a id="combat-idle-rest-ms"></a>**Time Before Idle** = **5 seconds** (`5000 ms`) · `combat.idle.rest_ms`
 
@@ -1384,7 +1400,9 @@ flies in a straight line from a point just below and to the right of the
 character's eyes. A lightsaber can block, deflect or reflect it.
 
 A player's shot flies toward the center of the screen. An enemy's shot
-flies along its line of sight.
+flies along its line of sight. A gun raised to the eye while the player
+looks through the character's own eyes fires from the middle of the
+screen instead, as Aiming describes.
 
 <a id="weapons-bolt-muzzle"></a>**Muzzle** = **0.3 meters / 0.15 meters / -0.15 meters** (`12 / 6 / -6 units`) · `weapons.bolt.muzzle`
 
@@ -1935,6 +1953,17 @@ speed.
 The gun is fully raised 0.2 seconds after the player presses
 [Aim]. It is fully lowered 0.15 seconds after the player lets
 go. A shot fired before the gun is fully raised uses the normal spread.
+
+While the player looks through the character's own eyes, a gun raised to
+the eye fires its bolts from the line through the middle of the screen.
+Each bolt leaves that line 0.3 meters in front of the eyes
+and flies along the gun's sights. A gun that is still on its way up fires
+from a point between there and the usual point below and to the right of
+the eyes. A Sniper Shot steadied through the character's own eyes also
+leaves from the line.
+If a wall stands between the eyes and the point on the line, the bolt
+leaves from the usual point. With the camera behind the character, a
+raised gun fires from the usual point.
 
 <a id="weapons-aim-in-ms"></a>**Time to Aim** = **0.2 seconds** (`200 ms`) · `weapons.aim.in_ms`
 
@@ -3184,12 +3213,12 @@ A container must be in front of the character to be opened. The cosine of the an
 ## <a id="grenades"></a>Grenades
 
 The player readies a grenade from the action bar or the power wheel. Then
-the player holds [Attack] to charge a throw, and lets go of it to throw the
-grenade. A grenade falls, bounces off surfaces and explodes when its fuse
-runs out or when it hits a character. The explosion damages every
-character within its radius who is in its line of sight, the thrower
-included. Each grenade also has its own secondary effect. A character who
-makes a successful Reflex save takes half damage.
+the player holds [Attack] to prime the grenade and charge a throw, and lets
+go of it to throw the grenade. A grenade falls, bounces off surfaces and
+explodes when its fuse runs out or when it hits a character. The explosion
+damages every character within its radius who is in its line of sight, the
+thrower included. Each grenade also has its own secondary effect. A
+character who makes a successful Reflex save takes half damage.
 
 A roll of 20 on the save always succeeds, and a roll of 1 always fails. A
 stun, paralysis or entanglement lasts at most 30 seconds. After
@@ -3200,21 +3229,29 @@ between 4 and 12 meters away.
 ### <a id="grenades-throw"></a>Throwing
 
 A grenade is readied first, from the grenades' slot on the action bar or
-from the power wheel. With a grenade readied, hold [Attack] to charge a
-throw, and let go of it to throw. The character throws the grenade that the
-grenades' slot uses. When the character has none of that grenade left, the
-slot uses the next grenade that the character carries. The longer the player
-holds [Attack], the farther the grenade flies.
+from the power wheel. With a grenade readied, hold [Attack] to prime it and
+charge a throw, and let go of it to throw. Letting go before the grenade is
+primed throws nothing, and the grenade stays in the hand. The character
+throws the grenade that the grenades' slot uses. When the character has none
+of that grenade left, the slot uses the next grenade that the character
+carries. The longer the player holds [Attack] after the grenade is primed,
+the farther the grenade flies.
+
+<a id="grenades-throw-prime-ms"></a>**Priming** = **0.5 seconds** (`500 ms`) · `grenades.throw.prime_ms`
+
+A grenade is primed once the button has been held for 0.5 seconds. Letting go of the button before that throws nothing. The charge of the throw is counted from the moment the grenade is primed.
+
+<sub>Source: engine: long enough that a short press throws nothing and that the thumb's flick of the switch can be seen. Code: `sim::combat::grenades::pull`.</sub>
 
 <a id="grenades-throw-charge-ms"></a>**Full Charge** = **0.9 seconds** (`900 ms`) · `grenades.throw.charge_ms`
 
-A throw reaches full strength after the button is held for 0.9 seconds.
+A throw reaches full strength 0.9 seconds after the grenade is primed.
 
 <sub>Source: JA (the thermal detonator). Code: `sim::combat::grenades::strength`.</sub>
 
 <a id="grenades-throw-min-strength"></a>**Weakest Throw** = **×0.15** · `grenades.throw.min_strength`
 
-A grenade thrown with no charge at all flies at 0.15 times the speed of a fully charged throw.
+A grenade thrown as soon as it is primed flies at 0.15 times the speed of a fully charged throw.
 
 <sub>Source: JA (the thermal detonator). Code: `sim::combat::grenades::strength`.</sub>
 

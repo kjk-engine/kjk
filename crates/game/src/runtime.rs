@@ -424,6 +424,7 @@ pub fn run(options: RunOptions) -> AppExit {
             (
                 crate::leader_view::LeaderViewPlugin,
                 crate::holster_view::HolsterViewPlugin,
+                crate::grip_view::GripViewPlugin,
                 crate::weapon_set_view::WeaponSetViewPlugin,
                 crate::form_view::FormViewPlugin,
                 crate::feat_view::FeatViewPlugin,

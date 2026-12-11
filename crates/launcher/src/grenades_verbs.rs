@@ -178,14 +178,18 @@ pub fn grenades(discovery: &Discovery, game: &str, module: &str, target_tag: &st
         "the ion grenade: 45 on a droid (22 saved), 15 on the living (7 saved)".to_string(),
     );
 
-    outln!("  a throw in the arena (held 1 s, released; two frag grenades carried)");
+    outln!(
+        "  a throw in the arena (primed, held 1 s more, released; two frag grenades carried)"
+    );
     let arena = Stage::arena();
     let start = arena.with_sheet(thrower(ITEM_ABILITY_GRENADE_FRAGMENTATION, 2));
     let me = seat0(&start);
     let throw = |pitch: f32| {
         move |last: &Snapshot, since: u64| {
             let ps = player(last, me);
-            let held = matches!(since, 0..1000 | 5000..6000 | 10_000..11_000);
+            // Each hold primes the grenade and then charges the throw in
+            // full, as a hold of 1 s did before a grenade was primed.
+            let held = since % 5000 < grenades::PRIME_MS + 1000 && since < 15_000;
             Command {
                 buttons: if held { buttons::GRENADE } else { 0 },
                 ..mind::looking(&ps, pitch, ps.view[1])
@@ -265,8 +269,12 @@ pub fn grenades(discovery: &Discovery, game: &str, module: &str, target_tag: &st
         }
         start
     };
-    // Held 0.4 s at the chest: a short, flat throw into the body.
-    let at_them = |ms: u64| (if ms < 400 { buttons::GRENADE } else { 0 }, 0, 0);
+    // Primed and held 0.4 s more at the chest: a short, flat throw into
+    // the body.
+    let at_them = |ms: u64| {
+        let held = ms < grenades::PRIME_MS + 400;
+        (if held { buttons::GRENADE } else { 0 }, 0, 0)
+    };
     let mut results = Vec::new();
     for (row, name) in [
         (ITEM_ABILITY_GRENADE_FRAGMENTATION, "frag"),
@@ -390,7 +398,13 @@ pub fn grenades(discovery: &Discovery, game: &str, module: &str, target_tag: &st
     let own = stage.drive(&start, 4500, &mut |last, since| {
         let ps = player(last, me);
         Command {
-            buttons: if since < 100 { buttons::GRENADE } else { 0 },
+            // Held until the grenade is primed and 0.1 s more: the
+            // weakest throw.
+            buttons: if since < grenades::PRIME_MS + 100 {
+                buttons::GRENADE
+            } else {
+                0
+            },
             ..mind::looking(&ps, 89.0, ps.view[1])
         }
     });

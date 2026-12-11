@@ -482,9 +482,14 @@ pub struct Orbit {
     pub pitch: f32,
     pub held: bool,
     /// The third-person camera has the view (`play_view` says so each
-    /// frame): the orbit key does nothing in the own eyes, a conversation
-    /// or a fixed camera.
+    /// frame): the orbit key does nothing in a conversation or a fixed
+    /// camera.
     pub(crate) free: bool,
+    /// The player looks through the own eyes (`play_view` says so each
+    /// frame). The orbit key then turns the head alone, up to
+    /// `FREE_LOOK_YAW` either way (free look).
+    /// The body keeps facing where it faced.
+    pub(crate) first: bool,
     /// The shoulder on the other side (`Action::SwapShoulder`).
     pub(crate) swapped: bool,
     zoom: f32,
@@ -526,6 +531,9 @@ const SCRIPT_TURN: f32 = 120.0;
 
 /// The farthest the orbit pitches the camera over or under the view.
 const ORBIT_PITCH: f32 = 60.0;
+/// How far the head turns either way from where the body faces while the
+/// player looks around through the own eyes (degrees, free look).
+const FREE_LOOK_YAW: f32 = 100.0;
 /// Let go, the orbit closes this share of its way back each second: behind
 /// the character again in about a sixth of a second.
 const ORBIT_RETURN: f32 = 6.0;
@@ -660,15 +668,20 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         - f32::from(u8::from(actions.pressed(Action::ZoomOut)));
     orbit.swapped ^= actions.pressed(Action::SwapShoulder);
     // The wheel zooms with the orbit key held in either camera (out of the
-    // own eyes too); the camera turns around only in the third person's.
-    // Locked on, the orbit key does nothing, and the mouse and the right
-    // stick do not turn the camera: it follows the enemy (`lock_on`).
+    // own eyes too). The camera turns around in the third person's. Through
+    // the own eyes the head turns (free look), and the stick's push up or
+    // down turns it up or down rather than zooming.
+    // Locked on, the orbit key does nothing in the third person's camera,
+    // and the mouse and the right stick do not turn that camera: it follows
+    // the enemy (`lock_on`). The free look through the own eyes still turns
+    // the head.
     let locked = crate::lock_on::on(input.lock.as_deref());
-    let key = actions.held(Action::Orbit) && !locked;
+    let key =
+        (actions.held(Action::Orbit) || actions.held(Action::FreeLook)) && (!locked || orbit.first);
     if key {
         orbit.zoom += wheel;
     }
-    orbit.held = orbit.free && key;
+    orbit.held = (orbit.free || orbit.first) && key;
     let mouse = || {
         crate::sim_host::mouse_look(
             input.motion.as_deref(),
@@ -676,6 +689,14 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
             crate::sim_host::grabbed(input.cursors.iter()),
         )
     };
+    if orbit.held && !orbit.free {
+        // Through the own eyes: the head alone turns, up to `FREE_LOOK_YAW`
+        // either way.
+        let mouse = mouse();
+        orbit.yaw = (orbit.yaw - mouse.x - actions.turn.x).clamp(-FREE_LOOK_YAW, FREE_LOOK_YAW);
+        orbit.pitch = (orbit.pitch + mouse.y + actions.turn.y).clamp(-ORBIT_PITCH, ORBIT_PITCH);
+        return;
+    }
     if orbit.held {
         let mouse = mouse();
         orbit.standing = false;
@@ -694,7 +715,12 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     // Locked on, the character faces the enemy and the camera turns round
     // it to the lock's own yaw, which follows the enemy with some give
     // (`lock_on::LockOn::orbit`).
-    if let Some(yaw) = input.lock.as_deref().and_then(|lock| lock.orbit) {
+    // Through the own eyes the orbit is the head's free look, which the lock
+    // leaves alone.
+    let lock_orbit = (input.lock.as_deref())
+        .and_then(|lock| lock.orbit)
+        .filter(|_| !orbit.first);
+    if let Some(yaw) = lock_orbit {
         orbit.yaw = yaw;
         // The orbit's tilt eases out, as it does behind the character,
         // rather than dropping to level in one frame as the lock starts.

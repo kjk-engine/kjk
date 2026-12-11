@@ -715,9 +715,17 @@ impl<'a> Player<'a> {
     ) -> Option<(BoneState, Local, Option<Mixed>)> {
         let state = match self.anims.get(&bone) {
             Some(anim) => {
+                // A pose drawn before its blend began shows the pose the
+                // blend starts from. The game draws its bodies a little
+                // behind the newest snapshot, between it and the one before,
+                // while each blend starts at the newest snapshot's time. A
+                // frame that skipped the blend would show the new
+                // animation's first frame, and then the old pose again as the
+                // blend began, so every change of animation would flicker
+                // for a frame.
                 let blend = anim.blend.and_then(|blend| {
-                    let into = now_ms - blend.start_ms;
-                    (0.0 <= into && into < blend.time_ms)
+                    let into = (now_ms - blend.start_ms).max(0.0);
+                    (into < blend.time_ms)
                         .then(|| (blend, into / blend.time_ms, anim.timing(blend.start_ms)))
                 });
                 Some((anim.timing(now_ms), blend, bone))

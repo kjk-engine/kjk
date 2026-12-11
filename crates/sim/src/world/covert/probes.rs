@@ -800,7 +800,7 @@ impl Keyed {
     }
 
     /// The command's buttons and holds on a step `ms` after the press.
-    fn keys(self, ms: u64) -> (u16, u8) {
+    fn keys(self, ms: u64) -> (u16, u16) {
         if self.held_ms.is_some_and(|held| ms >= held) {
             return (0, 0);
         }

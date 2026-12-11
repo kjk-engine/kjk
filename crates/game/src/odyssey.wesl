@@ -931,6 +931,18 @@ const ROOM_LIGHT_DISTANCE: f32 = 1e4;
 // (`shadows.rs`'s `OWNER_TAG`). `NO_OWNER` stands for none.
 const OWNER_TAG: u32 = 0x80000000u;
 const NO_OWNER: u32 = 0xffffffffu;
+// A mesh's `MeshTag` with this bit set is part of the own body that the
+// first-person view looks from (`first_person::NEAR_CUT_TAG`). It is no part
+// of the model's number. What of the mesh stands near the eye is cut away
+// (`near_cut`).
+const NEAR_CUT_TAG: u32 = 0x40000000u;
+// Everything of the own body within this many metres of the eye is cut
+// away. Within `NEAR_CUT_SIDE` metres, everything that stands more than 55°
+// off the way the eye looks is cut away as well (`NEAR_CUT_CONE` is the
+// cosine of 55°). That reaches the edges of a wide view.
+const NEAR_CUT_ALL: f32 = 0.13;
+const NEAR_CUT_SIDE: f32 = 0.22;
+const NEAR_CUT_CONE: f32 = 0.5736;
 // A caster whose lowest point stands more than this above a surface
 // (metres) is on another floor, and its shadow does not fall there.
 const STOREY: f32 = 2.0;
@@ -1066,7 +1078,26 @@ fn box_occlusion(position: vec3<f32>, direction: vec3<f32>, distance: f32, sourc
 // `NO_OWNER` for a room's mesh or a mesh with no tag.
 fn mesh_owner(instance_index: u32) -> u32 {
     let tag = get_tag(instance_index);
-    return select(NO_OWNER, tag & ~OWNER_TAG, (tag & OWNER_TAG) != 0u);
+    return select(NO_OWNER, tag & ~(OWNER_TAG | NEAR_CUT_TAG), (tag & OWNER_TAG) != 0u);
+}
+
+// Whether the fragment at `position` of the mesh drawn as `instance_index`
+// is cut away: it is part of the own body that the first-person view looks
+// from (`NEAR_CUT_TAG`), and it stands near the eye. The eye is the view's
+// own place, and only a view with a perspective cuts. The shadow maps are
+// drawn from the lights, so the shadow keeps the whole body
+// (`first_person::NEAR_CUT_TAG`). `odyssey_prepass.wesl` cuts the same.
+fn near_cut(instance_index: u32, position: vec3<f32>) -> bool {
+    if (get_tag(instance_index) & NEAR_CUT_TAG) == 0u || view.clip_from_view[3][3] != 0.0 {
+        return false;
+    }
+    let offset = position - view.world_position;
+    let distance = length(offset);
+    if distance < NEAR_CUT_ALL {
+        return true;
+    }
+    let ahead = dot(offset, -view.world_from_view[2].xyz) / max(distance, 1e-4);
+    return distance < NEAR_CUT_SIDE && ahead < NEAR_CUT_CONE;
 }
 
 // The trial of the fitted lights that this fragment is drawn under: 7 for
@@ -4550,6 +4581,12 @@ fn finish_surface(
                 colour = mix(colour, params.fog_color.rgb, fog_amount);
             }
         }
+    }
+    // The own body near the first-person eye is cut away (`near_cut`). The
+    // fragment is discarded here, with the other discards, so every texture
+    // read and slope before it runs as it always has.
+    if near_cut(in.instance_index, in.world_position.xyz) {
+        discard;
     }
     // Alpha 0 (the vertex's included: a punch-through particle faded out)
     // hides nothing behind it.

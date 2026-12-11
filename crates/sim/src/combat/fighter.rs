@@ -1270,7 +1270,7 @@ pub(crate) fn encode_command(command: &Command, out: &mut Writer) {
     for step in command.aim {
         out.i8(step);
     }
-    out.u8(command.holds);
+    out.u16(command.holds);
     out.varint(command.extra);
 }
 
@@ -1294,10 +1294,7 @@ pub(crate) fn decode_command(input: &mut Reader) -> Result<Command, DecodeError>
         },
         reply: input.u8()?,
         aim: [input.i8()?, input.i8()?, input.i8()?],
-        holds: match input.since(crate::since::snapshot::SABER_MODES) {
-            true => input.u8()?,
-            false => 0,
-        },
+        holds: crate::input::held_flags(input, input.since(crate::since::snapshot::SABER_MODES))?,
         extra: match input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B) {
             true => input.varint()?,
             false => 0,
