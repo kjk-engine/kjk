@@ -85,6 +85,9 @@ struct SearchScratch {
     mask_gen: Vec<u32>,
     best: Vec<u64>,
     came: Vec<u32>,
+    /// Index into `NavMesh::link_edges` for the edge that entered this face,
+    /// or `u32::MAX` when entered through a normal portal edge.
+    came_link: Vec<u32>,
     open: BinaryHeap<Reverse<(u64, u32)>>,
 }
 
@@ -96,6 +99,7 @@ impl SearchScratch {
             mask_gen: Vec::new(),
             best: Vec::new(),
             came: Vec::new(),
+            came_link: Vec::new(),
             open: BinaryHeap::new(),
         }
     }
@@ -106,6 +110,7 @@ impl SearchScratch {
             self.mask_gen.resize(len, 0);
             self.best.resize(len, u64::MAX);
             self.came.resize(len, u32::MAX);
+            self.came_link.resize(len, u32::MAX);
         }
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
@@ -209,6 +214,142 @@ const ROUND_SHARES: u32 = 8;
 /// rounder corners leave the mesh (`route`).
 const PULL_SHARES: u32 = 4;
 
+/// How a navigation link is crossed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LinkKind {
+    /// A jump between two floors (two-way when the reverse direction also
+    /// lands within plain jump limits).
+    Jump,
+    /// A drop from `from` down to `to` only.
+    Drop,
+}
+
+/// A validated jump or drop link baked into [`NavMesh`] (`NavMesh::add_links`):
+/// endpoints snapped onto their face floors (metres), endpoint faces, minimum
+/// required running speeds (m/s), and whether both endpoints are valid for
+/// [`NavProfile::JaBox`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Link {
+    pub kind: LinkKind,
+    pub from: Vec3,
+    pub to: Vec3,
+    pub from_face: u32,
+    pub to_face: u32,
+    pub min_speed_fwd_mps: f32,
+    pub min_speed_rev_mps: Option<f32>,
+    pub ja_valid: bool,
+}
+
+/// One directed off-mesh transition stored in [`NavMesh`]'s CSR adjacency.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinkEdge {
+    pub link_index: u32,
+    pub reverse: bool,
+    pub kind: LinkKind,
+    pub to_face: u32,
+    pub leave: Vec3,
+    pub land: Vec3,
+    pub min_speed_mps: f32,
+    pub ja_valid: bool,
+}
+
+/// What off-mesh navigation links a routed character may cross during A*.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinkCaps {
+    pub can_jump: bool,
+    pub can_drop: bool,
+    pub max_run_mps: f32,
+}
+
+impl LinkCaps {
+    /// No off-mesh links permitted.
+    pub const NONE: LinkCaps = LinkCaps {
+        can_jump: false,
+        can_drop: false,
+        max_run_mps: 0.0,
+    };
+
+    /// Drop links only (legless droids, walk-only or stealth actors).
+    pub const DROPS_ONLY: LinkCaps = LinkCaps {
+        can_jump: false,
+        can_drop: true,
+        max_run_mps: 0.0,
+    };
+
+    /// Drops and jumps up to `max_run_mps` metres per second.
+    pub const fn with_run_speed(max_run_mps: f32) -> LinkCaps {
+        LinkCaps {
+            can_jump: max_run_mps > 0.0,
+            can_drop: true,
+            max_run_mps,
+        }
+    }
+
+    pub fn allows_any(&self) -> bool {
+        self.can_jump || self.can_drop
+    }
+}
+
+impl Default for LinkCaps {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+/// Whole-millimetre A* cost penalties added when crossing off-mesh links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkPenalties {
+    pub drop_penalty_mm: u32,
+    pub jump_penalty_mm: u32,
+}
+
+impl LinkPenalties {
+    pub const DEFAULT: LinkPenalties = LinkPenalties {
+        drop_penalty_mm: 1500,
+        jump_penalty_mm: 3000,
+    };
+
+    pub const NONE: LinkPenalties = LinkPenalties {
+        drop_penalty_mm: 0,
+        jump_penalty_mm: 0,
+    };
+
+    pub fn for_kind(self, kind: LinkKind) -> u32 {
+        match kind {
+            LinkKind::Drop => self.drop_penalty_mm,
+            LinkKind::Jump => self.jump_penalty_mm,
+        }
+    }
+}
+
+impl Default for LinkPenalties {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The first off-mesh link chosen by A* on a [`PlannedRoute`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlannedLink {
+    pub link_index: u32,
+    pub reverse: bool,
+    pub kind: LinkKind,
+    pub leave: Vec3,
+    pub land: Vec3,
+}
+
+/// A planned route: the funnel-pulled portal corridor from start to goal (or
+/// to `next_link.leave` when the route crosses a link), plus the chosen link.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedRoute {
+    pub corners: Vec<Vec3>,
+    pub next_link: Option<PlannedLink>,
+}
+
+/// How far (metres) under and over a link's endpoint its floor face is looked for.
+const LINK_BELOW: f32 = 0.5;
+const LINK_ABOVE: f32 = 0.5;
+
 /// See the module documentation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NavMesh {
@@ -229,6 +370,14 @@ pub struct NavMesh {
     /// The upright faces that cannot be walked on and that stand inside
     /// the floor (`add_obstacles`). A `Walkmesh` route goes round them.
     pub obstacles: Vec<Obstacle>,
+    /// Validated jump and drop navigation links (`add_links`).
+    pub links: Vec<Link>,
+    /// Compact CSR offsets indexed by face (`len == faces.len() + 1` when
+    /// `!links.is_empty()`, empty otherwise).
+    link_offsets: Vec<u32>,
+    /// Directed outgoing [`LinkEdge`] transitions sorted by
+    /// `(from_face, link_index, reverse)`.
+    link_edges: Vec<LinkEdge>,
 }
 
 fn cross_z(a: Vec3, b: Vec3) -> f32 {
@@ -445,6 +594,9 @@ impl NavMesh {
             radius,
             walk_radius,
             obstacles: Vec::new(),
+            links: Vec::new(),
+            link_offsets: Vec::new(),
+            link_edges: Vec::new(),
         };
         // Pass 1: `!steep` shared edges, seams, and `ja_walls` in exact baseline order.
         let mut ja_edges: BTreeMap<(u32, u32), Vec<Edge>> = BTreeMap::new();
@@ -1449,6 +1601,180 @@ impl NavMesh {
             .map(|(_, spot)| spot)
     }
 
+    /// Adds validated jump and drop navigation links (`wanted`) onto this mesh.
+    ///
+    /// Endpoints are located on [`NavProfile::Walkmesh`] and snapped to their
+    /// face floor heights. Links whose two ends lie on the same island are
+    /// allowed so shortcuts and balcony drops work (decision D4), while links
+    /// starting and ending on the same face, lacking a walkable floor, or
+    /// failing `jumps::link_lands` at `JA_RUN_SPEED_MPS` are refused and
+    /// returned with their index in `wanted` and reason.
+    pub fn add_links(
+        &mut self,
+        wanted: &[(LinkKind, Vec3, Vec3)],
+        world: &dyn crate::CollisionWorld,
+    ) -> Vec<(usize, String)> {
+        let mut refused = Vec::new();
+        for (at, &(kind, raw_from, raw_to)) in wanted.iter().enumerate() {
+            if !raw_from.iter().chain(&raw_to).all(|v| v.is_finite()) {
+                refused.push((at, "Endpoint has a non-finite coordinate.".to_string()));
+                continue;
+            }
+            let Some(from_face) =
+                self.locate_profile(raw_from, LINK_BELOW, LINK_ABOVE, NavProfile::Walkmesh)
+            else {
+                refused.push((at, "Start point is not over walkable floor.".to_string()));
+                continue;
+            };
+            let Some(to_face) =
+                self.locate_profile(raw_to, LINK_BELOW, LINK_ABOVE, NavProfile::Walkmesh)
+            else {
+                refused.push((at, "End point is not over walkable floor.".to_string()));
+                continue;
+            };
+            if from_face == to_face {
+                refused.push((at, "Start and end points are on the same face.".to_string()));
+                continue;
+            }
+            let from = [
+                raw_from[0],
+                raw_from[1],
+                self.faces[from_face as usize]
+                    .height_at(raw_from)
+                    .unwrap_or(raw_from[2]),
+            ];
+            let to = [
+                raw_to[0],
+                raw_to[1],
+                self.faces[to_face as usize]
+                    .height_at(raw_to)
+                    .unwrap_or(raw_to[2]),
+            ];
+            let drop = kind == LinkKind::Drop;
+            if let Err(why) = crate::jumps::link_lands(
+                world,
+                (from, to),
+                crate::jumps::PLAIN_JUMP,
+                crate::jumps::JA_RUN_SPEED_MPS,
+                drop,
+            ) {
+                refused.push((at, why));
+                continue;
+            }
+            let min_speed_fwd_mps =
+                match crate::jumps::min_run_speed_mps(from, to, crate::jumps::PLAIN_JUMP, drop) {
+                    Ok(speed) => speed,
+                    Err(why) => {
+                        refused.push((at, why));
+                        continue;
+                    }
+                };
+            let min_speed_rev_mps = if !drop
+                && crate::jumps::link_lands(
+                    world,
+                    (to, from),
+                    crate::jumps::PLAIN_JUMP,
+                    crate::jumps::JA_RUN_SPEED_MPS,
+                    false,
+                )
+                .is_ok()
+            {
+                crate::jumps::min_run_speed_mps(to, from, crate::jumps::PLAIN_JUMP, false).ok()
+            } else {
+                None
+            };
+            let from_f = &self.faces[from_face as usize];
+            let to_f = &self.faces[to_face as usize];
+            let ja_valid = !from_f.steep && !from_f.covered && !to_f.steep && !to_f.covered;
+            self.links.push(Link {
+                kind,
+                from,
+                to,
+                from_face,
+                to_face,
+                min_speed_fwd_mps,
+                min_speed_rev_mps,
+                ja_valid,
+            });
+        }
+        self.rebuild_link_csr();
+        refused
+    }
+
+    /// Rebuilds the compact CSR outgoing link adjacency from `self.links`.
+    fn rebuild_link_csr(&mut self) {
+        if self.links.is_empty() {
+            self.link_offsets.clear();
+            self.link_edges.clear();
+            return;
+        }
+        let mut entries: Vec<(u32, LinkEdge)> = Vec::with_capacity(self.links.len() * 2);
+        for (index, link) in self.links.iter().enumerate() {
+            let link_index = index as u32;
+            entries.push((
+                link.from_face,
+                LinkEdge {
+                    link_index,
+                    reverse: false,
+                    kind: link.kind,
+                    to_face: link.to_face,
+                    leave: link.from,
+                    land: link.to,
+                    min_speed_mps: link.min_speed_fwd_mps,
+                    ja_valid: link.ja_valid,
+                },
+            ));
+            if link.kind == LinkKind::Jump
+                && let Some(rev_speed) = link.min_speed_rev_mps
+            {
+                entries.push((
+                    link.to_face,
+                    LinkEdge {
+                        link_index,
+                        reverse: true,
+                        kind: link.kind,
+                        to_face: link.from_face,
+                        leave: link.to,
+                        land: link.from,
+                        min_speed_mps: rev_speed,
+                        ja_valid: link.ja_valid,
+                    },
+                ));
+            }
+        }
+        entries
+            .sort_unstable_by_key(|&(from_face, edge)| (from_face, edge.link_index, edge.reverse));
+        let n_faces = self.faces.len();
+        let mut counts = vec![0u32; n_faces];
+        for &(from_face, _) in &entries {
+            counts[from_face as usize] += 1;
+        }
+        self.link_offsets.clear();
+        self.link_offsets.reserve(n_faces + 1);
+        let mut offset = 0u32;
+        self.link_offsets.push(0);
+        for count in counts {
+            offset += count;
+            self.link_offsets.push(offset);
+        }
+        self.link_edges = entries.into_iter().map(|(_, edge)| edge).collect();
+    }
+
+    /// Directed outgoing navigation link edges leaving `face`, in deterministic
+    /// `(link_index, reverse)` order. Empty when the mesh has no links.
+    pub fn outgoing_links(&self, face: u32) -> &[LinkEdge] {
+        if self.link_edges.is_empty() {
+            return &[];
+        }
+        let idx = face as usize;
+        if idx + 1 >= self.link_offsets.len() {
+            return &[];
+        }
+        let start = self.link_offsets[idx] as usize;
+        let end = self.link_offsets[idx + 1] as usize;
+        &self.link_edges[start..end]
+    }
+
     /// The `JaBox` island of the face under `point` (`locate`), if any.
     pub fn island_at(&self, point: Vec3, below: f32, above: f32) -> Option<u32> {
         self.island_at_profile(point, below, above, NavProfile::JaBox)
@@ -1567,14 +1893,56 @@ impl NavMesh {
         blocker_penalty_mm: u32,
         blockers: &[BlockerDisk],
     ) -> Option<Vec<Vec3>> {
+        self.route_profile_with_links(
+            from,
+            to,
+            tight,
+            passable,
+            walled,
+            profile,
+            costs,
+            blocker_penalty_mm,
+            blockers,
+            LinkCaps::NONE,
+            LinkPenalties::NONE,
+            &|_| true,
+        )
+        .map(|route| route.corners)
+    }
+
+    /// Unified A* route planner expanding both walkmesh portals and off-mesh
+    /// navigation links permitted by `link_caps` and `link_ok` with integer
+    /// millimetre penalties from `link_penalties`.
+    ///
+    /// When the mesh has no links or `link_caps` forbids all links, link
+    /// expansion is skipped completely and results are bit-identical to
+    /// [`Self::route_round_avoid`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn route_profile_with_links(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        tight: bool,
+        passable: &dyn Fn(u32) -> bool,
+        walled: &dyn Fn(u32) -> bool,
+        profile: NavProfile,
+        costs: WalkmeshCosts,
+        blocker_penalty_mm: u32,
+        blockers: &[BlockerDisk],
+        link_caps: LinkCaps,
+        link_penalties: LinkPenalties,
+        link_ok: &dyn Fn(Vec3) -> bool,
+    ) -> Option<PlannedRoute> {
         let start = self.locate_profile(from, 1.0, 0.5, profile)?;
         let goal = self.locate_profile(to, 1.0, 0.5, profile)?;
-        if self.faces[start as usize].profile_island(profile)
-            != self.faces[goal as usize].profile_island(profile)
+        let use_links = !self.links.is_empty() && link_caps.allows_any();
+        if !use_links
+            && self.faces[start as usize].profile_island(profile)
+                != self.faces[goal as usize].profile_island(profile)
         {
             return None;
         }
-        let faces = self.search_profile(
+        let (faces, next_link) = self.search_profile(
             (start, from),
             (goal, to),
             passable,
@@ -1583,14 +1951,18 @@ impl NavMesh {
             costs,
             blocker_penalty_mm,
             blockers,
+            link_caps,
+            link_penalties,
+            link_ok,
         )?;
+        let target = next_link.map_or(to, |link| link.leave);
         let corners = if tight {
-            self.pull_profile(from, to, &faces, 0.0, profile)
+            self.pull_profile(from, target, &faces, 0.0, profile)
         } else {
-            self.pull_along_profile(from, (start, to), &faces, passable, walled, profile)
+            self.pull_along_profile(from, (start, target), &faces, passable, walled, profile)
         };
         if profile == NavProfile::JaBox {
-            return Some(corners);
+            return Some(PlannedRoute { corners, next_link });
         }
         // As KOTOR's straight-line test does, a scripted walk goes round
         // the upright faces that cannot be walked on (`obstacles`).
@@ -1600,7 +1972,10 @@ impl NavMesh {
                 || f == goal_face
                 || (self.faces[f as usize].entity.is_none_or(passable) && !walled(f))
         };
-        Some(self.round_obstacles(from, corners, &allowed))
+        Some(PlannedRoute {
+            corners: self.round_obstacles(from, corners, &allowed),
+            next_link,
+        })
     }
 
     fn pull_along_profile(
@@ -2238,8 +2613,9 @@ impl NavMesh {
     }
 
     /// A* from face to face (costs in whole millimetres between centres,
-    /// ties to the lower face number) over passable faces, reusing thread-local
-    /// scratch buffers without heap allocation per search.
+    /// ties to the lower face number) over passable faces and permitted
+    /// off-mesh links, reusing thread-local scratch buffers without heap
+    /// allocation per search.
     #[allow(clippy::too_many_arguments)]
     fn search_profile(
         &self,
@@ -2251,8 +2627,12 @@ impl NavMesh {
         costs: WalkmeshCosts,
         blocker_penalty_mm: u32,
         blockers: &[BlockerDisk],
-    ) -> Option<Vec<u32>> {
+        link_caps: LinkCaps,
+        link_penalties: LinkPenalties,
+        link_ok: &dyn Fn(Vec3) -> bool,
+    ) -> Option<(Vec<u32>, Option<PlannedLink>)> {
         let millimetres = |metres: f32| (metres * 1000.0).round_ties_even() as u64;
+        let use_links = !self.links.is_empty() && link_caps.allows_any();
         SCRATCH.with(|slot| {
             let mut scratch = slot.borrow_mut();
             let generation = scratch.prepare(self.faces.len());
@@ -2296,6 +2676,8 @@ impl NavMesh {
             }
             scratch.seen_gen[start as usize] = generation;
             scratch.best[start as usize] = 0;
+            scratch.came[start as usize] = u32::MAX;
+            scratch.came_link[start as usize] = u32::MAX;
             scratch.open.push(Reverse((
                 millimetres(distance(self.faces[start as usize].centre, to)),
                 start,
@@ -2305,17 +2687,42 @@ impl NavMesh {
             let pen_mm = u64::from(blocker_penalty_mm);
             while let Some(Reverse((_, face))) = scratch.open.pop() {
                 if face == goal {
-                    let mut faces = vec![goal];
-                    while *faces.last().expect("not empty") != start {
-                        faces.push(scratch.came[*faces.last().expect("not empty") as usize]);
+                    if !use_links {
+                        let mut faces = vec![goal];
+                        while *faces.last().expect("not empty") != start {
+                            faces.push(scratch.came[*faces.last().expect("not empty") as usize]);
+                        }
+                        faces.reverse();
+                        return Some((faces, None));
                     }
-                    faces.reverse();
-                    return Some(faces);
+                    let mut chain = vec![(goal, scratch.came_link[goal as usize])];
+                    while chain.last().expect("not empty").0 != start {
+                        let prev = scratch.came[chain.last().expect("not empty").0 as usize];
+                        chain.push((prev, scratch.came_link[prev as usize]));
+                    }
+                    chain.reverse();
+                    if let Some(split) =
+                        chain.iter().position(|&(_, edge_idx)| edge_idx != u32::MAX)
+                    {
+                        let edge = self.link_edges[chain[split].1 as usize];
+                        let faces = chain[..split].iter().map(|&(f, _)| f).collect();
+                        let planned = PlannedLink {
+                            link_index: edge.link_index,
+                            reverse: edge.reverse,
+                            kind: edge.kind,
+                            leave: edge.leave,
+                            land: edge.land,
+                        };
+                        return Some((faces, Some(planned)));
+                    }
+                    let faces = chain.into_iter().map(|(f, _)| f).collect();
+                    return Some((faces, None));
                 }
                 let here = &self.faces[face as usize];
                 let cost = scratch.best[face as usize];
                 let here_masked = use_blockers && scratch.mask_gen[face as usize] == generation;
-                let came_from = (face != start).then(|| scratch.came[face as usize]);
+                let came_from = (face != start && scratch.came_link[face as usize] == u32::MAX)
+                    .then(|| scratch.came[face as usize]);
                 for portal in &here.portals {
                     let next = portal.to as usize;
                     let there = &self.faces[next];
@@ -2390,8 +2797,69 @@ impl NavMesh {
                         scratch.seen_gen[next] = generation;
                         scratch.best[next] = cost + step;
                         scratch.came[next] = face;
+                        scratch.came_link[next] = u32::MAX;
                         let guess = millimetres(distance(there.centre, to));
                         scratch.open.push(Reverse((cost + step + guess, portal.to)));
+                    }
+                }
+                if use_links {
+                    let idx = face as usize;
+                    let edge_start = self.link_offsets[idx] as usize;
+                    let edge_end = self.link_offsets[idx + 1] as usize;
+                    for edge_idx in edge_start..edge_end {
+                        let edge = &self.link_edges[edge_idx];
+                        let allowed_cap = match edge.kind {
+                            LinkKind::Jump => {
+                                link_caps.can_jump && link_caps.max_run_mps >= edge.min_speed_mps
+                            }
+                            LinkKind::Drop => link_caps.can_drop,
+                        };
+                        if !allowed_cap {
+                            continue;
+                        }
+                        let next = edge.to_face as usize;
+                        let there = &self.faces[next];
+                        if profile == NavProfile::JaBox
+                            && (!edge.ja_valid
+                                || there.steep
+                                || (edge.to_face != goal && there.covered))
+                        {
+                            continue;
+                        }
+                        if edge.to_face != goal
+                            && (there.entity.is_some_and(|entity| !passable(entity))
+                                || walled(edge.to_face))
+                        {
+                            continue;
+                        }
+                        if !link_ok(edge.land) {
+                            continue;
+                        }
+                        let base_mm = millimetres(distance(here.centre, edge.leave))
+                            .saturating_add(millimetres(distance(edge.leave, edge.land)))
+                            .saturating_add(millimetres(distance(edge.land, there.centre)))
+                            .max(1);
+                        let penalty_mm = u64::from(link_penalties.for_kind(edge.kind));
+                        let mut step = base_mm.saturating_add(penalty_mm);
+                        if use_blockers && !here_masked && scratch.mask_gen[next] == generation {
+                            step = step.saturating_add(pen_mm);
+                        }
+                        let prev_best = if scratch.seen_gen[next] == generation {
+                            scratch.best[next]
+                        } else {
+                            u64::MAX
+                        };
+                        let next_cost = cost.saturating_add(step);
+                        if next_cost < prev_best {
+                            scratch.seen_gen[next] = generation;
+                            scratch.best[next] = next_cost;
+                            scratch.came[next] = face;
+                            scratch.came_link[next] = edge_idx as u32;
+                            let guess = millimetres(distance(there.centre, to));
+                            scratch
+                                .open
+                                .push(Reverse((next_cost.saturating_add(guess), edge.to_face)));
+                        }
                     }
                 }
             }
@@ -2624,6 +3092,25 @@ impl NavMesh {
             out.f32(obstacle.low);
             out.f32(obstacle.high);
         }
+        // Links follow only when there are any, so a mesh without links
+        // encodes bit-identically to the baseline.
+        if !self.links.is_empty() {
+            out.len(self.links.len());
+            for link in &self.links {
+                let flags = u32::from(link.kind == LinkKind::Drop)
+                    | (u32::from(link.ja_valid) << 1)
+                    | (u32::from(link.min_speed_rev_mps.is_some()) << 2);
+                out.u32(flags);
+                out.vec3(link.from);
+                out.vec3(link.to);
+                out.u32(link.from_face);
+                out.u32(link.to_face);
+                out.f32(link.min_speed_fwd_mps);
+                if let Some(rev) = link.min_speed_rev_mps {
+                    out.f32(rev);
+                }
+            }
+        }
         out.0
     }
 
@@ -2702,6 +3189,48 @@ impl NavMesh {
             let (low, high) = (input.f32()?, input.f32()?);
             obstacles.push(Obstacle::new(walls, low, high, walk_radius));
         }
+        let mut links = Vec::new();
+        if !input.0.is_empty() {
+            for _ in 0..input.len(40)? {
+                let flags = input.u32()?;
+                if flags & !0b111 != 0 {
+                    return Err(crate::pack::Bad("a link with unknown flags"));
+                }
+                let kind = if flags & 1 == 0 {
+                    LinkKind::Jump
+                } else {
+                    LinkKind::Drop
+                };
+                let ja_valid = flags & 2 != 0;
+                let has_rev = flags & 4 != 0;
+                if kind == LinkKind::Drop && has_rev {
+                    return Err(crate::pack::Bad("a drop link cannot be two-way"));
+                }
+                let from = input.vec3()?;
+                let to = input.vec3()?;
+                let from_face = input.u32()?;
+                let to_face = input.u32()?;
+                let min_speed_fwd_mps = input.f32()?;
+                let min_speed_rev_mps = if has_rev { Some(input.f32()?) } else { None };
+                if !from.iter().chain(&to).all(|v| v.is_finite())
+                    || !min_speed_fwd_mps.is_finite()
+                    || min_speed_fwd_mps < 0.0
+                    || min_speed_rev_mps.is_some_and(|s| !s.is_finite() || s < 0.0)
+                {
+                    return Err(crate::pack::Bad("a link with non-finite values"));
+                }
+                links.push(Link {
+                    kind,
+                    from,
+                    to,
+                    from_face,
+                    to_face,
+                    min_speed_fwd_mps,
+                    min_speed_rev_mps,
+                    ja_valid,
+                });
+            }
+        }
         input.finish()?;
         let len = faces.len() as u32;
         let inside = |face: &u32| *face < len;
@@ -2709,10 +3238,13 @@ impl NavMesh {
             .iter()
             .all(|face| face.portals.iter().all(|portal| inside(&portal.to)))
             || !grid.values().all(|list: &Vec<u32>| list.iter().all(inside))
+            || !links.iter().all(|link| {
+                inside(&link.from_face) && inside(&link.to_face) && link.from_face != link.to_face
+            })
         {
             return Err(crate::pack::Bad("a face index past the mesh"));
         }
-        Ok(NavMesh {
+        let mut mesh = NavMesh {
             faces,
             grid,
             shared,
@@ -2723,7 +3255,12 @@ impl NavMesh {
             radius,
             walk_radius,
             obstacles,
-        })
+            links,
+            link_offsets: Vec::new(),
+            link_edges: Vec::new(),
+        };
+        mesh.rebuild_link_csr();
+        Ok(mesh)
     }
 
     /// BLAKE3 of the faces and their portals: two machines with the same
@@ -2770,6 +3307,26 @@ impl NavMesh {
                 }
             }
             floats(&mut hasher, &[obstacle.low, obstacle.high]);
+        }
+        // A mesh with no links keeps the digest it had before meshes had them.
+        for link in &self.links {
+            hasher.update(b"link");
+            hasher.update(&u32::from(link.kind == LinkKind::Drop).to_le_bytes());
+            floats(&mut hasher, &link.from);
+            floats(&mut hasher, &link.to);
+            hasher.update(&link.from_face.to_le_bytes());
+            hasher.update(&link.to_face.to_le_bytes());
+            floats(&mut hasher, &[link.min_speed_fwd_mps]);
+            match link.min_speed_rev_mps {
+                Some(rev) => {
+                    hasher.update(&[1]);
+                    floats(&mut hasher, &[rev]);
+                }
+                None => {
+                    hasher.update(&[0]);
+                }
+            }
+            hasher.update(&[u8::from(link.ja_valid)]);
         }
         *hasher.finalize().as_bytes()
     }
