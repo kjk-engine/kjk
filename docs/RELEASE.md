@@ -77,7 +77,7 @@ The package holds:
   `try-conversation`), which are absent from the player's release `kjk`.
 - `data/lights`, the built-in lighting tables read by Studio and bakes.
 - The Modding SDK documents (`docs/modding-sdk/`) and AI agent
-  instruction files (`skills/`).
+  instruction files (`docs/skills/` and `skills/`).
 - `README.txt`, `LICENSE.txt`, `NOTICE.txt` (including the MIT copyright
   and permission notice for the embedded `line-md` SVG icons),
   `THIRD-PARTY-LICENSES.html` for its `kjk`, and

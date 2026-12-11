@@ -65,6 +65,10 @@ fn studio_package_extras_readme_and_icon_mit_notice() {
         "docs/modding-sdk/studio/AGENT.md",
         "docs/modding-sdk/studio/DEMO.md",
         "docs/modding-sdk/studio/IMPORT.md",
+        "docs/skills/kjk-mod-tier1.md",
+        "docs/skills/kjk-mod-tier2.md",
+        "docs/skills/kjk-mod-tier3-sim.md",
+        "docs/skills/kjk-mod-tier3-view.md",
         "skills/kjk-studio/SKILL.md",
         "skills/kjk-mod-tier1/SKILL.md",
         "skills/kjk-mod-tier3/SKILL.md",
@@ -114,27 +118,112 @@ fn studio_package_extras_readme_and_icon_mit_notice() {
 }
 
 #[test]
+fn studio_notice_appends_line_md_with_existing_mit_and_crlf() {
+    let root = temp_dir("notice-crlf");
+    std::fs::write(
+        root.join("NOTICE"),
+        "Unrelated MIT Asset\n\nPermission is hereby granted, free of charge, to any person...\n",
+    )
+    .expect("write synthetic NOTICE");
+    let icons_dir = root.join("crates/studio/icons");
+    std::fs::create_dir_all(&icons_dir).expect("create icons dir");
+    std::fs::write(
+        icons_dir.join("LICENSE.md"),
+        "Icons header\r\n---\r\nCopyright 2020 Vjacheslav Trushkin\r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy.\r\n",
+    )
+    .expect("write synthetic CRLF LICENSE.md");
+
+    let notice = xtask::dist::studio_notice(&root).expect("build studio notice");
+    assert!(
+        notice.contains("Unrelated MIT Asset"),
+        "existing NOTICE content must be preserved"
+    );
+    assert!(
+        notice.contains("Vjacheslav Trushkin"),
+        "line-md copyright must still be appended when NOTICE already has another MIT block"
+    );
+    assert!(
+        notice.contains("line-md by Vjacheslav Trushkin"),
+        "line-md section header must be appended"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn job_section<'a>(yml: &'a str, job: &str, next_job: Option<&str>) -> &'a str {
+    let start_marker = format!("\n  {job}:\n");
+    let start = yml
+        .find(&start_marker)
+        .unwrap_or_else(|| panic!("release.yml missing job `{job}:`"));
+    let tail = &yml[start..];
+    match next_job {
+        Some(next) => {
+            let end_marker = format!("\n  {next}:\n");
+            let end = tail
+                .find(&end_marker)
+                .unwrap_or_else(|| panic!("release.yml missing job `{next}:` after `{job}:`"));
+            &tail[..end]
+        }
+        None => tail,
+    }
+}
+
+fn assert_clears_packages_after_upload(job_name: &str, section: &str) {
+    let upload_idx = section
+        .find("actions/upload-artifact@v4")
+        .unwrap_or_else(|| panic!("{job_name} missing actions/upload-artifact@v4"));
+    let after_upload = &section[upload_idx..];
+    assert!(
+        after_upload.contains("rm -rf target/packages"),
+        "{job_name} must run `rm -rf target/packages` after actions/upload-artifact@v4"
+    );
+}
+
+#[test]
 fn release_and_nexus_workflows_enforce_studio_packaging_invariants() {
     let root = xtask::repo_root();
     let release_yml =
         std::fs::read_to_string(root.join(".github/workflows/release.yml")).expect("release.yml");
+
+    let package_job = job_section(&release_yml, "package", Some("studio"));
+    let studio_job = job_section(&release_yml, "studio", Some("sim"));
+    let release_job = job_section(&release_yml, "release", None);
+
+    assert!(
+        package_job.contains("shared-key: dist-fat-v3"),
+        "package job must keep dist-fat-v3 rust-cache key"
+    );
+    assert_clears_packages_after_upload("package", package_job);
+
     for expected in [
-        "studio:",
         "cargo xtask dist --studio",
-        "shared-key: dist-fat-v3",
-        "key: studio",
-        "rm -rf target/packages",
+        "shared-key: studio-dist-fat-v3",
+        "workspaces: \". -> target/studio\"",
+        "! compgen -G \"kjk-v*\"",
+        "*-macos-aarch64|*-windows-x86_64|*-linux-x86_64",
+        "docs/skills/kjk-mod-tier1.md",
         "kjk Studio.app:kjk-studio",
         "Vjacheslav Trushkin",
         "Permission is hereby granted, free of charge",
-        "needs: [package, studio, sim]",
-        "packages/kjk-studio-",
     ] {
         assert!(
-            release_yml.contains(expected),
-            "release.yml missing expected Studio configuration: {expected}"
+            studio_job.contains(expected),
+            "studio job in release.yml missing expected configuration: {expected}"
         );
     }
+    assert!(
+        !studio_job.contains("shared-key: dist-fat-v3"),
+        "studio job must not reuse package's shared-key: dist-fat-v3"
+    );
+    assert_clears_packages_after_upload("studio", studio_job);
+
+    for expected in ["needs: [package, studio, sim]", "packages/kjk-studio-"] {
+        assert!(
+            release_job.contains(expected),
+            "release job in release.yml missing expected configuration: {expected}"
+        );
+    }
+
     for forbidden in ["KJK-SDK", "kjk-sdk", "--sdk"] {
         assert!(
             !release_yml.contains(forbidden),

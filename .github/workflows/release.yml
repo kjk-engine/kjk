@@ -250,10 +250,10 @@ jobs:
       - name: Toolchain
         run: rustup toolchain install
 
-      # Bevy's window crates, cpal, gilrs, and rfd link these.
+      # Bevy's window crates, cpal, and gilrs link these.
       - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev libgtk-3-dev
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev
 
       - uses: taiki-e/install-action@v2
         with:
@@ -286,13 +286,12 @@ jobs:
             Write-Host "Using lld-link: $lld"
           }
 
-      # Dependencies built in `target/studio`. `shared-key: dist-fat-v3`
-      # versions the cache when `[profile.dist]` changes (matching `package`),
-      # while `key: studio` keeps it isolated from the player build's cache.
+      # Dependencies built in `target/studio`. `shared-key: studio-dist-fat-v3`
+      # versions the cache when `[profile.dist]` changes while keeping Studio's
+      # `target/studio` cache isolated from `package`'s `dist-fat-v3` cache.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: dist-fat-v3
-          key: studio
+          shared-key: studio-dist-fat-v3
           workspaces: ". -> target/studio"
           save-if: ${{ github.ref_type != 'tag' }}
 
@@ -309,21 +308,23 @@ jobs:
         run: |
           cd target/packages
           ls -la
+          ! compgen -G "kjk-v*" >/dev/null || { echo "Studio package must never start with kjk-v"; exit 1; }
           stage=$(ls -d kjk-studio-*/ | head -n 1)
-          case "$stage" in
-            kjk-v*) echo "Studio package must never start with kjk-v"; exit 1 ;;
+          case "${stage%/}" in
+            *-macos-aarch64|*-windows-x86_64|*-linux-x86_64)
+              echo "Studio package must keep the version last: $stage"; exit 1 ;;
           esac
           for f in \
             README.txt LICENSE.txt NOTICE.txt \
             THIRD-PARTY-LICENSES.html THIRD-PARTY-LICENSES-studio.html \
             data/lights/fittings.toml data/lights/bake.toml \
             docs/modding-sdk/README.md docs/modding-sdk/studio/GUIDE.md docs/modding-sdk/studio/IMPORT.md \
-            skills/kjk-studio/SKILL.md; do
+            docs/skills/kjk-mod-tier1.md skills/kjk-studio/SKILL.md; do
             test -f "$stage$f" || { echo "missing $f"; exit 1; }
           done
           # Verify the embedded line-md icons' MIT notice is shipped in NOTICE.txt.
-          grep -q "Vjacheslav Trushkin" "$stage/NOTICE.txt" || { echo "missing line-md copyright in NOTICE.txt"; exit 1; }
-          grep -q "Permission is hereby granted, free of charge" "$stage/NOTICE.txt" || { echo "missing line-md MIT permission notice in NOTICE.txt"; exit 1; }
+          grep -q "Vjacheslav Trushkin" "${stage}NOTICE.txt" || { echo "missing line-md copyright in NOTICE.txt"; exit 1; }
+          grep -q "Permission is hereby granted, free of charge" "${stage}NOTICE.txt" || { echo "missing line-md MIT permission notice in NOTICE.txt"; exit 1; }
           # kjk Studio and its kjk, each started once.
           for pair in "kjk Studio.app:kjk-studio" "kjk.app:kjk"; do
             app="${stage}${pair%%:*}"

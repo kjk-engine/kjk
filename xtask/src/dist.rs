@@ -25,9 +25,9 @@
 //! same with or without it. It holds kjk Studio (`kjk-studio`, `crates/studio`,
 //! `docs/modding-sdk/studio/GUIDE.md`), a sibling `kjk` for Studio to start,
 //! the light rule data (`data/lights`), the Modding SDK documents
-//! (`docs/modding-sdk/`), the AI agent instruction files (`skills/`), a
-//! README, and the licence notices (including the MIT copyright and permission
-//! notice for the embedded `line-md` marker icons from
+//! (`docs/modding-sdk/`), the AI agent instruction files (`docs/skills/` and
+//! `skills/`), a README, and the licence notices (including the MIT copyright
+//! and permission notice for the embedded `line-md` marker icons from
 //! `crates/studio/icons/LICENSE.md`). That `kjk` is built as the player's is,
 //! with the four verbs Studio runs added (`editor_tools`: `detail-bake`,
 //! `collision audit`, `try-script` and `try-conversation`), so a release's
@@ -140,8 +140,8 @@ all of its files together:
   - data/lights/: the built-in light rules used by Studio and bakes.
   - docs/modding-sdk/: the Modding SDK guides and specifications. Start
     with docs/modding-sdk/README.md and docs/modding-sdk/studio/GUIDE.md.
-  - skills/: instruction files for AI agents that build mods or drive
-    kjk Studio.
+  - skills/ and docs/skills/: instruction files for AI agents that build
+    mods or drive kjk Studio.
 
 Starting
 --------
@@ -527,6 +527,8 @@ const STUDIO: Program = Program {
 const LIGHT_DATA: &str = "data/lights";
 /// The Modding SDK documents staged inside the kjk Studio package.
 const SDK_DOCS: &str = "docs/modding-sdk";
+/// The tier skill documents staged inside the kjk Studio package.
+const DOCS_SKILLS: &str = "docs/skills";
 /// The AI agent instruction files staged inside the kjk Studio package.
 const AGENT_SKILLS: &str = "skills";
 /// Licence file for the `line-md` marker icons embedded in `kjk-studio`.
@@ -560,7 +562,8 @@ pub fn studio_notice(root: &Path) -> Result<String, String> {
         .map_err(|error| format!("{}: {error}", notice_path.display()))?;
     let icon_license_path = root.join(STUDIO_ICON_LICENSE);
     let icon_license = std::fs::read_to_string(&icon_license_path)
-        .map_err(|error| format!("{}: {error}", icon_license_path.display()))?;
+        .map_err(|error| format!("{}: {error}", icon_license_path.display()))?
+        .replace("\r\n", "\n");
     let mit_block = icon_license
         .split_once("\n---\n")
         .map(|(_, rest)| rest.trim())
@@ -574,7 +577,9 @@ pub fn studio_notice(root: &Path) -> Result<String, String> {
                 icon_license_path.display()
             )
         })?;
-    if !notice.contains("Permission is hereby granted, free of charge") {
+    if !(notice.contains("Vjacheslav Trushkin")
+        && notice.contains("Permission is hereby granted, free of charge"))
+    {
         if !notice.ends_with('\n') {
             notice.push('\n');
         }
@@ -593,11 +598,12 @@ pub fn studio_notice(root: &Path) -> Result<String, String> {
 }
 
 /// Stages all non-binary contents of the kjk Studio package into `stage`:
-/// `data/lights`, `docs/modding-sdk`, `skills`, `README.txt`, `LICENSE.txt`,
-/// and `NOTICE.txt` (including the `line-md` MIT notice).
+/// `data/lights`, `docs/modding-sdk`, `docs/skills`, `skills`, `README.txt`,
+/// `LICENSE.txt`, and `NOTICE.txt` (including the `line-md` MIT notice).
 pub fn stage_studio_extras(root: &Path, stage: &Path) -> Result<(), String> {
     copy_folder(&root.join(LIGHT_DATA), &stage.join(LIGHT_DATA))?;
     copy_folder(&root.join(SDK_DOCS), &stage.join(SDK_DOCS))?;
+    copy_folder(&root.join(DOCS_SKILLS), &stage.join(DOCS_SKILLS))?;
     copy_folder(&root.join(AGENT_SKILLS), &stage.join(AGENT_SKILLS))?;
     write(&stage.join("README.txt"), &studio_readme())?;
     copy(&root.join("LICENSE"), &stage.join("LICENSE.txt"))?;
