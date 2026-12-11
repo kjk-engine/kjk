@@ -13,8 +13,10 @@
 # owner's call; the player's readme says how to open the app).
 #
 # kjk Studio has a package of its own for each OS (`kjk-studio-…`, the
-# `studio` job), which goes on the same draft. The player's package does not
-# hold it.
+# `studio` job). While Studio is kept unreleased on `main`, the `studio` job
+# runs only on manual `workflow_dispatch` runs with `studio: true`, so `v*`
+# player releases build and draft only `kjk-v*`. The player's package never
+# holds Studio.
 name: release
 
 on:
@@ -34,6 +36,10 @@ on:
     inputs:
       prerelease:
         description: Also draft a pre-release of this branch
+        type: boolean
+        default: false
+      studio:
+        description: Also build kjk Studio packages
         type: boolean
         default: false
 
@@ -228,6 +234,10 @@ jobs:
   # unchanged and neither build waits for the other.
   studio:
     name: Studio package (${{ matrix.name }})
+    # Kept off tagged `v*` player releases and `main` cache builds until ready
+    # to ship kjk Studio. Build Studio packages on demand via workflow_dispatch
+    # with `studio: true`; remove this `if:` when shipping Studio in releases.
+    if: github.event_name == 'workflow_dispatch' && inputs.studio
     runs-on: ${{ matrix.runner }}
     # The attestation's signing identity and its store.
     permissions:
@@ -482,6 +492,7 @@ jobs:
       - name: draft
         env:
           GH_TOKEN: ${{ github.token }}
+          STUDIO_RESULT: ${{ needs.studio.result }}
         run: |
           built="" missing="" no_studio=""
           for pair in "macos-aarch64:macOS (Apple silicon)" "windows-x86_64:Windows (x86-64)" "linux-x86_64:Linux (x86-64)"; do
@@ -494,7 +505,7 @@ jobs:
               missing+="${missing:+, }$label"
               echo "::warning::no $label package: it is not on the draft"
             fi
-            if ! compgen -G "packages/kjk-studio-${pair%%:*}-*" >/dev/null; then
+            if [ "$STUDIO_RESULT" != "skipped" ] && ! compgen -G "packages/kjk-studio-${pair%%:*}-*" >/dev/null; then
               no_studio+="${no_studio:+, }$label"
               echo "::warning::no $label Studio package: it is not on the draft"
             fi
@@ -519,8 +530,10 @@ jobs:
           fi
           notes="${intro}Unsigned builds for $built. Read README.txt in the package first; SHA256SUMS lists each file's checksum; \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\` proves a package was built by this repository's release workflow."
           [ -z "$missing" ] || notes+=" The $missing build is not here yet."
-          notes+=" The kjk-studio packages hold kjk Studio, which is apart from the game: unpack one into a folder of its own and read its README.txt."
-          [ -z "$no_studio" ] || notes+=" The $no_studio Studio package is not here yet."
+          if [ "$STUDIO_RESULT" != "skipped" ]; then
+            notes+=" The kjk-studio packages hold kjk Studio, which is apart from the game: unpack one into a folder of its own and read its README.txt."
+            [ -z "$no_studio" ] || notes+=" The $no_studio Studio package is not here yet."
+          fi
           gh release create "$tag" packages/* \
             --repo "$GITHUB_REPOSITORY" --draft "${how[@]}" \
             --title "$title" --notes "$notes"

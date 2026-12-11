@@ -232,15 +232,18 @@ no Release. Each package is built on its own runner: macOS on Apple
 silicon, Windows and Linux on x86-64 (Ubuntu 22.04's glibc).
 
 The kjk Studio package ("The kjk Studio package" above) is built in a
-`studio` job of its own on each OS, beside the player's package, sharing
-the `dist-fat-v3` rust cache and clearing `target/packages` after
-uploading so packages are not archived into the rust cache. The workflow
-checks that it holds its readme, its licence texts (including the
-`line-md` MIT notice), `data/lights`, SDK docs and skills, that
-`kjk-studio` and its sibling `kjk` start with `--help`, and that this
-`kjk` exposes `detail-bake`, `collision audit`, `try-script`, and
-`try-conversation`. The draft takes each package that built and names any
-OS whose Studio package is missing.
+`studio` job of its own on each OS, beside the player's package, using its
+own `studio-dist-fat-v3` rust cache (`target/studio`) and clearing
+`target/packages` after uploading so packages are not archived into the rust
+cache. Until kjk Studio is ready to ship with tagged player releases, the
+`studio` job is gated behind `workflow_dispatch` with `studio: true`, so
+`v*` tags build and draft only `kjk-v*` and omit Studio from `SHA256SUMS`
+and the release notes. When the `studio` job runs, the workflow checks that
+it holds its readme, its licence texts (including the `line-md` MIT notice),
+`data/lights`, SDK docs and skills, that `kjk-studio` and its sibling `kjk`
+start with `--help`, and that this `kjk` exposes `detail-bake`, `collision
+audit`, `try-script`, and `try-conversation`. Removing the `if:` on the
+`studio` job enables Studio packages on tagged `v*` releases.
 
 The sim determinism test runs on each OS in a job of its own, beside the
 package's build. The draft leaves out the packages of an OS whose test did

@@ -196,6 +196,7 @@ fn release_and_nexus_workflows_enforce_studio_packaging_invariants() {
     assert_clears_packages_after_upload("package", package_job);
 
     for expected in [
+        "if: github.event_name == 'workflow_dispatch' && inputs.studio",
         "cargo xtask dist --studio",
         "shared-key: studio-dist-fat-v3",
         "workspaces: \". -> target/studio\"",
@@ -217,7 +218,12 @@ fn release_and_nexus_workflows_enforce_studio_packaging_invariants() {
     );
     assert_clears_packages_after_upload("studio", studio_job);
 
-    for expected in ["needs: [package, studio, sim]", "packages/kjk-studio-"] {
+    for expected in [
+        "needs: [package, studio, sim]",
+        "STUDIO_RESULT: ${{ needs.studio.result }}",
+        "if [ \"$STUDIO_RESULT\" != \"skipped\" ]",
+        "packages/kjk-studio-",
+    ] {
         assert!(
             release_job.contains(expected),
             "release job in release.yml missing expected configuration: {expected}"
