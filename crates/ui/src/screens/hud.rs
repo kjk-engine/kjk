@@ -1988,8 +1988,9 @@ fn target_state(
         _ => {
             // In the Classic mode a hostile always has three columns. An
             // empty one has no icon, and its frame is drawn at half opacity,
-            // as K1 draws it. The Classic mode draws the columns with K1's
-            // own frames in K1.
+            // as K1 draws it. Keep the HUD skin's recoloured palette so the
+            // target capsules match the rest of K1's HUD instead of clashing
+            // in raw un-recoloured royal blue.
             let action = |n: usize| target.actions.get(n).filter(|_| !target.busy);
             if let Some(n) = slot("BTN_TARGET") {
                 match action(n) {
@@ -1997,7 +1998,6 @@ fn target_state(
                         selected: chosen(n),
                         look: Look {
                             faded: action.icon.is_empty(),
-                            own_art: classic,
                             ..Look::default()
                         },
                         ..ControlState::default()

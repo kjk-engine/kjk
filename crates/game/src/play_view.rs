@@ -2240,19 +2240,24 @@ fn view_keys(
     mut settings: Option<ResMut<crate::settings::Settings>>,
     mut view: ResMut<View>,
     lock: Option<Res<crate::lock_on::LockOn>>,
+    modes: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
 ) {
     if let Some(tune) = tune.as_deref().filter(|_| view.tuned) {
         view.tune = *tune;
     }
+    let kotor_rig = modes
+        .as_deref()
+        .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_RIG));
     let zoom = orbit.map_or(0.0, |mut orbit| {
         orbit.free = view.following;
         // The character stands while the camera turns around it only with
         // its weapons put away, the player's options standing and Always
         // Face Forward off: the melee and guns cameras always face forward.
-        // Locked on, the character always faces forward too, whatever Always
-        // Face Forward says (`lock_on`).
+        // Locked on, or under a Classic KOTOR camera rig, the character never
+        // enters JA free-orbit stand/run mode.
         let face_forward = view.tune.face_forward || crate::lock_on::on(lock.as_deref());
-        orbit.may_stand = view.following && view.tuned && view.holstered && !face_forward;
+        orbit.may_stand =
+            !kotor_rig && view.following && view.tuned && view.holstered && !face_forward;
         settle_orbit(&mut orbit, view.free_orbit);
         view.orbit = [orbit.yaw, orbit.pitch];
         view.locked = crate::lock_on::on(lock.as_deref());

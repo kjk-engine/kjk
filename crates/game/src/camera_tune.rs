@@ -582,6 +582,7 @@ pub(crate) struct CameraInput<'w, 's> {
     cursors: Query<'w, 's, &'static bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     autopilot: Option<Res<'w, crate::target_view::Autopilot>>,
     lock: Option<Res<'w, crate::lock_on::LockOn>>,
+    modes: Option<Res<'w, crate::combat_modes::ActiveModeCapabilities>>,
 }
 
 /// Whether the player moves the character this frame: a movement key held,
@@ -628,6 +629,23 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         orbit.running = false;
         orbit.yaw += (to[0] - orbit.yaw).clamp(-most, most);
         orbit.pitch += (to[1].clamp(-ORBIT_PITCH, ORBIT_PITCH) - orbit.pitch).clamp(-most, most);
+        return;
+    }
+    // While a Classic KOTOR camera rig owns the view (`ModeCaps::KOTOR_RIG`),
+    // disable JA free-orbit and Always-Face-Forward-off `orbit.running` so
+    // `S` (`Action::Backward`) reaches `ground_nav` untouched instead of being
+    // rewritten to `forward_only` + a 180° orbit handoff.
+    if input
+        .modes
+        .as_deref()
+        .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_RIG))
+    {
+        orbit.held = false;
+        orbit.standing = false;
+        orbit.running = false;
+        orbit.loose = false;
+        orbit.yaw = 0.0;
+        orbit.pitch = 0.0;
         return;
     }
     let open = input.screens.as_ref().is_some_and(|open| open.0)

@@ -447,6 +447,118 @@ fn when_mode_active_condition() {
     assert_eq!(flag(MODE_ACTIVE_KEY), Some(BusValue::Bool(true)));
     assert_eq!(flag(&mode_active_key("Jedi")), Some(BusValue::Bool(true)));
     assert_eq!(flag(&mode_active_key("kotor")), Some(BusValue::Bool(false)));
+
+    // Patched existing vanilla controls (e.g. `BTN_ACTION0..3`, `LBL_ACTION0..3`,
+    // `BTN_TARGET0..2`) keep their base visibility and ignore inactive mod
+    // bindings/events when `when_mode_active` is false; `unhide = true` and
+    // mod-added controls still hide.
+    let mut base = layout(
+        r#"
+layout = "mipc28x6"
+frame = [800, 600]
+
+[[control]]
+tag = "BTN_ACTION0"
+kind = "button"
+left = 10
+top = 10
+width = 40
+height = 40
+
+[[control]]
+tag = "LBL_ACTION0"
+kind = "label"
+left = 10
+top = 10
+width = 40
+height = 40
+
+[[control]]
+tag = "LBL_QUEUE0"
+kind = "label"
+left = 60
+top = 10
+width = 40
+height = 40
+"#,
+    )
+    .expect("base layout");
+    let patch = r#"
+override = "mipc28x6"
+
+[[control]]
+tag = "BTN_ACTION0"
+on_press = "view:rtwp_action_slot:0"
+when_mode_active = "kotor"
+
+[[control]]
+tag = "LBL_ACTION0"
+bind_icon = "mod:kotor:slot0"
+when_mode_active = "kotor"
+
+[[control]]
+tag = "LBL_QUEUE0"
+unhide = true
+when_mode_active = "kotor"
+
+[[control]]
+tag = "LBL_MOD_ADDED"
+kind = "label"
+left = 120
+top = 10
+width = 40
+height = 40
+when_mode_active = "kotor"
+"#;
+    let tokens = UiTokens::embedded().as_layout_tokens();
+    let file = layout_files::parse("test.toml", patch, &tokens).expect("parse override");
+    let mut no_parts = |_name: &str| Err::<Gui, String>("no parts".into());
+    layout_files::apply_override(
+        &mut base,
+        "mipc28x6",
+        "test.toml",
+        &file,
+        &tokens,
+        &mut no_parts,
+    )
+    .expect("apply override");
+    let mut off_vm = vm_with_modes(&["kotor"], &[]);
+    off_vm
+        .bus
+        .set_mod("kotor", "slot0", BusValue::Icon(Some("i_medpac".into())));
+
+    let mut btn_state = ControlState::default();
+    off_vm
+        .bus
+        .apply_bindings(base.find("BTN_ACTION0").unwrap(), &mut btn_state);
+    assert!(
+        !btn_state.hidden,
+        "shared vanilla action bar button stays visible when mode is off"
+    );
+    let mut lbl_state = ControlState::default();
+    off_vm
+        .bus
+        .apply_bindings(base.find("LBL_ACTION0").unwrap(), &mut lbl_state);
+    assert!(
+        !lbl_state.hidden && lbl_state.fill.is_none(),
+        "shared vanilla action bar icon stays visible without inactive mod bind_icon"
+    );
+    let mut queue_state = ControlState::default();
+    off_vm
+        .bus
+        .apply_bindings(base.find("LBL_QUEUE0").unwrap(), &mut queue_state);
+    assert!(
+        queue_state.hidden,
+        "unhidden classic-only control hides when mode is off"
+    );
+    let mut added_state = ControlState::default();
+    off_vm
+        .bus
+        .apply_bindings(base.find("LBL_MOD_ADDED").unwrap(), &mut added_state);
+    assert!(
+        added_state.hidden,
+        "mod-added control hides when mode is off"
+    );
 }
 
 /// A world pick hits the nearest object a view mod may see, or the ground.

@@ -843,14 +843,17 @@ fn send_mode_switches(
         // While nothing is written, the setting still names `choice`, which
         // `applied` already holds, so the unchanged setting sends nothing.
         if let Some((next, settings)) = switch_writes(vm, &sent, &ids) {
-            // The setting now names what the key did, so the change of
-            // setting sends nothing more.
+            // Mirror the setting change into `ui.vm.settings` immediately as
+            // well as emitting `Intent::Setting` so the very next frame's
+            // `combat_choice` sees `next` even before `UiIntents` is drained;
+            // otherwise frame N+1 would see the stale setting and immediately
+            // send the inverse `SetModMode`.
             *applied = Some(next.value().to_string());
-            if let Some(intents) = intents.as_deref_mut() {
-                (intents.0).extend(
-                    (settings.into_iter())
-                        .map(|(key, value)| ui::intent::Intent::Setting(key, value)),
-                );
+            for (key, value) in settings {
+                ui.vm.settings.insert(key.clone(), value.clone());
+                if let Some(intents) = intents.as_deref_mut() {
+                    intents.0.push(ui::intent::Intent::Setting(key, value));
+                }
             }
         }
     }
@@ -1003,6 +1006,7 @@ fn classic_controls(
         return;
     }
     actions.set_held(crate::settings::Action::Forward, out.forward);
+    actions.set_held(crate::settings::Action::Backward, out.backward);
     actions.set_held(crate::settings::Action::Left, out.strafe_left);
     actions.set_held(crate::settings::Action::Right, out.strafe_right);
 
@@ -1680,6 +1684,49 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                 format!(
                     "first={first_sent:?} after_mode_change={after_mode_change:?} \
                      after_reload={after_reload:?}"
+                ),
+            )
+        },
+    ));
+
+    // 2b. Pressing F7 mirrors the chosen mode into `ui.vm.settings`
+    // immediately so the very next frame (before `UiIntents` is drained)
+    // does not see the stale setting and immediately revert the toggle.
+    checks.push((
+        "F7 updates vm.settings immediately without next-frame revert",
+        {
+            let mut app = make_app(make_snapshot(vec![], 0), Seat(0), "advanced");
+            app.update();
+            app.world_mut().resource_mut::<Outgoing>().0.clear();
+            app.world_mut()
+                .resource_mut::<crate::pad::Actions>()
+                .set_pressed(crate::settings::Action::SwitchCombatMode);
+            app.update();
+            let press_sent = std::mem::take(&mut app.world_mut().resource_mut::<Outgoing>().0);
+            let vm_mode = app
+                .world()
+                .resource::<Ui>()
+                .vm
+                .settings
+                .get(ui::screens::combat_options::COMBAT_MODE_KEY)
+                .cloned();
+            // Frame N+1 with `UiIntents` still undrained and snapshot not yet updated:
+            app.world_mut()
+                .resource_mut::<crate::pad::Actions>()
+                .clear_pressed(crate::settings::Action::SwitchCombatMode);
+            app.update();
+            let next_frame_sent = std::mem::take(&mut app.world_mut().resource_mut::<Outgoing>().0);
+            let want_on = vec![sim::action::Action::SetModMode {
+                mod_index: 0,
+                active: true,
+            }];
+            sim::probe::check(
+                press_sent == want_on
+                    && vm_mode.as_deref() == Some(TEST_MOD)
+                    && next_frame_sent.is_empty(),
+                format!(
+                    "press_sent={press_sent:?} vm_mode={vm_mode:?} \
+                     next_frame_sent={next_frame_sent:?}"
                 ),
             )
         },

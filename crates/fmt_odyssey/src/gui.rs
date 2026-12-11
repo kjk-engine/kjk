@@ -214,6 +214,11 @@ pub struct Own {
     pub on_wheel_down: Option<String>,
     /// The control shows even though the HUD hides it by default.
     pub unhide: bool,
+    /// True when a layout overlay modified an existing control already in the
+    /// base `.gui` (rather than adding a new control). When `when_mode_active`
+    /// is false on such a control (without `unhide`), only the overlay's mod
+    /// bindings and events are inactive — the base control stays visible.
+    pub patched_existing: bool,
     /// The control shows only while a switchable combat mode is active.
     /// An empty name means any mode. A mod id means only that mod's mode.
     pub when_mode_active: Option<String>,

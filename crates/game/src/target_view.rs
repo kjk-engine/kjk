@@ -962,12 +962,13 @@ pub(crate) fn project(
         Query<&GlobalTransform>,
     ),
     mut ui: ResMut<Ui>,
-    (mut facts, dump_due, presented, own, lock): (
+    (mut facts, dump_due, presented, own, lock, modes): (
         ResMut<DumpFacts>,
         Res<DumpDue>,
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
         Option<Res<crate::lock_on::LockOn>>,
+        Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     ),
     (mut last, mut arrow_state, actions, mut swap_seen, real, mut fade): (
         Local<Option<ui::vm::TargetPoint>>,
@@ -997,8 +998,13 @@ pub(crate) fn project(
         .zip(own.as_deref())
         .and_then(|(presented, own)| presented.0.current().body(own.0)?.player)
         .map(|me| Vec3::from_array(sim::combat::mind::crosshair(&me)) * collision::UNIT);
-    // The Reticle options "Reticle on enemies" and
-    // "Interaction reticle on non-enemies".
+    // A Classic KOTOR HUD mode draws KOTOR's own target ring, hover brackets,
+    // and off-screen edge arrow through its view mod (`LBL_RTWP_TARGET_RETICLE`
+    // / `LBL_RTWP_RETICLE`), so suppress the engine's interaction reticle,
+    // arrow, and target outline glow to avoid duplicate reticles.
+    let kotor_hud = modes
+        .as_deref()
+        .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_HUD));
     let on_foes = ui::draw::kjk_option(&ui.vm.settings, ui::draw::ENEMY_RETICLE);
     let on_others = ui::draw::interact_reticle(&ui.vm.settings);
     // The Reticle option "Vanilla Reticle Appearance With Non-enemies".
@@ -1037,8 +1043,11 @@ pub(crate) fn project(
     let game = |at: Vec3| (crate::scene::game_to_bevy().inverse() * at).to_array();
     // The reticle marks what may be used or talked to, while
     // "Interaction reticle on non-enemies" is on (it is unless set off).
-    // A foe has one only while "Reticle on enemies" is on.
-    let shown = if target.hostile {
+    // A foe has one only while "Reticle on enemies" is on. Suppressed while
+    // a Classic KOTOR HUD mode renders its own reticles.
+    let shown = if kotor_hud {
+        false
+    } else if target.hostile {
         on_foes || lock_point.is_some()
     } else {
         on_others

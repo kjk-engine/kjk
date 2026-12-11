@@ -643,6 +643,12 @@ impl UiDataBus {
 
     /// Applies any declarative `bind_*` fields from `control.own` onto `state`.
     pub fn apply_bindings(&self, control: &Control, state: &mut ControlState) {
+        if !self.mode_condition(control) {
+            if !control.own.patched_existing || control.own.unhide {
+                state.hidden = true;
+            }
+            return;
+        }
         let own = &control.own;
         if let Some(key) = own.bind_visible.as_deref() {
             let (negated, lookup) = match key.strip_prefix('!') {
@@ -700,9 +706,6 @@ impl UiDataBus {
             && let Some((_, visible)) = self.get(key).and_then(BusValue::as_pos)
             && !visible
         {
-            state.hidden = true;
-        }
-        if !self.mode_condition(control) {
             state.hidden = true;
         }
     }

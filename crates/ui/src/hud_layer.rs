@@ -310,6 +310,7 @@ fn hit_test_controls(
             continue;
         }
         if kind == crate::bus::UiEventKind::Click
+            && bus.mode_condition(control)
             && let Some(action) = crate::components::hit_test(control, bus, local)
             && let Some(parsed) = crate::bus::parse_ui_action(&action)
         {
@@ -321,6 +322,7 @@ fn hit_test_controls(
             && (left..=left + width).contains(&local[0])
             && (top..=top + height).contains(&local[1]);
         if inside
+            && bus.mode_condition(control)
             && let Some(spec) = kind.spec(&control.own)
             && let Some(parsed) = crate::bus::parse_ui_action(spec)
         {

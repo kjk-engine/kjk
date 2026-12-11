@@ -618,7 +618,10 @@ fn the_target_block_shows_kotors_columns() {
         (0..3).all(|n| !frame(n, false).look.dimmed),
         "no grey frame"
     );
-    assert!((0..3).all(|n| frame(n, false).look.own_art), "K1's frames");
+    assert!(
+        (0..3).all(|n| !frame(n, false).look.own_art),
+        "target columns share the HUD skin palette"
+    );
     assert!(icon(1).hidden, "the empty column has no icon");
     assert_eq!(icon(2).fill.as_deref(), Some("i_fraggren"));
     assert_eq!(

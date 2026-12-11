@@ -1748,6 +1748,7 @@ impl Context<'_, '_> {
 fn apply_controls(gui: &mut Gui, specs: &[Spec], context: &mut Context) -> Result<(), String> {
     let words = |own: &str| crate::strings::bytes(own);
     let mut links: Vec<(String, [Option<Option<String>>; 4])> = Vec::new();
+    let mut added_tags = std::collections::BTreeSet::new();
     let file = context.file;
     for spec in specs {
         let why = |what: String| format!("{file}: control {}: {what}", spec.tag);
@@ -1770,8 +1771,12 @@ fn apply_controls(gui: &mut Gui, specs: &[Spec], context: &mut Context) -> Resul
                 ));
             }
             let control = find_mut(&mut gui.controls, &spec.tag).expect("it was found");
+            if !added_tags.contains(&spec.tag) {
+                control.own.patched_existing = true;
+            }
             change(control, spec, &words);
         } else {
+            added_tags.insert(spec.tag.clone());
             if spec.kind.is_none() && spec.part.is_none() {
                 return Err(why(format!(
                     "no such control, and a new one needs a `kind` or a `part`; the controls are {}",
