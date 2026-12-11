@@ -3346,13 +3346,8 @@ fn studio_override_scripts_and_explicit_own_lights() {
     std::fs::write(&script_path, "void main() {}\n").expect("write override script");
     let debug_dir = editor.project.folder.join(".kjk-studio").join("debug");
     let catalog = sample_catalog();
-    let compiled = studio_core::scripts::compile_all(
-        &override_dir,
-        &debug_dir,
-        None,
-        &|_| None,
-        &catalog,
-    );
+    let compiled =
+        studio_core::scripts::compile_all(&override_dir, &debug_dir, None, &|_| None, &catalog);
     assert_eq!(compiled.len(), 1);
     assert!(
         compiled[0].outcome.is_ok(),
@@ -3777,7 +3772,10 @@ fn studio_rig_cli_import_and_proving_ground_headless() {
         String::from_utf8_lossy(&picker_out.stdout),
         String::from_utf8_lossy(&picker_out.stderr),
     );
-    let picker_mod = picker_home.join("studio").join("projects").join("picker-demo");
+    let picker_mod = picker_home
+        .join("studio")
+        .join("projects")
+        .join("picker-demo");
     assert!(
         picker_mod.join("mod.toml").is_file(),
         "expected no-arg picker to create {}",

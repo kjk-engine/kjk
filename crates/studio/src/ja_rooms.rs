@@ -894,8 +894,7 @@ fn window(
         ));
     }
     let pointer_now = ctx.pointer_hover_pos();
-    let over_view_now =
-        crate::ui::pointer_over_3d_viewport(&ctx, rooms.viewport, pointer_now);
+    let over_view_now = crate::ui::pointer_over_3d_viewport(&ctx, rooms.viewport, pointer_now);
     let right_down = buttons
         .as_ref()
         .is_some_and(|buttons| buttons.pressed(MouseButton::Right));

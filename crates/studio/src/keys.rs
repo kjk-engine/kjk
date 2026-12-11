@@ -531,9 +531,10 @@ impl Chord {
             }
             // Allow headless/test input via Bevy KeyCode when no egui Key event arrived.
             let any_egui_key = ctx.input(|input| {
-                input.events.iter().any(|event| {
-                    matches!(event, egui::Event::Key { pressed: true, .. })
-                })
+                input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
             });
             if any_egui_key {
                 return false;
@@ -709,8 +710,7 @@ impl Keymap {
     pub(crate) fn say(&self, action: Action) -> String {
         self.of(action)
             .first()
-            .map(|chord| chord.shown())
-            .unwrap_or_default()
+            .map_or_else(String::new, |chord| chord.shown())
     }
 
     /// Gives `action` the keys `chords`, none to leave it without keys.

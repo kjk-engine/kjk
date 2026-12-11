@@ -112,6 +112,10 @@ pub(crate) type ObjectRows = std::sync::Arc<Vec<(Kind, Vec<(usize, String)>)>>;
 /// The asset picker's items: each asset with the name its tile shows.
 pub(crate) type AssetItems = std::sync::Arc<Vec<(Asset, String)>>;
 
+/// Cached sorted 3D viewport labels keyed on `(changes, selected, hidden, quantized eye)`.
+pub(crate) type LabelsCacheKey = (u64, Option<Target>, Vec<studio_core::Kind>, [i32; 3]);
+pub(crate) type LabelsCache = (LabelsCacheKey, Vec<(String, Vec3, bool)>);
+
 /// The window's own state, apart from the project's.
 #[derive(Resource)]
 pub struct UiState {
@@ -228,10 +232,7 @@ pub struct UiState {
     /// Cached project validation problems keyed by `state.editor.changes()` (finding 60).
     pub(crate) problems_cache: Option<(u64, Vec<studio_core::Problem>)>,
     /// Cached sorted 3D viewport labels keyed by `(changes, selected, hidden, quantized eye)` (finding 60).
-    pub(crate) labels_cache: Option<(
-        (u64, Option<Target>, Vec<studio_core::Kind>, [i32; 3]),
-        Vec<(String, Vec3, bool)>,
-    )>,
+    pub(crate) labels_cache: Option<LabelsCache>,
     /// Active Studio workspace tab (`Scene`, `Scripts`, or `Agent`).
     pub(crate) workspace: crate::workspace::WorkspaceId,
     /// Whether the collapsible Problems drawer is open.
@@ -1224,10 +1225,9 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                         undo_key
                     })
                     .clicked()
+                    && let Err(why) = state::undo(state)
                 {
-                    if let Err(why) = state::undo(state) {
-                        state.say(why);
-                    }
+                    state.say(why);
                 }
                 if ui
                     .add_enabled(state.editor.redo_depth() > 0, egui::Button::new("Redo"))
@@ -1237,10 +1237,9 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                         redo_key
                     })
                     .clicked()
+                    && let Err(why) = state::redo(state)
                 {
-                    if let Err(why) = state::redo(state) {
-                        state.say(why);
-                    }
+                    state.say(why);
                 }
                 if let Some(job) = &state.bake_job {
                     ui.separator();

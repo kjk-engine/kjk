@@ -113,10 +113,10 @@ pub fn output(mut command: Command) -> std::io::Result<Output> {
 /// `RUNNING` lock, and latches `stopped` so concurrent threads cannot spawn
 /// new children until `reset_stopped()` is called (finding 49).
 pub fn stop_all() {
-    let children: Vec<_> = {
+    let children = {
         let mut running = lock(&RUNNING);
         running.stopped = true;
-        running.children.drain(..).collect()
+        std::mem::take(&mut running.children)
     };
     for child in children {
         let mut guard = lock(&child);

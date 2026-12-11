@@ -319,11 +319,7 @@ pub(crate) fn script_tools(ui: &mut egui::Ui, state: &mut EditorState, name: &st
         } else {
             format!("Save modified scripts to the project's override/ folder ({save_key}).")
         };
-        if ui
-            .button("Save")
-            .on_hover_text(save_hint)
-            .clicked()
-        {
+        if ui.button("Save").on_hover_text(save_hint).clicked() {
             ask = Some("script write".to_string());
         }
         if ui

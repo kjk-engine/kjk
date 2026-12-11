@@ -678,11 +678,7 @@ pub(crate) fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
         } else {
             format!("Save and launch walk mode with current viewport lighting ({walk_key}).")
         };
-        if ui
-            .button(walk_label)
-            .on_hover_text(walk_hint)
-            .clicked()
-        {
+        if ui.button(walk_label).on_hover_text(walk_hint).clicked() {
             state.pending_commands.push("walk".into());
             ui.close();
         }

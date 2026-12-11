@@ -274,8 +274,7 @@ pub(crate) fn write_scripts(state: &EditorState, import: &Import) -> Result<usiz
     if import.scripts.is_empty() {
         return Ok(0);
     }
-    std::fs::create_dir_all(&folder)
-        .map_err(|error| format!("{}: {error}", folder.display()))?;
+    std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     let mut written = 0;
     for (name, bytes) in &import.scripts {
         let path = folder.join(format!("{name}.ncs"));

@@ -529,7 +529,9 @@ fn lower_mod_section(ui: &mut egui::Ui, state: &mut EditorState, matches: &dyn F
                     .show(ui, |ui| {
                         for prop in lower_props {
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(format!("prop: {}", prop.name)).weak());
+                                ui.label(
+                                    egui::RichText::new(format!("prop: {}", prop.name)).weak(),
+                                );
                                 if ui.small_button("Override").clicked() {
                                     edits.push(Edit::AddProp(prop.clone()));
                                 }
@@ -703,9 +705,8 @@ fn shipped_lighting_section(
             });
     }
     if override_all {
-        let mut edits = Vec::with_capacity(
-            state.shipped_lights.0.len() + state.shipped_lights.1.len() + 1,
-        );
+        let mut edits =
+            Vec::with_capacity(state.shipped_lights.0.len() + state.shipped_lights.1.len() + 1);
         edits.push(Edit::SetOwnLights(Some(true)));
         for light in &state.shipped_lights.0 {
             edits.push(Edit::AddLight(light.clone()));

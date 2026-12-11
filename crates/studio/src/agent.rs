@@ -372,174 +372,179 @@ impl Link {
                             }
                         }
                     }
-                ["level"] => match self.write_json("level.json", &state::facts_of(state)) {
-                    Ok(()) => "ok: level.json is written".to_string(),
-                    Err(why) => why,
-                },
-                // The walkable floor as places a thing can stand on, and a
-                // new map's rooms by their bounds.
-                ["floormap", rest @ ..] => {
-                    let cell = match rest {
-                        [] => Ok(2.0),
-                        [cell] => state::number(cell),
-                        _ => Err("floormap takes how far apart the places are, in metres".into()),
-                    };
-                    match cell.and_then(|cell| state::floor_map(state, cell)) {
-                        Ok(map) => {
-                            let places = map["places"].as_array().map_or(0, Vec::len);
-                            let rooms = map["rooms"].as_array().map_or(0, Vec::len);
-                            match self.write_json("floor.json", &map) {
-                                Ok(()) => format!(
-                                    "ok: {places} places of the floor and {rooms} rooms listed in floor.json"
-                                ),
-                                Err(why) => why,
-                            }
-                        }
+                    ["level"] => match self.write_json("level.json", &state::facts_of(state)) {
+                        Ok(()) => "ok: level.json is written".to_string(),
                         Err(why) => why,
-                    }
-                }
-                // The details of a thing, named as `select` names it,
-                // without selecting it.
-                ["details", rest @ ..] if !rest.is_empty() => {
-                    let kept = state.editor.kept_selection();
-                    let mut select = vec!["select"];
-                    select.extend(rest.iter().copied());
-                    let found = state::command(state, &select, cameras)
-                        .and_then(|()| state.editor.selected.ok_or("nothing is named so".into()));
-                    let answer = match found {
-                        Ok(target) => {
-                            let facts = state::describe(state, target);
-                            match self.write_json("details.json", &facts) {
-                                Ok(()) => "ok: details.json is written".to_string(),
-                                Err(why) => why,
-                            }
-                        }
-                        Err(why) => why,
-                    };
-                    state.editor.set_selection(kept);
-                    answer
-                }
-                // A conversation of the project as its nodes, to read back
-                // what the commands built.
-                ["conversation", name, "show"] => {
-                    match (state.editor.project.conversations)
-                        .get(&name.to_ascii_lowercase())
-                        .map(conversation_json)
-                    {
-                        Some(shown) => match self.write_json("conversation.json", &shown) {
-                            Ok(()) => "ok: conversation.json is written".to_string(),
-                            Err(why) => why,
-                        },
-                        None => format!("the project has no conversation {name}"),
-                    }
-                }
-                // A picture of the view alone, with no panel over it.
-                ["shot", "view"] => {
-                    let path = self.folder.join("view.png");
-                    let _ = std::fs::remove_file(&path);
-                    state.pending_bare = Some((path, crate::ui::BARE_AFTER + 3));
-                    "ok: view.png is written, without the panels, in a few frames".to_string()
-                }
-                // A picture of the window as the person sees it.
-                ["shot"] => {
-                    let path = self.folder.join("view.png");
-                    // The old picture goes first, so the file is there
-                    // again only once the new one is written.
-                    let _ = std::fs::remove_file(&path);
-                    state.pending_shot = Some(path);
-                    "ok: view.png is written once the next frame is drawn".to_string()
-                }
-                ["ground", x, y] => match (state::number(x), state::number(y)) {
-                    (Ok(x), Ok(y)) => match state::surfaces_at(state, x, y) {
-                        Some(found) if found.is_empty() => {
-                            format!("nothing of the level is at {x} {y}")
-                        }
-                        Some(found) => {
-                            let heights: Vec<String> =
-                                found.iter().map(|z| format!("{z:.2}")).collect();
-                            format!("ok: {}", heights.join(" "))
-                        }
-                        None => "the level's collision does not build".to_string(),
                     },
-                    _ => "ground takes a place of the level in metres: X Y".to_string(),
-                },
-                ["ground", ..] => "ground takes a place of the level in metres: X Y".to_string(),
-                // The floor that can be walked on there, without the
-                // furniture, walls and roofs `ground` also finds.
-                ["floor", x, y] => match (state::number(x), state::number(y)) {
-                    (Ok(x), Ok(y)) => {
-                        let found = state::walkable_at(state, x, y, None);
-                        if found.is_empty() {
-                            format!("no walkable floor is at {x} {y}")
-                        } else {
-                            let heights: Vec<String> =
-                                found.iter().map(|z| format!("{z:.2}")).collect();
-                            format!("ok: {}", heights.join(" "))
+                    // The walkable floor as places a thing can stand on, and a
+                    // new map's rooms by their bounds.
+                    ["floormap", rest @ ..] => {
+                        let cell = match rest {
+                            [] => Ok(2.0),
+                            [cell] => state::number(cell),
+                            _ => {
+                                Err("floormap takes how far apart the places are, in metres".into())
+                            }
+                        };
+                        match cell.and_then(|cell| state::floor_map(state, cell)) {
+                            Ok(map) => {
+                                let places = map["places"].as_array().map_or(0, Vec::len);
+                                let rooms = map["rooms"].as_array().map_or(0, Vec::len);
+                                match self.write_json("floor.json", &map) {
+                                    Ok(()) => format!(
+                                        "ok: {places} places of the floor and {rooms} rooms listed in floor.json"
+                                    ),
+                                    Err(why) => why,
+                                }
+                            }
+                            Err(why) => why,
                         }
                     }
-                    _ => "floor takes a place of the level in metres: X Y".to_string(),
-                },
-                ["floor", ..] => "floor takes a place of the level in metres: X Y".to_string(),
-                ["list"] => match self.write_objects(state) {
-                    Ok(count) => format!("ok: {count} things listed in objects.json"),
-                    Err(why) => why,
-                },
-                ["frame"] => {
-                    let placed =
-                        (state.editor.selected).and_then(|target| state.editor.placement(target));
-                    if placed.is_some() {
-                        crate::ui::frame_selection(state, camera_request, cameras);
-                        "ok".to_string()
-                    } else {
-                        "nothing is selected".to_string()
-                    }
-                }
-                // A click of the view, as `--cmds` takes it: picked once
-                // this frame's panels are done.
-                ["pick", x, y] => match (state::number(x), state::number(y)) {
-                    (Ok(x), Ok(y)) => {
-                        state.pending_pick = Some(Vec2::new(x, y));
-                        state.pending_pick_adds = false;
-                        "ok".to_string()
-                    }
-                    _ => "pick takes a point of the view in pixels: X Y".to_string(),
-                },
-                // The window's own state, set at once, so the answer says
-                // whether the words were the window's. Refused words stop
-                // their batch as a refused edit does.
-                ["ui", rest @ ..] if !rest.is_empty() => {
-                    match crate::ui::ui_command(state, ui, rest) {
-                        Ok(()) => {
-                            if rest == ["link", "off"] {
-                                self.off = true;
+                    // The details of a thing, named as `select` names it,
+                    // without selecting it.
+                    ["details", rest @ ..] if !rest.is_empty() => {
+                        let kept = state.editor.kept_selection();
+                        let mut select = vec!["select"];
+                        select.extend(rest.iter().copied());
+                        let found = state::command(state, &select, cameras).and_then(|()| {
+                            state.editor.selected.ok_or("nothing is named so".into())
+                        });
+                        let answer = match found {
+                            Ok(target) => {
+                                let facts = state::describe(state, target);
+                                match self.write_json("details.json", &facts) {
+                                    Ok(()) => "ok: details.json is written".to_string(),
+                                    Err(why) => why,
+                                }
                             }
+                            Err(why) => why,
+                        };
+                        state.editor.set_selection(kept);
+                        answer
+                    }
+                    // A conversation of the project as its nodes, to read back
+                    // what the commands built.
+                    ["conversation", name, "show"] => {
+                        match (state.editor.project.conversations)
+                            .get(&name.to_ascii_lowercase())
+                            .map(conversation_json)
+                        {
+                            Some(shown) => match self.write_json("conversation.json", &shown) {
+                                Ok(()) => "ok: conversation.json is written".to_string(),
+                                Err(why) => why,
+                            },
+                            None => format!("the project has no conversation {name}"),
+                        }
+                    }
+                    // A picture of the view alone, with no panel over it.
+                    ["shot", "view"] => {
+                        let path = self.folder.join("view.png");
+                        let _ = std::fs::remove_file(&path);
+                        state.pending_bare = Some((path, crate::ui::BARE_AFTER + 3));
+                        "ok: view.png is written, without the panels, in a few frames".to_string()
+                    }
+                    // A picture of the window as the person sees it.
+                    ["shot"] => {
+                        let path = self.folder.join("view.png");
+                        // The old picture goes first, so the file is there
+                        // again only once the new one is written.
+                        let _ = std::fs::remove_file(&path);
+                        state.pending_shot = Some(path);
+                        "ok: view.png is written once the next frame is drawn".to_string()
+                    }
+                    ["ground", x, y] => match (state::number(x), state::number(y)) {
+                        (Ok(x), Ok(y)) => match state::surfaces_at(state, x, y) {
+                            Some(found) if found.is_empty() => {
+                                format!("nothing of the level is at {x} {y}")
+                            }
+                            Some(found) => {
+                                let heights: Vec<String> =
+                                    found.iter().map(|z| format!("{z:.2}")).collect();
+                                format!("ok: {}", heights.join(" "))
+                            }
+                            None => "the level's collision does not build".to_string(),
+                        },
+                        _ => "ground takes a place of the level in metres: X Y".to_string(),
+                    },
+                    ["ground", ..] => {
+                        "ground takes a place of the level in metres: X Y".to_string()
+                    }
+                    // The floor that can be walked on there, without the
+                    // furniture, walls and roofs `ground` also finds.
+                    ["floor", x, y] => match (state::number(x), state::number(y)) {
+                        (Ok(x), Ok(y)) => {
+                            let found = state::walkable_at(state, x, y, None);
+                            if found.is_empty() {
+                                format!("no walkable floor is at {x} {y}")
+                            } else {
+                                let heights: Vec<String> =
+                                    found.iter().map(|z| format!("{z:.2}")).collect();
+                                format!("ok: {}", heights.join(" "))
+                            }
+                        }
+                        _ => "floor takes a place of the level in metres: X Y".to_string(),
+                    },
+                    ["floor", ..] => "floor takes a place of the level in metres: X Y".to_string(),
+                    ["list"] => match self.write_objects(state) {
+                        Ok(count) => format!("ok: {count} things listed in objects.json"),
+                        Err(why) => why,
+                    },
+                    ["frame"] => {
+                        let placed = (state.editor.selected)
+                            .and_then(|target| state.editor.placement(target));
+                        if placed.is_some() {
+                            crate::ui::frame_selection(state, camera_request, cameras);
+                            "ok".to_string()
+                        } else {
+                            "nothing is selected".to_string()
+                        }
+                    }
+                    // A click of the view, as `--cmds` takes it: picked once
+                    // this frame's panels are done.
+                    ["pick", x, y] => match (state::number(x), state::number(y)) {
+                        (Ok(x), Ok(y)) => {
+                            state.pending_pick = Some(Vec2::new(x, y));
+                            state.pending_pick_adds = false;
                             "ok".to_string()
                         }
-                        Err(why) => {
-                            self.link_state.record_error(line);
-                            why
+                        _ => "pick takes a point of the view in pixels: X Y".to_string(),
+                    },
+                    // The window's own state, set at once, so the answer says
+                    // whether the words were the window's. Refused words stop
+                    // their batch as a refused edit does.
+                    ["ui", rest @ ..] if !rest.is_empty() => {
+                        match crate::ui::ui_command(state, ui, rest) {
+                            Ok(()) => {
+                                if rest == ["link", "off"] {
+                                    self.off = true;
+                                }
+                                "ok".to_string()
+                            }
+                            Err(why) => {
+                                self.link_state.record_error(line);
+                                why
+                            }
+                        }
+                    }
+                    words => {
+                        state.answer = None;
+                        // The command's paths are kept to kjk's folder and the
+                        // project's, and it does not publish (`link_path`).
+                        state.from_link = true;
+                        let done = state::command(state, words, cameras);
+                        state.from_link = false;
+                        match done {
+                            Ok(()) => match state.answer.take() {
+                                Some(more) => format!("ok: {more}"),
+                                None => "ok".to_string(),
+                            },
+                            Err(why) => {
+                                self.link_state.record_error(line);
+                                why
+                            }
                         }
                     }
                 }
-                words => {
-                    state.answer = None;
-                    // The command's paths are kept to kjk's folder and the
-                    // project's, and it does not publish (`link_path`).
-                    state.from_link = true;
-                    let done = state::command(state, words, cameras);
-                    state.from_link = false;
-                    match done {
-                        Ok(()) => match state.answer.take() {
-                            Some(more) => format!("ok: {more}"),
-                            None => "ok".to_string(),
-                        },
-                        Err(why) => {
-                            self.link_state.record_error(line);
-                            why
-                        }
-                    }
-                }
-            }
             };
             state.say(format!("agent: {line}: {answer}"));
             self.answered += 1;
