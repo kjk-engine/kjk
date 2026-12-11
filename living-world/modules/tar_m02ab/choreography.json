@@ -1,0 +1,413 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "tar_m02ab",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_tar02_child",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c01_drunk021",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c02_drunk022",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c03_drunk023",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c04_sithguard",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "An armed Sith Guard mans the post checking authorization for travel down to the Lower City."
+                        },
+                        {
+                            "npc_id":  "c05_sithpatrol022",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c06_sithpatrol022",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c07_gortoncolu021",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c08_janice021",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.85,
+                            "rationale":  "Janice Nall attends her droid and droid supply shop in Taris Upper City North and greets customers."
+                        },
+                        {
+                            "npc_id":  "c09_m4h8",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c10_tar02_droidprot",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c11_tar02_droidprot",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c12_tar02_droidprot",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c13_tar02_brokedroid",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c14_tar02_brokedroid",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c15_tar02_brokedroid",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c16_storet3m4",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "The T3-M4 droid stands quietly in Janice\u0027s droid shop between customers."
+                        },
+                        {
+                            "npc_id":  "c17_sithpatrol023",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c18_sithpatrol023",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c19_tariscitizen021",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c20_gortlistenermale",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c21_tar02_man",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c22_tar02_man",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c23_gortlistenerfemale",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c24_gortlistenermale",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c25_gortlistenermale",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c26_gortlistenermale",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c27_tarismerch021",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c28_tarismerch021",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        }
+                    ]
+}

@@ -1,0 +1,35 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "tar_m11ab",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_gadonthek111",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c01_kaeira111",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Kaeira, an armed Bek guard, stands watch at the hidden base and challenges anyone who approaches."
+                        }
+                    ]
+}

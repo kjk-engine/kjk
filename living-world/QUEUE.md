@@ -33,7 +33,7 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `danm15` | Dantooine - Ruins | Queued for Batch 2 (1 eligible NPCs). |
 | `[ ]` | `k1` | `danm16` | Dantooine - Sandral Estate | Queued for Batch 2 (1 eligible NPCs). |
 | `[ ]` | `k1` | `end_m01aa` | Endar Spire - Command Module | Queued for Batch 2 (5 eligible NPCs). |
-| `[ ]` | `k1` | `end_m01ab` | Endar Spire - Starboard Section | Queued for Batch 2 (3 eligible NPCs). |
+| `[x]` | `k1` | `end_m01ab` | Endar Spire - Starboard Section | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active, 7 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `kas_m22aa` | Kashyyyk - Czerka Landing Port | Queued for Batch 2 (15 eligible NPCs). |
 | `[x]` | `k1` | `kas_m22ab` | Kashyyyk - The Great Walkway | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active, 1 trio. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `kas_m23aa` | Kashyyyk - Village of Rwookrrorro | Choreographed (1 eligible). Validator OK, 0 warnings; 1 guard post, 14 script-locked. Text-only batch, screenshots skipped. |
@@ -49,7 +49,7 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `lev_m40aa` | Leviathan - Prison Block | Queued for Batch 2 (17 eligible NPCs). |
 | `[ ]` | `k1` | `lev_m40ab` | Leviathan - Command Deck | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `lev_m40ac` | Leviathan - Hangar | Queued for Batch 2 (16 eligible NPCs). |
-| `[ ]` | `k1` | `lev_m40ad` | Leviathan - Bridge | Queued for Batch 2 (5 eligible NPCs). |
+| `[x]` | `k1` | `lev_m40ad` | Leviathan - Bridge | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active, 7 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `manm26aa` | Manaan - Ahto West | Queued for Batch 2 (4 eligible NPCs). |
 | `[ ]` | `k1` | `manm26ab` | Manaan - Ahto East | Queued for Batch 2 (4 eligible NPCs). |
 | `[x]` | `k1` | `manm26ac` | Manaan - West Central | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active. Text-only batch, screenshots skipped. |
@@ -60,7 +60,7 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `manm28aa` | Manaan - Hrakert Station | Queued for Batch 2 (1 eligible NPCs). |
 | `[ ]` | `k1` | `manm28ab` | Manaan - Sea Floor | Queued for Batch 2 (1 eligible NPCs). |
 | `[ ]` | `k1` | `manm28ac` | Manaan - Kolto Control | Queued for Batch 2 (2 eligible NPCs). |
-| `[ ]` | `k1` | `sta_m45aa` | Star Forge - Deck 1 | Queued for Batch 2 (6 eligible NPCs). |
+| `[x]` | `k1` | `sta_m45aa` | Star Forge - Deck 1 | Choreographed (6 eligible). Validator OK, 0 warnings; 6 active, 1 trio, 19 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `sta_m45ab` | Star Forge - Deck 2 | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active, 10 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `sta_m45ac` | Star Forge - Command Center | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `stunt_03a` | m40ad | Queued for Batch 2 (13 eligible NPCs). |
@@ -68,16 +68,16 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `stunt_12` | Untitled | Queued for Batch 2 (5 eligible NPCs). |
 | `[ ]` | `k1` | `stunt_14` | Untitled | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `stunt_18` | Untitled | Queued for Batch 2 (1 eligible NPCs). |
-| `[ ]` | `k1` | `stunt_19` | Untitled | Queued for Batch 2 (4 eligible NPCs). |
+| `[x]` | `k1` | `stunt_19` | Untitled | Choreographed (4 eligible). Validator OK, 0 warnings; 4 active, 5 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `stunt_42` | M12aa | Queued for Batch 2 (2 eligible NPCs). |
 | `[ ]` | `k1` | `stunt_44` | M12aa | Queued for Batch 2 (2 eligible NPCs). |
 | `[ ]` | `k1` | `stunt_50a` | Untitled | Queued for Batch 2 (5 eligible NPCs). |
 | `[ ]` | `k1` | `stunt_51a` | Untitled | Queued for Batch 2 (7 eligible NPCs). |
 | `[ ]` | `k1` | `stunt_54a` | Untitled | Queued for Batch 2 (5 eligible NPCs). |
-| `[ ]` | `k1` | `stunt_55a` | Untitled | Queued for Batch 2 (2 eligible NPCs). |
+| `[x]` | `k1` | `stunt_55a` | Untitled | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active, 2 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `stunt_56a` | Untitled | Queued for Batch 2 (10 eligible NPCs). |
 | `[ ]` | `k1` | `stunt_57` | Untitled | Queued for Batch 2 (5 eligible NPCs). |
-| `[ ]` | `k1` | `tar_m02ab` | Taris - Upper City North | Queued for Batch 2 (3 eligible NPCs). |
+| `[x]` | `k1` | `tar_m02ab` | Taris - Upper City North | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active, 26 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `tar_m02ac` | Taris - Upper City South | Queued for Batch 2 (4 eligible NPCs). |
 | `[ ]` | `k1` | `tar_m02af` | Taris - Hideout | Queued for Batch 2 (1 eligible NPCs). |
 | `[ ]` | `k1` | `tar_m03ab` | Taris - Lower City Apartments | Queued for Batch 2 (3 eligible NPCs). |
@@ -92,7 +92,7 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `tar_m10aa` | Taris - Black Vulkar Base | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `tar_m10ab` | Taris - Black Vulkar Base | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `tar_m10ac` | Taris - Black Vulkar Base | Queued for Batch 2 (6 eligible NPCs). |
-| `[ ]` | `k1` | `tar_m11ab` | Taris - Hidden Bek Base | Queued for Batch 2 (1 eligible NPCs). |
+| `[x]` | `k1` | `tar_m11ab` | Taris - Hidden Bek Base | Choreographed (1 eligible). Validator OK, 0 warnings; 1 active, 1 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `tat_m17aa` | Tatooine - Anchorhead | Choreographed (25 eligible). Validator OK, 0 warnings; 25 active, 6 pairs, 1 trio. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `tat_m17ab` | Tatooine - Docking Bay | Queued for Batch 2 (4 eligible NPCs). |
 | `[ ]` | `k1` | `tat_m17ac` | Tatooine - Droid Shop | Queued for Batch 2 (2 eligible NPCs). |
@@ -100,9 +100,9 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `tat_m17ae` | Tatooine - Swoop Registration | Queued for Batch 2 (1 eligible NPCs). |
 | `[x]` | `k1` | `tat_m17ag` | Tatooine - Czerka Office | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `tat_m18aa` | Tatooine - Dune Sea | Queued for Batch 2 (4 eligible NPCs). |
-| `[ ]` | `k1` | `tat_m18ac` | Tatooine - Eastern Dune Sea | Queued for Batch 2 (1 eligible NPCs). |
-| `[ ]` | `k1` | `tat_m20aa` | Tatooine - Sand People Enclave | Queued for Batch 2 (9 eligible NPCs). |
+| `[x]` | `k1` | `tat_m18ac` | Tatooine - Eastern Dune Sea | Choreographed (1 eligible). Validator OK, 0 warnings; 1 active, 6 locked. Text-only batch, screenshots skipped. |
+| `[x]` | `k1` | `tat_m20aa` | Tatooine - Sand People Enclave | Choreographed (9 eligible). Validator OK, 0 warnings; 9 active, 20 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `unk_m41ad` | Unknown World - Temple Exterior | Queued for Batch 2 (4 eligible NPCs). |
-| `[ ]` | `k1` | `unk_m42aa` | Unknown World - Elder Settlement | Queued for Batch 2 (20 eligible NPCs). |
+| `[x]` | `k1` | `unk_m42aa` | Unknown World - Elder Settlement | Choreographed (20 eligible). Validator OK, 0 warnings; 20 active, 1 pair, 8 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `unk_m43aa` | Unknown World - Rakatan Settlement | Queued for Batch 2 (27 eligible NPCs). |
 | `[ ]` | `k1` | `unk_m44aa` | Unknown World - Temple Main Floor | Queued for Batch 2 (10 eligible NPCs). |
