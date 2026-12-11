@@ -453,18 +453,39 @@ pub(crate) fn play_lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
 pub(crate) fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
     use kjk_game::fitted_lights::Mode;
     ui.menu_button("Lighting", |ui| {
-        // Whose the level's lights and lamps placed by hand are.
+        // Whether this mod adds to or replaces the level's built-in lights (D23).
         if state.editor.project.map.is_none() {
             let own = state::lights_own(state);
             ui.label(
                 egui::RichText::new(if own {
-                    "Manual lights and lamps are stored in this project."
+                    "Replacing built-in lights with this mod's lights (own_lights = true)."
                 } else {
-                    "Using kjk's default lights and lamps. Editing any light saves a project \
-                     override."
+                    "Mod lights and lamps add to kjk's built-in lights."
                 })
                 .small(),
             );
+            if own {
+                if ui
+                    .button("Reset to built-in lights")
+                    .on_hover_text(
+                        "Clear own_lights so this mod adds to kjk's built-in lights instead of \
+                         replacing them.",
+                    )
+                    .clicked()
+                {
+                    state.pending_commands.push("lights own reset".into());
+                    ui.close();
+                }
+            } else if ui
+                .button("Replace built-in lights (own_lights)")
+                .on_hover_text(
+                    "Set own_lights = true to turn off kjk's built-in lights for this level.",
+                )
+                .clicked()
+            {
+                state.pending_commands.push("lights own on".into());
+                ui.close();
+            }
             ui.separator();
         }
         // The rules the project changed, and the step that gives all of its
@@ -518,7 +539,11 @@ pub(crate) fn lighting_menu(ui: &mut egui::Ui, state: &mut EditorState) {
                 ui.close();
             }
             ui.separator();
-            if state::lights_own(state) || !state::kinds_own(state).is_empty() {
+            if state::lights_own(state)
+                || !state.editor.project.area_file.lights.is_empty()
+                || !state.editor.project.area_file.lamps.is_empty()
+                || !state::kinds_own(state).is_empty()
+            {
                 ui.label(
                     egui::RichText::new(
                         "Lighting overrides are saved in this mod folder. Developers can publish \

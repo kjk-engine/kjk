@@ -84,7 +84,7 @@ pub struct Kept {
 /// The strings of the compiled script `name`: the project's own, else the
 /// install's.
 fn strings_of(state: &EditorState, name: &str) -> Arc<[String]> {
-    let own = studio_core::scripts::file(&state.editor.project.folder, name, "ncs")
+    let own = studio_core::scripts::file(&state.editor.project.override_dir(), name, "ncs")
         .and_then(|file| std::fs::read(file).ok());
     let bytes = own.or_else(|| state.setup.resolver.read(name, ResType::NCS));
     let strings = bytes.map_or_else(Vec::new, |bytes| studio_core::links::strings(&bytes));

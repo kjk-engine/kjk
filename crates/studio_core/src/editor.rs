@@ -69,6 +69,9 @@ pub enum Edit {
     AddBox(CollisionBox),
     /// The area's sun as the project sets it; `None` removes/resets it.
     SetSun(Option<Sun>),
+    /// Whether the mod replaces built-in `fittings.toml` lights (`Some(true)`)
+    /// or adds to them (`None`, decision D23).
+    SetOwnLights(Option<bool>),
     /// Objects copied (`clip::Clip`), put with their middle at `at`; the
     /// install's template names (`taken`) a pasted template keeps clear of.
     Paste {
@@ -1318,6 +1321,7 @@ impl Editor {
             | Edit::SetProp(..)
             | Edit::SetPanel(..)
             | Edit::SetSun(_)
+            | Edit::SetOwnLights(_)
             | Edit::AddLink(_)
             | Edit::RemoveLink(_)
             | Edit::AddBox(_)
@@ -1837,6 +1841,10 @@ impl Editor {
                 }
                 self.project.set_sun(sun);
                 Ok(Some(Target::Sun))
+            }
+            Edit::SetOwnLights(own) => {
+                self.project.area_file.own_lights = own;
+                Ok(None)
             }
             Edit::AddLink(mut link) => {
                 if let Some(problem) = crate::nav::link_problem(&link) {

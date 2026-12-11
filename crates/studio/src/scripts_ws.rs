@@ -103,7 +103,7 @@ pub(crate) fn script_viewer(ui: &mut egui::Ui, state: &mut EditorState, ui_state
             crate::script_view::read(
                 &state.setup.resolver,
                 state.setup.catalog.as_ref(),
-                &state.editor.project.folder,
+                &state.editor.project.override_dir(),
                 &name,
             )
         });

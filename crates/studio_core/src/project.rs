@@ -634,10 +634,14 @@ impl Project {
         ))
     }
 
+    /// Path to the mod's `override/` folder (`<mod>/override`).
+    pub fn override_dir(&self) -> PathBuf {
+        self.folder.join("override")
+    }
+
     /// Path to a script source file (`override/<name>.nss`).
     pub fn script_source_path(&self, name: &str) -> PathBuf {
-        self.folder
-            .join("override")
+        self.override_dir()
             .join(format!("{}.nss", name.to_ascii_lowercase()))
     }
 

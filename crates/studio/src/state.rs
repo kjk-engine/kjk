@@ -535,7 +535,7 @@ impl EditorState {
         if project.levels.is_empty() && !levels_original.is_empty() {
             project.levels = levels_original.clone();
         }
-        let project_scripts = crate::script_edit::project_scripts(&project.folder.join("override"));
+        let project_scripts = crate::script_edit::project_scripts(&project.override_dir());
         let recovery = crate::recover::found(&project.id);
         let editor = Editor::new(project);
         let mut state = EditorState {
@@ -689,11 +689,14 @@ impl EditorState {
         (self.recovery_said).get_or_init(|| crate::recover::describe(folder))
     }
 
-    /// Writes every script changed in the viewer to the project's folder.
+    /// Writes every script changed in the viewer to the project's `override/` folder.
     pub(crate) fn write_drafts(&mut self) -> Result<(), String> {
-        let folder = self.editor.project.folder.clone();
-        std::fs::create_dir_all(&folder)
-            .map_err(|error| format!("{}: {error}", folder.display()))?;
+        let folder = self.editor.project.override_dir();
+        let has_changes = self.drafts.values().any(crate::script_edit::Draft::changed);
+        if has_changes {
+            std::fs::create_dir_all(&folder)
+                .map_err(|error| format!("{}: {error}", folder.display()))?;
+        }
         let mut written = 0;
         let mut lost = Vec::new();
         for (name, draft) in &mut self.drafts {
@@ -720,7 +723,7 @@ impl EditorState {
     }
 
     /// The script `name` held as a draft: the project's own, read from its
-    /// folder, else a copy of the install's source, else a new one.
+    /// `override/` folder, else a copy of the install's source, else a new one.
     pub(crate) fn draft_of(&mut self, name: &str) -> Result<(), String> {
         if self.drafts.contains_key(name) {
             return Ok(());
@@ -729,8 +732,8 @@ impl EditorState {
             return Err(problem);
         }
         let text_of = |bytes: Vec<u8>| bytes.into_iter().map(char::from).collect::<String>();
-        let own = std::fs::read(self.editor.project.folder.join(format!("{name}.nss")))
-            .ok()
+        let own = studio_core::scripts::file(&self.editor.project.override_dir(), name, "nss")
+            .and_then(|file| std::fs::read(file).ok())
             .map(text_of);
         let draft = match own {
             Some(text) => crate::script_edit::Draft {
@@ -3067,9 +3070,9 @@ fn drop_to_floor(state: &mut EditorState) -> Result<(), String> {
     Ok(())
 }
 
-/// The text of the project's script `name` as its folder holds it.
+/// The text of the project's script `name` as its `override/` folder holds it.
 pub(crate) fn script_text_on_disk(state: &EditorState, name: &str) -> Option<String> {
-    let file = studio_core::scripts::file(&state.editor.project.folder, name, "nss")?;
+    let file = studio_core::scripts::file(&state.editor.project.override_dir(), name, "nss")?;
     let bytes = std::fs::read(file).ok()?;
     Some(bytes.into_iter().map(char::from).collect())
 }
@@ -3437,7 +3440,7 @@ pub(crate) fn add_object(
                 // is picked and counted as unknown where one is named.
                 if scripts > 0 {
                     state.project_scripts =
-                        crate::script_edit::project_scripts(&state.editor.project.folder);
+                        crate::script_edit::project_scripts(&state.editor.project.override_dir());
                     state.script_round = state.script_round.wrapping_add(1);
                 }
                 state.say(format!(
@@ -4443,6 +4446,14 @@ fn command_words(
         ["lights", on @ ("on" | "off")] => {
             state.show_lights = *on == "on";
             state.quiet = SETTLE_FRAMES;
+        }
+        ["lights", "own", "on" | "true"] => {
+            state.apply(Edit::SetOwnLights(Some(true)));
+            state.say("Replacing built-in lights with this mod's lights (own_lights = true).");
+        }
+        ["lights", "own", "off" | "false" | "reset"] => {
+            state.apply(Edit::SetOwnLights(None));
+            state.say("Adding this mod's lights to built-in lights (own_lights unset).");
         }
         ["select", "light", n] => {
             let at: usize = n.parse().map_err(|_| format!("{n:?} is not a number"))?;
@@ -6094,12 +6105,12 @@ pub(crate) fn try_conversation(
     Ok(())
 }
 
-/// The text of the project's script `name`: its draft, else its file.
+/// The text of the project's script `name`: its draft, else its file in `override/`.
 pub(crate) fn script_text(state: &EditorState, name: &str) -> Option<String> {
     if let Some(draft) = state.drafts.get(name) {
         return Some(draft.text.clone());
     }
-    let file = studio_core::scripts::file(&state.editor.project.folder, name, "nss")?;
+    let file = studio_core::scripts::file(&state.editor.project.override_dir(), name, "nss")?;
     let bytes = std::fs::read(file).ok()?;
     Some(bytes.into_iter().map(char::from).collect())
 }
@@ -7232,7 +7243,7 @@ fn try_script(
 /// Compiles the project's scripts (`studio_core::scripts`) from `override/`
 /// into `.kjk-studio/debug/` (never writing `.ncs` into `override/`).
 fn compile_scripts(state: &mut EditorState) {
-    let source_folder = state.editor.project.folder.join("override");
+    let source_folder = state.editor.project.override_dir();
     if studio_core::scripts::sources(&source_folder).is_empty() {
         return;
     }
@@ -7328,8 +7339,6 @@ fn save_timed(state: &mut EditorState) -> Result<(), String> {
     for warning in warnings {
         state.say(warning);
     }
-    let own = lights_own(state);
-    state.editor.project.area_file.own_lights = if own { Some(true) } else { None };
     forget_bake(state);
     copy_cuts(state)?;
     state.editor.save()?;
@@ -7378,14 +7387,10 @@ pub(crate) fn bake_kept(state: &EditorState) -> Option<PathBuf> {
     bake_facts(state).0
 }
 
-/// Whether an installed level's lights and lamps placed by hand are the
-/// project's own: they differ from the built-in ones.
+/// Whether this mod explicitly replaces an installed level's built-in
+/// `fittings.toml` lights (`own_lights = true`, decision D23).
 pub(crate) fn lights_own(state: &EditorState) -> bool {
-    let project = &state.editor.project;
-    project.map.is_none()
-        && (!project.area_file.lights.is_empty() || !project.area_file.lamps.is_empty())
-        && (project.area_file.lights != state.shipped_lights.0
-            || project.area_file.lamps != state.shipped_lights.1)
+    state.editor.project.map.is_none() && state.editor.project.area_file.own_lights == Some(true)
 }
 
 /// A panel waiting for the drawn scene (`EditorState::pending_match`).

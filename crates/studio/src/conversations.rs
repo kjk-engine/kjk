@@ -172,7 +172,7 @@ fn condition_checks(state: &EditorState, script: &str) -> String {
     let view = crate::script_view::read(
         &state.setup.resolver,
         state.setup.catalog.as_ref(),
-        &state.editor.project.folder,
+        &state.editor.project.override_dir(),
         script,
     );
     if view.listing.is_none() {

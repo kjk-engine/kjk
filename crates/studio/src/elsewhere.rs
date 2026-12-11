@@ -267,10 +267,15 @@ pub(crate) fn script_problem(import: &Import) -> Option<String> {
 /// the files of another level, which a mod may have brought. When one of
 /// them is no script's name, nothing is written.
 pub(crate) fn write_scripts(state: &EditorState, import: &Import) -> Result<usize, String> {
-    let folder = &state.editor.project.folder;
+    let folder = state.editor.project.override_dir();
     if let Some(problem) = script_problem(import) {
         return Err(problem);
     }
+    if import.scripts.is_empty() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(&folder)
+        .map_err(|error| format!("{}: {error}", folder.display()))?;
     let mut written = 0;
     for (name, bytes) in &import.scripts {
         let path = folder.join(format!("{name}.ncs"));

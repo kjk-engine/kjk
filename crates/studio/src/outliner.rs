@@ -481,17 +481,16 @@ fn shipped_lighting_section(
             }
         });
     if override_all {
-        let mut edits = Vec::new();
+        let mut edits = Vec::with_capacity(shipped_lights.len() + shipped_lamps.len() + 1);
+        edits.push(Edit::SetOwnLights(Some(true)));
         for light in shipped_lights {
             edits.push(Edit::AddLight(light));
         }
         for lamp in shipped_lamps {
             edits.push(Edit::AddLamp(lamp));
         }
-        if !edits.is_empty() {
-            state.apply_many(edits);
-            state.say("Copied built-in lighting into this mod for editing.");
-        }
+        state.apply_many(edits);
+        state.say("Copied built-in lighting into this mod and enabled own_lights.");
     }
 }
 

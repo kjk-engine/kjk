@@ -576,6 +576,8 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
                 ],
             }))
         }
+        ["lights", "own", "on" | "true"] => Command::Edit(Edit::SetOwnLights(Some(true))),
+        ["lights", "own", "off" | "false" | "reset"] => Command::Edit(Edit::SetOwnLights(None)),
         ["sun", "reset"] => Command::Edit(Edit::SetSun(None)),
         ["sun", x, y, z, r, g, b, mult, radius] => Command::Edit(Edit::SetSun(Some(Sun {
             at: [parse_f32(x, "x")?, parse_f32(y, "y")?, parse_f32(z, "z")?],

@@ -3295,6 +3295,78 @@ fn studio_command_bus_parity_and_batch_undo() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn studio_override_scripts_and_explicit_own_lights() {
+    let (root, project) = sample_project("override-scripts-own-lights", "k1", "danm13", "danm13");
+    let mut editor = Editor::new(project);
+    let mut bus = studio_core::bus::CommandBus::default();
+
+    // 1. Adding one light keeps own_lights unset (None, D23).
+    editor
+        .apply(Edit::AddLight(sample_light([1.0, 2.0, 3.0], 6.0)))
+        .expect("add light");
+    assert_eq!(editor.project.area_file.own_lights, None);
+    editor.save().expect("save with one light");
+    let reopened = Project::open(&editor.project.folder).expect("reopen");
+    assert_eq!(reopened.area_file.own_lights, None);
+    assert_eq!(reopened.area_file.lights.len(), 1);
+
+    // 2. Explicit `lights own on` persists even with zero lights, and resets cleanly.
+    bus.dispatch(
+        &mut editor,
+        studio_core::bus::CommandSource::Script,
+        studio_core::bus::parse_line("lights own on")
+            .expect("parse lights own on")
+            .expect("command"),
+    )
+    .expect("apply lights own on");
+    editor.project.area_file.lights.clear();
+    editor.save().expect("save empty own_lights = true");
+    let reopened = Project::open(&editor.project.folder).expect("reopen own_lights");
+    assert_eq!(reopened.area_file.own_lights, Some(true));
+    assert!(reopened.area_file.lights.is_empty());
+
+    bus.dispatch(
+        &mut editor,
+        studio_core::bus::CommandSource::Script,
+        studio_core::bus::parse_line("lights own reset")
+            .expect("parse lights own reset")
+            .expect("command"),
+    )
+    .expect("apply lights own reset");
+    editor.save().expect("save after reset");
+    let reopened = Project::open(&editor.project.folder).expect("reopen after reset");
+    assert_eq!(reopened.area_file.own_lights, None);
+
+    // 3. Script sources live in `project.override_dir()` and compile without writing `.ncs` to root.
+    let override_dir = editor.project.override_dir();
+    std::fs::create_dir_all(&override_dir).expect("mkdir override");
+    let script_path = editor.project.script_source_path("kje_ovr_test");
+    assert_eq!(script_path, override_dir.join("kje_ovr_test.nss"));
+    std::fs::write(&script_path, "void main() {}\n").expect("write override script");
+    let debug_dir = editor.project.folder.join(".kjk-studio").join("debug");
+    let catalog = sample_catalog();
+    let compiled = studio_core::scripts::compile_all(
+        &override_dir,
+        &debug_dir,
+        None,
+        &|_| None,
+        &catalog,
+    );
+    assert_eq!(compiled.len(), 1);
+    assert!(
+        compiled[0].outcome.is_ok(),
+        "expected override script to compile: {:?}",
+        compiled[0].outcome
+    );
+    assert!(!editor.project.folder.join("kje_ovr_test.nss").exists());
+    assert!(!editor.project.folder.join("kje_ovr_test.ncs").exists());
+    assert!(!override_dir.join("kje_ovr_test.ncs").exists());
+    assert!(debug_dir.join("kje_ovr_test.ndb").is_file());
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[cfg(feature = "rig")]
 #[test]
 fn studio_rig_console_parse_with_edits_feeds_command_bus() {
@@ -3575,8 +3647,8 @@ fn studio_rig_cli_import_and_proving_ground_headless() {
 
     // 2. Exercise `kjk-studio k1 course --project ... --headless --cmds ...`
     let demo_mod = root.join("demo-course");
-    let cmds =
-        "edit box 0 4 0.5 2 2 1; edit add light point 0 4 2; edit save; dump studio_dump; quit";
+    let cmds = "edit box 0 4 0.5 2 2 1; edit add light point 0 4 2; edit script new kje_test_scr; \
+                edit save; dump studio_dump; quit";
     let run_out = Command::new(&studio_bin)
         .current_dir(&root)
         .env("KJK_HOME", &kjk_home)
@@ -3601,6 +3673,56 @@ fn studio_rig_cli_import_and_proving_ground_headless() {
     assert!(
         area_text.contains("[[light]]"),
         "expected [[light]] in areas/course.toml"
+    );
+    assert!(
+        !area_text.contains("own_lights"),
+        "adding 1 light must keep own_lights unset (D23), got:\n{area_text}"
+    );
+    assert!(
+        demo_mod.join("override/kje_test_scr.nss").is_file(),
+        "expected script draft to save under override/kje_test_scr.nss"
+    );
+    assert!(
+        !demo_mod.join("kje_test_scr.nss").exists(),
+        "script draft must not be written to mod root"
+    );
+    assert!(
+        !demo_mod.join("kje_test_scr.ncs").exists(),
+        "compiled script must not be written to mod root"
+    );
+    // Verify explicit own_lights = true persists across save even with zero lights,
+    // and resets cleanly on `lights own reset`.
+    let own_cmds = "edit select light 0; edit delete; edit lights own on; edit save; quit";
+    let own_out = Command::new(&studio_bin)
+        .current_dir(&root)
+        .env("KJK_HOME", &kjk_home)
+        .args(["k1", "course", "--project"])
+        .arg(&demo_mod)
+        .args(["--headless", "--cmds", own_cmds])
+        .output()
+        .expect("run kjk-studio own_lights on");
+    assert!(own_out.status.success(), "own_lights on run failed");
+    let own_area = std::fs::read_to_string(demo_mod.join("areas/course.toml"))
+        .expect("read areas/course.toml after own_lights on");
+    assert!(
+        own_area.contains("own_lights = true"),
+        "expected explicit own_lights = true to persist even with zero lights:\n{own_area}"
+    );
+    let reset_cmds = "edit lights own reset; edit save; quit";
+    let reset_out = Command::new(&studio_bin)
+        .current_dir(&root)
+        .env("KJK_HOME", &kjk_home)
+        .args(["k1", "course", "--project"])
+        .arg(&demo_mod)
+        .args(["--headless", "--cmds", reset_cmds])
+        .output()
+        .expect("run kjk-studio own_lights reset");
+    assert!(reset_out.status.success(), "own_lights reset run failed");
+    let reset_area = std::fs::read_to_string(demo_mod.join("areas/course.toml"))
+        .expect("read areas/course.toml after own_lights reset");
+    assert!(
+        !reset_area.contains("own_lights"),
+        "expected own_lights to clear on reset:\n{reset_area}"
     );
     let candidate_roots = [
         kjk_home.join("logs"),
