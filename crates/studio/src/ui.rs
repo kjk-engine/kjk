@@ -340,10 +340,7 @@ impl Default for UiState {
                 // `1` turns it on. Any other name turns it on with a
                 // folder of that name (`agent::Link::folder`).
                 .is_ok_and(|on| !on.is_empty() && on != "0")
-                .then(|| {
-                    let keep = std::env::var_os(crate::agent::KEEP_INBOX).is_some();
-                    crate::agent::Link::open(keep)
-                })
+                .then(|| crate::agent::Link::open(false))
                 .and_then(Result::ok),
             show_picker_overlay: false,
             workspace: crate::workspace::WorkspaceId::Scene,
@@ -1199,16 +1196,18 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                     .on_hover_text("Ctrl+Z")
                     .clicked()
                 {
-                    state.editor.undo();
-                    state.quiet = 0;
+                    if let Err(why) = state::undo(state) {
+                        state.say(why);
+                    }
                 }
                 if ui
                     .add_enabled(state.editor.redo_depth() > 0, egui::Button::new("Redo"))
                     .on_hover_text("Ctrl+Y")
                     .clicked()
                 {
-                    state.editor.redo();
-                    state.quiet = 0;
+                    if let Err(why) = state::redo(state) {
+                        state.say(why);
+                    }
                 }
                 if let Some(job) = &state.bake_job {
                     ui.separator();
@@ -1281,8 +1280,9 @@ pub(crate) fn edit_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &m
             )
             .clicked()
         {
-            state.editor.undo();
-            state.quiet = 0;
+            if let Err(why) = state::undo(state) {
+                state.say(why);
+            }
             ui.close();
         }
         if ui
@@ -1292,8 +1292,9 @@ pub(crate) fn edit_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &m
             )
             .clicked()
         {
-            state.editor.redo();
-            state.quiet = 0;
+            if let Err(why) = state::redo(state) {
+                state.say(why);
+            }
             ui.close();
         }
         ui.separator();

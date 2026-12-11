@@ -647,9 +647,12 @@ impl EditorState {
         Ok((state, scene))
     }
 
-    /// Synchronizes UI draft widgets from `editor.drafts` after undo/redo or
-    /// recovery (finding 48).
+    /// Synchronizes UI draft widgets from `editor.drafts` after undo/redo,
+    /// command-bus draft edits, or recovery, reconciling both updates and
+    /// removals (finding 48).
     pub(crate) fn sync_drafts_from_editor(&mut self) {
+        self.drafts
+            .retain(|name, draft| self.editor.drafts.contains_key(name) || !draft.changed());
         for (name, source) in &self.editor.drafts {
             let saved = script_text_on_disk(self, name).unwrap_or_else(String::new);
             self.drafts.insert(
@@ -3687,11 +3690,115 @@ pub(crate) fn command(
     done
 }
 
+/// Undoes the last edit through `CommandBus`, syncing script drafts and marking
+/// conversation markers stale (findings 48 and 88).
+pub(crate) fn undo(state: &mut EditorState) -> Result<(), String> {
+    let source = if state.from_link {
+        studio_core::bus::CommandSource::AgentLink
+    } else {
+        state.active_source
+    };
+    state
+        .bus
+        .dispatch(&mut state.editor, source, studio_core::bus::Command::Undo)?;
+    state.sync_drafts_from_editor();
+    state.talks_stale = true;
+    state.quiet = 0;
+    Ok(())
+}
+
+/// Redoes the last undone edit through `CommandBus`, syncing script drafts and
+/// marking conversation markers stale (findings 48 and 88).
+pub(crate) fn redo(state: &mut EditorState) -> Result<(), String> {
+    let source = if state.from_link {
+        studio_core::bus::CommandSource::AgentLink
+    } else {
+        state.active_source
+    };
+    state
+        .bus
+        .dispatch(&mut state.editor, source, studio_core::bus::Command::Redo)?;
+    state.sync_drafts_from_editor();
+    state.talks_stale = true;
+    state.quiet = 0;
+    Ok(())
+}
+
+/// Joins command words into a single line suitable for `studio_core::bus::parse_line`,
+/// quoting any word that contains whitespace or double quotes.
+fn quote_bus_line(words: &[&str]) -> String {
+    words
+        .iter()
+        .map(|w| {
+            if w.is_empty() || w.chars().any(|c| c.is_whitespace() || c == '"') {
+                format!("\"{}\"", w.replace('"', "\\\""))
+            } else {
+                (*w).to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Delegates canonical `studio_core::bus` editing commands (`add box`, `add prop`,
+/// `add panel`, `add link`, numeric `add light`, `resize`, `remove`, `draft`,
+/// `sun reset`, and 8-arg `sun`) to `studio_core::bus::parse_line` and `CommandBus`.
+fn try_bus_command(state: &mut EditorState, words: &[&str]) -> Option<Result<(), String>> {
+    let is_bus_grammar = match words {
+        ["add", "box" | "prop" | "panel" | "link", ..] => true,
+        ["add", "light", first, rest @ ..]
+            if rest.len() == 6 && first.parse::<f32>().is_ok() =>
+        {
+            true
+        }
+        ["resize" | "remove" | "draft", ..] => true,
+        ["sun", "reset"] => true,
+        ["sun", rest @ ..] if rest.len() == 8 && rest[0].parse::<f32>().is_ok() => true,
+        _ => false,
+    };
+    if !is_bus_grammar {
+        return None;
+    }
+    let line = quote_bus_line(words);
+    let parsed = match studio_core::bus::parse_line(&line) {
+        Ok(Some(cmd)) => cmd,
+        Ok(None) => return Some(Ok(())),
+        Err(why) => return Some(Err(why)),
+    };
+    let sync_drafts = matches!(
+        parsed,
+        studio_core::bus::Command::SetDraft { .. }
+            | studio_core::bus::Command::Undo
+            | studio_core::bus::Command::Redo
+    );
+    let source = if state.from_link {
+        studio_core::bus::CommandSource::AgentLink
+    } else {
+        state.active_source
+    };
+    match state.bus.dispatch(&mut state.editor, source, parsed) {
+        Ok(outcome) => {
+            if sync_drafts {
+                state.sync_drafts_from_editor();
+            }
+            if !outcome.message.is_empty() {
+                state.answer = Some(outcome.message);
+            }
+            state.quiet = 0;
+            Some(Ok(()))
+        }
+        Err(why) => Some(Err(why)),
+    }
+}
+
 fn command_words(
     state: &mut EditorState,
     words: &[&str],
     cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
 ) -> Result<(), String> {
+    if let Some(res) = try_bus_command(state, words) {
+        return res;
+    }
     match words {
         ["select", "prop", n] => {
             let at: usize = n.parse().map_err(|_| format!("{n:?} is not a number"))?;
@@ -4052,31 +4159,8 @@ fn command_words(
                     .turns_round(centre, degrees, collision::trig::sin_cos_deg(degrees));
             state.apply_many(turns);
         }
-        ["undo"] => {
-            let source = if state.from_link {
-                studio_core::bus::CommandSource::AgentLink
-            } else {
-                state.active_source
-            };
-            state
-                .bus
-                .dispatch(&mut state.editor, source, studio_core::bus::Command::Undo)?;
-            // Finding 88: conversation markers may depend on undone talk edits.
-            state.talks_stale = true;
-            state.quiet = 0;
-        }
-        ["redo"] => {
-            let source = if state.from_link {
-                studio_core::bus::CommandSource::AgentLink
-            } else {
-                state.active_source
-            };
-            state
-                .bus
-                .dispatch(&mut state.editor, source, studio_core::bus::Command::Redo)?;
-            state.talks_stale = true;
-            state.quiet = 0;
-        }
+        ["undo"] => undo(state)?,
+        ["redo"] => redo(state)?,
         ["add", "light", shape, rest @ ..] => {
             let at = match rest {
                 [] => place_point(state, cameras),
@@ -4734,10 +4818,10 @@ fn command_words(
                 Err(other) => other.into_bytes().into_iter().map(char::from).collect(),
             };
             let text = text.replace("\r\n", "\n");
-            state.draft_of(&name)?;
-            if let Some(draft) = state.drafts.get_mut(&name) {
-                draft.text = text;
+            if let Some(problem) = crate::script_edit::name_problem(&name) {
+                return Err(problem);
             }
+            put_draft(state, &name, text);
             state.say(format!(
                 "Loaded text from {} into {name}. Save to write and compile it.",
                 path.display()
@@ -6168,33 +6252,21 @@ pub(crate) fn set_blocks(
         studio_core::blocks::fresh_name(taken)
     };
     let text = studio_core::blocks::write(&blocks);
-    match state.drafts.get_mut(&name) {
-        Some(draft) => draft.text = text,
-        None => {
-            let saved = script_text(state, &name).unwrap_or_else(String::new);
-            state
-                .drafts
-                .insert(name.clone(), crate::script_edit::Draft { text, saved });
-        }
-    }
+    let start_id = state.editor.state_id();
+    state.apply(Edit::SetDraft(name.to_ascii_lowercase(), Some(text)));
     if script != name {
         state.change_template(target, Change::Script(event.to_string(), name));
+        state.editor.join_undo_since_id(start_id);
     }
+    state.sync_drafts_from_editor();
     Ok(())
 }
 
-/// Holds `text` as the draft of the project's script `name`, which the
-/// next save writes and compiles.
+/// Holds `text` as the draft of the project's script `name` through `Editor`
+/// undo/redo (finding 48), which the next save writes and compiles.
 fn put_draft(state: &mut EditorState, name: &str, text: String) {
-    match state.drafts.get_mut(name) {
-        Some(draft) => draft.text = text,
-        None => {
-            let saved = script_text(state, name).unwrap_or_else(String::new);
-            state
-                .drafts
-                .insert(name.to_string(), crate::script_edit::Draft { text, saved });
-        }
-    }
+    state.apply(Edit::SetDraft(name.to_ascii_lowercase(), Some(text)));
+    state.sync_drafts_from_editor();
 }
 
 /// The project's conversation `name`, read, and where its link `at` leads:
@@ -6324,7 +6396,7 @@ pub(crate) fn set_check(
             } else {
                 fresh(state, false)
             };
-            put_draft(state, &script, made);
+            edits.push(Edit::SetDraft(script.to_ascii_lowercase(), Some(made)));
             if script != condition {
                 edits.push(Edit::Conversation(
                     name.clone(),
@@ -6337,7 +6409,7 @@ pub(crate) fn set_check(
                 } else {
                     fresh(state, true)
                 };
-                put_draft(state, &script, spends);
+                edits.push(Edit::SetDraft(script.to_ascii_lowercase(), Some(spends)));
                 if script != runs {
                     edits.push(Edit::Conversation(
                         name.clone(),
@@ -6368,6 +6440,7 @@ pub(crate) fn set_check(
     }
     if !edits.is_empty() {
         state.apply_many(edits);
+        state.sync_drafts_from_editor();
     }
     Ok(())
 }
@@ -6945,7 +7018,14 @@ fn property_of(
                     table_len(state, &table)
                 ));
             }
-            (at, param as u8)
+            let param_u8 = u8::try_from(param).map_err(|_| {
+                format!(
+                    "{} parameter {param} exceeds maximum value {}",
+                    kind.name,
+                    u8::MAX
+                )
+            })?;
+            (at, param_u8)
         }
         None if param != 0 => {
             return Err(format!("{} takes no parameter", kind.name));
@@ -7159,13 +7239,7 @@ fn add_script(state: &mut EditorState, name: &str, text: String) -> Result<(), S
     if let Some(problem) = crate::script_edit::name_problem(name) {
         return Err(problem);
     }
-    state.drafts.insert(
-        name.to_string(),
-        crate::script_edit::Draft {
-            text,
-            saved: String::new(),
-        },
-    );
+    put_draft(state, name, text);
     state.say(format!("new script {name}"));
     state.pending_ui.push(vec!["view".into(), name.to_string()]);
     Ok(())
@@ -7638,10 +7712,9 @@ fn link_path(state: &EditorState, path: &str, of: agent_link::Use) -> Result<Pat
             .map(|folder| folder.join("exports")),
         bakes: crate::light_kinds_of(&state.setup.program),
     };
-    // The path is used as it was given once it is known to lie inside:
-    // the resolved one is the system's own long spelling of it.
-    agent_link::check(std::path::Path::new(path), of, &folders)?;
-    Ok(PathBuf::from(path))
+    // Return the canonical path validated by `check_path` so callers never
+    // follow a symlink planted under an allowed folder (finding 3).
+    agent_link::check_path(std::path::Path::new(path), of, &folders)
 }
 
 /// `edit` commands from `--cmds`, in order, routed through `CommandBus`.

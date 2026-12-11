@@ -3756,10 +3756,15 @@ fn studio_rig_cli_import_and_proving_ground_headless() {
     );
 
     // 3. Exercise no-arg picker startup opening a project in-process via
-    // `--cmds "edit open ..."` without panicking on missing Picker.
+    // `--cmds "edit open ..."` without panicking on missing Picker, plus
+    // canonical `studio_core::bus` commands (`add box`, `resize`, `draft`, `remove`)
+    // routed through `state::command_words`.
     let picker_home = root.join("picker-home");
-    let picker_cmds =
-        "edit open k1 course picker-demo; wait 2; edit box 1 2 0.5 2 2 1; edit save; dump picker_opened; quit";
+    let picker_cmds = "edit open k1 course picker-demo; wait 2; \
+                       edit add box 1 2 0.5 2 2 1; edit resize 3 4 2; \
+                       edit draft kje_bus_scr \"void main() {}\"; \
+                       edit remove box lower.gone-1; \
+                       edit save; dump picker_opened; quit";
     let picker_out = Command::new(&studio_bin)
         .current_dir(&root)
         .env("KJK_HOME", &picker_home)
@@ -3777,6 +3782,20 @@ fn studio_rig_cli_import_and_proving_ground_headless() {
         picker_mod.join("mod.toml").is_file(),
         "expected no-arg picker to create {}",
         picker_mod.join("mod.toml").display()
+    );
+    let picker_area = std::fs::read_to_string(picker_mod.join("areas/course.toml"))
+        .expect("read picker-demo areas/course.toml");
+    assert!(
+        picker_area.contains("size = [3.0, 4.0, 2.0]") || picker_area.contains("size = [3, 4, 2]"),
+        "expected `add box` + `resize 3 4 2` in areas/course.toml:\n{picker_area}"
+    );
+    assert!(
+        picker_area.contains("box:lower.gone-1"),
+        "expected `remove box lower.gone-1` in areas/course.toml:\n{picker_area}"
+    );
+    assert!(
+        picker_mod.join("override/kje_bus_scr.nss").is_file(),
+        "expected `draft kje_bus_scr` to save under override/kje_bus_scr.nss"
     );
     let picker_dump_path = [
         picker_home.join("logs"),

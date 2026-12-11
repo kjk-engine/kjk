@@ -32,10 +32,6 @@ use crate::state::{self, EditorState};
 /// turns it on with a folder of its own (any other name, `Link::folder`).
 pub const VAR: &str = "KJK_EDITOR_LINK";
 
-/// The variable that an editor sets for the editor it starts to open
-/// another level, when its link is on.
-pub const KEEP_INBOX: &str = "KJK_EDITOR_LINK_KEEP_INBOX";
-
 /// How often the link writes the state and reads the inbox.
 const EVERY: Duration = Duration::from_millis(250);
 
@@ -157,11 +153,9 @@ pub struct Link {
     /// How many commands the link has answered since it was turned on: the
     /// number of the last one.
     answered: u64,
-    /// How deep the undo list was at `begin`, while a batch is open.
-    batch: Option<usize>,
-    /// The command of the open batch that was refused: the commands after
-    /// it are skipped until the batch ends.
-    stopped: Option<String>,
+    /// Per-instance agent-link state (batch tracking, stopped-batch guard, and
+    /// inbox retention; findings 46 and 47).
+    link_state: studio_core::agent_link::AgentLinkState,
     /// A command turned the link off (`ui link off`): the window drops it
     /// once this turn's answers are written.
     pub(crate) off: bool,
@@ -219,17 +213,18 @@ impl Link {
     /// Turns the link on: its folder made, with the README for agents.
     ///
     /// The lines written to `inbox.txt` while the link was off do not run
-    /// (`studio_core::agent_link::set_aside`), unless `keep_inbox` is true.
-    /// Answer number 0 says that they were set aside. Only an editor that
-    /// another editor started to open a level keeps them (`KEEP_INBOX`).
+    /// (`studio_core::agent_link::set_aside`), unless `keep_inbox` is true on
+    /// this instance's [`studio_core::agent_link::AgentLinkState`]. Answer
+    /// number 0 says that they were set aside.
     pub fn open(keep_inbox: bool) -> Result<Link, String> {
         let folder = Link::folder().ok_or("kjk's folder is not known (set KJK_HOME)")?;
         std::fs::create_dir_all(&folder)
             .map_err(|error| format!("{}: {error}", folder.display()))?;
         std::fs::write(folder.join("README.md"), readme())
             .map_err(|error| format!("{}: {error}", folder.display()))?;
+        let link_state = studio_core::agent_link::AgentLinkState::new(keep_inbox);
         let mut answers = VecDeque::new();
-        if studio_core::agent_link::set_aside(&folder, keep_inbox)? {
+        if studio_core::agent_link::set_aside(&folder, link_state.keep_inbox)? {
             answers.push_back((
                 0,
                 "inbox.txt".to_string(),
@@ -242,8 +237,7 @@ impl Link {
             last: Instant::now() - EVERY,
             answers,
             answered: 0,
-            batch: None,
-            stopped: None,
+            link_state,
             off: false,
         })
     }
@@ -255,7 +249,7 @@ impl Link {
 
     /// Whether a `begin`/`end` undo batch is currently open.
     pub(crate) fn batch_open(&self) -> bool {
-        self.batch.is_some()
+        self.link_state.batch_start.is_some()
     }
 
     /// Recent `(sequence, command, answer)` entries for the Agent workspace log.
@@ -303,73 +297,81 @@ impl Link {
                 ["edit", rest @ ..] => rest.to_vec(),
                 _ => words,
             };
-            let answer = match words.as_slice() {
-                ["camera", numbers @ ..] if numbers.len() == 5 => {
-                    let parsed: Vec<f32> = numbers.iter().filter_map(|n| n.parse().ok()).collect();
-                    if parsed.len() == 5 && parsed.iter().all(|n| n.is_finite()) {
-                        camera_request.0 = Some(console::CameraPose {
-                            position: [parsed[0], parsed[1], parsed[2]],
-                            yaw: parsed[3],
-                            pitch: parsed[4],
-                            fov: None,
-                        });
-                        "ok".to_string()
-                    } else {
-                        "camera takes five numbers: X Y Z YAW PITCH".to_string()
-                    }
+            // Check stopped-batch guard, nested `begin`, and agent refusals
+            // BEFORE `camera` and `begin` (finding 47).
+            let answer = if let Err(why) = self.link_state.allow_command(&words) {
+                if studio_core::agent_link::refusal(&words).is_some() {
+                    self.link_state.record_error(line);
                 }
-                // The edits from `begin` to `end` are one undo step (routed through CommandBus).
-                ["begin"] => {
-                    let _ = state.bus.dispatch(
-                        &mut state.editor,
-                        studio_core::bus::CommandSource::AgentLink,
-                        studio_core::bus::Command::BeginBatch,
-                    );
-                    self.batch = Some(state.editor.undo_depth());
-                    self.stopped = None;
-                    "ok".to_string()
-                }
-                ["end"] => match (self.batch.take(), self.stopped.take()) {
-                    (Some(_depth), stopped) => {
-                        let outcome = state.bus.dispatch(
-                            &mut state.editor,
-                            studio_core::bus::CommandSource::AgentLink,
-                            studio_core::bus::Command::EndBatch,
-                        );
-                        let summary = outcome.map(|o| o.message).unwrap_or_else(|e| e);
-                        match stopped {
-                            None => format!("ok: {summary}"),
-                            Some(line) => format!(
-                                "the batch stopped at `{line}`: {summary}, and the commands after it did not run"
-                            ),
+                why
+            } else {
+                match words.as_slice() {
+                    ["camera", numbers @ ..] if numbers.len() == 5 => {
+                        let parsed: Vec<f32> =
+                            numbers.iter().filter_map(|n| n.parse().ok()).collect();
+                        if parsed.len() == 5 && parsed.iter().all(|n| n.is_finite()) {
+                            camera_request.0 = Some(console::CameraPose {
+                                position: [parsed[0], parsed[1], parsed[2]],
+                                yaw: parsed[3],
+                                pitch: parsed[4],
+                                fov: None,
+                            });
+                            "ok".to_string()
+                        } else {
+                            self.link_state.record_error(line);
+                            "camera takes five numbers: X Y Z YAW PITCH".to_string()
                         }
                     }
-                    (None, _) => "no batch is open: begin starts one".to_string(),
-                },
-                // A refused edit stops its batch: what follows was written
-                // for a level in which that edit was made (a `tag` after an
-                // `add` that failed would tag what was selected before).
-                _ if self.batch.is_some() && self.stopped.is_some() => {
-                    "skipped: an earlier command of this batch was refused".to_string()
-                }
-                // The commands that decide for the person
-                // (`studio_core::agent_link::refusal`).
-                words if let Some(why) = studio_core::agent_link::refusal(words) => {
-                    if self.batch.is_some() {
-                        self.stopped = Some(line.to_string());
-                    }
-                    why.to_string()
-                }
-                ["catalog"] => match self.write_catalog(state) {
-                    Ok(count) => format!("ok: {count} names listed in catalog.json"),
-                    Err(why) => why,
-                },
-                ["properties"] => {
-                    match self.write_json("properties.json", &state::property_catalog(state)) {
-                        Ok(()) => "ok: properties.json is written".to_string(),
+                    // The edits from `begin` to `end` are one undo step (routed through
+                    // AgentLinkState and CommandBus, finding 47).
+                    ["begin"] => match self.link_state.begin_batch(state.editor.state_id()) {
+                        Ok(()) => match state.bus.dispatch(
+                            &mut state.editor,
+                            studio_core::bus::CommandSource::AgentLink,
+                            studio_core::bus::Command::BeginBatch,
+                        ) {
+                            Ok(_) => "ok".to_string(),
+                            Err(why) => {
+                                self.link_state.batch_start = None;
+                                why
+                            }
+                        },
                         Err(why) => why,
+                    },
+                    ["end"] => match self.link_state.end_batch() {
+                        Ok((_start, stopped)) => {
+                            let outcome = state.bus.dispatch(
+                                &mut state.editor,
+                                studio_core::bus::CommandSource::AgentLink,
+                                studio_core::bus::Command::EndBatch,
+                            );
+                            let summary = outcome.map(|o| o.message).unwrap_or_else(|e| e);
+                            match stopped {
+                                None => format!("ok: {summary}"),
+                                Some(line) => format!(
+                                    "the batch stopped at `{line}`: {summary}, and the commands \
+                                     after it did not run"
+                                ),
+                            }
+                        }
+                        Err(why) => why,
+                    },
+                    ["catalog"] => match self.write_catalog(state) {
+                        Ok(count) => format!("ok: {count} names listed in catalog.json"),
+                        Err(why) => {
+                            self.link_state.record_error(line);
+                            why
+                        }
+                    },
+                    ["properties"] => {
+                        match self.write_json("properties.json", &state::property_catalog(state)) {
+                            Ok(()) => "ok: properties.json is written".to_string(),
+                            Err(why) => {
+                                self.link_state.record_error(line);
+                                why
+                            }
+                        }
                     }
-                }
                 ["level"] => match self.write_json("level.json", &state::facts_of(state)) {
                     Ok(()) => "ok: level.json is written".to_string(),
                     Err(why) => why,
@@ -514,9 +516,7 @@ impl Link {
                             "ok".to_string()
                         }
                         Err(why) => {
-                            if self.batch.is_some() {
-                                self.stopped = Some(line.to_string());
-                            }
+                            self.link_state.record_error(line);
                             why
                         }
                     }
@@ -534,13 +534,12 @@ impl Link {
                             None => "ok".to_string(),
                         },
                         Err(why) => {
-                            if self.batch.is_some() {
-                                self.stopped = Some(line.to_string());
-                            }
+                            self.link_state.record_error(line);
                             why
                         }
                     }
                 }
+            }
             };
             state.say(format!("agent: {line}: {answer}"));
             self.answered += 1;
@@ -550,11 +549,17 @@ impl Link {
                 self.answers.pop_front();
             }
         }
-        // A batch left open ends with its file.
-        if let Some(depth) = self.batch.take() {
-            state.editor.join_undo_since(depth);
+        // A batch left open closes cleanly through both AgentLinkState and
+        // CommandBus so neither is left stuck open at EOF (finding 47).
+        if self.link_state.batch_start.is_some() {
+            let _ = self.link_state.end_batch();
+            let _ = state.bus.dispatch(
+                &mut state.editor,
+                studio_core::bus::CommandSource::AgentLink,
+                studio_core::bus::Command::EndBatch,
+            );
+            state.sync_drafts_from_editor();
         }
-        self.stopped = None;
     }
 
     /// Writes `value` as the file `name` of the link's folder, beside then
