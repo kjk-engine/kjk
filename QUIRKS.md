@@ -875,7 +875,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Reference:  OpenJK (the legacy block feeding the clash tree)
 - Behaviour:  when a defender turns a blow by state (not attacking, facing it), the tree's blocking branch smashes its parry at once whenever the attacker's animation power and offence beat the defender's style and defence; the swing goes on and lands through the broken parry. Below defence 3 nearly every block against a proficient attacker is a broken parry: an idle defence-1 or defence-2 defender facing 13 strong medium swings took 10 hits, the block reading on screen as a hit.
 - Expected:   a block holding the blow it meets.
-- Status:     fixed (approved 2026-10-01, the owner): a block by state holds the blow it meets; the crush applies only where the blades truly met (a clash) or to a special. A second blow while the parry still plays still breaks it (the tree's fifth branch, JA's "a parry stops one hit"), so defence 1 still gives way to fast chains: 4 hits of 13, defence 2 and 3 none.
+- Status:     fixed (approved 2026-10-01, updated 2026-12, the owner): a block by state holds ordinary swings; the crush applies when blades truly met (a clash), to a special, or on the first hit of a strong-style swing when the attacker's animation power plus offence exceeds the defender's style plus defence by at least `sabers.clash.state_crush_margin`. A second blow while the parry still plays still breaks it (the tree's fifth branch, JA's "a parry stops one hit").
 - Ours:       `sim::combat::saber::clash::resolve`
 - Evidence:   `kjk combat duel --only blocks` (the check "holds every blow no clash crushed" at defence 2 and 3: blows after a true clash in the same swing may land).
 
@@ -1026,11 +1026,9 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   when it has turned away (a blow from behind blocked, 1 to 3).
 - Expected:   a defender blocking the blows of those it faces, never one
   from behind.
-- Status:     fixed (owner's delegation 2026-10-01; owner policy:
-  defence readable over faithful): a blade's arc is judged from where its attacker stands (the
-  sweep and the defender grace's held blows). The hit point still picks the parry and
-  places the contact; bolts and thrown sabers keep their points.
-- Ours:       `sim::world::sabers` (`contacts`, `turns`, `graces`)
+- Status:     fixed (owner's delegation 2026-10-01, refined 2026-12; owner policy:
+  defence readable over faithful): a swinging blade's arc uses a hybrid torso-cylinder check (`defence::blade_arc_check`): an attacker behind `sabers.defence.rear_floor` is never blocked even if the blade tip pokes out front, while horizontal swings intersect a torso cylinder (`sabers.defence.torso_radius`) and average that entry angle with the attacker's direction so dead-front swings stay blockable while side swings angled around the flank wrap past a guard. Vertical swings fall back to the attacker's position. The hit point still picks the parry and places the contact; bolts and thrown sabers keep their points.
+- Ours:       `sim::combat::saber::defence` (`blade_arc_check`), `sim::world::sabers` (`contacts`, `turns`, `graces`)
 - Evidence:   `kjk combat duel --only blocks`: from behind none blocked at
   any level; facing, defence 2 and 3 hold every blow no clash crushed.
 

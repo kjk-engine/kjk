@@ -115,9 +115,9 @@ impl Man {
     }
 
     /// A creature that blocks of itself (`docs/SABER-RULES.md` 10): its
-    /// saber lit in hand (or a melee blade in a fight), standing free on the ground, not in a scene, a
-    /// special or a broken move, nor swinging once it is tired
-    /// (`rules::duel::meters::TIRED`).
+    /// saber lit in hand (or a melee blade in a fight), standing free on the ground, not in a scene,
+    /// a special, a broken move, a bounce, a knockaway, an attack, or an in-between swing phase
+    /// (windup, follow-through return, or chain transition).
     fn guards(&self, now: u64) -> bool {
         let saber = &self.f.saber;
         let mv = saber.current_move;
@@ -129,9 +129,12 @@ impl Man {
             && !saber.locked(now)
             && !mv.special()
             && !mv.broken()
+            && !mv.bounce()
+            && !mv.knockaway()
+            && !mv.attack()
+            && !mv.in_between()
             && self.ps.ground.is_some()
             && !motion::roll_playing(&self.ps, self.ps.legs.anim)
-            && !(mv.attack() && saber.duel.tired())
     }
 }
 
@@ -313,24 +316,37 @@ impl Step<'_> {
         self.duel_took(at, Took::Stagger, None);
     }
 
-    /// How `d` blocks a blow from `from` (`exchange::Guard`) of the swing of
-    /// `by`, if a swing, with the move `by` played when its blade met `d`: a
-    /// player by its block button, facing it; a creature that can
-    /// (`Man::guards`) and whose guard is up (`guard_down`), facing it or,
-    /// from aside, by luck (`block::FALLBACK` a step of difficulty).
+    /// How `d` blocks a non-blade blow from `from` (e.g. a thrown saber).
     pub(super) fn duel_guard(&mut self, d: usize, from: Vec3, by: Option<(usize, Move)>) -> Guard {
-        let down = self.guard_down(d, by.map(|(a, _)| a));
-        self.duel_guard_when(d, from, by, down)
+        let down = self.guard_down(d, by);
+        self.duel_guard_when(d, from, None, by, down)
+    }
+
+    /// How `d` blocks a swinging blade from `from` entering at `point` along
+    /// `direction`, of the swing of `by`.
+    pub(super) fn duel_guard_blade(
+        &mut self,
+        d: usize,
+        from: Vec3,
+        point: Vec3,
+        direction: Vec3,
+        by: Option<(usize, Move)>,
+    ) -> Guard {
+        let down = self.guard_down(d, by);
+        self.duel_guard_when(d, from, Some((point, direction)), by, down)
     }
 
     /// `duel_guard` when `down` says whether a creature's guard is not up
-    /// yet (`guard_down`). A player's perfect guard against the swing of
-    /// `by` that targeted blocks find not aimed (`aimed_at`) is an ordinary
-    /// aimed guard.
+    /// yet (`guard_down`). When `blade` is `Some((point, direction))`, the
+    /// hybrid torso-cylinder block arc is used; otherwise the flat front cone
+    /// (`duel.block.cone` for players, `duel.block.npc_cone` for NPCs). A
+    /// player's perfect guard against the swing of `by` that targeted blocks
+    /// find not aimed (`aimed_at`) is an ordinary aimed guard.
     fn duel_guard_when(
         &mut self,
         d: usize,
         from: Vec3,
+        blade: Option<(Vec3, Vec3)>,
         by: Option<(usize, Move)>,
         down: bool,
     ) -> Guard {
@@ -339,7 +355,34 @@ impl Step<'_> {
         if man.keyed && !man.saber_out() {
             return Guard::None;
         }
-        let ahead = duel::in_front_with_rules(man.ps.origin, man.ps.view[1], from, book);
+        let npc = !man.keyed;
+        let ahead = match blade {
+            Some((point, direction)) => duel::blade_in_front_with_rules(
+                man.ps.origin,
+                man.ps.view[1],
+                npc,
+                from,
+                point,
+                direction,
+                book,
+            ),
+            None => {
+                let threshold = if npc {
+                    book.duel.block.npc_cone
+                } else {
+                    book.duel.block.cone
+                };
+                crate::combat::saber::defence::blade_arc_check(
+                    man.ps.origin,
+                    man.ps.view[1],
+                    threshold,
+                    from,
+                    from,
+                    [0.0; 3],
+                    book,
+                )
+            }
+        };
         if man.keyed {
             return match man.f.saber.duel.guard(self.now) {
                 _ if !ahead => Guard::None,
@@ -353,7 +396,7 @@ impl Step<'_> {
             return Guard::None;
         }
         let lucky = book.duel.block.fallback * book.duel.difficulty.level as u32;
-        if ahead || self.rng.below(1000) < lucky {
+        if ahead || (lucky > 0 && self.rng.below(1000) < lucky) {
             Guard::Npc
         } else {
             Guard::None
@@ -377,14 +420,17 @@ impl Step<'_> {
     /// A creature's guard is not up yet: it was hit less than its tier's
     /// lockout ago (`pace::hit_lock_ms`), or the swing of `by` began less than
     /// the guard delay of its tier ago (`pace::guard_delay_ms`, one draw for
-    /// each swing and victim, from the swing's own start). A body that does
+    /// each swing and victim, from the swing's own start, plus
+    /// `pace::side_switch_ms` when the creature parried a swing on a different
+    /// side within `ai.duelling.tiers.switch_window_ms`). A body that does
     /// not guard like a creature, and a blow with no swing of a body (a thrown
     /// saber), has no delay.
-    fn guard_down(&self, d: usize, by: Option<usize>) -> bool {
+    fn guard_down(&self, d: usize, by: Option<(usize, Move)>) -> bool {
         let man = &self.men[d];
         if !man.guards(self.now) {
             return false;
         }
+        let book = self.book;
         let tier = man.f.mind.pace.tier;
         let hit_ms = man
             .f
@@ -396,17 +442,49 @@ impl Step<'_> {
                 )
             })
             .map(|event| self.tick.saturating_sub(event.tick) * u64::from(self.msec));
-        let began = by
-            .map(|a| self.men[a].f.saber.duel.swing_began)
-            .filter(|&began| began != 0);
-        let swing = began.map(|began| {
+        let last_parry_side = man
+            .f
+            .newest()
+            .find(|event| event.result == Outcome::Parried)
+            .filter(|event| {
+                self.tick.saturating_sub(event.tick) * u64::from(self.msec)
+                    <= book.ai.duelling.tiers.switch_window_ms
+            })
+            .and_then(|event| event.at)
+            .and_then(|at| {
+                use crate::skeleton::Met;
+                let point = at.map(|v| v as f32);
+                match duel::parry_met_with_rules(
+                    man.ps.origin,
+                    man.ps.eye_height,
+                    man.ps.view[1],
+                    point,
+                    false,
+                    book,
+                ) {
+                    Met::Left | Met::LowLeft => Some(aim::Side::Left),
+                    Met::Right | Met::LowRight => Some(aim::Side::Right),
+                    Met::Centre => Some(aim::Side::Above),
+                    Met::Behind => None,
+                }
+            });
+        let swing = by.and_then(|(a, mv)| {
+            let began = self.men[a].f.saber.duel.swing_began;
+            if began == 0 {
+                return None;
+            }
             let mut rng = SimRng::new(began, u64::from(man.id.0));
-            (
-                self.now.saturating_sub(began),
-                pace::guard_delay_ms(tier, &mut rng),
-            )
+            let mut delay = pace::guard_delay_ms_with_rules(tier, &mut rng, book);
+            let incoming_side =
+                aim::swing_side_with_rules(mv, self.men[a].ps.view[1], man.ps.view[1], book);
+            if let (Some(prev), Some(next)) = (last_parry_side, incoming_side)
+                && prev != next
+            {
+                delay = delay.saturating_add(pace::side_switch_ms_with_rules(tier, book));
+            }
+            Some((self.now.saturating_sub(began), delay))
         });
-        pace::guard_is_down(tier, hit_ms, swing)
+        pace::guard_is_down_with_rules(tier, hit_ms, swing, book)
     }
 
     /// `at` as the exchange reads it, guarding by `guard`, with `odds`: the
@@ -426,6 +504,7 @@ impl Step<'_> {
             chance,
             critical,
             heavy: duel::heavy(man.style()),
+            heavy_break: false,
             power: fencer.power,
             attacking: fencer.attacking,
             faking: state.fake,
@@ -446,7 +525,14 @@ impl Step<'_> {
     /// stopped: decided once a swing a body, kept as the swing's verdict
     /// (as KOTOR's chance to miss is under JA's rules, `turned`). A body
     /// that does not block lets the blow on undecided.
-    pub(super) fn duel_turned(&mut self, a: usize, d: usize, point: Vec3, met: bool) -> bool {
+    pub(super) fn duel_turned(
+        &mut self,
+        a: usize,
+        d: usize,
+        point: Vec3,
+        direction: Option<Vec3>,
+        met: bool,
+    ) -> bool {
         let victim = self.men[d].id;
         if let Some(turned) = self.men[a].f.swing.verdict(victim) {
             return turned;
@@ -459,7 +545,7 @@ impl Step<'_> {
         // A creature whose guard is not up yet lets the blow on without a
         // parry, while a met blade-on-blade swing still drains the attacker.
         let swung = self.men[a].f.saber.current_move;
-        if self.guard_down(d, Some(a)) {
+        if self.guard_down(d, Some((a, swung))) {
             if !met {
                 return false;
             }
@@ -475,7 +561,8 @@ impl Step<'_> {
         // A creature parries every swing its block can pay for, as a player
         // does: the sheets are counted once, in what the block costs
         // (`duel_odds`), so no attack roll decides whether its guard holds.
-        let guard = self.duel_guard_when(d, from, Some((a, swung)), false);
+        let blade = direction.map(|dir| (point, dir));
+        let guard = self.duel_guard_when(d, from, blade, Some((a, swung)), false);
         let stops = (met || guard != Guard::None) && self.duel_meet(a, d, point, met, guard, swung);
         let swing = &mut self.men[a].f.swing;
         if stops {
@@ -568,7 +655,7 @@ impl Step<'_> {
         // exchange and read by both `duel_side` calls. Nothing is drawn for
         // the blocking side, whose chance and critical hit no rule reads.
         let odds = self.duel_odds(a, d);
-        let (side_a, side_d) = (
+        let (mut side_a, side_d) = (
             self.duel_side(a, Guard::None, false, odds),
             self.duel_side(d, guard, true, Side::NO_ODDS),
         );
@@ -584,6 +671,18 @@ impl Step<'_> {
         {
             parried(self);
             return true;
+        }
+        // Roll strong-style guard crush against a non-perfect block.
+        let may_crush = side_a.heavy
+            && !side_a.unblockable
+            && !side_a.faking
+            && !side_a.super_break
+            && !(met && side_d.attacking)
+            && !(side_a.lunge && exchange::tired_with_rules(side_d.points, book))
+            && matches!(guard, Guard::Held | Guard::Active | Guard::Npc);
+        if may_crush {
+            let pct = exchange::heavy_break_chance_with_rules(side_a.chance, side_d.points, book);
+            side_a.heavy_break = pct > 0 && self.rng.below(100) < pct;
         }
         let x = exchange::resolve_with_rules(&side_a, &side_d, met, book);
         if !x.passed {

@@ -199,6 +199,7 @@ pub(super) fn side(points: i32, guard: Guard) -> Side {
         chance: 500,
         critical: false,
         heavy: false,
+        heavy_break: false,
         power: 1,
         attacking: false,
         faking: false,
@@ -570,9 +571,8 @@ pub(in crate::trace) fn npc_heavy_parry_drains_and_holds_refill() -> Result<Stri
 }
 
 /// An NPC swinging or caught with its guard down suffers the same Stamina
-/// outcome as a player in the exchange resolver, and a tired attacking NPC
-/// drops its passive guard mid-swing while a fresh NPC continues guarding
-/// during plain attacks per `docs/SABER-RULES.md` §10.
+/// outcome as a player in the exchange resolver, and an attacking NPC drops
+/// its passive body-hit guard mid-swing (`!mv.attack()`).
 pub(in crate::trace) fn player_and_npc_melee_stamina_parity() -> Result<String, String> {
     let att = Side {
         attacking: true,

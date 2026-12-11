@@ -13213,3 +13213,313 @@ fn borrowed_clip_rigid_mesh_compatibility() {
         "body track orientation keys must stay intact after stripping unsafe rigid eye tracks"
     );
 }
+
+/// Saber combat overhaul (2026-12): verifies all eight combat improvements
+/// across JA and Advanced modes: strong style damage buff, JA first-hit strong
+/// state-block crush, narrower JA passive arcs, hybrid torso-cylinder
+/// wrap-around arc (preserving QUIRKS.md Q-0084), Advanced strong style
+/// Stamina pressure and guard-crush roll (never beating perfect blocks),
+/// zero NPC lucky back-parries, AI turn-rate commitment rules, and NPC
+/// directional side-switch guard delay.
+#[test]
+fn saber_combat_overhaul() {
+    use sim::combat::pace::{self, Tier};
+    use sim::combat::saber::clash::{self, Fencer};
+    use sim::combat::saber::defence;
+    use sim::combat::saber::duel::blade_in_front;
+    use sim::combat::saber::duel::exchange::{self, Guard, PLAIN_BLOCK_COST, Side, Took};
+    use sim::combat::saber::{Blocked, Kit, Move, SaberState, Style};
+    use sim::motion::MotionState;
+    use sim::rng::SimRng;
+
+    let book = rules::RuleBook::defaults();
+
+    // 1. Strong style damage buff applies to Strong and Desann, not Medium.
+    let kit = Kit::default();
+    let strong_cadence = kit.paced_with_rules(Style::Strong, 1000, &book);
+    let desann_cadence = kit.paced_with_rules(Style::Desann, 1000, &book);
+    let medium_cadence = kit.paced_with_rules(Style::Medium, 1000, &book);
+    assert_eq!(
+        strong_cadence,
+        u32::from(book.saber_moves.styles.strong_damage)
+    );
+    assert_eq!(desann_cadence, strong_cadence);
+    assert_eq!(medium_cadence, 1000);
+    assert!(strong_cadence > medium_cadence);
+
+    // 2. JA Strong style breaks weaker passive state blocks on the first hit;
+    //    Medium style still holds (Q-0060), and Strong against an equal guard holds.
+    let make_fencer = |style, anim_power, offence, defence, attacking| Fencer {
+        saber: SaberState {
+            current_move: if attacking { Move::A_R2L } else { Move::READY },
+            ..SaberState::default()
+        },
+        ps: MotionState::standing([0.0; 3], 0.0),
+        style,
+        offence,
+        defence,
+        power: anim_power,
+        attacking,
+        anim_power,
+        weapon_wait_ms: 0,
+    };
+    let mut rng = SimRng::new(1, 7);
+    let mut strong_a = make_fencer(Style::Strong, 3, 2, 2, true);
+    let mut weak_d = make_fencer(Style::Medium, 0, 2, 2, false);
+    clash::resolve_with_rules(
+        &mut strong_a,
+        &mut weak_d,
+        [10.0, 0.0, 20.0],
+        false,
+        &mut rng,
+        &book,
+    );
+    assert_eq!(
+        weak_d.saber.blocked,
+        Blocked::ParryBroken,
+        "strong style must break a weaker passive block on the first hit"
+    );
+
+    let mut medium_a = make_fencer(Style::Medium, 2, 3, 2, true);
+    let mut weak_d2 = make_fencer(Style::Medium, 0, 2, 2, false);
+    clash::resolve_with_rules(
+        &mut medium_a,
+        &mut weak_d2,
+        [10.0, 0.0, 20.0],
+        false,
+        &mut rng,
+        &book,
+    );
+    assert_ne!(
+        weak_d2.saber.blocked,
+        Blocked::ParryBroken,
+        "medium style must not crush a passive block on the first hit (Q-0060)"
+    );
+
+    let mut strong_eq = make_fencer(Style::Strong, 3, 2, 2, true);
+    let mut tough_d = make_fencer(Style::Strong, 0, 3, 3, false);
+    clash::resolve_with_rules(
+        &mut strong_eq,
+        &mut tough_d,
+        [10.0, 0.0, 20.0],
+        false,
+        &mut rng,
+        &book,
+    );
+    assert_ne!(
+        tough_d.saber.blocked,
+        Blocked::ParryBroken,
+        "strong style must not first-hit crush a passive guard without the required margin"
+    );
+
+    // 3. Narrowed JA passive arc + hybrid torso-cylinder wrap-around (preserving Q-0084).
+    let def_origin = [0.0, 0.0, 0.0];
+    let def_yaw = 0.0; // facing +X
+
+    // Q-0084: attacker behind defender, blade tip poking out front -> never blocked.
+    assert!(!defence::blade_in_arc(
+        def_origin,
+        def_yaw,
+        3,
+        [-45.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+    ));
+    assert!(!blade_in_front(
+        def_origin,
+        def_yaw,
+        false,
+        [-45.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+    ));
+
+    // Dead-front horizontal slash -> still blocked by both player and NPC.
+    assert!(blade_in_front(
+        def_origin,
+        def_yaw,
+        false,
+        [45.0, 0.0, 0.0],
+        [7.9, -15.0, 0.0],
+        [-0.375, 0.927, 0.0],
+    ));
+    assert!(blade_in_front(
+        def_origin,
+        def_yaw,
+        true,
+        [45.0, 0.0, 0.0],
+        [7.9, -15.0, 0.0],
+        [-0.375, 0.927, 0.0],
+    ));
+
+    // Side-swing wrap-around from 40 deg off-center -> wraps past NPC and JA Def 2.
+    assert!(
+        !blade_in_front(
+            def_origin,
+            def_yaw,
+            true,
+            [34.0, -29.0, 0.0],
+            [0.0, -14.0, 0.0],
+            [-0.2, 0.98, 0.0],
+        ),
+        "horizontal wrap-around swing from 40 deg should bypass NPC front guard"
+    );
+    assert!(
+        !defence::blade_in_arc(
+            def_origin,
+            def_yaw,
+            2,
+            [34.0, -29.0, 0.0],
+            [0.0, -14.0, 0.0],
+            [-0.2, 0.98, 0.0],
+        ),
+        "horizontal wrap-around swing from 40 deg should bypass JA defense 2"
+    );
+
+    // Same 45 deg flank position swinging INTO the front chest -> still blocked!
+    assert!(blade_in_front(
+        def_origin,
+        def_yaw,
+        true,
+        [32.0, -32.0, 0.0],
+        [12.0, -5.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ));
+
+    // Vertical overhead swing from in front -> falls back cleanly to attacker angle -> blocked.
+    assert!(blade_in_front(
+        def_origin,
+        def_yaw,
+        true,
+        [45.0, 0.0, 0.0],
+        [5.0, -10.0, 20.0],
+        [0.0, 0.0, -1.0],
+    ));
+
+    // Narrower JA passive arc: Def 1 blocks 30 deg, misses 42 deg.
+    let at_deg = |deg: f32| {
+        let r = deg.to_radians();
+        [45.0 * r.cos(), 45.0 * r.sin(), 0.0]
+    };
+    assert!(defence::in_arc(
+        def_origin,
+        def_yaw,
+        1,
+        at_deg(30.0),
+        defence::Against::Blade
+    ));
+    assert!(!defence::in_arc(
+        def_origin,
+        def_yaw,
+        1,
+        at_deg(42.0),
+        defence::Against::Blade
+    ));
+
+    // 4. Advanced Strong style: 1.5x Stamina drain + guard-crush roll (never beats Perfect).
+    assert_eq!(
+        exchange::heavy_break_chance(book.duel.block.heavy_break_from, 80),
+        0
+    );
+    assert_eq!(
+        exchange::heavy_break_chance(book.combat.margin.most, 80),
+        book.duel.block.heavy_break_max
+    );
+    assert_eq!(
+        exchange::heavy_break_chance(book.combat.margin.most, book.duel.block.weary_parry),
+        (book.duel.block.heavy_break_max + book.duel.block.heavy_break_tired).min(100)
+    );
+    assert_eq!(
+        exchange::heavy_break_chance(
+            book.duel.block.heavy_break_from - 100,
+            book.duel.block.weary_parry
+        ),
+        book.duel.block.heavy_break_tired
+    );
+
+    let base_side = |points: i32, guard: Guard| Side {
+        npc: guard == Guard::Npc,
+        points,
+        chance: 500,
+        critical: false,
+        heavy: false,
+        heavy_break: false,
+        power: 1,
+        attacking: guard == Guard::None,
+        faking: false,
+        kata: false,
+        unblockable: false,
+        lunge: false,
+        super_break: false,
+        guard,
+        block_cost_permille: PLAIN_BLOCK_COST,
+    };
+
+    let medium_att = base_side(100, Guard::None);
+    let heavy_no_break = Side {
+        heavy: true,
+        ..medium_att
+    };
+    let heavy_crushing = Side {
+        heavy: true,
+        heavy_break: true,
+        ..medium_att
+    };
+
+    // Fresh NPC (90 Stamina) pays MORE against heavy than medium (fixing old band=0 bug).
+    let npc90 = base_side(90, Guard::Npc);
+    let vs_med = exchange::resolve(&medium_att, &npc90, true);
+    let vs_heavy = exchange::resolve(&heavy_no_break, &npc90, true);
+    assert!(
+        vs_heavy.points[1] < vs_med.points[1],
+        "fresh NPC must pay more Stamina against heavy ({}) than medium ({})",
+        vs_heavy.points[1],
+        vs_med.points[1]
+    );
+    assert_eq!(vs_heavy.took[1], Took::WearyParry);
+
+    // Player Held block also pays 1.5x against heavy.
+    let player_held = base_side(60, Guard::Held);
+    let p_med = exchange::resolve(&medium_att, &player_held, true);
+    let p_heavy = exchange::resolve(&heavy_no_break, &player_held, true);
+    assert!(p_heavy.points[1] < p_med.points[1]);
+
+    // Heavy guard crush cleaves through Held and Npc guards, staggering and draining Stamina.
+    for guard in [Guard::Held, Guard::Active, Guard::Npc] {
+        let def = base_side(80, guard);
+        let crushed = exchange::resolve(&heavy_crushing, &def, false);
+        assert!(
+            !crushed.stopped,
+            "heavy guard crush must cleave through {guard:?}"
+        );
+        assert_eq!(crushed.took[0], Took::Nothing);
+        assert_eq!(crushed.took[1], Took::Stagger);
+        assert_eq!(crushed.points[1], -book.duel.block.heavy_break_cost);
+    }
+
+    // Perfect block is NEVER broken by a heavy guard crush.
+    let perfect_def = base_side(80, Guard::Perfect);
+    let perfected = exchange::resolve(&heavy_crushing, &perfect_def, false);
+    assert!(perfected.stopped && perfected.perfect);
+    assert_eq!(perfected.took[1], Took::Knockaway);
+
+    // 5. Rule invariants: zero NPC back-parry fallback, tighter NPC cone, AI turn-rate
+    //    commitment, and directional side-switch delay tiers.
+    assert_eq!(book.duel.block.fallback, 0);
+    assert!(book.duel.block.npc_cone > book.duel.block.cone);
+    assert!(book.ai.tempo.swing_turn_rate < book.ai.tempo.turn_rate);
+    assert!(book.ai.tempo.recover_turn_rate < book.ai.tempo.turn_rate);
+    assert!(
+        pace::side_switch_ms(Tier::Ordinary) > pace::side_switch_ms(Tier::Skilled)
+            && pace::side_switch_ms(Tier::Skilled) > pace::side_switch_ms(Tier::Boss)
+            && pace::side_switch_ms(Tier::Boss) > 0
+    );
+
+    // 6-8. In-world checks (zero NPC lucky back-parry, no fresh NPC mid-swing
+    //      body auto-parry, deterministic JA blade-on-blade clash at 95% hit chance).
+    probed(
+        "saber combat overhaul",
+        &sim::trace::duel_probes::overhaul_probes(),
+        3,
+    );
+}

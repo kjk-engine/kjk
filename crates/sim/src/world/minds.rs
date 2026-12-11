@@ -3590,7 +3590,15 @@ fn fight(
         };
     }
     let face = mind::aim(mind::eye(ps), mind::eye(&target.ps));
-    let (pitch, yaw) = mind::turned(ps, face, tempo.turn_rate, msec);
+    let mv = own.saber_move;
+    let turn_rate = if mv.attack() || mv.special() {
+        tempo.swing_turn_rate
+    } else if mv.bounce() || mv.broken() || mv.parry() || mv.knockaway() {
+        tempo.recover_turn_rate
+    } else {
+        tempo.turn_rate
+    };
+    let (pitch, yaw) = mind::turned(ps, face, turn_rate, msec);
     if thinking {
         let sight = sight_of(ps, own, target, book);
         let ledge_ahead = crate::motion::HALF_WIDTH + book.minds.tasks.ledge_margin;

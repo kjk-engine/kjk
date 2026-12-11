@@ -661,6 +661,46 @@ pub fn in_front_with_rules(origin: Vec3, yaw: f32, from: Vec3, book: &rules::Rul
     math::dot(way, forward) > book.duel.block.cone
 }
 
+/// Whether a swinging blade from `attacker` hitting `origin` (facing `yaw`) at
+/// `point` along `direction` enters within the duel blocking arc (`duel.block.cone`
+/// for players, `duel.block.npc_cone` for NPCs).
+pub fn blade_in_front(
+    origin: Vec3,
+    yaw: f32,
+    npc: bool,
+    attacker: Vec3,
+    point: Vec3,
+    direction: Vec3,
+) -> bool {
+    blade_in_front_with_rules(
+        origin,
+        yaw,
+        npc,
+        attacker,
+        point,
+        direction,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`blade_in_front`] reading a live [`rules::RuleBook`].
+pub fn blade_in_front_with_rules(
+    origin: Vec3,
+    yaw: f32,
+    npc: bool,
+    attacker: Vec3,
+    point: Vec3,
+    direction: Vec3,
+    book: &rules::RuleBook,
+) -> bool {
+    let threshold = if npc {
+        book.duel.block.npc_cone
+    } else {
+        book.duel.block.cone
+    };
+    super::defence::blade_arc_check(origin, yaw, threshold, attacker, point, direction, book)
+}
+
 /// Where a blow met at `point` (units) meets a blocker standing at
 /// `origin` with its eyes `eye_height` above it and facing `yaw`
 /// (`docs/SABER-RULES.md` 3.1). Behind is tested first, and only for a

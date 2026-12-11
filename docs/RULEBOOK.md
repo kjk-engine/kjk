@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `751866def09422b5`.
+Edition `359ecdc4ad2b3d16`.
 
 ## Contents
 
@@ -3611,8 +3611,9 @@ damage when the blade leaves the body or when the attack ends.
 
 The damage roll is the weapon's own damage roll. It includes the weapon's
 properties and the bonus of the saber style's feat. The damage is then
-multiplied by the attacker's chance to hit. A block or a clash can stop an
-attack only if the attack roll against that target misses.
+multiplied by the attacker's chance to hit. When two blades meet, they always
+clash. A passive block stops an attack only if the attack roll against that
+target misses.
 
 <a id="sabers-sweep-step"></a>**Blade Check Spacing** = **0.2 meters** (`8 units`) · `sabers.sweep.step`
 
@@ -4079,11 +4080,23 @@ A character blocks an attack when the cosine of the angle between the attack and
 
 <sub>Source: JA: whether a blade can block. Code: `sim::combat::saber::defence::in_arc`.</sub>
 
-<a id="sabers-defence-against-blades"></a>**Block Arc Against Blades** = **0.25** · `sabers.defence.against_blades`
+<a id="sabers-defence-against-blades"></a>**Block Arc Against Blades** = **0.10** · `sabers.defence.against_blades`
 
-Against a blade or a thrown lightsaber, the block arc's limit is 0.25 lower, so the arc is wider.
+Against a blade or a thrown lightsaber, the block arc's limit is 0.10 lower, so the arc is wider.
 
-<sub>Source: JA: whether a blade can block. Code: `sim::combat::saber::defence::in_arc`.</sub>
+<sub>Source: the owner's combat overhaul (2026-12): narrower passive arcs than JA's 0.25 so side swings reach past a passive guard. Code: `sim::combat::saber::defence::in_arc`.</sub>
+
+<a id="sabers-defence-torso-radius"></a>**Torso Cylinder Radius** = **0.19 meters** (`7.5 units`) · `sabers.defence.torso_radius`
+
+The game traces a swinging blade's direction against a circle of radius 0.19 meters around the defender to find where the cut enters the body. A horizontal swing that wraps around the side of the defender enters outside the front block arc even when the attacker stands in front.
+
+<sub>Source: the owner's combat overhaul (2026-12): hybrid torso-cylinder block arc (QUIRKS.md Q-0084). Code: `sim::combat::saber::defence::blade_arc_check`.</sub>
+
+<a id="sabers-defence-rear-floor"></a>**Behind the Defender** = **0** · `sabers.defence.rear_floor`
+
+A character never blocks a swing from an attacker standing behind them. The cosine of the angle between the defender's facing and the direction to the attacker must be above 0.
+
+<sub>Source: the owner's combat overhaul (2026-12): preserves QUIRKS.md Q-0084 rear-attacker check. Code: `sim::combat::saber::defence::blade_arc_check`.</sub>
 
 <a id="sabers-defence-parry-edge"></a>**Parry Side** = **0.3 / 0.1** · `sabers.defence.parry_edge`
 
@@ -4235,6 +4248,12 @@ When both characters are attacking, the game adds each one's move power and styl
 When the defender is also attacking and both have equal power, the defender's parry is crushed 2 in 10 times. Otherwise both attacks bounce.
 
 <sub>Source: JA. Code: `sim::combat::saber::clash::resolve`.</sub>
+
+<a id="sabers-clash-state-crush-margin"></a>**Strong Style Guard Crush Margin** = **1** · `sabers.clash.state_crush_margin`
+
+Under Jedi Academy's rules, an attack in the strong style breaks a passive block on the first hit when the attacker's move power plus style level exceeds the defender's style level plus defense level by at least 1.
+
+<sub>Source: the owner's combat overhaul (2026-12): strong style breaks weaker passive guards on first hit. Code: `sim::combat::saber::clash::resolve`.</sub>
 
 ### <a id="sabers-smash"></a>Striking a Thrown Lightsaber
 
@@ -4437,6 +4456,14 @@ An attack's damage grows with the time since the attacker's previous attack. It 
 The strong style attacks about half as often as the medium style, because its swings do not chain into each other. Without this rule, the time beyond one whole attack was lost, and a character in the strong style dealt much less damage over time than one in the medium style. With it, a single attack in the strong style deals the most damage of any style.
 
 <sub>Source: ours (issue 481), measured with `kjk combat duel --only feat_worth`. Code: `sim::combat::saber::Kit::whole_ms`.</sub>
+
+<a id="saber-moves-styles-strong-damage"></a>**Strong Style Damage** = **120%** (`1200 ‰`) · `saber_moves.styles.strong_damage`
+
+An attack in the strong style deals 120% of the normal damage for its attack time. A critical hit multiplies this damage like any other damage.
+
+This applies under both Jedi Academy's rules and the Advanced rules. It raises the reward of landing a slow, committed strong style swing.
+
+<sub>Source: the owner's combat overhaul (2026-12): strong style damage buff. Code: `sim::combat::saber::Kit::paced`.</sub>
 
 <a id="saber-moves-styles-second-attack"></a>**Second Blade Attack** = **100% / 60%** (`1000 / 600 ‰`) · `saber_moves.styles.second_attack`
 
@@ -7324,6 +7351,18 @@ A creature with a melee weapon turns to face its enemy at 330 degrees per second
 
 <sub>Source: JA: an NPC's turn speed. Code: `sim::combat::mind::turned`.</sub>
 
+<a id="ai-tempo-swing-turn-rate"></a>**Turn Rate While Swinging** = **150°/s** · `ai.tempo.swing_turn_rate`
+
+While a creature swings a melee weapon or performs a special move, it turns to face its enemy at 150 degrees per second.
+
+<sub>Source: the owner's combat overhaul (2026-12): commit AI facing during swings so footwork can flank. Code: `sim::world::minds::fight`.</sub>
+
+<a id="ai-tempo-recover-turn-rate"></a>**Turn Rate While Recovering** = **120°/s** · `ai.tempo.recover_turn_rate`
+
+While a creature bounces off a block, recovers from a broken parry or finishes a parry, it turns to face its enemy at 120 degrees per second.
+
+<sub>Source: the owner's combat overhaul (2026-12): commit AI facing during recovery so follow-ups can flank. Code: `sim::world::minds::fight`.</sub>
+
 <a id="ai-tempo-gun-turn-rate"></a>**Ranged Turn Rate** = **2760°/s** · `ai.tempo.gun_turn_rate`
 
 A creature with a ranged weapon turns to face its target at 2760 degrees per second. This is almost instant.
@@ -8424,6 +8463,20 @@ A Boss raises its guard 0.2 seconds after its target's swing began. One time in 
 One time in 3 a Boss raises its guard in half the usual delay.
 
 <sub>Source: the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-enemy-pacing-design.md section 7. Code: `sim::combat::pace::guard_delay_ms`.</sub>
+
+<a id="ai-duelling-tiers-switch-window-ms"></a>**Guard Side Memory** = **0.9 seconds** (`900 ms`) · `ai.duelling.tiers.switch_window_ms`
+
+Under the Advanced rules, a creature remembers which side it parried a swing on for 0.9 seconds. A follow-up swing from a different side within that time adds the side-switch delay to the creature's guard delay.
+
+<sub>Source: the owner's combat overhaul (2026-12): directional guard commitment for NPCs. Code: `sim::world::sabers::duel`.</sub>
+
+<a id="ai-duelling-tiers-side-switch-ms"></a>**Guard Side Switch Delay** = **0.15 seconds / 0.1 seconds / 0.05 seconds** (`150 / 100 / 50 ms`) · `ai.duelling.tiers.side_switch_ms`
+
+Ordinary **0.15 seconds** · Skilled **0.1 seconds** · Boss **0.05 seconds**
+
+Under the Advanced rules, when a creature parried a swing on one side within 0.9 seconds and the next swing comes from a different side, raising its guard takes 0.15 seconds longer for an Ordinary creature, 0.1 seconds longer for a Skilled creature and 0.05 seconds longer for a Boss.
+
+<sub>Source: the owner's combat overhaul (2026-12): side-swing mixups against NPC guards. Code: `sim::combat::pace::side_switch_ms`.</sub>
 
 <a id="ai-duelling-tiers-hit-lock-ms"></a>**Block Lockout After a Hit** = **0.4 seconds / 0.2 seconds / 0.1 seconds** (`400 / 200 / 100 ms`) · `ai.duelling.tiers.hit_lock_ms`
 
@@ -13175,7 +13228,7 @@ A character who runs while holding down the block button, without also pressing 
 
 <a id="duel-meters-tired"></a>**Tired** = **20 points** · `duel.meters.tired`
 
-A character with 20 Stamina or less is tired. A tired character cannot parry a blow and cannot block a lunge or a spin attack. A plain swing against a tired character is still stopped. It knocks them aside and takes 4 Stamina from them. A tired player who has been knocked down cannot use the Force get-up or the acrobatic get-up. A tired player can still roll away from the ground. A tired NPC stops parrying every blow while it swings. A tired character also swings more slowly. A character with no Stamina can still block, but it costs them dearly. See Stamina After an Empty Block.
+A character with 20 Stamina or less is tired. A tired character cannot parry a blow and cannot block a lunge or a spin attack. A plain swing against a tired character is still stopped. It knocks them aside and takes 4 Stamina from them. A tired player who has been knocked down cannot use the Force get-up or the acrobatic get-up. A tired player can still roll away from the ground. An NPC never parries body hits during a swing, its windup, its follow-through return, a chain transition, a bounce or a knockaway. A tired character also swings more slowly. A character with no Stamina can still block, but it costs them dearly. See Stamina After an Empty Block.
 
 <sub>Source: the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-saber-mode-design.md section 3. Code: `sim::combat::saber::duel::exchange::tired`.</sub>
 
@@ -13573,6 +13626,36 @@ A swing that KOTOR's attack roll makes a critical hit takes 2 times as much Stam
 
 <sub>Source: the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-saber-mode-design.md section 4. Code: `sim::combat::saber::duel::exchange::blocked_cost`.</sub>
 
+<a id="duel-block-heavy-times"></a>**Strong Style Against a Block** = **150%** (`1500 ‰`) · `duel.block.heavy_times`
+
+A swing in the strong style takes 150% as much Stamina from a character who blocks it without a perfect block.
+
+<sub>Source: the owner's combat overhaul (2026-12): strong style Stamina pressure against blocks. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
+
+<a id="duel-block-heavy-break-from"></a>**Strong Style Guard Crush Threshold** = **40%** (`400 ‰`) · `duel.block.heavy_break_from`
+
+A swing in the strong style can break straight through an ordinary block when the attacker's chance to hit is above 40%. Below that chance, a fresh blocker is not crushed.
+
+<sub>Source: the owner's combat overhaul (2026-12): strong style guard-crush roll against weaker opponents. Code: `sim::combat::saber::duel::exchange::heavy_break_chance`.</sub>
+
+<a id="duel-block-heavy-break-max"></a>**Strong Style Guard Crush Chance** = **45%** · `duel.block.heavy_break_max`
+
+Against a fresh blocker, a strong style swing breaks through an ordinary block up to 45% of the time as the attacker's chance to hit rises from 40% to 95%. A perfect block is never broken.
+
+<sub>Source: the owner's combat overhaul (2026-12): strong style guard-crush roll. Code: `sim::combat::saber::duel::exchange::heavy_break_chance`.</sub>
+
+<a id="duel-block-heavy-break-tired"></a>**Strong Style Guard Crush When Weary** = **20%** · `duel.block.heavy_break_tired`
+
+When the blocker has 50 Stamina or less, a strong style swing adds 20% to its chance to break through an ordinary block.
+
+<sub>Source: the owner's combat overhaul (2026-12): strong style guard-crush bonus against weary guards. Code: `sim::combat::saber::duel::exchange::heavy_break_chance`.</sub>
+
+<a id="duel-block-heavy-break-cost"></a>**Strong Style Guard Crush Stamina Loss** = **10 points** · `duel.block.heavy_break_cost`
+
+When a strong style swing breaks through an ordinary block, the blocker is staggered, takes the damage of the blow and loses 10 Stamina.
+
+<sub>Source: the owner's combat overhaul (2026-12): strong style guard-crush penalty. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
+
 <a id="duel-block-weary-parry"></a>**Weary Parry** = **50 points** · `duel.block.weary_parry`
 
 A player who blocks with 50 Stamina or less plays a weary parry. A player blocking a blow from the strong style also plays a weary parry.
@@ -13597,7 +13680,7 @@ A character who blocks a blow by holding down the block button, or with both the
 
 weary **5 points** · plain **5 points** · good **10 points**
 
-An NPC loses 5 Stamina for a weary parry, 5 for a plain parry and 10 for a good parry. Weary and plain parries match a player's 5-point block cost, including against the strong style.
+An NPC loses 5 Stamina for a weary parry, 5 for a plain parry and 10 for a good parry. Weary and plain parries match a player's 5-point block cost.
 
 <sub>Source: ours: melee Stamina parity between NPCs and players. Code: `sim::combat::saber::duel::exchange::resolve`.</sub>
 
@@ -13629,15 +13712,21 @@ A blocker who does not perfectly block an unblockable blow is knocked aside and 
 
 <a id="duel-block-cone"></a>**Blocking Arc** = **0.3** · `duel.block.cone`
 
-A character can block only blows that come from in front. A blow counts as in front when the dot product of the character's facing and the flat direction to the attacker is greater than 0.3.
+A player can block only blows that enter from in front. A blow counts as in front when the dot product of the player's facing and the blow's entry direction is greater than 0.3.
 
 <sub>Source: docs/SABER-RULES.md 2.6. Code: `sim::combat::saber::duel::in_front`.</sub>
 
-<a id="duel-block-fallback"></a>**NPC's Lucky Parry** = **5%** (`50 ‰`) · `duel.block.fallback`
+<a id="duel-block-npc-cone"></a>**NPC Blocking Arc** = **0.45** · `duel.block.npc_cone`
 
-An NPC still parries a blow from the side or from behind 50 times in 1000 for each step of difficulty above easy. On easy it never does.
+An NPC can block only blows that enter from in front. A blow counts as in front when the dot product of the NPC's facing and the blow's entry direction is greater than 0.45.
 
-<sub>Source: docs/SABER-RULES.md 2.6. Code: `sim::world::sabers`.</sub>
+<sub>Source: the owner's combat overhaul (2026-12): tighter NPC front arc so side swings wrap around enemy guards. Code: `sim::combat::saber::duel::blade_in_front`.</sub>
+
+<a id="duel-block-fallback"></a>**NPC's Lucky Parry** = **0%** (`0 ‰`) · `duel.block.fallback`
+
+An NPC parries a blow from the side or from behind 0 times in 1000 for each step of difficulty above easy. At 0, an NPC never parries blows outside its front arc.
+
+<sub>Source: the owner's combat overhaul (2026-12): removed NPC lucky parries from behind and the flank. Code: `sim::world::sabers`.</sub>
 
 ### <a id="duel-hits"></a>Hits
 

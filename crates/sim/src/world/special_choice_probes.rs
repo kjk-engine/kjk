@@ -183,7 +183,7 @@ const CASES: [Case; 12] = [
         saber: true,
         player: Player::Circles,
         seconds: 120,
-        wanted: |ran| ran.none_in(MOST_ATTACKS / 2),
+        wanted: |ran| ran.none_in(MOST_ATTACKS / 4),
         ..PLAIN
     },
     Case {

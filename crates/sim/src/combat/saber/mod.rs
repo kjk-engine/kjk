@@ -1091,7 +1091,8 @@ impl Kit {
     /// it truly took (`sweep::Swing::begin`). Flurry never multiplies a
     /// blow (issue 481). A single blade in the fast style with Flurry deals
     /// `styles::FAST_DAMAGE` of each blow instead, a plain bonus that a
-    /// critical hit multiplies like the rest. A blow that attacks faster
+    /// critical hit multiplies like the rest. The strong style scales its
+    /// cadence by `styles::STRONG_DAMAGE`. A blow that attacks faster
     /// with Flurry (`attack_speed`) counts its time that many times over, so
     /// each quicker blow still carries one attack's damage, but never more
     /// than a whole roll's (`damage::WHOLE_CADENCE_MS`), or its own cadence
@@ -1117,7 +1118,11 @@ impl Kit {
                 }
                 None => cadence_ms,
             },
-            Style::Medium | Style::Strong | Style::Desann | Style::Dual | Style::Staff => {
+            Style::Strong | Style::Desann => {
+                (u64::from(cadence_ms) * u64::from(book.saber_moves.styles.strong_damage) / 1000)
+                    as u32
+            }
+            Style::Medium | Style::Dual | Style::Staff => {
                 Self::sped_with_rules(cadence_ms, self.attack_speed_with_rules(style, book), book)
             }
         }
