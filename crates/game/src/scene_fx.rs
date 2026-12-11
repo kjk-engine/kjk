@@ -88,6 +88,7 @@ impl Material for RefractionMaterial {
         _layout: &MeshVertexBufferLayoutRef,
         _key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.label = Some(crate::detail_normals::TRANSMISSIVE_LABEL.into());
         descriptor.primitive.cull_mode = None;
         // The game draws the model with its entity alpha forced, which
         // overrides the shader's `blendFunc GL_SRC_ALPHA GL_SRC_COLOR` with

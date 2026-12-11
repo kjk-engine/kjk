@@ -2438,6 +2438,9 @@ const COAT_SSR: f32 = 0.55;
 // Rain's water film (`remaster_wet`): x its share, y its roughness, z the
 // share of the paint's own coat under it.
 var<private> wet_film: vec3<f32>;
+// The normal the surface is shaded with, for the reflections
+// (`detail_normals.rs`). Zero where the surface has none.
+var<private> detail_normal: vec3<f32>;
 
 // The paint's specular, with its clear coat over it when the texel has
 // one.
@@ -5055,6 +5058,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         }
     }
 }
+    detail_normal = select(vec3<f32>(0.0), shade_normal, raw_has_normal);
     var pbr_spec = vec3<f32>(0.0);
 @if(HAS_DIR_LIGHTMAP_TEX) {
     var dir_mod = 1.0;
@@ -6533,14 +6537,46 @@ fn fragment(in: VertexOutput) -> FragmentOut {
 }
 }
 } @else {
-@fragment
-fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    var value = shade(in);
+fn exposure_debug(in: VertexOutput, value: vec4<f32>) -> vec4<f32> {
     // `KJK_RAIN_EXPOSURE_DEBUG`: red under cover, blue under open sky.
     if rain_map_params.info.w > 0.5 {
         let e = rain_map_exposure(in.world_position.xyz);
-        value = vec4<f32>(mix(value.rgb * 0.35, mix(vec3<f32>(0.22, 0.01, 0.0), vec3<f32>(0.0, 0.04, 0.22), e), 0.8), value.a);
+        return vec4<f32>(mix(value.rgb * 0.35, mix(vec3<f32>(0.22, 0.01, 0.0), vec3<f32>(0.0, 0.04, 0.22), e), 0.8), value.a);
     }
     return value;
+}
+
+@if(DETAIL_NORMAL) {
+struct FragmentOut {
+    @location(0) colour: vec4<f32>,
+    @location(1) normal: vec2<f32>,
+}
+
+// `detail_normal` folded onto an octahedron around the up axis, or
+// `UNWRITTEN` (`detail_normals.rs`) without one.
+fn encode_detail_normal() -> vec2<f32> {
+    let n = detail_normal;
+    let sum = abs(n.x) + abs(n.y) + abs(n.z);
+    if sum < 1e-4 {
+        return vec2<f32>(4.0);
+    }
+    let p = n.xz / sum;
+    if n.y >= 0.0 {
+        return p;
+    }
+    let side = select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+    return (vec2<f32>(1.0) - abs(p.yx)) * side;
+}
+
+@fragment
+fn fragment(in: VertexOutput) -> FragmentOut {
+    let value = exposure_debug(in, shade(in));
+    return FragmentOut(value, encode_detail_normal());
+}
+} @else {
+@fragment
+fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    return exposure_debug(in, shade(in));
+}
 }
 }

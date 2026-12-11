@@ -416,7 +416,10 @@ impl Plugin for ScenePlugin {
                 crate::fixed_bounds::FixedBoundsPlugin,
                 crate::loose_view::LooseViewPlugin,
             ))
-            .add_plugins(crate::rain_splashes::RainSplashesPlugin)
+            .add_plugins((
+                crate::rain_splashes::RainSplashesPlugin,
+                crate::detail_normals::DetailNormalsPlugin,
+            ))
             .add_systems(Startup, spawn_camera)
             .add_systems(Update, crate::walk::step)
             .add_systems(

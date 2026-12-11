@@ -97,9 +97,17 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      `shader module` around each shader module's compilation. A trace
      (`KJK_PERF=1`) then shows which pipelines a frame compiled and how long
      each took. On macOS a pipeline is compiled whole inside its span.
+   - Adds `set_render_pipeline_hook`. The function it sets sees every render
+     pipeline's descriptor as `queue_render_pipeline` queues it, and may
+     change it. kjk's main opaque pass has a second colour target for the
+     shading normals (`crates/game/src/detail_normals.rs`). wgpu draws a
+     pipeline only in a pass with the same colour targets, so the hook gives
+     that target to every pipeline of the pass, Bevy's `StandardMaterial`
+     ones included, whose `specialize` kjk cannot change.
 
 The copies can be removed once upstream Bevy supports persistent
-`wgpu::PipelineCache` and parallel `ShaderCache` compilation.
+`wgpu::PipelineCache`, parallel `ShaderCache` compilation, and extra colour
+targets in the main opaque pass.
 
 ## gilrs 0.11.2 & gilrs-core 0.6.8
 

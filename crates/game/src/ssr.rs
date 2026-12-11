@@ -4,8 +4,10 @@
 //! blend / transmissive passes (`heat_haze`, `legacy_blend`, `main_transparent_pass_3d`).
 //! Smooth / metallic / env-mapped opaque surfaces encode `(r_bin << 4 | s_bin) + 2.0`
 //! into `ViewTarget.a` inside `odyssey.wesl`; this pass raymarches only those pixels
-//! against `depth_prepass_texture`, reads HDR radiance and `normal_prepass_texture`,
-//! blends Fresnel reflections into `ViewTarget`, and restores `alpha = 1.0`.
+//! against `depth_prepass_texture`, reads HDR radiance and the main pass's own
+//! shading normals (`detail_normals`, falling back to `normal_prepass_texture`
+//! where no surface wrote one), blends Fresnel reflections into `ViewTarget`,
+//! and restores `alpha = 1.0`.
 //!
 //! Controlled via `KJK_SSR=off` (or `KJK_PHASE5=off`) and `KJK_SSR_DEBUG=1`.
 
@@ -47,6 +49,7 @@ use bevy::render::view::{
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 
+use crate::detail_normals::{MainOpaquePass, ViewDetailNormals};
 use crate::lifecycle_view::SceneCamera;
 use crate::material::{AREA_LIGHTS, LightList};
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds};
@@ -120,6 +123,7 @@ impl Plugin for SsrPlugin {
                 pass.in_set(Core3dSystems::MainPass)
                     .in_set(SsrPass)
                     .after(main_opaque_pass_3d)
+                    .after(MainOpaquePass)
                     .before(main_transparent_pass_3d),
             );
     }
@@ -169,7 +173,8 @@ struct Pipeline {
     layout: BindGroupLayoutDescriptor,
     rt_layout: Option<BindGroupLayoutDescriptor>,
     composite_layout: BindGroupLayoutDescriptor,
-    /// Group 1 of the trace: the area's surroundings (`env_map`).
+    /// Group 1 of the trace: the area's surroundings (`env_map`) and the
+    /// main pass's normals (`detail_normals`).
     env_layout: BindGroupLayoutDescriptor,
     /// A black picture for an area without one.
     env_blank: (Texture, TextureView),
@@ -273,9 +278,12 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
     );
     let env_layout = BindGroupLayoutDescriptor::new(
         "ssr_env",
-        &BindGroupLayoutEntries::single(
+        &BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
-            texture_2d(TextureSampleType::Float { filterable: true }),
+            (
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                texture_2d(TextureSampleType::Float { filterable: false }),
+            ),
         ),
     );
     let env_blank_tex = device.create_texture(&TextureDescriptor {
@@ -454,6 +462,7 @@ type SsrView = (
     &'static ViewPrepassTextures,
     Option<&'static MainPassResolutionOverride>,
     &'static PipelineId,
+    &'static ViewDetailNormals,
 );
 
 type SsrRtRes<'w> = (
@@ -484,7 +493,8 @@ fn pass(
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewSsrCache>>,
     mut ctx: RenderContext,
 ) {
-    let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
+    let (extracted, camera, target, view_offset, prepass, resolution, id, detail_normals) =
+        view.into_inner();
     if crate::material::overdraw_debug() != 0 {
         return;
     }
@@ -553,7 +563,10 @@ fn pass(
     let env_bindings = device.create_bind_group(
         "ssr_env",
         &cache.get_bind_group_layout(&pipeline.env_layout),
-        &BindGroupEntries::single(env_view.map_or(&pipeline.env_blank.1, |gpu| &gpu.texture_view)),
+        &BindGroupEntries::sequential((
+            env_view.map_or(&pipeline.env_blank.1, |gpu| &gpu.texture_view),
+            &detail_normals.0.default_view,
+        )),
     );
     let params = SsrParams {
         bounds,

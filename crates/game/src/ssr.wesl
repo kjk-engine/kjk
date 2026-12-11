@@ -258,6 +258,22 @@ fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 // The area's surroundings (`env_map.rs`): six square 90-degree views stacked
 // top to bottom, Bevy's +X, -X, +Z, -Z, +Y and -Y.
 @group(1) @binding(0) var env_tex: texture_2d<f32>;
+// The normal each surface was shaded with, after its normal map, parallax
+// and rain (`detail_normals.rs`), folded onto an octahedron around the up
+// axis. Outside the -1 to 1 square where nothing wrote it.
+@group(1) @binding(1) var detail_normal_tex: texture_2d<f32>;
+
+fn detail_normal(pixel: vec2<i32>, fallback: vec3<f32>) -> vec3<f32> {
+    let e = textureLoad(detail_normal_tex, pixel, 0i).rg;
+    if any(abs(e) > vec2<f32>(1.0)) {
+        return fallback;
+    }
+    var n = vec3<f32>(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
+    let fold = max(-n.y, 0.0);
+    n.x = n.x + select(fold, -fold, n.x >= 0.0);
+    n.z = n.z + select(fold, -fold, n.z >= 0.0);
+    return normalize(n);
+}
 @if(RAY_QUERIES) {
 const DDGI_NEAR_DIM_X: u32 = 16u;
 const DDGI_NEAR_DIM_Y: u32 = 8u;
@@ -707,6 +723,9 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     }
     var surf_n = normalize(raw_n);
     let is_water_ssr = (r_bin == 0u && s_bin == 15u && surf_n.y > 0.85);
+    if !is_water_ssr {
+        surf_n = detail_normal(pixel_i, surf_n);
+    }
     let view_vec = view.world_position - world_pos;
     let cam_dist = length(view_vec);
     let view_dir = view_vec / max(cam_dist, 1e-4);
@@ -724,14 +743,12 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         let rip_n = vec3<f32>(surf_n.x - dw.x, surf_n.y, surf_n.z - dw.y);
         surf_n = select(surf_n, normalize(rip_n), dot(rip_n, rip_n) > 1e-8);
     }
-    // A rain puddle (tagged smooth and reflective, `odyssey.wesl`) bends its
-    // reflection with the same rings it is shaded with, and with the rain's
-    // broad unrest, so it never holds a still mirror at any distance.
+    // A rain puddle (tagged smooth and reflective, `odyssey.wesl`) has its
+    // rings in its normal already. The rain's broad unrest also bends its
+    // reflection, so it never holds a still mirror at any distance.
     let puddle = select(0.0, smoothstep(2.0, 6.0, f32(s_bin)), !is_water_ssr && r_bin >= 1u && r_bin <= 2u && surf_n.y > 0.85);
     if puddle > 0.0 && ssr.wave_time.w > 0.0 {
-        let near = 1.0 - smoothstep(30.0, 45.0, cam_dist);
-        let rip = (rain_ripples::rings(world_pos.xz, ssr.wave_time.x, ssr.wave_time.w) * near
-            + rain_ripples::unrest(world_pos.xz, ssr.wave_time.x, ssr.wave_time.w)
+        let rip = (rain_ripples::unrest(world_pos.xz, ssr.wave_time.x, ssr.wave_time.w)
             + rain_ripples::scatter(world_pos.xz, ssr.frame_debug.x, ssr.wave_time.w)) * puddle;
         surf_n = normalize(surf_n + vec3<f32>(rip.x, 0.0, rip.y));
     }

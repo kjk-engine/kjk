@@ -1,0 +1,254 @@
+//! The main pass's shading normals, for the reflections (`ssr`).
+//!
+//! The normal prepass holds each mesh's vertex or face normal only. The
+//! main pass bends that normal by the surface's normal map, its parallax and
+//! the rain on it (`odyssey.wesl`, `shade_normal`), so a reflection traced
+//! from the prepass normal mirrors the scene as if every surface were flat
+//! glass. The main opaque pass here is Bevy's own with a second colour
+//! target, which holds the main pass's final normal. Nothing is sampled or
+//! worked out twice: the normal is the one the main pass shades with.
+//!
+//! The target is `Rg16Float`, the normal folded onto an octahedron around
+//! the up axis. A half float is finest near 0, which is where the octahedron
+//! puts an upward normal, so a puddle's mirror loses the least there.
+//! A pixel that no surface wrote keeps `UNWRITTEN` (the sky, and anything
+//! drawn after the opaque pass), and `ssr.wesl` reads the prepass there.
+//!
+//! wgpu draws a pipeline only in a pass whose colour targets match its own.
+//! Every pipeline queued for the main opaque pass of a single-sample HDR
+//! view is given the second target (`add_target`), writing nothing, as
+//! Bevy queues it; `OdysseyMaterial` makes its own write. A view that
+//! reflects nothing still has the target, but its pass drops it unstored.
+
+use bevy::camera::{MainPassResolutionOverride, Viewport};
+use bevy::core_pipeline::core_3d::{
+    AlphaMask3d, Opaque3d, main_opaque_pass_3d, main_transparent_pass_3d,
+};
+use bevy::core_pipeline::{Core3d, Core3dSystems};
+use bevy::ecs::schedule::ScheduleCleanupPolicy;
+use bevy::prelude::*;
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::render_phase::ViewBinnedRenderPhases;
+use bevy::render::render_resource::{
+    ColorTargetState, ColorWrites, Extent3d, LoadOp, Operations, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipelineDescriptor, StoreOp, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureUsages, set_render_pipeline_hook,
+};
+use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::texture::{CachedTexture, TextureCache};
+use bevy::render::view::{ExtractedView, ViewDepthStencilTexture, ViewTarget};
+use bevy::render::{Render, RenderApp, RenderSystems};
+
+use crate::ssr::SsrEnabled;
+
+pub(crate) const FORMAT: TextureFormat = TextureFormat::Rg16Float;
+
+/// The format of an HDR view's main texture.
+const HDR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
+/// What a pixel holds where no surface wrote its normal: outside the
+/// octahedron's -1 to 1 square.
+const UNWRITTEN: f32 = 4.0;
+
+/// The label a transmissive material gives its pipeline. Bevy labels it as
+/// an opaque one, but it draws in the transmissive pass, which has one
+/// colour target.
+pub(crate) const TRANSMISSIVE_LABEL: &str = "transmissive_mesh_pipeline";
+
+/// The main opaque pass, with the normal target (`main_pass`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct MainOpaquePass;
+
+/// The view's normal target, while its main pass has one.
+#[derive(Component)]
+pub(crate) struct ViewDetailNormals(pub(crate) CachedTexture);
+
+pub struct DetailNormalsPlugin;
+
+impl Plugin for DetailNormalsPlugin {
+    fn build(&self, app: &mut App) {
+        set_render_pipeline_hook(add_target);
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
+            .add_systems(
+                Core3d,
+                main_pass
+                    .in_set(Core3dSystems::MainPass)
+                    .in_set(MainOpaquePass)
+                    .before(main_opaque_pass_3d)
+                    .before(main_transparent_pass_3d),
+            );
+    }
+
+    fn finish(&self, app: &mut App) {
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        if let Err(error) = render_app.remove_systems_in_set(
+            Core3d,
+            main_opaque_pass_3d,
+            ScheduleCleanupPolicy::RemoveSystemsOnly,
+        ) {
+            error!("Could not replace Bevy's main opaque pass: {error:?}");
+        }
+    }
+}
+
+/// Whether `descriptor` draws in the main opaque pass of a view that has the
+/// normal target, as Bevy queued it with one colour target.
+pub(crate) fn takes_target(descriptor: &RenderPipelineDescriptor) -> bool {
+    let opaque = matches!(
+        descriptor.label.as_deref(),
+        Some("opaque_mesh_pipeline" | "alpha_to_coverage_mesh_pipeline")
+    );
+    opaque
+        && descriptor.multisample.count == 1
+        && descriptor.fragment.as_ref().is_some_and(|fragment| {
+            matches!(
+                fragment.targets.as_slice(),
+                [Some(target)] if target.format == HDR_FORMAT
+            )
+        })
+}
+
+pub(crate) fn target(write_mask: ColorWrites) -> Option<ColorTargetState> {
+    Some(ColorTargetState {
+        format: FORMAT,
+        blend: None,
+        write_mask,
+    })
+}
+
+fn add_target(descriptor: &mut RenderPipelineDescriptor) {
+    if !takes_target(descriptor) {
+        return;
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.targets.push(target(ColorWrites::empty()));
+    }
+}
+
+fn has_target(target: &ViewTarget) -> bool {
+    target.main_texture_format() == HDR_FORMAT && target.sampled_main_texture().is_none()
+}
+
+fn prepare(
+    mut commands: Commands,
+    mut textures: ResMut<TextureCache>,
+    device: Res<RenderDevice>,
+    views: Query<(Entity, &ViewTarget), With<ExtractedView>>,
+) {
+    for (entity, target) in &views {
+        if !has_target(target) {
+            commands.entity(entity).remove::<ViewDetailNormals>();
+            continue;
+        }
+        let size = target.main_texture().size();
+        let texture = textures.get(
+            &device,
+            TextureDescriptor {
+                label: Some("detail_normals"),
+                size: Extent3d {
+                    width: size.width,
+                    height: size.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: FORMAT,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+        );
+        commands.entity(entity).insert(ViewDetailNormals(texture));
+    }
+}
+
+/// Bevy 0.20.1's `main_opaque_pass_3d`, with the normal target. kjk draws
+/// no skybox, so the skybox's draw is left out.
+#[allow(clippy::type_complexity)]
+fn main_pass(
+    world: &World,
+    view: ViewQuery<(
+        &ExtractedCamera,
+        &ExtractedView,
+        &ViewTarget,
+        &ViewDepthStencilTexture,
+        Option<&MainPassResolutionOverride>,
+        Option<&ViewDetailNormals>,
+        Has<SsrEnabled>,
+    )>,
+    opaque_phases: Res<ViewBinnedRenderPhases<Opaque3d>>,
+    alpha_mask_phases: Res<ViewBinnedRenderPhases<AlphaMask3d>>,
+    mut ctx: RenderContext,
+) {
+    let view_entity = view.entity();
+    let (camera, extracted_view, target, depth, resolution_override, normals, reflects) =
+        view.into_inner();
+    let (Some(opaque_phase), Some(alpha_mask_phase)) = (
+        opaque_phases.get(&extracted_view.retained_view_entity),
+        alpha_mask_phases.get(&extracted_view.retained_view_entity),
+    ) else {
+        return;
+    };
+    let normals = if has_target(target) {
+        let Some(normals) = normals else {
+            return;
+        };
+        Some(RenderPassColorAttachment {
+            view: &normals.0.default_view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations {
+                load: LoadOp::Clear(LinearRgba::new(UNWRITTEN, UNWRITTEN, 0.0, 0.0).into()),
+                store: if reflects {
+                    StoreOp::Store
+                } else {
+                    StoreOp::Discard
+                },
+            },
+        })
+    } else {
+        None
+    };
+
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let color_attachments = [Some(target.get_color_attachment()), normals];
+    let attachments = if color_attachments[1].is_some() {
+        &color_attachments[..]
+    } else {
+        &color_attachments[..1]
+    };
+    let mut render_pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+        label: Some("main_opaque_pass_3d"),
+        color_attachments: attachments,
+        depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    let pass_span = diagnostics.pass_span(&mut render_pass, "main_opaque_pass_3d");
+
+    if let Some(viewport) =
+        Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution_override)
+    {
+        render_pass.set_camera_viewport(&viewport);
+    }
+    if !opaque_phase.is_empty()
+        && let Err(err) = opaque_phase.render(&mut render_pass, world, view_entity)
+    {
+        error!("Error encountered while rendering the opaque phase {err:?}");
+    }
+    if !alpha_mask_phase.is_empty()
+        && let Err(err) = alpha_mask_phase.render(&mut render_pass, world, view_entity)
+    {
+        error!("Error encountered while rendering the alpha mask phase {err:?}");
+    }
+    pass_span.end(&mut render_pass);
+}
