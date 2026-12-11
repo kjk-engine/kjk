@@ -1272,7 +1272,7 @@ impl Plugin for RemasterPlugin {
         if !is_active() {
             return;
         }
-        app.add_plugins(crate::rain_fall::RainFallPlugin)
+        app.add_plugins((crate::rain_fall::RainFallPlugin, crate::rain_runoff::RainRunoffPlugin))
             .init_resource::<RemasterSteamAssets>()
             .add_systems(
                 Update,
