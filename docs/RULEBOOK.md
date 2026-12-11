@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `aca83259d56d91d0`.
+Edition `52938c777a0c127a`.
 
 ## Contents
 
@@ -288,6 +288,7 @@ Edition `aca83259d56d91d0`.
   - [Crowd Pass-Through](#walking-escalation)
   - [Stepping Aside](#walking-yield)
   - [Corner Blending](#walking-steering)
+  - [Navigation Links](#walking-links)
 - [Targeting](#targeting)
   - [Selecting a Target](#targeting-pick)
   - [Target Size](#targeting-volumes)
@@ -12526,6 +12527,71 @@ meters whenever the blended chord stays clear on the walkmesh.
 Within 0.45 meters of an intermediate route corner, a scripted walker aims 0.45 meters along the next leg when the chord keeps to passable walkmesh floor.
 
 <sub>Source: ours. Code: `sim::walk::kotor_step`.</sub>
+
+### <a id="walking-links"></a>Navigation Links
+
+A level may join separate walkmesh faces with jump links and one-way drop
+links. The route planner adds 1500 mm to a drop link
+and 3000 mm to a jump link, so a character still
+prefers short stairs or ramps when they exist. In Jedi Academy movement, a
+jumping character takes off within 0.61 meters of the link's
+start once its forward speed reaches 0.85 times its
+running speed. Each crossing phase has its own time limit, so a blocked
+character abandons the link and plans a new route instead of stalling.
+
+<a id="walking-links-take-off"></a>**Take-Off Distance** = **0.61 meters** (`24 units`) · `walking.links.take_off`
+
+In Jedi Academy movement, a character jumps when it is within 0.61 meters of a jump link's take-off point.
+
+<sub>Source: ours. Code: `sim::walk::Walker::command_round_avoid`.</sub>
+
+<a id="walking-links-run-up"></a>**Run-Up Speed** = **×0.85** · `walking.links.run_up`
+
+In Jedi Academy movement, a character jumps once its forward speed along the link reaches 0.85 times its own running speed, or once it reaches the take-off lip.
+
+<sub>Source: ours. Code: `sim::walk::Walker::command_round_avoid`.</sub>
+
+<a id="walking-links-drop-penalty-mm"></a>**Drop Link Penalty** = **1500 mm** · `walking.links.drop_penalty_mm`
+
+The route planner adds 1500 mm of path cost to each drop link.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::route_profile_with_links`.</sub>
+
+<a id="walking-links-jump-penalty-mm"></a>**Jump Link Penalty** = **3000 mm** · `walking.links.jump_penalty_mm`
+
+The route planner adds 3000 mm of path cost to each jump link.
+
+<sub>Source: ours. Code: `collision::nav::NavMesh::route_profile_with_links`.</sub>
+
+<a id="walking-links-align-timeout-ms"></a>**Run-Up Time Limit** = **1.5 seconds** (`1500 ms`) · `walking.links.align_timeout_ms`
+
+A character that spends 1.5 seconds trying to line up and accelerate for a jump link abandons the crossing and plans a new route.
+
+<sub>Source: ours. Code: `sim::walk::Walker::command_round_avoid`.</sub>
+
+<a id="walking-links-jump-timeout-ms"></a>**Jump Time Limit** = **2.5 seconds** (`2500 ms`) · `walking.links.jump_timeout_ms`
+
+A character that stays in transit across a jump link for 2.5 seconds without landing abandons the crossing and plans a new route.
+
+<sub>Source: ours. Code: `sim::walk::Walker::command_round_avoid`.</sub>
+
+<a id="walking-links-drop-timeout-ms"></a>**Drop Time Limit** = **4 seconds** (`4000 ms`) · `walking.links.drop_timeout_ms`
+
+A character that stays in transit across a drop link for 4 seconds without landing abandons the crossing and plans a new route.
+
+<sub>Source: ours. Code: `sim::walk::Walker::command_round_avoid`.</sub>
+
+<a id="walking-links-land-radius"></a>**Landing Radius** = **0.61 meters** (`24 units`) · `walking.links.land_radius`
+
+A character completes a link crossing once it stands on the floor within 0.61 meters horizontally and one step vertically of the landing point.
+
+<sub>Source: ours. Code: `sim::walk::Walker::command_round_avoid`.</sub>
+
+<a id="walking-links-arc-lip-m"></a>**Jump Arc Lip** = **0.30 m** · `walking.links.arc_lip_m`
+
+In GroundNav mode, a jump link arc rises 0.30 meters above the higher of its take-off and landing heights.
+
+<sub>Source: ours. Code: `sim::world::ground_nav::step_link_arc`.</sub>
 
 ## <a id="targeting"></a>Targeting
 
