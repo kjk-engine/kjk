@@ -329,7 +329,7 @@ pub fn build(scene: &LoadedScene) -> Option<Arc<RainMap>> {
 }
 
 /// Uploads the loaded area's rain map and hands it to `RainExposure`.
-fn update_rain_map(
+pub(crate) fn update_rain_map(
     scene: Res<crate::scene::SceneContent>,
     mut exposure: ResMut<RainExposure>,
     mut intensity: ResMut<RainIntensity>,

@@ -30,7 +30,8 @@ struct SplashParams {
     look: vec4<f32>,
     // rgb: the water's own tint, w: the least light a splash keeps in the dark.
     tint: vec4<f32>,
-    // x: the rain zones in use (0: rain everywhere).
+    // x: the rain zones in use (0: rain everywhere), y: the extra slots
+    // after the own ones (`ExtraSplashes`).
     zone_count: vec4<u32>,
     // Each rain zone as min, then max (Bevy world space).
     zones: array<vec4<f32>, 16>,
@@ -56,6 +57,9 @@ struct Splash {
 
 @if(SPLASH_PLACE) @group(0) @binding(6) var rain_map_texture: texture_2d<f32>;
 @if(SPLASH_PLACE) @group(0) @binding(7) var<storage, read> rain_map_params: rain_map::RainMapParams;
+// Two per extra slot: (where it lands, its period), (how far it strays,
+// its phase, how much brighter it is than a raindrop's, 0).
+@if(SPLASH_PLACE) @group(0) @binding(8) var<storage, read> extra: array<vec4<f32>>;
 
 fn hash11(n: u32) -> f32 {
     var x = n * 747796405u + 2891336453u;
@@ -122,7 +126,7 @@ fn in_rain_zone(p: vec3<f32>) -> bool {
 fn place(@builtin(global_invocation_id) id: vec3<u32>) {
     let slot = id.x;
     let count = u32(params.rate.w);
-    if slot >= count {
+    if slot >= count + params.zone_count.y {
         return;
     }
     var out: Splash;
@@ -130,6 +134,10 @@ fn place(@builtin(global_invocation_id) id: vec3<u32>) {
     out.normal = vec4<f32>(0.0, 1.0, 0.0, 0.0);
     out.light = vec4<f32>(0.0);
     splashes[min(slot, arrayLength(&splashes) - 1u)] = out;
+    if slot >= count {
+        place_extra(slot, slot - count);
+        return;
+    }
 
     let camera = params.camera_time.xyz;
     let t = params.camera_time.w;
@@ -197,6 +205,50 @@ fn place(@builtin(global_invocation_id) id: vec3<u32>) {
     if hash11(seed + 2u) >= keep {
         return;
     }
+    splashes[min(slot, arrayLength(&splashes) - 1u)] = dressed(at, texel, n, age, seed, dist);
+}
+
+// An extra slot: a splash at its own spot, once a period, where the camera
+// sees the surface there.
+@if(SPLASH_PLACE)
+fn place_extra(slot: u32, e: u32) {
+    let last = arrayLength(&extra) - 1u;
+    let a = extra[min(e * 2u, last)];
+    let b = extra[min(e * 2u + 1u, last)];
+    let camera = params.camera_time.xyz;
+    let period = max(a.w, 1e-3);
+    let life = min(params.rate.z, period * 0.9);
+    let cycles = params.camera_time.w / period + b.y;
+    let cycle = u32(floor(cycles));
+    let age = fract(cycles) * period / life;
+    if age >= 1.0 {
+        return;
+    }
+    let seed = hash2(slot, cycle);
+    let stray = (vec2<f32>(hash11(seed), hash11(seed + 1u)) * 2.0 - 1.0) * b.x;
+    let spot = a.xyz + vec3<f32>(stray.x, 0.0, stray.y);
+    let dist = length(spot - camera);
+    if dist > params.rate.y {
+        return;
+    }
+    let texel = texel_of(spot);
+    if texel.x < 0 {
+        return;
+    }
+    let hit = surface_at(texel);
+    if hit.w < 0.5 || abs(hit.y - spot.y) > 0.5 {
+        return;
+    }
+    let n = normalize(textureLoad(normal_tex, texel, 0).xyz * 2.0 - vec3<f32>(1.0));
+    var splash = dressed(vec3<f32>(spot.x, hit.y, spot.z), texel, n, age, seed, dist);
+    splash.light = vec4<f32>(splash.light.rgb * b.z, splash.light.w);
+    splashes[min(slot, arrayLength(&splashes) - 1u)] = splash;
+}
+
+// The splash at `at`, with its puddle share and the light around it.
+@if(SPLASH_PLACE)
+fn dressed(at: vec3<f32>, texel: vec2<i32>, n: vec3<f32>, age: f32, seed: u32, dist: f32) -> Splash {
+    var out: Splash;
 
     // A puddle is tagged smooth (roughness bin 1 or 2) and reflective.
     let tag = textureLoad(scene_tex, texel, 0).a;
@@ -224,7 +276,7 @@ fn place(@builtin(global_invocation_id) id: vec3<u32>) {
     out.at = vec4<f32>(at, age);
     out.normal = vec4<f32>(n, puddle);
     out.light = vec4<f32>(light, hash11(seed + 3u));
-    splashes[min(slot, arrayLength(&splashes) - 1u)] = out;
+    return out;
 }
 
 struct VertexOut {

@@ -100,6 +100,7 @@ pub const SHADERS: &[(&str, &str)] = &[
     ("rain_map.wesl", include_str!("rain_map.wesl")),
     ("rain_ripples.wesl", include_str!("rain_ripples.wesl")),
     ("rain_fall.wesl", include_str!("rain_fall.wesl")),
+    ("rain_runoff.wesl", include_str!("rain_runoff.wesl")),
 ];
 
 /// The lists in buffers that a shader reads at an index it got from a
@@ -132,7 +133,8 @@ const CLAMPED: &[(&str, &[&str])] = &[
     ("glow_shell.wesl", &["sway["]),
     ("volumetrics.wesl", &["vol.lights["]),
     ("rain_fall.wesl", &["lights.lights[", "rain.cones[", "rain.zone_min[", "rain.zone_max["]),
-    ("rain_splashes.wesl", &["splashes["]),
+    ("rain_splashes.wesl", &["splashes[", "extra["]),
+    ("rain_runoff.wesl", &["lights.lights[", "runoff.cones[", "points["]),
     ("ssr.wesl", &["ddgi.probes[", "lights.lights["]),
     ("rt_gi.wesl", &["ddgi.probes[", "lights.lights[", "fitted["]),
     (

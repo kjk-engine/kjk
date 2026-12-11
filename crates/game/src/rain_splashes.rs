@@ -20,6 +20,7 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::camera::Hdr;
@@ -65,6 +66,29 @@ const MAX_ZONES: usize = 8;
 const PARAMS_BYTES: usize = 16 * (5 + 2 * MAX_ZONES);
 /// The share of a slot's cycle a splash lives at the most.
 const DUTY: f32 = 0.6;
+/// One extra splash slot on the GPU: two `vec4`s.
+const EXTRA_BYTES: u64 = 32;
+
+/// Splash slots that other systems place, such as rain running off a mesh
+/// where its stream or drips land. The compute pass places each one as it
+/// places its own, from the surface the camera sees there, and draws it with
+/// the same look. Each slot lands a splash once every `period` seconds.
+#[derive(Resource, Clone, Default, ExtractResource)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct ExtraSplashes(pub Arc<Vec<ExtraSplash>>);
+
+#[derive(Clone, Copy, Debug)]
+pub struct ExtraSplash {
+    /// Where it lands (Bevy world space).
+    pub at: Vec3,
+    pub period: f32,
+    /// When in its period it lands, from 0 to 1.
+    pub phase: f32,
+    /// How far each landing strays from `at` (metres).
+    pub spread: f32,
+    /// How much brighter it is than a raindrop's splash.
+    pub gain: f32,
+}
 
 /// The area's splashes, from its look file. `on` is false where it does not
 /// rain.
@@ -225,9 +249,11 @@ impl Plugin for RainSplashesPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "rain_splashes.wesl", crate::shader_checks::wesl);
         app.init_resource::<SplashLook>()
+            .init_resource::<ExtraSplashes>()
             .add_plugins((
                 ExtractComponentPlugin::<SplashesEnabled>::default(),
                 ExtractResourcePlugin::<SplashLook>::default(),
+                ExtractResourcePlugin::<ExtraSplashes>::default(),
             ))
             .add_systems(Update, load_on_scene)
             .add_systems(Last, mark.in_set(DeclarePrepassNeeds));
@@ -271,6 +297,7 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>) {
                 storage_buffer_sized(false, NonZeroU64::new(SLOT_BYTES)),
                 texture_2d(TextureSampleType::Float { filterable: false }),
                 storage_buffer_read_only::<crate::rain::RainMapParams>(false),
+                storage_buffer_read_only_sized(false, NonZeroU64::new(EXTRA_BYTES)),
             ),
         ),
     );
@@ -356,6 +383,9 @@ struct ViewCache {
     params: Buffer,
     slots: Buffer,
     slot_count: u32,
+    extra: Buffer,
+    /// The list `extra` holds.
+    extra_of: Option<Arc<Vec<ExtraSplash>>>,
     place: Vec<(BindKey, BindGroup)>,
     draw: Vec<(BindKey, BindGroup)>,
 }
@@ -389,6 +419,7 @@ fn pass(
     >,
     pipeline: Option<Res<Pipeline>>,
     look: Res<SplashLook>,
+    extra_splashes: Res<ExtraSplashes>,
     view_uniforms: Res<ViewUniforms>,
     time: Res<Time>,
     compiled: Res<crate::warmup::Compiled>,
@@ -425,7 +456,9 @@ fn pass(
     ) else {
         return;
     };
-    let slot_count = look.slots();
+    let own_slots = look.slots();
+    let extra_count = extra_splashes.0.len() as u32;
+    let slot_count = own_slots + extra_count;
     let entry = view_cache
         .entry(extracted.retained_view_entity)
         .or_insert_with(|| ViewCache {
@@ -442,9 +475,47 @@ fn pass(
                 mapped_at_creation: false,
             }),
             slot_count: 0,
+            extra: device.create_buffer(&BufferDescriptor {
+                label: Some("rain_splashes_extra"),
+                size: EXTRA_BYTES,
+                usage: BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
+            extra_of: None,
             place: Vec::new(),
             draw: Vec::new(),
         });
+    if entry
+        .extra_of
+        .as_ref()
+        .is_none_or(|old| !Arc::ptr_eq(old, &extra_splashes.0))
+    {
+        let mut bytes = Vec::with_capacity(extra_splashes.0.len() * EXTRA_BYTES as usize);
+        for splash in extra_splashes.0.iter() {
+            for word in [
+                splash.at.x,
+                splash.at.y,
+                splash.at.z,
+                splash.period,
+                splash.spread,
+                splash.phase,
+                splash.gain,
+                0.0,
+            ] {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        bytes.resize(bytes.len().max(EXTRA_BYTES as usize), 0);
+        entry.extra = device.create_buffer(&BufferDescriptor {
+            label: Some("rain_splashes_extra"),
+            size: bytes.len() as u64,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&entry.extra, 0, &bytes);
+        entry.extra_of = Some(extra_splashes.0.clone());
+        entry.place.clear();
+    }
     if entry.slot_count != slot_count {
         entry.slots = device.create_buffer(&BufferDescriptor {
             label: Some("rain_splashes_slots"),
@@ -460,7 +531,7 @@ fn pass(
     let camera = extracted.world_from_view.translation();
     let mut words = [0f32; PARAMS_BYTES / 4];
     words[0..4].copy_from_slice(&[camera.x, camera.y, camera.z, time.elapsed_secs()]);
-    words[4..8].copy_from_slice(&[look.rate, look.radius, look.life, slot_count as f32]);
+    words[4..8].copy_from_slice(&[look.rate, look.radius, look.life, own_slots as f32]);
     words[8..12].copy_from_slice(&[look.height[0], look.brightness, look.height[1], look.ring]);
     words[12..16].copy_from_slice(&[look.tint.x, look.tint.y, look.tint.z, look.least_light]);
     for (i, (lo, hi)) in look.zones.iter().take(MAX_ZONES).enumerate() {
@@ -474,7 +545,8 @@ fn pass(
     }
     let zone_count = look.zones.len().min(MAX_ZONES) as u32;
     bytes[64..68].copy_from_slice(&zone_count.to_le_bytes());
-    bytes[68..80].fill(0);
+    bytes[68..72].copy_from_slice(&extra_count.to_le_bytes());
+    bytes[72..80].fill(0);
     queue.write_buffer(&entry.params, 0, &bytes);
 
     let scene = target.main_texture_view();
@@ -497,6 +569,7 @@ fn pass(
                 entry.slots.as_entire_binding(),
                 &rain_map.texture_view,
                 rain_map_params.buffer.as_entire_binding(),
+                entry.extra.as_entire_binding(),
             )),
         )
     })
