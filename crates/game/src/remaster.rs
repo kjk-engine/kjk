@@ -154,6 +154,21 @@ pub struct LookFile {
     /// The distances, in metres, past which parallax starts to fade and
     /// is gone, so that the far hull does not swim as the camera moves.
     pub parallax_fade: [f32; 2],
+    /// How much the recesses and the corners of a height map darken the
+    /// light that reaches them, from 0 (none) to 1 (`KJK_HEIGHT_OCCLUSION`).
+    pub height_occlusion: f32,
+    /// How far a raised part of a height map darkens the recesses next to
+    /// it, in multiples of the map's relief: the depth in metres between its
+    /// highest and its deepest parts (`KJK_HEIGHT_OCCLUSION_REACH`). A deep
+    /// map's shadows reach farther than a shallow one's.
+    pub height_occlusion_reach: f32,
+    /// How much of the occlusion also dims the highlights and reflections,
+    /// from 0 to 1 (`KJK_HEIGHT_OCCLUSION_SPECULAR`).
+    pub height_occlusion_specular: f32,
+    /// How dark the shadows are that the raised parts of a height map cast
+    /// from the area's nearest lamps, from 0 (none) to 1
+    /// (`KJK_HEIGHT_LAMP_SHADOWS`).
+    pub height_lamp_shadows: f32,
     /// Whether ray-traced reflections fill what screen-space reflections
     /// miss. `KJK_RT_REFLECTIONS` wins when it is set.
     pub rt_reflections: Option<bool>,
@@ -228,6 +243,74 @@ fn tuned(table: &toml_edit::Table, key: &str, env: &str) -> Option<f32> {
         .or_else(|| get_f32(table, key))
 }
 
+/// The least and the most reach of a height map's occlusion, in metres
+/// (`LookFile::height_occlusion_reach`).
+pub const OCCLUSION_REACH_LEAST: f32 = 0.08;
+pub const OCCLUSION_REACH_MOST: f32 = 0.8;
+
+/// The RGBA bytes of the first mip of `ir` at most 256 texels wide, or
+/// `None` when the texture is not stored as plain RGBA.
+fn small_rgba(ir: &asset_odyssey::texture::TextureIr) -> Option<&[u8]> {
+    if ir.cube || ir.encoding != asset_odyssey::texture::Encoding::Rgba8 {
+        return None;
+    }
+    let level = (0..ir.mips.len())
+        .find(|&level| (ir.width >> level) <= 256)
+        .unwrap_or(ir.mips.len().checked_sub(1)?);
+    ir.mips
+        .get(level)
+        .map(Vec::as_slice)
+        .filter(|m| m.len() >= 4)
+}
+
+/// Whether a `_rm` map holds no cavity: its blue channel is 0 everywhere.
+/// Such a map leaves the light whole, where a map with cavity data darkens
+/// its texels of 0 fully.
+pub fn rm_without_cavity(ir: &asset_odyssey::texture::TextureIr) -> bool {
+    small_rgba(ir).is_some_and(|rgba| rgba.chunks_exact(4).all(|texel| texel[2] == 0))
+}
+
+/// A height map's relief: from its deepest to its highest parts, as a share
+/// of the depth that `LookFile::parallax_depth` gives its black (the surface
+/// is at 128 of 255). The lowest and the highest 1% of its texels are left
+/// out, so that a few specks do not count.
+pub fn height_relief(ir: &asset_odyssey::texture::TextureIr) -> Option<f32> {
+    let rgba = small_rgba(ir)?;
+    let mut counts = [0u32; 256];
+    for texel in rgba.chunks_exact(4) {
+        counts[usize::from(texel[0])] += 1;
+    }
+    let total: u32 = counts.iter().sum();
+    let edge = total / 100;
+    let mut seen = 0;
+    let low = counts
+        .iter()
+        .position(|&n| {
+            seen += n;
+            seen > edge
+        })
+        .unwrap_or(0);
+    seen = 0;
+    let high = 255
+        - counts
+            .iter()
+            .rev()
+            .position(|&n| {
+                seen += n;
+                seen > edge
+            })
+            .unwrap_or(0);
+    Some(high.saturating_sub(low) as f32 / 128.0)
+}
+
+/// `tuned`, where the variable may also be `off` for 0.
+fn switch(table: &toml_edit::Table, key: &str, env: &str) -> Option<f32> {
+    match std::env::var(env) {
+        Ok(v) if v.trim().eq_ignore_ascii_case("off") => Some(0.0),
+        _ => tuned(table, key, env),
+    }
+}
+
 impl LookFile {
     /// How much rain falls against the look file's drop counts and splash
     /// rate: 1 at an intensity of 0.6 (heavy rain), 2.5 at 1 (a downpour)
@@ -290,6 +373,26 @@ pub fn load_look(module: &str) -> Option<LookFile> {
                     .max(near + 1.0),
             ]
         },
+        height_occlusion: switch(table, "height_occlusion", "KJK_HEIGHT_OCCLUSION")
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0),
+        height_occlusion_reach: tuned(
+            table,
+            "height_occlusion_reach",
+            "KJK_HEIGHT_OCCLUSION_REACH",
+        )
+        .unwrap_or(3.0)
+        .clamp(0.1, 20.0),
+        height_occlusion_specular: tuned(
+            table,
+            "height_occlusion_specular",
+            "KJK_HEIGHT_OCCLUSION_SPECULAR",
+        )
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0),
+        height_lamp_shadows: switch(table, "height_lamp_shadows", "KJK_HEIGHT_LAMP_SHADOWS")
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0),
         rt_reflections: table.get("rt_reflections").and_then(|v| v.as_bool()),
         env_strength: get_f32(table, "env_strength"),
         env_origin: get_vec3(table, "env_origin"),
@@ -506,7 +609,7 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         look.water_amount = (look.water_amount * fill).min(1.0);
     }
     info!(
-        "KJK_REMASTER: loaded {} (water={:.2}, emissive={:.2}, parallax={:.3} shadow={:.2} fade={:.0}..{:.0}, paint={:?}, wet={:?}, height_fog={:.2}, steam={}, traffic={}, cones={}, rain={})",
+        "KJK_REMASTER: loaded {} (water={:.2}, emissive={:.2}, parallax={:.3} shadow={:.2} fade={:.0}..{:.0}, height occlusion={:.2} reach={:.2} specular={:.2} lamp shadows={:.2}, paint={:?}, wet={:?}, height_fog={:.2}, steam={}, traffic={}, cones={}, rain={})",
         path.display(),
         look.water_amount,
         look.emissive_strength,
@@ -514,6 +617,10 @@ pub fn load_look(module: &str) -> Option<LookFile> {
         look.parallax_shadow,
         look.parallax_fade[0],
         look.parallax_fade[1],
+        look.height_occlusion,
+        look.height_occlusion_reach,
+        look.height_occlusion_specular,
+        look.height_lamp_shadows,
         look.paint.to_array(),
         look.wet.to_array(),
         look.height_fog_density,
