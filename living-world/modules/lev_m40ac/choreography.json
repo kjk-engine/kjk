@@ -1,0 +1,231 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "lev_m40ac",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_lev40_sithtroopa",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "This Sith trooper stands watch over the hangar bay as part of the Leviathan\u0027s guard detail."
+                        },
+                        {
+                            "npc_id":  "c01_lev40_sithtroopa",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "This Sith trooper keeps a focused watch over the hangar where the ship\u0027s fighters are staged."
+                        },
+                        {
+                            "npc_id":  "c02_lev40_sithtroopa",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "This Sith trooper stands a relaxed guard post near the hangar entrance."
+                        },
+                        {
+                            "npc_id":  "c03_lev40_sithtroopa",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "This Sith trooper stands a quiet guard post among the other troopers in the hangar."
+                        },
+                        {
+                            "npc_id":  "c04_lev40_sithtroopa",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "This Sith trooper guards the hangar with a tense, alert posture."
+                        },
+                        {
+                            "npc_id":  "c05_lev40_sithtroopa",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "This Sith trooper watches the hangar floor with focused attention."
+                        },
+                        {
+                            "npc_id":  "c06_g_sithcomm02",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.85,
+                            "rationale":  "The Sith captain oversees the hangar deck with a focused, commanding presence."
+                        },
+                        {
+                            "npc_id":  "c07_g_darkjedi02",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "This Dark Jedi meditates in a quiet corner of the hangar."
+                        },
+                        {
+                            "npc_id":  "c08_darkjedim",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "This Dark Jedi meditates in the hangar\u0027s still corner."
+                        },
+                        {
+                            "npc_id":  "c09_g_darkjedi03",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c10_darkjedim"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Dark Jedi Master speaks quietly with a fellow Dark Jedi in the hangar."
+                        },
+                        {
+                            "npc_id":  "c10_darkjedim",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c09_g_darkjedi03"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "This Dark Jedi answers the Dark Jedi Master in a low, subdued conversation."
+                        },
+                        {
+                            "npc_id":  "c11_g_darkjedi02",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "This Dark Jedi meditates apart from the other two Dark Jedi in the hangar."
+                        },
+                        {
+                            "npc_id":  "c12_g_sithtroop03",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "This Sith Heavy Trooper stands a tense guard post in the hangar."
+                        },
+                        {
+                            "npc_id":  "c13_g_sithtroop03",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "This Sith Heavy Trooper watches the hangar with focused attention."
+                        },
+                        {
+                            "npc_id":  "c14_g_sithtroop03",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "This Sith Heavy Trooper stands a focused guard post near the hangar\u0027s far end."
+                        },
+                        {
+                            "npc_id":  "c15_g_sithtroop03",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "This Sith Heavy Trooper keeps a quiet, steady guard watch."
+                        }
+                    ]
+}
