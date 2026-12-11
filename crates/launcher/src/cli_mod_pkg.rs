@@ -160,6 +160,14 @@ pub fn exec_pack_with_discovery(
             "Fix map recipe or cut reference errors (`kjk mod check <dir>`) before packing.",
         );
     }
+    if let Err(err) = crate::cli_mod::ja_assets_checked(&[(&manifest, dir)], discovery) {
+        return diag_error(
+            format,
+            "KJK-M001",
+            err,
+            "Fix Jedi Academy asset, cut digest or sky errors (`kjk mod check <dir>`) before packing.",
+        );
+    }
     if let Err((code, err, hint)) = check_redistributable_mod_archives(&manifest, dir, discovery) {
         return diag_error(format, code, err, hint);
     }
@@ -349,10 +357,24 @@ fn check_redistributable_mod_archives(
             }
             let start = entry.offset as usize;
             let Some(end) = start.checked_add(entry.size as usize) else {
-                continue;
+                return Err((
+                    "KJK-M002",
+                    format!(
+                        "{rel}: entry `{}` has out-of-bounds offset/size",
+                        entry.resref
+                    ),
+                    "Fix or rebuild the broken `modules/*.mod` archive.",
+                ));
             };
             let Some(payload) = bytes.get(start..end) else {
-                continue;
+                return Err((
+                    "KJK-M002",
+                    format!(
+                        "{rel}: entry `{}` has out-of-bounds offset/size",
+                        entry.resref
+                    ),
+                    "Fix or rebuild the broken `modules/*.mod` archive.",
+                ));
             };
             let hash = *blake3::hash(payload).as_bytes();
             candidates

@@ -1542,7 +1542,7 @@ impl ScriptCheck {
 /// What `kjk mod check` found of Jedi Academy assets referenced by mods'
 /// level files (`areas/*.toml` Jedi Academy props and effects, or the
 /// `ja_assets` capability; decision D25).
-struct JaCheck {
+pub(crate) struct JaCheck {
     /// How many Jedi Academy assets were verified against an install, or
     /// `None` when checks were skipped because Jedi Academy is missing.
     checked: Option<usize>,
@@ -1731,7 +1731,7 @@ pub(crate) fn maps_and_cuts_checked(
     discovery: &vfs::Discovery,
     warnings: &mut Vec<String>,
 ) -> Result<MapRoomCheck, String> {
-    let mut maps: Vec<(String, String, level_data::MapFile)> = Vec::new();
+    let mut maps: BTreeMap<String, (String, String, level_data::MapFile)> = BTreeMap::new();
     let mut cuts_by_level: BTreeMap<String, level_data::CutFile> = BTreeMap::new();
     let mut has_unfound_required = false;
 
@@ -1746,12 +1746,13 @@ pub(crate) fn maps_and_cuts_checked(
             cuts_by_level.insert(map_build::ja_files::level_path(&cut.level), cut);
         }
         for (rel, text) in source.texts("maps", ".toml", false)? {
-            let Some(Ok(level_data::LevelPath::Map(_))) = level_data::LevelPath::of(&rel) else {
+            let Some(Ok(level_data::LevelPath::Map(module))) = level_data::LevelPath::of(&rel)
+            else {
                 continue;
             };
             let map = level_data::MapFile::parse(&text)
                 .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
-            maps.push((manifest.id.clone(), rel, map));
+            maps.insert(module, (manifest.id.clone(), rel, map));
         }
 
         // When checking a single mod that declares required mods, also load
@@ -1759,17 +1760,7 @@ pub(crate) fn maps_and_cuts_checked(
         if alone && !manifest.requires_mods.is_empty() {
             let parent = root.parent();
             for req_id in &manifest.requires_mods {
-                let found_req = parent.and_then(|dir| {
-                    let folder = dir.join(req_id);
-                    if folder.is_dir() {
-                        return Some(folder);
-                    }
-                    let packed = dir.join(format!("{req_id}.kjkmod"));
-                    if packed.is_file() {
-                        return Some(packed);
-                    }
-                    None
-                });
+                let found_req = parent.and_then(|dir| find_sibling_mod(dir, req_id));
                 let Some(req_path) = found_req else {
                     has_unfound_required = true;
                     continue;
@@ -1793,7 +1784,7 @@ pub(crate) fn maps_and_cuts_checked(
     }
 
     let mut kotor_rooms: Vec<(String, String, String)> = Vec::new();
-    for (mod_id, rel, map) in &maps {
+    for (mod_id, rel, map) in maps.values() {
         for room in &map.rooms {
             match &room.source {
                 level_data::map::RoomSource::Ja { level, room: name } => {
@@ -1852,19 +1843,57 @@ pub(crate) fn maps_and_cuts_checked(
     })
 }
 
+/// Finds a sibling required mod in `dir` by folder name, exact `{req_id}.kjkmod`,
+/// or a versioned `{req_id}-*.kjkmod` archive produced by `kjk mod pack`.
+fn find_sibling_mod(dir: &Path, req_id: &str) -> Option<PathBuf> {
+    let folder = dir.join(req_id);
+    if folder.is_dir() {
+        return Some(folder);
+    }
+    let packed = dir.join(format!("{req_id}.kjkmod"));
+    if packed.is_file() {
+        return Some(packed);
+    }
+    let prefix = format!("{req_id}-");
+    let mut candidates: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".kjkmod"))
+        })
+        .collect();
+    candidates.sort();
+    for path in &candidates {
+        if let Ok(source) = record::ModSource::open(path)
+            && let Ok(bytes) = source.read_file("mod.toml", 64 * 1024)
+            && let Ok(text) = std::str::from_utf8(&bytes)
+            && let Ok(manifest) = record::ModManifest::from_toml(text)
+            && manifest.id == req_id
+        {
+            return Some(path.clone());
+        }
+    }
+    candidates.into_iter().next()
+}
+
 /// Checks Jedi Academy prop models, ambient effects, cut `.bsp` digests and
 /// map sky boxes referenced in `mods` against an installed Jedi Academy copy
 /// (decision D25). When no Jedi Academy install is found, returns
 /// [`JaCheck::skipped`] without adding a warning so `kjk mod check --strict`
 /// still passes.
-fn ja_assets_checked(
+pub(crate) fn ja_assets_checked(
     mods: &[(&ModManifest, &Path)],
     discovery: &vfs::Discovery,
 ) -> Result<JaCheck, String> {
     let mut needs_ja = false;
     let mut refs: Vec<(String, String, String)> = Vec::new();
-    let mut cuts: Vec<(String, String, level_data::CutFile)> = Vec::new();
-    let mut skies: Vec<(String, String, String, String)> = Vec::new();
+    let mut cuts: BTreeMap<String, (String, String, level_data::CutFile)> = BTreeMap::new();
+    let mut skies: BTreeMap<String, Option<(String, String, String, String)>> = BTreeMap::new();
     for &(manifest, root) in mods {
         if manifest.capabilities.ja_assets {
             needs_ja = true;
@@ -1902,10 +1931,14 @@ fn ja_assets_checked(
             let cut = level_data::CutFile::parse(&text)
                 .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
             needs_ja = true;
-            cuts.push((manifest.id.clone(), rel, cut));
+            cuts.insert(
+                map_build::ja_files::level_path(&cut.level),
+                (manifest.id.clone(), rel, cut),
+            );
         }
         for (rel, text) in source.texts("maps", ".toml", false)? {
-            let Some(Ok(level_data::LevelPath::Map(_))) = level_data::LevelPath::of(&rel) else {
+            let Some(Ok(level_data::LevelPath::Map(module))) = level_data::LevelPath::of(&rel)
+            else {
                 continue;
             };
             let map = level_data::MapFile::parse(&text)
@@ -1917,10 +1950,11 @@ fn ja_assets_checked(
             {
                 needs_ja = true;
             }
-            if let Some(farbox) = map.ja_sky {
+            let entry = map.ja_sky.map(|farbox| {
                 needs_ja = true;
-                skies.push((manifest.id.clone(), rel, map.module, farbox));
-            }
+                (manifest.id.clone(), rel, map.module, farbox)
+            });
+            skies.insert(module, entry);
         }
     }
     if !needs_ja {
@@ -1943,16 +1977,18 @@ fn ja_assets_checked(
         }
     }
     let files = map_build::ja_files::Files::with_store(&stack, None);
-    for (mod_id, rel, cut) in &cuts {
+    for (mod_id, rel, cut) in cuts.values() {
         map_build::check_ja_cut_digest(&files, cut)
             .map_err(|err| format!("mod {mod_id}: {rel}: {err}"))?;
     }
-    for (mod_id, rel, module, farbox) in &skies {
+    let mut sky_count = 0usize;
+    for (mod_id, rel, module, farbox) in skies.values().flatten() {
         map_build::ja::build_sky(&files, module, farbox)
             .map_err(|err| format!("mod {mod_id}: {rel}: {err}"))?;
+        sky_count += 1;
     }
     Ok(JaCheck {
-        checked: Some(refs.len() + cuts.len() + skies.len()),
+        checked: Some(refs.len() + cuts.len() + sky_count),
         not_checked: "",
     })
 }

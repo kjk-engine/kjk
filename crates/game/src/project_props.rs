@@ -65,6 +65,13 @@ impl<'a> SceneProp<'a> {
         matches!(self, SceneProp::Prop(prop) if prop.source == Source::Ja)
     }
 
+    pub fn kind_prefix(&self) -> &'static str {
+        match self {
+            SceneProp::Prop(_) => "prop:",
+            SceneProp::Panel(_) => "panel:",
+        }
+    }
+
     pub fn key(&self) -> String {
         match self {
             SceneProp::Prop(prop) => prop.key(),
@@ -954,13 +961,13 @@ pub fn add(
                 };
                 match (grid, baked) {
                     (Some((light, room_yaw)), _) => {
-                        let name = format!("{}#grid", prop.name());
+                        let name = format!("{}{}#grid", prop.kind_prefix(), prop.name());
                         let lightmap = lit_by_grid(&mut made, prop, (&light, room_yaw), &name);
                         scene.textures.insert(name, lightmap);
                         made.room_glow = true;
                     }
                     (None, Some(light)) => {
-                        let name = format!("{}#baked", prop.name());
+                        let name = format!("{}{}#baked", prop.kind_prefix(), prop.name());
                         let light_near = |at: bevy::math::Vec3| {
                             let (room, sample) = floor?;
                             let at = bevy::math::Vec3::new(at.x, at.y, sample.z);

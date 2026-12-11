@@ -1523,6 +1523,147 @@ fn combined_kotor_and_ja_map_on_real_installs() {
     assert_eq!(p2.stats().cache_misses, 0);
 }
 
+/// Builds a 1-BIF `chitin.key` and `data/models.bif` pair holding `entries`.
+fn build_key_and_bif(entries: &[(&str, ResType, &[u8])]) -> (Vec<u8>, Vec<u8>) {
+    let mut bif = Vec::new();
+    bif.extend_from_slice(b"BIFFV1  ");
+    bif.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    bif.extend_from_slice(&0u32.to_le_bytes());
+    bif.extend_from_slice(&20u32.to_le_bytes());
+    let mut data_offset = 20u32 + (entries.len() as u32) * 16;
+    for (idx, (_, restype, payload)) in entries.iter().enumerate() {
+        bif.extend_from_slice(&(idx as u32).to_le_bytes());
+        bif.extend_from_slice(&data_offset.to_le_bytes());
+        bif.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        bif.extend_from_slice(&restype.0.to_le_bytes());
+        data_offset += payload.len() as u32;
+    }
+    for (_, _, payload) in entries {
+        bif.extend_from_slice(payload);
+    }
+
+    let bif_name = b"data\\models.bif\0";
+    let bif_table_offset = 64u32;
+    let name_offset = bif_table_offset + 12;
+    let entry_table_offset = name_offset + bif_name.len() as u32;
+
+    let mut key = vec![0u8; 64];
+    key[..8].copy_from_slice(b"KEY V1  ");
+    key[8..12].copy_from_slice(&1u32.to_le_bytes());
+    key[12..16].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+    key[16..20].copy_from_slice(&bif_table_offset.to_le_bytes());
+    key[20..24].copy_from_slice(&entry_table_offset.to_le_bytes());
+
+    key.extend_from_slice(&(bif.len() as u32).to_le_bytes());
+    key.extend_from_slice(&name_offset.to_le_bytes());
+    key.extend_from_slice(&(bif_name.len() as u16).to_le_bytes());
+    key.extend_from_slice(&1u16.to_le_bytes());
+    key.extend_from_slice(bif_name);
+
+    for (idx, (resref, restype, _)) in entries.iter().enumerate() {
+        let mut name = [0u8; 16];
+        let raw = resref.as_bytes();
+        let len = raw.len().min(16);
+        name[..len].copy_from_slice(&raw[..len]);
+        key.extend_from_slice(&name);
+        key.extend_from_slice(&(restype.0 as u16).to_le_bytes());
+        key.extend_from_slice(&(idx as u32).to_le_bytes());
+    }
+    (key, bif)
+}
+
+/// Stock KOTOR room lookups prefer the stock module archive (`Rank::Rim`)
+/// over `chitin.key` (`Rank::Key`) when both hold the same room model.
+#[test]
+fn stock_kotor_source_prefers_module_archive_over_chitin_key() {
+    let scratch = Scratch::new("stock-rim-over-key");
+    let (key_mdl, key_mdx) = synthetic_room_model("m13aa_01a", 1.0, "dan_wall", "m13aa_01a_lm0");
+    let (rim_mdl, rim_mdx) = synthetic_room_model("m13aa_01a", 9.0, "dan_wall", "m13aa_01a_lm0");
+    let rim_wok = synthetic_walkmesh(9.0);
+    let lm = solid_tga(4, 4, [20, 40, 60, 255]);
+
+    let (key, bif) = build_key_and_bif(&[
+        ("m13aa_01a", ResType::MDL, &key_mdl),
+        ("m13aa_01a", ResType::MDX, &key_mdx),
+        ("m13aa_01a_lm0", ResType::TGA, &lm),
+    ]);
+    let rim = write_erf(
+        ErfKind::Mod,
+        &[
+            ("m13aa_01a".to_string(), ResType::MDL, rim_mdl.clone()),
+            ("m13aa_01a".to_string(), ResType::MDX, rim_mdx),
+            ("m13aa_01a".to_string(), ResType::WOK, rim_wok),
+        ],
+    )
+    .expect("danm13.mod writes");
+    let tlk = minimal_tlk();
+    let root = scratch.folder(
+        "k1",
+        &[
+            ("chitin.key", &key),
+            ("dialog.tlk", &tlk),
+            ("data/models.bif", &bif),
+            ("modules/danm13.mod", &rim),
+        ],
+    );
+
+    let index = DirIndex::build(&root).expect("index builds");
+    let stock = map_build::StockKotorSource::new(Game::Kotor1, &index, TextureQuality::High);
+
+    let read_from_mod = stock
+        .read_resource(Some("danm13"), "m13aa_01a", ResType::MDL)
+        .expect("module archive lookup succeeds")
+        .expect("module archive contains model");
+    assert_eq!(
+        read_from_mod, rim_mdl,
+        "module archive must beat chitin.key"
+    );
+    assert_ne!(read_from_mod, key_mdl);
+
+    let map = MapFile::parse(
+        r#"
+schema_version = 1
+module = "rim_win"
+title = "Rim Win"
+base = "danm13"
+entry = [0.0, 0.0, 0.0]
+entry_facing = 0.0
+
+[[room]]
+model = "m13aa_01a"
+from = [0.0, 0.0, 0.0]
+position = [0.0, 0.0, 0.0]
+yaw = 0.0
+"#,
+    )
+    .unwrap();
+    let mut maps = BTreeMap::new();
+    maps.insert("rim_win".to_string(), map);
+    let provider = Arc::new(MapProvider::new(
+        Game::Kotor1,
+        &index,
+        TextureQuality::High,
+        maps,
+        BTreeMap::new(),
+        None,
+        None,
+    ));
+    let mounted = Resolver::base(Game::Kotor1, &index, TextureQuality::High)
+        .unwrap()
+        .with_provider(provider)
+        .with_module(&index, "rim_win")
+        .unwrap();
+    let wok_bytes = mounted
+        .read("rim_win_01", ResType::WOK)
+        .expect("room walkmesh built from module archive");
+    let wok = Walkmesh::parse(&wok_bytes).expect("walkmesh parses");
+    assert!(
+        (wok.vertices[0][2] - 9.0).abs() < 1e-3,
+        "expected z = 9.0 from module archive, got {}",
+        wok.vertices[0][2]
+    );
+}
+
 #[cfg(feature = "rig")]
 mod rig_wiring {
     use super::*;
@@ -2483,5 +2624,447 @@ mod rig_wiring {
             folder_run.4, packed_run.4,
             "authority hash mismatch after 30 ticks"
         );
+    }
+
+    /// Multi-mod profile check validates only winning merged maps/cuts/skies,
+    /// single-mod check finds versioned `{req_id}-{version}.kjkmod` cut
+    /// archives, `kjk mod pack` runs JA digest/sky checks, and malformed
+    /// `modules/*.mod` archives with out-of-bounds entries are refused.
+    #[test]
+    fn profile_map_and_cut_overrides_and_pack_validation() {
+        let scratch = Scratch::new("m2c-review-checks");
+        let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
+        let bsp = synthetic_ja_bsp("textures/test/wall", 0.0);
+        let bsp_digest = map_build::ja::level_digest(&bsp);
+        let ja_root = synthetic_ja_root_with_sky(&scratch, "ja", &bsp);
+        let discovery = discovery_with(vec![
+            fake_install(Game::Kotor1, k1_root),
+            fake_install(Game::JediAcademy, ja_root),
+        ]);
+
+        // 1. Multi-mod profile: Mod A has an outdated cut digest, old room name,
+        //    and broken ja_sky; Mod B replaces both maps/arena.toml and
+        //    ja/cuts/test_wall.toml with valid ones. Profile check must pass.
+        let mod_a = scratch.folder(
+            "mod-a",
+            &[
+                (
+                    "mod.toml",
+                    br#"[mod]
+id = "mod-a"
+name = "Mod A"
+version = "1.0.0"
+game = "k1"
+engine_api = "0.4"
+[capabilities]
+maps = true
+ja_assets = true
+"#,
+                ),
+                (
+                    "ja/cuts/test_wall.toml",
+                    b"schema_version = 1\nlevel = \"maps/test_wall.bsp\"\ndigest = \"0000000000000000000000000000000000000000000000000000000000000000\"\nrest = \"old_hall\"\n",
+                ),
+                (
+                    "maps/arena.toml",
+                    br#"schema_version = 1
+module = "arena"
+title = "Arena"
+base = "danm13"
+entry = [0.0, 0.0, 0.0]
+entry_facing = 0.0
+ja_sky = "textures/skies/does_not_exist"
+[[room]]
+ja_level = "maps/test_wall.bsp"
+ja_room = "old_hall"
+from = [0.0, 0.0, 0.0]
+position = [0.0, 0.0, 0.0]
+yaw = 0.0
+"#,
+                ),
+            ],
+        );
+        let mod_b_cut = format!(
+            "schema_version = 1\nlevel = \"maps/test_wall.bsp\"\ndigest = \"{bsp_digest}\"\nrest = \"new_hall\"\n"
+        );
+        let mod_b = scratch.folder(
+            "mod-b",
+            &[
+                (
+                    "mod.toml",
+                    br#"[mod]
+id = "mod-b"
+name = "Mod B"
+version = "1.0.0"
+game = "k1"
+engine_api = "0.4"
+[capabilities]
+maps = true
+ja_assets = true
+"#,
+                ),
+                ("ja/cuts/test_wall.toml", mod_b_cut.as_bytes()),
+                (
+                    "maps/arena.toml",
+                    br#"schema_version = 1
+module = "arena"
+title = "Arena"
+base = "danm13"
+entry = [0.0, 0.0, 0.0]
+entry_facing = 0.0
+[[room]]
+ja_level = "maps/test_wall.bsp"
+ja_room = "new_hall"
+from = [0.0, 0.0, 0.0]
+position = [0.0, 0.0, 0.0]
+yaw = 0.0
+"#,
+                ),
+            ],
+        );
+        let profile_path = scratch.path().join("override-profile.toml");
+        let prof = profile_for(
+            Game::Kotor1,
+            "override-profile",
+            &[
+                ("mod-a", LayerKind::ModFolder, mod_a.clone()),
+                ("mod-b", LayerKind::ModFolder, mod_b),
+            ],
+        );
+        std::fs::write(&profile_path, prof.to_toml()).unwrap();
+        let (code, out) =
+            exec_check_with_discovery(&profile_path, OutputFormat::Json, false, &discovery);
+        assert_eq!(
+            code,
+            ExitCode::SUCCESS,
+            "profile check must validate only winning map/cut/sky layers: {out}"
+        );
+
+        // 2. kjk mod pack refuses Mod A when JA is installed (bad cut digest / sky).
+        let bad_pack_out = scratch.path().join("mod-a.kjkmod");
+        let (bad_pack_code, bad_pack_msg) = exec_pack_with_discovery(
+            &mod_a,
+            Some(&bad_pack_out),
+            PackCompression::Store,
+            None,
+            OutputFormat::Json,
+            &discovery,
+        );
+        assert_ne!(
+            bad_pack_code,
+            ExitCode::SUCCESS,
+            "pack must fail JA digest/sky check when JA is installed: {bad_pack_msg}"
+        );
+
+        // 3. Single-mod check --strict finds a sibling versioned `{req_id}-{ver}.kjkmod`.
+        let shared_dir = scratch.path().join("sibling-mods");
+        std::fs::create_dir_all(&shared_dir).unwrap();
+        let cuts_src = scratch.folder(
+            "ja-cuts-src",
+            &[
+                (
+                    "mod.toml",
+                    br#"[mod]
+id = "ja-cuts"
+name = "JA Cuts"
+version = "1.0.0"
+game = "k1"
+engine_api = "0.4"
+[capabilities]
+ja_assets = true
+"#,
+                ),
+                ("ja/cuts/test_wall.toml", mod_b_cut.as_bytes()),
+            ],
+        );
+        let versioned_cuts = shared_dir.join("ja-cuts-1.0.0.kjkmod");
+        let (cuts_pack_code, cuts_pack_msg) = exec_pack_with_discovery(
+            &cuts_src,
+            Some(&versioned_cuts),
+            PackCompression::Store,
+            None,
+            OutputFormat::Json,
+            &discovery,
+        );
+        assert_eq!(
+            cuts_pack_code,
+            ExitCode::SUCCESS,
+            "pack cuts mod failed: {cuts_pack_msg}"
+        );
+        let map_mod = shared_dir.join("uses-cuts");
+        std::fs::create_dir_all(map_mod.join("maps")).unwrap();
+        std::fs::write(
+            map_mod.join("mod.toml"),
+            br#"[mod]
+id = "uses-cuts"
+name = "Uses Cuts"
+version = "1.0.0"
+game = "k1"
+engine_api = "0.4"
+[requires]
+mods = ["ja-cuts"]
+[capabilities]
+maps = true
+ja_assets = true
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            map_mod.join("maps/arena.toml"),
+            br#"schema_version = 1
+module = "arena"
+title = "Arena"
+base = "danm13"
+entry = [0.0, 0.0, 0.0]
+entry_facing = 0.0
+[[room]]
+ja_level = "maps/test_wall.bsp"
+ja_room = "new_hall"
+from = [0.0, 0.0, 0.0]
+position = [0.0, 0.0, 0.0]
+yaw = 0.0
+"#,
+        )
+        .unwrap();
+        let (strict_code, strict_out) =
+            exec_check_with_discovery(&map_mod, OutputFormat::Json, true, &discovery);
+        assert_eq!(
+            strict_code,
+            ExitCode::SUCCESS,
+            "strict check must find sibling ja-cuts-1.0.0.kjkmod: {strict_out}"
+        );
+
+        // 4. Truncated modules/custom.mod with out-of-bounds entry offset/size
+        //    is refused with KJK-M002 instead of silently skipping the entry.
+        let (mdl, _) = synthetic_room_model("custom_01", 1.0, "dan_wall", "custom_01_lm0");
+        let mut bad_mod_erf = write_erf(
+            ErfKind::Mod,
+            &[("custom_01".to_string(), ResType::MDL, mdl)],
+        )
+        .unwrap();
+        bad_mod_erf.truncate(bad_mod_erf.len() - 16);
+        let trunc_mod = scratch.folder(
+            "trunc-mod",
+            &[
+                (
+                    "mod.toml",
+                    br#"[mod]
+id = "trunc-mod"
+name = "Trunc Mod"
+version = "1.0.0"
+game = "k1"
+engine_api = "0.4"
+redistributable = true
+"#,
+                ),
+                ("modules/custom.mod", &bad_mod_erf),
+            ],
+        );
+        let (trunc_code, trunc_out) = exec_pack_with_discovery(
+            &trunc_mod,
+            Some(&scratch.path().join("trunc-mod.kjkmod")),
+            PackCompression::Store,
+            None,
+            OutputFormat::Json,
+            &discovery,
+        );
+        assert_ne!(trunc_code, ExitCode::SUCCESS);
+        assert!(
+            trunc_out.contains("KJK-M002") && trunc_out.contains("out-of-bounds"),
+            "expected KJK-M002 out-of-bounds error, got: {trunc_out}"
+        );
+    }
+
+    /// Builds a synthetic JA BSP like `synthetic_ja_bsp` with a populated 5x5x1
+    /// light grid so `MapProvider::grid_light` returns non-empty lighting.
+    fn synthetic_ja_bsp_with_light_grid(shader_name: &str, z_units: f32) -> Vec<u8> {
+        let base = synthetic_ja_bsp(shader_name, z_units);
+        let mut lumps: [Vec<u8>; 18] = std::array::from_fn(|i| {
+            let at = 8 + i * 8;
+            let off = i32::from_le_bytes(base[at..at + 4].try_into().unwrap()) as usize;
+            let len = i32::from_le_bytes(base[at + 4..at + 8].try_into().unwrap()) as usize;
+            base[off..off + len].to_vec()
+        });
+        // Lump 15: 1 GridPoint (30 bytes: ambient[4][3], direct[4][3], styles[4], from[2])
+        let mut pt = [0u8; 30];
+        pt[0..3].copy_from_slice(&[120, 140, 160]);
+        pt[12..15].copy_from_slice(&[200, 180, 160]);
+        pt[24..28].copy_from_slice(&[0, 255, 255, 255]);
+        pt[28..30].copy_from_slice(&[64, 32]);
+        lumps[15] = pt.to_vec();
+        // Lump 17: 5 * 5 * 1 = 25 cells pointing at point 0
+        lumps[17] = vec![0u8; 25 * 2];
+
+        let header_len = 8 + 18 * 8;
+        let mut out = vec![0u8; header_len];
+        out[..4].copy_from_slice(b"RBSP");
+        out[4..8].copy_from_slice(&1i32.to_le_bytes());
+        for (index, data) in lumps.iter().enumerate() {
+            let offset = out.len() as i32;
+            let len = data.len() as i32;
+            let at = 8 + index * 8;
+            out[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+            out[at + 4..at + 8].copy_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(data);
+        }
+        out
+    }
+
+    /// A prop and a panel sharing the same name in a Jedi Academy room get
+    /// distinct `prop:<name>#grid` and `panel:<name>#grid` lightmap textures.
+    #[test]
+    fn project_props_grid_light_separates_prop_and_panel_keys() {
+        let scratch = Scratch::new("props-grid-keys");
+        let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
+        let bsp = synthetic_ja_bsp_with_light_grid("textures/test/wall", 0.0);
+        let bsp_digest = map_build::ja::level_digest(&bsp);
+        let ja_root = synthetic_ja_root_with_sky(&scratch, "ja", &bsp);
+        let ja_inst = fake_install(Game::JediAcademy, ja_root);
+        let discovery = discovery_with(vec![fake_install(Game::Kotor1, k1_root), ja_inst.clone()]);
+
+        let are_bytes = approved_tests::studio_fixture::minimal_are("grid_map", "Grid Map");
+        let git_bytes = approved_tests::studio_fixture::minimal_git();
+        let dan_wall = solid_tga(4, 4, [180, 170, 160, 255]);
+        let mod_dir = scratch.folder(
+            "grid-mod",
+            &[
+                ("override/grid_map.are", &are_bytes),
+                ("override/grid_map.git", &git_bytes),
+                ("override/dan_wall.tga", &dan_wall),
+                (
+                    "mod.toml",
+                    br#"[mod]
+id = "grid-mod"
+name = "Grid Mod"
+version = "1.0.0"
+game = "k1"
+engine_api = "0.4"
+[capabilities]
+areas = true
+maps = true
+ja_assets = true
+"#,
+                ),
+                (
+                    "ja/cuts/test_wall.toml",
+                    format!(
+                        "schema_version = 1\nlevel = \"maps/test_wall.bsp\"\ndigest = \"{bsp_digest}\"\nrest = \"hall\"\n"
+                    )
+                    .as_bytes(),
+                ),
+                (
+                    "maps/grid_map.toml",
+                    br#"schema_version = 1
+module = "grid_map"
+title = "Grid Map"
+base = "danm13"
+entry = [0.0, 0.0, 0.0]
+entry_facing = 0.0
+[[room]]
+ja_level = "maps/test_wall.bsp"
+ja_room = "hall"
+from = [0.0, 0.0, 0.0]
+position = [0.0, 0.0, 0.0]
+yaw = 0.0
+"#,
+                ),
+                (
+                    "areas/grid_map.toml",
+                    br#"schema_version = 1
+module = "grid_map"
+
+[[prop]]
+name = "pillar"
+source = "kotor"
+model = "m13aa_01a"
+position = [0.0, 0.0, 0.0]
+yaw = 0.0
+scale = 1.0
+solid = false
+
+[[panel]]
+name = "pillar"
+texture = "dan_wall"
+position = [1.0, 0.0, 0.0]
+yaw = 0.0
+scale = 1.0
+size = [1.0, 1.0, 0.2]
+tile = 1.0
+offset = [0.0, 0.0]
+solid = false
+"#,
+                ),
+            ],
+        );
+
+        let loaded = LoadedProfile::from_profile(
+            profile_for(
+                Game::Kotor1,
+                "grid-profile",
+                &[("grid-mod", LayerKind::ModFolder, mod_dir)],
+            ),
+            None,
+        )
+        .expect("profile loads");
+        let install = open_with_profile_in_store_with_ja(
+            &discovery,
+            Game::Kotor1,
+            &loaded,
+            None,
+            &scratch.store("store"),
+            Some(&ja_inst),
+        )
+        .expect("install opens");
+        let resolver = install.resolver(Some("grid_map")).expect("resolver opens");
+        let mut scene = kjk_game::viewer::load_module_with(
+            &discovery,
+            Game::Kotor1.key(),
+            "grid_map",
+            Some(&loaded),
+            None,
+        )
+        .expect("scene loads");
+        // Verify both distinct `#grid` lightmap textures exist on the loaded scene.
+        // Give the synthetic JA room a walkable floor triangle at z = 0 so
+        // `FloorIndex` places both the prop and panel in `grid_map_01` and
+        // `project_props::add_from_level_data` lights both via `lit_by_grid`.
+        assert!(!scene.rooms.is_empty());
+        if scene.rooms[0].floor.is_empty() {
+            scene.rooms[0]
+                .floor
+                .push([[-3.0, -3.0, 0.0], [3.0, -3.0, 0.0], [3.0, 3.0, 0.0]]);
+            scene.rooms[0]
+                .floor
+                .push([[-3.0, -3.0, 0.0], [3.0, 3.0, 0.0], [-3.0, 3.0, 0.0]]);
+            kjk_game::project_props::add_from_level_data(
+                &mut scene,
+                &resolver,
+                install.level_data(),
+                "grid_map",
+                &[],
+            );
+        }
+        assert!(
+            install
+                .level_data()
+                .map_provider()
+                .and_then(|p| p.grid_light("grid_map", &scene.rooms[0].name, [0.0, 0.0, 0.0]))
+                .is_some(),
+            "grid_light returned None for room {:?}",
+            scene.rooms[0].name
+        );
+        assert!(
+            scene.textures.contains_key("prop:pillar#grid"),
+            "missing prop:pillar#grid in {:?} (models={:?}, baked={})",
+            scene.textures.keys().collect::<Vec<_>>(),
+            scene.models.iter().map(|m| &m.ir.name).collect::<Vec<_>>(),
+            scene.baked,
+        );
+        assert!(
+            scene.textures.contains_key("panel:pillar#grid"),
+            "missing panel:pillar#grid in {:?}",
+            scene.textures.keys().collect::<Vec<_>>()
+        );
+        scene.textures.clear();
     }
 }
