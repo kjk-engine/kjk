@@ -725,12 +725,29 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         surf_n = select(surf_n, normalize(rip_n), dot(rip_n, rip_n) > 1e-8);
     }
     // A rain puddle (tagged smooth and reflective, `odyssey.wesl`) bends its
-    // reflection with the same rings it is shaded with.
+    // reflection with the same rings it is shaded with, and with the rain's
+    // broad unrest, so it never holds a still mirror at any distance.
     let puddle = select(0.0, smoothstep(2.0, 6.0, f32(s_bin)), !is_water_ssr && r_bin >= 1u && r_bin <= 2u && surf_n.y > 0.85);
     if puddle > 0.0 && ssr.wave_time.w > 0.0 {
-        let fade = (1.0 - smoothstep(9.0, 22.0, cam_dist)) * puddle;
-        let rip = rain_ripples::rings(world_pos.xz, ssr.wave_time.x, ssr.wave_time.w) * fade;
+        let near = 1.0 - smoothstep(30.0, 45.0, cam_dist);
+        let rip = (rain_ripples::rings(world_pos.xz, ssr.wave_time.x, ssr.wave_time.w) * near
+            + rain_ripples::unrest(world_pos.xz, ssr.wave_time.x, ssr.wave_time.w)
+            + rain_ripples::scatter(world_pos.xz, ssr.frame_debug.x, ssr.wave_time.w)) * puddle;
         surf_n = normalize(surf_n + vec3<f32>(rip.x, 0.0, rip.y));
+    }
+    // A glossy but not mirror-smooth surface reflects a cone, not a line.
+    // A new random tilt of its normal every frame, as wide as its roughness
+    // makes the microfacets, averages through the anti-aliasing into a blur
+    // as wide as that cone.
+    if !is_water_ssr && puddle <= 0.0 {
+        let alpha = roughness * roughness;
+        var h = pixel_u.x * 1973u + pixel_u.y * 9277u + ssr.frame_debug.x * 26699u;
+        h = (h ^ (h >> 15u)) * 2246822519u;
+        h = (h ^ (h >> 13u)) * 3266489917u;
+        h = h ^ (h >> 16u);
+        let h2 = h * 747796405u + 2891336453u;
+        let r = vec3<f32>(f32(h & 1023u), f32((h >> 10u) & 1023u), f32(h2 & 1023u)) / 511.5 - 1.0;
+        surf_n = normalize(surf_n + (r - surf_n * dot(r, surf_n)) * alpha * 1.6);
     }
     var refl_dir = reflect(-view_dir, surf_n);
     if is_water_ssr {

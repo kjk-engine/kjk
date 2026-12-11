@@ -51,3 +51,32 @@ fn rings(world_xz: vec2<f32>, t: f32, drops: f32) -> vec2<f32> {
     }
     return rip * 0.048;
 }
+
+// The broad unrest of water under rain: overlapping drops tilt the whole
+// surface a little, everywhere, so a puddle never holds a still mirror.
+// It reads at any distance, where single rings are smaller than a pixel.
+fn unrest(world_xz: vec2<f32>, t: f32, drops: f32) -> vec2<f32> {
+    if drops <= 0.0 {
+        return vec2<f32>(0.0);
+    }
+    let p = world_xz * 3.7;
+    let a = vec2<f32>(sin(p.x * 1.3 + t * 5.1 + sin(p.y * 0.7)), cos(p.y * 1.1 - t * 4.3 + sin(p.x * 0.9)));
+    let b = vec2<f32>(sin(p.y * 2.3 - t * 6.7 + p.x * 0.4), cos(p.x * 2.1 + t * 5.9 - p.y * 0.3));
+    return (a + b * 0.6) * 0.06 * min(drops, 1.6);
+}
+
+// The scatter of many small drops at once, too fine to draw: a new random
+// tilt every frame and every few centimetres, which the temporal
+// anti-aliasing averages into a blur of the reflection.
+fn scatter(world_xz: vec2<f32>, frame: u32, drops: f32) -> vec2<f32> {
+    if drops <= 0.0 {
+        return vec2<f32>(0.0);
+    }
+    let cell = vec2<u32>(vec2<i32>(floor(world_xz * 30.0)) + vec2<i32>(65536));
+    var h = cell.x * 1973u + cell.y * 9277u + frame * 26699u;
+    h = (h ^ (h >> 15u)) * 2246822519u;
+    h = (h ^ (h >> 13u)) * 3266489917u;
+    h = h ^ (h >> 16u);
+    let r = vec2<f32>(f32(h & 65535u), f32(h >> 16u)) / 65535.0 * 2.0 - 1.0;
+    return r * 0.07 * min(drops, 1.6);
+}

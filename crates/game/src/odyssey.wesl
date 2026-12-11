@@ -6461,7 +6461,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                     let pd_ndotv = max(dot(geom_normal, view_dir), 0.0);
                     // Floored above water's true 0.02 so a puddle seen from above still mirrors the lights.
                     let pd_fresnel = 0.20 + 0.80 * pow(1.0 - pd_ndotv, 3.4);
-                    ssr_refl = clamp(puddle_mask * pd_fresnel * 0.86, 0.0, 0.84);
+                    // Rain roughens the water, which scatters part of what it mirrors.
+                    let unrest = 1.0 - 0.3 * min(select(0.0, params.rain.x, params.rain.y > 0.5), 1.0);
+                    ssr_refl = clamp(puddle_mask * pd_fresnel * 0.86 * unrest, 0.0, 0.84);
                 }
                 // The wet film between the puddles gives a dimmer, blurred
                 // reflection, strongest at a grazing view.
