@@ -183,6 +183,11 @@ pub fn asked() -> Option<bool> {
 /// functions read it, as they cannot read a resource.
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 
+/// Whether the backend is Metal. It is set when the plugins finish. A
+/// merged structure's matrices are then written as Metal reads them
+/// (`matrix_bytes`).
+static METAL: AtomicBool = AtomicBool::new(false);
+
 /// Whether ray-traced acceleration structures are actively traced this frame
 /// (`RayQueries::traced`). Material specialization reads it alongside `available()`.
 static TRACED_IN_SHADERS: AtomicBool = AtomicBool::new(false);
@@ -363,6 +368,7 @@ impl Plugin for RayStructuresPlugin {
             held: false,
         };
         AVAILABLE.store(queries.available, Ordering::Relaxed);
+        METAL.store(metal, Ordering::Relaxed);
         info!(
             offered = queries.offered,
             metal,
@@ -800,6 +806,24 @@ fn rows(placed: Mat4) -> [f32; 12] {
     out
 }
 
+/// The bytes of a geometry's matrix in a merged structure's transform
+/// buffer. wgpu takes three rows of four floats (`rows`), as Vulkan does.
+/// wgpu 30's Metal backend hands the buffer to Metal as it is, and Metal
+/// reads it as four columns of three floats. So under Metal the matrix is
+/// written as columns, or each geometry stands at a scrambled place and no
+/// ray meets it.
+fn matrix_bytes(rows: [f32; 12], metal: bool) -> [u8; MATRIX_BYTES as usize] {
+    let values = match metal {
+        false => rows,
+        true => std::array::from_fn(|at| rows[(at % 3) * 4 + at / 3]),
+    };
+    let mut bytes = [0; MATRIX_BYTES as usize];
+    for (at, value) in values.into_iter().enumerate() {
+        bytes[at * 4..at * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
 /// A placed vertex is already in the world.
 const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
@@ -943,10 +967,9 @@ fn merged_parts(
         .enumerate()
         .map(|(at, chunk)| {
             let mut bytes = Vec::with_capacity(chunk.len() * MATRIX_BYTES as usize);
+            let metal = METAL.load(Ordering::Relaxed);
             for input in chunk {
-                for value in input.placed {
-                    bytes.extend_from_slice(&value.to_le_bytes());
-                }
+                bytes.extend_from_slice(&matrix_bytes(input.placed, metal));
             }
             let transforms = device.create_buffer_with_data(&BufferInitDescriptor {
                 label: Some(label),
