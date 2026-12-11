@@ -543,9 +543,25 @@ pub(super) fn transition(
 
     // 7. Put away every readied grenade, clear GrenadeHolsterKeys, and cancel
     //    any mine being set (mine stays in inventory).
+    //    When combat or locomotion changes hands, reset manual JA sheath
+    //    overrides (`Drawn` / `Holstered` / `Holstering`) back to `Sheath::Fight`
+    //    before `stow_grenade` so pressing Holster/Draw in Real-Time never
+    //    leaves an actor stuck in combat stance out of combat in Classic RTwP,
+    //    while a readied grenade with `redraw` still restores `Sheath::Drawn`.
     {
+        let reset_sheath = combat_provider_changed || ground_nav_changed;
         let mut fighters = world.query::<&mut Fighting>();
         for mut fighting in fighters.iter_mut(world) {
+            if reset_sheath
+                && matches!(
+                    fighting.0.sheath,
+                    crate::combat::Sheath::Drawn
+                        | crate::combat::Sheath::Holstered
+                        | crate::combat::Sheath::Holstering
+                )
+            {
+                fighting.0.sheath = crate::combat::Sheath::Fight;
+            }
             super::movement::stow_grenade(
                 &mut fighting.0,
                 crate::combat::items::Readied::Off,
@@ -559,25 +575,10 @@ pub(super) fn transition(
     super::traps::cancel_laying(world);
 
     // 8. End the combat moves of every fighter (keeping scripted/skill/death poses).
-    //    When combat or locomotion changes hands, also reset manual JA sheath
-    //    overrides (`Drawn` / `Holstered` / `Holstering`) back to `Sheath::Fight`
-    //    so pressing Holster in Real-Time never leaves an actor stuck in combat
-    //    stance out of combat in Classic RTwP (and vice versa).
     {
-        let reset_sheath = combat_provider_changed || ground_nav_changed;
         let mut fighters = world.query::<&mut Fighting>();
         for mut fighting in fighters.iter_mut(world) {
             end_combat_moves(&mut fighting.0);
-            if reset_sheath
-                && matches!(
-                    fighting.0.sheath,
-                    crate::combat::Sheath::Drawn
-                        | crate::combat::Sheath::Holstered
-                        | crate::combat::Sheath::Holstering
-                )
-            {
-                fighting.0.sheath = crate::combat::Sheath::Fight;
-            }
         }
     }
 
