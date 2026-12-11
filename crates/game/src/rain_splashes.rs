@@ -180,7 +180,7 @@ fn read_look(module: &str) -> Option<SplashLook> {
                 .take(MAX_ZONES)
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or(Vec::new());
     let look = SplashLook {
         on: true,
         rate: get_f32(own, "rate").unwrap_or(22.0).clamp(0.0, 200.0)
@@ -206,7 +206,7 @@ fn load_on_scene(scene: Option<Res<SceneContent>>, mut look: ResMut<SplashLook>)
         return;
     }
     let module = crate::warmup::module_of(&scene.0.name);
-    *look = read_look(&module).unwrap_or_default();
+    *look = read_look(&module).unwrap_or(SplashLook::default());
     if look.on {
         info!(
             "rain splashes: {} slots, {:.1} per m² per second within {:.0} m",
@@ -471,11 +471,11 @@ struct ViewCache {
     draw: Vec<(BindKey, BindGroup)>,
 }
 
-fn cached<'a>(
-    list: &'a mut Vec<(BindKey, BindGroup)>,
+fn cached(
+    list: &mut Vec<(BindKey, BindGroup)>,
     key: BindKey,
     make: impl FnOnce() -> BindGroup,
-) -> &'a BindGroup {
+) -> &BindGroup {
     if let Some(pos) = list.iter().position(|(k, _)| *k == key) {
         return &list[pos].1;
     }

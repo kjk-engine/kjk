@@ -403,16 +403,20 @@ fn sheet(uv: vec2<f32>, origin: vec2<f32>, size: vec2<f32>, age: f32, dx: vec2<f
     return mix(a, b, at - f0) * edge;
 }
 
-// How much light the water sends toward the camera: its own brightness
-// from the render plus a Fresnel reflection, strongest where the sheet
-// turns away from the camera. `facing` is the normal's part toward it.
+// What the water sends toward the camera and how much of the floor behind it
+// it hides, from a sheet texel. `facing` is the normal's part toward the
+// camera and `upward` how much the view reflected off the water points up,
+// toward the sky and the lamps. Water is clear: its body only darkens the
+// floor a little and takes the floor's colour, and the light is in its rim
+// and in the highlights where it reflects what is above.
 @if(!SPLASH_PLACE)
-fn water_light(texel: vec4<f32>, facing: f32) -> vec2<f32> {
+fn water_light(texel: vec4<f32>, facing: f32, upward: f32) -> vec2<f32> {
     let cover = texel.a;
-    let fresnel = 0.02 + 0.98 * pow(1.0 - clamp(facing, 0.0, 1.0), 5.0);
-    let light = (texel.r * 3.0 + fresnel * cover * 1.2) * params.look.y;
-    // Water lets most of the floor through and bends some of it away.
-    return vec2<f32>(light, cover * 0.4);
+    let fresnel = pow(1.0 - clamp(facing, 0.0, 1.0), 5.0);
+    let highlight = pow(clamp(upward, 0.0, 1.0), 3.0);
+    let glints = texel.r * 0.7 + (highlight * 1.6 + fresnel) * cover;
+    let light = glints * params.look.y + cover * 0.12;
+    return vec2<f32>(light, cover * 0.3);
 }
 
 @if(!SPLASH_PLACE)
@@ -440,8 +444,11 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         let t = sheet(in.tile.xy, in.tile.zw, TOP_TILE, age, dx, dy);
         let normal = vec3<f32>(t.g, t.b, 0.0) * 2.0 - vec3<f32>(1.0, 1.0, 0.0);
         let up = sqrt(max(1.0 - dot(normal.xy, normal.xy), 0.0));
-        let facing = up * top + length(normal.xy) * sqrt(max(1.0 - top * top, 0.0)) * 0.5;
-        let w = water_light(t, facing) * smoothstep(0.35, 0.8, top);
+        let slope = length(normal.xy);
+        let facing = up * top + slope * sqrt(max(1.0 - top * top, 0.0)) * 0.5;
+        // Seen from above, the slopes of the rim and the beads catch the
+        // light from above and the flat water does not.
+        let w = water_light(t, facing, slope * slope) * smoothstep(0.35, 0.8, top);
         let r = length(in.local.xy);
         let ring_r = mix(0.15, 0.95, sqrt(age)) * params.look.w;
         let ring = soft_band(r, ring_r, mix(0.07, 0.035, age) * params.look.w) * (1.0 - age) * (1.0 - age) * puddle * 0.8;
@@ -451,7 +458,7 @@ fn fragment(in: VertexOut) -> @location(0) vec4<f32> {
         let t = sheet(in.tile.xy, in.tile.zw, SIDE_TILE, age, dx, dy);
         let normal = vec2<f32>(t.g, t.b) * 2.0 - vec2<f32>(1.0);
         let facing = sqrt(max(1.0 - dot(normal, normal), 0.0));
-        let w = water_light(t, facing) * (1.0 - smoothstep(0.75, 0.97, top));
+        let w = water_light(t, facing, 2.0 * facing * normal.y) * (1.0 - smoothstep(0.75, 0.97, top));
         light = w.x;
         cover = w.y;
     }
