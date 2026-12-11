@@ -1283,11 +1283,25 @@ fn show(
             hud_model.active = false;
             Vec::new()
         };
+        let game = if swap
+            .as_ref()
+            .and_then(|swap| swap.level.module())
+            .is_some_and(|module| module.game == "tsl")
+        {
+            sim::combat::passive::Game::Tsl
+        } else {
+            sim::combat::passive::Game::K1
+        };
+        let has_stealth_unit = sheet.flags & sim::combat::sheet::flags::STEALTH_UNIT != 0
+            || sim::combat::passive::stealth_without_unit(&sheet.feats, game);
+        let can_stealth = fighter.covert.stealth
+            || (has_stealth_unit && sheet.skills[sim::combat::sheet::skills::STEALTH] > 0);
         ui.vm.hud = Some(ui::vm::HudView {
             minimap,
             form,
             feat,
             classic_bar,
+            can_stealth,
             busy: busy(snapshot, own.0),
             solo: snapshot.solo,
             duel: duel.clone(),

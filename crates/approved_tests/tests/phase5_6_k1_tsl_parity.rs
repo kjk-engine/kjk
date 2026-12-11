@@ -586,8 +586,9 @@ fn bbd_deflect_reflect_and_precise_shot_penalty() {
             host.exchanges().iter().any(|e| {
                 e.flags & (exchange_flags::RANGED_BOLT | exchange_flags::ANSWER_GUARD)
                     == (exchange_flags::RANGED_BOLT | exchange_flags::ANSWER_GUARD)
+                    && e.flags & exchange_flags::REFLECTED == 0
             }),
-            "expected BlasterDeflect exchange flags"
+            "expected BlasterDeflect exchange flags without REFLECTED on plain deflect"
         );
         let dlog = host
             .logs()
@@ -619,6 +620,21 @@ fn bbd_deflect_reflect_and_precise_shot_penalty() {
         // BBD d20 = 10 (raw 9) + BAB 10 + JD 6 + Soresu 4 = 30 (>= 15 + 10 = 25 -> Reflect!).
         host.set_rolls(&[4, 9, 0]);
         run_one_round(&mut guest, &mut host, TSL, None, 1000);
+        // At 1600 ms (just after deflection), only the deflection has landed;
+        // the reflected bolt is still flying back to the shooter.
+        assert!(
+            host.exchanges()
+                .iter()
+                .any(|e| e.flags & exchange_flags::REFLECTED != 0),
+            "reflected shot must set exchange_flags::REFLECTED"
+        );
+        assert_eq!(
+            host.blows().len(),
+            1,
+            "return damage must wait for the reflected bolt flight time"
+        );
+        // Advance past the return flight (~416 ms at 15 m -> lands at ~1916 ms).
+        host.tick(&mut guest, TSL, 3100, true);
 
         let blows = host.blows();
         assert_eq!(blows.len(), 2, "reflect must emit deflect + return blow");
@@ -656,6 +672,7 @@ fn bbd_deflect_reflect_and_precise_shot_penalty() {
         host.actors.insert(2, def);
         host.set_rolls(&[4, 9, 0]);
         run_one_round(&mut guest, &mut host, TSL, None, 1000);
+        host.tick(&mut guest, TSL, 3100, true);
         let back = host.blows()[1];
         assert_eq!((back.attacker, back.target), (2, 1));
         assert_eq!(

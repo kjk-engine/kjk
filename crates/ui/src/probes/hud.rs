@@ -836,6 +836,7 @@ pub(super) fn all() -> Vec<Check> {
             lit: vec!["LBL_PLOTXP"],
             minimap: None,
             stealth: false,
+            can_stealth: false,
             solo: false,
             form: None,
             feat: None,

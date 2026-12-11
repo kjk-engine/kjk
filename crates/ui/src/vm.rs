@@ -891,6 +891,9 @@ pub struct HudView {
     pub lit: Vec<CodeWords>,
     /// The character is in stealth mode (KOTOR's stealth toggle lit).
     pub stealth: bool,
+    /// Whether the active character can enter stealth mode (carries a stealth
+    /// field generator or Force Camouflage and has Stealth skill ranks).
+    pub can_stealth: bool,
     /// The party is in solo mode (KOTOR's solo toggle lit): the companions
     /// stand where they are.
     pub solo: bool,

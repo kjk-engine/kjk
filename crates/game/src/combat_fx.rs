@@ -1136,8 +1136,10 @@ fn draw(
                 carrier = Some(bolt);
             }
         }
-        // A deflected bolt goes back from the target's lightsaber toward the
-        // shooter as the bolt that carries the blow arrives.
+        // A deflected bolt leaves the target's lightsaber as the carrier bolt
+        // arrives: a reflected shot flies straight back into the shooter's
+        // chest (matching the delayed reflected impact), while a harmless
+        // deflection ricochets off at a sideways/upward angle.
         let Some(carrier) = carrier else {
             continue;
         };
@@ -1146,7 +1148,20 @@ fn draw(
             && now >= hit_ms
             && now <= hit_ms + travel_ms
         {
-            let back = from_u - to_u;
+            let reflected = ex.flags & sim::ground_nav::EXCHANGE_FLAG_REFLECTED != 0;
+            let back = if reflected {
+                from_u - to_u
+            } else {
+                let raw = from_u - to_u;
+                let side = if ex.exchange_id & 1 == 0 { 1.0 } else { -1.0 };
+                let yaw = side * 0.65_f32;
+                let (s, c) = yaw.sin_cos();
+                Vec3::new(
+                    raw.x * c - raw.y * s,
+                    raw.x * s + raw.y * c,
+                    raw.z + raw.length() * 0.42,
+                )
+            };
             let velocity = back / (travel_ms / 1000.0);
             let path = Path {
                 base: to_u,

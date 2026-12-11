@@ -74,6 +74,9 @@ pub const MAX_REPLICATED_EXCHANGES: usize = 64;
 
 /// Bit flag on [`CombatExchange::flags`] indicating a deflected blaster bolt.
 pub const EXCHANGE_FLAG_DEFLECTED: u16 = 1 << 3;
+/// Bit flag on [`CombatExchange::flags`] indicating a deflected blaster bolt
+/// reflected back into the shooter (`exchange_flags::REFLECTED`).
+pub const EXCHANGE_FLAG_REFLECTED: u16 = 1 << 4;
 
 /// Semantic kind of a paired combat choreography exchange replicated to solo
 /// and co-op views in [`crate::snapshot::Snapshot::combat_exchanges`] (PR 5.4).

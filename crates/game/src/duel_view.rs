@@ -374,11 +374,13 @@ fn on_screen(at: Vec3, (place, camera): (&GlobalTransform, &Camera)) -> Option<[
 }
 
 /// Each enemy in a fight with the player or the party has a health bar and
-/// a Stamina bar over its head, with the option on in a duel mode.
+/// a Stamina bar over its head, with the option on in a duel mode (suppressed
+/// when a Classic KOTOR HUD or combat mode is active).
 #[allow(clippy::too_many_arguments)]
 fn overhead(
     presented: Res<PresentedSnapshot>,
     options: Res<DuelOptions>,
+    combat_modes: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     (swap, seat): (Option<Res<SceneSwap>>, Option<Res<OwnSeat>>),
     targeted: Option<Res<crate::target_view::Targeted>>,
     (roots, heights, heads): (Res<BodyRoots>, Res<BodyHeights>, Res<BodyHeads>),
@@ -390,8 +392,11 @@ fn overhead(
 ) {
     let snapshot = presented.0.current();
     let rules = snapshot.saber_rules;
+    let classic_mode = combat_modes.as_deref().is_some_and(|modes| {
+        modes.has(sim::hooks::ModeCaps::KOTOR_HUD) || modes.has(sim::hooks::ModeCaps::COMBAT_ACTION)
+    });
     let (true, Some(swap), Ok(camera)) = (
-        options.bars && rules.block_points(),
+        !classic_mode && options.bars && rules.block_points(),
         swap.as_ref(),
         cameras.single(),
     ) else {
@@ -470,6 +475,7 @@ pub struct Warned {
 fn warning(
     presented: Res<PresentedSnapshot>,
     options: Res<DuelOptions>,
+    combat_modes: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     seat: Option<Res<OwnSeat>>,
     roots: Res<BodyRoots>,
     children: Query<&'static Children>,
@@ -480,8 +486,13 @@ fn warning(
     let snapshot = presented.0.current();
     let seat = seat.map_or(sim::Seat(0), |seat| seat.0);
     let me = crate::cast::me(snapshot, seat);
-    let shown =
-        options.warning && snapshot.saber_rules.block_points() && snapshot.talk_for(seat).is_none();
+    let classic_mode = combat_modes.as_deref().is_some_and(|modes| {
+        modes.has(sim::hooks::ModeCaps::KOTOR_HUD) || modes.has(sim::hooks::ModeCaps::COMBAT_ACTION)
+    });
+    let shown = !classic_mode
+        && options.warning
+        && snapshot.saber_rules.block_points()
+        && snapshot.talk_for(seat).is_none();
     let sees_invisible = me
         .and_then(|me| snapshot.get(me))
         .and_then(|entity| entity.fighter.as_ref())

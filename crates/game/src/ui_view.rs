@@ -1114,6 +1114,12 @@ fn handle_classic_hud_view_event(
         .map_or(mod_abi::NO_ID, |e| e.id.0);
 
     let send = |name: &str, payload: Vec<u8>| {
+        // `menu_used` exists only to trigger the optional "Auto-Pause: Menu Used"
+        // pause; skipping it while already paused avoids waking the paused sim
+        // for zero-time steps on every target/action arrow click.
+        if paused && name == "menu_used" {
+            return;
+        }
         if let (Some(inputs), Some(out), Some(hud_mod)) =
             (mod_inputs, outgoing.as_deref_mut(), hud_mod)
             && let Some(resolved) = inputs.0.resolve_action(hud_mod, name)
@@ -1507,7 +1513,7 @@ fn step(
                         ui::bus::UiEventKind::Click,
                         "rtwp_target_up" | "rtwp_target_down" | "rtwp_action_up"
                         | "rtwp_action_down",
-                    ) => ui::intent::GuiSound::ActionMenuScroll,
+                    ) => ui::intent::GuiSound::Clicked,
                     _ => ui::intent::GuiSound::Clicked,
                 },
                 ui::hud_layer::Click::Solo

@@ -348,10 +348,26 @@ fn layout_events_and_actions() {
 fn mipc28x6_controls_unhide_in_combat_mode() {
     assert_eq!(hud::LAYOUT, "mipc28x6");
     let off = vm_with_modes(&["kotor"], &[]);
-    let on = vm_with_modes(&["kotor"], &["kotor"]);
-    let mut paused = vm_with_modes(&["kotor"], &["kotor"]);
+    let mut on = vm_with_modes(&["kotor"], &["kotor"]);
+    on.hud = Some(ui::vm::HudView {
+        can_stealth: true,
+        ..Default::default()
+    });
+    let mut paused = on.clone();
     paused.bus.populate_core(None, None, false, true);
     assert!(!hud::classic(&off) && hud::classic(&on));
+
+    // When the leader cannot stealth, `TB_STEALTH` stays hidden even in Classic mode.
+    let mut no_stealth = vm_with_modes(&["kotor"], &["kotor"]);
+    no_stealth.hud = Some(ui::vm::HudView::default());
+    let tb_stealth_ctrl = Control {
+        tag: "TB_STEALTH".into(),
+        ..Control::default()
+    };
+    assert!(
+        hud::state(&tb_stealth_ctrl, &no_stealth).hidden,
+        "TB_STEALTH must be hidden in Classic mode when leader cannot stealth"
+    );
 
     // The mode that provides KOTOR's HUD says when its party is in combat.
     let mut combat = on.clone();
@@ -1657,11 +1673,136 @@ height = 30
     )
     .expect("classic buttons layout");
     let inactive = vm_with_modes(&["kotor"], &[]);
-    let active = vm_with_modes(&["kotor"], &["kotor"]);
+    let mut active = vm_with_modes(&["kotor"], &["kotor"]);
+    active.hud = Some(ui::vm::HudView::default());
     assert_eq!(hud::classic_button_at(&gui, &inactive, [20.0, 20.0]), None);
+    // Without stealth capability, clicking TB_STEALTH does nothing.
+    assert_eq!(hud::classic_button_at(&gui, &active, [20.0, 20.0]), None);
+    active.hud.as_mut().unwrap().can_stealth = true;
     assert_eq!(
         hud::classic_button_at(&gui, &active, [20.0, 20.0]),
         Some(HudAction::Stealth)
+    );
+    // Leader's own portrait (BTN_CHAR1 / LBL_CHAR1 / LBL_LEVELUP1) opens the
+    // Character screen when clicked.
+    let leader_gui = layout(
+        r#"
+layout = "mipc28x6"
+frame = [640, 480]
+
+[[control]]
+tag = "BTN_CHAR1"
+kind = "button"
+left = 560
+top = 400
+width = 64
+height = 64
+"#,
+    )
+    .expect("leader portrait layout");
+    let mut with_leader = active.clone();
+    with_leader.party.push(ui::vm::MemberView::default());
+    assert!(hud::leader_portrait_at(
+        &leader_gui,
+        &with_leader,
+        [580.0, 420.0]
+    ));
+    assert!(!hud::leader_portrait_at(
+        &leader_gui,
+        &active,
+        [580.0, 420.0]
+    ));
+
+    // Floating target block buttons take hover & hit priority over the minimap
+    // when they overlap (`100726`).
+    let overlap_gui = layout(
+        r#"
+layout = "mipc28x6"
+frame = [640, 480]
+
+[[control]]
+tag = "BTN_TARGET0"
+kind = "button"
+left = 20
+top = 20
+width = 40
+height = 40
+on_press = "view:rtwp_target_slot:0"
+
+[[control]]
+tag = "LBL_MAPBORDER"
+kind = "label"
+left = 0
+top = 0
+width = 120
+height = 120
+"#,
+    )
+    .expect("overlap layout");
+    let mut overlap_vm = active.clone();
+    overlap_vm.hud.as_mut().unwrap().minimap = Some(ui::vm::MinimapView::default());
+    overlap_vm.target = Some(ui::vm::TargetView {
+        hostile: true,
+        classic_columns: true,
+        actions: vec![ui::vm::TargetAction {
+            label: b"Attack".to_vec(),
+            icon: "ia_attack".into(),
+            count: None,
+            cycle: true,
+        }],
+        ..Default::default()
+    });
+    assert_eq!(
+        hud::hover_tag_at(&overlap_gui, &overlap_vm, [35.0, 35.0]).as_deref(),
+        Some("BTN_TARGET0"),
+        "target block hover must win over overlapping minimap"
+    );
+
+    // Container screen emits InventoryAdd on Take / TakeAll and InventoryDrop on Put.
+    use ui::intent::{GameAction, GuiSound, Intent};
+    use ui::screen::Screen;
+    use ui::screens::container::Container;
+    let mut loot_vm = ViewModel::default();
+    loot_vm.loot = Some(ui::vm::LootView {
+        container: 42,
+        title: b"Remains".to_vec(),
+        rows: vec![ui::vm::LootRow {
+            name: b"Medpac".to_vec(),
+            icon: None,
+            count: 1,
+            items: vec![99],
+            stacks: vec![1],
+            pending: false,
+        }],
+        give: vec![ui::vm::LootRow {
+            name: b"Vibroblade".to_vec(),
+            icon: None,
+            count: 1,
+            items: vec![100],
+            stacks: vec![1],
+            pending: false,
+        }],
+    });
+    let mut screen = Container::default();
+    let mut out = Vec::new();
+    screen.press("BTN_OK", &loot_vm, &mut out);
+    assert!(
+        out.contains(&Intent::Sound(GuiSound::InventoryAdd)),
+        "TakeAll must emit GuiSound::InventoryAdd"
+    );
+    assert!(out.contains(&Intent::Game(GameAction::TakeAll(42))));
+    out.clear();
+    screen.row("LB_ITEMS", 0, &loot_vm, &mut out);
+    assert!(
+        out.contains(&Intent::Sound(GuiSound::InventoryAdd)),
+        "taking one item must emit GuiSound::InventoryAdd"
+    );
+    out.clear();
+    screen.press("BTN_GIVEITEMS", &loot_vm, &mut out);
+    screen.row("LB_ITEMS", 0, &loot_vm, &mut out);
+    assert!(
+        out.contains(&Intent::Sound(GuiSound::InventoryDrop)),
+        "giving an item must emit GuiSound::InventoryDrop"
     );
     assert_eq!(
         hud::classic_button_at(&gui, &active, [60.0, 20.0]),

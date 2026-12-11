@@ -88,6 +88,14 @@ const DEFAULT_RANGED_REACH_M: f32 = 20.0;
 /// Maximum `ApplyTempRoundMod` shield pool points.
 const MAX_TEMP_SHIELD_POINTS: u16 = 500;
 
+/// Internal `PendingCast::flags` bit marking a Classic RTwP grenade throw
+/// waiting for the `throwgren` animation's release moment (`0.82 s`) before
+/// spawning its ballistic `Bolt` projectile.
+const PENDING_GRENADE_LOB: u16 = 1 << 15;
+
+/// Release timing (ms) of KOTOR's `throwgren` clip (`acting::THROW_RELEASE = 0.82 s`).
+const GRENADE_RELEASE_MS: u64 = 820;
+
 /// Tracks active weapon set toggle in box/arena levels without script inventory.
 #[derive(Resource, Debug, Clone, Default)]
 pub(crate) struct ModWeaponSets(pub BTreeMap<u32, u8>);
@@ -2291,6 +2299,10 @@ fn finish_classic_cast(
     if !alive || immobilized {
         return;
     }
+    if pending.flags & PENDING_GRENADE_LOB != 0 {
+        spawn_classic_grenade(world, actors, caster_id, caster_ent, pending, now, &book);
+        return;
+    }
     let cheat_free = pending.flags & cast_flags::CHEAT_FREE != 0;
     if !cheat_free && !effective_sheet.powers.has(pending.spell_row) {
         return;
@@ -2371,6 +2383,91 @@ fn finish_classic_cast(
     } else {
         world.resource_mut::<super::scripts::Casts>().0.push(cast);
     }
+}
+
+/// Spawns a ballistic thrown grenade `Bolt` at the `throwgren` release moment
+/// aimed from the thrower's hand (`firing::muzzle`) to the target's live
+/// position (or last known position `pending.at()`). `world::bolts` flies the
+/// grenade along its arc and runs `k_sup_grenade` on arrival while
+/// `grenade_view` renders the 3D grenade model in flight.
+fn spawn_classic_grenade(
+    world: &mut World,
+    actors: &BTreeMap<u32, Entity>,
+    caster_id: u32,
+    caster_ent: Entity,
+    pending: crate::combat::force::PendingCast,
+    now: u64,
+    book: &rules::RuleBook,
+) {
+    let Some(caster_ps) = world.get::<Player>(caster_ent).map(|p| p.0) else {
+        return;
+    };
+    let target_id = pending.target.0;
+    let target_u = if target_id != caster_id {
+        actors
+            .get(&target_id)
+            .and_then(|&e| world.get::<Player>(e))
+            .map_or_else(|| math::scale(pending.at(), 1.0 / UNIT), |p| p.0.origin)
+    } else {
+        math::scale(pending.at(), 1.0 / UNIT)
+    };
+    let throw_rules = &book.grenades.throw;
+    let base = super::firing::muzzle(&caster_ps, throw_rules.muzzle);
+    let dx = target_u[0] - base[0];
+    let dy = target_u[1] - base[1];
+    let dz = target_u[2] - base[2];
+    let horiz = (dx * dx + dy * dy).sqrt();
+    let g = book.movement.air.gravity;
+    let flight_s = (horiz / (throw_rules.speed * 0.85).max(100.0)).clamp(0.20, 1.10);
+    let velocity = if horiz > 1.0 {
+        [
+            dx / flight_s,
+            dy / flight_s,
+            (dz + 0.5 * g * flight_s * flight_s) / flight_s,
+        ]
+    } else {
+        let (forward, ..) = math::angle_vectors(caster_ps.view);
+        let mut v = math::scale(forward, throw_rules.speed * throw_rules.min_strength);
+        v[2] += throw_rules.lift;
+        v
+    };
+    let fuse_ms = ((flight_s * 1000.0).ceil() as u64).clamp(150, book.grenades.flight.fuse_ms);
+    let weapon = super::sheet_of(
+        world.get::<PlayerSheet>(caster_ent),
+        world.get::<Object>(caster_ent),
+    )
+    .main_weapon();
+    if let Some(mut f) = world.entity_mut(caster_ent).get_mut::<Fighting>() {
+        f.0.pack.last = (pending.spell_row, now);
+    }
+    let bolt_id = {
+        let mut next = world.resource_mut::<super::NextId>();
+        let id = next.0;
+        next.0 += 1;
+        SimId(id)
+    };
+    world.spawn((
+        Id(bolt_id),
+        super::Bolt(crate::combat::missiles::Missile {
+            owner: SimId(caster_id),
+            weapon,
+            cadence_ms: 0,
+            share: 1000,
+            base,
+            from_ms: now,
+            velocity: velocity.map(f32::round_ties_even),
+            half_size: throw_rules.half_size,
+            blockable: false,
+            until_ms: now + fuse_ms,
+            lob: Some(crate::combat::grenades::Lob {
+                row: pending.spell_row,
+                resting: false,
+            }),
+            held: None,
+            scripted: true,
+            power: false,
+        }),
+    ));
 }
 
 /// Fires any Classic split casts whose conjure time has reached `now` (F8),
@@ -2490,23 +2587,68 @@ fn exec_use_consumable(
         }
     }
     if spell_row != 0 {
+        let now = world.resource::<Clock>().time_ms;
+        let tick = world.resource::<Clock>().tick;
         let target_id = if c.target == NO_ID { c.actor } else { c.target };
         let at = actors
             .get(&target_id)
             .and_then(|&e| world.get::<Player>(e))
             .map_or([0.0; 3], |p| math::scale(p.0.origin, UNIT));
-        world.resource_mut::<super::scripts::Casts>().0.push(Cast {
-            caster: ObjectId(c.actor),
-            row: spell_row,
-            target: ObjectId(target_id),
-            at,
-            caught: vec![ObjectId(target_id)],
-            rolled: Vec::new(),
-            from_item: true,
-            area_effect: None,
-        });
-        let now = world.resource::<Clock>().time_ms;
-        let tick = world.resource::<Clock>().tick;
+        let is_grenade = crate::combat::grenades::is_grenade(spell_row);
+        // Turn the thrower/user to face another target.
+        if target_id != c.actor {
+            let actor_pos = world.get::<Player>(actor_ent).map(|p| p.0.origin);
+            let tgt_pos = actors
+                .get(&target_id)
+                .and_then(|&e| world.get::<Player>(e))
+                .map(|p| p.0.origin);
+            if let (Some(a), Some(b)) = (actor_pos, tgt_pos) {
+                let dx = b[0] - a[0];
+                let dy = b[1] - a[1];
+                if dx * dx + dy * dy > 1e-4 {
+                    let yaw = math::atan2_deg(dy, dx);
+                    if let Some(mut p) = world.entity_mut(actor_ent).get_mut::<Player>() {
+                        p.0.view[1] = yaw;
+                    }
+                }
+            }
+        }
+        if is_grenade {
+            // Stage ballistic grenade release for the `throwgren` release moment
+            // (`0.82 s`) instead of detonating instantly on the target at `t = 0`.
+            if let Some(mut f) = world.entity_mut(actor_ent).get_mut::<Fighting>() {
+                f.0.combat_until = f.0.combat_until.max(now + crate::combat::COMBAT_MS);
+                f.0.force.pending_cast = Some(crate::combat::force::PendingCast {
+                    spell_row,
+                    flags: PENDING_GRENADE_LOB,
+                    target: SimId(target_id),
+                    at_bits: [at[0].to_bits(), at[1].to_bits(), at[2].to_bits()],
+                    due_ms: now + GRENADE_RELEASE_MS,
+                });
+            }
+        } else {
+            // Record `pack.last` so client audio (`power_fx`) plays KOTOR's
+            // medpac/stim (`gui_inject`), repair kit (`gui_upgrade`), and
+            // shield (`gen_shield*on`) sounds for Classic consumable uses.
+            if let Some(mut f) = world.entity_mut(actor_ent).get_mut::<Fighting>() {
+                let stamp = if f.0.pack.last.0 == spell_row && f.0.pack.last.1 >= now {
+                    f.0.pack.last.1.saturating_add(1)
+                } else {
+                    now.max(1)
+                };
+                f.0.pack.last = (spell_row, stamp);
+            }
+            world.resource_mut::<super::scripts::Casts>().0.push(Cast {
+                caster: ObjectId(c.actor),
+                row: spell_row,
+                target: ObjectId(target_id),
+                at,
+                caught: vec![ObjectId(target_id)],
+                rolled: Vec::new(),
+                from_item: true,
+                area_effect: None,
+            });
+        }
         let book = Arc::clone(&world.resource::<RuleBookRes>().0);
         let attacker_grip = super::ground_nav::grip_of_entity(world, actor_ent, now, &book);
         let defender_grip = actors
@@ -2515,10 +2657,16 @@ fn exec_use_consumable(
             .map_or(super::ground_nav::WeaponGripStyle::Unarmed, |e| {
                 super::ground_nav::grip_of_entity(world, e, now, &book)
             });
-        let kind = if crate::combat::grenades::is_grenade(spell_row) {
-            super::ground_nav::CombatExchangeKind::GrenadeThrow
+        let (kind, hit_ms) = if is_grenade {
+            (
+                super::ground_nav::CombatExchangeKind::GrenadeThrow,
+                GRENADE_RELEASE_MS as u16,
+            )
         } else {
-            super::ground_nav::CombatExchangeKind::ItemUse
+            (
+                super::ground_nav::CombatExchangeKind::ItemUse,
+                HALF_ROUND_MS,
+            )
         };
         world
             .resource_mut::<super::ground_nav::ActiveCombatExchanges>()
@@ -2533,7 +2681,7 @@ fn exec_use_consumable(
                 defender_grip,
                 start_tick: tick,
                 start_ms: now,
-                hit_ms: HALF_ROUND_MS,
+                hit_ms,
                 duration_ms: DEFAULT_EXCHANGE_DURATION_MS as u16,
                 flags: 0,
                 bolt_style: 0,

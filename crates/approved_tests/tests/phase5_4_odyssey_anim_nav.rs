@@ -858,6 +858,79 @@ fn combat_exchange_replication_roundtrip_expiry_and_first_party_hash_invariance(
         later.combat_exchanges.is_empty(),
         "all combat exchanges must expire cleanly after duration_ms"
     );
+
+    // 7. Classic grenade throw (`spell_row: 87`) stages a ballistic `Bolt` at
+    //    the `throwgren` release moment (`820 ms`) instead of detonating at t=0,
+    //    and a Classic medpac (`spell_row: 64`) updates `pack.last` for audio.
+    mod_impl.push_cmd(ValidatedSimCmd::UseConsumable(SimCmdUseConsumable {
+        kind: sim_cmd::USE_CONSUMABLE,
+        flags: consumable_flags::FREE_ACTION,
+        actor: a.0,
+        target: b.0,
+        item_id: 0,
+        spell_row: 87, // Frag Grenade
+        pad: 0,
+    }));
+    mod_impl.push_cmd(ValidatedSimCmd::UseConsumable(SimCmdUseConsumable {
+        kind: sim_cmd::USE_CONSUMABLE,
+        flags: consumable_flags::FREE_ACTION,
+        actor: b.0,
+        target: b.0,
+        item_id: 0,
+        spell_row: 64, // Medpac
+        pad: 0,
+    }));
+    let throw_snap = step_at(&mut world, 141, &empty);
+    assert!(
+        throw_snap
+            .combat_exchanges
+            .iter()
+            .any(|e| e.attacker == a && e.kind == CombatExchangeKind::GrenadeThrow),
+        "grenade must emit GrenadeThrow exchange"
+    );
+    assert!(
+        !throw_snap.entities.iter().any(|e| e.missile.is_some()),
+        "grenade bolt must wait for the throwgren release moment (0.82 s)"
+    );
+    let b_med = throw_snap.get(b).and_then(|e| e.fighter).unwrap();
+    assert_eq!(
+        b_med.pack.last.0, 64,
+        "Classic medpac must stamp pack.last so power_fx plays gui_inject"
+    );
+    let mut saw_grenade_bolt = false;
+    for t in 142..=220 {
+        let s = step_at(&mut world, t, &empty);
+        if s.entities.iter().any(|e| e.missile.is_some()) {
+            saw_grenade_bolt = true;
+            break;
+        }
+    }
+    assert!(
+        saw_grenade_bolt,
+        "grenade must spawn a ballistic Bolt after the throwgren release delay"
+    );
+
+    // 8. Unlit lightsaber must never report `weapon_drawn = true` even if
+    //    `sheath` is `Sheath::Drawn` (prevents empty-handed `g2r1` stance).
+    let mut saber_ent = throw_snap.get(a).cloned().unwrap();
+    let saber_sheet = sim::combat::sheet::Sheet::dev_jedi();
+    if let Some(f) = saber_ent.fighter.as_mut() {
+        f.sheath = sim::combat::Sheath::Drawn;
+        f.saber.on = false;
+        f.combat_until = 0;
+        f.target = None;
+    }
+    let actor_state = OdysseyActorState::from_snapshot_entity(
+        &saber_ent,
+        &saber_sheet,
+        false,
+        true,
+        throw_snap.time_ms,
+    );
+    assert!(
+        !actor_state.weapon_drawn,
+        "unlit lightsaber must not set weapon_drawn=true"
+    );
 }
 
 // ============================================================================

@@ -158,7 +158,7 @@ fn item_sound(row: u16) -> ItemSound {
     const BLUE: [&str; 3] = ["gen_shieldbluon", "v_dur_shldblue", "gen_shieldbluoff"];
     const RED: [&str; 3] = ["gen_shieldredon", "v_dur_shldred", "gen_shieldredoff"];
     match row {
-        64..=67 | 69..=77 => ItemSound::Cast("gui_inject"),
+        64..=67 | 69..=77 | 129 => ItemSound::Cast("gui_inject"),
         84 | 127 | 128 => ItemSound::Cast("gui_upgrade"),
         // The Sith and Mandalorian shields (100, 104) are red.
         100 | 104 => ItemSound::Shield(RED),
@@ -566,8 +566,18 @@ fn changes(
         if grenades::is_grenade(row) && !grenades::homing(row) {
             cues.push(on(entity, THROW.to_string(), Channel::Weapon, ms));
         }
-        if let ItemSound::Shield([on_sound, ..]) = item_sound(seen.last_use.0) {
-            cues.push(on(entity, kotor(on_sound), Channel::Item, ms));
+        match item_sound(row) {
+            ItemSound::Shield([on_sound, ..]) => {
+                cues.push(on(entity, kotor(on_sound), Channel::Item, ms));
+            }
+            // Classic RTwP consumable uses land immediately without staging
+            // `pack.using`, so play their cast sound (`gui_inject` for medpacs
+            // and stims, `gui_upgrade` for repair kits) right when `pack.last`
+            // advances.
+            ItemSound::Cast(resref) if seen.using.is_none() => {
+                cues.push(on(entity, kotor(resref), Channel::Item, ms));
+            }
+            _ => {}
         }
     }
     // An injection or a repair kit sounds as it lands, not as it begins: a

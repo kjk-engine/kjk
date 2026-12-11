@@ -254,6 +254,9 @@ pub mod exchange_flags {
     pub const RANGED_BOLT: u16 = 1 << 0;
     pub const ANSWER_GUARD: u16 = 1 << 1;
     pub const ANSWER_HURT: u16 = 1 << 2;
+    /// A deflected blaster bolt was reflected back into the shooter's chest
+    /// (as opposed to harmlessly deflected off to the side).
+    pub const REFLECTED: u16 = 1 << 4;
 }
 
 /// Flags for [`SimCmdStartCastPower::flags`].

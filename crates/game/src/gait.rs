@@ -47,6 +47,12 @@ use crate::scene::Animator;
 /// Seconds the gait takes to take the body over from JA's pose, and to
 /// hand it back.
 const EASE_S: f32 = 0.25;
+/// Upper bound (seconds) on blending from a walk or run into a standing pause
+/// clip. KOTOR's MDL pause clips often carry a 0.5–1.0 s linear `transition`
+/// (which KOTOR's multiplicative `Gob::Animate` finishes in ~0.16 s); capping
+/// linear stop blends prevents a frozen mid-stride run pose from drifting in
+/// slow motion into idle when the character makes a full stop.
+const STOP_EASE_S: f32 = 0.16;
 /// How fast the body turns to where it goes (degrees a second).
 const TURN_DEG_S: f32 = 720.0;
 /// Within this many degrees of JA's legs, catch-up turning stops.
@@ -353,9 +359,16 @@ impl Gait {
         }
         let replaces = (self.layers.iter().enumerate())
             .any(|(index, layer)| shown != Some(index) && layer.weight > 0.0);
-        let seconds = shown
+        let stopping = shown.is_some_and(|index| self.layers[index].role == PAUSE)
+            && (self.layers.iter().enumerate()).any(|(index, layer)| {
+                shown != Some(index) && layer.role != PAUSE && layer.weight > 0.0
+            });
+        let mut seconds = shown
             .filter(|_| replaces)
             .map_or(EASE_S, |index| self.layers[index].clip.transition());
+        if stopping {
+            seconds = seconds.min(STOP_EASE_S);
+        }
         self.fade = Some((name.map(str::to_string), seconds));
         seconds
     }

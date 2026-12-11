@@ -6528,6 +6528,9 @@ fn place<T: Transforms>(
             let acting = acting::or_talk(acting, talk, (acted, figure.breath.wield), ms);
             let on_feet = stands_on_feet(at, acting, ms);
             shows.follow(acting, (still, moving, at.alive, world_held), ms);
+            if !odyssey_native && !world_held && talk.is_none() {
+                shows.clear_last_round();
+            }
             hear(heard, shows, (acted, figure.breath.wield), ms);
             // A grapple finisher's pair plays the finisher's clips alone: no
             // throw, swing or flinch is laid over them (`drawn_acting`).

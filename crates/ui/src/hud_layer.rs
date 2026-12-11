@@ -277,6 +277,17 @@ fn hit_test_event_with_state(
     point: [f32; 2],
     kind: crate::bus::UiEventKind,
 ) -> Option<crate::bus::UiAction> {
+    hit_test_event_filtered(gui, bus, vm, point, kind, None)
+}
+
+fn hit_test_event_filtered(
+    gui: &Gui,
+    bus: &crate::bus::UiDataBus,
+    vm: Option<&ViewModel>,
+    point: [f32; 2],
+    kind: crate::bus::UiEventKind,
+    target_block_only: Option<bool>,
+) -> Option<crate::bus::UiAction> {
     let local = [
         point[0] - gui.extent.left as f32,
         point[1] - gui.extent.top as f32,
@@ -285,7 +296,7 @@ fn hit_test_event_with_state(
     if point[0] < 0.0 || point[1] < 0.0 || point[0] > frame_w as f32 || point[1] > frame_h as f32 {
         return None;
     }
-    hit_test_controls(&gui.controls, bus, vm, local, kind)
+    hit_test_controls(&gui.controls, bus, vm, local, kind, target_block_only)
 }
 
 fn hit_test_controls(
@@ -294,6 +305,7 @@ fn hit_test_controls(
     vm: Option<&ViewModel>,
     local: [f32; 2],
     kind: crate::bus::UiEventKind,
+    target_block_only: Option<bool>,
 ) -> Option<crate::bus::UiAction> {
     for control in controls.iter().rev() {
         let mut st = vm.map_or_else(crate::paint::ControlState::default, |vm| {
@@ -303,8 +315,15 @@ fn hit_test_controls(
         if st.hidden {
             continue;
         }
-        if let Some(hit) = hit_test_controls(&control.children, bus, vm, local, kind) {
+        if let Some(hit) =
+            hit_test_controls(&control.children, bus, vm, local, kind, target_block_only)
+        {
             return Some(hit);
+        }
+        if let Some(want_block) = target_block_only
+            && hud::in_block(&control.tag) != want_block
+        {
+            continue;
         }
         if st.disabled {
             continue;
@@ -576,23 +595,42 @@ impl Hud {
     ) -> Option<Click> {
         let gui = self.hit_gui(assets, vm, window)?;
         let at = in_frame(&gui, window, point);
-        hud::watch_at(&gui, vm, at)
-            .map(Click::Watch)
+        // The floating target block renders visually on top of corner HUD
+        // widgets (minimap, portraits, quick menu), so its clicks must win
+        // whenever they overlap.
+        hud::target_action_at(&gui, vm, at)
+            .map(Click::TargetAction)
+            .or_else(|| {
+                hit_test_event_filtered(
+                    &gui,
+                    &vm.bus,
+                    Some(vm),
+                    at,
+                    crate::bus::UiEventKind::Click,
+                    Some(true),
+                )
+                .and_then(Click::from_action)
+            })
+            .or_else(|| hud::watch_at(&gui, vm, at).map(Click::Watch))
             .or_else(|| hud::portrait_at(&gui, vm, at).map(Click::Portrait))
+            .or_else(|| {
+                hud::leader_portrait_at(&gui, vm, at)
+                    .then(|| Click::Hud(crate::bus::HudAction::Open("character".to_string())))
+            })
             .or_else(|| hud::minimap_at(&gui, vm, at).then_some(Click::Map))
             .or_else(|| {
                 hud::menu_button_at(&gui, vm, at)
                     .map(|screen| Click::Hud(crate::bus::HudAction::Open(screen.to_string())))
             })
             .or_else(|| hud::solo_at(&gui, vm, at).then_some(Click::Solo))
-            .or_else(|| hud::target_action_at(&gui, vm, at).map(Click::TargetAction))
             .or_else(|| {
-                hit_test_event_with_state(
+                hit_test_event_filtered(
                     &gui,
                     &vm.bus,
                     Some(vm),
                     at,
                     crate::bus::UiEventKind::Click,
+                    Some(false),
                 )
                 .and_then(Click::from_action)
             })
@@ -615,7 +653,9 @@ impl Hud {
         }
         let gui = self.hit_gui(assets, vm, window)?;
         let at = in_frame(&gui, window, point);
-        hit_test_event_with_state(&gui, &vm.bus, Some(vm), at, kind).and_then(Click::from_action)
+        hit_test_event_filtered(&gui, &vm.bus, Some(vm), at, kind, Some(true))
+            .or_else(|| hit_test_event_filtered(&gui, &vm.bus, Some(vm), at, kind, Some(false)))
+            .and_then(Click::from_action)
     }
 
     /// Whether `point` (window pixels) lies over any visible, non-pass-through

@@ -280,27 +280,38 @@ fn deliver(
     if st.blows_len == 0 {
         return;
     }
-    if !living_foe(id, st.round_target) {
-        for blow in &mut st.blows[..usize::from(st.blows_len)] {
-            *blow = Blow::default();
-        }
-        st.blows_len = 0;
-        return;
-    }
+    let foe_alive = living_foe(id, st.round_target);
     let elapsed = cx.now.saturating_sub(st.round_start_ms);
     let round_feat = feats::decode_feat(st.round_feat);
     let party = side & combatant_flags::PARTY != 0;
     let mut kept = 0;
+    let mut deferred_reflects = [Blow::default(); MOST_BLOWS];
+    let mut deferred_len = 0usize;
     for i in 0..usize::from(st.blows_len) {
         let blow = st.blows[i];
+        let is_reflect_impact = blow.flags & blow_bits::REFLECT_IMPACT != 0;
+        if !is_reflect_impact && !foe_alive {
+            continue;
+        }
         if u64::from(blow.due_ms) <= elapsed {
-            let ineffective = deal(cx, id, me, st.round_target, round_feat, &blow);
-            // Trigger 6: Weapon Ineffective. It pauses once for each target,
-            // not on every blow that the target shrugs off.
-            if ineffective && party && !st.has(flags::INEFFECTIVE_SEEN) {
-                st.set(flags::INEFFECTIVE_SEEN, true);
-                if cx.triggers.weapon_ineffective {
-                    pause.raise(autopause::WEAPON_INEFFECTIVE);
+            if is_reflect_impact {
+                deal_reflected_impact(id, me, st.round_target, &blow);
+            } else if blow.outcome == outcome::DEFLECTED && blow.flags & blow_bits::REFLECTED != 0 {
+                if let Some(delayed) = deal_deflect(cx, id, me, st.round_target, &blow)
+                    && deferred_len < MOST_BLOWS
+                {
+                    deferred_reflects[deferred_len] = delayed;
+                    deferred_len += 1;
+                }
+            } else {
+                let ineffective = deal(cx, id, me, st.round_target, round_feat, &blow);
+                // Trigger 6: Weapon Ineffective. It pauses once for each target,
+                // not on every blow that the target shrugs off.
+                if ineffective && party && !st.has(flags::INEFFECTIVE_SEEN) {
+                    st.set(flags::INEFFECTIVE_SEEN, true);
+                    if cx.triggers.weapon_ineffective {
+                        pause.raise(autopause::WEAPON_INEFFECTIVE);
+                    }
                 }
             }
         } else {
@@ -308,10 +319,115 @@ fn deliver(
             kept += 1;
         }
     }
+    for &delayed in &deferred_reflects[..deferred_len] {
+        if kept < MOST_BLOWS {
+            st.blows[kept] = delayed;
+            kept += 1;
+        }
+    }
     for blow in &mut st.blows[kept..] {
         *blow = Blow::default();
     }
     st.blows_len = kept as u8;
+}
+
+/// Resolves the deflection half of a reflected blaster bolt on `target` (the
+/// Jedi) and returns a delayed `REFLECT_IMPACT` blow timed to land on `id`
+/// (the shooter) once the reflected bolt completes its return flight.
+fn deal_deflect(cx: &Cx, id: u32, me: &SimActorSummary, target: u32, blow: &Blow) -> Option<Blow> {
+    let delivery = if blow.hand == 0 {
+        me.main_delivery
+    } else {
+        me.off_delivery
+    };
+    let deflect_total = i32::from(blow.shield_drain);
+    let attack_total = i32::from(blow.d20) + i32::from(blow.roll_bonus);
+    host::emit(&SimCmdDealCombatBlow {
+        kind: sim_cmd::DEAL_COMBAT_BLOW,
+        flags: blow_flags::WEAPON_LIKE | blow_flags::MITIGATED,
+        attacker: id,
+        target,
+        damage: 0,
+        roll_bonus: blow.roll_bonus,
+        target_dc: i16::from(blow.defense),
+        damage_type: blow.damage_type,
+        outcome: outcome::DEFLECTED,
+        delivery,
+        roll_d20: blow.d20,
+        ..SimCmdDealCombatBlow::default()
+    });
+    if cx.outcome_words {
+        cmd::feedback(target, feedback_kind::DEFLECT, 0);
+    }
+    let (reflected_damage, shield_drain) = reflected_hit(cx, id, me, blow);
+    cmd::log_deflect(
+        id,
+        target,
+        deflect_total,
+        attack_total,
+        true,
+        reflected_damage,
+    );
+    let dist_cm = host::distance_cm(id, target).unwrap_or(800).max(0) as u32;
+    // Matches `combat_fx.rs`: `flight_ms = (dist_m / 36.0 * 1000.0).clamp(60, 450)`.
+    let return_ms = ((dist_cm * 10) / 36).clamp(60, 450) as u16;
+    let round_cap = crate::rules()
+        .round_ms
+        .saturating_sub(50)
+        .min(u64::from(u16::MAX)) as u16;
+    Some(Blow {
+        due_ms: blow.due_ms.saturating_add(return_ms).min(round_cap),
+        hand: blow.hand,
+        outcome: outcome::HIT,
+        flags: blow_bits::REFLECT_IMPACT,
+        damage: reflected_damage.clamp(0, i32::from(i16::MAX)) as i16,
+        shield_drain,
+        damage_type: blow.damage_type,
+        ..Blow::default()
+    })
+}
+
+/// Delivers a reflected blaster bolt's impact on the original shooter `id`
+/// once the return bolt arrives.
+fn deal_reflected_impact(id: u32, me: &SimActorSummary, deflector: u32, blow: &Blow) {
+    if me.life != 0 {
+        return;
+    }
+    let delivery = if blow.hand == 0 {
+        me.main_delivery
+    } else {
+        me.off_delivery
+    };
+    let reflected_damage = i32::from(blow.damage);
+    host::emit(&SimCmdDealCombatBlow {
+        kind: sim_cmd::DEAL_COMBAT_BLOW,
+        flags: blow_flags::WEAPON_LIKE
+            | blow_flags::TRIGGERS_SHIELDS
+            | blow_flags::STAGES_DEATH
+            | blow_flags::MITIGATED,
+        attacker: deflector,
+        target: id,
+        damage: reflected_damage,
+        roll_bonus: 0,
+        target_dc: 0,
+        damage_type: blow.damage_type,
+        outcome: outcome::HIT,
+        delivery,
+        roll_d20: 20,
+        shield_drain: blow.shield_drain,
+        ..SimCmdDealCombatBlow::default()
+    });
+    if reflected_damage > 0 {
+        cmd::feedback(id, feedback_kind::STRREF, reflected_damage);
+        cmd::log_damage(
+            deflector,
+            id,
+            cmd::log_key::REFLECT_DAMAGE,
+            reflected_damage,
+            false,
+            false,
+        );
+    }
 }
 
 /// Deals one rolled blow, emits detailed KOTOR combat log entries, and
@@ -980,12 +1096,25 @@ fn attack_round(
     };
     let mut mitigation = Mitigation::of(&def, cx.game, damage_pct(cx, &foe));
     let mut round = d20::roll_round(&att, &def, &input, &mut mitigation);
-    let (answer_kind, answer_flag) = match round.blows[0].outcome {
-        outcome::HIT | outcome::CRITICAL | outcome::AUTOMATIC => (2, exchange_flags::ANSWER_HURT),
-        outcome::DEFLECTED => (0, exchange_flags::ANSWER_GUARD),
-        _ if melee => (0, exchange_flags::ANSWER_GUARD),
-        _ => (1, 0),
+    let blows_slice = &round.blows[..round.len];
+    let any_deflected = blows_slice.iter().any(|b| b.outcome == outcome::DEFLECTED);
+    let any_reflected = blows_slice
+        .iter()
+        .any(|b| b.outcome == outcome::DEFLECTED && b.flags & blow_bits::REFLECTED != 0);
+    let (answer_kind, mut answer_flag) = if any_deflected {
+        (0, exchange_flags::ANSWER_GUARD)
+    } else {
+        match round.blows[0].outcome {
+            outcome::HIT | outcome::CRITICAL | outcome::AUTOMATIC => {
+                (2, exchange_flags::ANSWER_HURT)
+            }
+            _ if melee => (0, exchange_flags::ANSWER_GUARD),
+            _ => (1, 0),
+        }
     };
+    if any_reflected {
+        answer_flag |= exchange_flags::REFLECTED;
+    }
     let anim = host::round_anim(id, target, feat_row, answer_kind, (st.rounds & 0xFF) as u8);
     if let Some(a) = anim {
         round.retime(a.hit_ms);

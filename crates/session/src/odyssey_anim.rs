@@ -512,7 +512,7 @@ impl OdysseyActorState {
         let max_hp = (i32::from(sheet.max_hp) * 100).max(1);
         let hp_ratio = (f.hp.max(0) as f32 / max_hp as f32).clamp(0.0, 1.0);
         let in_combat = f.combat_until > now_ms || f.target.is_some();
-        let weapon_drawn = !f.weapon_away(now_ms);
+        let weapon_drawn = !f.weapon_away(now_ms) && (!grip.is_saber() || f.saber.on);
         let stealth = f.covert.stealth || f.effects.invisible(now_ms).0;
         let status = status_from_fighter(&f, now_ms);
         let idle_variant = ((now_ms / 4000).wrapping_add(u64::from(entity.id.0)) % 2) as u8;

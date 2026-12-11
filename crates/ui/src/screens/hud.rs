@@ -2040,6 +2040,20 @@ fn companion(tag: &str) -> Option<(usize, &'static str)> {
     })
 }
 
+/// Whether `point` (layout pixels of `gui`, placed by `place`) is on the
+/// active party leader's own portrait (`BTN_CHAR1`, `LBL_CHAR1`, or
+/// `LBL_LEVELUP1`). In KOTOR clicking your own portrait opens the Character
+/// screen (where Level Up is also accessed).
+pub fn leader_portrait_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> bool {
+    !vm.party.is_empty()
+        && ["BTN_CHAR1", "LBL_CHAR1", "LBL_LEVELUP1"]
+            .iter()
+            .any(|tag| {
+                gui.find(tag)
+                    .is_some_and(|control| within(rect_of(control), point))
+            })
+}
+
 /// The companion (its body, `MemberView::id`) whose portrait is at
 /// `point` (layout pixels of `gui`, placed by `place`): the second or
 /// third portrait, when shown (KOTOR's click there makes that one lead).
@@ -2156,7 +2170,12 @@ pub fn classic_button_at(
     };
     if hit("TB_PAUSE") {
         Some(crate::bus::HudAction::Pause)
-    } else if hit("TB_STEALTH") {
+    } else if hit("TB_STEALTH")
+        && vm
+            .hud
+            .as_ref()
+            .is_some_and(|hud| hud.stealth || hud.can_stealth)
+    {
         Some(crate::bus::HudAction::Stealth)
     } else if hit(SWAP) {
         Some(crate::bus::HudAction::SwapWeapons)
@@ -2192,6 +2211,9 @@ fn is_interactive_hud_control(control: &Control) -> bool {
             | "BTN_SWAPWEAPONS"
             | "BTN_CLEARALL"
             | "BTN_CLEARONE"
+            | "BTN_CHAR1"
+            | "LBL_CHAR1"
+            | "LBL_LEVELUP1"
             | "BTN_CHAR2"
             | "BTN_CHAR3"
             | "LBL_MAPBORDER"
@@ -2211,15 +2233,23 @@ pub fn hover_tag_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> Option<String
     if point[0] < 0.0 || point[1] < 0.0 || point[0] > frame_w as f32 || point[1] > frame_h as f32 {
         return None;
     }
-    fn walk(controls: &[Control], vm: &ViewModel, local: [f32; 2]) -> Option<String> {
+    fn walk(
+        controls: &[Control],
+        vm: &ViewModel,
+        local: [f32; 2],
+        target_block_only: bool,
+    ) -> Option<String> {
         for control in controls.iter().rev() {
             let mut st = state(control, vm);
             vm.bus.apply_bindings(control, &mut st);
             if st.hidden {
                 continue;
             }
-            if let Some(hit) = walk(&control.children, vm, local) {
+            if let Some(hit) = walk(&control.children, vm, local, target_block_only) {
                 return Some(hit);
+            }
+            if target_block_only != in_block(&control.tag) {
+                continue;
             }
             if st.disabled || st.look.greyed || !is_interactive_hud_control(control) {
                 continue;
@@ -2230,7 +2260,9 @@ pub fn hover_tag_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> Option<String
         }
         None
     }
-    walk(&gui.controls, vm, local)
+    // The floating target block renders on top of corner HUD panels (such as
+    // the minimap), so check its interactive controls before background HUD.
+    walk(&gui.controls, vm, local, true).or_else(|| walk(&gui.controls, vm, local, false))
 }
 
 /// Whether `point` (in `gui`'s layout frame pixels) falls inside any visible,
@@ -3261,6 +3293,7 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
         "LBL_MAPBORDER" => return shown(hud.minimap.is_some()),
         "TB_PAUSE" if classic && paused => return lit(),
         "TB_STEALTH" if hud.stealth => return lit(),
+        "TB_STEALTH" => return shown(classic && hud.can_stealth),
         SOLO if hud.solo => return lit(),
         _ => {}
     }

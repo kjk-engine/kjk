@@ -1757,6 +1757,13 @@ impl Shows {
         }
     }
 
+    /// Clears the cached combat-round ready stance (`last_round`), e.g. when
+    /// switching out of Classic RTwP back to Real-Time JA mode so JA swings
+    /// never snap back to KOTOR's `g<wield>r1` pose between moves.
+    pub fn clear_last_round(&mut self) {
+        self.last_round = None;
+    }
+
     /// The events (its MDL's, by name) the clip of the animation it plays
     /// (by the character's wield number `wield`) passed since they were
     /// last read, at `ms`: from its start for one begun since (`heard_from`),

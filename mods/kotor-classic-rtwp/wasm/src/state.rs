@@ -306,10 +306,14 @@ pub mod blow_bits {
     /// The first main-hand critical hit of TSL Power Attack or Power Blast;
     /// rolls a Fortitude save vs Knockback on delivery.
     pub const KNOCKBACK: u8 = 1 << 3;
-    /// A deflected blaster bolt that beat the reflection threshold (+10);
+    /// A deflected blaster bolt that beat the reflection threshold (+6);
     /// `Blow::damage` holds reflected damage back to the shooter and
     /// `Blow::shield_drain` holds the deflection roll total.
     pub const REFLECTED: u8 = 1 << 4;
+    /// A reflected blaster bolt currently flying back toward the original
+    /// shooter; delivers `Blow::damage` to the shooter once its return flight
+    /// completes (`due_ms`).
+    pub const REFLECT_IMPACT: u8 = 1 << 7;
     /// Attack index 0 of the combat round (for C18/C19 first-attack riders).
     pub const FIRST_ATTACK: u8 = 1 << 6;
     /// A landed blow completely negated to 0 damage (immunity, shield, or DR),
