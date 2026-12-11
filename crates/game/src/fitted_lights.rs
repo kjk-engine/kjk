@@ -491,6 +491,17 @@ fn read_kinds(text: &str) -> Option<Kinds> {
     Some(kinds)
 }
 
+/// The area a scene shows, as `[[placed]]` in `fittings.toml` names it:
+/// its ARE's resref. A play scene's name is "play <who> in <module>", and
+/// a K1 module's name is not its area's, so neither name matched there.
+fn area_of(loaded: &LoadedScene) -> String {
+    if loaded.weather.resref.is_empty() {
+        crate::warmup::module_of(&loaded.name)
+    } else {
+        loaded.weather.resref.to_ascii_lowercase()
+    }
+}
+
 /// The lights placed by hand in the area `area` (`[[placed]]` in
 /// `fittings.toml`).
 fn placed(area: &str) -> Vec<Light> {
@@ -1113,7 +1124,7 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
         rooms.resize(found.len(), out.room);
         lit_rooms.extend(out.lit_room);
     }
-    found.extend(placed(&loaded.name));
+    found.extend(placed(&area_of(loaded)));
     sources.resize(found.len(), "placed".to_string());
     let fittings = found.len();
     found.extend(fill(loaded, &lit_rooms));
@@ -1125,9 +1136,9 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
         *room = room.or_else(|| room_over(loaded, light.at));
     }
     level(loaded, &mut found, &rooms, fittings);
-    let module = crate::warmup::module_of(&loaded.name);
-    if let Some(text) = remaster_file(&module) {
-        remaster_lights(&module, &text, &mut found, &mut sources);
+    let area = area_of(loaded);
+    if let Some(text) = remaster_file(&area) {
+        remaster_lights(&area, &text, &mut found, &mut sources);
     }
 
     if let Ok(path) = std::env::var("KJK_FITTED_DUMP") {
@@ -1583,9 +1594,6 @@ fn fill(loaded: &LoadedScene, lit_rooms: &BTreeSet<usize>) -> Vec<Light> {
     found
 }
 
-/// How many pieces of a glowing mesh are kept, and how many lamps.
-const PARTS: usize = 48;
-const LAMPS: usize = 96;
 /// A texel whose strongest channel is at least this (0 to 1, as stored) is
 /// part of a lamp's bright face. The trial shader keeps a surface's own
 /// glow from about here up (`dull_glow` in `odyssey.wesl`).
@@ -2012,7 +2020,11 @@ fn join_tubes(found: &mut Vec<Found>) {
 /// has them.
 ///
 /// Triangles that share a corner (to the millimetre) are one piece. The
-/// pieces are as `Glow::parts` says, the largest first.
+/// pieces are as `Glow::parts` says, the largest first. Every piece and
+/// every lamp is kept. Before 11 December 2026 only the 48 largest pieces
+/// and the 96 largest lamps were, and a room that draws all its lamps
+/// with one mesh lost its small ones: the 20 lamp posts of Nar Shaddaa's
+/// deck shed no light.
 ///
 /// The lamps are as `Glow::lamps` says. A piece whose texture is bright all
 /// over, or hardly at all, is one lamp. In any other piece each bright
@@ -2100,7 +2112,6 @@ pub fn parts(
         found.push(lamp);
     }
     wholes.sort_by(|a, b| b.0.total_cmp(&a.0));
-    wholes.truncate(PARTS);
     join_tubes(&mut found);
     for lamp in &mut found {
         // A lamp set into a wall that faces more up than out, but not
@@ -2113,7 +2124,6 @@ pub fn parts(
         }
     }
     found.sort_by(|a, b| b.area.total_cmp(&a.area));
-    found.truncate(LAMPS);
     (
         wholes.into_iter().map(|(_, part)| part).collect(),
         found.iter().map(Found::part).collect(),
@@ -2501,7 +2511,7 @@ fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
     scales
 }
 
-const GRID_CACHE_FORMAT: &str = "fitted-lights-v4";
+const GRID_CACHE_FORMAT: &str = "fitted-lights-v5";
 /// The bytes of one placed light in the grid's cache.
 const PLACED_BYTES: usize = 68;
 

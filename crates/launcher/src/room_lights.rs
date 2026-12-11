@@ -244,12 +244,12 @@ pub(crate) struct Glow {
     /// Its separate pieces, the largest first: a mesh often holds several
     /// lamps that do not touch. Each is its middle, the way it faces, how
     /// wide it is (metres), the way it is longest and half its length that
-    /// way. At most `PARTS`.
+    /// way.
     #[serde(skip)]
     pub(crate) parts: Vec<[f32; 11]>,
     /// Its lamps as its texture shows them (`parts`), the largest first:
     /// each as a piece is, and then the colour of its bright texels (zeros
-    /// where no texture was read). At most `LAMPS`.
+    /// where no texture was read).
     #[serde(skip)]
     pub(crate) lamps: Vec<[f32; 14]>,
     /// A camera that sees it (`view`), for one that looks like a light.
