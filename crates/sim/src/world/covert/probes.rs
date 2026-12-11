@@ -335,7 +335,7 @@ fn set_combat(world: &mut crate::world::SimWorld, until: u64) {
     }
 }
 
-fn set_flags(world: &mut crate::world::SimWorld, bits: u8) {
+fn set_flags(world: &mut crate::world::SimWorld, bits: u16) {
     let mut sheets = world
         .world
         .query::<(&crate::world::Avatar, &mut crate::world::PlayerSheet)>();

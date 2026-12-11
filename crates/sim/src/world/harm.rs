@@ -77,6 +77,33 @@ pub(super) fn hurt(
     }
     let mut actors: Vec<_> = actors.iter_mut().collect();
     actors.sort_by_key(|(id, ..)| id.0);
+    // Pending grapple finishers (set by `grapples::Step::finish` or a mode
+    // switch during a grapple): turn each into the grabber's script hit for
+    // the HP the victim has left, and clear the field.
+    for (id, .., fighting) in actors.iter_mut() {
+        let Some(grabber) = fighting.0.finisher.take() else {
+            continue;
+        };
+        if !fighting.0.alive() {
+            continue;
+        }
+        let left = u16::try_from((fighting.0.hp + 99) / 100)
+            .unwrap_or(u16::MAX)
+            .max(1);
+        hits.push(Hit {
+            attacker: grabber,
+            target: id.0,
+            source: Source::Script {
+                damage: left,
+                damage_type: None,
+                cast: false,
+                shot: None,
+                staged: false,
+            },
+            point: None,
+            direction: None,
+        });
+    }
     let find = |actors: &[(&Id, Option<&Avatar>, _, _, _, _)], id: SimId| {
         actors.binary_search_by_key(&id, |(own, ..)| own.0).ok()
     };
@@ -866,7 +893,11 @@ pub(super) fn hurt(
                 .zip(level.0.scripts())
                 .and_then(|(facts, library)| library.experience().balance(facts.multiplier_set))
         {
-            *weapon = set.weapon_with_rules(*weapon, scripts.state.pc_level(), rulebook);
+            let spawn_level = match actors[by].5.0.spawn_player_level {
+                0 => scripts.state.pc_level(),
+                lvl => i32::from(lvl),
+            };
+            *weapon = set.weapon_with_rules(*weapon, spawn_level, rulebook);
             // A beast's attack deals the beasts' own damage a round
             // (`strikes::cadence`), scaled or not.
             if !strike {
@@ -998,8 +1029,9 @@ pub(super) fn hurt(
             continue;
         }
         let was_down = fighting.0.downed();
-        // A sneak attack: a weapon's hit on one who cannot answer it.
-        let sneak = match (hit.source.is_weapon_like(), attacker, attacker_origin) {
+        // A sneak attack: a weapon's hit on one who cannot answer it. A
+        // `[sim]` mod's blow (`Source::PreResolved`) rolled its own.
+        let sneak = match (hit.source.weapon().is_some(), attacker, attacker_origin) {
             (true, Some(by), Some(from)) if by != at => {
                 let force = &fighting.0.force;
                 let exposure = specials::Exposure {
@@ -1156,7 +1188,7 @@ pub(super) fn hurt(
             // weapon hit's budget (C2); an energy shield takes what it covers,
             // until spent; a battle stim's vitality goes before hit points;
             // protect turns its share of the rest (paid from FP); rage last.
-            if extra > 0 && hit.source.is_weapon_like() {
+            if extra > 0 && hit.source.weapon().is_some() {
                 assessed.damage =
                     effects::extra_attack_damage_with_rules(assessed.damage, extra, rulebook);
             }
@@ -1179,12 +1211,24 @@ pub(super) fn hurt(
                     clock.time_ms,
                 );
             }
-            assessed.damage -= items::absorb_with_rules(
-                &mut fighting.0.pack,
-                assessed.damage_type.map(usize::from),
-                assessed.damage,
-                rulebook,
-            );
+            // A `[sim]` mod that applied the target's shield itself said how
+            // much the shield took. The shield loses that many points and
+            // the blow keeps its damage.
+            match hit.source.mod_mitigated() {
+                Some(drain) => {
+                    if let Some(shield) = fighting.0.pack.shield.as_mut() {
+                        shield.drain(drain);
+                    }
+                }
+                None => {
+                    assessed.damage -= items::absorb_with_rules(
+                        &mut fighting.0.pack,
+                        assessed.damage_type.map(usize::from),
+                        assessed.damage,
+                        rulebook,
+                    );
+                }
+            }
             assessed.damage -= fighting.0.pack.soak(assessed.damage);
             let guard = fighting.0.force;
             // JA's damage prevention stands in for Force Aura, Force Shield
@@ -1255,6 +1299,40 @@ pub(super) fn hurt(
                         &target_sheet,
                         &fighting.0,
                         (clock.time_ms, feat_share),
+                        &mut streams.authority,
+                        rulebook,
+                    ));
+                }
+                struck
+            }
+            Source::PreResolved(pre)
+                if pre.weapon_like
+                    && attacker.is_some_and(|by| by != at)
+                    && !parried
+                    && assessed.outcome.lands() =>
+            {
+                let by = attacker.unwrap();
+                let att_sheet = &who[by].0;
+                let weapon = if pre.off_hand {
+                    att_sheet.weapons[1].unwrap_or_else(|| att_sheet.main_weapon())
+                } else {
+                    att_sheet.main_weapon()
+                };
+                let mut struck = gear::on_hits_with_rules(
+                    &weapon,
+                    &target_sheet,
+                    &fighting.0,
+                    (clock.time_ms, 1000),
+                    &mut streams.authority,
+                    rulebook,
+                );
+                if pre.first_attack {
+                    struck.extend(gear::feat_on_hits_with_rules(
+                        att_sheet,
+                        &weapon,
+                        &target_sheet,
+                        &fighting.0,
+                        (clock.time_ms, 1000),
                         &mut streams.authority,
                         rulebook,
                     ));
@@ -1344,24 +1422,32 @@ pub(super) fn hurt(
                 }
             }
         }
+        let assassin_share = match hit.source {
+            Source::Weapon {
+                cadence_ms,
+                share: part,
+                ..
+            } => Some(gear::round_share_with_rules(cadence_ms, part, rulebook)),
+            Source::PreResolved(pre)
+                if pre.weapon_like
+                    && pre.first_attack
+                    && pre.delivery.is_some_and(Delivery::ranged) =>
+            {
+                Some(1000)
+            }
+            _ => None,
+        };
         if assessed.outcome == crate::combat::Outcome::Critical
             && fighting.0.alive()
             && !parried
-            && let (
-                Some(by),
-                Source::Weapon {
-                    cadence_ms,
-                    share: part,
-                    ..
-                },
-            ) = (attacker, hit.source)
+            && let (Some(by), Some(share)) = (attacker, assassin_share)
             && by != at
         {
             let loss = gear::assassin_protocol_loss_with_rules(
                 &who[by].0,
                 &target_sheet,
                 fighting.0.hp,
-                gear::round_share_with_rules(cadence_ms, part, rulebook),
+                share,
                 &mut streams.authority,
                 rulebook,
             );
@@ -1406,8 +1492,9 @@ pub(super) fn hurt(
         // The damage's types and what it took (`GetDamageDealtByType`):
         // both executables' `OnApplyDamage` keep, for each damage type, the
         // total the damage took after resistances if it was of that type,
-        // until the next damage. The story's death is no damage effect.
-        if !death {
+        // until the next damage. The story's death is no damage effect, and
+        // a missed, dodged, parried or refused blow dealt no damage.
+        if !death && resolved.outcome.lands() {
             let last = &mut scripts.state.last;
             let types = assessed.damage_type.map_or(0, |row| 1u32 << row);
             let whole =
@@ -1422,6 +1509,15 @@ pub(super) fn hurt(
         if hit.source.is_weapon_like() {
             let key = (hit.attacker.0, crate::script::last::ATTACK_RESULT);
             scripts.state.last.insert(key, resolved.outcome as u32);
+        }
+        // Pre-existing Fear ends on damage (C11); checked before a blast's own
+        // secondary effect so Plasma Grenade's newly inflicted Fear stays active.
+        let fear = &mut fighting.0.force;
+        if fear.hold == Hold::Fear && resolved.damage > 0 {
+            fear.hold = Hold::Stun;
+            let end = fear.stunned_until;
+            fear.release(clock.time_ms);
+            end_looks(&mut fighting.0, end, clock.time_ms);
         }
         // A blast's secondary effect, unless a save spared it.
         if let Source::Blast { row } = hit.source
@@ -1448,14 +1544,6 @@ pub(super) fn hurt(
                     clock.time_ms,
                 );
             }
-        }
-        // Fear ends on damage (C11).
-        let fear = &mut fighting.0.force;
-        if fear.hold == Hold::Fear && resolved.damage > 0 {
-            fear.hold = Hold::Stun;
-            let end = fear.stunned_until;
-            fear.release(clock.time_ms);
-            end_looks(&mut fighting.0, end, clock.time_ms);
         }
         // A mind trick or a droid's scramble breaks on any damage, and on
         // another's attack reaching it.

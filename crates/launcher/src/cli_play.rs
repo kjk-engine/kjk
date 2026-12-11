@@ -59,7 +59,9 @@ pub(crate) struct PlayArgs {
     /// `--made` plays the test character, except on an arena. The test
     /// character has the face with long swept-back hair and wears a Jedi
     /// robe. It holds a lightsaber, and a blaster pistol waits in its
-    /// second weapon set (B swaps to it)
+    /// second weapon set (B swaps to it). A run with the Classic combat
+    /// mod plays K1's own level-1 soldier instead of the plain `soldier`,
+    /// made by quick creation (`soldier:1` keeps the developer soldier)
     #[arg(long, default_value = "soldier")]
     class: String,
     /// Commands to run, e.g. 'anim 2.5; screenshot run; quit'
@@ -230,6 +232,69 @@ const MADE_CLASSES: [&str; 6] = [
     "sentinel",
 ];
 
+/// The `classes.2da` row of K1's Soldier, the class a Classic run's player
+/// starts as.
+const CLASSIC_SOLDIER: u8 = 0;
+
+/// Whether a run of `profile` starts in the Classic combat mode. The
+/// profile must have a switchable mode that provides KOTOR's HUD
+/// (`ui.kotor_hud`), and the Combat Mode option must choose that mode when
+/// the session starts (`classic_chosen`).
+fn classic_at_start(profile: Option<&kjk_game::profile::LoadedProfile>) -> bool {
+    let Some(mode) = kjk_game::combat_modes::CombatModeIds::hud_mode_of(profile) else {
+        return false;
+    };
+    classic_chosen(
+        kjk_game::settings::Settings::load().values_shown(),
+        kjk_game::combat_modes::combat_options_view(profile, kjk_game::combat_modes::ja_missing()),
+        &mode,
+    )
+}
+
+/// Whether the Combat Mode option chooses the mode of the mod `mode`, with
+/// the settings `settings` and the modes and installs that `combat`
+/// describes. The session makes the same choice when it starts
+/// (`combat_choice`). A setting that names no mode the session offers falls
+/// back to the saber rules' mode, or to the first mod mode when Jedi Academy
+/// is not installed.
+pub(crate) fn classic_chosen(
+    settings: std::collections::BTreeMap<String, String>,
+    combat: ui::vm::CombatOptionsView,
+    mode: &str,
+) -> bool {
+    let vm = ui::vm::ViewModel {
+        settings,
+        combat,
+        ..ui::vm::ViewModel::default()
+    };
+    ui::screens::combat_options::combat_choice(&vm)
+        == ui::screens::combat_options::CombatChoice::Mod(mode.to_string())
+}
+
+/// The character a run without `--made` plays, made by quick creation: its
+/// class, its portrait and its name, as `--made` takes them.
+///
+/// A K1 run that starts in the Classic mode on a module stage starts with
+/// K1's own level-1 soldier instead of the developer soldier that `--class
+/// soldier` names. The game makes that soldier by quick creation from
+/// `classes.2da` and the feats that `feat.2da` grants a soldier. The soldier
+/// wears the first seat's default portrait, and wears and holds nothing, as
+/// the original's player does at the start of the Endar Spire. The run keeps
+/// the developer soldier when the player asks for any other class, plays on
+/// an arena stage, or sets a skill, feat, power, Force points or alignment by
+/// hand. A TSL run keeps TSL's normal start, because row 0 of TSL's
+/// `classes.2da` is not one of TSL's player classes.
+pub(crate) fn classic_start(
+    classic: bool,
+    k1: bool,
+    arena: bool,
+    class: &str,
+    by_hand: bool,
+) -> Option<(u8, String, String)> {
+    (classic && k1 && !arena && class == "soldier" && !by_hand)
+        .then(|| (CLASSIC_SOLDIER, String::new(), String::new()))
+}
+
 /// `--saber-rules`' name (`SaberRules::name`), held for the run over the
 /// setting (`settings::hold_saber_rules`).
 pub(crate) fn parse_saber_rules(text: &str) -> Result<sim::combat::saber::SaberRules, String> {
@@ -348,6 +413,22 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
         || stage == kjk_game::arena::SANDBOX
         || stage.starts_with("arena:")
         || stage.starts_with("arena@");
+    let by_hand = !skills.is_empty()
+        || !feats.is_empty()
+        || !powers.is_empty()
+        || force_points.is_some()
+        || alignment.is_some();
+    let k1 =
+        installs::game_of_module_for(&discover(), &stage, profile.as_deref()) == vfs::Game::Kotor1;
+    let made = made.or_else(|| {
+        classic_start(
+            classic_at_start(profile.as_deref()),
+            k1,
+            arena,
+            &class,
+            by_hand,
+        )
+    });
     // The player is the test character (`persona::Made::Kit`) unless a
     // character was made, the stage is an arena, `--class` is a droid, or
     // `@ROW` picked the weapon in hand.

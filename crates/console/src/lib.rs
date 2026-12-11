@@ -405,7 +405,12 @@ fn screenshot(target: &CaptureTarget) -> Screenshot {
 /// After the queue ran: a dump starts next frame when nothing is active
 /// and a dump is next.
 fn dump_due(queue: Res<Queue>, mut due: ResMut<DumpDue>, mut facts: ResMut<DumpFacts>) {
-    due.0 = queue.active.is_none() && matches!(queue.pending.front(), Some(Command::Dump(_)));
+    let awaiting = matches!(
+        queue.active.as_ref().map(|a| &a.command),
+        Some(Command::Await { .. })
+    ) || matches!(queue.pending.front(), Some(Command::Await { .. }));
+    due.0 = awaiting
+        || (queue.active.is_none() && matches!(queue.pending.front(), Some(Command::Dump(_))));
     facts.1 = due.0;
 }
 
@@ -571,6 +576,7 @@ fn run_queue(
             | Command::ScreenshotOf(..)
             | Command::Film(..)
             | Command::Until(_)
+            | Command::Await { .. }
             | Command::ClipAt(_) => {}
         }
         queue.active = Some(active);
@@ -765,6 +771,41 @@ fn run_queue(
             } else if active.since.elapsed() > STATE_LIMIT {
                 let command = active.command.clone();
                 fail(&mut exit, &command, "not reached within 120 s");
+                false
+            } else {
+                false
+            }
+        }
+        Command::Await {
+            pointer,
+            op,
+            value,
+            limit,
+        } => {
+            let root = serde_json::Value::Object(
+                facts
+                    .0
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            );
+            let found = golden::expect::pointer_at(&root, pointer);
+            if golden::expect::compare(found, *op, value) {
+                true
+            } else if active.since.elapsed() > *limit {
+                let command = active.command.clone();
+                let last = found
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "null".to_string());
+                fail(
+                    &mut exit,
+                    &command,
+                    &format!(
+                        "timed out after {}ms waiting for {pointer} {} {value} (last: {last})",
+                        limit.as_millis(),
+                        op.symbol()
+                    ),
+                );
                 false
             } else {
                 false

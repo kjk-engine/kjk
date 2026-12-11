@@ -110,6 +110,10 @@ pub(crate) struct Culling {
     /// The rooms the VIS and the fog pick, before the occlusion queries
     /// (`room_queries`) leave out those hidden behind walls.
     picked: Vec<bool>,
+    /// Where the camera stood (its place and turn, in Bevy's space) when
+    /// the rooms were last picked, by `cull_rooms` or by
+    /// `cull_rooms_at_cut`. `None` before the first pick.
+    picked_at: Option<(Vec3, Quat)>,
     /// The room the controlled character (the one the local seat's body
     /// is) last stood in. It stays when that character steps off every
     /// floor, as the original keeps its last room.
@@ -238,6 +242,50 @@ impl Culling {
             None => true,
         }
     }
+
+    /// Which of `rooms` show to an eye at `eye` (game space), one flag per
+    /// room, before the occlusion queries. `here` holds the rooms whose
+    /// lists decide what shows (`shown_from`). The fog ends `fog_far`
+    /// metres from the eye, or never in an area without fog
+    /// (`room_visible`).
+    fn pick(
+        &self,
+        rooms: &[RoomView],
+        here: Option<&[usize]>,
+        eye: Vec3,
+        fog_far: f32,
+    ) -> Vec<bool> {
+        (0..rooms.len())
+            .map(|index| self.room_visible(rooms, here, eye, fog_far, index))
+            .collect()
+    }
+}
+
+/// The names of the rooms `current` of `rooms`, joined by a plus. Off every
+/// floor the camera can be in two rooms at once, and then both are named.
+/// `None` when the camera is in no room.
+fn room_names(rooms: &[RoomView], current: Option<&[usize]>) -> Option<String> {
+    current.map(|here| {
+        (here.iter())
+            .map(|&index| rooms[index].name.as_str())
+            .collect::<Vec<_>>()
+            .join("+")
+    })
+}
+
+/// Logs the line a change of the picked rooms writes, such as
+/// "room m01aa_07a: 12 of 15 rooms visible". `name` is the camera's room or
+/// rooms (`room_names`), and `picked` holds one flag per room. When `cut`
+/// is set, the rooms were picked on the frame of a camera cut
+/// (`cull_rooms_at_cut`), and the line ends with "after a camera cut".
+fn log_picked(name: Option<&str>, picked: &[bool], cut: bool) {
+    info!(
+        "room {}: {} of {} rooms visible{}",
+        name.unwrap_or("(none)"),
+        picked.iter().filter(|&&shown| shown).count(),
+        picked.len(),
+        if cut { " after a camera cut" } else { "" }
+    );
 }
 
 /// The tag a mesh of room `room` carries. It is the room's index plus 1,
@@ -477,6 +525,7 @@ impl Plugin for ScenePlugin {
                 Update,
                 (show_during, follow_paths).before(bevy::transform::TransformSystems::Propagate),
             );
+        add_cut_culling(app);
     }
 
     fn finish(&self, app: &mut App) {
@@ -3813,6 +3862,7 @@ pub(crate) fn spawn_scene(
         bounds,
         shown: Vec::new(),
         picked: Vec::new(),
+        picked_at: None,
         controlled_room: None,
     };
     queries.reset(&culling.bounds);
@@ -4510,13 +4560,11 @@ fn cull_rooms(
     let controlled_moved = !scene.is_changed() && culling.see_controlled(controlled.0, all.len());
     let moved = camera.is_changed() || controlled_moved || culling.picked.len() != all.len();
     let current = moved.then(|| culling.eye_rooms(all, eye));
+    culling.picked_at = Some((camera.translation, camera.rotation));
     let mut picked_changed = false;
     if let Some(current) = &current {
-        let fog_far = scene.0.fog.as_ref().map_or(f32::INFINITY, |fog| fog.far);
         let from = culling.shown_from(current.clone());
-        let picked: Vec<bool> = (0..all.len())
-            .map(|index| culling.room_visible(all, from.as_deref(), eye, fog_far, index))
-            .collect();
+        let picked = culling.pick(all, from.as_deref(), eye, fog_far(&scene));
         *exempt = (0..all.len())
             .map(|index| {
                 from.as_deref().is_none_or(|here| here.contains(&index))
@@ -4541,15 +4589,8 @@ fn cull_rooms(
         ((camera.translation, camera.rotation), frustum),
         doors_moved || pose_changed,
     );
-    let shown_changed = shown != culling.shown;
-    if shown_changed {
-        for (room, mut visibility) in &mut rooms {
-            visibility.set_if_neq(if shown[room.0] {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            });
-        }
+    if shown != culling.shown {
+        show_rooms(&mut rooms, &shown);
         culling.shown = shown;
     }
     let occluded_count = (0..all.len())
@@ -4565,6 +4606,15 @@ fn cull_rooms(
     if !picked_changed && !facts.wanted() {
         return;
     }
+    let current = current.unwrap_or_else(|| culling.eye_rooms(all, eye));
+    let name = room_names(all, current.as_deref());
+    let name = name.as_deref();
+    if picked_changed {
+        log_picked(name, &culling.picked, false);
+    }
+    if !facts.wanted() {
+        return;
+    }
     // `visible` lists the rooms the VIS and the fog pick, which do not
     // depend on when the GPU answers. `occluded` lists those of them the
     // queries hide this frame.
@@ -4572,27 +4622,6 @@ fn cull_rooms(
         .filter(|&index| culling.picked[index])
         .map(|index| all[index].name.as_str())
         .collect();
-    // Off every floor the camera can be in two rooms at once: both are
-    // named, joined by a plus.
-    let current = current.unwrap_or_else(|| culling.eye_rooms(all, eye));
-    let name = current.map(|here| {
-        (here.iter())
-            .map(|&index| all[index].name.as_str())
-            .collect::<Vec<_>>()
-            .join("+")
-    });
-    let name = name.as_deref();
-    if picked_changed {
-        info!(
-            "room {}: {} of {} rooms visible",
-            name.unwrap_or("(none)"),
-            visible.len(),
-            all.len()
-        );
-    }
-    if !facts.wanted() {
-        return;
-    }
     let occluded: Vec<&str> = (0..all.len())
         .filter(|&index| culling.picked[index] && !culling.shown[index])
         .map(|index| all[index].name.as_str())
@@ -4613,6 +4642,88 @@ fn cull_rooms(
             "answer_lag_frames": occlusion.lag(),
         }),
     );
+}
+
+/// How far from the eye, in metres, the fog of `scene` hides everything.
+/// In an area without fog it is infinite.
+fn fog_far(scene: &SceneContent) -> f32 {
+    scene.0.fog.as_ref().map_or(f32::INFINITY, |fog| fog.far)
+}
+
+/// Shows each room whose flag in `shown` is set and hides the others. A
+/// room past the end of `shown` shows.
+fn show_rooms(rooms: &mut Query<(&RoomOf, &mut Visibility)>, shown: &[bool]) {
+    for (room, mut visibility) in rooms {
+        visibility.set_if_neq(if shown.get(room.0).copied().unwrap_or(true) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+/// Adds `cull_rooms_at_cut` to `app`. It runs after the camera is placed
+/// and the transforms are propagated, and before the rooms' visibility is
+/// propagated to their meshes.
+pub(crate) fn add_cut_culling(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        cull_rooms_at_cut
+            .after(bevy::transform::TransformSystems::Propagate)
+            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+    );
+}
+
+/// Picks the rooms again on the frame the camera cuts to a new view. This
+/// is a deliberate difference from K1 (Q-0770).
+///
+/// A conversation, a cutscene and a script place the camera in
+/// `PostUpdate` (`play_view::draw`). `cull_rooms` has already picked the
+/// rooms in `Update` by then, from where the camera stood before. Without
+/// this pass the first frame of the new view would show the old view's
+/// rooms. The new view's own rooms would be missing, and the clear colour
+/// would show where they belong. K1 also picks its rooms one frame late
+/// after a cut.
+///
+/// The camera has cut when it moved more than 1 metre or turned more than
+/// 0.18 radians since the rooms were last picked (`room_queries::is_cut`).
+/// The occlusion queries hide no room on the frame of a cut, so the rooms
+/// picked here are the rooms that show. On the next frame `cull_rooms`
+/// sees the same cut, shows the same rooms and asks the queries again.
+/// The lights (`pick_lights`) and the grass still follow the camera one
+/// frame later.
+fn cull_rooms_at_cut(
+    scene: Option<Res<SceneContent>>,
+    cameras: Query<&Transform, With<FlyCamera>>,
+    mut rooms: Query<(&RoomOf, &mut Visibility)>,
+    mut culling: ResMut<Culling>,
+) {
+    let (Some(scene), Ok(camera)) = (scene, cameras.single()) else {
+        return;
+    };
+    let all = &scene.0.rooms;
+    let now = (camera.translation, camera.rotation);
+    let cut = (culling.picked_at).is_some_and(|before| crate::room_queries::is_cut(before, now));
+    if !cut || all.is_empty() || culling.picked.len() != all.len() {
+        return;
+    }
+    let eye = game_to_bevy().inverse() * camera.translation;
+    let current = culling.eye_rooms(all, eye);
+    let from = culling.shown_from(current.clone());
+    let picked = culling.pick(all, from.as_deref(), eye, fog_far(&scene));
+    culling.picked_at = Some(now);
+    if picked != culling.picked {
+        log_picked(
+            room_names(all, current.as_deref()).as_deref(),
+            &picked,
+            true,
+        );
+    }
+    if picked != culling.shown {
+        show_rooms(&mut rooms, &picked);
+    }
+    culling.shown.clone_from(&picked);
+    culling.picked = picked;
 }
 
 /// The lights that come and go beside the scene's own, as `pick_lights`
@@ -6377,6 +6488,8 @@ pub(crate) fn background_geometry_probe() -> Result<String, String> {
     world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
     world.init_resource::<Assets<ShaderBuffer>>();
     world.init_resource::<crate::dangly::SwaySlots>();
+    world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
+    world.init_resource::<crate::saber_capsule::Looks>();
 
     let parent = world.spawn_empty().id();
     let area = AreaLight {
@@ -6629,6 +6742,8 @@ fn headgear_owner_tag_probe() -> Result<String, String> {
     world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
     world.init_resource::<Assets<ShaderBuffer>>();
     world.init_resource::<crate::dangly::SwaySlots>();
+    world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
+    world.init_resource::<crate::saber_capsule::Looks>();
 
     let parent = world.spawn_empty().id();
     let area = AreaLight::ambient([0.5; 3]);
@@ -7621,6 +7736,8 @@ fn batching_probe_spawn<T>(
     world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
     world.init_resource::<Assets<ShaderBuffer>>();
     world.init_resource::<crate::dangly::SwaySlots>();
+    world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
+    world.init_resource::<crate::saber_capsule::Looks>();
     let root = world.spawn(Transform::IDENTITY).id();
     let mut state: SystemState<(Commands, ModelAssets)> = SystemState::new(&mut world);
     let read = {

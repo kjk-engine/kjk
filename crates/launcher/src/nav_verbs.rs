@@ -126,6 +126,7 @@ pub fn nav(
         }
     };
     let walkable = loaded.collision.nav_faces();
+    let unwalkable = loaded.collision.unwalkable_faces(&loaded.surfaces);
     let is_placeable = |idx: u32| {
         loaded
             .area()
@@ -141,6 +142,7 @@ pub fn nav(
     );
     let tagged = mesh.mark(&loaded.collision.level);
     mesh.compute_clearance(&is_placeable);
+    let obstacles = mesh.add_obstacles(&unwalkable);
     let bake_ms = started.elapsed().as_secs_f64() * 1000.0;
     let mut again = NavMesh::build_with_walk_radius(
         &walkable,
@@ -149,6 +151,7 @@ pub fn nav(
     );
     again.mark(&loaded.collision.level);
     again.compute_clearance(&is_placeable);
+    again.add_obstacles(&unwalkable);
     let again = again.digest();
     let digest = mesh.digest();
     let same = digest == again;
@@ -178,6 +181,23 @@ pub fn nav(
         &by_size[..by_size.len().min(8)]
     );
     outln!("  {tagged} faces under a door or placeable (every route below passes them)");
+    outln!(
+        "  {obstacles} obstacles for scripted walks (groups of upright faces that cannot be walked on and stand inside the floor), from {} walkmesh faces that cannot be walked on",
+        unwalkable.len()
+    );
+    for (index, obstacle) in mesh.obstacles.iter().enumerate() {
+        let [low, high] = obstacle.bounds();
+        outln!(
+            "  obstacle {index}: {} walls from {:.2} m to {:.2} m high, within ({:.2}, {:.2}) to ({:.2}, {:.2})",
+            obstacle.walls.len(),
+            obstacle.low,
+            obstacle.high,
+            low[0],
+            low[1],
+            high[0],
+            high[1]
+        );
+    }
     let mut wok_boundary_edges = 0usize;
     let mut wok_boundary_m = 0.0f64;
     let mut pwk_footprint_edges = 0usize;

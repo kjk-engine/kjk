@@ -714,6 +714,7 @@ impl Classes {
             .find(|(class, _)| *class == JEDI_WEAPON_MASTER)
             .map_or(0, |(_, levels)| *levels);
         out.mastery = crate::combat::sheet::mastery::with_classes(out.mastery, to);
+        out.force_levels = Sheet::force_levels_of(to, Some(self));
         out
     }
 
@@ -799,6 +800,7 @@ impl Classes {
             .find(|(class, _)| *class == JEDI_WEAPON_MASTER)
             .map_or(0, |(_, levels)| *levels);
         out.mastery = crate::combat::sheet::mastery::with_classes(out.mastery, &swapped);
+        out.force_levels = Sheet::force_levels_of(&swapped, Some(self));
         Some((out, swapped))
     }
 
@@ -1185,6 +1187,7 @@ impl Classes {
             grown.weapon_master_level = offer.class_level;
         }
         grown.mastery = crate::combat::sheet::mastery::with_classes(grown.mastery, &career);
+        grown.force_levels = Sheet::force_levels_of(&career, Some(self));
         if self.granted_powers {
             for power in granted_powers(&career) {
                 grown.powers.insert(power);

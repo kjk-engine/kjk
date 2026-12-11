@@ -8,7 +8,7 @@
 //! Sense, the droids' Logic Upgrades) are `acbonus.2da`'s class columns,
 //! which the sheet already adds.
 
-use crate::combat::sheet::{Delivery, Feats, Sheet, Weapon, build, feats, type_rows};
+use crate::combat::sheet::{Delivery, Feats, Sheet, Weapon, build, feats};
 
 /// The game whose rules a feat follows where K1 and TSL differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -242,12 +242,16 @@ pub fn skill_bonus_with_rules(feats: &Feats, skill: usize, book: &rules::RuleBoo
 }
 
 /// Dueling, Improved, Master: +1, +2, +3 to hit and to defence with one
-/// one-handed weapon in the right hand and nothing in the left, and in KOTOR 2
-/// (`flags::TSL`) when fighting unarmed (`[None, None]`).
+/// one-handed blade or pistol in the right hand and nothing in the left (never
+/// a stun baton), and in KOTOR 2 (`flags::TSL`) when fighting unarmed
+/// (`[None, None]`).
 pub fn dueling(sheet: &Sheet) -> i32 {
+    let tsl = sheet.flags & crate::combat::sheet::flags::TSL != 0;
     let eligible = match sheet.weapons {
-        [Some(weapon), None] => weapon.build & build::ONE_HANDED != 0,
-        [None, None] => sheet.flags & crate::combat::sheet::flags::TSL != 0,
+        [Some(weapon), None] => {
+            weapon.build & build::ONE_HANDED != 0 && weapon.delivery != Delivery::Baton
+        }
+        [None, None] => tsl,
         _ => false,
     };
     if eligible {
@@ -383,7 +387,9 @@ pub fn increase_damage(feats: &Feats, weapon: &Weapon) -> i64 {
     increase_damage_with_rules(feats, weapon, &rules::DEFAULTS)
 }
 
-/// [`increase_damage`] reading a live [`rules::RuleBook`].
+/// [`increase_damage`] reading a live [`rules::RuleBook`]. Only the highest
+/// rank across Increase Combat Damage and Increase Melee Damage applies; the
+/// two lines do not stack.
 pub fn increase_damage_with_rules(feats: &Feats, weapon: &Weapon, book: &rules::RuleBook) -> i64 {
     let inc = &book.feats.increase_damage;
     let combat = by_tier(feats, &feats::INCREASE_COMBAT_DAMAGE, &inc.combat, 0);
@@ -392,7 +398,7 @@ pub fn increase_damage_with_rules(feats: &Feats, weapon: &Weapon, book: &rules::
     } else {
         by_tier(feats, &feats::INCREASE_MELEE_DAMAGE, &inc.melee, 0)
     };
-    combat + melee
+    combat.max(melee)
 }
 
 /// Superior Weapon Focus: Lightsaber I to III: +1, +2, +3 to hit with a
@@ -448,40 +454,65 @@ pub fn toughness(feats: &Feats, game: Game, row: Option<usize>, points: i64) -> 
 }
 
 /// [`toughness`] reading a live [`rules::RuleBook`].
+///
+/// - KOTOR 1: Improved Toughness removes `improved_k1` (2) from **every**
+///   damage type, and Wookiee Toughness removes `wookiee_flat[0]` (2).
+/// - KOTOR 2: applies in verified order: (1) Ignore Pain / Inner Strength
+///   percentage (truncated), (2) Improved Toughness (`max(improved_tsl_least,
+///   left / improved_tsl_share)`), (3) Wookiee Toughness (`2`,
+///   `5 + (left - 5) / 20`, `8 + (left - 8) / 10`).
 pub fn toughness_with_rules(
     feats: &Feats,
     game: Game,
-    row: Option<usize>,
+    _row: Option<usize>,
     points: i64,
     book: &rules::RuleBook,
 ) -> i64 {
-    let physical = row.is_some_and(|row| {
-        [
-            type_rows::BLUDGEONING,
-            type_rows::PIERCING,
-            type_rows::SLASHING,
-        ]
-        .contains(&(row as u8))
-    });
+    if points <= 0 {
+        return 0;
+    }
     let t = &book.feats.toughness;
-    let improved = match game {
-        _ if !feats.has(feats::IMPROVED_TOUGHNESS) => 0,
-        Game::K1 if physical => t.improved_k1,
-        Game::K1 => 0,
-        Game::Tsl => (points - t.improved_tsl_over).max(0) / t.improved_tsl_share,
-    };
     let [one, two, three] = t.wookiee_flat;
     let [two_share, three_share] = t.wookiee_share;
-    let wookiee = match feats.count(&feats::WOOKIEE_TOUGHNESS) {
-        0 => 0,
-        1 => one,
-        2 => two + (points - two).max(0) / two_share,
-        _ => three + (points - three).max(0) / three_share,
-    };
-    let base = (improved + wookiee).min(points.max(0));
-    let left = (points - base).max(0);
-    let percent_off = left * damage_reduction_percent_with_rules(feats, book) / 100;
-    (base + percent_off).min(points.max(0))
+    match game {
+        Game::K1 => {
+            let improved = if feats.has(feats::IMPROVED_TOUGHNESS) {
+                t.improved_k1
+            } else {
+                0
+            };
+            let wookiee = if feats.count(&feats::WOOKIEE_TOUGHNESS) > 0 {
+                one
+            } else {
+                0
+            };
+            (improved + wookiee).min(points)
+        }
+        Game::Tsl => {
+            let mut left = points;
+            // 1. Ignore Pain / Inner Strength (5%/10%/15%, truncated).
+            let pct = damage_reduction_percent_with_rules(feats, book);
+            if pct > 0 {
+                left = (left - left * pct / 100).max(0);
+            }
+            // 2. Improved Toughness: 10% of remaining damage, at least 2.
+            if feats.has(feats::IMPROVED_TOUGHNESS) && left > 0 {
+                let cut = (left / t.improved_tsl_share).max(t.improved_tsl_least);
+                left = (left - cut).max(0);
+            }
+            // 3. Wookiee Toughness I / II / III.
+            if left > 0 {
+                let wookiee = match feats.count(&feats::WOOKIEE_TOUGHNESS) {
+                    0 => 0,
+                    1 => one,
+                    2 => two + (left - two).max(0) / two_share,
+                    _ => three + (left - three).max(0) / three_share,
+                };
+                left = (left - wookiee).max(0);
+            }
+            (points - left).clamp(0, points)
+        }
+    }
 }
 
 /// Echani Strike I to III: extra dice of `rules::feats::echani_strike::DIE`

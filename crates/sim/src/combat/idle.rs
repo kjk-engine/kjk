@@ -74,6 +74,37 @@ pub const FIRE_AND_FORGET: u16 = 100;
 /// from (`asset_odyssey::creature::LOOPED`): from here they loop again.
 pub const LOOPED_ROWS: u16 = 20_000;
 
+/// What started an [`Acting`] clip, so a mode switch or the end of a
+/// conversation (`modes::end_combat_moves`) drops combat clips while
+/// keeping scripted poses, death poses, and skill-use clips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActingOrigin {
+    /// A script's animation, dialogue pose, or death pose.
+    #[default]
+    Script = 0,
+    /// A combat move, item use, power cast, or combat exchange clip.
+    Combat = 1,
+    /// A skill use started outside combat (opening a lock, disarming,
+    /// recovering, or setting a mine).
+    Skill = 2,
+}
+
+impl ActingOrigin {
+    pub(crate) fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub(crate) fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        let at = input.at();
+        match input.u8()? {
+            0 => Ok(ActingOrigin::Script),
+            1 => Ok(ActingOrigin::Combat),
+            2 => Ok(ActingOrigin::Skill),
+            _ => Err(input.invalid("acting origin", at)),
+        }
+    }
+}
+
 /// An animation a script plays on a character (`ActionPlayAnimation`):
 /// its `ANIMATION_…` constant, from when (sim ms) and for how long (ms;
 /// `u32::MAX` until stopped). Views draw it as KOTOR's own clip; meanwhile
@@ -83,6 +114,7 @@ pub struct Acting {
     pub animation: u16,
     pub since: u64,
     pub ms: u32,
+    pub origin: ActingOrigin,
 }
 
 impl Acting {
@@ -104,17 +136,35 @@ impl Acting {
         self.animation == crate::combat::death::DIE || self.ms == u32::MAX
     }
 
+    /// Whether it survives a combat-move clear (`modes::end_combat_moves`),
+    /// such as a mode switch or the end of a conversation that stopped the
+    /// world: death clips, looping scripted poses, scripted/dialogue clips,
+    /// and non-combat skill-use clips all survive; combat clips do not.
+    pub fn outlives_combat_clear(self) -> bool {
+        self.outlives_a_clear() || matches!(self.origin, ActingOrigin::Script | ActingOrigin::Skill)
+    }
+
     pub(crate) fn encode(&self, out: &mut Writer) {
         out.u16(self.animation);
         out.u64(self.since);
         out.u32(self.ms);
+        out.u8(self.origin.code());
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Acting, DecodeError> {
+        let animation = input.u16()?;
+        let since = input.u64()?;
+        let ms = input.u32()?;
+        let origin = if input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH) {
+            ActingOrigin::decode(input)?
+        } else {
+            ActingOrigin::Script
+        };
         Ok(Acting {
-            animation: input.u16()?,
-            since: input.u64()?,
-            ms: input.u32()?,
+            animation,
+            since,
+            ms,
+            origin,
         })
     }
 }

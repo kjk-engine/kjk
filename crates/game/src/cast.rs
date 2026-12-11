@@ -145,6 +145,9 @@ const AIM_EASE_MS: f32 = 60.0;
 /// eases out over the latter.
 const DRAW_BLEND_MS: f32 = 50.0;
 const HOLSTER_BLEND_MS: f32 = 250.0;
+/// A one-shot exchange clip fades out over this share of its transition
+/// time, as KOTOR's `Gob::Animate` fades out a clip that has played once.
+const FADE_OUT_SHARE: f32 = 0.5;
 /// The bones the look turns (`asset_ja::angles::player_angles`): the spine
 /// and the neck. A raised gun's correction of one of them is made after the
 /// look (`Figure::aim_pose`).
@@ -2495,6 +2498,12 @@ struct Body {
     playing: Option<Vec<(Arc<AnimationIr>, f32)>>,
     /// Its robes and capes, where the solver moves them (`loose_parts`).
     loose: Option<crate::loose_parts::Wearer>,
+    /// The KOTOR clips its gait and its paired combat exchange drew over it
+    /// last, by name, each with its weight (`Cast::drawn_clips`).
+    drawn: Vec<(String, f32)>,
+    /// Its appearance turns off the injured clips (`appearance.2da`'s
+    /// `DisableInjuredAnim`), as for Darth Malak.
+    injured_anim_off: bool,
 }
 
 /// A character's body as drawn (`Cast::drawn_body`).
@@ -2858,6 +2867,9 @@ pub struct Cast {
     /// The bodies posed this frame whose robes or capes the solver moves
     /// (`loose_parts`).
     pub(crate) worn: Vec<crate::loose_parts::Worn>,
+    /// Runtime rig-mode (`JaHybrid` <-> `OdysseyNative`) and 0.15 s pose
+    /// cross-fade controller.
+    odyssey_anim: crate::odyssey_anim::OdysseyAnimRuntime,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2981,7 +2993,54 @@ impl Cast {
             posed_feet: BTreeMap::new(),
             clip_step_walkers: std::collections::BTreeSet::new(),
             worn: Vec::new(),
+            odyssey_anim: crate::odyssey_anim::OdysseyAnimRuntime::new(true, false),
         }
+    }
+
+    /// Active animation rig mode (`JaHybrid` or `OdysseyNative`).
+    pub fn anim_rig_mode(&self) -> crate::odyssey_anim::AnimationRigMode {
+        self.odyssey_anim.mode()
+    }
+
+    /// Marks whether Jedi Academy assets are available (when `false`,
+    /// `OdysseyNative` runs standalone without JA assets).
+    pub fn set_ja_available(&mut self, available: bool) {
+        self.odyssey_anim.set_ja_available(available);
+    }
+
+    /// Forces `OdysseyNative` mode when requested by `[presentation].anim_driver`.
+    pub fn set_force_odyssey_driver(&mut self, force: bool) {
+        self.odyssey_anim.set_force_odyssey_driver(force);
+    }
+
+    pub fn odyssey_runtime(&self) -> &crate::odyssey_anim::OdysseyAnimRuntime {
+        &self.odyssey_anim
+    }
+
+    pub fn odyssey_runtime_mut(&mut self) -> &mut crate::odyssey_anim::OdysseyAnimRuntime {
+        &mut self.odyssey_anim
+    }
+
+    /// The KOTOR clips character `id`'s gait and paired combat exchange drew
+    /// over its body last, by name, each with its weight (0 to 1). The
+    /// diagnostics report these next to the clip the driver chose.
+    pub(crate) fn drawn_clips(&self, id: SimId) -> &[(String, f32)] {
+        match self.members.get(&id) {
+            Some(Some(member)) => &member.body.drawn,
+            _ => &[],
+        }
+    }
+
+    /// Snapshot of `id`'s drawn weapon / lightsaber state for `rtwp_debug`
+    /// telemetry (`DumpFacts["rtwp"]`).
+    pub(crate) fn rtwp_weapon_state(&self, id: SimId) -> Option<golden::diag::WeaponState> {
+        let drawn = self.holdings.wielded(id)?.drawn();
+        Some(golden::diag::WeaponState {
+            shown: drawn.shown.clone(),
+            drawn: drawn.away.is_none(),
+            saber_lit: drawn.lit > 0,
+            saber_away: drawn.away.is_some(),
+        })
     }
 
     /// A new world: every character starts over, the players on their
@@ -3693,6 +3752,7 @@ impl Cast {
             commands,
         )?;
         body.head_arc_v = view.head_arc_v;
+        body.injured_anim_off = view.injured_anim_off;
         Some(body)
     }
 
@@ -3815,6 +3875,8 @@ impl Cast {
                 .any(|own| own.model == model && matches!(own.plays, crate::viewer::Plays::Body))
                 .then(Vec::new),
             loose,
+            drawn: Vec::new(),
+            injured_anim_off: false,
         })
     }
 
@@ -4418,6 +4480,34 @@ impl Cast {
         let held = newest.is_some_and(Snapshot::holds_world);
         let rules = newest.map_or(SaberRules::Ja, |newest| newest.saber_rules);
         let states = newest.and_then(|newest| level.states_in(newest));
+        let prev_rig_mode = self.odyssey_anim.mode();
+        let sim_modes = level.mods().map(|mods| mods.sim_modes()).unwrap_or(&[]);
+        let rig_mode = match newest {
+            Some(newest) => self
+                .odyssey_anim
+                .sync_mode_from_snapshot(newest, sim_modes, ms),
+            None => prev_rig_mode,
+        };
+        if rig_mode != prev_rig_mode {
+            let members = &self.members;
+            self.odyssey_anim
+                .retain_actors(|id| members.get(&id).is_some_and(Option::is_some));
+            for (&id, member) in &self.members {
+                let Some(member) = member else {
+                    continue;
+                };
+                crate::odyssey_anim::begin_actor_transition(
+                    &mut self.odyssey_anim,
+                    id,
+                    prev_rig_mode,
+                    rig_mode,
+                    ms,
+                    &member.body.nodes,
+                    &*transforms,
+                );
+            }
+        }
+        let odyssey_native = rig_mode == crate::odyssey_anim::AnimationRigMode::OdysseyNative;
         self.note_unequipped(newest, level);
         self.note_talking(newest, level);
         let head_look = head_look::enabled();
@@ -4665,6 +4755,21 @@ impl Cast {
             let staged = newest.is_some_and(|newest| {
                 entity(newest, id).is_some_and(|e| staged_cut_for(newest, level, e))
             });
+            let odyssey = newest
+                .filter(|_| odyssey_native)
+                .map(|newest| {
+                    let objects = objects.get_or_init(|| Instances::in_snapshot(level, newest));
+                    let is_k1 = level.game() != sim::combat::passive::Game::Tsl;
+                    let free_look = Some(id) == me && self.eye.is_some();
+                    odyssey_clips(
+                        &mut self.odyssey_anim,
+                        (newest, objects),
+                        member,
+                        id,
+                        (is_k1, free_look),
+                    )
+                })
+                .unwrap_or(OdysseyClips::NONE);
             placing.push(Placing {
                 id,
                 member,
@@ -4679,11 +4784,20 @@ impl Cast {
                 flinches,
                 sighted,
                 staged,
-                full: posing.contains(&id) || falls || in_place || death_plays,
+                // One in its rig mode cross-fade is posed in full every
+                // frame until the fade ends, standing still too, so the
+                // fade blends a fresh pose each frame.
+                full: posing.contains(&id)
+                    || falls
+                    || in_place
+                    || death_plays
+                    || self.odyssey_anim.is_cross_fading(id, ms),
                 reach,
                 look,
                 talking: talking(&self.talking, id),
                 touches: Vec::new(),
+                paired: odyssey.paired,
+                base: odyssey.base,
                 posed: None,
             });
         }
@@ -4697,6 +4811,7 @@ impl Cast {
             camera: self.camera,
             drawn_floor: &self.drawn_floor.1,
             holdings: &self.holdings,
+            odyssey_native,
         };
         // A grapple finisher's grabbers are posed after everyone else: their
         // hands reach for where their victims are drawn (`grapple_view`).
@@ -4742,6 +4857,19 @@ impl Cast {
         for grabber in placing.iter_mut().filter(|p| !p.still && p.grabs()) {
             grabber.touches = grabber.reach_for(&victims, &self.rig);
             grabber.place(&stage, transforms);
+        }
+        // The cross-fade blends every character posed in full this frame.
+        // A ragdoll lying still keeps the pose its body left it in.
+        for placed in &placing {
+            if !placed.still && placed.full {
+                crate::odyssey_anim::apply_cross_fade(
+                    &mut self.odyssey_anim,
+                    placed.id,
+                    &placed.member.body.nodes,
+                    placed.ms,
+                    transforms,
+                );
+            }
         }
         let mut dying = Vec::new();
         for Placing {
@@ -4918,7 +5046,207 @@ struct Placing<'a> {
     talking: Option<Acting>,
     /// A grapple finisher's grabber: where its hands hold its victim.
     touches: Vec<GrappleTouch>,
+    /// In OdysseyNative mode, the clip of the paired combat exchange it
+    /// is in (`paired_clip`).
+    paired: Option<PairedClip>,
+    /// In OdysseyNative mode, the looping clip its gait draws
+    /// (`odyssey_clips`).
+    base: Option<BaseClip>,
     posed: Option<Posed>,
+}
+
+/// The clip a character plays for its part in a paired combat exchange
+/// (`Snapshot::combat_exchanges`) in OdysseyNative mode: the clip's name and
+/// how far into it the character is (seconds).
+struct PairedClip {
+    name: String,
+    seconds: f32,
+    /// How far into the clip (seconds) its exchange ends. The clip has
+    /// faded out by then (`one_shot_weight`). None for a Force leap's clip,
+    /// which shows at full strength for as long as the leap lasts.
+    ends: Option<f32>,
+    is_force_cast: bool,
+    force_leaping: bool,
+}
+
+/// The looping clip the animation driver picks for a character in
+/// OdysseyNative mode (`select_base_clip`), which the gait draws: a stand, a
+/// ready stance, a walk, a run or a status loop. `role` says how the clip
+/// advances (`gait::PAUSE`, `gait::WALK` or `gait::RUN`).
+struct BaseClip {
+    name: String,
+    role: usize,
+}
+
+/// The Odyssey clips character `id` plays now in OdysseyNative mode: the
+/// one-shot clip of a paired combat exchange or a Force leap, if any, and
+/// the looping base clip under it.
+struct OdysseyClips {
+    paired: Option<PairedClip>,
+    base: Option<BaseClip>,
+}
+
+impl OdysseyClips {
+    /// No KOTOR clip. The Classic rig does not draw the character, or the
+    /// character has no KOTOR clips of its own.
+    const NONE: OdysseyClips = OdysseyClips {
+        paired: None,
+        base: None,
+    };
+}
+
+/// The Odyssey clips character `id` plays now in OdysseyNative mode.
+/// `session::odyssey_anim` picks the one-shot clip (`resolve_actor_clip`)
+/// from active paired combat exchanges (`Snapshot::combat_exchanges`). It
+/// picks the base clip (`select_base_clip`) from the character's speed,
+/// weapon, hit points and state. The gait draws the base clip, and the
+/// one-shot clip is laid over it. `free_look` is true while the camera looks
+/// through the eyes of character `id`, the camera's player.
+fn odyssey_clips(
+    runtime: &mut crate::odyssey_anim::OdysseyAnimRuntime,
+    (newest, objects): (&Snapshot, &Instances),
+    member: &Member,
+    id: SimId,
+    (is_k1, free_look): (bool, bool),
+) -> OdysseyClips {
+    use crate::odyssey_anim::{GaitRole, OdysseyActorState, OdysseyClipCatalog};
+    let Look::Retargeted { acted, .. } = &member.body.look else {
+        return OdysseyClips::NONE;
+    };
+    let Some(entity) = entity(newest, id) else {
+        return OdysseyClips::NONE;
+    };
+    let sheet = entity
+        .sheet
+        .or_else(|| objects.of_entity(entity).and_then(|data| data.sheet))
+        .unwrap_or_else(sim::combat::sheet::Sheet::commoner);
+    let state = OdysseyActorState {
+        injured_anim_off: member.body.injured_anim_off,
+        free_look,
+        ..OdysseyActorState::from_snapshot_entity(entity, &sheet, false, is_k1, newest.time_ms)
+    };
+    let catalog =
+        OdysseyClipCatalog::from_names(acted.iter().map(|(_, clip)| clip.clip().name.as_str()));
+    let role = match state.gait_role() {
+        GaitRole::Stand => crate::gait::PAUSE,
+        GaitRole::Walk => crate::gait::WALK,
+        GaitRole::Run => crate::gait::RUN,
+    };
+    let chosen = crate::odyssey_anim::select_base_clip(&state, &catalog)
+        .filter(|chosen| state.alive && chosen.looping);
+    // A knockdown's clip shows the fall and then holds its last frame, with
+    // the character lying down. It is laid over the body as a held clip, not
+    // drawn as a loop.
+    let knocked = state.status == crate::odyssey_anim::OdysseyStatusLoop::Knockdown;
+    let (base, held) = match chosen {
+        Some(chosen) if knocked => (None, Some(chosen.clip)),
+        chosen => (
+            chosen.map(|chosen| BaseClip {
+                name: chosen.clip,
+                role,
+            }),
+            None,
+        ),
+    };
+    let paired = paired_clip(runtime, (newest, entity), acted, &state, &catalog).or_else(|| {
+        held.map(|name| PairedClip {
+            name,
+            seconds: newest.time_ms as f32 / 1000.0,
+            ends: None,
+            is_force_cast: false,
+            force_leaping: false,
+        })
+    });
+    OdysseyClips { paired, base }
+}
+
+/// The one-shot clip of a paired combat exchange or a Force leap that
+/// `state`'s character plays now, if any (`odyssey_clips`).
+fn paired_clip(
+    runtime: &mut crate::odyssey_anim::OdysseyAnimRuntime,
+    (newest, entity): (&Snapshot, &EntityState),
+    acted: &acting::Bound,
+    state: &crate::odyssey_anim::OdysseyActorState,
+    catalog: &crate::odyssey_anim::OdysseyClipCatalog,
+) -> Option<PairedClip> {
+    let id = entity.id;
+    let force_leaping = newest.force_leaps.iter().any(|l| l.actor == id);
+    if force_leaping {
+        let leap_clip = ["f2a4", "jump", "g2a1", "g1a1"].into_iter().find(|want| {
+            acted
+                .iter()
+                .any(|(_, clip)| clip.clip().name.eq_ignore_ascii_case(want))
+        });
+        if let Some(name) = leap_clip {
+            let start = newest
+                .force_leaps
+                .iter()
+                .find(|l| l.actor == id)
+                .map_or(newest.time_ms, |l| l.start_ms);
+            return Some(PairedClip {
+                name: name.to_string(),
+                seconds: newest.time_ms.saturating_sub(start) as f32 / 1000.0,
+                ends: None,
+                is_force_cast: false,
+                force_leaping: true,
+            });
+        }
+    }
+    // The runtime remembers the chosen clip, the exchange's or else the base
+    // clip, for the diagnostics. Only an exchange's clip is laid here: the
+    // gait draws the base clip.
+    let chosen = runtime.resolve_actor_clip(
+        state,
+        &newest.combat_exchanges,
+        catalog,
+        &BTreeMap::new(),
+        newest.time_ms,
+    )?;
+    let ex_id = chosen.exchange_id?;
+    let start = chosen.start_ms?;
+    let is_force_cast = newest
+        .combat_exchanges
+        .iter()
+        .any(|ex| ex.exchange_id == ex_id && ex.kind == sim::CombatExchangeKind::ForceCast);
+    Some(PairedClip {
+        name: chosen.clip,
+        seconds: newest.time_ms.saturating_sub(start) as f32 / 1000.0,
+        ends: chosen.duration_ms.map(|ms| f32::from(ms) / 1000.0),
+        is_force_cast,
+        force_leaping: false,
+    })
+}
+
+/// How strongly a one-shot exchange clip `length` seconds long, which takes
+/// `transition` seconds to come in, shows `seconds` into it. As in KOTOR's
+/// `Gob::Animate`, it fades in over its transition time. Once it reaches its
+/// end, it holds its last frame and fades out over half its transition time
+/// (`FADE_OUT_SHARE`). When its exchange ends first (`ends`), it fades out
+/// over the same time just before the exchange ends instead.
+pub(crate) fn one_shot_weight(
+    length: f32,
+    transition: f32,
+    seconds: f32,
+    ends: Option<f32>,
+) -> f32 {
+    let fade_in = if transition > 0.0 {
+        (seconds / transition).min(1.0)
+    } else {
+        1.0
+    };
+    let Some(ends) = ends else {
+        return fade_in;
+    };
+    let out = transition * FADE_OUT_SHARE;
+    let fading_from = length.min(ends - out);
+    let fade_out = if out > 0.0 {
+        1.0 - (seconds - fading_from) / out
+    } else if seconds < ends {
+        1.0
+    } else {
+        0.0
+    };
+    fade_in.min(fade_out).clamp(0.0, 1.0)
 }
 
 struct Stage<'a> {
@@ -4931,6 +5259,7 @@ struct Stage<'a> {
     camera: Option<Vec3>,
     drawn_floor: &'a crate::drawn_floor::DrawnFloor,
     holdings: &'a Holdings,
+    odyssey_native: bool,
 }
 
 impl Placing<'_> {
@@ -5035,6 +5364,11 @@ impl Placing<'_> {
             (stage.held, self.look, self.drawn, stage.rules),
             (self.talking, &self.flinches, &self.touches),
             (stage.holdings.wielded(id), self.sighted),
+            (
+                stage.odyssey_native,
+                self.paired.as_ref(),
+                self.base.as_ref(),
+            ),
             transforms,
         );
     }
@@ -5113,6 +5447,7 @@ fn talking(talking: &[Talking], who: SimId) -> Option<Acting> {
         animation: acting::LOOPING_TALK_NORMAL,
         since: talk.since,
         ms: u32::MAX,
+        origin: Default::default(),
     })
 }
 
@@ -5152,6 +5487,7 @@ fn held_clip(fighter: &Fighter, ms: f64, ja_body: bool) -> Option<Acting> {
         animation: acting::of_state(state)?,
         since,
         ms: (until - since).min(u64::from(u32::MAX)) as u32,
+        origin: Default::default(),
     })
 }
 
@@ -6137,6 +6473,7 @@ fn place<T: Transforms>(
     (world_held, look, drawn, rules): (bool, Option<Gaze>, Option<DrawPose>, SaberRules),
     (talking, flinches, touches): (Option<Acting>, &[Flinch], &[GrappleTouch]),
     (wielded, sighted): (Option<&Wielded>, Option<Vec3>),
+    (odyssey_native, paired, base): (bool, Option<&PairedClip>, Option<&BaseClip>),
     transforms: &mut T,
 ) -> Option<Posed> {
     let quarter = std::f32::consts::FRAC_PI_2;
@@ -6181,13 +6518,19 @@ fn place<T: Transforms>(
             flinch,
             gait,
         } => {
-            // Holding the blade out, the hand grips it.
+            // Holding the blade out, the hand grips it (suppressed in
+            // OdysseyNative mode so native Odyssey clips own the full pose).
             let hand_out = at.fighter.map_or(0, |f| f.hand.min(1));
-            let gripping = gripped[usize::from(hand_out)].as_ref().filter(|_| armed);
+            let gripping = (!odyssey_native)
+                .then(|| gripped[usize::from(hand_out)].as_ref().filter(|_| armed))
+                .flatten();
             let rig = gripping.unwrap_or(&*rig);
             let acting = acting::or_talk(acting, talk, (acted, figure.breath.wield), ms);
             let on_feet = stands_on_feet(at, acting, ms);
             shows.follow(acting, (still, moving, at.alive, world_held), ms);
+            if !odyssey_native && !world_held && talk.is_none() {
+                shows.clear_last_round();
+            }
             hear(heard, shows, (acted, figure.breath.wield), ms);
             // A grapple finisher's pair plays the finisher's clips alone: no
             // throw, swing or flinch is laid over them (`drawn_acting`).
@@ -6231,20 +6574,76 @@ fn place<T: Transforms>(
             let mut shown = Vec::new();
             let mut facing = None;
             if let Some(gait) = gait {
-                let wanted = (at.alive && !armed && !readying)
-                    .then(|| crate::gait::of_body(at.state.legs.anim, at.state.torso.anim))
-                    .flatten();
+                let speed_mps = (x * x + y * y).sqrt() * UNIT;
+                let force_leaping = paired.as_ref().is_some_and(|p| p.force_leaping);
+                // In OdysseyNative mode the gait draws the looping clip the
+                // driver picked (`odyssey_clips`), found among the body's
+                // engine clips, else the body's own clip for its role.
+                let wanted = if !at.alive || force_leaping {
+                    None
+                } else if odyssey_native {
+                    base.map(|base| crate::gait::Wanted {
+                        role: base.role,
+                        clip: (acted.iter())
+                            .find(|(_, clip)| clip.name().eq_ignore_ascii_case(&base.name))
+                            .map(|(_, clip)| clip),
+                    })
+                    .or_else(|| {
+                        crate::gait::of_odyssey_body(at.state.legs.anim, speed_mps)
+                            .map(crate::gait::Wanted::own)
+                    })
+                } else if !armed && !readying {
+                    crate::gait::of_body(at.state.legs.anim, at.state.torso.anim)
+                        .map(crate::gait::Wanted::own)
+                } else {
+                    None
+                };
                 let legs = figure.yaw().unwrap_or(0.0);
                 let motion = crate::gait::Motion {
-                    speed: (x * x + y * y).sqrt() * UNIT,
+                    speed: speed_mps,
                     travel: y.atan2(x).to_degrees(),
                     legs,
                 };
-                gait.follow(wanted, motion, !armed, ms, heard);
+                gait.follow_with(wanted, motion, odyssey_native || !armed, ms, heard);
                 facing = gait.facing();
                 shown.extend(gait.shown());
+                body.drawn.clear();
+                body.drawn.extend(
+                    gait.weights()
+                        .map(|(name, weight)| (name.to_string(), weight)),
+                );
             }
-            shown.extend(shows_shown);
+            // In OdysseyNative mode a paired combat exchange (or combat-ready /
+            // CC base clip) plays over the gait. Avoid double-layering combat
+            // `shows_shown` (`fighter.acting` with `ActingOrigin::Combat`) on
+            // top of an active paired exchange (ForceCast, BlasterFire, etc.),
+            // while still preserving non-combat scripted/death clips.
+            let suppress_shows = paired.as_ref().is_some_and(|p| {
+                p.is_force_cast
+                    || acting.is_some_and(|a| a.origin == sim::combat::idle::ActingOrigin::Combat)
+            });
+            let paired = paired
+                .filter(|_| odyssey_native && at.alive)
+                .and_then(|paired| {
+                    let named = |(_, clip): &&(u16, Animator)| {
+                        clip.clip().name.eq_ignore_ascii_case(&paired.name)
+                    };
+                    let clip = &acted.iter().find(named)?.1;
+                    let weight = one_shot_weight(
+                        clip.length(),
+                        clip.transition(),
+                        paired.seconds,
+                        paired.ends,
+                    );
+                    Some((clip, paired.seconds, weight))
+                });
+            body.drawn.extend(
+                (paired.iter()).map(|(clip, _, weight)| (clip.name().to_string(), *weight)),
+            );
+            shown.extend(paired);
+            if !suppress_shows {
+                shown.extend(shows_shown);
+            }
             // A JA model faces its legs' yaw (in the pose); a KOTOR body,
             // which faces +Y, turns a quarter back to match. Under a KOTOR
             // clip (or while `gait` is still catching up to `legs_yaw`),
@@ -6412,7 +6811,7 @@ fn place<T: Transforms>(
             }
             // The JA pose's share left under the clips laid over it in turn.
             let under: f32 = shown.iter().map(|&(_, _, weight)| 1.0 - weight).product();
-            let gun = wielded.filter(|w| gripping.is_none() || w.hybrid());
+            let gun = wielded.filter(|w| !odyssey_native && (gripping.is_none() || w.hybrid()));
             let aims = gun_aim(
                 figure,
                 at,
@@ -7405,6 +7804,7 @@ pub(crate) fn death_pose_overrides_horrified_hold_probe() -> Result<String, Stri
         animation: ANIM_LOOPING_DEAD3,
         since: 1200,
         ms: u32::MAX,
+        origin: Default::default(),
     });
     let shown = drawn_acting(&fighter, false, 1500.0, false).map(|a| a.animation);
     sim::probe::check(

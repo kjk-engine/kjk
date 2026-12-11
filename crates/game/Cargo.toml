@@ -34,6 +34,7 @@ asset_ja.workspace = true
 blake3.workspace = true
 commands.workspace = true
 console.workspace = true
+golden.workspace = true
 mod_abi.workspace = true
 sim.workspace = true
 wasm_host = { workspace = true, optional = true }

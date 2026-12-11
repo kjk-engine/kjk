@@ -64,6 +64,9 @@ pub const NUMBER_FONT: &str = "fnt_d16x16";
 /// (`ControlState::dimmed`) is drawn at. A dimmed control is also drawn in
 /// grey (`dim`), and a dimmed row is not.
 const DIMMED: f32 = 0.45;
+/// The opacity a faded control (`Look::faded`) is drawn at. K1 draws an
+/// empty column of its target menu at half opacity.
+const FADED: f32 = 0.5;
 
 /// Draws `quads` in the disabled look. They are faded to the opacity
 /// `DIMMED` and drawn in shades of grey. The HUD's action bar, the power
@@ -416,6 +419,14 @@ pub struct Look {
     /// to the opacity `DIMMED` and in shades of grey. The HUD dims an action
     /// bar slot that the character cannot use now.
     pub dimmed: bool,
+    /// Everything the control draws is at the opacity `FADED`, in its own
+    /// colours. K1 draws an empty column of its target menu so.
+    pub faded: bool,
+    /// Its border and its highlight are the campaign's own art, drawn in the
+    /// art's own colours, where the skin's art would be recoloured. In K1
+    /// the target menu's columns then have K1's frames, whose highlight
+    /// edge is K1's yellow.
+    pub own_art: bool,
     /// Chosen (`ControlState::selected`) without the focus, it keeps its
     /// plain border and shows the choice by its words in the highlight
     /// colour alone. The graphics menu's open tab looks so, so that only
@@ -489,6 +500,9 @@ pub struct ControlState {
     pub empty: bool,
     /// How its usual look is changed.
     pub look: Look,
+    /// How far its picture (`fill`) is turned about its middle, in radians
+    /// clockwise.
+    pub spin: f32,
 }
 
 impl ControlState {
@@ -1262,8 +1276,15 @@ impl<'a> Painter<'a> {
         let mut pulses = state.look.pulsing.then_some(out.quads.len());
         let marked = !(control.kind == Kind::CheckBox && state.look.unmarked);
         let whole = crate::components::draws_whole(control, state);
+        let skin = self.source;
+        let own_art = state.look.own_art && self.textures.recoloured(skin);
+        if own_art {
+            self.source = Source::Campaign;
+        }
         if let Some(border) = border.filter(|_| marked && !whole) {
-            let mut tint = if state.disabled || state.look.greyed {
+            let mut tint = if own_art {
+                [1.0; 3]
+            } else if state.disabled || state.look.greyed {
                 self.palette.disabled
             } else if state.look.refused {
                 self.color(Some(self.textures.tokens().refused))
@@ -1288,7 +1309,11 @@ impl<'a> Painter<'a> {
             };
             self.frame(&border, state.fill.as_deref(), rect, tint, out);
         } else if let Some(fill) = &state.fill {
+            let first = out.quads.len();
             self.image(Source::Campaign, fill, rect, rgba([1.0; 3], alpha), out);
+            for quad in &mut out.quads[first..] {
+                quad.spin = state.spin;
+            }
         }
         if state.look.tab && state.selected && !state.focused {
             let [left, top, width, height] = rect;
@@ -1317,6 +1342,7 @@ impl<'a> Painter<'a> {
                 .map_or(self.palette.hilight, |color| self.color(Some(color)));
             self.border(&glow, rect, rgba(color, HOVER_GLOW_ALPHA * alpha), out);
         }
+        self.source = skin;
         if let Some(first) = pulses.take().filter(|first| out.quads.len() > *first) {
             self.pulses.push(first..out.quads.len());
         }
@@ -1384,6 +1410,11 @@ impl<'a> Painter<'a> {
         }
         if state.look.dimmed {
             dim(&mut out.quads[from..]);
+        }
+        if state.look.faded {
+            for quad in &mut out.quads[from..] {
+                quad.color[3] *= FADED;
+            }
         }
         self.marking = outer;
     }

@@ -166,6 +166,8 @@ pub struct AreaIr {
     /// area's (`creature::EnvMap::AreaDefault`) is drawn with; none when
     /// empty, as in every K1 area.
     pub default_envmap: Option<String>,
+    /// The ARE's `CameraStyle` row index into `camerastyle.2da` (0 = `DEFAULT`).
+    pub camera_style: usize,
 }
 
 /// The ARE's grass (`Grass_*`); `None` without a texture or a density.
@@ -1326,6 +1328,12 @@ impl ModuleIr {
                 .root
                 .resref("DefaultEnvMap")
                 .filter(|name| !name.is_empty()),
+            camera_style: are
+                .root
+                .int("CameraStyle")
+                .and_then(|v| usize::try_from(v).ok())
+                .or_else(|| are.root.uint("CameraStyle").map(|v| v as usize))
+                .unwrap_or(0),
         })
     }
 }

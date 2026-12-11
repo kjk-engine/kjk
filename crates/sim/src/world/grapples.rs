@@ -795,30 +795,13 @@ impl Step<'_> {
 
     /// The victim at `v`, marked to die by a blow while held (`held.dead`),
     /// dies: what it has left (1 HP, `damage::apply`) is taken by the
-    /// grabber's finisher.
+    /// grabber's finisher in `harm::hurt`.
     fn finish(&mut self, v: usize, held: Grapple) {
-        let victim = &self.men[v];
+        let victim = &mut self.men[v];
         if !held.dead || !victim.f.alive() {
             return;
         }
-        {
-            let left = u16::try_from((victim.f.hp + 99) / 100)
-                .unwrap_or(u16::MAX)
-                .max(1);
-            self.hits.push(Hit {
-                attacker: held.partner,
-                target: victim.id,
-                source: Source::Script {
-                    damage: left,
-                    damage_type: None,
-                    cast: false,
-                    shot: None,
-                    staged: false,
-                },
-                point: None,
-                direction: None,
-            });
-        }
+        victim.f.finisher = Some(held.partner);
     }
 
     /// Each grabber whose clip has ended stands free; one knocked down or
@@ -835,6 +818,27 @@ impl Step<'_> {
                 self.men[g].f.grapple = None;
             }
         }
+    }
+}
+
+/// Finishes every grapple under way during a mode switch (`modes::transition`,
+/// step 3): for each victim marked to die (`held.dead`), stores the grabber's
+/// id in `Fighter::finisher` so the next `HitHurt` stage finishes it, then
+/// releases both sides cleanly.
+pub(crate) fn finish_all(world: &mut World) {
+    let mut actors = world.query::<(&mut Player, &mut Fighting)>();
+    for (mut player, mut fighting) in actors.iter_mut(world) {
+        let fighter = &mut fighting.0;
+        let Some(held) = fighter.grapple.take() else {
+            continue;
+        };
+        if !held.grabber && held.dead && fighter.alive() {
+            fighter.finisher = Some(held.partner);
+        }
+        fighter.grab_pick = 0;
+        fighter.weapon_wait_ms = 0;
+        player.0.legs.timer = 0;
+        player.0.torso.timer = 0;
     }
 }
 

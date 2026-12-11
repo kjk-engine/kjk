@@ -37,6 +37,12 @@ pub static SPECS: &[Spec] = &[
         "wait world",
     ),
     verb(
+        "await",
+        &[REST],
+        "Wait until a DumpFacts JSON pointer matches OP VALUE (optional timeout, default 30s).",
+        "await /rtwp/round/in_combat == true 10s",
+    ),
+    verb(
         "screenshot",
         &[NAME],
         "Save the next settled frame as NAME.png in the run folder.",

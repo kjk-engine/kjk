@@ -95,6 +95,8 @@ fn aim(last: &Snapshot, from: [f32; 3]) -> Option<(f32, f32)> {
 /// a plain run's.
 pub(super) struct Watch {
     chaos: Option<Chaos>,
+    /// The fights' combat mode under `--hybrid`.
+    hybrid: Option<super::hybrid::Hybrid>,
     story: Vec<serde_json::Value>,
     /// The module the last step was in.
     module: Option<String>,
@@ -105,9 +107,10 @@ pub(super) struct Watch {
 }
 
 impl Watch {
-    pub(super) fn new(droids: bool) -> Watch {
+    pub(super) fn new(droids: bool, hybrid: bool) -> Watch {
         Watch {
             chaos: droids.then(|| Chaos::new(1)),
+            hybrid: hybrid.then(super::hybrid::Hybrid::default),
             story: Vec::new(),
             module: None,
             flew: 0,
@@ -115,8 +118,17 @@ impl Watch {
         }
     }
 
+    /// Tells the hybrid driver whether the harness's current step is trying to
+    /// fight (`Goal::Fight` or `fight_first`).
+    pub(super) fn set_fighting(&mut self, fighting: bool) {
+        if let Some(hybrid) = &mut self.hybrid {
+            hybrid.set_fighting(fighting);
+        }
+    }
+
     /// Before a step: the story as a module is left (an install comes
-    /// between steps), and the phantoms' commands.
+    /// between steps), the phantoms' commands, and under `--hybrid` the
+    /// combat mode and the classic player's clicks.
     pub(super) fn before(&mut self, world: &mut sim::SimWorld, last: &Snapshot, input: &mut TickInput) {
         let module = last.place.as_ref().map(|place| place.module.clone());
         if self.module.is_some() && module != self.module {
@@ -127,6 +139,14 @@ impl Watch {
         if let Some(chaos) = &mut self.chaos {
             chaos.drive(world, last, input);
         }
+        if let Some(hybrid) = &mut self.hybrid {
+            hybrid.drive(world, last, input);
+        }
+    }
+
+    /// What `--hybrid` did, for the run's facts.
+    pub(super) fn hybrid_facts(&self) -> Option<serde_json::Value> {
+        self.hybrid.as_ref().map(super::hybrid::Hybrid::facts)
     }
 
     /// After a step: what the droids did in it.

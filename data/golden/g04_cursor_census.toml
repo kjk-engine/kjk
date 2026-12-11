@@ -1,0 +1,69 @@
+name = "g04_cursor_census"
+title = "Cursor icons, world picking & HUD pointer capture"
+tiers = ["install"]
+games = ["k1", "tsl"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+god
+spawn g_sithtroop01
+wait 15f
+ui cursor on g_sithtroop01 1.1
+wait 6f
+dump hover_foe
+ui cursor 240 360
+wait 6f
+dump hover_empty
+ui cursor hud BTN_OPT
+wait 6f
+dump hover_hud
+ui cursor off
+"""
+
+[stage.k1]
+module = "danm13"
+at = "172,74,13.3,180"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[stage.tsl]
+module = "102per"
+class = "jedi"
+profile = "profiles/classic-tsl.toml"
+
+[[expect]]
+at = "hover_foe"
+path = "/rtwp/cursor_pick/kind"
+eq = "actor"
+
+[[expect]]
+at = "hover_foe"
+path = "/rtwp/cursor_pick/flags"
+has = "hostile"
+
+[[expect]]
+at = "hover_foe"
+path = "/rtwp/cursor_pick/icon"
+eq = { k1 = "gui_mp_attacku", tsl = "gui_mp_killu" }
+
+[[expect]]
+at = "hover_foe"
+path = "/rtwp/cursor_pick/ui_captured"
+eq = false
+
+[[expect]]
+at = "hover_empty"
+path = "/rtwp/cursor_pick/icon"
+eq = "gui_mp_defaultu"
+
+[[expect]]
+at = "hover_hud"
+path = "/rtwp/ui/hovered_hud_tag"
+eq = "BTN_OPT"

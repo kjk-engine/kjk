@@ -1,0 +1,56 @@
+name = "g12_diagnostic_overlay"
+title = "Developer diagnostic overlay (rtwp debug on/off), mod_debug & F12 report"
+tiers = ["install"]
+games = ["k1", "tsl"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+wait 10f
+dump overlay_off
+rtwp debug on
+await /rtwp/ui/overlay == true 5s
+wait 10f
+dump overlay_on
+screenshot overlay
+rtwp debug off
+await /rtwp/ui/overlay == false 5s
+wait 5f
+dump overlay_off_again
+"""
+
+[stage.k1]
+module = "danm13"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[stage.tsl]
+module = "102per"
+class = "jedi"
+profile = "profiles/classic-tsl.toml"
+
+[[expect]]
+at = "overlay_off"
+path = "/rtwp/ui/overlay"
+eq = false
+
+[[expect]]
+at = "overlay_on"
+path = "/rtwp/ui/overlay"
+eq = true
+
+[[expect]]
+at = "overlay_on"
+path = "/rtwp/round/mod_debug/debug_round_state"
+absent = false
+
+[[expect]]
+at = "overlay_off_again"
+path = "/rtwp/ui/overlay"
+eq = false

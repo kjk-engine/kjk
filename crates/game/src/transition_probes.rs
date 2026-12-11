@@ -680,6 +680,7 @@ fn probe_4(assets: &Assets) -> Result<String, String> {
                     animation: gesture,
                     since: 160,
                     ms: 4000,
+                    origin: Default::default(),
                 });
             }
         }
@@ -741,6 +742,7 @@ fn probe_6(assets: &Assets) -> Result<String, String> {
                     animation: gesture,
                     since: 160,
                     ms: 340,
+                    origin: Default::default(),
                 })
             } else {
                 None
@@ -755,9 +757,12 @@ fn probe_6(assets: &Assets) -> Result<String, String> {
     check(peak.ok(), peak.report())
 }
 
-type ClipSpec<'a> = (u16, &'a str, f32, f32, &'a [(f32, &'a str)]);
+/// A synthetic clip: its id, its name, its length and its transition time
+/// (seconds), and its events (seconds in, event name).
+pub(crate) type ClipSpec<'a> = (u16, &'a str, f32, f32, &'a [(f32, &'a str)]);
 
-fn synthetic_bound(specs: &[ClipSpec<'_>]) -> crate::acting::Bound {
+/// Each clip of `specs` bound to a body of one animated node.
+pub(crate) fn synthetic_bound(specs: &[ClipSpec<'_>]) -> crate::acting::Bound {
     let mut world = World::new();
     let mut ir = crate::course::model_of("body", Vec::new());
     ir.nodes[0].animated = true;
@@ -886,11 +891,13 @@ fn mid_fade_talk_end() -> Result<String, String> {
         animation: TALK,
         since: 0,
         ms: 5000,
+        origin: Default::default(),
     };
     let gesture = Acting {
         animation: GESTURE,
         since: 200,
         ms: 300,
+        origin: Default::default(),
     };
     shows.follow(Some(talk), (true, false, true, true), 0.0);
     shows.follow(Some(gesture), (true, false, true, true), 200.0);
@@ -931,6 +938,7 @@ fn stale_fading_unit() -> Result<String, String> {
         animation: BOW,
         since: 160,
         ms: 340,
+        origin: Default::default(),
     };
     shows.follow(Some(bow), (true, false, true, true), 160.0);
     shows.follow(None, (true, false, true, true), 500.0);
@@ -938,6 +946,7 @@ fn stale_fading_unit() -> Result<String, String> {
         animation: TALK,
         since: 2600,
         ms: 5000,
+        origin: Default::default(),
     };
     shows.follow(Some(talk), (true, false, true, true), 2600.0);
     let mut resurrected = false;
@@ -972,6 +981,7 @@ fn frame_zero_event() -> Result<String, String> {
         animation: BOW,
         since: 0,
         ms: 500,
+        origin: Default::default(),
     };
     shows.follow(Some(bow), (true, false, true, true), 0.0);
     let _ = shows.passed(&bound, 0.0, 0);
@@ -979,6 +989,7 @@ fn frame_zero_event() -> Result<String, String> {
         animation: TALK,
         since: 480,
         ms: 5000,
+        origin: Default::default(),
     };
     shows.follow(Some(talk), (true, false, true, true), 500.0);
     let at_500 = shows.passed(&bound, 500.0, 0).len();

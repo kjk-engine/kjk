@@ -469,6 +469,7 @@ pub fn compose(
         missing,
         missing_body_textures,
         default_envmap: None,
+        camera_styles: Default::default(),
         probes,
         lightmaps,
         baked,
@@ -674,21 +675,53 @@ pub fn load_for(
 ) -> Result<Loaded, String> {
     let script = options.moves.map(Script::parse).transpose()?;
     use crate::launch_times::timed;
-    let stack = &timed("ja/archives", || viewer_ja::stack(discovery))?;
+    // A profile that draws its characters the Odyssey-native way boots
+    // without Jedi Academy (`JaAssets::StandIn`). With Jedi Academy
+    // installed, every profile loads its files, so the cast can still
+    // switch between the two rig modes while the game runs.
+    let odyssey_profile = !crate::installs::ja_required_for_profile(options.profile.as_deref());
+    let ja_assets = session::odyssey_anim::JaAssets::plan(
+        discovery.get(vfs::Game::JediAcademy).is_some(),
+        odyssey_profile,
+    );
+    let stand_in = ja_assets == session::odyssey_anim::JaAssets::StandIn;
+    let stack = &if stand_in {
+        bevy::log::info!(
+            target: "installs",
+            "Jedi Academy is not installed: the Odyssey-native profile runs on stand-ins"
+        );
+        vfs::ja::JaStack {
+            pk3s: Vec::new(),
+            folders: Vec::new(),
+            problems: Vec::new(),
+        }
+    } else {
+        timed("ja/archives", || viewer_ja::stack(discovery))?
+    };
     log_ja_mod(discovery, stack);
     // The sim is built from JA's own files alone (`Files::base`): a mod
     // folder (Movie Duels) lends the view its hilts and stances, nothing
     // more.
     let own = Files::base(stack);
     let all = Files::new(stack);
-    let (glm, gla, gla_path) = timed("ja/body and skeleton", || {
-        viewer_ja::glm_and_gla(&own, stage::JA_BODY)
-    })?;
-    let cfg = viewer_ja::animation_cfg(&own, &gla_path)?;
-    let anims = timed("ja/animation table", || stage::anim_table(&own, &gla, &cfg))?;
+    let (glm, gla, cfg, anims) = if stand_in {
+        (
+            stand_in_glm(),
+            asset_ja::default_gla(stage::JA_BODY),
+            AnimationConfig::default(),
+            sim::motion::AnimTable::stand_in(),
+        )
+    } else {
+        let (glm, gla, gla_path) = timed("ja/body and skeleton", || {
+            viewer_ja::glm_and_gla(&own, stage::JA_BODY)
+        })?;
+        let cfg = viewer_ja::animation_cfg(&own, &gla_path)?;
+        let anims = timed("ja/animation table", || stage::anim_table(&own, &gla, &cfg))?;
+        (glm, gla, cfg, anims)
+    };
     // With Movie Duels, its stance sets in the sim, and their frames lent
     // to the view's skeleton at the same numbers as to the sim's.
-    let (anims, gla) = if sets && crate::stance_sets::wanted() {
+    let (anims, gla) = if sets && !stand_in && crate::stance_sets::wanted() {
         let (anims, lent, note) = timed("ja/stance sets", || {
             stage::with_stance_sets(anims, &all, &gla, &cfg)
         });
@@ -768,7 +801,7 @@ pub fn load_for(
                 )
             })
         });
-        let ja = load_ja([&own, &all], &cfg, &glm, gla, options.quirks);
+        let ja = load_ja([&own, &all], &cfg, &glm, gla, (options.quirks, stand_in));
         (stage.join().expect("the stage's thread does not panic"), ja)
     });
     let mut stage = stage?
@@ -1069,6 +1102,7 @@ pub fn load_for(
         .as_ref()
         .and_then(|installer| installer.loaded_profile().cloned().map(Arc::new))
         .or_else(|| options.profile.clone());
+    let odyssey_driver = crate::installs::presentation_odyssey_driver(resolved_profile.as_deref());
     let sim = SimSetup {
         setup: sim::determinism::Setup {
             world: sim::WorldConfig {
@@ -1118,6 +1152,8 @@ pub fn load_for(
         sim_blades: options.sim_blades,
         audit_log: None,
         wields: crate::stance::Wields::read(resolver.as_deref()),
+        odyssey_driver,
+        ja_available: ja_assets.ja_available(),
     };
     let hud = timed("hud", || {
         crate::hud::load(discovery, Game::Kotor1, stage.installer.clone())
@@ -1262,22 +1298,41 @@ struct Ja {
     notes: Vec<String>,
 }
 
+/// The JA body of a session without Jedi Academy
+/// (`JaAssets::StandIn`): no surfaces, and the one bone of
+/// `asset_ja::default_gla`.
+fn stand_in_glm() -> Glm {
+    Glm {
+        name: stage::JA_BODY.to_string(),
+        animation: String::new(),
+        bone_count: 1,
+        surfaces: Vec::new(),
+        lods: Vec::new(),
+    }
+}
+
 /// `[base, all]`: JA's own files, which everything is read from but a
-/// mod's hilts and stances, and with the mod folder's over them.
+/// mod's hilts and stances, and with the mod folder's over them. Without
+/// Jedi Academy (`stand_in`) the files are empty: the sabers are
+/// `Sabers::stand_in`, and the effects, powers, blades and sounds that are
+/// not found go to the notes.
 fn load_ja(
     [files, all]: [&Files; 2],
     cfg: &AnimationConfig,
     glm: &Glm,
     gla: &'static fmt_ja::ghoul2::Gla,
-    quirks: bool,
+    (quirks, stand_in): (bool, bool),
 ) -> Result<Ja, String> {
     use crate::launch_times::timed;
     let mut notes = Vec::new();
     // The view's own choices (`settings::stored`): the JA hilts KOTOR's
     // lightsabers are drawn with.
     let stored = crate::settings::stored();
-    let (sabers, hilt_textures) =
-        weapons::Sabers::load(files)?.with_hilts([files, all], &stored, &mut notes);
+    let (sabers, hilt_textures) = if stand_in {
+        (weapons::Sabers::stand_in(), BTreeMap::new())
+    } else {
+        weapons::Sabers::load(files)?.with_hilts([files, all], &stored, &mut notes)
+    };
     // The hilts' notes say which hilt each lightsaber is drawn with, or why
     // KOTOR's stays. They go to the log, so a report shows them.
     for note in &notes {

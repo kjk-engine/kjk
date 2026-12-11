@@ -973,6 +973,12 @@ impl Actions {
         self.pressed |= bit(action);
     }
 
+    /// Clears a pressed edge for `action` (e.g. when Classic KOTOR controls
+    /// repurpose `Q`/`E`/`Z`/`C` while a switchable combat mode is active).
+    pub(crate) fn clear_pressed(&mut self, action: Action) {
+        self.pressed &= !bit(action);
+    }
+
     /// Held or not as `pick_view` has it, whatever the device says.
     pub(crate) fn set_held(&mut self, action: Action, on: bool) {
         self.held = if on {
@@ -1353,12 +1359,85 @@ pub(crate) struct Desk<'w, 's> {
     cursors: Query<'w, 's, &'static bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
 }
 
+/// Stock JA keyboard and gamepad actions suppressed while a switchable combat
+/// mode provides `input.kotor_controls` (such as Classic KOTOR RTwP), so
+/// classic combat controls do not simultaneously jump, crouch, block, open the
+/// power wheel, holster, cycle saber forms/styles, use the JA action bar keys
+/// 1–10, or trigger JA attacks. Every action is restored the instant the mode
+/// turns off.
+pub fn classic_mode_suppressed(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Jump
+            | Action::Crouch
+            | Action::Block
+            | Action::Wheel
+            | Action::Holster
+            | Action::Attack
+            | Action::AltAttack
+            | Action::Aim
+            | Action::DuelAltAttack
+            | Action::Kick
+            | Action::NextFeat
+            | Action::Form
+            | Action::SaberStyle
+            | Action::PreviousInteraction
+            | Action::NextInteraction
+            | Action::Bar1
+            | Action::Bar2
+            | Action::Bar3
+            | Action::Bar4
+            | Action::Bar5
+            | Action::Bar6
+            | Action::Bar7
+            | Action::Bar8
+            | Action::Bar9
+            | Action::Bar10
+    )
+}
+
+/// Bitmask of every action suppressed by [`classic_mode_suppressed`].
+fn classic_suppressed_mask() -> Bits {
+    let mut mask: Bits = 0;
+    for action in [
+        Action::Jump,
+        Action::Crouch,
+        Action::Block,
+        Action::Wheel,
+        Action::Holster,
+        Action::Attack,
+        Action::AltAttack,
+        Action::Aim,
+        Action::DuelAltAttack,
+        Action::Kick,
+        Action::NextFeat,
+        Action::Form,
+        Action::SaberStyle,
+        Action::PreviousInteraction,
+        Action::NextInteraction,
+        Action::Bar1,
+        Action::Bar2,
+        Action::Bar3,
+        Action::Bar4,
+        Action::Bar5,
+        Action::Bar6,
+        Action::Bar7,
+        Action::Bar8,
+        Action::Bar9,
+        Action::Bar10,
+    ] {
+        mask |= bit(action);
+    }
+    mask
+}
+
 /// The bindings and the pad's feel, as the settings have them, and
 /// whether the run has no window (a headless run reads no device: it
 /// plays only what its script says).
 type Bound<'w> = (
     Option<Res<'w, KeyMap>>,
     Option<Res<'w, crate::settings::ModKeyMap>>,
+    Option<Res<'w, crate::settings::ModPadMap>>,
     Option<Res<'w, PadMap>>,
     Option<Res<'w, PadFeel>>,
     Res<'w, crate::scene::Headless>,
@@ -1380,12 +1459,16 @@ type Kept<'s> = (
     Local<'s, bool>,
 );
 
-/// What `sample` reads of the view: a pick under way, the power wheel, and
-/// photo mode.
+/// What `sample` reads of the view: a pick under way, the power wheel,
+/// photo mode, the active switchable combat modes, and what the active
+/// modes provide.
 type Overlays<'w> = (
     Option<Res<'w, crate::pick_view::Picking>>,
     Option<Res<'w, crate::wheel_view::Wheel>>,
     Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    Option<Res<'w, crate::combat_modes::CombatModeIds>>,
+    Option<Res<'w, crate::combat_modes::ActiveCombatModes>>,
+    Option<Res<'w, crate::combat_modes::ActiveModeCapabilities>>,
 );
 
 /// The layer each held button of each pad went down on. A button keeps that
@@ -1491,7 +1574,7 @@ impl Pressed {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sample(
     desk: Desk,
-    (key_map, mod_key_map, pad_map, feel, headless): Bound,
+    (key_map, mod_key_map, mod_pad_map, pad_map, feel, headless): Bound,
     mut gamepads: Query<(Entity, &mut Gamepad, &Sticks)>,
     taken: crate::leader_view::Busy,
     time: Res<Time>,
@@ -1499,7 +1582,7 @@ pub(crate) fn sample(
     mut mod_actions: ResMut<ModActions>,
     mut presses: ResMut<PadPresses>,
     (mut boost, mut was_busy, mut flicked, mut stepping, mut orbited, mut pressed, mut wheeled): Kept,
-    (picking, wheel, photo): Overlays,
+    (picking, wheel, photo, mode_ids, active_modes, mode_caps): Overlays,
     scripted: Option<Res<ScriptedPad>>,
     (mut kept_keys, mut kept_mods, mut crouched, mut roll_left): (
         Local<Bits>,
@@ -1509,7 +1592,7 @@ pub(crate) fn sample(
     ),
     aim: Option<Res<crate::play_view::Aim>>,
 ) {
-    if headless.0 {
+    if headless.0 && !picking.as_ref().is_some_and(|p| p.keys_scripted()) {
         let pad = scripted.and_then(|scripted| scripted.0);
         // A right stick a run's commands hold (`ui stick`) turns the view as
         // a pad's does, so its speed can be timed.
@@ -1575,13 +1658,29 @@ pub(crate) fn sample(
     (next.held, next.pressed) = gate_keys(open, &mut kept_keys, held, down);
     mod_actions.held.clear();
     mod_actions.pressed.clear();
+    let classic_active = mode_caps
+        .as_deref()
+        .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::KOTOR_CONTROLS));
+    if !menus && classic_active {
+        let mask = classic_suppressed_mask();
+        next.held &= !mask;
+        next.pressed &= !mask;
+    }
+    let mut active_mod_pad_chords: Vec<Chord> = Vec::new();
+    let mut raw_held = Vec::new();
     if let Some(mod_keys) = mod_key_map.as_deref()
         && !mod_keys.entries.is_empty()
     {
         let base_bindings = key_map.bindings();
-        let mut raw_held = Vec::new();
         for (idx, on, went) in mod_keys.read_with_extra(desk.keys.as_deref(), mouse, &base_bindings)
         {
+            if !crate::combat_modes::mod_input_active(
+                &mod_keys.entries[idx].0.mod_id,
+                mode_ids.as_deref(),
+                active_modes.as_deref(),
+            ) {
+                continue;
+            }
             if on {
                 raw_held.push(idx);
             }
@@ -1595,6 +1694,54 @@ pub(crate) fn sample(
                     mod_actions.held.push(idx);
                 }
                 if went {
+                    mod_actions.pressed.push(idx);
+                }
+            }
+        }
+        // Route gamepad bindings (`modpad.<mod>.<input>` or `default_gamepad`)
+        // for every active mod input (Action, Cast, Held, and View) through
+        // `ModActions` so gameplay & pause-safe mod actions work on controller.
+        for (idx, (entry, _)) in mod_keys.entries.iter().enumerate() {
+            if !crate::combat_modes::mod_input_active(
+                &entry.mod_id,
+                mode_ids.as_deref(),
+                active_modes.as_deref(),
+            ) {
+                continue;
+            }
+            let chord = if let Some(pad_map) = mod_pad_map.as_deref() {
+                pad_map.entries.get(idx).and_then(|(_, chord)| *chord)
+            } else {
+                entry
+                    .default_gamepad
+                    .as_deref()
+                    .and_then(crate::settings::mod_pad_chord)
+            };
+            let Some(chord) = chord else {
+                continue;
+            };
+            if !active_mod_pad_chords.contains(&chord) {
+                active_mod_pad_chords.push(chord);
+            }
+            let on = gamepads
+                .iter()
+                .any(|(_, gp, _)| crate::settings::ModPadMap::chord_held(chord, gp));
+            let went = gamepads
+                .iter()
+                .any(|(_, gp, _)| crate::settings::ModPadMap::chord_just_pressed(chord, gp));
+            if on && !raw_held.contains(&idx) {
+                raw_held.push(idx);
+            }
+            if open.is_none() && !kept_mods.contains(&idx) {
+                if on {
+                    if let session::mod_hooks::ResolvedModInputKind::Held { bit } = entry.kind {
+                        next.mod_extra |= 1u64 << bit;
+                    }
+                    if !mod_actions.held.contains(&idx) {
+                        mod_actions.held.push(idx);
+                    }
+                }
+                if went && !mod_actions.pressed.contains(&idx) {
                     mod_actions.pressed.push(idx);
                 }
             }
@@ -1674,6 +1821,15 @@ pub(crate) fn sample(
         pressed.press(entity, pad, wheeling, pad_map);
         let layer = |button| pressed.layer(entity, pad, button, wheeling, pad_map);
         for (action, chord) in &pad_map.bindings {
+            // While a switchable combat mode (e.g. Classic KOTOR RTwP) is on
+            // during play, suppress conflicting JA gamepad combat bindings and
+            // any stock chord claimed by an active mod's gamepad binding.
+            if !menus
+                && ((classic_active && classic_mode_suppressed(*action))
+                    || active_mod_pad_chords.contains(chord))
+            {
+                continue;
+            }
             // A modifier's alone action (Block by default) waits for that
             // modifier to be let go once it has made a chord
             // (`Pressed::chorded`).
@@ -2733,6 +2889,84 @@ fn on_screen_keyboard(
     *shown = typing;
 }
 
+/// Drives Classic KOTOR HUD target-menu navigation from the gamepad (D-pad
+/// Left/Right selects the column, D-pad Up/Down cycles the column's entries,
+/// A or keyboard `R` confirms) while `input.kotor_controls` is provided and no
+/// screen, dialogue, movie, or photo mode holds input (`Part 4.4`).
+#[allow(clippy::too_many_arguments)]
+fn navigate_kotor_hud(
+    presses: Res<PadPresses>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    (replies, showing): (
+        Option<Res<crate::dialogue_view::ReplyInput>>,
+        Option<Res<crate::movie_view::Showing>>,
+    ),
+    photo: Option<Res<crate::photo_mode::PhotoMode>>,
+    mode_caps: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+    mut hud_model: Option<ResMut<crate::kotor_hud_model::KotorHudModel>>,
+    mut ui: Option<ResMut<crate::ui_view::Ui>>,
+    presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
+    mod_inputs: Option<Res<crate::settings::ActiveModInputs>>,
+    mut outgoing: Option<ResMut<crate::loot::Outgoing>>,
+    mut acted: Option<ResMut<crate::target_view::Acted>>,
+) {
+    let kotor_controls = mode_caps
+        .as_deref()
+        .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::KOTOR_CONTROLS));
+    if !kotor_controls {
+        return;
+    }
+    let busy = ui.as_deref().is_some_and(|ui| ui.stack.is_open())
+        || showing.is_some_and(|s| s.0)
+        || replies.is_some_and(|r| r.active)
+        || photo.is_some_and(|p| p.is_on());
+    if busy {
+        return;
+    }
+    let left = presses.any(&[GamepadButton::DPadLeft]);
+    let right = presses.any(&[GamepadButton::DPadRight]);
+    let up = presses.any(&[GamepadButton::DPadUp]);
+    let down = presses.any(&[GamepadButton::DPadDown]);
+    let confirm = presses.any(&[GamepadButton::South])
+        || keys
+            .as_deref()
+            .is_some_and(|k| k.just_pressed(KeyCode::KeyR));
+    if !(left || right || up || down || confirm) {
+        return;
+    }
+    let Some(model) = hud_model.as_deref_mut() else {
+        return;
+    };
+    let hud_mod = mode_caps
+        .as_deref()
+        .and_then(|caps| caps.provider(sim::hooks::ModeCaps::KOTOR_HUD))
+        .map(str::to_owned)
+        .or_else(|| ui.as_deref().and_then(|u| u.vm.bus.hud_mod()));
+    let paused = presented.is_some_and(|p| p.0.current().paused_by.is_some());
+    model.handle_gamepad_nav(left, right, up, down, confirm, |name, payload| {
+        if let (Some(inputs), Some(out), Some(mod_id)) = (
+            mod_inputs.as_deref(),
+            outgoing.as_deref_mut(),
+            hud_mod.as_deref(),
+        ) && let Some(resolved) = inputs.0.resolve_action(mod_id, name)
+        {
+            out.0.extend(session::mod_hooks::mod_input_actions(
+                resolved, payload, paused,
+            ));
+        }
+    });
+    if confirm
+        && let Some(menu_idx) = model.selected_engine_choice(model.selected_target_col.min(2))
+        && let Some(acted) = acted.as_deref_mut()
+    {
+        acted.0 = true;
+        acted.1 = Some(menu_idx);
+    }
+    if let (Some(ui), Some(mod_id)) = (ui.as_deref_mut(), hud_mod.as_deref()) {
+        model.publish_to_bus(&mut ui.vm.bus, mod_id);
+    }
+}
+
 pub struct PadPlugin;
 
 impl Plugin for PadPlugin {
@@ -2756,7 +2990,16 @@ impl Plugin for PadPlugin {
                     .after(Settled)
                     .after(crate::swallow::hold_up),
             )
-            .add_systems(Update, ((felt, fired, forced, perfected, injected, shielded, rumble).chain(), pad_names, connected, heard));
+            .add_systems(
+                Update,
+                (
+                    (felt, fired, forced, perfected, injected, shielded, rumble).chain(),
+                    pad_names,
+                    connected,
+                    heard,
+                    navigate_kotor_hud.after(crate::ui_view::Stepped),
+                ),
+            );
         #[cfg(feature = "steam")]
         app.add_systems(Update, on_screen_keyboard.after(crate::ui_view::Stepped));
     }

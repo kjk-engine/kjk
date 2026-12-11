@@ -77,7 +77,7 @@ fn range(seats: u8) -> Result<Range, String> {
     };
     let (gate, way_out) = (placed("gate")?, placed("way_out")?);
     let mut data = (**proving.module().ok_or("the ground has no module")?).clone();
-    let creature = |tag: &str, faction: u8, flag: u8, size: u8| {
+    let creature = |tag: &str, faction: u8, flag: u16, size: u8| {
         let mut sheet = Sheet::commoner();
         sheet.faction = faction;
         sheet.flags |= flag;

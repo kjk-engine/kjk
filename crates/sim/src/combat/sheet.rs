@@ -263,30 +263,33 @@ pub mod feats {
 /// Sheet flags.
 pub mod flags {
     /// `Plot`: takes no damage at all.
-    pub const PLOT: u8 = 1;
+    pub const PLOT: u16 = 1;
     /// `Min1HP`: damage stops at 1 HP.
-    pub const MIN_ONE_HP: u8 = 2;
+    pub const MIN_ONE_HP: u16 = 2;
     /// A test's god mode (`kjk playthrough --god`): damage stops at 1 HP
     /// whatever scripts say (`SetMinOneHP` leaves it: the Endar Spire's
     /// clears the player's Min1HP on arriving at its second deck).
-    pub const IMMORTAL: u8 = 16;
+    pub const IMMORTAL: u16 = 16;
     /// A test's mighty player (`kjk playthrough --mighty`): its blows
     /// count many times over (`damage::MIGHTY_TIMES`), in KOTOR II
     /// each with the greatest chance to hit, so a playtest's fights end
     /// quickly; what the scripts do is unchanged.
-    pub const MIGHTY: u8 = 32;
+    pub const MIGHTY: u16 = 32;
     /// A droid (`races::DROID`): no pain animations by chance; droid powers
     /// work on it and the living's do not.
-    pub const DROID: u8 = 4;
+    pub const DROID: u16 = 4;
     /// Wears a stealth field generator (`inventory::ItemFacts::stealth_unit`):
     /// stealth mode may be turned on (S11).
-    pub const STEALTH_UNIT: u8 = 64;
+    pub const STEALTH_UNIT: u16 = 64;
     /// Played by TSL's rules (`gear::Caps`: its effects' caps three times
     /// K1's).
-    pub const TSL: u8 = 128;
+    pub const TSL: u16 = 128;
     /// `EffectAssuredHit` on it now (`effects::sheet_now`): its attacks a
     /// script asked for land (`script::actions`).
-    pub const ASSURED_HIT: u8 = 8;
+    pub const ASSURED_HIT: u16 = 8;
+    /// The player character (not a companion or NPC): uses the per-level
+    /// Force-die maximum Force points formula (`Sheet::force_points_with_rules`).
+    pub const PLAYER_CHARACTER: u16 = 256;
 }
 
 /// Alignment mastery eligibility and Force/prestige class bits
@@ -883,7 +886,7 @@ pub struct Sheet {
     /// What its items do to each damage type.
     pub guards: Guards,
     /// `flags`.
-    pub flags: u8,
+    pub flags: u16,
     /// Right hand, left hand.
     pub weapons: [Option<Weapon>; 2],
     /// What it carries to use in a fight, four kinds at most
@@ -919,6 +922,10 @@ pub struct Sheet {
     /// Alignment mastery eligibility and Force/prestige class bits
     /// (`mastery`), encoded beside the sheet after the bump.
     pub mastery: u8,
+    /// Counts of class levels with a Force die of 4, 6, 8 and 10 (from
+    /// `classes.2da` `forcedie`), encoded beside the sheet under Phase G's
+    /// bump.
+    pub force_levels: [u8; 4],
     /// The feat attacks its weapons carry (`combat::picks`), encoded beside
     /// the sheet.
     pub picks: crate::combat::picks::Picks,
@@ -953,7 +960,7 @@ impl Sheet {
     /// [`Sheet::pool`] reading a live [`rules::RuleBook`].
     pub fn pool_with_rules(&self, book: &rules::RuleBook) -> u16 {
         let sheet = &book.combat.sheet;
-        if self.max_fp > 0 {
+        if self.max_fp > 0 || self.force_levels.iter().any(|&count| count > 0) {
             self.force_points_with_rules(book)
         } else {
             (sheet.stamina_base + sheet.stamina_per_con * self.modifier(Ability::Constitution))
@@ -1035,34 +1042,106 @@ impl Sheet {
     }
 
     /// Maximum Force points added by Dark Side Consular/Master/Sith Lord
-    /// mastery.
+    /// mastery (counted once in both games).
     pub fn mastery_fp_with_rules(&self, book: &rules::RuleBook) -> i32 {
         if self.mastery_side_with_rules(book) != Some(false) {
             return 0;
         }
-        let classes = mastery::count(self.mastery, mastery::CONSULAR | mastery::MYSTIC_PRESTIGE);
-        book.progression.mastery.consular_dark_fp * i32::from(classes)
+        if self.mastery & (mastery::CONSULAR | mastery::MYSTIC_PRESTIGE) != 0 {
+            book.progression.mastery.consular_dark_fp
+        } else {
+            0
+        }
+    }
+
+    /// Maps a `classes.2da` Force die (`4, 6, 8, 10`) to its slot in
+    /// [`Sheet::force_levels`].
+    pub const fn force_die_slot(die: u8) -> Option<usize> {
+        match die {
+            4 => Some(0),
+            6 => Some(1),
+            8 => Some(2),
+            10 => Some(3),
+            _ => None,
+        }
+    }
+
+    /// Standard KOTOR/TSL `classes.2da` Force die for `class` when the table
+    /// itself is not loaded (e.g. old-save migration).
+    pub const fn standard_force_die(class: u8) -> u8 {
+        match class {
+            3 => 4,
+            4 => 8,
+            5 => 6,
+            11 | 14 => 6,
+            12 | 15 => 10,
+            13 | 16 => 8,
+            _ => 0,
+        }
+    }
+
+    /// Counts Force-die class levels (`[d4, d6, d8, d10]`) from `classes`
+    /// using `table` (`classes.2da`) when populated, or standard class rows
+    /// otherwise.
+    pub fn force_levels_of(
+        classes: &[(u8, u8)],
+        table: Option<&crate::levels::Classes>,
+    ) -> [u8; 4] {
+        let mut counts = [0u8; 4];
+        for &(class, levels) in classes {
+            if levels == 0 {
+                continue;
+            }
+            let die = table
+                .filter(|t| !t.classes.is_empty())
+                .and_then(|t| t.classes.get(usize::from(class)))
+                .map_or_else(|| Self::standard_force_die(class), |c| c.force_die);
+            if let Some(slot) = Self::force_die_slot(die) {
+                counts[slot] = counts[slot].saturating_add(levels);
+            }
+        }
+        counts
     }
 
     /// Its most FP (`GetMaxForcePoints`), worked out as both executables
-    /// do each time it is asked: the sheet's own (`max_fp`: the force dice
-    /// its levels rolled, a template's `ForcePoints`, Force Sensitive's)
-    /// plus the Wisdom modifier a level, and in K1 the Charisma modifier a
-    /// level too (TSL counts Wisdom alone), plus TSL's bonus (`bonus_fp`)
-    /// and Dark Side Consular mastery; never below its level. It counts only
-    /// for a Force user: anyone else's bar is stamina (`pool`).
+    /// do each time it is asked: droids have 0; a player character with Force
+    /// class levels sums each Force level's `max(least_per_level, die + mod)`
+    /// (with no floor at total level) plus Force Sensitive, `bonus_fp`, and
+    /// Dark Side Consular mastery (once); every other creature adds its
+    /// template's `max_fp` plus total level times modifier (Wisdom + Charisma
+    /// in K1, Wisdom alone in TSL) plus `bonus_fp` and mastery, floored at
+    /// total level.
     pub fn force_points(&self) -> u16 {
         self.force_points_with_rules(&rules::DEFAULTS)
     }
 
     /// [`Sheet::force_points`] reading a live [`rules::RuleBook`].
     pub fn force_points_with_rules(&self, book: &rules::RuleBook) -> u16 {
-        if self.max_fp == 0 {
+        if self.flags & flags::DROID != 0 {
+            return 0;
+        }
+        let has_force_levels = self.force_levels.iter().any(|&count| count > 0);
+        if self.max_fp == 0 && !has_force_levels {
             return 0;
         }
         let mut per_level = self.modifier(Ability::Wisdom);
         if self.flags & flags::TSL == 0 {
             per_level += self.modifier(Ability::Charisma);
+        }
+        if self.flags & flags::PLAYER_CHARACTER != 0 && has_force_levels {
+            let least = book.progression.force_points.least_per_level;
+            let dice = [4i32, 6, 8, 10];
+            let mut total: i32 = self
+                .force_levels
+                .iter()
+                .zip(dice)
+                .map(|(&count, die)| i32::from(count) * (die + per_level).max(least))
+                .sum();
+            if self.knows(feats::FORCE_SENSITIVE) {
+                total += i32::from(book.feats.force_sensitive.points);
+            }
+            total += i32::from(self.bonus_fp) + self.mastery_fp_with_rules(book);
+            return total.clamp(0, i32::from(u16::MAX)) as u16;
         }
         let level = i32::from(self.level);
         (i32::from(self.max_fp)
@@ -1250,6 +1329,7 @@ impl Sheet {
             form: 0,
             weapon_master_level: 0,
             mastery: 0,
+            force_levels: [0; 4],
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1327,6 +1407,7 @@ impl Sheet {
             form: 0,
             weapon_master_level: 0,
             mastery: 0,
+            force_levels: [0; 4],
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1416,6 +1497,7 @@ impl Sheet {
             form: 0,
             weapon_master_level: 0,
             mastery: 0,
+            force_levels: [0; 4],
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1449,7 +1531,7 @@ impl Sheet {
             out.i8(immunity);
         }
         out.bytes(&self.guards.resist);
-        out.u8(self.flags);
+        out.u8(self.flags as u8);
         for weapon in &self.weapons {
             write_fixed(out, weapon.as_ref(), &Weapon::UNARMED, encode_weapon);
         }
@@ -1494,7 +1576,7 @@ impl Sheet {
             *immunity = input.i8()?;
         }
         guards.resist = input.array()?;
-        let flags = input.u8()?;
+        let flags = u16::from(input.u8()?);
         let mut weapons = [None; 2];
         for weapon in &mut weapons {
             *weapon = read_fixed(input, &Weapon::UNARMED, decode_weapon, "weapon flag")?;
@@ -1541,6 +1623,7 @@ impl Sheet {
             form,
             weapon_master_level: 0,
             mastery: 0,
+            force_levels: [0; 4],
             picks: Default::default(),
             bar: Default::default(),
         })

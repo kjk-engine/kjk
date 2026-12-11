@@ -84,6 +84,43 @@ fn default_vpatch_store() -> store::Store {
         .unwrap_or_else(|_| store::Store::at(std::env::temp_dir().join("kjk-vpatch-store")))
 }
 
+/// Whether a non-switchable mod of `loaded` forces `[presentation].anim_driver
+/// = "odyssey_native"` regardless of the active locomotion mode. Switchable
+/// combat modes (e.g. Classic KOTOR RTwP) follow the live `LocomotionMode`
+/// instead so `F7` seamlessly cross-fades between `OdysseyNative` and
+/// `JaHybrid` when Jedi Academy assets are installed.
+pub fn presentation_odyssey_driver(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
+    loaded.is_some_and(|loaded| {
+        loaded.solved_mods.iter().any(|solved| {
+            let switchable = solved.manifest.sim.as_ref().is_some_and(|s| s.switchable);
+            !switchable
+                && solved.manifest.presentation.as_ref().map(|p| p.anim_driver)
+                    == Some(record::AnimDriver::OdysseyNative)
+        })
+    })
+}
+
+/// Whether `loaded` requests Odyssey-native animation (either via
+/// `[presentation].anim_driver = "odyssey_native"` or `[sim].locomotion_mode =
+/// "ground_nav"`). Such a profile boots without Jedi Academy installed
+/// (`play::load_for`, `session::odyssey_anim::JaAssets`).
+pub fn odyssey_native_profile(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
+    loaded.is_some_and(|loaded| {
+        loaded.solved_mods.iter().any(|solved| {
+            solved.manifest.presentation.as_ref().map(|p| p.anim_driver)
+                == Some(record::AnimDriver::OdysseyNative)
+                || solved.manifest.sim.as_ref().map(|s| s.locomotion_mode)
+                    == Some(record::LocomotionMode::GroundNav)
+        })
+    })
+}
+
+/// Whether Jedi Academy assets are required for `loaded`: `false` when the
+/// profile operates in Odyssey-native mode ([`odyssey_native_profile`]).
+pub fn ja_required_for_profile(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
+    !odyssey_native_profile(loaded)
+}
+
 /// `game`'s install, opened once a process (a caller asking while another
 /// thread opens it waits for that one; one that failed is tried again).
 /// A game not found says why its folder was refused, when one was.
@@ -284,6 +321,7 @@ fn opened(
             let has_styles = !styles.is_empty();
             let has_wasm = !wasm_mods.is_empty();
             let has_sim_mods = !sim_mod_order.is_empty();
+            let settings_digest = crate::mod_hooks::settings_digest(&refined.mod_settings);
 
             let sim_profile_digest = if sim_overlay_digest.is_some()
                 || rec_sim_digest.is_some()
@@ -293,6 +331,7 @@ fn opened(
                 || has_styles
                 || has_wasm
                 || has_sim_mods
+                || settings_digest.is_some()
             {
                 let mut hasher = blake3::Hasher::new();
                 hasher.update(b"kjk-profile-sim-v2\n");
@@ -331,6 +370,10 @@ fn opened(
                 if has_components {
                     hasher.update(b"components\n");
                     hasher.update(&crate::mod_hooks::components_digest(&refined.components));
+                }
+                if let Some(settings) = settings_digest {
+                    hasher.update(b"settings\n");
+                    hasher.update(&settings);
                 }
                 Some(*hasher.finalize().as_bytes())
             } else {
@@ -999,6 +1042,10 @@ impl Install {
                     hasher.update(b"components\n");
                     hasher.update(&crate::mod_hooks::components_digest(&loaded.components));
                 }
+                if let Some(settings) = crate::mod_hooks::settings_digest(&loaded.mod_settings) {
+                    hasher.update(b"settings\n");
+                    hasher.update(&settings);
+                }
             }
             if has_powers {
                 hasher.update(b"powers\n");
@@ -1050,7 +1097,8 @@ impl Install {
                     &loaded.components,
                     &loaded.mirrors,
                 )?
-                .with_state_metadata(loaded.kv_specs.clone(), loaded.mod_records.clone());
+                .with_state_metadata(loaded.kv_specs.clone(), loaded.mod_records.clone())
+                .with_mod_settings(loaded.mod_settings.clone());
                 Some(Arc::new(mods) as Arc<dyn sim::hooks::ModHooks>)
             }
             _ => None,

@@ -32,7 +32,7 @@ pub enum Fair {
 #[derive(Debug, Clone, Copy)]
 pub struct Target {
     pub who: Combatant,
-    pub flags: u8,
+    pub flags: u16,
     pub talks: bool,
 }
 

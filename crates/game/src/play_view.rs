@@ -155,6 +155,13 @@ pub struct PlayViewSetup {
     pub audit_log: Option<std::path::PathBuf>,
     /// The game's base items' wields (`stance::Wields`).
     pub wields: crate::stance::Wields,
+    /// Whether a mod of the profile sets `[presentation].anim_driver =
+    /// "odyssey_native"` (`installs::presentation_odyssey_driver`).
+    pub odyssey_driver: bool,
+    /// Whether Jedi Academy's files loaded
+    /// (`session::odyssey_anim::JaAssets::ja_available`). Without them the
+    /// cast stays in `OdysseyNative` for the whole session.
+    pub ja_available: bool,
 }
 
 /// Its systems; a session comes in with `install`.
@@ -620,7 +627,7 @@ fn wielders(view: Res<View>, mut wielders: ResMut<crate::blade_fx::Wielders>) {
 
 #[derive(Resource)]
 pub(crate) struct View {
-    cast: Cast,
+    pub(crate) cast: Cast,
     level: sim::Level,
     camera_mode: CameraMode,
     /// Recent snapshots, oldest first, and the last one followed.
@@ -1042,17 +1049,20 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
         } else {
             CameraMode::Third
         });
+        let mut cast = Cast::new(
+            setup.rig,
+            cast::Bodies {
+                at: setup.bodies,
+                seats: setup.seats,
+                dressed: BTreeMap::new(),
+            },
+            setup.body_rigs,
+            setup.wields,
+        );
+        cast.set_force_odyssey_driver(setup.odyssey_driver);
+        cast.set_ja_available(setup.ja_available);
         app.insert_resource(View {
-            cast: Cast::new(
-                setup.rig,
-                cast::Bodies {
-                    at: setup.bodies,
-                    seats: setup.seats,
-                    dressed: BTreeMap::new(),
-                },
-                setup.body_rigs,
-                setup.wields,
-            ),
+            cast,
             level: setup.level,
             camera_mode,
             history: Vec::new(),
@@ -1689,9 +1699,17 @@ impl View {
     /// doors by the camera's box. Nothing happens with no one to watch.
     fn third_person(&mut self, ms: f64, frame_ms: f32) {
         let own = self.own.at(self.me);
-        let Some(at) = self.subject(ms, own.as_ref()) else {
+        let Some(mut at) = self.subject(ms, own.as_ref()) else {
             return;
         };
+        // Under `ground_nav` a player's body turns apart from the player's
+        // camera heading (`sim::ground_nav::turn_body_toward`). The camera
+        // follows the heading, so a Force Leap, a mod's nav move or a turn
+        // to face a target does not swing it. For every other body the
+        // heading and the body's facing are the same.
+        if self.ground_nav() && self.own_remote().is_none() {
+            at.view = sim::motion::view_of(at.state.command_angles, at.state.view_offset);
+        }
         self.pay_owed(at.view, frame_ms);
         let walls = (&self.level, self.doors.as_deref());
         let trace = |from, to| stop_short(walls, from, to);
@@ -1908,6 +1926,16 @@ impl View {
             frame_ms,
             &trace,
         );
+    }
+
+    /// Whether the newest snapshot moves characters by `ground_nav`
+    /// (`sim::ActiveSimModes::ground_nav`).
+    fn ground_nav(&self) -> bool {
+        let Some(newest) = self.history.last() else {
+            return false;
+        };
+        let specs = self.level.mods().map_or(&[][..], |mods| mods.sim_modes());
+        sim::ActiveSimModes::new(newest.active_sim_modes.clone(), specs).ground_nav()
     }
 
     /// The seat's remote droid: from its own predictions while they come
@@ -2212,19 +2240,24 @@ fn view_keys(
     mut settings: Option<ResMut<crate::settings::Settings>>,
     mut view: ResMut<View>,
     lock: Option<Res<crate::lock_on::LockOn>>,
+    modes: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
 ) {
     if let Some(tune) = tune.as_deref().filter(|_| view.tuned) {
         view.tune = *tune;
     }
+    let kotor_rig = modes
+        .as_deref()
+        .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_RIG));
     let zoom = orbit.map_or(0.0, |mut orbit| {
         orbit.free = view.following;
         // The character stands while the camera turns around it only with
         // its weapons put away, the player's options standing and Always
         // Face Forward off: the melee and guns cameras always face forward.
-        // Locked on, the character always faces forward too, whatever Always
-        // Face Forward says (`lock_on`).
+        // Locked on, or under a Classic KOTOR camera rig, the character never
+        // enters JA free-orbit stand/run mode.
         let face_forward = view.tune.face_forward || crate::lock_on::on(lock.as_deref());
-        orbit.may_stand = view.following && view.tuned && view.holstered && !face_forward;
+        orbit.may_stand =
+            !kotor_rig && view.following && view.tuned && view.holstered && !face_forward;
         settle_orbit(&mut orbit, view.free_orbit);
         view.orbit = [orbit.yaw, orbit.pitch];
         view.locked = crate::lock_on::on(lock.as_deref());
@@ -2379,7 +2412,16 @@ fn draw(
         (mut sim_blades, mut audit),
         (mut aim, mut camera_aim, mut near, mut taken),
         watching,
-        (mut taken_shot, photo, look_turn, stim, mod_cam_cmd, mut mod_cam_active),
+        (
+            mut taken_shot,
+            photo,
+            look_turn,
+            stim,
+            mod_cam_cmd,
+            mut mod_cam_active,
+            mod_rig,
+            mut host_rig,
+        ),
     ): (
         ResMut<LiveBlades>,
         (Option<ResMut<SimBlades>>, Option<ResMut<AuditLog>>),
@@ -2397,6 +2439,8 @@ fn draw(
             Option<Res<crate::stim_fx::StimFx>>,
             Option<Res<crate::view_mods::ModCameraCommand>>,
             Option<ResMut<crate::view_mods::ModCameraActive>>,
+            Option<Res<crate::view_mods::ModRigCamera>>,
+            Option<ResMut<crate::combat_modes::HostCameraRig>>,
         ),
     ),
     mut cameras: Query<(Entity, &mut Projection), SceneCamera>,
@@ -3006,11 +3050,24 @@ fn draw(
         )
         .map(|x| x * UNIT)
     };
+    // While a combat mode is on, the camera rig places the camera: a view
+    // mod's rig shot, else the game's own rig (`combat_modes::HostCameraRig`).
+    // It stands at most 12 metres from the character's eyes.
+    let eye_m = [
+        at.origin[0] * UNIT,
+        at.origin[1] * UNIT,
+        (at.origin[2] + at.state.eye_height) * UNIT,
+    ];
+    let head_height_m = (eye_m[2] - soles.z).clamp(0.8, 2.2);
+    let host_shot = host_rig
+        .as_deref_mut()
+        .and_then(|rig| rig.shot(soles.to_array(), head_height_m, at.view[1], fov, wall_trace));
+    let rig_shot = mod_rig.as_deref().and_then(|rig| rig.0).or(host_shot);
     let (shot, aimed, mod_active) = place_camera(
         view,
         (photo, talk, first, watching),
         (camera_soles, fov, shaken),
-        (mod_pose, time.elapsed_secs()),
+        (mod_pose, time.elapsed_secs(), rig_shot, eye_m),
         wall_trace,
         &mut transforms,
         &mut cameras,
@@ -5428,7 +5485,12 @@ fn place_camera(
     view: &View,
     (photo, talk, first, watching): (Option<TalkShot>, Option<TalkShot>, Option<EyeShot>, bool),
     (soles, fov, shaken): (Vec3, f32, [f32; 2]),
-    (mod_pose, clock_secs): (Option<crate::view_mods::ModCameraPose>, f32),
+    (mod_pose, clock_secs, rig_shot, eye_m): (
+        Option<crate::view_mods::ModCameraPose>,
+        f32,
+        Option<session::mod_hooks::CameraShot>,
+        [f32; 3],
+    ),
     wall_trace: impl FnOnce([f32; 3], [f32; 3]) -> [f32; 3],
     transforms: &mut Query<&mut Transform>,
     cameras: &mut Query<(Entity, &mut Projection), SceneCamera>,
@@ -5450,14 +5512,28 @@ fn place_camera(
         (photo, talk, first),
         (soles, fov),
     );
-    let (shot, aim, mod_active) = crate::view_mods::apply_mod_camera(
-        base_shot,
-        base_aim,
-        mod_pose,
-        (photo.is_some(), talk.is_some(), view.fixed, watching),
-        clock_secs,
-        wall_trace,
-    );
+    // Photo mode, a conversation, a script's camera and watching another
+    // player keep their own shot. So does the first-person view, which
+    // hides the own body. A pause does not stop the rig.
+    let rig_blocked =
+        photo.is_some() || talk.is_some() || view.fixed || watching || first.is_some();
+    let (shot, aim, mod_active) = match rig_shot {
+        Some(rig) if !rig_blocked => session::view_rig::apply_rig_camera(
+            (base_shot, base_aim),
+            rig,
+            eye_m,
+            false,
+            wall_trace,
+        ),
+        _ => crate::view_mods::apply_mod_camera(
+            base_shot,
+            base_aim,
+            mod_pose,
+            (photo.is_some(), talk.is_some(), view.fixed, watching),
+            clock_secs,
+            wall_trace,
+        ),
+    };
     let (location, angles, fov) = shot;
     // A screen shake turns the camera, not where it aims, and not the
     // photo camera.

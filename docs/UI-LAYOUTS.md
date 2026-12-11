@@ -316,12 +316,49 @@ how it reads. A new field is an entry there, a field of
   with `!` to invert), and `bind_color` tints the control with an RGB
   colour value from the bus. Mod IDs are compared lowercased and may contain
   dots (`.`), underscores (`_`), and hyphens (`-`).
+- `bind_strref` binds the control's words to a string of the game's own
+  `dialog.tlk`. The key's value is the string's number, such as `48208` for
+  K1's "COMBAT MODE engaged" message. The player's install supplies the
+  words, so a mod can show the game's text without copying it. A value that
+  is not a whole number above 0 leaves the control's words as they are. When
+  a control has both bindings, `bind_strref` wins while its value names a
+  string.
 - `on_press = "<sim_mod_id>:<input_id>"` binds a button to a declared
   `action` input of a simulation mod (`[inputs.<input_id>]` in that mod's
   `mod.toml`). Pressing the button on a stack screen or clicking it on a
   HUD layout with the free cursor resolves that mod's assigned index,
   action tag, and pause rule and sends `Action::Mod` with an empty
   payload. Undeclared inputs are ignored with a warning.
+- `bind_icon` and `bind_pos` bind a control to icon and screen-position keys
+  on the runtime UI data bus (`mod:<mod_id>:<key>`). `bind_icon` sets the
+  control's icon texture from an `Icon` value, and `bind_pos` moves and
+  shows or hides the control from a `Vec2` value (`x`, `y`, `visible`).
+- `bind_size` sets a control's width and height, in the layout's pixels,
+  from a bus key. A `Float` or `Int` value sets both to the same number. A
+  `Vec2` value sets the width to `x` and the height to `y`. The control
+  keeps its middle where it was, so a control with both `bind_size` and
+  `bind_pos` stays centred on its position. A value that is not a positive
+  number leaves the control's size as the layout gives it. The Classic
+  mode's reticles use it to shrink with distance, as KOTOR's do.
+- `bind_edge` keeps a `bind_pos` control inside the HUD's arrow area
+  (`LBL_ARROW_MARGIN`), as KOTOR 1 keeps its target reticle. Its value is
+  a bus key whose `Icon` value is an arrow texture that points left. While
+  the position is at least 32 layout pixels inside every side of the area,
+  the control is centred on it as usual. Otherwise the HUD draws the arrow,
+  32 pixels square, at the area's nearest side, turned to point outwards.
+  When the key has no texture, the control hides there instead.
+- `bind_behind` names a bus key whose truth says that the `bind_pos`
+  position is the mirror image of a point behind the camera. A control
+  with `bind_edge` then always shows its arrow at the area's left or right
+  side, as KOTOR 1 does for a target behind the player.
+- `unhide = true` restores a native HUD control that the stock HUD hides
+  when a mod layer overrides it. `when_mode_active = true` restricts a
+  control or override to render and receive clicks only while the owning
+  mod's switchable sim mode is active in `Snapshot::active_sim_modes`.
+- `on_right_click`, `on_wheel_up`, and `on_wheel_down` bind right-clicks and
+  scroll-wheel ticks over the control to declared mod input IDs
+  (`<mod_id>:<input_id>`), delivering them to the view mod's UI event queue
+  and declared action path.
 - These fields of KOTOR's `.gui` cannot be set by a layout file yet. A
   copied part keeps them as KOTOR has them. They are the frames and the
   font of a list box's row (`PROTOITEM`), apart from its height. They

@@ -33,6 +33,14 @@ pub enum Command {
     /// module is loading and the scene is up; `wait loading`: one is;
     /// `wait arrived`: the world has reached an `anim` time).
     Until(String),
+    /// Waits until a JSON pointer inside `DumpFacts` satisfies `op value`
+    /// (`await /rtwp/round/in_combat == true 10s`), up to `limit` (default 30 s).
+    Await {
+        pointer: String,
+        op: golden::expect::Op,
+        value: serde_json::Value,
+        limit: Duration,
+    },
     /// Installs a module, arriving at a door or waypoint (or its entry),
     /// and finishes when the world is up in it (`module`), or as soon as
     /// the game takes the request (`travel`: what follows sees the loading
@@ -148,6 +156,17 @@ impl fmt::Display for Command {
             Command::Tick(Some(tick)) => write!(f, "tick {tick}"),
             Command::Tick(None) => f.write_str("tick run"),
             Command::Until(state) => write!(f, "wait {state}"),
+            Command::Await {
+                pointer,
+                op,
+                value,
+                limit,
+            } => write!(
+                f,
+                "await {pointer} {} {value} {}ms",
+                op.symbol(),
+                limit.as_millis()
+            ),
             Command::Module {
                 module,
                 arrival,
@@ -245,6 +264,7 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
                 return Err(error(&format!("{verb} takes a module and an arrival tag")));
             }
             ("wait", _) => return Err(error("wait takes one argument")),
+            ("await", rest) => parse_await(rest).map_err(|reason| error(&reason))?,
             ("screenshot", []) => {
                 screenshots += 1;
                 Command::Screenshot(format!("screenshot-{screenshots}"))
@@ -446,6 +466,35 @@ fn wait_for(amount: &str) -> Option<WaitFor> {
     }
     let seconds = number("ms").map(|ms| ms / 1000.0).or_else(|| number("s"))?;
     (seconds.is_finite() && seconds >= 0.0).then(|| WaitFor::Time(Duration::from_secs_f64(seconds)))
+}
+
+fn parse_await(args: &[&str]) -> Result<Command, String> {
+    if args.len() < 3 {
+        return Err("await takes POINTER OP VALUE [LIMIT]".to_string());
+    }
+    let pointer = args[0];
+    if !pointer.starts_with('/') {
+        return Err("await pointer must start with `/` (RFC 6901 JSON pointer)".to_string());
+    }
+    let op = golden::expect::Op::parse(args[1])
+        .ok_or_else(|| format!("unknown await operator `{}`", args[1]))?;
+    let mut rest = &args[2..];
+    let mut limit = Duration::from_secs(30);
+    if rest.len() >= 2
+        && let Some(WaitFor::Time(dur)) = rest.last().and_then(|last| wait_for(last))
+    {
+        limit = dur;
+        rest = &rest[..rest.len() - 1];
+    }
+    let raw_value = rest.join(" ");
+    let value: serde_json::Value =
+        serde_json::from_str(&raw_value).unwrap_or(serde_json::Value::String(raw_value));
+    Ok(Command::Await {
+        pointer: pointer.to_string(),
+        op,
+        value,
+        limit,
+    })
 }
 
 fn file_stem(name: &str) -> Option<String> {

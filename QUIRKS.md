@@ -2559,23 +2559,12 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 
 ### Q-0742 — A party member's alignment changes power costs in KOTOR 1
 
-- Reference:  K1 (`forceadjust.2da`, which K1 ships as TSL does)
-- Behaviour:  kjk read `forceadjust.2da` only in TSL. In K1 every power
-  cost the amount in its description, whatever the character's alignment.
-  Whether K1's own executable adjusts costs by the table is not mapped.
-- Expected:   a light side Jedi would pay more for a dark side power and
-  less for a light side power, and the reverse for a dark side Jedi, as in
-  TSL.
-- Status:     changed (the Force rebalance design of 2026-11-29, waiting for
-  the owner's approval). K1 now loads the table and each power's side from
-  `spells.2da`. A party member pays from 75% to 175% of the listed cost by
-  alignment. Each point of Charisma modifier lowers a cost above the listed
-  one by 5 percentage points, never below the listed cost. Characters
-  outside the party pay the listed cost. K1 has no room Force ratings.
-- Ours:       `fill` and `force_rules` in `session::sheets`,
-  `ForceRules::cost` in `sim::module`
-- Evidence:   `kjk sim probes --only "k1 force costs"` on a machine with
-  the K1 install.
+- Reference:  K1 (`forceadjust.2da`, `CSWSpell::GetAdjustedForcePoints`, `CSWSCreatureStats::UnReadySpell`, `GetSpellUsesLeft`)
+- Behaviour:  In K1, `CSWSpell::GetAdjustedForcePoints` multiplies `spells.2da`'s `forcepoints` by `forceadjust.2da` (row = alignment / 10, `goodcost` / `evilcost`, `1.0` for universal) and truncates, with no Charisma discount, no minimum-1 floor, no room Force rating, and no Force forms. `UnReadySpell` and `GetSpellUsesLeft` apply the table to party members only.
+- Expected:   K1 party members pay the truncated `forceadjust.2da` product without TSL's Charisma discount or minimum-1 floor; non-party casters pay the listed cost.
+- Status:     matched (Phase G, F4). K1 loads `forceadjust.2da` and applies it to party members only, truncates, and uses `world.force_costs.charisma_ease_k1` and `world.force_costs.least_k1` without TSL's Charisma ease, room rating, or Form multipliers.
+- Ours:       `fill` and `force_rules` in `session::sheets`, `ForceRules::cost_with_rules` in `sim::module`
+- Evidence:   `crates/approved_tests/tests/phase5_9g_force_rules.rs` (K1 and TSL alignment-cost rows).
 
 ### Q-0743 — A Jedi's lightsaber specials are charged as if the pool were at most 40 points
 
@@ -3009,3 +2998,60 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   sound-replacer mods ignored because `chitin.key`/`sounds.bif` shadowed
   `streamsounds/`). Verified by `kjk sim probes --only "vfs"` and
   `kjk sim probes --only "sound"`.
+
+### Q-0770 — the rooms of a new camera view show one frame late after a cut
+
+- Reference:  K1 (the executable picks the rooms to draw from where the
+  camera stood when the frame began).
+- Behaviour:  When a conversation or a cutscene cuts the camera to a new
+  view, the first frame of the new view is drawn with the rooms of the old
+  view. The rooms around the new view are missing on that frame, and the
+  clear colour shows where they belong. kjk did the same. Its room culling
+  ran before the conversation placed the camera for the frame. On the
+  Endar Spire's bridge (m01aa), the first frame of Carth's line before the
+  security camera's shot showed him against a black background.
+- Expected:   the rooms of the new view drawn on the frame of the cut.
+- Status:     fixed (divergence, approved by the owner 2026-12-10). After
+  the camera is placed for the frame, kjk checks whether it moved more
+  than 1 metre or turned more than 0.18 radians since the rooms were last
+  picked. When it did, kjk picks the rooms again from the new place before
+  the frame is drawn. The occlusion queries hide no room on the frame of a
+  cut, so every room the VIS and the fog pick is drawn on that frame. A
+  smaller move is picked up by the next frame's culling, as before. The
+  lights the materials read and the grass still follow the camera one
+  frame later.
+- Ours:       `game::scene::cull_rooms_at_cut`, `game::scene::cull_rooms`,
+  `game::room_queries::is_cut`
+- Evidence:   `PARITY-FIXES.md` R4. The approved test `camera_cut_rooms` in
+  `crates/approved_tests/tests/phase5_8_parity_render.rs` runs the cut pass
+  in a headless app. A camera moved 20 metres in the frame's late update
+  shows the new view's rooms on that same frame, and a move of 0.8 metres
+  leaves the rooms to the next frame.
+
+### Q-0771 — a pause held back by a door action does not block later pauses
+
+- Reference:  K1 (the client's automatic pause after a door action).
+- Behaviour:  When the player uses, locks or bashes a door, K1 holds back
+  the next automatic pause that comes within 5 seconds. The held pause
+  waits 1 second. It then fires only if the player's character is not in
+  combat. When the character is in combat at that moment, K1 keeps the
+  held pause stored and never clears it. While a pause is stored, K1 skips
+  its Enemy Sighted and Mine Sighted checks. So in K1 neither pause fires
+  again until the player leaves the area.
+- Expected:   the 5-second delay and the 1-second wait as in K1, without
+  the stored pause that blocks every later Enemy Sighted and Mine Sighted
+  pause.
+- Status:     divergence, approved by the owner 2026-12-10. In the Classic
+  mode, a door that a player opens, unlocks or bashes holds back the next
+  Enemy Sighted or Mine Sighted pause within 5 seconds. The held pause
+  fires 1 second later if no character that a player controls is in
+  combat. Otherwise kjk drops it, and the next enemy or mine pauses the
+  game as usual. The numbers are `door_delay_ms` and `door_recheck_ms` in
+  the Classic mod's `rules/rtwp.toml`.
+- Ours:       `mods/kotor-classic-rtwp/wasm/src/sighted.rs`,
+  `sim::world::sim_v7::door_used` (`combat_ctx_flags::DOOR_USED`)
+- Evidence:   `PARITY-FIXES.md` R15, "Door actions delay the pause" and
+  "Other differences". The approved test `enemy_sighted_table` in
+  `crates/approved_tests/tests/phase5_8_parity_combat.rs` checks that a
+  held pause fires after 1 second out of combat, that it is dropped in
+  combat, and that the next enemy then pauses the game.

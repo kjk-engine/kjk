@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use bevy_ecs::prelude::Resource;
 use sim_core::SimId;
 use sim_core::hooks::{
-    CompRowRef, CompWrite, ComponentDescriptor, ComponentRowMut, ComponentSize, ComponentSync,
-    MAX_FIXED_COMPONENT_BYTES, MAX_VAR_COMPONENT_BYTES,
+    CompRowRef, CompWrite, ComponentDescriptor, ComponentLifetime, ComponentRowMut, ComponentSize,
+    ComponentSync, MAX_FIXED_COMPONENT_BYTES, MAX_VAR_COMPONENT_BYTES,
 };
 
 use crate::wire::{DecodeError, Reader, Writer};
@@ -1051,6 +1051,8 @@ impl Clone for SectionCache {
 #[derive(Resource, Default, Clone, Debug)]
 pub struct ModComponentTables {
     descriptors: Vec<ComponentDescriptor>,
+    /// Lifetime of each table (aligned 1:1 with `descriptors`; default `Entity`).
+    lifetimes: Vec<ComponentLifetime>,
     /// One sorted `(SimId, Vec<u8>)` table per descriptor.
     tables: Vec<Vec<(SimId, Vec<u8>)>>,
     /// Per-table generation counter incremented only when row bytes actually change.
@@ -1064,6 +1066,7 @@ impl ModComponentTables {
         let len = descriptors.len();
         Self {
             descriptors,
+            lifetimes: vec![ComponentLifetime::Entity; len],
             tables: vec![Vec::new(); len],
             generations: vec![0; len],
             cache: SectionCache(Mutex::new(vec![None; len])),
@@ -1072,6 +1075,46 @@ impl ModComponentTables {
 
     pub fn descriptors(&self) -> &[ComponentDescriptor] {
         &self.descriptors
+    }
+
+    /// Updates the per-table lifetimes from `(mod_index, local_index) -> lifetime`.
+    pub fn set_lifetimes(&mut self, map: &BTreeMap<(u32, u16), ComponentLifetime>) {
+        self.lifetimes = self
+            .descriptors
+            .iter()
+            .map(|d| {
+                map.get(&(d.mod_index, d.local_index))
+                    .copied()
+                    .unwrap_or(ComponentLifetime::Entity)
+            })
+            .collect();
+    }
+
+    /// Lifetime of `table_idx` (`Entity` if out of bounds).
+    pub fn lifetime(&self, table_idx: usize) -> ComponentLifetime {
+        self.lifetimes
+            .get(table_idx)
+            .copied()
+            .unwrap_or(ComponentLifetime::Entity)
+    }
+
+    /// Lifetime of `(mod_id, component_id)`, defaulting to `Entity`.
+    pub fn lifetime_by_key(&self, mod_id: &str, component_id: &str) -> ComponentLifetime {
+        self.descriptors
+            .iter()
+            .position(|d| d.mod_id == mod_id && d.component_id == component_id)
+            .map_or(ComponentLifetime::Entity, |idx| self.lifetime(idx))
+    }
+
+    /// Drops every row of every component declared with `lifetime = "area"`
+    /// (area change and `SimWorld::after_save_load`, Phase F).
+    pub fn drop_area_rows(&mut self) {
+        for idx in 0..self.tables.len() {
+            if self.lifetime(idx) == ComponentLifetime::Area && !self.tables[idx].is_empty() {
+                self.tables[idx].clear();
+                self.bump_gen(idx);
+            }
+        }
     }
 
     /// Monotonic generation counter for `table_idx` (increments only on actual mutations).
@@ -1139,6 +1182,7 @@ impl ModComponentTables {
             }
         }
         self.descriptors = descriptors;
+        self.lifetimes = vec![ComponentLifetime::Entity; len];
         self.tables = new_tables;
         self.generations = new_gens;
         *self.cache.0.lock().unwrap_or_else(PoisonError::into_inner) = vec![None; len];
@@ -1230,9 +1274,13 @@ impl ModComponentTables {
         }
     }
 
-    /// Removes every component row belonging to `entity`.
+    /// Removes every component row belonging to `entity` (except `game`-lifetime
+    /// components, which outlive individual entities).
     pub fn remove_entity(&mut self, entity: SimId) {
         for idx in 0..self.tables.len() {
+            if self.lifetime(idx) == ComponentLifetime::Game {
+                continue;
+            }
             if let Ok(pos) = self.tables[idx].binary_search_by_key(&entity, |(id, _)| *id) {
                 self.tables[idx].remove(pos);
                 self.bump_gen(idx);
@@ -1240,9 +1288,25 @@ impl ModComponentTables {
         }
     }
 
-    /// Keeps only rows whose entity satisfies `keep`.
+    /// Removes every component row across all entities owned by `mod_index`
+    /// (`modes::transition`, step 11).
+    pub fn clear_mod(&mut self, mod_index: u32) {
+        for idx in 0..self.descriptors.len() {
+            if self.descriptors[idx].mod_index == mod_index && !self.tables[idx].is_empty() {
+                self.tables[idx].clear();
+                self.bump_gen(idx);
+            }
+        }
+    }
+
+    /// Keeps only rows whose entity satisfies `keep` (leaving `game`-lifetime
+    /// tables untouched so game-wide rows survive even when attached to an entity
+    /// outside the current area).
     pub fn retain_entities(&mut self, keep: impl Fn(SimId) -> bool) {
         for idx in 0..self.tables.len() {
+            if self.lifetime(idx) == ComponentLifetime::Game {
+                continue;
+            }
             let before = self.tables[idx].len();
             self.tables[idx].retain(|(id, _)| keep(*id));
             if self.tables[idx].len() != before {

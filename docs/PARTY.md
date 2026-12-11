@@ -21,9 +21,11 @@
 ## The break
 - `Action::Break` (any seat) freezes the world for everyone, in combat
   too, as KOTOR's own pause does. One sent while a break holds is dropped.
-  Its caller or seat 0 ends it (`Action::Resume`; anyone else:
-  `Notice::NotYourBreak`). Solo too. `party::breaks` runs first; while a
-  break holds a step moves its tick and nothing else (`party::running`).
+  Any seat's `Action::Resume` ends the break (`party::take_calls`). Solo
+  too. `party::breaks` runs first; while a break holds a step moves its
+  tick and nothing else (`party::running`).
+- `party::take_calls` decides breaks and resumes. The host's game asks it
+  too, to know which tick ends the break (`solo::Break`).
 - The host steps no ticks while one holds, as for a movie (`Waited`,
   `Frozen`: sounds pause, beds go on). A waiting resume steps once, the
   other actions held back for the step that ends the break. The network
@@ -61,6 +63,11 @@
   another's break). Players see the break named "Pause". The banner, KOTOR's combat message over
   everything: "Paused by player N", or "player N wants to go to M. Ready:
   …; waiting for …".
+- Under the ready vote, Z and every player's Resume button mark that
+  player ready to resume, or not ready again. Y marks a player ready who
+  is not ready yet. At the host, once the host is ready, Y forces the
+  resume. The banner reads "Paused by player N. Ready to resume: …. Waiting
+  for …."
 - Console: `ui break|resume|ready|force`, `wait paused|ready_check`, the
   dump's `calls`, log lines `calls: …` (the duo report lists them).
   `kjk sim probes --only party` (20); `kjk net session --only hold`.

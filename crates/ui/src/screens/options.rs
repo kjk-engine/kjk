@@ -1183,7 +1183,14 @@ const PAGES: [Spec; 17] = [
         roles: &[
             // The mouse's Invert look is on the Mouse Settings page.
             ("CB_INVERTCAM", Hidden),
-            ("CB_LEVELUP", Greyed),
+            // KOTOR's level-up box, unused: the Combat Mode page.
+            (
+                "CB_LEVELUP",
+                OpenAs(
+                    crate::screens::combat_options::NAME,
+                    strings::COMBAT_OPTIONS,
+                ),
+            ),
             ("CB_AUTOSAVE", Toggle("game.autosave")),
             // KOTOR 2's reverse box, unused: the sabers' page.
             ("CB_REVERSE", OpenAs("options_sabers", strings::SABERS)),
@@ -1209,7 +1216,7 @@ const PAGES: [Spec; 17] = [
         help: &[
             ("CB_AUTOSAVE", Ours(strings::AUTOSAVE_HELP)),
             ("CB_DISABLEMOVE", Ours(strings::COLLISION_HELP)),
-            ("CB_LEVELUP", Told(42266)),
+            ("CB_LEVELUP", Ours(strings::COMBAT_OPTIONS_HELP)),
             ("CB_REVERSE", Ours(strings::SABERS_HELP)),
             ("BTN_DIFFICULTY", Ours(strings::CONTROLLER_HELP)),
             ("CB_REVERSE_INGAME", Ours(strings::CAMERA_HELP)),

@@ -92,6 +92,7 @@ impl Plugin for LootPlugin {
                 (
                     show.before(crate::ui_view::Stepped),
                     send.after(crate::ui_view::Stepped),
+                    park_pointer.after(crate::ui_view::Stepped),
                 ),
             );
     }
@@ -137,6 +138,10 @@ pub(crate) fn action(game: GameAction) -> Option<Action> {
         GameAction::Equip { who, item, slot } => Action::EquipOn { who, item, slot },
         GameAction::Unequip { who, slot } => Action::UnequipFrom { who, slot },
         GameAction::SwitchWeapons { who } => Action::SwitchWeaponsOn { who },
+        GameAction::AiStyle { who, style } => Action::AiStyle {
+            who: sim::SimId(who),
+            style,
+        },
         GameAction::UseItem { who, item } => Action::UseItem {
             who,
             item,
@@ -201,30 +206,25 @@ pub(crate) fn action(game: GameAction) -> Option<Action> {
 }
 
 /// Resolves a UI `on_press = "<sim_mod_id>:<input_id>"` intent against the
-/// active profile's declared sim mod inputs (Phase 3.3a).
-pub fn resolve_mod_input_action(
+/// active profile's declared sim mod inputs (Phase 3.3a). The actions to
+/// send follow the input's pause policy while the party is `paused`
+/// (`session::mod_hooks::mod_input_actions`).
+pub fn resolve_mod_input_actions(
     mod_inputs: &session::mod_hooks::ModInputs,
     mod_id: &str,
     input_id: &str,
     paused: bool,
-) -> Option<Action> {
-    let Some((mod_index, tag, during_pause)) = mod_inputs.resolve_action(mod_id, input_id) else {
+) -> Vec<Action> {
+    let Some(resolved) = mod_inputs.resolve_action(mod_id, input_id) else {
         warn!(
             target: "mods",
             mod_id,
             input_id,
             "ignoring undeclared UI on_press mod input"
         );
-        return None;
+        return Vec::new();
     };
-    if paused && !during_pause {
-        return None;
-    }
-    Some(Action::Mod {
-        mod_index,
-        tag,
-        payload: Vec::new(),
-    })
+    session::mod_hooks::mod_input_actions(resolved, Vec::new(), paused)
 }
 
 /// The screens' game intents, to the host; a take is pending until seen.
@@ -256,11 +256,9 @@ fn send(
     intents.0.retain(|intent| match intent {
         Intent::Game(GameAction::ModInput { mod_id, input_id }) => {
             if let Some(inputs) = mod_inputs.as_deref() {
-                if let Some(resolved) =
-                    resolve_mod_input_action(&inputs.0, mod_id, input_id, paused)
-                {
-                    outgoing.0.push(resolved);
-                }
+                outgoing.0.extend(resolve_mod_input_actions(
+                    &inputs.0, mod_id, input_id, paused,
+                ));
             } else {
                 warn!(
                     target: "mods",
@@ -491,6 +489,158 @@ fn show(
     }
 }
 
+/// What the container screen remembers of the pointer, as K1's does
+/// (`park_pointer`).
+#[derive(Default)]
+pub(crate) struct Parked {
+    /// Whether the container screen was open on the last frame.
+    open: bool,
+    /// Where the pointer was when the screen opened, in logical window
+    /// pixels. `None` when the pointer was outside the window.
+    back: Option<Vec2>,
+    /// Whether the pointer still waits to move to the item list. The list
+    /// has its place only once the screen has been laid out.
+    to_list: bool,
+}
+
+/// What the container screen sees of the pointer on one frame (`Parked::step`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PointerFrame {
+    /// Whether the Classic mode is on, so the player has a free pointer.
+    free: bool,
+    /// Whether the container screen is open.
+    open: bool,
+    /// Whether the container screen is the top screen.
+    on_top: bool,
+    /// Where the pointer is, in logical window pixels.
+    pointer: Option<Vec2>,
+    /// The middle of the screen's item list, once the screen is laid out.
+    list: Option<Vec2>,
+}
+
+impl Parked {
+    /// Where the pointer moves on `frame`, if it moves.
+    ///
+    /// In the Classic mode the pointer moves to the middle of the item list
+    /// once the screen opens and is laid out. It moves back to where it was
+    /// when the screen closes. In the real-time mode the player has no free
+    /// pointer, so the pointer never moves.
+    fn step(&mut self, frame: PointerFrame) -> Option<Vec2> {
+        let opened = frame.open && !self.open;
+        let closed = !frame.open && self.open;
+        self.open = frame.open;
+        if !frame.free {
+            self.back = None;
+            self.to_list = false;
+            return None;
+        }
+        if opened {
+            self.back = frame.pointer;
+            self.to_list = true;
+        }
+        if closed {
+            self.to_list = false;
+            return self.back.take();
+        }
+        let list = frame
+            .list
+            .filter(|_| frame.open && frame.on_top && self.to_list);
+        if list.is_some() {
+            self.to_list = false;
+        }
+        list
+    }
+}
+
+/// K1's container screen moves the pointer to the middle of its item list
+/// when it opens, and puts the pointer back where it was when it closes.
+/// It does so only while an active mode provides a free mouse pointer
+/// (`cursor.free`), as the Classic mode does (`Parked::step`).
+pub(crate) fn park_pointer(
+    ui: Option<Res<Ui>>,
+    modes: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+    mode_gen: Option<Res<crate::combat_modes::ModeGeneration>>,
+    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+    mut parked: Local<Parked>,
+) {
+    let Ok(mut window) = windows.single_mut() else {
+        return;
+    };
+    if mode_gen
+        .as_deref()
+        .is_some_and(|g| g.scene_changed || g.mode_changed)
+    {
+        if let Some(back) = parked.back.take() {
+            window.set_cursor_position(Some(back));
+        }
+        *parked = Parked::default();
+        return;
+    }
+    let Some(ui) = ui else {
+        return;
+    };
+    let size = (window.width(), window.height());
+    let open = ui.vm.loot.is_some();
+    let on_top = ui.stack.top().is_some_and(|screen| screen.0 == "container");
+    let frame = PointerFrame {
+        free: modes.is_some_and(|modes| modes.has(sim::hooks::ModeCaps::FREE_CURSOR)),
+        open,
+        on_top,
+        pointer: window.cursor_position(),
+        list: (open && on_top)
+            .then(|| ui.stack.middle_of("LB_ITEMS", size))
+            .flatten()
+            .map(|[x, y]| Vec2::new(x, y)),
+    };
+    if let Some(to) = parked.step(frame) {
+        window.set_cursor_position(Some(to));
+    }
+}
+
+/// Finding 5 of the real-time regression review. The container screen moves
+/// the pointer only in the Classic mode.
+///
+/// In the Classic mode the pointer moves to the middle of the item list when
+/// the screen opens, and back to where it was when the screen closes. In the
+/// real-time mode the pointer never moves.
+#[cfg(feature = "probes")]
+pub fn pointer_probes() -> sim::probe::Checks {
+    let (pointer, list) = (Vec2::new(10.0, 20.0), Vec2::new(300.0, 200.0));
+    let moves = |free: bool| {
+        let mut parked = Parked::default();
+        [
+            (false, false),
+            (true, false),
+            (true, true),
+            (true, true),
+            (false, false),
+        ]
+        .map(|(open, on_top)| {
+            parked.step(PointerFrame {
+                free,
+                open,
+                on_top,
+                pointer: Some(pointer),
+                list: on_top.then_some(list),
+            })
+        })
+    };
+    let (classic, real_time) = (moves(true), moves(false));
+    vec![
+        (
+            "the Classic container screen moves the pointer to its list and back",
+            sim::probe::check(
+                classic == [None, None, Some(list), None, Some(pointer)],
+                format!("moves {classic:?}"),
+            ),
+        ),
+        (
+            "the real-time container screen never moves the pointer",
+            sim::probe::check(real_time == [None; 5], format!("moves {real_time:?}")),
+        ),
+    ]
+}
+
 /// A container's items (by id) as KOTOR's container lists them: an item
 /// joins the first stack before it of its template with room (as many as
 /// `most` of its template, `baseitems.2da`'s `stacking`), else is a stack
@@ -679,9 +829,6 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
         // KOTOR refuses a move with enemies nearby [verify its own line in
         // K1's dialog.tlk, then send it as a `Notice::Line`].
         Notice::InCombat => "You cannot do that with enemies nearby.".into(),
-        Notice::NotYourBreak => {
-            "Only the player who paused the game, or the host, can resume it.".into()
-        }
         Notice::CannotForce => {
             "Only the main character's player can go now, after 5 seconds.".into()
         }

@@ -105,19 +105,19 @@ fn bus_core_population_mod_limits_and_serde_skip_empty() {
         .as_text();
     assert_eq!(stored.len(), MAX_MOD_BUS_TEXT_BYTES);
 
-    // 64-key per-mod cap (updating existing keys still succeeds).
+    // The per-mod cap of MAX_MOD_BUS_KEYS keys (updating existing keys still succeeds).
     for i in 1..MAX_MOD_BUS_KEYS {
         assert!(bus.set_mod("sith-bleed-hud", &format!("k{i}"), BusValue::Int(i as i64)));
     }
     assert!(
         !bus.set_mod("sith-bleed-hud", "k_overflow", BusValue::Int(999)),
-        "65th distinct key for a mod must be rejected"
+        "a distinct key past MAX_MOD_BUS_KEYS for a mod must be rejected"
     );
     assert!(
         bus.set_mod("sith-bleed-hud", "k1", BusValue::Int(42)),
         "updating an existing key within the cap must still succeed"
     );
-    // Another mod has its own independent 64-key quota.
+    // Another mod has its own independent quota of MAX_MOD_BUS_KEYS keys.
     assert!(bus.set_mod("other-mod", "k0", BusValue::Bool(true)));
 }
 
@@ -236,6 +236,7 @@ on_press = "raw_tag_without_dot"
 
 #[test]
 fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
+    use record::ActionPausePolicy;
     use session::mod_hooks::{ModInputs, ResolvedModInput, ResolvedModInputKind};
 
     let inputs = ModInputs {
@@ -251,7 +252,7 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
                 default_gamepad: None,
                 kind: ResolvedModInputKind::Action {
                     tag: 7,
-                    during_pause: false,
+                    pause_policy: ActionPausePolicy::BufferUntilResume,
                 },
             },
             ResolvedModInput {
@@ -265,21 +266,23 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
                 default_gamepad: None,
                 kind: ResolvedModInputKind::Action {
                     tag: 9,
-                    during_pause: true,
+                    pause_policy: ActionPausePolicy::RunZeroDt,
                 },
             },
         ],
         input_ranges: Vec::new(),
         pause_actions: vec![(0, 9)],
+        sim_modes: Vec::new(),
+        component_lifetimes: Default::default(),
     };
 
     assert_eq!(
         inputs.resolve_action("sith-bleed", "purge"),
-        Some((0, 7, false))
+        Some((0, 7, ActionPausePolicy::BufferUntilResume))
     );
     assert_eq!(
         inputs.resolve_action("sith-bleed", "inspect"),
-        Some((0, 9, true))
+        Some((0, 9, ActionPausePolicy::RunZeroDt))
     );
     assert_eq!(inputs.resolve_action("sith-bleed", "undeclared"), None);
     assert_eq!(inputs.resolve_action("other-mod", "purge"), None);

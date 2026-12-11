@@ -66,6 +66,8 @@ fn to_bus_value(v: ViewBusValue) -> BusValue {
         ViewBusValue::Ratio(c, m) => BusValue::Ratio(c, m),
         ViewBusValue::Text(s) => BusValue::Text(s),
         ViewBusValue::Color(c) => BusValue::Color(c),
+        ViewBusValue::Icon(icon) => BusValue::Icon(icon),
+        ViewBusValue::Vec2 { x, y, visible } => BusValue::Vec2 { x, y, visible },
     }
 }
 

@@ -489,12 +489,14 @@ pub(super) fn objects(
             sure: false,
         });
         // An attack on a placeable the party attacks is a blow of a body a
-        // seat plays (`world::played`) that aims at it: a companion's sweep
-        // or a stray shot at Malak that crosses a stasis tank does not kill
-        // its Jedi.
-        let aimed = attacker.is_some_and(|(id, avatar, _, _, player, _)| {
-            super::played(id.0, avatar, lent) && aims_at(&player.0, &facts)
-        });
+        // seat plays (`world::played`) that aims at it, or an explicit
+        // Classic RTwP targeted attack (`Source::PreResolved`): a companion's
+        // sweep or a stray shot at Malak that crosses a stasis tank does not
+        // kill its Jedi.
+        let aimed = matches!(source, Source::PreResolved(_))
+            || attacker.is_some_and(|(id, avatar, _, _, player, _)| {
+                super::played(id.0, avatar, lent) && aims_at(&player.0, &facts)
+            });
         let attacked =
             aimed && Regard::of(&level.0, &scripts.state).attacks(target, &facts, &object.state);
         if !hurts(&source, &facts, &object.state, party, (ordered, attacked)) {
@@ -528,7 +530,10 @@ pub(super) fn objects(
         };
         // Lightsabers (and weapons with TSL's Door Sabering) bypass non-plot
         // hardness (TSL's Onderon Sky Ramp force fields have Hardness 125).
-        let saber = source.weapon().is_some_and(|weapon| {
+        let held_weapon = source.weapon().or_else(|| {
+            matches!(source, Source::PreResolved(pre) if pre.weapon_like).then_some(weapon)
+        });
+        let saber = held_weapon.is_some_and(|weapon| {
             matches!(weapon.delivery, Delivery::Saber(_))
                 || weapon.traits & weapon_traits::DOOR_SABERING != 0
         });
@@ -551,7 +556,7 @@ pub(super) fn objects(
                 writes: None,
             },
         );
-        let worth = match source.weapon() {
+        let worth = match held_weapon {
             // TSL's Door Cutting (the plasma torch): a hit takes all its
             // hit points, whatever its hardness.
             Some(weapon) if weapon.traits & weapon_traits::DOOR_CUTTING != 0 => {
@@ -561,6 +566,7 @@ pub(super) fn objects(
                     .map_or(0, |(now, _)| now.max(0))
                     * 100
             }
+            _ if matches!(source, Source::PreResolved(_)) => assessed.damage,
             _ if source.is_attack() => assessed
                 .damage
                 .saturating_mul(book.interaction.bashing.times),

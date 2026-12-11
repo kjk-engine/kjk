@@ -226,7 +226,12 @@ pub(in crate::world) fn apply(
         // A scaled creature stands whole, as TSL's executable leaves it.
         let whole = crate::combat::Fighter::of(&sheet);
         let mut fighter = match balance {
-            Some(_) => whole,
+            Some(_) => {
+                let mut scaled = whole;
+                scaled.spawn_player_level =
+                    scripts.state.pc_level().clamp(0, i32::from(u8::MAX)) as u8;
+                scaled
+            }
             None => whole.hurt_as(made.facts.hit_points, sheet.flags),
         };
         if fighter.alive() {
@@ -269,10 +274,12 @@ pub(in crate::world) fn apply(
             Change::Animate {
                 who,
                 play: (animation, ms),
+                origin,
             } if who == made.id => Some(Acting {
                 animation,
                 since: clock.time_ms,
                 ms,
+                origin,
             }),
             _ => None,
         })
@@ -494,6 +501,7 @@ pub(in crate::world) fn apply(
                                 animation,
                                 since: clock.time_ms,
                                 ms,
+                                origin: crate::combat::idle::ActingOrigin::Script,
                             });
                         }
                     }
@@ -540,6 +548,7 @@ pub(in crate::world) fn apply(
             Change::Animate {
                 who,
                 play: (animation, ms),
+                origin,
             } => {
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
@@ -551,6 +560,7 @@ pub(in crate::world) fn apply(
                         animation,
                         since: clock.time_ms,
                         ms,
+                        origin,
                     });
                 } else if let Some(look) = crate::snapshot::look::of_animation(animation)
                     && let Some((_, mut object)) = objects.iter_mut().find(|(id, object)| {

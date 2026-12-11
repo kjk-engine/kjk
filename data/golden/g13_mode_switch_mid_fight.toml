@@ -1,0 +1,103 @@
+name = "g13_mode_switch_mid_fight"
+title = "Live F7 mode switch mid-fight (round, combat, Force, and readied grenade) in K1 and TSL"
+tiers = ["install"]
+games = ["k1", "tsl"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+# 1. Start in Classic mode and switch cleanly to real-time mode while paused.
+wait 8f
+ui keys tap Space
+wait 6f
+dump classic_paused
+ui keys tap F7
+await /rtwp/mode == null 10s
+wait 6f
+dump rt_still_paused
+
+# 2. Resume in real-time mode, ready a grenade / hold a combat key, and switch
+#    back to Classic mid-action so the transaction cleans up all real-time state.
+ui keys tap Space
+wait 6f
+ui keys hold KeyW
+wait 300ms
+ui keys tap F7
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 10s
+ui keys up KeyW
+wait 10f
+dump classic_after_mid_action
+
+# 3. Switch back to real-time again and verify clean locomotion/rig handoff.
+ui keys tap F7
+await /rtwp/mode == null 10s
+wait 10f
+dump rt_final
+"""
+
+[stage.k1]
+module = "danm13"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[stage.tsl]
+module = "102per"
+class = "jedi"
+profile = "profiles/classic-tsl.toml"
+
+[[expect]]
+at = "classic_paused"
+path = "/rtwp/mode"
+eq = "kjk.kotor.classic_rtwp"
+
+[[expect]]
+at = "classic_paused"
+path = "/rtwp/me/locomotion"
+eq = "GroundNav"
+
+# Switching off Classic during a pause does not force-resume (case 2).
+[[expect]]
+at = "rt_still_paused"
+path = "/rtwp/mode"
+absent = true
+
+[[expect]]
+at = "rt_still_paused"
+path = "/rtwp/me/locomotion"
+eq = "JaDefault"
+
+[[expect]]
+at = "classic_after_mid_action"
+path = "/rtwp/mode"
+eq = "kjk.kotor.classic_rtwp"
+
+[[expect]]
+at = "classic_after_mid_action"
+path = "/rtwp/me/locomotion"
+eq = "GroundNav"
+
+[[expect]]
+at = "classic_after_mid_action"
+path = "/rtwp/me/rig"
+eq = "OdysseyNative"
+
+[[expect]]
+at = "rt_final"
+path = "/rtwp/mode"
+absent = true
+
+[[expect]]
+at = "rt_final"
+path = "/rtwp/me/locomotion"
+eq = "JaDefault"
+
+[[expect]]
+at = "rt_final"
+path = "/rtwp/me/rig"
+eq = "JaHybrid"

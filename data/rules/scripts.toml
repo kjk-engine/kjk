@@ -29,10 +29,10 @@ applies = ["kind:force", "kind:creature"]
 [answers.no_caster_dc]
 name = "Base Force Power DC"
 type = "i32"
-value = 10
+value = 14
 range = [0, 40]
 summary = "Mines, objects and areas use a Force power DC of {scripts.answers.no_caster_dc:bare}."
-source = "ours: the d20 base DC"
+source = "K1's and TSL's executables (`ExecuteCommandGetSpellSaveDC`)"
 see = "sim::script::engine::Engine::call (GetSpellSaveDC)"
 applies = ["kind:force"]
 

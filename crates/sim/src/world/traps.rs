@@ -578,7 +578,41 @@ pub(super) fn act(out: &mut Out, user: &Thing, toward: Option<[f32; 3]>, animati
     out.changes.push(Change::Animate {
         who: user.id,
         play: (animation, ms as u32),
+        origin: crate::combat::idle::ActingOrigin::Skill,
     });
+}
+
+/// Cancels any mine-laying skill use (`UseKind::Lay`) under way at a mode
+/// switch (`modes::transition`, step 7): removes the seat's `skill_uses`
+/// entry and clears the actor's mine-setting clip while leaving the mine kit
+/// untouched in inventory.
+pub(crate) fn cancel_laying(world: &mut bevy_ecs::prelude::World) {
+    let mut cancelled_actors = Vec::new();
+    {
+        let mut scripts = world.resource_mut::<super::scripts::Scripts>();
+        scripts.state.skill_uses.retain(|_, used| {
+            if used.kind == UseKind::Lay {
+                cancelled_actors.push(used.by);
+                false
+            } else {
+                true
+            }
+        });
+    }
+    if cancelled_actors.is_empty() {
+        return;
+    }
+    let mut q = world.query::<(&super::Id, &mut super::Fighting)>();
+    for (id, mut fighting) in q.iter_mut(world) {
+        if cancelled_actors.contains(&id.0.0)
+            && fighting
+                .0
+                .acting
+                .is_some_and(|acting| acting.animation == crate::traps::animations::SET)
+        {
+            fighting.0.acting = None;
+        }
+    }
 }
 
 /// The lay key's presses this step: a use begun, or refused. Each press
@@ -1025,6 +1059,10 @@ pub(crate) fn skill_uses(
             Action::Mine { object, kit } => {
                 let asked = (object, kit);
                 begin_lock_mine(view, library, state, out, *seat, user, tell, asked, book);
+                continue;
+            }
+            Action::Bash(object) => {
+                super::locks::bash(view, state, user, object);
                 continue;
             }
             Action::Unlock { object, spike } => {

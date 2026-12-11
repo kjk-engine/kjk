@@ -2048,15 +2048,16 @@ pub(super) fn options() -> Vec<Check> {
                 .any(|quad| quad.texture != crate::draw::TextureId::WHITE)
         });
     let gameplay = opened("options_gameplay", &mut assets, &vm);
-    let greyed = gameplay
+    let combat_enabled = gameplay
         .state_of("CB_LEVELUP", &vm)
-        .is_some_and(|state| state.disabled);
+        .is_some_and(|state| !state.disabled);
     // The mouse's Invert look is on the Mouse Settings page.
     let mut mouse_page = opened("options_mouse", &mut assets, &vm);
     let inverted = press(&mut mouse_page, &mut assets, &vm, "CB_REVBUTTONS");
     // The gameplay page opens the controller's page from its difficulty
-    // button and the sabers' from its reverse box.
-    let opens = ["BTN_DIFFICULTY", "CB_REVERSE"].map(|tag| {
+    // button, the sabers' from its reverse box, and the combat mode page
+    // from its level-up box.
+    let opens = ["BTN_DIFFICULTY", "CB_REVERSE", "CB_LEVELUP"].map(|tag| {
         let mut page = opened("options_gameplay", &mut assets, &vm);
         press(&mut page, &mut assets, &vm, tag);
         page.top().map(|screen| screen.0)
@@ -2087,7 +2088,7 @@ pub(super) fn options() -> Vec<Check> {
             slid == vec![Intent::Setting("mouse.sensitivity".into(), "0.55".into())],
         )
         .and_then(|()| expect("the slider's thumb drawn", thumb_drawn))
-        .and_then(|()| expect("the level-up box stays greyed", greyed))
+        .and_then(|()| expect("the combat mode box is enabled", combat_enabled))
         .and_then(|()| {
             expect(
                 &format!("the camera inverted: {inverted:?}"),
@@ -2096,8 +2097,8 @@ pub(super) fn options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("the controller's and sabers' pages open: {opens:?}"),
-                opens == [Some("options_controller"), Some("options_sabers")],
+                &format!("the controller's, sabers' and combat mode pages open: {opens:?}"),
+                opens == [Some("options_controller"), Some("options_sabers"), Some("options_combat")],
             )
         })
         .and_then(|()| expect("a row opens the key entry", entry_open))
@@ -5600,8 +5601,9 @@ pub(super) fn equip_headgear_eye() -> Vec<Check> {
     })]
 }
 
-/// The character page's Stance: kjk's own button beside Close, as wide as
-/// the member's view reaches. It shows the set the member stands in or
+/// The character page's Stance: kjk's own button beside Close. It shares
+/// the row to the member's view's right edge with AI Style
+/// (`character_ai_style`). It shows the set the member stands in or
 /// waits for, and "Default" while it stands in none. Under MDA in a level
 /// with stance sets, a press steps the member's saved pick on (its row's,
 /// then each skeleton, back to its row's). Under JA's rules, or under MDA
@@ -5711,15 +5713,89 @@ pub(super) fn character_stance() -> Vec<Check> {
         .is_some_and(|(close, stance)| {
             stance.top == close.top
                 && stance.left > close.left + close.width
-                && stance.left + stance.width == 84 + 310
+                && stance.left + stance.width < 84 + 310
         });
     vec![check("character_stance", {
         expect(&format!("shown and stepped {wrong:?}"), wrong.is_empty())
             .and_then(|()| expect("hidden for a member not kept", unkept))
-            .and_then(|()| expect("beside Close, to the member's view's edge", beside))
+            .and_then(|()| expect("beside Close, short of the member's view's edge", beside))
             .map(|()| {
                 "the set a member stands in shown, its pick stepped under MDA with sets, greyed otherwise".into()
             })
+    })]
+}
+
+/// The character page's AI Style: kjk's own button beside Stance, reaching
+/// to the member's view's right edge. It shows the style a companion fights
+/// in. A press sends the next of the five styles offered to the host, and a
+/// style a script set that the list does not offer counts as the first. It
+/// is hidden for a player's own character, and a press on it sends nothing.
+pub(super) fn character_ai_style() -> Vec<Check> {
+    use crate::vm::CharacterView;
+    const AI_STYLE: &str = "BTN_AISTYLE";
+    const WHO: u32 = 7;
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", bar());
+    let controls = vec![
+        button("BTN_EXIT", [75, 516, 120, 28], b"Close"),
+        button("LBL_3DCHAR", [84, 134, 310, 360], b""),
+    ];
+    assets.layouts.insert("character", root(800, 600, controls));
+    let vm_of = |style: Option<u8>| ViewModel {
+        character: Some(CharacterView {
+            id: WHO,
+            ai_style: style,
+            ..CharacterView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let mut stack = opened("character", &mut assets, &vm_of(Some(0)));
+    // The style the companion fights in, the words shown, and the style a
+    // press sends.
+    let table = [
+        (0, "Default Attack", 4),
+        (4, "Grenadier", 5),
+        (5, "Jedi Support", 1),
+        (1, "Ranged", 12),
+        (12, "Stationary", 0),
+        (2, "2", 4),
+    ];
+    let mut wrong = Vec::new();
+    for (style, words, next) in table {
+        let vm = vm_of(Some(style));
+        let shown = (stack.state_of(AI_STYLE, &vm)).map(|state| {
+            String::from_utf8_lossy(state.text.as_deref().unwrap_or(&[])).into_owned()
+        });
+        let found = (shown, press(&mut stack, &mut assets, &vm, AI_STYLE));
+        let wanted = (
+            Some(format!("AI: {words}")),
+            vec![Intent::Game(GameAction::AiStyle {
+                who: WHO,
+                style: next,
+            })],
+        );
+        if found != wanted {
+            wrong.push(format!("style {style}: {found:?}"));
+        }
+    }
+    let own = vm_of(None);
+    let hidden = stack
+        .state_of(AI_STYLE, &own)
+        .is_some_and(|state| state.hidden);
+    let silent = press(&mut stack, &mut assets, &own, AI_STYLE).is_empty();
+    let row = (stack.extent_of("BTN_STANCE"))
+        .zip(stack.extent_of(AI_STYLE))
+        .is_some_and(|(stance, style)| {
+            style.top == stance.top
+                && style.left > stance.left + stance.width
+                && style.left + style.width == 84 + 310
+        });
+    vec![check("character_ai_style", {
+        expect(&format!("shown and stepped {wrong:?}"), wrong.is_empty())
+            .and_then(|()| expect("hidden for a player's own character", hidden))
+            .and_then(|()| expect("a hidden button sends nothing", silent))
+            .and_then(|()| expect("beside Stance, to the member's view's edge", row))
+            .map(|()| "a companion's AI style shown and stepped through the five styles".into())
     })]
 }
 

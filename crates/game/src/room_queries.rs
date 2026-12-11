@@ -79,6 +79,14 @@ const CUT_DISTANCE: f32 = 1.0;
 /// A camera that turns farther than this in one frame, in radians, has cut.
 const CUT_TURN: f32 = 0.18;
 
+/// Whether a camera that stood at `before` and now stands at `now` has cut
+/// to a new view. Each is a place and a turn in Bevy's space. The camera
+/// has cut when it moved more than `CUT_DISTANCE` (1 metre) or turned more
+/// than `CUT_TURN` (0.18 radians) between the two.
+pub(crate) fn is_cut(before: (Vec3, Quat), now: (Vec3, Quat)) -> bool {
+    before.0.distance(now.0) > CUT_DISTANCE || before.1.angle_between(now.1) > CUT_TURN
+}
+
 /// Minimum angular velocity (radians/frame) that triggers predictive frustum
 /// inflation for off-screen rooms.
 const ANGULAR_LOOKAHEAD_MIN: f32 = 0.04;
@@ -391,13 +399,10 @@ impl RoomQueries {
         if occluders_changed {
             self.door_cut = HOLD;
         }
-        let cam_delta = self
-            .camera
-            .map_or(0.0, |(place, _)| place.distance(camera.0));
         let ang_vel = self
             .camera
             .map_or(0.0, |(_, turn)| turn.angle_between(camera.1));
-        let cut = self.door_cut > 0 || cam_delta > CUT_DISTANCE || ang_vel > CUT_TURN;
+        let cut = self.door_cut > 0 || self.camera.is_some_and(|before| is_cut(before, camera));
         if cut {
             self.last_cut_triggers = self.last_cut_triggers.saturating_add(1);
         }

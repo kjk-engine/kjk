@@ -1,0 +1,68 @@
+name = "g15_area_change_resets"
+title = "Area change drops area-lifetime mod state, clears pause/reason, and fires fresh Enemy Sighted"
+tiers = ["install"]
+games = ["k1"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+# 1. Trigger Enemy Sighted pause in the starting module.
+god
+spawn g_sithtroop01
+await /rtwp/paused == true 5s
+wait 5f
+dump before_area_change
+
+# 2. Cross into another area while paused with an enemy in sight.
+#    The area change must end the pause, clear ModPauseState, and drop rtwp_party.
+warp danm14aa
+await /lifecycle/scene_generation == 1 15s
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 10f
+dump after_area_change
+
+# 3. Immediately spot an enemy in the new area; Enemy Sighted must fire without
+#    being skipped by the previous area's 10-second enemy-seen window.
+spawn g_sithtroop01
+await /rtwp/paused == true 5s
+wait 5f
+dump enemy_sighted_fresh
+"""
+
+[stage.k1]
+module = "danm13"
+at = "172,74,13.3,180"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[[expect]]
+at = "before_area_change"
+path = "/rtwp/mode"
+eq = "kjk.kotor.classic_rtwp"
+
+[[expect]]
+at = "before_area_change"
+path = "/rtwp/paused"
+eq = true
+
+[[expect]]
+at = "after_area_change"
+path = "/rtwp/mode"
+eq = "kjk.kotor.classic_rtwp"
+
+[[expect]]
+at = "after_area_change"
+path = "/rtwp/paused"
+eq = false
+
+[[expect]]
+at = "enemy_sighted_fresh"
+path = "/rtwp/paused"
+eq = true

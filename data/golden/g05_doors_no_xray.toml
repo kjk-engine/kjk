@@ -1,0 +1,36 @@
+name = "g05_doors_no_xray"
+title = "Closed doors show door cursor & block targeting through closed doors"
+tiers = ["install"]
+games = ["k1"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+wait 10f
+ui cursor on end_door01 1.2
+wait 6f
+dump closed_door
+screenshot door
+ui cursor off
+"""
+
+[stage.k1]
+module = "end_m01ab"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[[expect]]
+at = "closed_door"
+path = "/rtwp/mode"
+eq = "kjk.kotor.classic_rtwp"
+
+[[expect]]
+at = "closed_door"
+path = "/rtwp/sticky_target/hostile"
+ne = true

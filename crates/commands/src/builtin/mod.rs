@@ -2,6 +2,7 @@
 
 mod character;
 mod cheats;
+mod debug;
 mod general;
 mod script;
 pub(crate) mod session;
@@ -19,6 +20,7 @@ pub static TABLE: LazyLock<Vec<&'static Spec>> = LazyLock::new(|| {
         .chain(world::SPECS)
         .chain(session::SPECS)
         .chain(script::SPECS)
+        .chain(debug::SPECS)
         .collect()
 });
 

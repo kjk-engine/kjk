@@ -576,6 +576,9 @@ fn changes(
     let Some(before) = blades.seen.insert(entity.id, now) else {
         return;
     };
+    if snapshot.paused_by.is_some() {
+        return;
+    }
     let ms = snapshot.time_ms as f32;
     let at = Vec3::from_array(entity.position) / UNIT;
     let mut rng = crate::view_rng::ja_seed(entity.id.0, snapshot.tick as u32);

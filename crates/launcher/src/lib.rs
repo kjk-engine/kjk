@@ -24,6 +24,7 @@ mod cli_play;
 mod cli_profile;
 pub mod cli_save;
 mod commands_verb;
+mod golden_verbs;
 mod headless_net;
 mod installs_report;
 mod levels;
@@ -500,6 +501,11 @@ enum Command {
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
+    /// List or run Golden KOTOR Scenarios (`data/golden/*.toml`).
+    Golden {
+        #[command(subcommand)]
+        verb: GoldenVerb,
+    },
     /// Play: a KOTOR character on a stage, moving as a JA player,
     /// with JA's third-person camera. Mouse to look, WASD to move, space to
     /// jump, C to crouch (while running: roll), Shift to walk, E to
@@ -618,6 +624,27 @@ enum MovieVerb {
         game: String,
         /// The movies, e.g. 01a legal; all of them when left out
         names: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum GoldenVerb {
+    /// List all Golden KOTOR Scenarios under data/golden/
+    List,
+    /// Run Golden KOTOR Scenarios against installed games
+    Run {
+        /// k1, tsl, or all
+        #[arg(default_value = "all")]
+        game: String,
+        /// Comma-separated scenario name filter
+        #[arg(long)]
+        only: Option<String>,
+        /// Keep child run folders after passing
+        #[arg(long)]
+        keep: bool,
+        /// Print JSON report to stdout
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1055,6 +1082,15 @@ pub fn run() -> ExitCode {
             module,
         }) => show::run(&discover(), &game, &resource, module.as_deref()),
         Some(Command::Commands { json }) => commands_verb::run(json),
+        Some(Command::Golden { verb }) => match verb {
+            GoldenVerb::List => golden_verbs::list(),
+            GoldenVerb::Run {
+                game,
+                only,
+                keep,
+                json,
+            } => golden_verbs::run(&discover(), &game, only.as_deref(), keep, json),
+        },
         Some(Command::Rules { game, out }) => rules_page::run(&discover(), &game, out),
         Some(Command::LooseReplay {
             game,

@@ -116,6 +116,22 @@ pub const ANTI_ALIASING_FSR_ULTRA_PERFORMANCE: &str = "FSR Ultra Performance";
 /// and the words of their values. A stepped row shows its name and its
 /// value ("Combat rules: Jedi Academy", "Damage taken by party: 400%").
 pub const SABERS: &str = "Combat";
+/// The Combat Mode options page (`screens::combat_options`), opened from the
+/// gameplay page.
+pub const COMBAT_OPTIONS: &str = "Combat Mode";
+pub const COMBAT_OPTIONS_HELP: &str = "Choose how fights play: Jedi Academy's real-time combat, the Advanced rules, or a mod's combat mode such as Classic KOTOR. This page also holds the controls preset, click-to-move and the options of each mod.";
+pub const COMBAT_MODE: &str = "Combat Mode";
+pub const COMBAT_MODE_HELP: &str = "Jedi Academy and Advanced play fights in real time. A mod's mode, such as Classic KOTOR, replaces the game's combat with its own. The game switches modes at once, also during a fight. Every character keeps their health, Force points, effects, items and targets. Jedi Academy and Advanced need Jedi Academy's files. While a game runs, only the saber rules it started with are offered beside the mod modes. Press {switch_combat_mode} during play to switch between the two.";
+pub const CONTROLS_PRESET: &str = "Controls Preset";
+pub const CONTROLS_PRESET_HELP: &str = "This option works while a mod's combat mode is on. With Classic KOTOR, W and S move forward and back, A and D pan the camera left and right, Z and C strafe left and right, Q and E cycle hostile targets, and holding both mouse buttons moves forward. With Modern WASD + RMB, W, A, S and D move and strafe as usual. In both presets the mouse wheel zooms the camera in and out, and holding the right mouse button orbits the camera while a mod shows the mouse cursor.";
+pub const CONTROLS_CLASSIC: &str = "Classic KOTOR";
+pub const CONTROLS_MODERN: &str = "Modern WASD + RMB";
+pub const CLICK_TO_MOVE: &str = "Click-to-Move";
+pub const CLICK_TO_MOVE_HELP: &str = "When this option is on, a left click on walkable ground walks the party leader to that spot while a mod's combat mode is on.";
+pub const CLEAR_TARGET_ON_GROUND: &str = "Clear Target on Ground Click";
+pub const CLEAR_TARGET_ON_GROUND_HELP: &str = "When this option is on, a left click on empty ground clears the selected target while a mod's combat mode is on. When it is off, as in the original game, the target stays selected.";
+pub const HOVER_HOLD: &str = "Steady Hover";
+pub const HOVER_HOLD_HELP: &str = "When this option is on, the object under the cursor stays highlighted while the cursor is still over it, even when another object stands closer along the same line. This keeps the highlight from jumping between characters who stand close together. The original game has no such rule.";
 pub const SABER_OPTIONS: &str = "Combat Options";
 pub const DAMAGE_PARTY: &str = "Damage taken by party";
 pub const DAMAGE_ENEMIES: &str = "Damage taken by enemies";
@@ -149,6 +165,15 @@ pub const STANCE_HELP: &str =
     "This character's lightsaber stance. It sets how the character stands, walks and blocks.";
 pub const STANCE_NEEDS: &str =
     "Stances come from Movie Duels. Turn on the Movie Duels stances setting to use them.";
+/// The character page's AI Style (`pages::Character`), which KOTOR 2's page
+/// does not have: its name, the name of each style, and its tip.
+pub const AI_STYLE: &str = "AI";
+pub const AI_STYLE_DEFAULT: &str = "Default Attack";
+pub const AI_STYLE_GRENADIER: &str = "Grenadier";
+pub const AI_STYLE_JEDI_SUPPORT: &str = "Jedi Support";
+pub const AI_STYLE_RANGED: &str = "Ranged";
+pub const AI_STYLE_STATIONARY: &str = "Stationary";
+pub const AI_STYLE_HELP: &str = "How this companion fights while no player controls it. With Default Attack, the companion fights as its own scripts choose. A Grenadier prefers to throw grenades. A companion in Jedi Support prefers Force powers that heal and protect the party. A Ranged companion prefers to keep its distance and shoot. A Stationary companion stays where it stands and fights from there. KOTOR 1 does not know Stationary, so in KOTOR 1 it fights as Default Attack.";
 /// The options pages' descriptions where a setting is ours, not KOTOR 2's
 /// (whose own come from its talk table).
 pub const INVERT_CAMERA_HELP: &str = "Inverts vertical mouse look.";

@@ -765,7 +765,7 @@ fn reduction() -> (&'static str, Result<String, String>) {
     (
         "damage_reduction",
         check(
-            numbers == [2, 0, 2, 2, 7, 1] && hardy < bare,
+            numbers == [2, 2, 4, 2, 7, 1] && hardy < bare,
             format!("{numbers:?}; 50 blades' hundredths {bare} → {hardy} with Improved Toughness"),
         ),
     )
@@ -2376,7 +2376,7 @@ fn companion_abilities() -> (&'static str, Result<String, String>) {
             && rules.hostile(spells::FORCE_POWER_DROID_CONFUSION)
     });
 
-    let cast_check = |target_flags: u8| -> Option<(bool, bool)> {
+    let cast_check = |target_flags: u16| -> Option<(bool, bool)> {
         let ground = crate::determinism::proving_ground();
         let module = ground.module()?;
         let mut data = (**module).clone();

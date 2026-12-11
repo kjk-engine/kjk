@@ -196,6 +196,7 @@ pub mod doorway_probes;
 pub mod facing_probes;
 mod firing;
 pub mod grapples;
+pub mod ground_nav;
 mod harm;
 mod interaction;
 #[cfg(feature = "probes")]
@@ -205,20 +206,25 @@ mod jams;
 pub mod made_waypoint_probes;
 use jams::Jams;
 mod level;
+mod modes;
 mod movement;
 #[cfg(feature = "probes")]
 pub mod push_probes;
 mod shut_in;
+pub(crate) mod sim_v7;
 mod stages;
 pub(crate) mod state;
 #[cfg(feature = "probes")]
 pub mod step_down_probes;
 #[cfg(feature = "probes")]
 pub mod tucked_probes;
+pub use ground_nav::{CombatExchange, CombatExchangeKind, WeaponGripStyle};
+pub use modes::{ActiveSimModes, LocomotionMode, PendingModeSwitch};
 pub(crate) use movement::*;
 #[cfg(feature = "probes")]
 pub(crate) use sabers::parries_held;
 pub use sabers::seen_cuts;
+pub use sim_v7::ModSettings;
 pub use stages::{Phase, Stage};
 #[cfg(feature = "probes")]
 pub use stages::{ScheduledSystem, scheduled_systems, stage_order};
@@ -763,6 +769,13 @@ pub fn bulk_of(facts: Option<&ObjectData>) -> Option<&Bulk> {
     facts?.body.as_ref()?.bulk.as_ref()
 }
 
+/// A character's personal space (metres), read from its facts. It is the
+/// appearance's `perspace` (`ObjectData::personal_space`). A character with
+/// no such value, or with no facts, has a humanoid's personal space.
+pub fn personal_space_of(facts: Option<&ObjectData>) -> f32 {
+    strikes::humanoid_space(facts.map_or(0.0, |facts| facts.personal_space))
+}
+
 /// `bulk_of` an object's facts.
 fn object_bulk(object: Option<&Object>) -> Option<&Bulk> {
     bulk_of(object?.facts.as_deref())
@@ -1125,7 +1138,9 @@ impl SimWorld {
         if tsl {
             made.flags |= crate::combat::sheet::flags::TSL;
         }
+        made.flags |= crate::combat::sheet::flags::PLAYER_CHARACTER;
         made.mastery = crate::combat::sheet::mastery::of_classes(&career, true);
+        made.force_levels = crate::combat::Sheet::force_levels_of(&career, Some(&classes));
         sheet.0 = made;
         fighting.0 = Fighter::of(&made);
         fighting.0.stance_set = stance;
@@ -1235,6 +1250,7 @@ impl SimWorld {
         made.save_bonus = was.save_bonus;
         made.weapon_master_level = was.weapon_master_level;
         made.mastery = was.mastery;
+        made.force_levels = was.force_levels;
         sheet.0 = crate::inventory::dress(made, worn.iter().map(|(slot, facts)| (*slot, facts)));
         fighting.0 = Fighter::of(&sheet.0);
         self.set_script_state(state);
@@ -1286,7 +1302,7 @@ impl SimWorld {
 
     /// Sets `flags` on every player's own or benched sheet (a test's god mode
     /// on a world loaded from a save, without tainting driven companions).
-    pub fn add_player_flags(&mut self, flags: u8) {
+    pub fn add_player_flags(&mut self, flags: u16) {
         let mut own = self
             .world
             .query_filtered::<(&Avatar, &mut PlayerSheet), Without<Object>>();
@@ -1303,7 +1319,7 @@ impl SimWorld {
 
     /// Clears `flags` on every player's sheet (a test aid a checkpoint was
     /// made with, taken off again).
-    pub fn drop_player_flags(&mut self, flags: u8) {
+    pub fn drop_player_flags(&mut self, flags: u16) {
         let mut players = self.world.query::<(&Avatar, &mut PlayerSheet)>();
         for (_, mut sheet) in players.iter_mut(&mut self.world) {
             sheet.0.flags &= !flags;
@@ -1368,7 +1384,14 @@ impl SimWorld {
         let mut user = lent
             .filter(|_| seat == LEADER_SEAT)
             .map_or(own, |(_, body)| body);
+        // Under `ground_nav` (the Classic mode) a body turns apart from its
+        // camera, and the step's press looks along the body's own heading.
+        // Only the pitch comes from the command there.
+        let body_yaw = user.view[1];
         user.view = motion::view_of_with_rules(angles, user.view_offset, self.rules());
+        if world.resource::<modes::ActiveSimModes>().ground_nav() {
+            user.view[1] = body_yaw;
+        }
         let talkers = talkers(
             time_ms,
             lent.map(|(id, _)| id),

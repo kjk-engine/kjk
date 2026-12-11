@@ -565,28 +565,22 @@ fn break_freezes() -> Result<String, String> {
     )
 }
 
-/// Who ends a break: its caller and the host do, another player is told no.
+/// Who ends a break: the caller, the host, and another player each end it,
+/// and nobody is told no.
 fn break_resumes() -> Result<String, String> {
-    let cases = [
-        ("the caller", 1u8, true),
-        ("the host", 0, true),
-        ("another player", 2, false),
-    ];
-    for (who, seat, ends) in cases {
+    let cases = [("the caller", 1u8), ("the host", 0), ("another player", 2)];
+    for (who, seat) in cases {
         let mut ground = ground(3, 3, true)?;
         ground.step(&[(1, Action::Break)]);
         let step = ground.step(&[(seat, Action::Resume)]);
-        let refused = step.notices.contains(&(Seat(seat), Notice::NotYourBreak));
-        if step.snapshot.paused_by.is_none() != ends || refused == ends {
+        if step.snapshot.paused_by.is_some() || !step.notices.is_empty() {
             return Err(format!(
                 "{who}: paused by {:?}, notices {:?}",
                 step.snapshot.paused_by, step.notices
             ));
         }
     }
-    Ok(cases
-        .map(|(who, _, ends)| format!("{who} {}", if ends { "ends it" } else { "is told no" }))
-        .join(", "))
+    Ok(cases.map(|(who, _)| format!("{who} ends it")).join(", "))
 }
 
 /// A paused snapshot stepped as a client predicts it, every seat pushing

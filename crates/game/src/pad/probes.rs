@@ -50,6 +50,10 @@ pub(super) fn checks() -> sim::probe::Checks {
             "camera, triggers, and start from mapped pad",
             emulated_controller_camera_triggers_start(),
         ),
+        (
+            "classic mode gamepad routing",
+            classic_mode_gamepad_routing(),
+        ),
     ]
 }
 
@@ -2378,5 +2382,230 @@ fn rumble_strengths() -> Result<String, String> {
         format!(
             "scratch {scratch:?}, heavy {heavy:?}, in range {in_range}, block strongest {strongest}, tick lightest {lightest}"
         ),
+    )
+}
+
+fn rtwp_mod_inputs() -> Result<(crate::settings::ModKeyMap, crate::settings::ModPadMap), String> {
+    use crate::settings::{ModKeyMap, ModPadMap, mod_pad_chord};
+    use session::mod_hooks::{ResolvedModInput, ResolvedModInputKind};
+
+    const MOD_ID: &str = "kjk.kotor.classic_rtwp";
+    let specs = [
+        (
+            "queue_clear",
+            ResolvedModInputKind::Action {
+                tag: 3,
+                pause_policy: record::ActionPausePolicy::RunZeroDt,
+            },
+            "X",
+        ),
+        (
+            "toggle_pause",
+            ResolvedModInputKind::Action {
+                tag: 6,
+                pause_policy: record::ActionPausePolicy::RunZeroDt,
+            },
+            "RB",
+        ),
+        (
+            "swap_weapons",
+            ResolvedModInputKind::Action {
+                tag: 7,
+                pause_policy: record::ActionPausePolicy::RunZeroDt,
+            },
+            "Y",
+        ),
+        (
+            "pad_target_prev",
+            ResolvedModInputKind::View { tag: 0 },
+            "LT",
+        ),
+        (
+            "pad_target_next",
+            ResolvedModInputKind::View { tag: 1 },
+            "RT",
+        ),
+        (
+            "pad_slot_left",
+            ResolvedModInputKind::View { tag: 2 },
+            "DPadLeft",
+        ),
+        (
+            "pad_slot_down",
+            ResolvedModInputKind::View { tag: 5 },
+            "DPadDown",
+        ),
+        ("pad_queue", ResolvedModInputKind::View { tag: 6 }, "A"),
+        ("pad_cancel", ResolvedModInputKind::View { tag: 7 }, "B"),
+    ];
+    let mut keys = Vec::new();
+    let mut pads = Vec::new();
+    for (id, kind, pad_name) in specs {
+        let entry = ResolvedModInput {
+            mod_id: MOD_ID.to_string(),
+            mod_name: "Classic KOTOR".to_string(),
+            mod_index: 0,
+            input_id: id.to_string(),
+            name: id.to_string(),
+            setting_key: format!("modkey.{MOD_ID}.{id}"),
+            default_key: None,
+            default_gamepad: Some(pad_name.to_string()),
+            kind,
+        };
+        let chord = mod_pad_chord(pad_name)
+            .ok_or_else(|| format!("default_gamepad `{pad_name}` failed to parse"))?;
+        keys.push((entry.clone(), None));
+        pads.push((entry, Some(chord)));
+    }
+    Ok((ModKeyMap { entries: keys }, ModPadMap { entries: pads }))
+}
+
+fn classic_mode_gamepad_routing() -> Result<String, String> {
+    use crate::combat_modes::{ActiveCombatModes, ActiveModeCapabilities, CombatModeIds};
+    use crate::settings::mod_pad_chord;
+    use bevy::input::gamepad::{
+        GamepadConnection, GamepadConnectionEvent, RawGamepadButtonChangedEvent, RawGamepadEvent,
+    };
+    use sim::hooks::ModeCaps;
+
+    if mod_pad_chord("LT") != Some(alone(GamepadButton::LeftTrigger2))
+        || mod_pad_chord("RT") != Some(alone(GamepadButton::RightTrigger2))
+        || mod_pad_chord("RB") != Some(alone(GamepadButton::RightTrigger))
+        || mod_pad_chord("Back") != Some(alone(GamepadButton::Select))
+    {
+        return Err("spec §3.2 gamepad shorthands failed to parse".into());
+    }
+
+    let (mod_keys, mod_pads) = rtwp_mod_inputs()?;
+    let mut mode_ids = BTreeMap::new();
+    mode_ids.insert(0, "kjk.kotor.classic_rtwp".to_string());
+    let mode_ids = CombatModeIds(mode_ids);
+    // The Classic mode, which provides KOTOR's controls, is on.
+    let classic = sim::hooks::SimModeSpec {
+        mod_index: 0,
+        caps: ModeCaps::COMBAT_ACTION | ModeCaps::KOTOR_HUD | ModeCaps::KOTOR_CONTROLS,
+        ground_nav: true,
+        switchable: true,
+    };
+    let caps = ActiveModeCapabilities::of(&[classic], &[0], &mode_ids);
+
+    let mut app = App::new();
+    app.add_plugins((bevy::input::InputPlugin, SticksPlugin))
+        .insert_resource(crate::scene::Headless(false))
+        .insert_resource(mod_keys)
+        .insert_resource(mod_pads)
+        .insert_resource(mode_ids)
+        .insert_resource(ActiveCombatModes(vec!["kjk.kotor.classic_rtwp".into()]))
+        .insert_resource(caps)
+        .init_resource::<Actions>()
+        .init_resource::<ModActions>()
+        .init_resource::<PadPresses>()
+        .init_resource::<Time>()
+        .add_systems(PreUpdate, sample.after(Settled));
+    let pad = app.world_mut().spawn_empty().id();
+    app.world_mut().write_message(GamepadConnectionEvent::new(
+        pad,
+        GamepadConnection::Connected {
+            name: "test-xbox".into(),
+            vendor_id: None,
+            product_id: None,
+        },
+    ));
+    app.update();
+
+    let press =
+        |app: &mut App, button: GamepadButton, down: bool| {
+            app.world_mut().write_message(RawGamepadEvent::Button(
+                RawGamepadButtonChangedEvent::new(pad, button, if down { 1.0 } else { 0.0 }),
+            ));
+            app.update();
+        };
+
+    let classic_checks = [
+        (GamepadButton::RightTrigger, 1usize, Action::Wheel), // RB -> toggle_pause
+        (GamepadButton::West, 0usize, Action::Use),           // X -> queue_clear
+        (GamepadButton::North, 2usize, Action::Leader),       // Y -> swap_weapons
+        (GamepadButton::South, 7usize, Action::Jump),         // A -> pad_queue
+        (GamepadButton::East, 8usize, Action::Crouch),        // B -> pad_cancel
+        (GamepadButton::LeftTrigger2, 3usize, Action::AltAttack), // LT -> target prev
+        (GamepadButton::RightTrigger2, 4usize, Action::Attack), // RT -> target next
+        (GamepadButton::DPadDown, 6usize, Action::Holster),   // DPadDown -> slot down
+    ];
+    for (btn, expected_mod_idx, suppressed_ja) in classic_checks {
+        press(&mut app, btn, true);
+        let acts = *app.world().resource::<Actions>();
+        let mod_acts = app.world().resource::<ModActions>();
+        if !mod_acts.pressed.contains(&expected_mod_idx) {
+            return Err(format!("{btn:?} missed mod input {expected_mod_idx}"));
+        }
+        if acts.pressed(suppressed_ja) || acts.held(suppressed_ja) {
+            return Err(format!(
+                "{btn:?} did not suppress JA {suppressed_ja:?} in Classic mode"
+            ));
+        }
+        press(&mut app, btn, false);
+    }
+
+    press(&mut app, GamepadButton::LeftTrigger, true);
+    if app.world().resource::<Actions>().held(Action::Block) {
+        return Err("LB Block was not suppressed in Classic mode".into());
+    }
+    press(&mut app, GamepadButton::LeftTrigger, false);
+
+    press(&mut app, GamepadButton::DPadLeft, true);
+    if app
+        .world()
+        .resource::<Actions>()
+        .pressed(Action::PreviousInteraction)
+        || !app.world().resource::<ModActions>().pressed.contains(&5)
+    {
+        return Err("DPadLeft did not route to mod slot left with cycle suppressed".into());
+    }
+    press(&mut app, GamepadButton::DPadLeft, false);
+
+    press(&mut app, GamepadButton::Select, true);
+    let select_inventory = app.world().resource::<Actions>().pressed(Action::Inventory);
+    press(&mut app, GamepadButton::Select, false);
+    if !select_inventory {
+        return Err("non-conflicting Select -> Inventory stopped working".into());
+    }
+
+    // Switch back to JA/Advanced: Classic mode inputs stop firing and JA buttons restore.
+    app.world_mut()
+        .resource_mut::<ActiveCombatModes>()
+        .0
+        .clear();
+    *app.world_mut().resource_mut::<ActiveModeCapabilities>() = ActiveModeCapabilities::default();
+    for (btn, _, restored_ja) in classic_checks {
+        press(&mut app, btn, true);
+        let acts = *app.world().resource::<Actions>();
+        let mod_acts = app.world().resource::<ModActions>();
+        if !mod_acts.pressed.is_empty() || !mod_acts.held.is_empty() {
+            return Err(format!(
+                "{btn:?} fired mod input while Classic mode was off"
+            ));
+        }
+        if !acts.pressed(restored_ja) || !acts.held(restored_ja) {
+            return Err(format!(
+                "{btn:?} did not restore JA {restored_ja:?} when switched back to JA"
+            ));
+        }
+        press(&mut app, btn, false);
+    }
+
+    press(&mut app, GamepadButton::LeftTrigger, true);
+    let lb_restored = app.world().resource::<Actions>().held(Action::Block);
+    press(&mut app, GamepadButton::LeftTrigger, false);
+
+    press(&mut app, GamepadButton::DPadLeft, true);
+    let dpad_restored = app
+        .world()
+        .resource::<Actions>()
+        .pressed(Action::PreviousInteraction);
+    press(&mut app, GamepadButton::DPadLeft, false);
+
+    check(
+        lb_restored && dpad_restored,
+        format!("classic mod routing OK; lb_restored={lb_restored}, dpad_restored={dpad_restored}"),
     )
 }

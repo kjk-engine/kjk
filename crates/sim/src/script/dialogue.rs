@@ -824,7 +824,7 @@ impl Conversation {
     /// (`View::host`) one where `id` is its PC: leading through a companion,
     /// the host's character is in the conversation that companion stands
     /// in, as one player's always was.
-    fn takes_part(&self, id: ObjectId, host: [ObjectId; 2]) -> bool {
+    pub(crate) fn takes_part(&self, id: ObjectId, host: [ObjectId; 2]) -> bool {
         self.involves(id) || self.pc == id && host.contains(&self.listener)
     }
 

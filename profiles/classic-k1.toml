@@ -1,0 +1,9 @@
+schema_version = 1
+name = "Classic KOTOR RTwP (K1)"
+game = "k1"
+
+[[layers]]
+name = "classic-rtwp"
+kind = "mod_folder"
+path = "../mods/kotor-classic-rtwp-k1"
+enabled = true

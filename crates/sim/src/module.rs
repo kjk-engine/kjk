@@ -1303,12 +1303,13 @@ impl ForceRules {
         rating: i32,
         book: &rules::RuleBook,
     ) -> i32 {
-        use crate::combat::sheet::{Ability, Side};
+        use crate::combat::sheet::{Ability, Side, flags};
         let force_costs = &book.world.force_costs;
         let mut cost = i32::from(base);
         if cost == 0 {
             return 0;
         }
+        let tsl = caster.flags & flags::TSL != 0;
         if party {
             let tenth = usize::from(caster.good_evil / 10);
             let column = match self.sides.get(usize::from(row)) {
@@ -1320,10 +1321,18 @@ impl ForceRules {
                 .and_then(|column| Some(self.adjust.get(tenth)?[column]))
                 .unwrap_or(1.0);
             let charisma = caster.modifier(Ability::Charisma);
-            if factor > 1.0 && charisma > 0 {
-                factor = (factor + charisma as f32 * -force_costs.charisma_ease).max(1.0);
+            let ease = if tsl {
+                force_costs.charisma_ease
+            } else {
+                force_costs.charisma_ease_k1
+            };
+            if factor > 1.0 && charisma > 0 && ease > 0.0 {
+                factor = (factor + charisma as f32 * -ease).max(1.0);
             }
             cost = (cost as f32 * factor) as i32;
+        }
+        if !tsl {
+            return cost.max(force_costs.least_k1);
         }
         match caster.good_evil {
             good if good >= force_costs.light_at_least => {

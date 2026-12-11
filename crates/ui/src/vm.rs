@@ -139,6 +139,11 @@ pub struct CharacterView {
     /// The name of the stance set it stands in, or the one it waits for;
     /// none while it stands in no set.
     pub stance: Option<String>,
+    /// The AI style a companion fights in while no player controls it
+    /// (the scripts' `NPC_AISTYLE_*` number, the character page's AI
+    /// Style). None for a player's own character, and for a companion this
+    /// player may not set.
+    pub ai_style: Option<u8>,
     /// Its class (`classes.2da` row) when its template says (a
     /// companion's); the level-up screen's class.
     pub class_row: Option<u8>,
@@ -886,6 +891,9 @@ pub struct HudView {
     pub lit: Vec<CodeWords>,
     /// The character is in stealth mode (KOTOR's stealth toggle lit).
     pub stealth: bool,
+    /// Whether the active character can enter stealth mode (carries a stealth
+    /// field generator or Force Camouflage and has Stealth skill ranks).
+    pub can_stealth: bool,
     /// The party is in solo mode (KOTOR's solo toggle lit): the companions
     /// stand where they are.
     pub solo: bool,
@@ -907,6 +915,11 @@ pub struct HudView {
     /// feat attacks: the icon of the feat attack in use (none while it uses
     /// none) and the next-feat key (`screens::hud::FEAT`).
     pub feat: Option<BarSlot>,
+    /// Real carried-item / known-power personal action bar slots (`0..6`) when
+    /// a switchable classic combat mode is active (0: Self Force Powers,
+    /// 1: Medpacs/Repair, 2: Stims, 3: Shields/Antidotes, 4: Grenades/Mines,
+    /// 5: TSL Forms). Empty outside live classic gameplay.
+    pub classic_bar: Vec<BarSlot>,
 }
 
 impl HudView {
@@ -1002,6 +1015,10 @@ pub struct TargetView {
     /// plays and the target offers more than one action, and the block
     /// draws them beside its slots (`screens::hud::cycle_badges`).
     pub cycle: Option<[String; 2]>,
+    /// True while Classic KOTOR's 3-column hostile-creature combat menu is
+    /// active for this target (so hostile mines/placeables still route clicks
+    /// through `Click::TargetAction` for Disable/Recover/Bash).
+    pub classic_columns: bool,
 }
 
 /// A target's menu point on the screen, as KOTOR 2 finds it: 1.75 metres
@@ -1079,6 +1096,13 @@ pub struct TargetArrow {
 pub struct TargetAction {
     pub icon: String,
     pub label: Vec<u8>,
+    /// True when this target column has multiple cycleable entries (combat
+    /// feats, Force powers, grenades) so `BTN_TARGETUP#`/`BTN_TARGETDOWN#`
+    /// should show in classic combat mode.
+    pub cycle: bool,
+    /// How many of the item the party carries, shown over the icon, as
+    /// KOTOR shows a grenade's stack in a hostile's third column.
+    pub count: Option<u16>,
 }
 
 /// A computer's conversation (its DLG's `ConversationType` 1) as its
@@ -1546,6 +1570,10 @@ pub struct CallsView {
     /// The line over everything: "Paused by player 2", or the ready check's
     /// prompt; none for neither.
     pub banner: Option<String>,
+    /// Whether the line only says "Paused". This is the line of a break in a
+    /// game with one player. A switchable combat mode that says why the game
+    /// paused shows its own words in its place (`screens::hud::calls_shown`).
+    pub only_paused: bool,
     /// What the in-game menu's break button does.
     pub button: BreakButton,
 }
@@ -1693,6 +1721,82 @@ pub struct AreaHas {
 /// The name of the duel rules, the Advanced rules, as
 /// `ViewModel::session_rules` holds it (`SaberRules::name`).
 pub const DUEL_RULES: &str = "advanced";
+
+/// What the Combat Mode options page offers (`screens::combat_options`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CombatOptionsView {
+    /// Jedi Academy's files are not mounted. The Jedi Academy and Advanced
+    /// combat modes are greyed, and the first mod mode is the default.
+    pub ja_missing: bool,
+    /// Each switchable `[sim]` mode of the active profile, in load order.
+    pub modes: Vec<CombatModeView>,
+    /// The `[settings.<key>]` options of each mod that declares any.
+    pub mod_settings: Vec<ModSettingsView>,
+}
+
+impl CombatOptionsView {
+    /// True when there is nothing to show beyond the built-in rows, so
+    /// captures without mods stay as they were.
+    pub fn is_empty(&self) -> bool {
+        *self == CombatOptionsView::default()
+    }
+}
+
+/// One switchable `[sim]` mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CombatModeView {
+    pub mod_id: String,
+    /// The mod's `[sim].mode_title`, or its id when it has none.
+    pub title: String,
+}
+
+/// One mod's `[settings.<key>]` options.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModSettingsView {
+    pub mod_id: String,
+    /// The mod's name as the page shows it above its options.
+    pub title: String,
+    pub settings: Vec<ModSettingView>,
+}
+
+/// One `[settings.<key>]` option of a mod.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModSettingView {
+    pub key: String,
+    pub title: String,
+    pub help: String,
+    pub kind: ModSettingKind,
+}
+
+/// The values a mod option takes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ModSettingKind {
+    /// On or off.
+    Bool { default: bool },
+    /// One of a list of values, each with its words.
+    Enum {
+        values: Vec<(String, String)>,
+        default: String,
+    },
+    /// A whole number from `min` to `max` in steps of `step`.
+    Int {
+        min: i64,
+        max: i64,
+        step: i64,
+        default: i64,
+    },
+    /// A decimal number stepped by `step`.
+    Float { default: f32, step: f32 },
+    /// A text value (shown read-only in the options list).
+    Text { default: String },
+}
+
+impl Default for ModSettingKind {
+    fn default() -> Self {
+        ModSettingKind::Bool { default: false }
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1894,6 +1998,10 @@ pub struct ViewModel {
     /// Declarative UI data bus (`core.*` and `mod:<mod_id>:<key>`).
     #[serde(default, skip_serializing_if = "crate::bus::UiDataBus::is_empty")]
     pub bus: crate::bus::UiDataBus,
+    /// The combat modes and mod settings the Combat Mode options page
+    /// offers (`screens::combat_options`).
+    #[serde(default, skip_serializing_if = "CombatOptionsView::is_empty")]
+    pub combat: CombatOptionsView,
     /// The pages are a datapad's words (`DisplayDatapad`): they show in
     /// KOTOR 2's datapad box, not its message box.
     pub pages_datapad: bool,

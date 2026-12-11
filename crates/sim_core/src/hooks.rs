@@ -9,6 +9,10 @@
 //! order of their `HookKey`: the priority first, lowest first, then the
 //! mod's load index, then the entry ID.
 
+pub use crate::sim_v7::{
+    CombatTickHook, ModCombatExchangeEntry, ModCombatLogEntry, ModFloatingFeedbackEntry,
+    ModSettingDefault, ModeChangeHook, SimSettingValue, SimV7Host, ValidatedSimCmd,
+};
 pub use mod_abi::*;
 
 /// Where a hook stands in its list. Lists run their hooks in the order of
@@ -151,6 +155,19 @@ pub struct ComponentDescriptor {
     pub mod_index: u32,
     /// 0-based index of this component within its owning mod.
     pub local_index: u16,
+}
+
+/// How long a mod component's rows live across area changes and save loads
+/// (`[components.<id>].lifetime`, Phase F).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ComponentLifetime {
+    /// Lives with its entity; party rows move with the party into a new area.
+    #[default]
+    Entity,
+    /// Dropped for every entity at every area change and every save load.
+    Area,
+    /// Kept for the whole game across area changes and save loads.
+    Game,
 }
 
 /// Deterministic authority-to-`all_peers` component mirror rule run in
@@ -380,6 +397,20 @@ pub trait ModAction: Send + Sync {
         _comp_writes: &mut Vec<CompWrite>,
     ) {
         self.on_action(ctx, payload, out);
+    }
+
+    /// Extended ABI v7 variant also exposing deterministic `"kjk_sim"` queries
+    /// and validated `SimCmd` emission (including pause-safe `RunZeroDt` calls).
+    fn on_action_v7(
+        &self,
+        ctx: &ActionCtx,
+        payload: &[u8],
+        comp_rows: &[CompRowRef<'_>],
+        out: &mut EffectCmds,
+        comp_writes: &mut Vec<CompWrite>,
+        _host: &mut dyn SimV7Host,
+    ) {
+        self.on_action_with_components(ctx, payload, comp_rows, out, comp_writes);
     }
 
     /// Drains any discrete mod notices emitted during recent action hook calls.

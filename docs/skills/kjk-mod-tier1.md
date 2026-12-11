@@ -26,3 +26,9 @@ kjk mod pack ./my-mod --compression deflate --key ./signing.key.toml --json
 kjk mod verify ./my-mod-1.0.0.kjkmod --json
 ```
 Mount directly in a profile with `kind = "kjkmod"` — zero disk extraction.
+
+## 4. Engine API 0.3 (frozen)
+- `engine_api` may be `"0.1"`, `"0.2"` or `"0.3"`. Version `"0.3"` is frozen, so later builds of kjk keep every key it defines.
+- `[settings.<key>]` declares an option on the Combat Mode page of Options. Each setting has a `kind` (`"bool"`, `"int"`, `"float"`, `"string"` or `"choice"`), a `default`, a `label` and a `description`. Set `sim_relevant = true` when the setting changes the simulation. A mod may declare at most 64 settings.
+- `[presentation]` with `anim_driver = "odyssey_native"` plays KOTOR's own animations on KOTOR's own models. A profile with such a mod starts without Jedi Academy installed. It needs `engine_api = "0.3"`.
+- `docs/MODS.md` describes both sections in full.

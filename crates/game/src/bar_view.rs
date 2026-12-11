@@ -499,7 +499,7 @@ impl Plugin for BarViewPlugin {
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn use_bar(
+pub(crate) fn use_bar(
     (actions, mod_actions, mod_keys): (
         Option<Res<Actions>>,
         Option<Res<crate::pad::ModActions>>,
@@ -515,9 +515,10 @@ fn use_bar(
         Option<Res<OwnSeat>>,
         Option<Res<SceneSwap>>,
     ),
-    (targeted, mut wheel): (
+    (targeted, mut wheel, mode_caps): (
         Option<Res<crate::target_view::Targeted>>,
         Option<ResMut<crate::wheel_view::Wheel>>,
+        Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     ),
     mut outgoing: Option<ResMut<Outgoing>>,
     mut bar_use: ResMut<BarUse>,
@@ -561,26 +562,37 @@ fn use_bar(
         *was = None;
         return;
     };
+    let force_cast_replaced = mode_caps
+        .as_deref()
+        .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::FORCE_CAST));
+    let items_combat_replaced = mode_caps
+        .as_deref()
+        .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::ITEMS_COMBAT));
     let busy = crate::pick_view::busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
     let closed = busy || wheel.as_ref().is_some_and(|wheel| wheel.open);
     // Mod action & cast keys (`[inputs.<id>]`) while play has the keys.
     if !closed
         && let (Some(mod_actions), Some(mod_keys)) = (mod_actions.as_deref(), mod_keys.as_deref())
     {
+        let paused = presented
+            .as_ref()
+            .is_some_and(|presented| presented.0.current().paused_by.is_some());
         for &idx in &mod_actions.pressed {
             if let Some((entry, _)) = mod_keys.entries.get(idx)
-                && let session::mod_hooks::ResolvedModInputKind::Action { tag, .. } = entry.kind
+                && let session::mod_hooks::ResolvedModInputKind::Action { tag, pause_policy } =
+                    entry.kind
                 && let Some(outgoing) = outgoing.as_mut()
             {
-                outgoing.0.push(Action::Mod {
-                    mod_index: entry.mod_index,
-                    tag,
-                    payload: Vec::new(),
-                });
+                outgoing.0.extend(session::mod_hooks::mod_input_actions(
+                    (entry.mod_index, tag, pause_policy),
+                    Vec::new(),
+                    paused,
+                ));
             }
         }
-        if let (Some(presented), Some(own), Some(swap)) =
-            (presented.as_ref(), own.as_ref(), swap.as_ref())
+        if !force_cast_replaced
+            && let (Some(presented), Some(own), Some(swap)) =
+                (presented.as_ref(), own.as_ref(), swap.as_ref())
         {
             // A mod cast key whose press joined the queue does nothing more while held.
             *queued_mod = queued_mod
@@ -654,6 +666,11 @@ fn use_bar(
     let waiting = wheel.as_ref().is_some_and(|wheel| wheel.queued());
     let used = with_bar(snapshot, own.0, &swap.level, |means, rules| {
         let content = means.sheet.bar.slots()[slot]?;
+        match content {
+            Content::Power(_) if force_cast_replaced => return None,
+            Content::Item(_) | Content::Mine if items_combat_replaced => return None,
+            _ => {}
+        }
         let target = cast_target(rules, content, foe, means.me.0);
         let usable = usable(content, means);
         let busy = !crate::wheel_view::ready(content, means.fighter, means.now_ms);

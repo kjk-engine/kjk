@@ -16,6 +16,7 @@
 
 pub mod classes;
 pub mod codex;
+pub mod combat_mode;
 mod doors;
 pub mod encounters;
 pub mod imported;
@@ -26,6 +27,7 @@ pub mod links;
 pub mod lobby;
 mod minigame;
 pub mod mod_hooks;
+pub mod odyssey_anim;
 pub use minigame::probes as minigame_probes;
 mod objects;
 mod parallel;
@@ -33,6 +35,7 @@ mod pazaak;
 pub mod portraits;
 pub mod rows;
 mod sheets;
+pub mod view_rig;
 pub mod workshop;
 
 pub use collision_odyssey::Collision;
@@ -927,6 +930,7 @@ fn build_area(
             .get(idx as usize)
             .is_some_and(|inst| inst.kind == asset_odyssey::module::Kind::Placeable)
     });
+    nav.add_obstacles(&built.unwalkable_faces(&surfaces));
     Ok(Area {
         collision: Arc::new(built.level),
         nav: Arc::new(nav),

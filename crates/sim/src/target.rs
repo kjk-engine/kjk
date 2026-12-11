@@ -740,6 +740,38 @@ pub enum Choice {
     Mine {
         kit: Option<u32>,
     },
+    /// A locked door or placeable that may be bashed, attacked with what
+    /// the character has in hand until it breaks (`Action::Bash`). KOTOR's
+    /// menu offers it as "Bash" (string 368) beside Open and Security.
+    /// Only the classic mode offers it (`bash`): in the action combat the
+    /// player breaks a lock with the attack button.
+    Bash,
+}
+
+/// Whether Bash may be picked on `facts` as `state` has it. The object is a
+/// door or placeable that may be bashed (`ObjectState::bashable`: locked,
+/// not `Plot`, with hit points left). A door that stands open is not
+/// offered, because KOTOR lets no one target an open door.
+pub fn bashable(facts: &crate::module::ObjectData, state: &crate::snapshot::ObjectState) -> bool {
+    let object = matches!(facts.kind, ObjectKind::Door | ObjectKind::Placeable);
+    let open_door = facts.kind == ObjectKind::Door && state.state != 0;
+    object && !open_door && state.bashable(facts)
+}
+
+/// `choices` with Bash added last where it may be picked (`bashable`),
+/// when `offered`. The caller offers it while a mod replaces the game's
+/// combat actions (the classic mode), because the attack button does not
+/// swing then.
+pub fn bash(
+    mut choices: Vec<Choice>,
+    facts: &crate::module::ObjectData,
+    state: &crate::snapshot::ObjectState,
+    offered: bool,
+) -> Vec<Choice> {
+    if offered && bashable(facts, state) {
+        choices.push(Choice::Bash);
+    }
+    choices
 }
 
 /// What the character choosing brings to a lock: offered Security only
@@ -879,6 +911,7 @@ pub fn ask(choice: Choice, object: u32, kind: ObjectKind) -> Option<crate::actio
         (Choice::Disarm, _) => return Some(Action::Disarm(object)),
         (Choice::Recover, _) => return Some(Action::Recover(object)),
         (Choice::Mine { kit }, _) => return Some(Action::Mine { object, kit }),
+        (Choice::Bash, _) => return Some(Action::Bash(object)),
         (Choice::Open, _) | (Choice::Use, ObjectKind::Door) => Verb::Open,
         (Choice::Close, _) => Verb::Close,
         (Choice::Use, _) => Verb::Use,
@@ -1029,8 +1062,10 @@ impl Spot {
                 reach: door_point_reach(),
             };
         }
-        if matches!(choice, Choice::Use | Choice::Open | Choice::Unlock { .. })
-            && let Some(at) = placeable_point(level, facts, feet, from)
+        if matches!(
+            choice,
+            Choice::Use | Choice::Open | Choice::Unlock { .. } | Choice::Bash
+        ) && let Some(at) = placeable_point(level, facts, feet, from)
         {
             return Spot::plain(at, choice, facts.kind);
         }

@@ -593,10 +593,11 @@ pub(crate) fn chooser_casts(library: &Library, row: u16) -> bool {
 }
 
 /// What power `row` costs `thing`, a character, now (hundredths of FP;
-/// `ModuleData::power_cost`: TSL's adjustments by alignment, Charisma, the
-/// room's Force rating where it stands and the Form in use, K1's row as
-/// listed); `None` for a row the table lacks. `library` says which power
-/// each row casts as (`force::Shapes`).
+/// `ModuleData::power_cost`: in K1, a party member applies `forceadjust.2da`
+/// and truncates with no Charisma ease, floor, room rating, or Form; in TSL,
+/// adjustments by alignment, Charisma, room Force rating, floor of 1, and Form
+/// apply); `None` for a row the table lacks. `library` says which power each
+/// row casts as (`force::Shapes`).
 pub(super) fn cast_cost(view: &View, thing: &Thing, row: u16, library: &Library) -> Option<i32> {
     let c = thing.character.as_ref()?;
     view.module
@@ -1811,7 +1812,7 @@ impl Engine<'_> {
     pub(super) fn position(&self, id: ObjectId) -> Option<[f32; 3]> {
         self.view
             .thing(id)
-            .map(|thing| thing.position)
+            .map(Thing::feet)
             .or_else(|| {
                 self.out
                     .made
@@ -1936,9 +1937,19 @@ impl Engine<'_> {
     /// Shot. A creature its scripts set to attack with its weapon only
     /// (`NPC_AISTYLE_MELEE_ATTACK`) keeps all of its scripted talents because
     /// it chooses nothing.
+    ///
+    /// While a conversation holds the world (`ScriptView::held`), every
+    /// talent is kept. The engine's chooser chooses nothing in a held scene
+    /// (`world::minds`), and K1 runs a creature's AI script in a cutscene's
+    /// fight as it does anywhere else. So the fighters of a scripted duel,
+    /// such as the Jedi and the Sith Apprentice on the Endar Spire, use the
+    /// powers that their own AI script picks.
     fn leaves_talent_to_chooser(&self, who: ObjectId, talent: Use) -> bool {
         use crate::combat::bar::FeatLine;
         use crate::combat::{items, spells};
+        if self.view.combat_ai_replaced || self.view.held {
+            return false;
+        }
         if self.event.ai != Some(who) {
             return false;
         }
@@ -2514,7 +2525,7 @@ impl Engine<'_> {
                 let id = object(args, 0);
                 let place = view
                     .thing(id)
-                    .map(|t| (t.position, t.yaw))
+                    .map(|t| (t.feet(), t.yaw))
                     .or_else(|| {
                         let lying = state.lying(&view.module.name, id)?;
                         Some((lying.at, lying.yaw))
@@ -3055,8 +3066,9 @@ impl Engine<'_> {
                         self.queue(caller, cast)
                     }
                     // A talent of a creature's own AI is not queued when
-                    // `leaves_talent_to_chooser` says so. A power cast while
-                    // a conversation holds the world (above) is kept. The
+                    // `leaves_talent_to_chooser` says so. While a
+                    // conversation holds the world, every talent is kept,
+                    // because the chooser chooses nothing then. The
                     // script chose whom a feat is used on, so it attacks
                     // that target with the line the engine chose. A feat
                     // used at a location, or on the character itself, is
@@ -3153,7 +3165,9 @@ impl Engine<'_> {
             }
             // Its last blow's result as `ATTACK_RESULT_*` names it (a
             // parried or deflected one as the game counts them; none yet:
-            // ATTACK_RESULT_INVALID).
+            // ATTACK_RESULT_INVALID). The games have no dodge, so a blow
+            // a `[sim]` mod says was dodged reads as a miss, as the games'
+            // own scripts test for one.
             GetLastAttackResult => {
                 use crate::combat::Outcome;
                 let kept = state.last.get(&(object(args, 0).0, last::ATTACK_RESULT));
@@ -3164,6 +3178,9 @@ impl Engine<'_> {
                     Some(o) if o == Outcome::Parried as u32 => "ATTACK_RESULT_PARRIED",
                     Some(o) if o == Outcome::Deflected as u32 => "ATTACK_RESULT_DEFLECTED",
                     Some(o) if o == Outcome::Refused as u32 => "ATTACK_RESULT_ATTACK_RESISTED",
+                    Some(o) if o == Outcome::Miss as u32 || o == Outcome::Dodged as u32 => {
+                        "ATTACK_RESULT_MISS"
+                    }
                     _ => "ATTACK_RESULT_INVALID",
                 };
                 Value::Int(self.library.constant(name).unwrap_or(0))
@@ -4192,7 +4209,11 @@ impl Engine<'_> {
             // No effect here comes from a feat, and nothing places an area
             // of effect: a documented no-op each.
             GetHasFeatEffect => Value::Int(0),
-            GetAreaOfEffectCreator => maybe(None),
+            GetAreaOfEffectCreator => maybe(
+                self.spell
+                    .and_then(|cast| cast.area_effect)
+                    .map(|aoe| aoe.creator),
+            ),
             // A power cast here never comes from an item: an item's use runs
             // its spell as its user's (`script::items`).
             GetSpellCastItem => maybe(None),
@@ -4408,23 +4429,39 @@ impl Engine<'_> {
                 let at = self.spell.map_or([0.0; 3], |cast| cast.at);
                 Value::Location(self.state.location(at, 0.0))
             }
-            GetSpellSaveDC => Value::Int(
-                self.character(caller)
-                    .map_or(self.book.scripts.answers.no_caster_dc, |c| {
-                        crate::combat::force::save_dc(&c.sheet)
-                    }),
-            ),
+            GetSpellSaveDC => {
+                let row = self.spell.map(|cast| cast.row);
+                if let Some(aoe) = self.spell.and_then(|cast| cast.area_effect) {
+                    let dc = self.character(aoe.creator).map_or(aoe.stored_dc, |c| {
+                        crate::combat::force::save_dc_for_with_rules(
+                            &c.sheet,
+                            aoe.last_power.or(row),
+                            self.book,
+                        )
+                    });
+                    Value::Int(dc)
+                } else {
+                    Value::Int(
+                        self.character(caller).map_or(
+                            self.book.scripts.answers.no_caster_dc,
+                            |c| {
+                                crate::combat::force::save_dc_for_with_rules(
+                                    &c.sheet, row, self.book,
+                                )
+                            },
+                        ),
+                    )
+                }
+            }
             GetCasterLevel => Value::Int(
                 self.character(object(args, 0))
                     .map_or(0, |c| i32::from(c.sheet.level)),
             ),
             ResistForce => {
                 // 1 when the target resists (`combat::force::resistance`).
-                let (source, target) = (
-                    self.character(object(args, 0)),
-                    self.character(object(args, 1)),
-                );
-                let Some((source, target)) = source.zip(target) else {
+                let source_id = object(args, 0);
+                let target_id = object(args, 1);
+                let Some(target) = self.character(target_id) else {
                     return Value::Int(0);
                 };
                 // Immune to the power being cast (`DoSpellImmunity`): 2.
@@ -4436,24 +4473,69 @@ impl Engine<'_> {
                 }) {
                     return Value::Int(2);
                 }
+                // Non-hostile powers cannot be resisted (K1/TSL `ResistForce`).
+                if let Some(cast) = self.spell
+                    && self
+                        .library
+                        .spell_facts(cast.row)
+                        .is_some_and(|facts| !facts.hostile)
+                {
+                    return Value::Int(0);
+                }
                 // A throw's delivery already rolled this and the target did
                 // not resist (`Cast::rolled`).
                 if self.spell.is_some_and(|cast| {
-                    cast.caster == object(args, 0) && cast.rolled_for(object(args, 1)).is_some()
+                    cast.caster == source_id && cast.rolled_for(target_id).is_some()
                 }) {
                     return Value::Int(0);
                 }
-                let granted: i32 = target
+                let caster_level = if let Some(aoe) = self.spell.and_then(|cast| cast.area_effect) {
+                    i32::from(aoe.level)
+                } else if let Some(cast) = self.spell.filter(|cast| cast.from_item) {
+                    let innate = i32::from(self.library.spell(cast.row).innate);
+                    (2 * innate - 1).max(0)
+                } else {
+                    let Some(source) = self.character(source_id) else {
+                        return Value::Int(0);
+                    };
+                    i32::from(source.sheet.level)
+                };
+                // Force resistance effects keep the single highest value (up to
+                // `force.rolls.resistance_most`), minus any resistance penalty.
+                let cap = self.book.force.rolls.resistance_most;
+                let granted = target
                     .lasting
                     .iter()
                     .flatten()
-                    .filter(|l| l.until > now && l.modifies == Modifies::ForceResistance)
+                    .filter(|l| {
+                        l.until > now && l.modifies == Modifies::ForceResistance && l.amount > 0
+                    })
                     .map(|l| i32::from(l.amount))
-                    .sum();
-                let resistance =
-                    crate::combat::force::resistance(target.sheet.level, target.absorbing, granted);
+                    .max()
+                    .unwrap_or(0)
+                    .min(cap);
+                let penalty = target
+                    .lasting
+                    .iter()
+                    .flatten()
+                    .filter(|l| {
+                        l.until > now && l.modifies == Modifies::ForceResistance && l.amount < 0
+                    })
+                    .map(|l| -i32::from(l.amount))
+                    .max()
+                    .unwrap_or(0);
+                let base = crate::combat::force::resistance_with_rules(
+                    target.sheet.level,
+                    target.absorbing,
+                    granted,
+                    self.book,
+                );
+                let resistance = (base - penalty).max(0);
+                if resistance <= 0 {
+                    return Value::Int(0);
+                }
                 let d20 = self.rng.below(20) as i32 + 1;
-                truth(resistance > 0 && d20 + i32::from(source.sheet.level) < resistance)
+                truth(d20 + caster_level < resistance)
             }
             FortitudeSave | ReflexSave | WillSave => {
                 // 0 failed, 1 saved, 2 immune.
@@ -5335,6 +5417,7 @@ impl Engine<'_> {
                     self.out.changes.push(Change::Animate {
                         who: caller,
                         play: (animation, ms),
+                        origin: crate::combat::idle::ActingOrigin::Script,
                     });
                 }
                 Value::Int(0)
@@ -6857,11 +6940,7 @@ impl Engine<'_> {
         }
         let pc = self.view.first_main_character(&self.state.party);
         let (at, yaw) = match self.view.thing(pc) {
-            Some(thing) => {
-                let [x, y, z] = thing.position;
-                let soles = z + crate::motion::SOLE_Z * collision::UNIT;
-                ([x, y, soles], thing.yaw)
-            }
+            Some(thing) => (thing.feet(), thing.yaw),
             None => {
                 let made = self.out.made.iter().find(|made| made.id == pc)?;
                 (made.at, made.yaw)

@@ -167,6 +167,8 @@ pub(super) fn fly(
                                 .map(|(id, _)| script_ncs::vm::ObjectId(id.0))
                                 .collect(),
                             rolled: Vec::new(),
+                            from_item: true,
+                            area_effect: None,
                         });
                         blast(&level.0, states, &bashed, bolt, at, &mut hits.0, rulebook);
                     }

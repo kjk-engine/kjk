@@ -1701,7 +1701,14 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   K1). E on Open where Security is offered (the lock refuses it) moves the
   choice to Security, so the next E picks the lock: the games' lessons ask
   for a click on the Security icon, which play's crosshair has no cursor
-  for (#231); an open door: Use (its `OnClick`), and before it Close (1582, the
+  for (#231). While the classic combat mode is on, a locked door or
+  container that may be bashed also offers Bash (string 368, the
+  `i_attack` icon), last. A door or container may be bashed when it is
+  locked, is not marked `Plot`, and has hit points left. Bash sends
+  `Action::Bash`. The character walks to the lock as for Security, then
+  attacks the lock with the weapon in hand once a round until the lock
+  breaks. The action combat does not offer Bash, because there the player
+  breaks a lock with the attack button; an open door: Use (its `OnClick`), and before it Close (1582, the
   open-door icon) where the player could open it again (not locked, not
   one only scripts open, not broken open, not leading out; nobody in its
   doorway, the host checks; its `OnClosed` runs). KOTOR offers nothing on

@@ -483,7 +483,9 @@ fn keys(
             if keys.just_pressed(KeyCode::F6) {
                 order(ArenaOrder::God);
             }
-            if keys.just_pressed(KeyCode::F7) {
+            // Require Shift+F7 so bare F7 remains free for SwitchCombatMode.
+            let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+            if shift && keys.just_pressed(KeyCode::F7) {
                 order(ArenaOrder::Clear);
             }
             if keys.just_pressed(KeyCode::F10)

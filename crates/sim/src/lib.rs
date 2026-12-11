@@ -109,9 +109,10 @@ pub use sim_core::{CellId, DecodeError, SimId, SimRng, SnapshotHash};
 pub use snapshot::FORMAT as SNAPSHOT_FORMAT;
 pub use snapshot::{
     AreaSound, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade, Feedback, Going,
-    Kill, Kind, ObjectState, Parts, Place, Presented, PresentedEntity, Progress, ReadyCheck,
-    RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash, Stashed, Status, StatusKind, Track,
-    Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin, room_key, sound, trap,
+    Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity, Progress,
+    ReadyCheck, RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash, Stashed, Status,
+    StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin, room_key,
+    sound, trap,
 };
 pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
@@ -165,6 +166,7 @@ pub use world::force_points_probes;
 pub use world::force_probes;
 #[cfg(feature = "probes")]
 pub use world::galaxy;
+pub use world::ground_nav;
 #[cfg(feature = "probes")]
 pub use world::held_probes;
 #[cfg(feature = "probes")]
@@ -240,11 +242,14 @@ pub use world::weapon_set_probes;
 #[cfg(feature = "probes")]
 pub use world::workshop_probes;
 pub use world::{
+    ActiveSimModes, CombatExchange, CombatExchangeKind, LocomotionMode, ModSettings,
+    PendingModeSwitch, Phase, Stage, WeaponGripStyle,
+};
+pub use world::{
     BODY, Digests, Guests, HEARTBEAT_MS, KeyUse, Level, LevelId, MAX_SEATS, REWIND_MS, SHOT,
     SimWorld, StepReason, UseCame, UseHeard, WorkedOut, WorldConfig, bodies_pass, body, bulk_of,
-    hand_muzzle, lent, muzzle, party_member, seen_cuts, step,
+    hand_muzzle, lent, muzzle, party_member, personal_space_of, seen_cuts, step,
 };
-pub use world::{Phase, Stage};
 #[cfg(feature = "probes")]
 pub use world::{ScheduledSystem, scheduled_systems, stage_order};
 #[cfg(feature = "probes")]

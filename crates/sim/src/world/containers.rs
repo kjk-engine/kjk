@@ -296,6 +296,7 @@ pub(super) fn containers(
             | Action::Disarm(_)
             | Action::Recover(_)
             | Action::Mine { .. }
+            | Action::Bash(_)
             | Action::Holster
             | Action::Request { .. }
             | Action::Watch { .. }
@@ -360,7 +361,7 @@ pub(super) fn containers(
                 }
                 continue;
             }
-            Action::Mod { .. } => continue,
+            Action::Mod { .. } | Action::SetModMode { .. } | Action::AiStyle { .. } => continue,
         };
         if count == Some(0) {
             refuse(&mut notices, Notice::CannotUse);

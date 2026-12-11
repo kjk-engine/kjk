@@ -115,6 +115,38 @@ fn take_all() -> Check {
     })
 }
 
+/// K1's container screen moves the pointer to the middle of its item list
+/// when it opens (R3). The stack finds that middle in window pixels. Here
+/// the screen is a 640 by 480 layout centred in an 800 by 600 window, and
+/// the middle must lie over its item list.
+fn container_list_middle() -> Check {
+    let mut assets = Fake::new();
+    assets
+        .layouts
+        .insert("container", root(640, 480, vec![list("LB_ITEMS", 40)]));
+    let vm = ViewModel {
+        loot: Some(LootView {
+            container: 7,
+            ..LootView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let stack = opened("container", &mut assets, &vm);
+    let middle = stack.middle_of("LB_ITEMS", (800.0, 600.0));
+    let input = UiInput {
+        pointer: middle,
+        ..keys(&[])
+    };
+    let under = stack.under_pointer(&vm, &input);
+    check("container_list_middle", {
+        expect(
+            &format!("the item list's middle {middle:?} is over {under:?}"),
+            middle == Some([130.0, 150.0]) && under.as_deref() == Some("LB_ITEMS"),
+        )
+        .map(|()| "the item list's middle is found in window pixels".into())
+    })
+}
+
 /// A pad on a container: X takes everything (A the row chosen), Menu only
 /// closes.
 fn pad_take_all() -> Check {
@@ -1113,6 +1145,7 @@ pub(super) fn all() -> Vec<Check> {
         equip_eye_hover_clears(),
         tab_swap(),
         take_all(),
+        container_list_middle(),
         pad_take_all(),
         give_mode(),
         how_many(),

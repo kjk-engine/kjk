@@ -1,0 +1,46 @@
+name = "g07_npcs_dialogue_party_ai"
+title = "Friendly NPC hover cursor, solo toggle & party state"
+tiers = ["install"]
+games = ["k1", "tsl"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+ui solo on
+wait 10f
+dump solo_on
+ui solo off
+wait 10f
+dump solo_off
+"""
+
+[stage.k1]
+module = "danm13"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[stage.tsl]
+module = "102per"
+class = "jedi"
+profile = "profiles/classic-tsl.toml"
+
+[[expect]]
+at = "solo_on"
+path = "/hud/solo"
+eq = true
+
+[[expect]]
+at = "solo_on"
+path = "/rtwp/round/in_combat"
+eq = false
+
+[[expect]]
+at = "solo_off"
+path = "/hud/solo"
+eq = false

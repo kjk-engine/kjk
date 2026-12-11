@@ -25,6 +25,7 @@ module 304nar        # Mira in the suit
 talk
 use Visquis
 talk
-module 303nar        # the Exile wakes: Zez-Kai Ell
-talk
+module 303nar        # the Exile wakes in the flophouse, 0.11 m outside
+to tr_zezconv        # Zez-Kai Ell's trigger, as in KOTOR; one step
+talk                 # into it and he comes to talk
 save nar_shaddaa_flophouse

@@ -582,6 +582,7 @@ pub(crate) struct CameraInput<'w, 's> {
     cursors: Query<'w, 's, &'static bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     autopilot: Option<Res<'w, crate::target_view::Autopilot>>,
     lock: Option<Res<'w, crate::lock_on::LockOn>>,
+    modes: Option<Res<'w, crate::combat_modes::ActiveModeCapabilities>>,
 }
 
 /// Whether the player moves the character this frame: a movement key held,
@@ -628,6 +629,23 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         orbit.running = false;
         orbit.yaw += (to[0] - orbit.yaw).clamp(-most, most);
         orbit.pitch += (to[1].clamp(-ORBIT_PITCH, ORBIT_PITCH) - orbit.pitch).clamp(-most, most);
+        return;
+    }
+    // While a Classic KOTOR camera rig owns the view (`ModeCaps::KOTOR_RIG`),
+    // disable JA free-orbit and Always-Face-Forward-off `orbit.running` so
+    // `S` (`Action::Backward`) reaches `ground_nav` untouched instead of being
+    // rewritten to `forward_only` + a 180° orbit handoff.
+    if input
+        .modes
+        .as_deref()
+        .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_RIG))
+    {
+        orbit.held = false;
+        orbit.standing = false;
+        orbit.running = false;
+        orbit.loose = false;
+        orbit.yaw = 0.0;
+        orbit.pitch = 0.0;
         return;
     }
     let open = input.screens.as_ref().is_some_and(|open| open.0)
@@ -787,18 +805,23 @@ pub(crate) struct Faded {
 /// The own body faded while the camera is near its eye, as the options
 /// ask (`CameraTune::body_fade`); whole again, its own materials back,
 /// once the camera is out.
+#[allow(clippy::type_complexity)]
 pub(crate) fn fade_near(
-    (near, tune, roots): (
+    (near, tune, roots, combat_modes): (
         Res<OwnNear>,
         Option<Res<CameraTune>>,
         Res<crate::cast::BodyRoots>,
+        Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     ),
     children: Query<&Children>,
     mut meshes: Query<&mut MeshMaterial3d<crate::material::OdysseyMaterial>>,
     mut materials: ResMut<Assets<crate::material::OdysseyMaterial>>,
     mut faded: Local<Faded>,
 ) {
-    let fades = tune.is_none_or(|tune| tune.body_fade);
+    // Original KOTOR never fades out the player character in third-person
+    // combat when the camera is pushed near a corridor wall.
+    let classic_camera = combat_modes.is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_RIG));
+    let fades = !classic_camera && tune.is_none_or(|tune| tune.body_fade);
     let wanted = near.0.filter(|_| fades).and_then(|(id, distance)| {
         let alpha = ((distance - FADE_TO) / (FADE_FROM - FADE_TO)).clamp(FAINTEST, 1.0);
         (alpha < 1.0).then_some((*roots.0.get(&id)?, alpha))

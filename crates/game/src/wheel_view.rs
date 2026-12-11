@@ -682,7 +682,7 @@ fn notches(wheel: &mut MessageReader<MouseWheel>, spare: &mut f32) -> i32 {
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn steer(
+pub(crate) fn steer(
     actions: Option<Res<Actions>>,
     (motion, mut scroll, cursors, feel): (
         Option<Res<AccumulatedMouseMotion>>,
@@ -700,14 +700,23 @@ fn steer(
         Option<Res<OwnSeat>>,
         Option<Res<SceneSwap>>,
     ),
-    (picking, targeted): (
+    (picking, targeted, mode_caps): (
         Option<Res<Picking>>,
         Option<Res<crate::target_view::Targeted>>,
+        Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     ),
     mut wheel: ResMut<Wheel>,
     time: Res<Time<Real>>,
 ) {
     let wheel = &mut *wheel;
+    if mode_caps
+        .as_deref()
+        .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::FORCE_CAST))
+    {
+        scroll.clear();
+        *wheel = Wheel::default();
+        return;
+    }
     let held = actions
         .as_ref()
         .is_some_and(|actions| actions.held(Key::Wheel))

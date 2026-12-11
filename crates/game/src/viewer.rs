@@ -295,6 +295,8 @@ pub struct LoadedScene {
     /// The area's `DefaultEnvMap`: the env map of a body whose appearance
     /// asks for the area's (`creature::EnvMap::AreaDefault`).
     pub default_envmap: Option<String>,
+    /// The area's exploration & combat camera styles (`camerastyle.2da`, `.are` `CameraStyle`).
+    pub camera_styles: session::view_rig::AreaCameraStyles,
     /// The area's light probes (`light_probes`), made as it loads. Empty
     /// outside a module, and for an area with no lightmapped room mesh.
     pub probes: Arc<crate::light_probes::AreaProbes>,
@@ -483,6 +485,9 @@ pub struct CreatureView {
     /// How far its head turns up or down as it looks at someone
     /// (`creature::head_arc_v`), where its row gives it.
     pub head_arc_v: Option<f32>,
+    /// Its appearance turns off the injured clips
+    /// (`creature::injured_anim_off`).
+    pub injured_anim_off: bool,
     /// The alignment it was dressed for (`alignment_look`); none for a
     /// look without a head, which its alignment does not change.
     pub aligned: Option<creature::Aligned>,
@@ -3699,6 +3704,10 @@ pub fn module_scene(
         fitted_lights: None,
         water_sdf: None,
         default_envmap: creatures.default_envmap,
+        camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
+            resolver.two_da("camerastyle").as_ref(),
+            area.camera_style,
+        ),
         missing_body_textures: creatures.missing_body_textures,
         instances,
         creatures: creatures.placed,
@@ -4232,6 +4241,8 @@ impl CreatureLoad {
             .unwrap_or(crate::play::STRIDES);
         let ground_tilt = creature::ground_tilt(&source, look.appearance, &mut self.tables);
         let head_arc_v = creature::head_arc_v(&source, look.appearance, &mut self.tables);
+        let injured_anim_off =
+            creature::injured_anim_off(&source, look.appearance, &mut self.tables);
         let clips = if humanoid {
             // Its own clips out of a fight (`gait`).
             CreatureClips {
@@ -4362,6 +4373,7 @@ impl CreatureLoad {
             fx,
             ground_tilt,
             head_arc_v,
+            injured_anim_off,
             aligned: look.head_row.map(|_| aligned),
             hologram: look.hologram,
             head_unsafe,

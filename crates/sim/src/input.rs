@@ -294,6 +294,13 @@ impl TickInput {
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        Self::decode_with_retired(input, false)
+    }
+
+    pub(crate) fn decode_with_retired(
+        input: &mut Reader,
+        drop_retired: bool,
+    ) -> Result<Self, DecodeError> {
         let at = input.at();
         let count = input.u16()?;
         if usize::from(count) > SEATS {
@@ -351,13 +358,17 @@ impl TickInput {
             views.insert(Seat(seat), lag);
         }
         let mut actions: Vec<(Seat, Action)> = Vec::new();
+        let mut last_action_seat: Option<Seat> = None;
         for _ in 0..input.u32()? {
             let at = input.at();
             let seat = Seat(input.u8()?);
-            if actions.last().is_some_and(|(last, _)| *last > seat) {
+            if last_action_seat.is_some_and(|last| last > seat) {
                 return Err(input.invalid("action order", at));
             }
-            actions.push((seat, Action::decode(input)?));
+            last_action_seat = Some(seat);
+            if let Some(action) = Action::decode_in_replay(input, drop_retired)? {
+                actions.push((seat, action));
+            }
         }
         Ok(TickInput {
             commands,

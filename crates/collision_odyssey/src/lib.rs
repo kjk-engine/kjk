@@ -309,6 +309,19 @@ impl AreaCollision {
             .collect();
         footprints::cut(&floor, &prints)
     }
+
+    /// The walkmesh's faces that cannot be walked on. A navigation mesh
+    /// keeps those that stand inside the floor as obstacles, and a scripted
+    /// walk goes round them as KOTOR's walks do
+    /// (`collision::nav::NavMesh::add_obstacles`).
+    pub fn unwalkable_faces(&self, surfaces: &Surfaces) -> Vec<[[f32; 3]; 3]> {
+        (self.triangles.iter())
+            .filter(|triangle| {
+                triangle.origin == Origin::Walkmesh && !surfaces.walkable(triangle.material)
+            })
+            .map(|triangle| triangle.corners)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

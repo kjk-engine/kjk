@@ -1,0 +1,122 @@
+name = "g11_live_f7_mode_switch"
+title = "Live F7 hot-switch Classic -> JA -> Classic with clean handoff, and a roll after leaving Classic"
+tiers = ["install"]
+games = ["k1", "tsl"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+wait 10f
+dump classic_before
+ui keys tap F7
+await /rtwp/mode == null 10s
+wait 10f
+dump ja_active
+ui keys hold KeyW
+wait 400ms
+ui keys hold KeyC
+wait 6f
+dump ja_rolling
+ui keys tap F7
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 10s
+dump classic_after_roll
+ui keys up KeyC
+ui keys up KeyW
+wait 10f
+dump classic_after
+"""
+
+[stage.k1]
+module = "danm13"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[stage.tsl]
+module = "102per"
+class = "jedi"
+profile = "profiles/classic-tsl.toml"
+
+[[expect]]
+at = "classic_before"
+path = "/rtwp/mode"
+eq = "kjk.kotor.classic_rtwp"
+
+[[expect]]
+at = "classic_before"
+path = "/rtwp/me/locomotion"
+eq = "GroundNav"
+
+[[expect]]
+at = "classic_before"
+path = "/rtwp/me/rig"
+eq = "OdysseyNative"
+
+[[expect]]
+at = "ja_active"
+path = "/rtwp/mode"
+absent = true
+
+[[expect]]
+at = "ja_active"
+path = "/rtwp/me/locomotion"
+eq = "JaDefault"
+
+[[expect]]
+at = "ja_active"
+path = "/rtwp/me/rig"
+eq = "JaHybrid"
+
+[[expect]]
+at = "ja_active"
+path = "/rtwp/round/queue_count"
+eq = 0
+
+[[expect]]
+at = "classic_after"
+path = "/rtwp/mode"
+eq = "kjk.kotor.classic_rtwp"
+
+[[expect]]
+at = "classic_after"
+path = "/rtwp/me/locomotion"
+eq = "GroundNav"
+
+[[expect]]
+at = "classic_after"
+path = "/rtwp/me/rig"
+eq = "OdysseyNative"
+
+# R21 of PARITY-FIXES.md. Out of the Classic mode, the diagnostic reports no
+# clip of the Classic mode's own.
+[[expect]]
+at = "ja_active"
+path = "/rtwp/anim/own"
+absent = true
+
+# After leaving the Classic mode, a player who runs and crouches rolls.
+[[expect]]
+at = "ja_rolling"
+path = "/play/legs"
+eq = "BOTH_ROLL_F"
+
+# F7 in the middle of the roll ends it on the first tick of the Classic mode.
+[[expect]]
+at = "classic_after_roll"
+path = "/play/legs"
+ne = "BOTH_ROLL_F"
+
+[[expect]]
+at = "classic_after_roll"
+path = "/play/torso"
+ne = "BOTH_ROLL_F"
+
+[[expect]]
+at = "classic_after_roll"
+path = "/rtwp/me/locomotion"
+eq = "GroundNav"

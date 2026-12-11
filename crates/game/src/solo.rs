@@ -82,12 +82,53 @@ pub struct Hosted {
     after_break: Vec<(Seat, Action)>,
     /// `(mod_index, tag)` pairs of mod actions allowed to pass a tactical break.
     pause_actions: Vec<(u16, u16)>,
+    /// Bitmask of switchable `mod_index`es that replace `items.combat`.
+    items_combat_switchable_mask: u64,
+    /// True if a non-switchable mod replaces `items.combat`.
+    items_combat_always: bool,
+    /// Cached value from the latest `Break` so `resume_waiting` can wake the
+    /// paused sim when an inventory `Action::UseItem` arrives while `items.combat`
+    /// is replaced.
+    items_combat_active: bool,
+}
+
+/// The break as the last snapshot has it, for the host's commands
+/// (`Hosted::commands_for`): who called it, if one holds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Break {
+    pub paused_by: Option<Seat>,
+    pub active_modes_mask: u64,
+}
+
+impl Break {
+    pub fn of(snapshot: &sim::Snapshot) -> Self {
+        let mut active_modes_mask = 0u64;
+        for &idx in &snapshot.active_sim_modes {
+            if idx < 64 {
+                active_modes_mask |= 1u64 << idx;
+            }
+        }
+        Self {
+            paused_by: snapshot.paused_by,
+            active_modes_mask,
+        }
+    }
 }
 
 impl Hosted {
+    fn items_combat_active(&self, break_: Break) -> bool {
+        self.items_combat_always
+            || (break_.active_modes_mask & self.items_combat_switchable_mask) != 0
+    }
+
     fn passes_break(&self, seat: Seat, action: &Action) -> bool {
+        self.passes_break_with(seat, action, self.items_combat_active)
+    }
+
+    fn passes_break_with(&self, seat: Seat, action: &Action, items_combat: bool) -> bool {
         match action {
             Action::Mod { mod_index, tag, .. } => self.pause_actions.contains(&(*mod_index, *tag)),
+            Action::UseItem { .. } => items_combat,
             _ => sim::party::passes_break(seat, action),
         }
     }
@@ -125,17 +166,21 @@ impl Hosted {
         &mut self.server
     }
 
-    pub(crate) fn commands_for(&mut self, tick: u64, paused_by: Option<Seat>) -> TickInput {
+    pub(crate) fn commands_for(&mut self, tick: u64, break_: Break) -> TickInput {
+        let items_combat = self.items_combat_active(break_);
+        self.items_combat_active = items_combat;
         let mut input = self.server.commands_for(tick);
         let mut actions = std::mem::take(&mut self.after_break);
         actions.extend(self.server.actions());
-        let ends = paused_by.is_none_or(|by| {
-            actions.iter().any(|(seat, action)| {
-                *action == Action::Resume && sim::party::may_resume(by, *seat)
-            })
-        });
+        // The tick ends the break when the sim's own rule would end it with
+        // these actions (`sim::party::take_calls`): any seat's `Action::Resume`.
+        let ends = break_.paused_by.is_none()
+            || sim::party::take_calls(break_.paused_by, &actions).is_none();
         for (seat, action) in actions {
-            if ends || action == Action::Resume || self.passes_break(seat, &action) {
+            if ends
+                || action == Action::Resume
+                || self.passes_break_with(seat, &action, items_combat)
+            {
                 input.act(seat, action);
             } else {
                 self.after_break.push((seat, action));
@@ -287,6 +332,9 @@ impl OpenNet {
             waiting: VecDeque::new(),
             after_break: Vec::new(),
             pause_actions: Vec::new(),
+            items_combat_switchable_mask: 0,
+            items_combat_always: false,
+            items_combat_active: false,
         }));
         let net = NetThread::spawn(socket, hosted.clone(), clock())
             .map_err(|error| format!("the net thread: {error}"))?;
@@ -522,6 +570,23 @@ impl Solo {
         let pause_actions: Vec<(u16, u16)> = level
             .mods()
             .map_or_else(Vec::new, |mods| mods.pause_actions().to_vec());
+        let (mut items_combat_switchable_mask, mut items_combat_always) = (0u64, false);
+        if let Some(mods) = level.mods() {
+            for spec in mods.sim_modes() {
+                if spec.caps.contains(sim::hooks::ModeCaps::ITEMS_COMBAT) {
+                    if spec.switchable {
+                        if spec.mod_index < 64 {
+                            items_combat_switchable_mask |= 1u64 << spec.mod_index;
+                        }
+                    } else {
+                        items_combat_always = true;
+                    }
+                }
+            }
+        }
+        let initial_break = Break::of(start);
+        let initial_items_combat = items_combat_always
+            || (initial_break.active_modes_mask & items_combat_switchable_mask) != 0;
         let (hosted, client_end, net, address, recv_buffer) = match socket {
             // The lobby's players are kept: each is welcomed into its seat
             // now that the world exists.
@@ -530,6 +595,9 @@ impl Solo {
                 {
                     let mut locked = lock(&open.hosted);
                     locked.pause_actions = pause_actions;
+                    locked.items_combat_switchable_mask = items_combat_switchable_mask;
+                    locked.items_combat_always = items_combat_always;
+                    locked.items_combat_active = initial_items_combat;
                     locked.server.set_allow_client_mods(allow_client_mods);
                     locked.server.begin(now(), config, request, &open.seats);
                 }
@@ -564,6 +632,9 @@ impl Solo {
                     waiting: VecDeque::new(),
                     after_break: Vec::new(),
                     pause_actions,
+                    items_combat_switchable_mask,
+                    items_combat_always,
+                    items_combat_active: initial_items_combat,
                 }));
                 let net = socket
                     .map(|socket| NetThread::spawn(socket, hosted.clone(), clock()))
@@ -814,10 +885,11 @@ impl Solo {
     }
 
     /// Whether a resume waits for the next tick: while a break holds, the
-    /// host steps for it (its caller's or the host's ends the break,
-    /// another's is told no, `Notice::NotYourBreak`). A leader or solo mode
-    /// change from the first seat counts too (`sim::party::passes_break`):
-    /// the host steps one tick for it, and the break holds again after it.
+    /// host steps for it (any seat's Resume ends the break). An action that
+    /// passes a break counts too (`sim::party::passes_break`, and a mod action
+    /// whose input declared `pause_policy = "run_zero_dt"`). The host steps
+    /// one tick for it. No time passes in that tick, and the break holds
+    /// on after it.
     pub fn resume_waiting(&self) -> bool {
         let hosted = lock(&self.hosted);
         hosted
@@ -851,12 +923,17 @@ impl Solo {
     }
 
     /// The commands the server has for `tick`, by seat, with the players'
-    /// actions that came since the last tick. A tick the break `paused_by`
-    /// holds after (no resume from its caller or the host) takes only the
-    /// resumes and the first seat's leader and solo mode changes
-    /// (`sim::party::passes_break`): the rest wait for the tick that ends it.
-    pub fn commands_for(&mut self, tick: u64, paused_by: Option<Seat>) -> TickInput {
-        lock(&self.hosted).commands_for(tick, paused_by)
+    /// actions that came since the last tick. A tick after which the break
+    /// `break_` still holds takes only the resumes and the actions that
+    /// pass a break. The break holds on when no seat sent `Action::Resume`
+    /// (`sim::party::take_calls`). The actions that pass are the first seat's
+    /// leader, solo mode, and `[sim]` mod mode orders, another seat's
+    /// companion pick, any seat's equipment, weapon-set and AI style changes
+    /// (`sim::party::passes_break`), and the mod actions whose input
+    /// declared `pause_policy = "run_zero_dt"`. The rest wait for the tick
+    /// that ends the break.
+    pub fn commands_for(&mut self, tick: u64, break_: Break) -> TickInput {
+        lock(&self.hosted).commands_for(tick, break_)
     }
 
     /// The ticks `inputs` were made for were not stepped: a tick before

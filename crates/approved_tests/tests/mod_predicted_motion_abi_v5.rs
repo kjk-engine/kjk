@@ -553,7 +553,8 @@ fn sim_abi_v3_v4_v5_backwards_parity_on_v5_host() {
     assert_eq!(ABI_VERSION_V3, 3);
     assert_eq!(ABI_VERSION_V4, 4);
     assert_eq!(ABI_VERSION_V5, 5);
-    assert_eq!(ABI_VERSION, 6);
+    assert_eq!(sim::hooks::wasm::ABI_VERSION_V6, 6);
+    assert_eq!(ABI_VERSION, 7);
 
     let host = Host::with_cache(None).expect("wasm host");
     let ctx = DamageCtx {
@@ -573,7 +574,13 @@ fn sim_abi_v3_v4_v5_backwards_parity_on_v5_host() {
 
     let mut mods = Vec::new();
     let mut hashes = Vec::new();
-    for version in [ABI_VERSION_V3, ABI_VERSION_V4, ABI_VERSION_V5, ABI_VERSION] {
+    for version in [
+        ABI_VERSION_V3,
+        ABI_VERSION_V4,
+        ABI_VERSION_V5,
+        sim::hooks::wasm::ABI_VERSION_V6,
+        ABI_VERSION,
+    ] {
         let wasm = synth_damage_guest(version);
         let validated =
             validate(&format!("parity-v{version}"), &wasm).expect("tri-version guest validates");

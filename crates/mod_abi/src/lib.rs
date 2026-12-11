@@ -20,8 +20,12 @@
 
 #![no_std]
 
+pub mod kotor_hud;
+pub mod sim_v7;
 pub mod view;
 pub mod wasm;
+
+pub use sim_v7::*;
 
 /// The ID that stands for "no character" in a hook's value.
 pub const NO_ID: u32 = u32::MAX;
@@ -921,7 +925,10 @@ pub struct MoveActor {
 /// to bit 0. `actor` is the acting body's ID, `target` is its current target's
 /// ID (or `NO_ID`), `tag` is the action tag from `mod.toml`, and `payload_len`
 /// is the byte length of the payload following this struct (at most
-/// `MAX_MOD_ACTION_PAYLOAD`).
+/// `MAX_MOD_ACTION_PAYLOAD`). `reserved` carries the caller's seat and pause
+/// state: bits `0..=7` are the seat number, bit 8 (`CALLER_SEAT_SET`) says
+/// that the seat is set, and bit 9 (`CALLER_PAUSED`) says that the party is
+/// paused.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ActionCtx {
@@ -932,6 +939,37 @@ pub struct ActionCtx {
     pub tag: u16,
     pub payload_len: u16,
     pub reserved: u32,
+}
+
+impl ActionCtx {
+    /// Mask of the caller seat number in [`Self::reserved`] (bits 0..=7).
+    pub const CALLER_SEAT_MASK: u32 = 0xFF;
+    /// Bit 8 of [`Self::reserved`]: set when the caller seat is populated.
+    pub const CALLER_SEAT_SET: u32 = 1 << 8;
+    /// Bit 9 of [`Self::reserved`]: set when the party is paused.
+    pub const CALLER_PAUSED: u32 = 1 << 9;
+
+    /// Packs `seat` and `paused` into the [`Self::reserved`] word.
+    #[inline]
+    pub const fn encode_caller(seat: u8, paused: bool) -> u32 {
+        (seat as u32) | Self::CALLER_SEAT_SET | if paused { Self::CALLER_PAUSED } else { 0 }
+    }
+
+    /// Returns the calling seat number when [`Self::CALLER_SEAT_SET`] is set.
+    #[inline]
+    pub const fn caller_seat(&self) -> Option<u8> {
+        if self.reserved & Self::CALLER_SEAT_SET != 0 {
+            Some((self.reserved & Self::CALLER_SEAT_MASK) as u8)
+        } else {
+            None
+        }
+    }
+
+    /// Returns true when the party was paused as this action ran.
+    #[inline]
+    pub const fn is_paused(&self) -> bool {
+        self.reserved & Self::CALLER_PAUSED != 0
+    }
 }
 
 /// What the move hooks of one move change, each in thousandths of the base

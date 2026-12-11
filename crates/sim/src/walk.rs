@@ -1998,6 +1998,7 @@ impl Walker {
         }
         let waiting = self.waypoint.is_none() && now_ms < self.since_ms;
         if !waiting && (self.waypoint.is_none() || (!kotor_escalating && (reached || stalled))) {
+            let (kept, best, since_ms) = (self.waypoint, self.best, self.since_ms);
             let _ = self.plan_avoid(
                 level,
                 player.origin,
@@ -2013,6 +2014,16 @@ impl Walker {
                 None if waits => now_ms + pathfind_wait_ms(now_ms, self.goal, book),
                 _ => now_ms,
             };
+            // A plan that keeps the corner the walk made for leaves the
+            // walk's progress as it was, so a walk held short of that corner
+            // still counts a stall. A walk that stood within reach of a
+            // corner it could not leave planned again on every step. Each
+            // plan started the stall's clock again, and the player stood
+            // still for good in Anchorhead on Tatooine (`tat_m17aa`).
+            if !stalled && self.waypoint.is_some() && self.waypoint == kept {
+                self.best = best;
+                self.since_ms = since_ms;
+            }
         }
         let Some(corner) = self.waypoint else {
             return idle;
@@ -2174,6 +2185,84 @@ impl Walker {
         let beside = beside(level, at, corner, body, bodies, book)?;
         self.round(beside);
         Some(body)
+    }
+
+    /// A walk that its player's keys steer in the Classic mode runs into a
+    /// body in its way, and goes round it as KOTOR's walker does.
+    ///
+    /// The walker stands as `player`, with a personal space of `space`
+    /// metres. `bodies` are the others, and none of them is hostile to the
+    /// walker. The walker runs into the nearest body that stands in its way.
+    /// A body stands in its way when it is ahead of the walker on the way to
+    /// the corner it makes for, when it is less than the passing room
+    /// (`pass_units`) off that way, and when its box is less than the
+    /// passing room from the walker's box. The walk does not run into the
+    /// body at its goal, nor into the one it is already going round
+    /// (`passes`), nor into any body while it makes for a side of one.
+    ///
+    /// The walk then goes round the body it ran into (`bump`, which picks
+    /// a side with `beside_kotor`). A player pushes no one aside. K1's
+    /// walker plots a path round a creature that blocks its step, on the
+    /// side whose way is clear (`CAvoidCreature::PlotPathAroundCreature`).
+    /// The game's own walks, the Classic mode's click to move among them,
+    /// meet bodies this way (`move_actors`).
+    ///
+    /// The ground movement keeps a body's box out of the others. A walk
+    /// steered by keys found no other way past a companion that stood beside
+    /// a corner of its route. On the Ebon Hawk's outer hull in TSL's
+    /// prologue (`002ebo`), a corner of the route stood 0.56 m from 3C-FD.
+    /// T3-M4 slid along the droid and back for good.
+    ///
+    /// Returns where the body gone round stands (its origin, units), if the
+    /// walk went round one.
+    pub fn meet_in_way(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        space: f32,
+        bodies: &[Met],
+        ways: &dyn Ways,
+    ) -> Option<Vec3> {
+        self.meet_in_way_with_rules(level, player, space, bodies, ways, &rules::DEFAULTS)
+    }
+
+    /// [`Self::meet_in_way`] reading a live [`rules::RuleBook`].
+    pub fn meet_in_way_with_rules(
+        &mut self,
+        level: &Level,
+        player: &MotionState,
+        space: f32,
+        bodies: &[Met],
+        ways: &dyn Ways,
+        book: &rules::RuleBook,
+    ) -> Option<Vec3> {
+        if self.rounding {
+            return None;
+        }
+        let corner = self.waypoint?;
+        let at = player.origin;
+        let way = [corner[0] - at[0], corner[1] - at[1]];
+        let length = math::flat_length([way[0], way[1], 0.0]);
+        if length < 1.0 {
+            return None;
+        }
+        let dir = [way[0] / length, way[1] / length];
+        let pass = pass_units(book);
+        let met = bodies
+            .iter()
+            .filter(|met| !met.hostile && !self.passes_with_rules(met, book))
+            .filter(|met| {
+                let rel = [met.at[0] - at[0], met.at[1] - at[1]];
+                let ahead = rel[0] * dir[0] + rel[1] * dir[1];
+                let off = rel[0] * dir[1] - rel[1] * dir[0];
+                ahead > 0.0 && off.abs() < pass && box_apart(at, met.at) < pass
+            })
+            .min_by(|a, b| {
+                math::flat_distance(a.at, at).total_cmp(&math::flat_distance(b.at, at))
+            })?;
+        let met = Met { push: None, ..*met };
+        self.meet_with_rules(level, player, space, &met, bodies, ways, book);
+        self.rounding.then_some(met.at)
     }
 
     /// Making for `beside`, a side of a body in its way, and planning on

@@ -205,6 +205,23 @@ impl SimWorld {
         let members = members(&party);
         let lent = crate::world::lent(&party);
         let items = &self.script_state().items;
+        let lifetimes: std::collections::BTreeMap<
+            (String, String),
+            sim_core::hooks::ComponentLifetime,
+        > = {
+            let tables = self.mod_components();
+            tables
+                .descriptors()
+                .iter()
+                .enumerate()
+                .map(|(idx, d)| {
+                    (
+                        (d.mod_id.clone(), d.component_id.clone()),
+                        tables.lifetime(idx),
+                    )
+                })
+                .collect()
+        };
         let (mut after, reconciled, fallback) = assemble(
             &before,
             &level,
@@ -213,6 +230,7 @@ impl SimWorld {
             &members,
             items,
             lent,
+            &lifetimes,
         )?;
         // Under MDA the fighters placed take the stance sets the level's
         // table gives them. Under JA's rules this leaves them alone.
@@ -220,8 +238,9 @@ impl SimWorld {
         let empty = crate::inventory::Catalog::new([]);
         let catalog = |level: &Level| level.scripts().map(|library| library.items().clone());
         let (last, next_catalog) = (catalog(self.level()), catalog(&level));
-        // The world in the next module plays by the same rule book.
-        let next = SimWorld::from_snapshot_with_rules(&after, level, self.rule_book())?;
+        // The world in the next module plays by the same rule book and mod settings.
+        let mut next = SimWorld::from_snapshot_with_rules(&after, level, self.rule_book())?;
+        *next.mod_settings_mut() = self.mod_settings().clone();
         // Every companion standing in the module left is kept by the party
         // table as it stands (TSL's executable does so at a module change).
         let objects = crate::Instances::in_snapshot(self.level(), &before);
@@ -386,6 +405,9 @@ fn arrived(fighter: Option<Fighter>) -> Option<Fighter> {
             fighter.rise(crate::falls::RISE_HP, 0);
         }
         fighter.hidden = false;
+        // Leaving an area ends any in-progress fight and drops targets left behind.
+        fighter.combat_until = 0;
+        fighter.target = None;
         fighter
     })
 }
@@ -402,6 +424,7 @@ fn arrived(fighter: Option<Fighter>) -> Option<Fighter> {
 /// where the party stood instead when its arrival is over no floor.
 /// `lent` is the companion leading the party, if one does
 /// (`crate::world::lent`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn assemble(
     before: &Snapshot,
     level: &Level,
@@ -410,14 +433,38 @@ pub(crate) fn assemble(
     members: &[(u32, String)],
     items: &crate::inventory::Items,
     lent: Option<SimId>,
+    lifetimes: &std::collections::BTreeMap<(String, String), sim_core::hooks::ComponentLifetime>,
 ) -> Result<(Snapshot, Option<Report>, Option<String>), InstallError> {
+    use sim_core::hooks::ComponentLifetime;
+    let lifetime_of = |sec: &crate::components::ComponentSection| -> ComponentLifetime {
+        lifetimes
+            .get(&(sec.mod_id.clone(), sec.component_id.clone()))
+            .copied()
+            .unwrap_or(ComponentLifetime::Entity)
+    };
     let module = level.module().cloned().ok_or(InstallError::NoModule)?;
     let mut place = level.place().ok_or(InstallError::NoModule)?;
     let mut stash = before.stash.to_vec();
     let mut next_id = before.next_id;
     let mut next_cell = before.next_cell;
-    let mut active_all = before.mod_components.clone();
-    let mut active_auth = before.authority_components.clone();
+    let mut active_all = Vec::new();
+    let mut game_all = Vec::new();
+    for sec in &before.mod_components {
+        match lifetime_of(sec) {
+            ComponentLifetime::Area => {}
+            ComponentLifetime::Game => game_all.push(sec.clone()),
+            ComponentLifetime::Entity => active_all.push(sec.clone()),
+        }
+    }
+    let mut active_auth = Vec::new();
+    let mut game_auth = Vec::new();
+    for sec in &before.authority_components {
+        match lifetime_of(sec) {
+            ComponentLifetime::Area => {}
+            ComponentLifetime::Game => game_auth.push(sec.clone()),
+            ComponentLifetime::Entity => active_auth.push(sec.clone()),
+        }
+    }
     let mut pulled_all = Vec::new();
     let mut pulled_auth = Vec::new();
     // A minigame's area takes no companions: they wait in the module left
@@ -821,16 +868,22 @@ pub(crate) fn assemble(
         }
     }
     entities.sort_by_key(|entity| entity.id);
+    pulled_all.retain(|s| lifetime_of(s) == ComponentLifetime::Entity);
+    returned_all.retain(|s| lifetime_of(s) == ComponentLifetime::Entity);
     crate::components::merge_sections(&mut active_all, pulled_all);
     crate::components::merge_sections(&mut active_all, returned_all);
     crate::components::retain_section_entities(&mut active_all, |eid| {
         entities.binary_search_by_key(&eid, |e| e.id).is_ok()
     });
+    crate::components::merge_sections(&mut active_all, game_all);
+    pulled_auth.retain(|s| lifetime_of(s) == ComponentLifetime::Entity);
+    returned_auth.retain(|s| lifetime_of(s) == ComponentLifetime::Entity);
     crate::components::merge_sections(&mut active_auth, pulled_auth);
     crate::components::merge_sections(&mut active_auth, returned_auth);
     crate::components::retain_section_entities(&mut active_auth, |eid| {
         entities.binary_search_by_key(&eid, |e| e.id).is_ok()
     });
+    crate::components::merge_sections(&mut active_auth, game_auth);
     let after = Snapshot {
         tick: before.tick,
         time_ms: before.time_ms,
@@ -888,6 +941,16 @@ pub(crate) fn assemble(
         targeted_blocks: before.targeted_blocks,
         damage_taken: before.damage_taken,
         cheats: before.cheats,
+        combat_exchanges: Vec::new(),
+        force_leaps: Vec::new(),
+        // A new area starts unpaused with no stored mod pause reason.
+        mod_pause: None,
+        world_conversations: before.world_conversations,
+        // The next step lists them again from the scripts' party table.
+        ai_styles: before.ai_styles.clone(),
+        // Active mod nav and facing goals belong to the previous area's walkmesh.
+        mod_nav_goals: Vec::new(),
+        mod_facing_goals: Vec::new(),
         // An arrival is never lost.
         lost: None,
         // A new area: no fight, no break, no proposal (`world::party`).
@@ -907,6 +970,12 @@ pub(crate) fn assemble(
         authority: before.authority,
         next_id,
         next_cell,
+        // A switchable `[sim]` mode, its counter, and any pending switch stay
+        // across area installation so a switch requested during an area change
+        // runs on the first step of the new area.
+        active_sim_modes: before.active_sim_modes.clone(),
+        mode_epoch: before.mode_epoch,
+        pending_mode_switch: before.pending_mode_switch,
         mod_components: active_all,
         authority_components: active_auth,
         mod_kv: before.mod_kv.clone(),

@@ -454,25 +454,46 @@ pub mod deflection {
     }
 }
 
-/// KOTOR's Force power DC for `caster` (the engine's `GetSpellSaveDC`;
-/// StrategyWiki's K1 rule): the book's `force.rolls.dc_base` + level +
-/// WIS + CHA + Force Focus (`feats::FORCE_FOCUS_DC` by tier).
+/// KOTOR's Force power DC for `caster` (the engine's `GetSpellSaveDC`):
+/// base (`force.rolls.dc_base`, or `force.rolls.scream_dc_base_tsl` for TSL
+/// Force Scream rows) + level + WIS + CHA + Force Focus (`feats.force_focus.dc`
+/// in K1, `feats.force_focus.dc_tsl` in TSL).
 pub fn save_dc(caster: &crate::combat::Sheet) -> i32 {
     save_dc_with_rules(caster, &rules::DEFAULTS)
 }
 
 /// [`save_dc`] reading a live [`rules::RuleBook`].
 pub fn save_dc_with_rules(caster: &crate::combat::Sheet, book: &rules::RuleBook) -> i32 {
-    use crate::combat::sheet::{Ability, feats};
+    save_dc_for_with_rules(caster, None, book)
+}
+
+/// [`save_dc_with_rules`] for a specific `spells.2da` `row` (so TSL Force
+/// Scream rows use `force.rolls.scream_dc_base_tsl`).
+pub fn save_dc_for_with_rules(
+    caster: &crate::combat::Sheet,
+    row: Option<u16>,
+    book: &rules::RuleBook,
+) -> i32 {
+    use crate::combat::sheet::{Ability, feats, flags};
+    let tsl = caster.flags & flags::TSL != 0;
+    let focus_table = if tsl {
+        book.feats.force_focus.dc_tsl
+    } else {
+        book.feats.force_focus.dc
+    };
     let focus = feats::FORCE_FOCUS
         .iter()
-        .zip(book.feats.force_focus.dc)
-        .filter(|(feat, _)| caster.feats.has(**feat))
+        .zip(focus_table)
+        .filter(|(feat, _)| caster.knows(**feat))
         .map(|(_, bonus)| bonus)
         .max()
         .unwrap_or(0);
-    book.force.rolls.dc_base
-        + i32::from(caster.level)
+    let base = if tsl && row.is_some_and(|r| book.force.rolls.scream_rows_tsl.contains(&r)) {
+        book.force.rolls.scream_dc_base_tsl
+    } else {
+        book.force.rolls.dc_base
+    };
+    base + i32::from(caster.level)
         + caster.modifier(Ability::Wisdom)
         + caster.modifier(Ability::Charisma)
         + focus
@@ -481,22 +502,22 @@ pub fn save_dc_with_rules(caster: &crate::combat::Sheet, book: &rules::RuleBook)
 /// One's Force resistance (`ResistForce`; 0 for none): the book's
 /// `force.rolls` base + a share a tier + its level under Resist Force or
 /// Force Immunity (absorb `tier` 1 or 2), or what effects grant it
-/// (`granted`), the higher. A caster breaks it when d20 + its level
-/// reaches it.
+/// (`granted`), the higher, capped at `force.rolls.resistance_most`. A caster
+/// breaks it when d20 + its level reaches it.
 pub fn resistance(level: u8, tier: u8, granted: i32) -> i32 {
     resistance_with_rules(level, tier, granted, &rules::DEFAULTS)
 }
 
 /// [`resistance`] reading a live [`rules::RuleBook`].
 pub fn resistance_with_rules(level: u8, tier: u8, granted: i32, book: &rules::RuleBook) -> i32 {
+    let rolls = &book.force.rolls;
     let from_absorb = match tier.min(2) {
         0 => 0,
         tier => {
-            let rolls = &book.force.rolls;
             rolls.resistance_base + rolls.resistance_per_tier * i32::from(tier) + i32::from(level)
         }
     };
-    from_absorb.max(granted)
+    from_absorb.max(granted).clamp(0, rolls.resistance_most)
 }
 
 /// The crowd-control rows: which reach an area (the rest the crosshair
@@ -1048,6 +1069,60 @@ pub struct ForceState {
     /// The lightning and drain rolls still being dealt out to this
     /// character in slices (`Stream`).
     pub streams: [Option<Stream>; STREAMS],
+    /// A Classic-mode Force power conjuring toward its cast point, where its
+    /// Force points are spent and its impact script runs (F8).
+    pub pending_cast: Option<PendingCast>,
+}
+
+/// A Classic-mode Force power cast waiting for its conjure time to reach the
+/// cast point (`ForceState::pending_cast`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingCast {
+    pub spell_row: u16,
+    pub flags: u16,
+    pub target: SimId,
+    /// Target position in metres stored as `f32::to_bits` so `ForceState`
+    /// stays `Eq`.
+    pub at_bits: [u32; 3],
+    pub due_ms: u64,
+}
+
+impl PendingCast {
+    const BLANK: PendingCast = PendingCast {
+        spell_row: 0,
+        flags: 0,
+        target: SimId(0),
+        at_bits: [0; 3],
+        due_ms: 0,
+    };
+
+    pub fn at(&self) -> [f32; 3] {
+        [
+            f32::from_bits(self.at_bits[0]),
+            f32::from_bits(self.at_bits[1]),
+            f32::from_bits(self.at_bits[2]),
+        ]
+    }
+
+    fn encode(&self, out: &mut Writer) {
+        out.u16(self.spell_row);
+        out.u16(self.flags);
+        encode_id(&self.target, out);
+        for bits in self.at_bits {
+            out.u32(bits);
+        }
+        out.u64(self.due_ms);
+    }
+
+    fn decode(input: &mut Reader) -> Result<PendingCast, DecodeError> {
+        Ok(PendingCast {
+            spell_row: input.u16()?,
+            flags: input.u16()?,
+            target: decode_id(input)?,
+            at_bits: [input.u32()?, input.u32()?, input.u32()?],
+            due_ms: input.u64()?,
+        })
+    }
 }
 
 /// How long Force points stop regenerating after a character pays for a
@@ -1350,6 +1425,36 @@ impl ForceState {
         self.jumping = false;
         self.rage_until = 0;
         self.sight_until = 0;
+        self.pending_cast = None;
+    }
+
+    /// Ends every real-time Force effect that only a real-time cast can end
+    /// (`modes::transition`, step 4): calls [`Self::stop`] (toggled powers,
+    /// channel, hand, `cast_loop`, Mind Trick, jump, Force Rage, Force Sight),
+    /// clears `streams`, `held`, `jump_paid_at`, `cast_pause_until`, and rage
+    /// recovery timers. If this fighter was held by Force Grip, clears
+    /// `gripped_by`, `hold`, and the grip's stun/save and returns `true` so
+    /// the caller restores gravity, run speed, and `CARRIED`.
+    pub fn stop_realtime(&mut self, now: u64) -> bool {
+        self.stop();
+        self.speed_level = 0;
+        self.protect_level = 0;
+        self.absorb_level = 0;
+        self.trick_level = 0;
+        self.rage_level = 0;
+        self.rage_paid_at = 0;
+        self.recover_until = 0;
+        self.streams = [None; STREAMS];
+        self.held = 0;
+        self.jump_paid_at = 0;
+        self.cast_pause_until = 0;
+        let was_gripped = self.gripped_by.take().is_some();
+        if was_gripped {
+            self.hold = Hold::default();
+            self.stunned_until = self.stunned_until.min(now);
+            self.save = None;
+        }
+        was_gripped
     }
 
     /// Whether rage runs, and at what level (0 when it does not).
@@ -1522,6 +1627,12 @@ impl ForceState {
         for stream in streams {
             stream.encode(out);
         }
+        write_fixed(
+            out,
+            self.pending_cast.as_ref(),
+            &PendingCast::BLANK,
+            PendingCast::encode,
+        );
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<ForceState, DecodeError> {
@@ -1640,6 +1751,14 @@ impl ForceState {
                 *slot = Some(Stream::decode(input)?);
             }
         }
+        if input.since(crate::since::snapshot::PHASE5_9G_FORCE_RULES) {
+            state.pending_cast = read_fixed(
+                input,
+                &PendingCast::BLANK,
+                PendingCast::decode,
+                "pending cast flag",
+            )?;
+        }
         Ok(state)
     }
 }
@@ -1719,15 +1838,45 @@ pub fn regenerate_tsl(
     regenerate_tsl_with_rules(state, fp, sheet, table, step, msec, &rules::DEFAULTS);
 }
 
-/// [`regenerate_tsl`] reading a live [`rules::RuleBook`].
+/// [`regenerate_tsl`] reading a live [`rules::RuleBook`] in real-time mode
+/// (out-of-combat refill accelerated to `force.pool.refill_ms`).
 #[allow(clippy::too_many_arguments)]
 pub fn regenerate_tsl_with_rules(
     state: &mut ForceState,
     fp: &mut i32,
     sheet: &crate::combat::Sheet,
     table: crate::script::FpRegeneration,
+    step: (bool, i32, i32, i32),
+    msec: u32,
+    book: &rules::RuleBook,
+) {
+    regenerate_tsl_mode_with_rules(state, fp, sheet, table, step, msec, false, book);
+}
+
+/// [`regenerate_tsl_with_rules`] using TSL's authentic out-of-combat rate
+/// (`table.out_of_combat` over `table.time` seconds) under `rules.kotor`.
+#[allow(clippy::too_many_arguments)]
+pub fn regenerate_tsl_classic_with_rules(
+    state: &mut ForceState,
+    fp: &mut i32,
+    sheet: &crate::combat::Sheet,
+    table: crate::script::FpRegeneration,
+    step: (bool, i32, i32, i32),
+    msec: u32,
+    book: &rules::RuleBook,
+) {
+    regenerate_tsl_mode_with_rules(state, fp, sheet, table, step, msec, true, book);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn regenerate_tsl_mode_with_rules(
+    state: &mut ForceState,
+    fp: &mut i32,
+    sheet: &crate::combat::Sheet,
+    table: crate::script::FpRegeneration,
     (fighting, effect_percent, rating, over): (bool, i32, i32, i32),
     msec: u32,
+    classic: bool,
     book: &rules::RuleBook,
 ) {
     use crate::combat::forms;
@@ -1737,6 +1886,8 @@ pub fn regenerate_tsl_with_rules(
     let light = tsl.light_from;
     let mut rate = if fighting {
         forms::fp_base_with_rules(sheet, table.out_of_combat, table.in_combat, book)
+    } else if classic {
+        table.out_of_combat
     } else {
         table
             .out_of_combat
@@ -1754,7 +1905,7 @@ pub fn regenerate_tsl_with_rules(
     } else if sheet.good_evil >= light {
         rate += shift;
     }
-    let most = i32::from(sheet.force_points()) + over.max(0);
+    let most = i32::from(sheet.force_points_with_rules(book)) + over.max(0);
     let max_fp = most * 100;
     if *fp >= max_fp && rate >= 0.0 && state.fp_carry >= 0 {
         if state.fp_carry != 0 {
@@ -1780,6 +1931,50 @@ pub fn regenerate_tsl_with_rules(
         state.fp_carry = 0;
     } else {
         *fp = next;
+        state.fp_carry = ((gained - whole) * 1000.0).round() as i32;
+    }
+}
+
+/// K1's authentic Force point regeneration for a living party member under
+/// `rules.kotor` (`regeneration.2da`'s `forceregen` row 0 in combat, row 1
+/// out of combat or in stealth): each second adds
+/// `max(floor_per_s, forceregen * scale * (max_fp + bonus_fp))` up to
+/// `max_fp + bonus_fp`, with no cast pause.
+pub fn regenerate_k1_with_rules(
+    state: &mut ForceState,
+    fp: &mut i32,
+    sheet: &crate::combat::Sheet,
+    rates: crate::script::K1ForceRegeneration,
+    (fighting, over): (bool, i32),
+    msec: u32,
+    book: &rules::RuleBook,
+) {
+    if state.regen_at != 0 {
+        state.regen_at = 0;
+    }
+    let most = i32::from(sheet.force_points_with_rules(book)) + over.max(0);
+    let max_fp = most * 100;
+    if max_fp <= 0 || (*fp >= max_fp && state.fp_carry >= 0) {
+        if state.fp_carry != 0 {
+            state.fp_carry = 0;
+        }
+        return;
+    }
+    let row_rate = if fighting {
+        rates.in_combat
+    } else {
+        rates.out_of_combat
+    };
+    let k1 = &book.force.k1_regeneration;
+    let per_second = (row_rate * k1.scale * most as f32).max(k1.floor_per_s);
+    let gained = per_second * 100.0 * msec as f32 / 1000.0 + state.fp_carry as f32 / 1000.0;
+    let whole = gained.trunc();
+    let next = *fp + whole as i32;
+    if next >= max_fp {
+        *fp = max_fp;
+        state.fp_carry = 0;
+    } else {
+        *fp = next.max(0);
         state.fp_carry = ((gained - whole) * 1000.0).round() as i32;
     }
 }

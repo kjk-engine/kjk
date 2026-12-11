@@ -1,0 +1,51 @@
+name = "g03_overkill_dead_purge"
+title = "Overkill purges queued actions on dead target & exits combat cleanly"
+tiers = ["install"]
+games = ["k1", "tsl"]
+
+prelude = """
+ui set game.combat_mode kjk.kotor.classic_rtwp
+ui set game.controls_preset classic
+wait world
+await /rtwp/mode == "kjk.kotor.classic_rtwp" 15s
+wait 1200ms
+"""
+
+steps = """
+god
+spawn g_sithtroop01
+await /rtwp/paused == true 5s
+ui cursor on g_sithtroop01 1.1
+wait 6f
+ui mouse tap left
+wait 4f
+ui keys tap Space
+await /rtwp/paused == false 5s
+await /rtwp/round/in_combat == true 10s
+kill
+wait 15f
+dump dead
+wait 4s
+dump after
+"""
+
+[stage.k1]
+module = "danm13"
+at = "172,74,13.3,180"
+class = "jedi"
+profile = "profiles/classic-k1.toml"
+
+[stage.tsl]
+module = "102per"
+class = "jedi"
+profile = "profiles/classic-tsl.toml"
+
+[[expect]]
+at = "dead"
+path = "/rtwp/round/queue_count"
+eq = 0
+
+[[expect]]
+at = "after"
+path = "/rtwp/round/in_combat"
+eq = false

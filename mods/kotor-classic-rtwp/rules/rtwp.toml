@@ -1,0 +1,116 @@
+# The numbers of classic KOTOR combat. The module reads them once, when it
+# loads, in the order that `[wasm].rules` in mod.toml lists them. A rule
+# file of another mod can change them.
+
+[mods."kjk.kotor.classic_rtwp"]
+# A combat round lasts 3 seconds.
+round_ms = 3000
+# Two characters who fight each other in melee start their rounds 1.5
+# seconds apart, so their swings alternate.
+stagger_ms = 1500
+# A character stays in combat for 3.5 seconds after its last round starts
+# (continuously refreshed every 3 s round, and auto-sheathing ~2-2.5 s after
+# the final killing blow).
+combat_hold_ms = 3500
+# When its target falls, a character takes the nearest enemy it can see
+# within 20 metres as its next target.
+enemy_sighted_m = 20
+# The most attacks a character makes in one round: 5 in KOTOR 1 and 6 in
+# KOTOR 2.
+apr_cap_k1 = 5
+apr_cap_tsl = 6
+# The most damage one blow deals, in whole points.
+max_blow_damage = 999
+# The Enemy Sighted pause. The game pauses when a character that a player
+# controls sees an enemy less than 30 metres away while out of combat.
+enemy_sighted_pause_m = 30
+# The party then pauses for no new enemy until no enemy has been in view
+# for 10 seconds.
+enemy_seen_ms = 10000
+# After the player opens, unlocks or bashes a door, the next Enemy Sighted
+# or Mine Sighted pause within 5 seconds waits 1 second, and then happens
+# only if no character that a player controls is in combat.
+door_delay_ms = 5000
+door_recheck_ms = 1000
+
+# A ranged attack gets the close-range bonus when its target is at most 5 m
+# away, measured in 3D, in both KOTOR 1 and KOTOR 2.
+ranged_close_m = 5
+ranged_close_tsl_m = 5
+# A ranged sneak attack needs its target at most 10 m away.
+sneak_range_m = 10
+# An attacker who stands more than 45 degrees off its target's facing makes
+# a sneak attack in both KOTOR 1 and KOTOR 2.
+sneak_facing_deg = 45
+# The Defense bonus that dodge effects add to a character counts up to +10
+# in both KOTOR 1 and KOTOR 2. A dodge penalty counts in full.
+dodge_cap = 10
+
+# KOTOR 2 Juyo (Form VII with lightsaber) adds +4 to critical confirmation.
+crit_confirm_juyo_bonus_tsl = 4
+# KOTOR 2 Ignore Pain / Inner Strength I, II, III percentage damage reduction.
+ignore_pain_share_1 = 5
+ignore_pain_share_2 = 10
+ignore_pain_share_3 = 15
+# Force Jump I, II, III opening attack and damage bonuses (both games).
+force_jump_attack_1 = 0
+force_jump_attack_2 = 2
+force_jump_attack_3 = 4
+force_jump_damage_1 = 0
+force_jump_damage_2 = 2
+force_jump_damage_3 = 4
+# Critical Strike and Sniper Shot Defense penalty at ranks I, II, III and
+# duration (ms), in both KOTOR 1 and KOTOR 2.
+special_attack_defense_1 = 5
+special_attack_defense_2 = 5
+special_attack_defense_3 = 5
+special_attack_defense_ms = 3000
+# Rapid Shot Defense and Attack penalties at ranks I, II, III, plus the
+# weapon Rapid Shot property ease on the attack penalty only.
+rapid_shot_defense_1 = 4
+rapid_shot_defense_2 = 2
+rapid_shot_defense_3 = 1
+rapid_shot_attack_1 = 4
+rapid_shot_attack_2 = 2
+rapid_shot_attack_3 = 1
+rapid_shot_property_ease = 1
+# KOTOR 2 Dual Strike I, II, III attack bonus when an ally targets the same foe.
+dual_strike_attack_1 = 2
+dual_strike_attack_2 = 4
+dual_strike_attack_3 = 6
+# KOTOR 2 Strength damage shares in percent: off-hand (50%) and single blade
+# or two-handed weapon with empty off-hand (150%, excluding stun baton).
+strength_offhand_share = 50
+strength_two_hand_share = 150
+# KOTOR 2 Sniper Shot attack bonus when the weapon has the Sniper property.
+sniper_property_attack_tsl = 4
+# Blaster Bolt Deflection reflection margin (+6 over attack total, both games)
+# and KOTOR 2 Force Redirection (+3 to all deflection rolls).
+bbd_reflect_margin = 6
+bbd_force_redirection_bonus_tsl = 3
+# Separate positive/negative effect + weapon attack bonus caps (K1 20, TSL 60).
+attack_effect_cap_k1 = 20
+attack_effect_cap_tsl = 60
+# Separate positive/negative misc damage effect caps (K1 36, TSL 108), and
+# whether misc damage effects multiply on critical hits (1 = yes in K1, 0 = no in TSL).
+damage_effect_cap_k1 = 36
+damage_effect_cap_tsl = 108
+misc_damage_crit_mult_k1 = 1
+misc_damage_crit_mult_tsl = 0
+# Defense penalty on a helpless/debilitated defender (both games).
+helpless_ac_penalty = 4
+# Extra energy shield drain per absorbed point on KOTOR 2 Power Attack.
+power_attack_shield_drain_tsl = 1
+# KOTOR 2 non-stacking passive party auras: Crush Opposition III/VI (-1/-2 to
+# enemy attacks against party) and Inspire Followers III/VI (+1/+2 to party attacks).
+crush_opposition_passive_1 = 1
+crush_opposition_passive_2 = 2
+inspire_followers_passive_1 = 1
+inspire_followers_passive_2 = 2
+# Easy difficulty damage-die weighting percentages (diffsettings.2da).
+easy_min_pc_damage_pct = 50
+easy_max_npc_damage_pct = 50
+# KOTOR 2 signed PC Charisma modifier added to active companion attack rolls (1 = on).
+pc_cha_attack_bonus_tsl = 1
+# Free instant item cooldown in combat (ms, both games).
+free_item_cooldown_ms = 3000

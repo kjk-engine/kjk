@@ -48,6 +48,7 @@ pub fn dying(now: u64) -> Acting {
         animation: DIE,
         since: now,
         ms: 0,
+        origin: crate::combat::idle::ActingOrigin::Script,
     }
 }
 

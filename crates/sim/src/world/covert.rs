@@ -61,7 +61,11 @@ pub(crate) struct Presses(pub Vec<(Seat, SimId, u16)>);
 pub(super) fn covert(
     clock: Res<Clock>,
     (level, rulebook): (Res<Static>, Res<super::RuleBookRes>),
-    scripts: Res<scripts::Scripts>,
+    (scripts, modes, scene_held): (
+        Res<scripts::Scripts>,
+        Res<super::modes::ActiveSimModes>,
+        Res<super::scene::Held>,
+    ),
     mut presses: ResMut<Presses>,
     mut notices: ResMut<Notices>,
     mut bodies: Query<(
@@ -77,6 +81,8 @@ pub(super) fn covert(
     let game = level.0.game();
     let restricted = scripts.state.party.restrict;
     let lent = super::lent(&scripts.state.party);
+    let items_combat_replaced =
+        modes.replaced_now(crate::hooks::ModeCaps::ITEMS_COMBAT, scene_held.world);
     // Each body with the seat whose keys act through it (`keyed`), and the
     // seat that is told about it.
     let mut bodies: Vec<_> = bodies
@@ -138,7 +144,7 @@ pub(super) fn covert(
                 tell(lines::STEALTH_ON);
             }
         }
-        if pressed & buttons::LAY_MINE != 0 {
+        if !items_combat_replaced && pressed & buttons::LAY_MINE != 0 {
             presses.0.push((seat, id.0, pressed));
         }
     }

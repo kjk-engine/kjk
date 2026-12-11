@@ -1,0 +1,13 @@
+# A step taken while the party is paused no longer moves the clock. A leader
+# change, a solo mode change, a companion taken by another seat, an equipment
+# or weapon-set change, or a mod action that may run during a pause now runs
+# in a step in which no time passes. Before, such a step ran the whole tick
+# and moved the clock 8 ms.
+sim = "a paused step that carries a leader, solo, companion, equip/weapon-swap or pause-safe mod action moves no time and runs only the pause-safe stages"
+
+[formats]
+snapshot = "the head carries the switchable `[sim]` mods that are turned on (`Snapshot::active_sim_modes`), after `next_cell`."
+replay = "a player can turn a switchable `[sim]` mod on or off (`Action::SetModMode`, tag 82)."
+
+[migrations]
+snapshot = "old saves read no switchable `[sim]` mods turned on"

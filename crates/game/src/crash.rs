@@ -57,6 +57,8 @@ pub struct Breadcrumbs {
     /// What the player aims at (`aimed`), kept while a screen is up.
     pub target: Option<String>,
     pub screen: Option<String>,
+    /// Multi-line Classic KOTOR RTwP diagnostic summary when `rtwp debug` is on.
+    pub rtwp: Option<String>,
 }
 
 /// A target as the breadcrumbs keep it: its name as the HUD shows it
@@ -76,7 +78,13 @@ impl std::fmt::Display for Breadcrumbs {
         writeln!(out, "script {}", self.script.as_deref().unwrap_or("none"))?;
         writeln!(out, "party {}", self.party.join(", "))?;
         writeln!(out, "target {}", self.target.as_deref().unwrap_or("none"))?;
-        writeln!(out, "screen {}", self.screen.as_deref().unwrap_or("none"))
+        writeln!(out, "screen {}", self.screen.as_deref().unwrap_or("none"))?;
+        if let Some(rtwp) = &self.rtwp {
+            for line in rtwp.lines() {
+                writeln!(out, "rtwp {line}")?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -89,6 +97,7 @@ static CRUMBS: Mutex<Breadcrumbs> = Mutex::new(Breadcrumbs {
     party: Vec::new(),
     target: None,
     screen: None,
+    rtwp: None,
 });
 
 /// The run's folder and the machine's facts, for the hook.

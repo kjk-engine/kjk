@@ -979,6 +979,8 @@ pub fn refusal(snapshot: &sim::Snapshot, seat: sim::Seat, level: &sim::Level) ->
         Some("You cannot save during combat.".into())
     } else if snapshot.paused_by.is_some() {
         Some("You cannot save during a break.".into())
+    } else if snapshot.pending_mode_switch.is_some() {
+        Some("You cannot save while the combat mode is changing.".into())
     } else if snapshot.ready.is_some() {
         Some("You cannot save while the party waits at an exit.".into())
     } else if snapshot.minigame.is_some() {

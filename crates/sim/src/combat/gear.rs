@@ -521,6 +521,10 @@ pub mod weapon_traits {
     pub const DOOR_CUTTING: u8 = 1;
     /// TSL's Door Sabering (65): set, and read by nothing in either game.
     pub const DOOR_SABERING: u8 = 2;
+    /// Keen (28). The weapon's threat range is already doubled in
+    /// `Weapon::crit_threat`. The bit only tells a `[sim]` mod's combat
+    /// sheet (`world::sim_v7`) that the weapon is Keen.
+    pub const KEEN: u8 = 4;
 }
 
 /// What a weapon's on-hit property does to the creature it hits, as the

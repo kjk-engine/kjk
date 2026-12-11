@@ -19,7 +19,7 @@
 
 use fmt_odyssey::gui::Control;
 
-use crate::intent::{GameAction, Intent};
+use crate::intent::{GameAction, GuiSound, Intent};
 use crate::paint::{ControlState, ListView, Look, Row};
 use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::tab::{enabled, skin_line, text};
@@ -52,6 +52,7 @@ const TAKE: &str = "take";
 /// first item on): each item whole while the count holds it, the last one
 /// asked for only in part.
 fn moves(container: u32, row: &LootRow, giving: bool, count: u32, out: &mut Vec<Intent>) {
+    let mut moved = false;
     let mut left = count;
     for (at, &item) in row.items.iter().enumerate() {
         if left == 0 {
@@ -60,6 +61,7 @@ fn moves(container: u32, row: &LootRow, giving: bool, count: u32, out: &mut Vec<
         let stack = u32::from(row.stacks.get(at).copied().unwrap_or(1).max(1));
         let count = (left < stack).then_some(left as u16);
         left = left.saturating_sub(stack);
+        moved = true;
         out.push(Intent::Game(if giving {
             GameAction::Put {
                 container,
@@ -72,6 +74,13 @@ fn moves(container: u32, row: &LootRow, giving: bool, count: u32, out: &mut Vec<
                 item,
                 count,
             }
+        }));
+    }
+    if moved {
+        out.push(Intent::Sound(if giving {
+            GuiSound::InventoryDrop
+        } else {
+            GuiSound::InventoryAdd
         }));
     }
 }
@@ -209,6 +218,9 @@ impl Container {
 
     fn take_all(vm: &ViewModel, out: &mut Vec<Intent>) {
         if let Some(loot) = &vm.loot {
+            if !loot.rows.is_empty() {
+                out.push(Intent::Sound(GuiSound::InventoryAdd));
+            }
             out.push(Intent::Game(GameAction::TakeAll(loot.container)));
         }
         Container::close(vm, out);

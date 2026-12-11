@@ -78,8 +78,12 @@ pub fn total(library: Option<&Library>, worn: &Sheet, now: &Sheet, skill: u8) ->
     crate::stealth::rank(library, worn, now, usize::from(skill), true).clamp(0, 255) as u8
 }
 
-/// The bench's maker, a party member; refused for anyone else.
-fn maker<'a>(view: &'a View, bench: &Workbench) -> Result<&'a Character, Notice> {
+/// The bench's maker, a party member matching the calling seat's acting body
+/// (the seat that opened the bench); refused for anyone else.
+fn maker<'a>(view: &'a View, caller: ObjectId, bench: &Workbench) -> Result<&'a Character, Notice> {
+    if ObjectId(bench.maker) != caller {
+        return Err(Notice::CannotUse);
+    }
     view.thing(ObjectId(bench.maker))
         .and_then(|thing| thing.character.as_ref())
         .filter(|character| character.party)
@@ -199,11 +203,12 @@ impl State {
         &mut self,
         library: &Library,
         view: &View,
+        caller: ObjectId,
         bench: &Workbench,
         item: u32,
     ) -> Result<(), Notice> {
         let shop = library.workshop();
-        let maker = maker(view, bench)?;
+        let maker = maker(view, caller, bench)?;
         let held = self
             .items
             .get(&item)
@@ -231,6 +236,7 @@ impl State {
         &mut self,
         library: &Library,
         view: &View,
+        caller: ObjectId,
         bench: &Workbench,
         row: u16,
     ) -> Result<(), Notice> {
@@ -239,7 +245,7 @@ impl State {
             .table(&bench.list)
             .and_then(|table| table.get(usize::from(row)))
             .ok_or(Notice::CannotUse)?;
-        let maker = maker(view, bench)?;
+        let maker = maker(view, caller, bench)?;
         let rank = rank(library, maker, recipe.base_skill);
         if !recipe.listed(rank, maker.level, maker.sheet.good_evil) {
             return Err(Notice::CannotUse);

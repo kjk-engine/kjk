@@ -85,13 +85,20 @@ pub struct Options {
     pub coop: bool,
     /// Network conditions between host and guest under `--coop`.
     pub coop_netem: String,
+    /// Play every route with the Classic KOTOR combat mod loaded, the
+    /// party's fights alternating between classic real time with pause and
+    /// the action combat (`--hybrid`, `playthrough::hybrid`), with
+    /// checkpoints kept under `<game>-hybrid/`.
+    pub hybrid: bool,
 }
 
 /// Where checkpoint `name` is kept for `options` (isolated under
-/// `<game>-coop/` for `--coop`).
+/// `<game>-coop/` for `--coop` and `<game>-hybrid/` for `--hybrid`).
 fn checkpoint_for(options: &Options, name: &str) -> PathBuf {
     if options.coop {
         checkpoint(&format!("{}-coop", options.game), name)
+    } else if options.hybrid {
+        checkpoint(&format!("{}-hybrid", options.game), name)
     } else {
         checkpoint(&options.game, name)
     }
@@ -302,6 +309,9 @@ fn arguments(route: &Route, chain_flags: &[String], options: &Options) -> Vec<St
     if options.coop {
         flags.push("--coop".to_string());
         flags.extend(["--coop-netem".to_string(), options.coop_netem.clone()]);
+    }
+    if options.hybrid {
+        flags.push("--hybrid".to_string());
     }
     let mut arguments = vec![
         "playthrough".to_string(),
@@ -905,6 +915,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
         options.jobs,
         if options.coop {
             format!(", co-op ({})", options.coop_netem)
+        } else if options.hybrid {
+            ", hybrid combat".to_string()
         } else {
             String::new()
         },
@@ -1018,7 +1030,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
         std::thread::sleep(Duration::from_millis(100));
     }
     folder.close(&plan, &done);
-    if (options.saves || !in_worktree()) && !options.droids && !options.coop {
+    if (options.saves || !in_worktree()) && !options.droids && !options.coop && !options.hybrid {
         report_saves(&options.game);
     }
     let count = |ended: Ended| done.values().filter(|d| d.ended == ended).count();
@@ -1063,6 +1075,12 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
     } else {
         (None, true)
     };
+    let (hybrid_facts, hybrid_ok) = if options.hybrid {
+        let (summary, ok) = summarize_hybrid(&folder.root, &names);
+        (Some(summary), ok)
+    } else {
+        (None, true)
+    };
     let mut facts = json!({
         "verb": "chain",
         "game": options.game,
@@ -1083,12 +1101,15 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
     if let Some(coop) = coop_facts {
         facts["coop"] = coop;
     }
+    if let Some(hybrid) = hybrid_facts {
+        facts["hybrid"] = hybrid;
+    }
     let path = folder.root.join("facts.json");
     if let Err(error) = std::fs::write(&path, serde_json::to_string_pretty(&facts).expect("json values serialize")) {
         eprintln!("{}: {error}", path.display());
     }
     let told = !options.droids || same_story(&options.game, &folder.root, &names);
-    if count(Ended::Met) == done.len() && told && coop_ok {
+    if count(Ended::Met) == done.len() && told && coop_ok && hybrid_ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -1151,6 +1172,35 @@ fn route_facts(root: &Path, name: &str) -> Option<serde_json::Value> {
         .find_map(|line| line.strip_prefix("transcript and recording: "))?;
     let text = std::fs::read_to_string(Path::new(run.trim()).join("facts.json")).ok()?;
     serde_json::from_str::<serde_json::Value>(&text).ok()
+}
+
+/// Adds up `facts["hybrid"]` across the played routes (`playthrough::
+/// hybrid::Hybrid::facts`), prints the totals, and says whether both
+/// combat modes fought: a hybrid chain in which one mode never fought
+/// proves nothing about switching.
+fn summarize_hybrid(root: &Path, names: &[&str]) -> (serde_json::Value, bool) {
+    let mut totals: BTreeMap<String, u64> = BTreeMap::new();
+    for &name in names {
+        let Some(facts) = route_facts(root, name) else {
+            continue;
+        };
+        let Some(hybrid) = facts["hybrid"].as_object() else {
+            continue;
+        };
+        for (key, value) in hybrid {
+            if let Some(n) = value.as_u64() {
+                *totals.entry(key.clone()).or_default() += n;
+            }
+        }
+    }
+    let line: Vec<String> = totals.iter().map(|(key, n)| format!("{key} {n}")).collect();
+    println!("hybrid: {}", line.join(", "));
+    let fought = |key: &str| totals.get(key).copied().unwrap_or(0) > 0;
+    let ok = fought("fights_classic") && fought("fights_action");
+    if !ok {
+        println!("hybrid: the party did not fight in both combat modes");
+    }
+    (json!(totals), ok)
 }
 
 /// Aggregates `facts["coop"]` across played routes, prints a summary, and
@@ -1239,7 +1289,7 @@ fn flew(root: &Path, name: &str) -> bool {
     })
 }
 
-/// The newest chain of `game` played without droids or co-op whose routes kept
+/// The newest chain of `game` played without droids, co-op or hybrid combat whose routes kept
 /// their stories: the run folder a chaos chain is told against.
 fn plain(game: &str, other_than: &Path) -> Option<PathBuf> {
     let runs = other_than.parent()?;
@@ -1263,7 +1313,7 @@ fn plain(game: &str, other_than: &Path) -> Option<PathBuf> {
             && commands.iter().all(|route| {
                 !route["command"]
                     .as_str()
-                    .is_some_and(|c| c.contains("--droids") || c.contains("--coop"))
+                    .is_some_and(|c| c.contains("--droids") || c.contains("--coop") || c.contains("--hybrid"))
             })
     })
 }

@@ -9,7 +9,7 @@ use sim::notice::Notice;
 use sim::{Level, Seat, SimWorld, Snapshot, StepReason, TickInput, step};
 
 use crate::net_thread::Shared;
-use crate::solo::Hosted;
+use crate::solo::{Break, Hosted};
 
 /// The world at home on the main thread, or checked out to the step thread
 /// while keeping its last known level and dialogue log readable.
@@ -99,6 +99,8 @@ pub(crate) struct Stepped {
     pub input: TickInput,
     pub snapshot: Arc<Snapshot>,
     pub notices: Vec<(Seat, Notice)>,
+    pub mod_combat_logs: Vec<sim::hooks::ModCombatLogEntry>,
+    pub mod_floating_feedback: Vec<sim::hooks::ModFloatingFeedbackEntry>,
     pub for_net: Option<ForNet>,
     pub stepped_at: net::NetTime,
     pub talk: Vec<sim::script::dialogue::Line>,
@@ -160,7 +162,7 @@ enum StepCmd {
         orders: Vec<Order>,
         installs: bool,
         reset_checked: bool,
-        paused_by: Option<Seat>,
+        paused_by: Break,
         host: Option<HostLink>,
     },
     CheckIn {
@@ -168,7 +170,7 @@ enum StepCmd {
         installs: bool,
         generation: u64,
         reset_checked: bool,
-        paused_by: Option<Seat>,
+        paused_by: Break,
         host: Option<HostLink>,
     },
     Orders {
@@ -182,7 +184,7 @@ enum StepEvent {
     Returned(Box<SimWorld>, Drained),
     Tick {
         generation: u64,
-        stepped: Stepped,
+        stepped: Box<Stepped>,
         ended: bool,
     },
     Dropped {
@@ -199,7 +201,7 @@ struct CheckedInWorld {
     generation: u64,
     cut: bool,
     talk_sent: usize,
-    paused_by: Option<Seat>,
+    paused_by: Break,
     host: Option<HostLink>,
 }
 
@@ -248,7 +250,7 @@ fn step_order(
     order: Order,
     checked: &mut Option<net::codec::Stepped>,
     talk_sent: &mut usize,
-    paused_by: Option<Seat>,
+    paused_by: Break,
     host: Option<&HostLink>,
 ) -> Stepped {
     let Order {
@@ -272,6 +274,8 @@ fn step_order(
     let started = Instant::now();
     let snapshot = Arc::new(step(world, tick, &input, msec, StepReason::Authority));
     let mut notices = world.take_notices();
+    let mod_combat_logs = world.take_mod_combat_logs();
+    let mod_floating_feedback = world.take_mod_floating_feedback();
     let talk_all = &world.script_report().talk;
     let talk = if talk_all.len() > *talk_sent {
         talk_all[*talk_sent..].to_vec()
@@ -347,6 +351,8 @@ fn step_order(
         input,
         snapshot,
         notices,
+        mod_combat_logs,
+        mod_floating_feedback,
         for_net,
         stepped_at,
         talk,
@@ -404,7 +410,7 @@ impl Stepper {
                                     paused_by,
                                     host.as_ref(),
                                 );
-                                paused_by = tick.snapshot.paused_by;
+                                paused_by = Break::of(&tick.snapshot);
                                 let last = ends(&tick.snapshot, installs);
                                 stepped.push(tick);
                                 if last {
@@ -472,7 +478,7 @@ impl Stepper {
                                     state.paused_by,
                                     state.host.as_ref(),
                                 );
-                                state.paused_by = stepped.snapshot.paused_by;
+                                state.paused_by = Break::of(&stepped.snapshot);
                                 let ended = ends(&stepped.snapshot, state.installs);
                                 if ended {
                                     state.cut = true;
@@ -480,7 +486,7 @@ impl Stepper {
                                 if give
                                     .send(StepEvent::Tick {
                                         generation,
-                                        stepped,
+                                        stepped: Box::new(stepped),
                                         ended,
                                     })
                                     .is_err()
@@ -529,7 +535,7 @@ impl Stepper {
         orders: Vec<Order>,
         installs: bool,
         reset_checked: bool,
-        paused_by: Option<Seat>,
+        paused_by: Break,
         host: Option<HostLink>,
     ) {
         let stepper = stepper.get_or_insert_with(Stepper::new);
@@ -556,7 +562,7 @@ impl Stepper {
         orders: Vec<Order>,
         installs: bool,
         reset_checked: bool,
-        paused_by: Option<Seat>,
+        paused_by: Break,
         host: Option<HostLink>,
     ) {
         let stepper = stepper.get_or_insert_with(Stepper::new);
@@ -634,7 +640,7 @@ impl Stepper {
                 if ended {
                     out.ended = true;
                 }
-                out.stepped.push(stepped);
+                out.stepped.push(*stepped);
             }
             StepEvent::Dropped {
                 generation,
@@ -870,7 +876,7 @@ pub fn queue_probes() -> sim::probe::Checks {
             batch,
             false,
             true,
-            None,
+            Break::default(),
             None,
         );
         let drained = Stepper::wait_one(&mut async_slot, &mut stepper);
@@ -923,7 +929,7 @@ pub fn queue_probes() -> sim::probe::Checks {
         ],
         false,
         true,
-        None,
+        Break::default(),
         None,
     );
     let first = Stepper::wait_one(&mut break_slot, &mut break_stepper);
@@ -975,7 +981,15 @@ pub fn queue_probes() -> sim::probe::Checks {
             expected_inputs.push(input.clone());
             batch.push(order(tick, input));
         }
-        Stepper::submit_queued(&mut tr_slot, &mut tr_stepper, batch, true, true, None, None);
+        Stepper::submit_queued(
+            &mut tr_slot,
+            &mut tr_stepper,
+            batch,
+            true,
+            true,
+            Break::default(),
+            None,
+        );
         while tr_stepper.as_ref().is_some_and(|s| s.in_flight() > 0) {
             let d = Stepper::wait_one(&mut tr_slot, &mut tr_stepper);
             for item in &d.stepped {
@@ -1011,7 +1025,7 @@ pub fn queue_probes() -> sim::probe::Checks {
         batch,
         false,
         true,
-        None,
+        Break::default(),
         None,
     );
     let partial = Stepper::poll(&mut co_slot, &mut co_stepper);
@@ -1047,7 +1061,7 @@ pub fn queue_probes() -> sim::probe::Checks {
         ],
         false,
         true,
-        None,
+        Break::default(),
         None,
     );
     let mut streamed = Vec::new();
@@ -1106,7 +1120,7 @@ pub fn queue_probes() -> sim::probe::Checks {
         vec![live_order(1)],
         false,
         true,
-        None,
+        Break::default(),
         Some(host_link.clone()),
     );
     let d1 = Stepper::wait_one(&mut host_slot, &mut host_stepper);
@@ -1130,7 +1144,7 @@ pub fn queue_probes() -> sim::probe::Checks {
         vec![live_order(2), live_order(3), live_order(4)],
         false,
         true,
-        None,
+        Break::default(),
         Some(host_link),
     );
     let d2 = Stepper::wait_one(&mut host_slot, &mut host_stepper);
@@ -1196,7 +1210,7 @@ pub fn queue_probes() -> sim::probe::Checks {
         vec![live_order(1)],
         true,
         true,
-        None,
+        Break::default(),
         Some(tr_host_link.clone()),
     );
     let d_sound = Stepper::wait_one(&mut tr_host_slot, &mut tr_host_stepper);
@@ -1226,7 +1240,7 @@ pub fn queue_probes() -> sim::probe::Checks {
             batch,
             true,
             true,
-            None,
+            Break::default(),
             Some(tr_host_link.clone()),
         );
         while tr_host_stepper.as_ref().is_some_and(|s| s.in_flight() > 0) {

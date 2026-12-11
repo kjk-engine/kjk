@@ -178,12 +178,12 @@ applies = ["feat:XXXX_SKILL_FOCUS_COMPUTER_USE", "feat:XXXX_SKILL_FOCUS_DEMOLITI
 title = "Toughness"
 summary = """
 Toughness and Master Toughness each add +1 Vitality per level
-(retroactively). Improved Toughness reduces incoming damage by
-{feats.toughness.improved_k1:bare} (physical hits in KOTOR 1) or by 1 per
-{feats.toughness.improved_tsl_share:bare} damage above
-{feats.toughness.improved_tsl_over:bare} (KOTOR 2). Wookiee Toughness I /
-II / III adds +{feats.toughness.wookiee_hp[1]:bare} /
-+{feats.toughness.wookiee_hp[2]:bare} /
+(retroactively). Improved Toughness reduces incoming damage of every type by
+{feats.toughness.improved_k1:bare} in KOTOR 1, or by 1 per
+{feats.toughness.improved_tsl_share:bare} damage (at least
+{feats.toughness.improved_tsl_least:bare}) in KOTOR 2 after Ignore Pain /
+Inner Strength. Wookiee Toughness I / II / III adds
++{feats.toughness.wookiee_hp[1]:bare} / +{feats.toughness.wookiee_hp[2]:bare} /
 +{feats.toughness.wookiee_hp[3]:bare} Vitality per level and reduces every
 hit by {feats.toughness.wookiee_flat[0]:bare} /
 {feats.toughness.wookiee_flat[1]:bare} /
@@ -193,8 +193,9 @@ hit by {feats.toughness.wookiee_flat[0]:bare} /
 III).
 """
 detail = """
-In KOTOR 1, Improved Toughness reduces only physical damage (bludgeoning,
-piercing, and slashing). Damage reduction never lowers a hit below 0.
+In both games, Improved Toughness applies to every damage type. In KOTOR 2,
+Ignore Pain / Inner Strength is deducted first, then Improved Toughness, then
+Wookiee Toughness. Damage reduction never lowers a hit below 0.
 """
 applies = ["feat:TOUGHNESS", "feat:MASTER_TOUGHNESS", "feat:IMPROVED_TOUGHNESS", "feat:WOOKIEE_TOUGHNESS", "feat:WOOKIE_ENDURANCE", "feat:WOOKIEE_TOUGHNESS_II", "feat:WOOKIEE_TOUGHNESS_III"]
 
@@ -214,18 +215,18 @@ type = "i64"
 value = 2
 unit = "points"
 range = [0, 20]
-summary = "In KOTOR 1, reduces physical damage from every hit by {feats.toughness.improved_k1:bare}."
-source = "K1's description"
+summary = "In KOTOR 1, reduces every damage type from every hit by {feats.toughness.improved_k1:bare}."
+source = "K1's executable (`CSWSObject::DoDamageResistance`)"
 see = "sim::combat::passive::toughness"
 
-[toughness.improved_tsl_over]
-name = "Improved Toughness Threshold (KOTOR 2)"
+[toughness.improved_tsl_least]
+name = "Improved Toughness Minimum (KOTOR 2)"
 type = "i64"
-value = 20
+value = 2
 unit = "points"
-range = [0, 100]
-summary = "In KOTOR 2, reduces every hit by 1 per {feats.toughness.improved_tsl_share:bare} damage above {feats.toughness.improved_tsl_over:bare}."
-source = "TSL's description"
+range = [0, 20]
+summary = "In KOTOR 2, reduces every hit by at least {feats.toughness.improved_tsl_least:bare} (or 1 per {feats.toughness.improved_tsl_share:bare}, whichever is higher)."
+source = "TSL's executable (`CSWSObject::DoDamageResistance`)"
 see = "sim::combat::passive::toughness"
 
 [toughness.improved_tsl_share]
@@ -233,8 +234,8 @@ name = "Improved Toughness Reduction (KOTOR 2)"
 type = "i64"
 value = 10
 range = [1, 100]
-summary = "In KOTOR 2, reduces every hit by 1 per {feats.toughness.improved_tsl_share:bare} damage above {feats.toughness.improved_tsl_over:bare}."
-source = "TSL's description"
+summary = "In KOTOR 2, reduces every hit by 1 per {feats.toughness.improved_tsl_share:bare} remaining damage, and at least {feats.toughness.improved_tsl_least:bare}."
+source = "TSL's executable (`CSWSObject::DoDamageResistance`)"
 see = "sim::combat::passive::toughness"
 
 [toughness.wookiee_flat]
@@ -275,7 +276,7 @@ see = "sim::combat::passive::learn"
 
 [force_focus]
 title = "Force Focus"
-summary = "Adds +{feats.force_focus.dc[0]:bare} (Force Focus), +{feats.force_focus.dc[1]:bare} (Advanced), or +{feats.force_focus.dc[2]:bare} (Mastery) to your Force power save DCs. Only your highest rank applies."
+summary = "Adds +{feats.force_focus.dc[0]:bare} (Force Focus), +{feats.force_focus.dc[1]:bare} (Advanced), or +{feats.force_focus.dc[2]:bare} (Mastery) to Force power save DCs in KOTOR 1, and +{feats.force_focus.dc_tsl[0]:bare}, +{feats.force_focus.dc_tsl[1]:bare}, or +{feats.force_focus.dc_tsl[2]:bare} in KOTOR 2. Only your highest rank applies."
 applies = ["feat:FORCE_FOCUS", "feat:FORCE_FOCUS_ADVANCED", "feat:FORCE_FOCUS_MASTERY", "kind:force"]
 
 [force_focus.dc]
@@ -284,9 +285,19 @@ value = [1, 2, 4]
 labels = ["Force Focus", "Advanced", "Mastery"]
 unit = "points"
 range = [0, 20]
-summary = "Adds +{feats.force_focus.dc[0]:bare} (Force Focus), +{feats.force_focus.dc[1]:bare} (Advanced), or +{feats.force_focus.dc[2]:bare} (Mastery) to Force power save DCs."
-source = "the feats' descriptions"
-see = "sim::combat::force"
+summary = "In KOTOR 1, adds +{feats.force_focus.dc[0]:bare} (Force Focus), +{feats.force_focus.dc[1]:bare} (Advanced), or +{feats.force_focus.dc[2]:bare} (Mastery) to Force power save DCs."
+source = "K1's executable (`CSWSCreature::CalculateSpellSaveDC`)"
+see = "sim::combat::force::save_dc_for_with_rules"
+
+[force_focus.dc_tsl]
+name = "KOTOR 2 Force Focus DC Bonus"
+value = [2, 3, 4]
+labels = ["Force Focus", "Advanced", "Mastery"]
+unit = "points"
+range = [0, 20]
+summary = "In KOTOR 2, adds +{feats.force_focus.dc_tsl[0]:bare} (Force Focus), +{feats.force_focus.dc_tsl[1]:bare} (Advanced), or +{feats.force_focus.dc_tsl[2]:bare} (Mastery) to Force power save DCs."
+source = "TSL's executable (`CSWSCreature::CalculateSpellSaveDC`)"
+see = "sim::combat::force::save_dc_for_with_rules"
 
 [specials]
 title = "Feat Attacks for Ranged Weapons"
@@ -757,7 +768,8 @@ Increase Combat Damage adds +{feats.increase_damage.combat[0]:bare} /
 attack (ranks I–III). Increase Melee Damage adds
 +{feats.increase_damage.melee[0]:bare} / +{feats.increase_damage.melee[1]:bare}
 / +{feats.increase_damage.melee[2]:bare} damage to melee, lightsaber, stun
-baton, and unarmed attacks (ranks I–III).
+baton, and unarmed attacks (ranks I–III). Only the highest rank of either feat
+applies; the two lines do not stack.
 """
 applies = ["feat:INCREASE_COMBAT_DAMAGE_I", "feat:INCREASE_COMBAT_DAMAGE_II", "feat:INCREASE_COMBAT_DAMAGE_III", "feat:INCREASE_MELEE_DAMAGE_I", "feat:INCREASE_MELEE_DAMAGE_II", "feat:INCREASE_MELEE_DAMAGE_III"]
 

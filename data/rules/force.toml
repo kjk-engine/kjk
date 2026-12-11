@@ -29,10 +29,12 @@ regenerates {force.pool.combat_rate:fp} per second, plus
 Wisdom modifier. A character never regenerates less than
 {force.pool.combat_rate:fp} per second in combat. Items and effects that
 raise Force point regeneration add their percentage to the rate in combat.
-Enemies follow the same rules. After a character uses a Force power that
-costs Force points, the character's Force points do not regenerate for
-{force.pool.cast_pause_ms:s}. In KOTOR 2, the party regenerates Force
-points by KOTOR 2's own rule, described at the end of this chapter.
+Enemies follow the same rules in real-time mode. In Classic mode, only party
+members regenerate Force points, using each game's own table and timing. After
+a character uses a Force power that costs Force points in real-time mode, the
+character's Force points do not regenerate for {force.pool.cast_pause_ms:s}. In
+KOTOR 2, the party regenerates Force points by KOTOR 2's own rule, described at
+the end of this chapter.
 """
 detail = """
 A party member counts as in combat while a hostile enemy is fighting near the
@@ -1516,6 +1518,26 @@ summary = "Force power save DC is {force.rolls.dc_base:bare} + level + Wisdom mo
 source = "KOTOR's engine (`GetSpellSaveDC`; StrategyWiki's K1 rule)"
 see = "sim::combat::force::save_dc"
 
+[rolls.scream_dc_base_tsl]
+name = "Force Scream DC Base"
+value = 10
+range = [0, 30]
+summary = "In KOTOR 2, Force Scream, Improved Force Scream and Master Force Scream use a base save DC of {force.rolls.scream_dc_base_tsl:bare} instead of {force.rolls.dc_base:bare}."
+source = "TSL's executable (`CSWSCreature::CalculateSpellSaveDC`)"
+see = "sim::combat::force::save_dc_for_with_rules"
+applies = ["spell:FORCE_POWER_FORCE_SCREAM", "spell:FORCE_POWER_IMPROVED_FORCE_SCREAM", "spell:FORCE_POWER_MASTER_FORCE_SCREAM"]
+
+[rolls.scream_rows_tsl]
+name = "Force Scream Rows"
+type = "u16"
+value = [159, 160, 161]
+labels = ["Force Scream", "Improved Force Scream", "Master Force Scream"]
+range = [0, 511]
+summary = "The `spells.2da` rows that use the KOTOR 2 Force Scream base DC are {force.rolls.scream_rows_tsl}."
+source = "TSL's `spells.2da` and executable (`CSWSCreature::CalculateSpellSaveDC`)"
+see = "sim::combat::force::save_dc_for_with_rules"
+applies = ["spell:FORCE_POWER_FORCE_SCREAM", "spell:FORCE_POWER_IMPROVED_FORCE_SCREAM", "spell:FORCE_POWER_MASTER_FORCE_SCREAM"]
+
 [rolls.resistance_base]
 name = "Force Resistance Base"
 value = 5
@@ -1531,6 +1553,15 @@ range = [0, 30]
 summary = "Each rank of Force Resistance / Immunity adds +{force.rolls.resistance_per_tier:bare} to Force resistance."
 source = "K1's descriptions of Resist Force and Force Immunity"
 see = "sim::combat::force::resistance"
+
+[rolls.resistance_most]
+name = "Maximum Force Resistance"
+value = 128
+range = [0, 255]
+summary = "Force resistance from effects and powers never exceeds {force.rolls.resistance_most:bare}."
+source = "K1's and TSL's executables (`OnApplyForceResistanceIncrease`)"
+see = "sim::combat::force::resistance_with_rules"
+applies = ["kind:force"]
 
 [jump]
 title = "Force Jump"
@@ -1760,6 +1791,25 @@ summary = "In KOTOR 1, Regenerate Vitality Points adds its vitality points once 
 source = "KOTOR 2's regeneration.2da (timeperhp)"
 see = "sim::script::HealthRegeneration::every_ms"
 applies = ["feat:REGENERATE_VITALITY_POINTS"]
+
+[k1_regeneration.scale]
+name = "KOTOR 1 Force Regeneration Scale"
+value = 0.01
+range = [0.0, 1.0]
+summary = "In KOTOR 1 Classic mode, each point in `regeneration.2da`'s `forceregen` column restores {force.k1_regeneration.scale:bare} of the character's maximum plus bonus Force points per second."
+source = "K1's executable (creature regeneration update)"
+see = "sim::combat::force::regenerate_k1_with_rules"
+applies = ["kind:force"]
+
+[k1_regeneration.floor_per_s]
+name = "KOTOR 1 Minimum Force Regeneration"
+value = 0.0001
+unit = "FP"
+range = [0.0, 1.0]
+summary = "In KOTOR 1 Classic mode, a party member who can regenerate Force points always regains at least {force.k1_regeneration.floor_per_s:bare} Force points per second."
+source = "K1's executable (creature regeneration update)"
+see = "sim::combat::force::regenerate_k1_with_rules"
+applies = ["kind:force"]
 
 [routines]
 title = "Script Routines"

@@ -1,18 +1,24 @@
 //! One loaded WASM module, reset to the same image before every call.
 
 use mod_abi::wasm::{
-    ABI_VERSION, ABI_VERSION_V3, ABI_VERSION_V4, ABI_VERSION_V5, EXPORT_ABI_VERSION, EXPORT_INIT,
-    EXPORT_IO, EXPORT_MEMORY, EXPORT_MOVE_TICK, EXPORT_ON_EVENT, EXPORT_SAVE_UPGRADE,
+    ABI_VERSION, ABI_VERSION_V3, ABI_VERSION_V4, ABI_VERSION_V5, ABI_VERSION_V6, COMBAT_TICK_FUEL,
+    EXPORT_ABI_VERSION, EXPORT_COMBAT_TICK, EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY,
+    EXPORT_MOVE_TICK, EXPORT_ON_EVENT, EXPORT_ON_MODE_CHANGE, EXPORT_SAVE_UPGRADE,
     EXPORT_SERVICE_CALL, EXPORT_SERVICE_IO, IO_BYTES, SERVICE_IO_BYTES, output_offset,
     put_init_numbers,
 };
+use mod_abi::{CombatStepCtx, ModeChangeCtx};
+use sim_core::hooks::SimV7Host;
 use wasmtime::{
     Extern, Global, InstancePre, Memory, Mutability, ResourceLimiter, Store, Trap, TypedFunc, Val,
 };
 
 use crate::fault::ModFault;
+use crate::flat::Put;
 use crate::host::Host;
-use crate::validate::{HOOK_EXPORTS, MOST_MEMORY_PAGES, MOST_TABLE_SLOTS, MOST_TABLES, Validated};
+use crate::validate::{
+    HOOK_EXPORTS, MOST_MEMORY_PAGES, MOST_TABLE_SLOTS, MOST_TABLES, Validated, is_v7_two_arg_hook,
+};
 
 /// The fuel of one hook call. Wasmtime 51 spends one unit for each
 /// WebAssembly instruction it runs, except `nop`, `drop`, `block`, `loop`,
@@ -28,8 +34,60 @@ pub const CALL_FUEL: u64 = 1_000_000;
 /// The fuel of `init_post_load`, which runs once when the module is loaded.
 pub const INIT_FUEL: u64 = 100_000_000;
 
-/// The parameters and the result of a hook function.
+/// The parameters and the result of a standard 4-arg hook function.
 type HookFunc = TypedFunc<(i32, i32, i32, i32), i32>;
+
+/// The parameters and the result of an ABI v7 2-arg hook function
+/// (`kjk_combat_tick(ctx_ptr, dt_ms)`, `kjk_on_mode_change(ctx_ptr, is_active)`).
+type V7HookFunc = TypedFunc<(i32, i32), i32>;
+
+/// Active call-scoped `"kjk_sim"` ABI v7 host pointer stored in `Limits` only
+/// for the synchronous stack frame of one WASM call.
+pub(crate) struct SimV7CallState {
+    host: *mut (dyn SimV7Host + 'static),
+    pub(crate) mod_index: u32,
+    pub(crate) cmds_emitted: usize,
+}
+
+// SAFETY: `SimV7CallState` is installed immediately before `func.call(...)` and
+// cleared unconditionally by `SimV7Guard::drop` before returning or unwinding,
+// so no non-null pointer ever outlives the synchronous call frame.
+unsafe impl Send for SimV7CallState {}
+
+impl SimV7CallState {
+    /// # Safety
+    /// Caller must ensure `self` lives strictly within the lexical scope of the
+    /// `SimV7Guard` that installed `host`.
+    pub(crate) unsafe fn host_mut(&mut self) -> &mut dyn SimV7Host {
+        unsafe { &mut *self.host }
+    }
+}
+
+struct SimV7Guard<'a>(&'a mut Store<Limits>);
+
+impl<'a> SimV7Guard<'a> {
+    unsafe fn enter(
+        store: &'a mut Store<Limits>,
+        mod_index: u32,
+        host: &mut dyn SimV7Host,
+    ) -> Self {
+        let raw: *mut dyn SimV7Host = host;
+        // SAFETY: Erased lifetime is strictly bounded by `SimV7Guard`'s drop.
+        let static_ptr: *mut (dyn SimV7Host + 'static) = unsafe { std::mem::transmute(raw) };
+        store.data_mut().sim_v7 = Some(SimV7CallState {
+            host: static_ptr,
+            mod_index,
+            cmds_emitted: 0,
+        });
+        Self(store)
+    }
+}
+
+impl Drop for SimV7Guard<'_> {
+    fn drop(&mut self) {
+        self.0.data_mut().sim_v7 = None;
+    }
+}
 
 /// What a module's store may make: one instance, one memory and
 /// `MOST_TABLES` tables. While the module starts, its memory may grow to
@@ -38,6 +96,7 @@ type HookFunc = TypedFunc<(i32, i32, i32, i32), i32>;
 /// therefore never change the size of the memory or of a table.
 pub(crate) struct Limits {
     started: bool,
+    pub(crate) sim_v7: Option<SimV7CallState>,
 }
 
 impl ResourceLimiter for Limits {
@@ -87,12 +146,16 @@ struct Live {
     store: Store<Limits>,
     memory: Memory,
     globals: Vec<Global>,
-    /// The hook functions, at the index of their names in `HOOK_EXPORTS`.
+    /// The 4-argument hook functions, at the index of their names in `HOOK_EXPORTS`.
     hooks: [Option<HookFunc>; HOOK_EXPORTS.len()],
+    /// ABI v7 2-argument `kjk_combat_tick(ctx_ptr, dt_ms) -> i32`.
+    v7_combat_tick: Option<V7HookFunc>,
+    /// ABI v7 2-argument `kjk_on_mode_change(ctx_ptr, is_active) -> i32`.
+    v7_mode_change: Option<V7HookFunc>,
     io: usize,
     /// Optional ABI v6 service RPC I/O buffer (`SERVICE_IO_BYTES`, 8,320 B).
     service_io: Option<usize>,
-    /// The `kjk_abi_version()` reported by this guest (3, 4, 5, or 6).
+    /// The `kjk_abi_version()` reported by this guest (3..=7).
     abi_version: u32,
 }
 
@@ -127,6 +190,7 @@ pub struct Compiled {
     mod_id: String,
     pre: InstancePre<Limits>,
     hook_names: Vec<&'static str>,
+    uses_sim_v7_imports: bool,
     numbers: Vec<f64>,
 }
 
@@ -144,6 +208,7 @@ impl Compiled {
             mod_id: validated.mod_id.clone(),
             pre,
             hook_names: validated.hooks.clone(),
+            uses_sim_v7_imports: validated.uses_sim_v7_imports,
             numbers: numbers.to_vec(),
         })
     }
@@ -157,7 +222,13 @@ impl Compiled {
     /// written and `init_post_load` run once with `INIT_FUEL`, and its image
     /// saved.
     pub fn guest(&self) -> Result<Guest, ModFault> {
-        let (live, image) = start(&self.mod_id, &self.pre, &self.hook_names, &self.numbers)?;
+        let (live, image) = start(
+            &self.mod_id,
+            &self.pre,
+            &self.hook_names,
+            self.uses_sim_v7_imports,
+            &self.numbers,
+        )?;
         Ok(Guest {
             mod_id: self.mod_id.clone(),
             live,
@@ -193,7 +264,11 @@ impl Guest {
 
     /// Whether the module exports the hook function `export`.
     pub fn has_hook(&self, export: &str) -> bool {
-        hook_index(export).is_some_and(|at| self.live.hooks[at].is_some())
+        match export {
+            EXPORT_COMBAT_TICK => self.live.v7_combat_tick.is_some(),
+            EXPORT_ON_MODE_CHANGE => self.live.v7_mode_change.is_some(),
+            _ => hook_index(export).is_some_and(|at| self.live.hooks[at].is_some()),
+        }
     }
 
     /// The bytes of the saved image's memory.
@@ -378,6 +453,152 @@ impl Guest {
             .map_err(|why| ModFault::bad_output(mod_id, why))
     }
 
+    /// Calls a 4-arg hook (`kjk_on_action`) with the ABI v7 `"kjk_sim"` host
+    /// bound for the duration of the call.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn call_at_v7<R>(
+        &mut self,
+        hook: usize,
+        mod_index: u32,
+        host: &mut dyn SimV7Host,
+        in_len: usize,
+        out_len: usize,
+        write: impl FnOnce(&mut [u8], &mut [u8]),
+        read: impl FnOnce(&[u8]) -> Result<R, String>,
+    ) -> Result<R, ModFault> {
+        let out_at = output_offset(in_len);
+        if out_at + out_len > IO_BYTES {
+            return Err(ModFault::bad_output(
+                &self.mod_id,
+                format!(
+                    "the call's values take {} bytes, more than the {IO_BYTES} of the I/O buffer",
+                    out_at + out_len
+                ),
+            ));
+        }
+        let Some(func) = self.live.hooks[hook].clone() else {
+            return Err(self.missing(HOOK_EXPORTS[hook]));
+        };
+        self.reset()?;
+        self.dirty = true;
+        let live = &mut self.live;
+        let io = live.io;
+        let buffer = &mut live.memory.data_mut(&mut live.store)[io..io + out_at + out_len];
+        buffer.fill(0);
+        let (input, output) = buffer.split_at_mut(out_at);
+        write(&mut input[..in_len], output);
+        let mod_id = &self.mod_id;
+        live.store
+            .set_fuel(CALL_FUEL)
+            .map_err(|error| ModFault::invalid(mod_id, error))?;
+        let address = |offset: usize| offset as i32;
+        let called = {
+            // SAFETY: `guard` drops immediately at the end of this block.
+            let guard = unsafe { SimV7Guard::enter(&mut live.store, mod_index, host) };
+            func.call(
+                &mut *guard.0,
+                (
+                    address(io),
+                    address(in_len),
+                    address(io + out_at),
+                    address(out_len),
+                ),
+            )
+        };
+        self.fuel_used = CALL_FUEL - live.store.get_fuel().unwrap_or(0);
+        let status = called.map_err(|error| trap(mod_id, error))?;
+        if status != 0 {
+            return Err(ModFault::bad_output(
+                mod_id,
+                format!("`{}` returned {status}", HOOK_EXPORTS[hook]),
+            ));
+        }
+        let at = io + out_at;
+        read(&live.memory.data(&live.store)[at..at + out_len])
+            .map_err(|why| ModFault::bad_output(mod_id, why))
+    }
+
+    /// Calls `kjk_combat_tick(ctx_ptr, dt_ms)` under `COMBAT_TICK_FUEL` (4,000,000).
+    pub fn call_combat_tick(
+        &mut self,
+        mod_index: u32,
+        ctx: &CombatStepCtx,
+        host: &mut dyn SimV7Host,
+    ) -> Result<(), ModFault> {
+        let Some(func) = self.live.v7_combat_tick.clone() else {
+            return Err(self.missing(EXPORT_COMBAT_TICK));
+        };
+        self.reset()?;
+        self.dirty = true;
+        let live = &mut self.live;
+        let io = live.io;
+        let ctx_size = ctx.size();
+        {
+            let buf = &mut live.memory.data_mut(&mut live.store)[io..io + ctx_size];
+            buf.fill(0);
+            ctx.put(buf);
+        }
+        let mod_id = &self.mod_id;
+        live.store
+            .set_fuel(COMBAT_TICK_FUEL)
+            .map_err(|error| ModFault::invalid(mod_id, error))?;
+        let called = {
+            // SAFETY: `guard` clears `sim_v7` on drop before returning or unwinding.
+            let guard = unsafe { SimV7Guard::enter(&mut live.store, mod_index, host) };
+            func.call(&mut *guard.0, (io as i32, ctx.dt_ms as i32))
+        };
+        self.fuel_used = COMBAT_TICK_FUEL - live.store.get_fuel().unwrap_or(0);
+        let status = called.map_err(|error| trap(mod_id, error))?;
+        if status != 0 {
+            return Err(ModFault::bad_output(
+                mod_id,
+                format!("`{EXPORT_COMBAT_TICK}` returned {status}"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Calls `kjk_on_mode_change(ctx_ptr, is_active)` under `CALL_FUEL`.
+    pub fn call_mode_change(
+        &mut self,
+        mod_index: u32,
+        ctx: &ModeChangeCtx,
+        is_active: bool,
+        host: &mut dyn SimV7Host,
+    ) -> Result<(), ModFault> {
+        let Some(func) = self.live.v7_mode_change.clone() else {
+            return Err(self.missing(EXPORT_ON_MODE_CHANGE));
+        };
+        self.reset()?;
+        self.dirty = true;
+        let live = &mut self.live;
+        let io = live.io;
+        let ctx_size = ctx.size();
+        {
+            let buf = &mut live.memory.data_mut(&mut live.store)[io..io + ctx_size];
+            buf.fill(0);
+            ctx.put(buf);
+        }
+        let mod_id = &self.mod_id;
+        live.store
+            .set_fuel(CALL_FUEL)
+            .map_err(|error| ModFault::invalid(mod_id, error))?;
+        let called = {
+            // SAFETY: `guard` clears `sim_v7` on drop before returning or unwinding.
+            let guard = unsafe { SimV7Guard::enter(&mut live.store, mod_index, host) };
+            func.call(&mut *guard.0, (io as i32, i32::from(is_active)))
+        };
+        self.fuel_used = CALL_FUEL - live.store.get_fuel().unwrap_or(0);
+        let status = called.map_err(|error| trap(mod_id, error))?;
+        if status != 0 {
+            return Err(ModFault::bad_output(
+                mod_id,
+                format!("`{EXPORT_ON_MODE_CHANGE}` returned {status}"),
+            ));
+        }
+        Ok(())
+    }
+
     /// The fault for a call of a hook function the module does not export.
     fn missing(&self, export: &str) -> ModFault {
         ModFault::invalid(
@@ -417,10 +638,17 @@ fn start(
     mod_id: &str,
     pre: &InstancePre<Limits>,
     hook_names: &[&'static str],
+    uses_sim_v7_imports: bool,
     numbers: &[f64],
 ) -> Result<(Live, Image), ModFault> {
     let invalid = |why: String| ModFault::invalid(mod_id, why);
-    let mut store = Store::new(pre.module().engine(), Limits { started: false });
+    let mut store = Store::new(
+        pre.module().engine(),
+        Limits {
+            started: false,
+            sim_v7: None,
+        },
+    );
     store.limiter(|limits| limits);
     store
         .set_fuel(INIT_FUEL)
@@ -434,10 +662,10 @@ fn start(
         .map_err(|error| trap(mod_id, error))? as u32;
     if !matches!(
         abi_version,
-        ABI_VERSION_V3 | ABI_VERSION_V4 | ABI_VERSION_V5 | ABI_VERSION
+        ABI_VERSION_V3 | ABI_VERSION_V4 | ABI_VERSION_V5 | ABI_VERSION_V6 | ABI_VERSION
     ) {
         return Err(invalid(format!(
-            "`{EXPORT_ABI_VERSION}` returned {abi_version}, expected {ABI_VERSION_V3}, {ABI_VERSION_V4}, {ABI_VERSION_V5}, or {ABI_VERSION} (rebuild this mod with the current kjk)"
+            "`{EXPORT_ABI_VERSION}` returned {abi_version}, expected {ABI_VERSION_V3}..={ABI_VERSION} (rebuild this mod with the current kjk)"
         )));
     }
     if abi_version < ABI_VERSION_V5 && hook_names.contains(&EXPORT_MOVE_TICK) {
@@ -445,13 +673,22 @@ fn start(
             "`{EXPORT_MOVE_TICK}` requires ABI version {ABI_VERSION_V5}+, but `{EXPORT_ABI_VERSION}` returned {abi_version}"
         )));
     }
-    if abi_version < ABI_VERSION
+    if abi_version < ABI_VERSION_V6
         && (hook_names.contains(&EXPORT_SAVE_UPGRADE)
             || hook_names.contains(&EXPORT_SERVICE_CALL)
             || hook_names.contains(&EXPORT_ON_EVENT))
     {
         return Err(invalid(format!(
-            "ABI v6 hooks require ABI version {ABI_VERSION}, but `{EXPORT_ABI_VERSION}` returned {abi_version}"
+            "ABI v6 hooks require ABI version {ABI_VERSION_V6}+, but `{EXPORT_ABI_VERSION}` returned {abi_version}"
+        )));
+    }
+    if abi_version < ABI_VERSION
+        && (uses_sim_v7_imports
+            || hook_names.contains(&EXPORT_COMBAT_TICK)
+            || hook_names.contains(&EXPORT_ON_MODE_CHANGE))
+    {
+        return Err(invalid(format!(
+            "ABI v7 hooks and `kjk_sim` imports require ABI version {ABI_VERSION}, but `{EXPORT_ABI_VERSION}` returned {abi_version}"
         )));
     }
     let io = instance
@@ -489,12 +726,25 @@ fn start(
     };
     store.data_mut().started = true;
     let mut hooks = [const { None }; HOOK_EXPORTS.len()];
+    let mut v7_combat_tick = None;
+    let mut v7_mode_change = None;
     for name in hook_names {
-        let func = instance
-            .get_typed_func(&mut store, name)
-            .map_err(|error| invalid(error.to_string()))?;
-        if let Some(at) = hook_index(name) {
-            hooks[at] = Some(func);
+        if is_v7_two_arg_hook(name) {
+            let func: V7HookFunc = instance
+                .get_typed_func(&mut store, name)
+                .map_err(|error| invalid(error.to_string()))?;
+            match *name {
+                EXPORT_COMBAT_TICK => v7_combat_tick = Some(func),
+                EXPORT_ON_MODE_CHANGE => v7_mode_change = Some(func),
+                _ => {}
+            }
+        } else {
+            let func: HookFunc = instance
+                .get_typed_func(&mut store, name)
+                .map_err(|error| invalid(error.to_string()))?;
+            if let Some(at) = hook_index(name) {
+                hooks[at] = Some(func);
+            }
         }
     }
 
@@ -522,6 +772,8 @@ fn start(
             memory,
             globals,
             hooks,
+            v7_combat_tick,
+            v7_mode_change,
             io,
             service_io,
             abi_version,

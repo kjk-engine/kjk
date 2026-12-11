@@ -434,7 +434,19 @@ void SetLightsaberPowered(object oCreature, int nPowered, int nDraw=FALSE, int n
 void SetFakeCombatState(object oCreature, int bActive);
 // 45
 void ActionStartConversation(object oObjectToConverse, string sDialogResRef="", int bPrivateConversation=FALSE, int nConversationType=0, int bIgnoreStartRange=FALSE, string sNameObjectToIgnore1="", string sNameObjectToIgnore2="", string sNameObjectToIgnore3="", string sNameObjectToIgnore4="", string sNameObjectToIgnore5="", string sNameObjectToIgnore6="", int bUseLeader=FALSE, int nBarkX=-1, int nBarkY=-1, int bDontClearAllActions=0);
+// 46
+talent TalentFeat(int nFeat);
+// 47
+void ActionUseTalentOnObject(talent tChosenTalent, object oTarget);
 "#;
+
+/// K1's `feat.2da` row of Flurry, a feat line the engine's chooser picks
+/// (`combat::bar::FeatLine`).
+const FLURRY: u16 = 11;
+
+/// One of the games' generic combat scripts (`data/ai_generic_scripts.txt`).
+/// In the probes it uses Flurry on the companion.
+const GENERIC_AI: &str = "k_def_combend01";
 
 /// K1's `visualeffects.2da` row of `VFX_DUR_HOLD`, the stasis field's look
 /// and hum, which `probe_hold_push_dummy` links to its push.
@@ -946,6 +958,17 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
             ),
             ("probe_clear", program(&[call(21, 0)])),
             (
+                GENERIC_AI,
+                program(
+                    &[
+                        &tagged("buddy")[..],
+                        &[Op::Const(Const::Int(i32::from(FLURRY))), call(46, 1)],
+                        &[call(47, 2)],
+                    ]
+                    .concat(),
+                ),
+            ),
+            (
                 "probe_cancel",
                 program(&[Op::Const(Const::Object(0)), call(28, 1)]),
             ),
@@ -1110,6 +1133,10 @@ struct Stage {
     /// The animation each `animations.2da` row plays as
     /// (`Library::with_animation_rows`).
     rows: Vec<u16>,
+    /// A `[sim]` mod that moves characters on the ground only (the Classic
+    /// mode's `locomotion_mode = "ground_nav"`) is active, and replaces the
+    /// game's combat actions and combat AI.
+    ground_nav: bool,
 }
 
 impl Default for Stage {
@@ -1147,6 +1174,7 @@ impl Default for Stage {
             k1: false,
             tsl: false,
             rows: Vec::new(),
+            ground_nav: false,
         }
     }
 }
@@ -1361,6 +1389,17 @@ impl Ground {
         };
         let mut world = SimWorld::new(config, level).map_err(|error| error.to_string())?;
         world.set_saber_rules(stage.rules);
+        if stage.ground_nav {
+            world.set_hooks(crate::hooks::Hooks {
+                sim_modes: vec![crate::hooks::SimModeSpec {
+                    mod_index: 0,
+                    caps: crate::hooks::ModeCaps::COMBAT_ACTION | crate::hooks::ModeCaps::COMBAT_AI,
+                    ground_nav: true,
+                    switchable: false,
+                }],
+                ..crate::hooks::Hooks::default()
+            });
+        }
         let last = world.snapshot();
         let mut ground = Ground {
             world,
@@ -3031,6 +3070,97 @@ fn scene_shots_follow_clip() -> Found {
         follows(&seen, &B7A1_SHOTS) && seen.lost == SCENE_DAMAGE,
         shown(&seen),
     )
+}
+
+/// The Classic mode's ground movement keeps a scene's shots (the Endar
+/// Spire's first and second scripted fights). While a conversation holds the
+/// world, a gunner that no seat plays still fires each bolt of its `b7a1`
+/// clip, and the last bolt still strikes the target once.
+fn scene_shots_under_ground_nav() -> Found {
+    use crate::script::effects::Discharge;
+    let seen = volley_on(
+        "probe_cutscene_shot",
+        Stage {
+            discharges: [(
+                (crate::script::ANY_BODY, SHOT_ROW),
+                Discharge::new(&B7A1_SHOTS),
+            )]
+            .into(),
+            ground_nav: true,
+            ..Stage::default()
+        },
+    )?;
+    check(
+        follows(&seen, &B7A1_SHOTS) && seen.lost == SCENE_DAMAGE,
+        shown(&seen),
+    )
+}
+
+/// What the foe's generic combat script (`GENERIC_AI`) does when it runs as
+/// the foe's AI event, with a conversation holding the world or not. The
+/// first value is the combat feat that the foe's attack began with
+/// (`script::last::COMBAT_FEAT`, none for a plain attack). The second value
+/// is the action left at the front of the foe's queue.
+fn generic_ai_run(
+    held: bool,
+) -> Result<(Option<u32>, Option<crate::script::actions::Action>), String> {
+    let mut ground = Ground::new(1)?;
+    let foe = ground.object(FOE)?;
+    if held {
+        ground.cutscene()?;
+    }
+    let mut state = ground.world.script_state().clone();
+    state.actions.remove(&foe.0);
+    state
+        .last
+        .remove(&(foe.0, crate::script::last::COMBAT_FEAT));
+    let mut pending = crate::script::Pending::new(GENERIC_AI, ObjectId(foe.0));
+    pending.ai = true;
+    state.pending.push(pending);
+    ground.world.set_script_state(state);
+    ground.step();
+    let state = ground.world.script_state();
+    let feat = (state.last)
+        .get(&(foe.0, crate::script::last::COMBAT_FEAT))
+        .copied();
+    let front = (state.actions.get(&foe.0))
+        .and_then(|queue| queue.first())
+        .map(|queued| queued.action.clone());
+    Ok((feat, front))
+}
+
+/// A cutscene's fighter uses the talent its own AI script picks (the
+/// Endar Spire's duel of the Jedi and the Sith Apprentice). K1 runs a
+/// creature's AI script in a scene as it does anywhere else, and the
+/// engine's chooser chooses nothing while a conversation holds the world.
+/// So in a scene, the foe's attack begins with the Flurry that a generic
+/// combat script picks. Out of a scene, the engine's chooser picks the feat
+/// line, and the script's Flurry becomes a plain attack.
+fn scene_ai_keeps_its_talent() -> Found {
+    use crate::script::actions::Action as Queued;
+    let (scene_feat, _) = generic_ai_run(true)?;
+    let (outside_feat, outside) = generic_ai_run(false)?;
+    check(
+        scene_feat == Some(u32::from(FLURRY))
+            && outside_feat.is_none()
+            && matches!(outside, Some(Queued::Attack { .. })),
+        format!(
+            "in a scene the attack's feat is {scene_feat:?}; outside it is {outside_feat:?}, \
+             queued {outside:?}"
+        ),
+    )
+}
+
+/// The scene probes of the combat parity fixes (`PARITY-FIXES.md`, R8, R12
+/// and R19), which the approved test `phase5_8_parity_combat` runs.
+pub fn parity_combat() -> Vec<Case> {
+    vec![
+        (
+            "scene_shots_under_ground_nav",
+            scene_shots_under_ground_nav(),
+        ),
+        ("scene_ai_keeps_its_talent", scene_ai_keeps_its_talent()),
+    ]
 }
 
 /// A gunner's assured attack (Taris's duel: Gerlon's `b5a1`, a pistol's

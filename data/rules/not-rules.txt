@@ -4,6 +4,9 @@
 # neither a rule's alias nor listed here, and on a line that names none:
 # a number the game plays by belongs in the book (data/rules/README.md).
 crates/mod_abi/src/lib.rs ABSORB  # a bit flag: Force Absorb runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs CALLER_PAUSED  # a bit flag in ActionCtx::flags
+crates/mod_abi/src/lib.rs CALLER_SEAT_MASK  # a bit mask in ActionCtx::flags
+crates/mod_abi/src/lib.rs CALLER_SEAT_SET  # a bit flag in ActionCtx::flags
 crates/mod_abi/src/lib.rs COMP_WRITE_REMOVE  # wire opcode for removing a mod component row in kjk_on_damage output
 crates/mod_abi/src/lib.rs COMP_WRITE_SET  # wire opcode for setting a mod component row in kjk_on_damage output
 crates/mod_abi/src/lib.rs MAX_FIXED_COMPONENT_BYTES  # hard ABI limit on fixed-size mod component payload bytes
@@ -27,6 +30,7 @@ crates/mod_abi/src/lib.rs SPEED  # a bit flag: Burst of Speed runs on a characte
 crates/mod_abi/src/lib.rs STUNNED  # a bit flag: a character an enemy tactic hook sees is stunned
 crates/mod_abi/src/lib.rs VALOR  # a bit flag: Valor runs on a character an enemy tactic hook sees
 crates/mod_abi/src/wasm.rs COMP_FLAG_REMOVE  # row header flag bit marking a mod component row for removal
+crates/mod_abi/src/view.rs MODE_CHANGED  # a bit flag in ViewFrame::flags
 crates/mod_abi/src/wasm.rs INIT_NUMBERS_AT  # an offset in the WASM mod interface: where the first init number is
 crates/mod_abi/src/wasm.rs IO_BYTES  # a buffer's size: the bytes a WASM mod sets aside for one hook call
 crates/mod_abi/src/wasm.rs MOST_INIT_NUMBERS  # a buffer's size: the numbers a WASM mod gets when it loads
@@ -34,6 +38,7 @@ crates/mod_abi/src/wasm.rs MOST_STATUS_ENTRIES  # a buffer's size: the status en
 crates/sim/src/action.rs ALL  # every interaction verb, a list
 crates/sim/src/action.rs ARENA  # a player action's wire tag
 crates/sim/src/action.rs ASSEMBLE  # a player action's wire tag
+crates/sim/src/action.rs BASH  # a player action's wire tag
 crates/sim/src/action.rs BREAK  # a player action's wire tag
 crates/sim/src/action.rs BREAKDOWN  # a player action's wire tag
 crates/sim/src/action.rs BUY  # a player action's wire tag
@@ -171,6 +176,7 @@ crates/sim/src/combat/gear.rs DOOR_CUTTING  # a bit flag
 crates/sim/src/combat/gear.rs DOOR_SABERING  # a bit flag
 crates/sim/src/combat/gear.rs FEAR  # iprp_onhit.2da row; nwscript IMMUNITY_TYPE_* number
 crates/sim/src/combat/gear.rs FORT  # a save's index
+crates/sim/src/combat/gear.rs KEEN  # a bit flag
 crates/sim/src/combat/gear.rs KNOCKDOWN  # iprp_onhit.2da row; nwscript IMMUNITY_TYPE_* number
 crates/sim/src/combat/gear.rs LIGHT  # iprp_aligngrp.2da group; a bit flag
 crates/sim/src/combat/gear.rs LIGHT_VISUAL  # visualeffects.2da row
@@ -356,6 +362,7 @@ crates/sim/src/combat/sheet.rs TARGETING  # feat.2da row(s): KOTOR 2's, lent to 
 crates/sim/src/combat/sheet.rs TOUGHNESS  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs TREAT_INJURY  # skills.2da row
 crates/sim/src/combat/sheet.rs TSL  # a bit flag
+crates/sim/src/combat/sheet.rs PLAYER_CHARACTER  # a bit flag
 crates/sim/src/combat/sheet.rs TWO_HANDED_MELEE  # baseitems.2da row(s)
 crates/sim/src/combat/sheet.rs TWO_WEAPON_FIGHTING  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs UNARMED_SPECIALIST  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
@@ -542,6 +549,7 @@ crates/sim/src/remote.rs KIT_SONIC  # an index into a droid's cooldowns
 crates/sim/src/replay.rs VERSION  # format version
 crates/sim/src/hooks.rs MOD_MODIFIES  # a list: the kinds of lasting effect a mod hook may put on
 crates/sim/src/hooks.rs MOST_TEMPORARY_POINTS  # a bound on what a mod hook may change
+crates/sim/src/hooks.rs NAMED  # a table's length: the capabilities a mode mod may replace or provide, with their names in mod.toml
 crates/sim_core/src/rng.rs GOLDEN_64  # the generator's constant (SplitMix64)
 crates/sim_core/src/rng.rs MULTIPLIER  # the generator's constant (PCG)
 crates/sim/src/save.rs PACK_BEFORE_RECORDED  # a format version
@@ -893,12 +901,17 @@ crates/sim/src/combat/spells.rs RAISES_THE_FALLEN  # Revitalize's spells.2da row
 crates/sim/src/action.rs PLAY  # a player action's wire tag
 crates/sim/src/action.rs DIALOG_PICK  # a player action's wire tag
 crates/sim/src/script/party.rs NPC_AISTYLE_MELEE_ATTACK  # the scripts' own constant for an AI style, no number the game plays by
+crates/sim/src/script/party.rs NPC_AISTYLE_DEFAULT_ATTACK  # the scripts' own constant for an AI style, no number the game plays by
+crates/sim/src/script/party.rs OFFERED_AI_STYLES  # the scripts' own AI style numbers that the Character Sheet's selector lists
 crates/sim/src/combat/picks.rs SINGLE_BLADE_BIT  # a bit flag in Picks::player for a single blade's style, no number the game plays by
 crates/mod_abi/src/lib.rs MAX_MOD_ACTION_PAYLOAD  # mod action wire payload cap (bytes), an ABI limit, not a game rule
 crates/mod_abi/src/lib.rs MOD_INPUT_BIT_OFFSET  # first bit of Command::extra reserved for mods, an ABI layout constant
 crates/mod_abi/src/lib.rs MOST_MOD_HELD_INPUTS  # capacity of Command::extra bits 16..64 for mod held inputs, an ABI limit
 crates/mod_abi/src/wasm.rs ABI_VERSION  # mod ABI version checked against kjk_abi_version, a format version
 crates/sim/src/action.rs MOD_ACTION  # a player action's wire tag
+crates/sim/src/action.rs SET_MOD_MODE  # a player action's wire tag
+crates/sim/src/action.rs RETIRED_UNPAUSE  # retired player action wire tag kept for old replay decoding
+crates/sim/src/action.rs AI_STYLE  # a player action's wire tag
 crates/sim/src/replay.rs CONVERTING_OLDEST  # oldest replay format version the converting replay reader decodes, a format version
 crates/mod_abi/src/wasm.rs ABI_VERSION_V3  # previous mod ABI version still accepted for backward compatibility, a format version
 crates/mod_abi/src/wasm.rs MAX_MOD_NOTICE_PAYLOAD  # mod notice wire payload cap (bytes), an ABI limit
@@ -964,6 +977,53 @@ crates/mod_abi/src/view.rs BUDGET_EXHAUSTED  # has_los return code indicating pe
 crates/mod_abi/src/view.rs OK  # view hostcall status code for success, an ABI status code
 crates/mod_abi/src/view.rs DENIED  # view hostcall status code for permission or capability denial, an ABI status code
 crates/mod_abi/src/view.rs INVALID  # view hostcall status code for malformed arguments or entity id, an ABI status code
+crates/mod_abi/src/view.rs VIEW_ABI_VERSION_V2  # View WASM ABI v2 accepted alongside v1 and v3, a format version
+crates/mod_abi/src/view.rs MODE_ACTIVE  # ViewFrameInfo::flags bit set while the mod's sim mode is turned on, a bit flag
+crates/mod_abi/src/view.rs MINIGAME  # ViewFrameInfo::flags bit set while a minigame runs, a bit flag
+crates/mod_abi/src/view.rs CLICK_TO_MOVE  # ViewFrameInfo::flags bit set when the Click-to-Move option is on, a bit flag
+crates/mod_abi/src/view.rs LOCKED  # cursor_mode value for the stock locked cursor, and pick_flags bit for a locked object, a wire enum and a bit flag
+crates/mod_abi/src/view.rs FREE  # cursor_mode value for a free visible cursor, a wire enum
+crates/mod_abi/src/view.rs FREE_RMB_ORBIT  # cursor_mode value for a free cursor that orbits the camera while the right button is held, a wire enum
+crates/mod_abi/src/view.rs DOOR  # pick_kind and pick_object_kind value for a door, a wire enum (the cursor texture of the same name is a string)
+crates/mod_abi/src/view.rs MINE  # pick_kind value for a mine, a wire enum (the cursor texture of the same name is a string)
+crates/mod_abi/src/view.rs ALL  # masks of every known look_steer_flags and marker_flags bit, bit masks (the cursor texture list of the same name is strings)
+crates/mod_abi/src/view.rs MAX_CURSOR_ICON_BYTES  # longest cursor texture resref set_cursor_mode reads, an ABI limit
+crates/mod_abi/src/view.rs LEFT  # pointer_buttons bit for the left mouse button, a bit flag
+crates/mod_abi/src/view.rs RIGHT  # pointer_buttons bit for the right mouse button, a bit flag
+crates/mod_abi/src/view.rs MIDDLE  # pointer_buttons bit for the middle mouse button, a bit flag
+crates/mod_abi/src/view.rs IN_WINDOW  # pointer_flags bit set while the cursor is inside the window, a bit flag
+crates/mod_abi/src/view.rs UI_CAPTURED  # pointer_flags bit set while a HUD control or an open screen is under the cursor, a bit flag
+crates/mod_abi/src/view.rs DRAGGING  # pointer_flags bit set while a mouse button is held and the cursor has moved, a bit flag
+crates/mod_abi/src/view.rs CURSOR_VISIBLE  # pointer_flags bit set while the cursor is free and shown, a bit flag
+crates/mod_abi/src/view.rs NONE  # pick_kind and pick_object_kind value for nothing hit, a wire enum
+crates/mod_abi/src/view.rs ACTOR  # pick_kind value for an actor, a wire enum
+crates/mod_abi/src/view.rs PLACEABLE  # pick_kind and pick_object_kind value for a placeable, a wire enum
+crates/mod_abi/src/view.rs TRIGGER  # pick_kind value for a trigger, a wire enum
+crates/mod_abi/src/view.rs GROUND  # pick_kind value for the ground, a wire enum
+crates/mod_abi/src/view.rs CREATURE  # pick_object_kind value for a creature or a player's character, a wire enum
+crates/mod_abi/src/view.rs TALKABLE  # pick_flags bit for an object the player can talk to, a bit flag
+crates/mod_abi/src/view.rs USABLE  # pick_flags bit for an object the player can use, a bit flag
+crates/mod_abi/src/view.rs IN_FRONT  # ViewScreenPoint::flags bit for a point in front of the camera, a bit flag
+crates/mod_abi/src/view.rs ON_SCREEN  # ViewScreenPoint::flags bit for a point inside the window, a bit flag
+crates/mod_abi/src/view.rs CLICK  # ui_event_kind value for a left click, a wire enum
+crates/mod_abi/src/view.rs RIGHT_CLICK  # ui_event_kind value for a right click, a wire enum
+crates/mod_abi/src/view.rs WHEEL_UP  # ui_event_kind value for the mouse wheel turned up, a wire enum
+crates/mod_abi/src/view.rs WHEEL_DOWN  # ui_event_kind value for the mouse wheel turned down, a wire enum
+crates/mod_abi/src/view.rs MAX_UI_EVENTS_PER_FRAME  # most UI events the host keeps for one frame, a sandbox quota
+crates/mod_abi/src/view.rs MAX_UI_EVENT_ID_BYTES  # longest input id in a ViewUiEvent, an ABI limit
+crates/mod_abi/src/view.rs MAX_WORLD_PICKS_PER_FRAME  # per-frame world pick cap per view mod, a sandbox quota
+crates/mod_abi/src/view.rs MAX_WORLD_PICK_DISTANCE_M  # farthest a view mod world pick reaches in metres, a sandbox bound
+crates/mod_abi/src/view.rs FUEL_WORLD_PICK  # fuel debited per view mod world pick, a sandbox debit
+crates/mod_abi/src/view.rs MAX_PROJECTIONS_PER_FRAME  # per-frame screen projection cap per view mod, a sandbox quota
+crates/mod_abi/src/view.rs MAX_CAMERA_RIG_RADIUS_M  # farthest a view mod camera rig may stand from the controlled character in metres, a sandbox bound
+crates/mod_abi/src/view.rs V1  # hostcall names of View ABI v1, a hostcall table of strings
+crates/mod_abi/src/view.rs V2  # hostcall names added in View ABI v2, a hostcall table of strings
+crates/mod_abi/src/view.rs V3  # hostcall names added in View ABI v3, a hostcall table of strings
+crates/mod_abi/src/view.rs V4  # hostcall names added in View ABI v4, a hostcall table of strings
+crates/mod_abi/src/view.rs VIEW_ABI_VERSION_V3  # View WASM ABI v3 accepted alongside v1, v2 and v4, a format version
+crates/mod_abi/src/view.rs IN_COMBAT  # ViewFrameInfo::flags bit set while the party is in combat, a bit flag
+crates/mod_abi/src/view.rs NEAREST  # WorldPickResult::flags bit for a pick taken by the nearest reticle point, a bit flag
+crates/mod_abi/src/view.rs DEBUG_OVERLAY  # View ABI frame bit flag: the debug overlay is open
 crates/mod_abi/src/wasm.rs ABI_VERSION_V4  # legacy Sim WASM ABI v4 accepted alongside v3 and v5, a format version
 crates/mod_abi/src/lib.rs LEAVE_GROUND  # MotionOut::flags bit detaching actor from ground during thrust, a bit flag
 crates/mod_abi/src/lib.rs SUPPRESS_FALL_EVENT  # MotionOut::flags bit suppressing hard-landing event while cushioned, a bit flag
@@ -1011,3 +1071,244 @@ crates/mod_abi/src/wasm.rs RPC_ERR_INVALID_BUFFER  # ABI v6 service_call status 
 crates/mod_abi/src/wasm.rs RPC_ERR_READ_ONLY  # ABI v6 service_call status code for illegal mutation inside read-only service
 crates/mod_abi/src/wasm.rs RPC_ERR_PROVIDER_FAULT  # ABI v6 service_call status code for trapped/faulted provider
 crates/mod_abi/src/wasm.rs RPC_ERR_OUT_OF_FUEL  # ABI v6 service_call status code for exhausted fuel budget
+
+crates/mod_abi/src/sim_v7.rs ADVANCE_SCRIPT_ACTION  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs ALIVE  # Sim ABI v7 bit flag for alive actor/combatant
+crates/mod_abi/src/sim_v7.rs ALL  # Sim ABI v7 consumable kind filter value
+crates/mod_abi/src/sim_v7.rs ANSWER_GUARD  # Sim ABI v7 PlayCombatExchange bit flag
+crates/mod_abi/src/sim_v7.rs ANSWER_HURT  # Sim ABI v7 PlayCombatExchange bit flag
+crates/mod_abi/src/sim_v7.rs ANTIDOTE  # Sim ABI v7 consumable kind enum tag
+crates/mod_abi/src/sim_v7.rs APPLY_TEMP_ROUND_MOD  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs ASSURED_HIT  # Sim ABI v7 CombatSheetView bit flag
+crates/mod_abi/src/sim_v7.rs ATTACK  # Sim ABI v7 script action / combat log kind tag
+crates/mod_abi/src/sim_v7.rs AT_POINT  # Sim ABI v7 StartCastPower bit flag
+crates/mod_abi/src/sim_v7.rs BALANCED  # Sim ABI v7 WeaponView bit flag
+crates/mod_abi/src/sim_v7.rs BEAST  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs BLIND  # Sim ABI v7 crowd-control bit flag
+crates/mod_abi/src/sim_v7.rs BOOL  # Sim ABI v7 mod setting kind tag
+crates/mod_abi/src/sim_v7.rs BOSS  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs CANCEL_NAV_GOAL  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs CAST  # Sim ABI v7 script action kind tag
+crates/mod_abi/src/sim_v7.rs CHEAT_FREE  # Sim ABI v7 StartCastPower bit flag
+crates/mod_abi/src/sim_v7.rs CHOICE  # Sim ABI v7 mod setting kind tag
+crates/mod_abi/src/sim_v7.rs CHOKE  # Sim ABI v7 crowd-control bit flag
+crates/mod_abi/src/sim_v7.rs CLEAR_ALL  # Sim ABI v7 AdvanceScriptAction status tag
+crates/mod_abi/src/sim_v7.rs COMPLETED  # Sim ABI v7 AdvanceScriptAction status tag
+crates/mod_abi/src/sim_v7.rs CONFUSED  # Sim ABI v7 crowd-control bit flag
+crates/mod_abi/src/sim_v7.rs CRIT  # Sim ABI v7 floating feedback kind tag
+crates/mod_abi/src/sim_v7.rs CRIT_CONFIRMED  # Sim ABI v7 DealCombatBlow bit flag
+crates/mod_abi/src/sim_v7.rs DAMAGE  # Sim ABI v7 combat log category tag
+crates/mod_abi/src/sim_v7.rs DAMAGED  # Sim ABI v7 script event kind tag
+crates/mod_abi/src/sim_v7.rs DEAD  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs DEAL_COMBAT_BLOW  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs DEFLECT  # Sim ABI v7 combat log / feedback kind tag
+crates/mod_abi/src/sim_v7.rs DODGED  # Sim ABI v7 floating feedback kind tag
+crates/mod_abi/src/sim_v7.rs DOOR  # Sim ABI v7 script action kind tag
+crates/mod_abi/src/sim_v7.rs DOOR_USED  # Sim ABI v7 CombatStepCtx flag bit
+crates/mod_abi/src/sim_v7.rs DOUBLE  # Sim ABI v7 WeaponView bit flag
+crates/mod_abi/src/sim_v7.rs DOWNED  # Sim ABI v7 actor/combatant bit flag
+crates/mod_abi/src/sim_v7.rs DROID  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs DURATION_MS  # Sim ABI v7 ApplyTempRoundMod bit flag
+crates/mod_abi/src/sim_v7.rs EMIT_COMBAT_LOG  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs EMIT_FLOATING_FEEDBACK  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs EMIT_MOD_NOTICE  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs END_ROUND  # Sim ABI v7 script event kind tag
+crates/mod_abi/src/sim_v7.rs EVASION  # Sim ABI v7 CombatSheetView bit flag
+crates/mod_abi/src/sim_v7.rs FACE_TARGET  # Sim ABI v7 SetNavGoal bit flag
+crates/mod_abi/src/sim_v7.rs FAILED  # Sim ABI v7 AdvanceScriptAction status tag
+crates/mod_abi/src/sim_v7.rs FEAR  # Sim ABI v7 crowd-control bit flag
+crates/mod_abi/src/sim_v7.rs FINESSE_LIGHTSABER  # Sim ABI v7 CombatSheetView bit flag
+crates/mod_abi/src/sim_v7.rs FINESSE_MELEE  # Sim ABI v7 CombatSheetView bit flag
+crates/mod_abi/src/sim_v7.rs FIRE_SCRIPT_EVENT  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs FLANKED  # Sim ABI v7 CombatSheetView bit flag
+crates/mod_abi/src/sim_v7.rs FLOAT  # Sim ABI v7 mod setting kind tag
+crates/mod_abi/src/sim_v7.rs FLOORED  # Sim ABI v7 crowd-control bit flag
+crates/mod_abi/src/sim_v7.rs FOCUS  # Sim ABI v7 WeaponView bit flag
+crates/mod_abi/src/sim_v7.rs FORCE  # Sim ABI v7 RequestPause bit flag
+crates/mod_abi/src/sim_v7.rs FORCE_LEAP  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs FREE_ACTION  # Sim ABI v7 UseConsumable bit flag
+crates/mod_abi/src/sim_v7.rs GRENADE  # Sim ABI v7 consumable kind tag
+crates/mod_abi/src/sim_v7.rs GRIPPED  # Sim ABI v7 crowd-control bit flag
+crates/mod_abi/src/sim_v7.rs GROUNDED  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs HARMFUL  # Sim ABI v7 FireScriptEvent bit flag
+crates/mod_abi/src/sim_v7.rs HEARD  # Sim ABI v7 perception kind tag
+crates/mod_abi/src/sim_v7.rs HEARTBEAT  # Sim ABI v7 script event kind tag
+crates/mod_abi/src/sim_v7.rs HOSTILE  # Sim ABI v7 combatant flag / relation code
+crates/mod_abi/src/sim_v7.rs HOSTILE_TO_PARTY  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs IMMUNITY  # Sim ABI v7 floating feedback kind tag
+crates/mod_abi/src/sim_v7.rs INAUDIBLE  # Sim ABI v7 perception kind tag
+crates/mod_abi/src/sim_v7.rs INITIAL  # Sim ABI v7 ModeChangeCtx bit flag
+crates/mod_abi/src/sim_v7.rs INT  # Sim ABI v7 mod setting kind tag
+crates/mod_abi/src/sim_v7.rs IN_COMBAT  # Sim ABI v7 combatant / context bit flag
+crates/mod_abi/src/sim_v7.rs IN_CONVERSATION  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs IN_PARTY  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs IS_ATTACK  # Sim ABI v7 ScriptQueueHead bit flag
+crates/mod_abi/src/sim_v7.rs IS_CAST  # Sim ABI v7 ScriptQueueHead bit flag
+crates/mod_abi/src/sim_v7.rs IS_MOVE  # Sim ABI v7 ScriptQueueHead bit flag
+crates/mod_abi/src/sim_v7.rs IS_SWITCH_WEAPONS  # Sim ABI v7 ScriptQueueHead bit flag
+crates/mod_abi/src/sim_v7.rs IS_TALENT  # Sim ABI v7 ScriptQueueHead bit flag
+crates/mod_abi/src/sim_v7.rs ITSELF  # Sim ABI v7 relation code
+crates/mod_abi/src/sim_v7.rs KEEN  # Sim ABI v7 WeaponView bit flag
+crates/mod_abi/src/sim_v7.rs KNOCKDOWN  # Sim ABI v7 ApplyTempRoundMod bit flag
+crates/mod_abi/src/sim_v7.rs LIGHTSABER  # Sim ABI v7 WeaponView extended bit flag
+crates/mod_abi/src/sim_v7.rs MEDPAC  # Sim ABI v7 consumable kind tag
+crates/mod_abi/src/sim_v7.rs MIGHTY  # Sim ABI v7 CombatSheetView sheet bit flag
+crates/mod_abi/src/sim_v7.rs MIN_ONE_HP  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs MISS  # Sim ABI v7 floating feedback kind tag
+crates/mod_abi/src/sim_v7.rs FIRST_ATTACK  # Sim ABI v7 DealCombatBlow bit flag
+crates/mod_abi/src/sim_v7.rs MITIGATED  # Sim ABI v7 DealCombatBlow bit flag
+crates/mod_abi/src/sim_v7.rs OFF_HAND  # Sim ABI v7 DealCombatBlow bit flag
+crates/mod_abi/src/sim_v7.rs MOD_NOTICE_TAG_COMBAT_LOG  # Sim ABI v7 reserved ModNotice tag
+crates/mod_abi/src/sim_v7.rs MOD_NOTICE_TAG_FLOATING_FEEDBACK  # Sim ABI v7 reserved ModNotice tag
+crates/mod_abi/src/sim_v7.rs MOD_NOTICE_TAG_PAUSE_REASON  # Sim ABI v7 reserved ModNotice tag
+crates/mod_abi/src/sim_v7.rs MOVE  # Sim ABI v7 script action kind tag
+crates/mod_abi/src/sim_v7.rs MOVING  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs NEUTRAL  # Sim ABI v7 combatant bit flag
+crates/mod_abi/src/sim_v7.rs NONE  # Sim ABI v7 script action kind tag
+crates/mod_abi/src/sim_v7.rs ONE_HANDED  # Sim ABI v7 WeaponView bit flag
+crates/mod_abi/src/sim_v7.rs OTHER  # Sim ABI v7 script action kind tag
+crates/mod_abi/src/sim_v7.rs OUTSIDER  # Sim ABI v7 relation code
+crates/mod_abi/src/sim_v7.rs PARALYZED  # Sim ABI v7 crowd-control bit flag
+crates/mod_abi/src/sim_v7.rs PARRY  # Sim ABI v7 floating feedback kind tag
+crates/mod_abi/src/sim_v7.rs PARTY  # Sim ABI v7 combatant flag / relation code
+crates/mod_abi/src/sim_v7.rs PASSIVE  # Sim ABI v7 ScriptQueueHead bit flag
+crates/mod_abi/src/sim_v7.rs PAUSED  # Sim ABI v7 context bit flag
+crates/mod_abi/src/sim_v7.rs PERCEIVE  # Sim ABI v7 script event kind tag
+crates/mod_abi/src/sim_v7.rs PHYSICAL_ATTACKED  # Sim ABI v7 script event kind tag
+crates/mod_abi/src/sim_v7.rs PLAYER_CONTROLLED  # Sim ABI v7 combatant bit flag
+crates/mod_abi/src/sim_v7.rs PLAY_COMBAT_EXCHANGE  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs PLOT  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs PRESENT  # Sim ABI v7 WeaponView bit flag
+crates/mod_abi/src/sim_v7.rs PROFICIENT  # Sim ABI v7 WeaponView bit flag
+crates/mod_abi/src/sim_v7.rs RANGED  # Sim ABI v7 WeaponView extended bit flag
+crates/mod_abi/src/sim_v7.rs RANGED_BOLT  # Sim ABI v7 PlayCombatExchange bit flag
+crates/mod_abi/src/sim_v7.rs REPAIR_KIT  # Sim ABI v7 consumable kind tag
+crates/mod_abi/src/sim_v7.rs REQUEST_PAUSE  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs RESISTED  # Sim ABI v7 floating feedback kind tag
+crates/mod_abi/src/sim_v7.rs RESTRICTED  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs RESUME  # Sim ABI v7 RequestPause bit flag
+crates/mod_abi/src/sim_v7.rs RUN  # Sim ABI v7 nav / script queue bit flag
+crates/mod_abi/src/sim_v7.rs SAVE  # Sim ABI v7 combat log category tag
+crates/mod_abi/src/sim_v7.rs SAVED  # Sim ABI v7 floating feedback kind tag
+crates/mod_abi/src/sim_v7.rs SCALES_DIFFICULTY  # Sim ABI v7 DealCombatBlow bit flag
+crates/mod_abi/src/sim_v7.rs SEEN  # Sim ABI v7 perception kind tag
+crates/mod_abi/src/sim_v7.rs SET_COMBAT_UNTIL  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs SET_FIGHTER_TARGET  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs SET_NAV_GOAL  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs SHIELD  # Sim ABI v7 consumable / combat log kind tag
+crates/mod_abi/src/sim_v7.rs SHIELD_ACTIVE  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs SHIELD_ENDLESS  # Sim ABI v7 CombatSheetView bit flag
+crates/mod_abi/src/sim_v7.rs SLEEP  # Sim ABI v7 crowd-control bit flag
+crates/mod_abi/src/sim_v7.rs SLOWED  # Sim ABI v7 crowd-control bit flag
+crates/mod_abi/src/sim_v7.rs SNEAK_APPLIED  # Sim ABI v7 DealCombatBlow bit flag
+crates/mod_abi/src/sim_v7.rs SOLO  # Sim ABI v7 context / actor bit flag
+crates/mod_abi/src/sim_v7.rs SPECIALIZATION  # Sim ABI v7 WeaponView bit flag
+crates/mod_abi/src/sim_v7.rs SPELL_CAST_AT  # Sim ABI v7 script event kind tag
+crates/mod_abi/src/sim_v7.rs STAGES_DEATH  # Sim ABI v7 DealCombatBlow bit flag
+crates/mod_abi/src/sim_v7.rs STARTED  # Sim ABI v7 ScriptQueueHead bit flag
+crates/mod_abi/src/sim_v7.rs START_CAST_POWER  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs STATUS  # Sim ABI v7 combat log category tag
+crates/mod_abi/src/sim_v7.rs STEALTH  # Sim ABI v7 SimActorSummary bit flag
+crates/mod_abi/src/sim_v7.rs STEALTH_ACTIVE  # Sim ABI v7 CombatSheetView bit flag
+crates/mod_abi/src/sim_v7.rs STIM  # Sim ABI v7 consumable kind tag
+crates/mod_abi/src/sim_v7.rs STRING  # Sim ABI v7 mod setting kind tag
+crates/mod_abi/src/sim_v7.rs STRREF  # Sim ABI v7 floating feedback kind tag
+crates/mod_abi/src/sim_v7.rs STUN  # Sim ABI v7 ApplyTempRoundMod bit flag
+crates/mod_abi/src/sim_v7.rs STUNNED  # Sim ABI v7 crowd-control bit flag
+crates/mod_abi/src/sim_v7.rs SUPERIOR_FOCUS_MASK  # Sim ABI v7 WeaponView extended bit mask
+crates/mod_abi/src/sim_v7.rs SWITCH_WEAPONS  # Sim ABI v7 script action kind tag
+crates/mod_abi/src/sim_v7.rs SWITCH_WEAPON_SET  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs SYSTEM  # Sim ABI v7 combat log category tag
+crates/mod_abi/src/sim_v7.rs TALENT_FEAT  # Sim ABI v7 script action kind tag
+crates/mod_abi/src/sim_v7.rs TALENT_POWER  # Sim ABI v7 script action kind tag
+crates/mod_abi/src/sim_v7.rs THREATENED  # Sim ABI v7 CombatSheetView bit flag
+crates/mod_abi/src/sim_v7.rs TRIGGERS_SHIELDS  # Sim ABI v7 DealCombatBlow bit flag
+crates/mod_abi/src/sim_v7.rs TSL  # Sim ABI v7 CombatSheetView bit flag
+crates/mod_abi/src/sim_v7.rs UNARMED  # Sim ABI v7 WeaponView extended bit flag
+crates/mod_abi/src/sim_v7.rs UNCANNY_DODGE  # Sim ABI v7 CombatSheetView bit flag
+crates/mod_abi/src/sim_v7.rs USER_DEFINED  # Sim ABI v7 script event kind tag
+crates/mod_abi/src/sim_v7.rs USE_CONSUMABLE  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs USE_OBJECT  # Sim ABI v7 script action kind tag
+crates/mod_abi/src/sim_v7.rs USE_TARGET_ENTITY  # Sim ABI v7 SetNavGoal bit flag
+crates/mod_abi/src/sim_v7.rs VANISHED  # Sim ABI v7 perception kind tag
+crates/mod_abi/src/sim_v7.rs VERSUS  # Sim ABI v7 WeaponView extended bit flag
+crates/mod_abi/src/sim_v7.rs WEAPON_FINESSE_VALID  # Sim ABI v7 CombatSheetView bit flag
+crates/mod_abi/src/sim_v7.rs WEAPON_LIKE  # Sim ABI v7 DealCombatBlow bit flag
+crates/mod_abi/src/sim_v7.rs WHIRLWIND  # Sim ABI v7 crowd-control bit flag
+crates/mod_abi/src/sim_v7.rs MANUAL_MOVE  # Sim ABI v7 actor bit flag: the player steers the character with the movement keys
+crates/mod_abi/src/sim_v7.rs LAY_MINE  # Sim ABI v7 SimCmd opcode tag
+crates/mod_abi/src/sim_v7.rs MINE  # Sim ABI v7 consumable kind tag
+crates/mod_abi/src/sim_v7.rs OBJECT_TARGET  # Sim ABI v7 actor bit flag marking a bashable door or attackable placeable
+crates/mod_abi/src/sim_v7.rs REFLECTED  # Sim ABI v7 PlayCombatExchange bit flag marking a reflected blaster bolt
+crates/mod_abi/src/view.rs TSL  # View ABI frame_flags bit indicating a KOTOR 2 (TSL) session
+crates/mod_abi/src/kotor_hud.rs CLICK_MOVE  # KOTOR HUD wire payload kind tag
+crates/mod_abi/src/kotor_hud.rs CLICK_MOVE_LEN  # KOTOR HUD wire payload byte length
+crates/mod_abi/src/kotor_hud.rs FREE  # KOTOR HUD use_consumable wire flag bit
+crates/mod_abi/src/kotor_hud.rs MENU_USED  # KOTOR HUD wire payload kind tag
+crates/mod_abi/src/kotor_hud.rs MINE_SIGHTED  # KOTOR HUD wire payload kind tag
+crates/mod_abi/src/kotor_hud.rs QUEUE_CANCEL  # KOTOR HUD wire payload kind tag
+crates/mod_abi/src/kotor_hud.rs QUEUE_CLEAR  # KOTOR HUD wire payload kind tag
+crates/mod_abi/src/kotor_hud.rs QUEUE_PUSH  # KOTOR HUD wire payload kind tag
+crates/mod_abi/src/kotor_hud.rs QUEUE_PUSH_LEN  # KOTOR HUD wire payload byte length
+crates/mod_abi/src/kotor_hud.rs SET_TARGET  # KOTOR HUD wire payload kind tag
+crates/mod_abi/src/kotor_hud.rs SET_TARGET_LEN  # KOTOR HUD wire payload byte length
+crates/mod_abi/src/kotor_hud.rs SWAP_WEAPONS  # KOTOR HUD wire payload kind tag
+crates/mod_abi/src/kotor_hud.rs TARGET_CHANGED  # KOTOR HUD wire payload kind tag
+crates/mod_abi/src/kotor_hud.rs USE_CONSUMABLE  # KOTOR HUD wire payload kind tag
+crates/mod_abi/src/kotor_hud.rs USE_CONSUMABLE_LEGACY  # KOTOR HUD legacy use_consumable payload byte length
+crates/mod_abi/src/kotor_hud.rs USE_CONSUMABLE_LEN  # KOTOR HUD use_consumable wire payload byte length
+crates/mod_abi/src/kotor_hud.rs USE_FEAT  # KOTOR HUD wire payload kind tag
+crates/mod_abi/src/kotor_hud.rs USE_FEAT_LEN  # KOTOR HUD wire payload byte length
+crates/mod_abi/src/kotor_hud.rs USE_POWER  # KOTOR HUD wire payload kind tag
+crates/mod_abi/src/kotor_hud.rs USE_POWER_LEN  # KOTOR HUD wire payload byte length
+crates/mod_abi/src/wasm.rs ABI_VERSION_V6  # legacy Sim WASM ABI v6 accepted alongside v3..=v7, a format version
+crates/mod_abi/src/wasm.rs COMBAT_TICK_FUEL  # Sim ABI v7 deterministic fuel budget for kjk_combat_tick, a sandbox bound
+crates/mod_abi/src/wasm.rs FUEL_SIM_CMD  # Sim ABI v7 deterministic fuel cost per emit_sim_cmd import call, a sandbox debit
+crates/mod_abi/src/wasm.rs FUEL_SIM_LOS_QUERY  # Sim ABI v7 deterministic fuel cost per has_los import call, a sandbox debit
+crates/mod_abi/src/wasm.rs FUEL_SIM_QUERY  # Sim ABI v7 deterministic fuel cost per light kjk_sim import call, a sandbox debit
+crates/mod_abi/src/wasm.rs FUEL_SIM_SHEET_QUERY  # Sim ABI v7 deterministic fuel cost per read_combat_sheet import call, a sandbox debit
+crates/mod_abi/src/wasm.rs MAX_SIM_CMDS_PER_TICK  # Sim ABI v7 per-call cap on emitted SimCmds, a sandbox bound
+crates/mod_abi/src/wasm.rs SIM_ERR_INVALID_CMD  # Sim ABI v7 kjk_sim import status code for invalid command
+crates/mod_abi/src/wasm.rs SIM_ERR_INVALID_PTR  # Sim ABI v7 kjk_sim import status code for out-of-bounds memory pointer
+crates/mod_abi/src/wasm.rs SIM_ERR_LIMIT  # Sim ABI v7 kjk_sim import status code for per-tick cap exceeded
+crates/mod_abi/src/wasm.rs SIM_ERR_NOT_FOUND  # Sim ABI v7 kjk_sim import status code for missing entity or setting
+crates/mod_abi/src/wasm.rs SIM_ERR_PAUSED_FORBIDDEN  # Sim ABI v7 kjk_sim import status code for mutation refused during pause
+crates/mod_abi/src/wasm.rs SIM_ERR_PERMISSION  # Sim ABI v7 kjk_sim import status code for undeclared/unowned component access
+crates/mod_abi/src/wasm.rs SIM_ERR_UNAVAILABLE  # Sim ABI v7 kjk_sim import status code for unavailable host state
+crates/sim/src/world/ground_nav.rs ALL  # enum wire table order for CombatExchangeKind and WeaponGripStyle
+crates/sim/src/world/ground_nav.rs DEFAULT_KOTOR_RUN_MPS  # fallback PLAYER creaturespeed.2da run rate when level has no table
+crates/sim/src/world/ground_nav.rs DEFAULT_KOTOR_WALK_MPS  # fallback PLAYER creaturespeed.2da walk rate when level has no table
+crates/sim/src/world/ground_nav.rs EXCHANGE_FLAG_DEFLECTED  # bit flag on CombatExchange::flags marking a deflected blaster bolt
+crates/sim/src/world/ground_nav.rs EXCHANGE_FLAG_REFLECTED  # bit flag on CombatExchange::flags marking a reflected blaster bolt
+crates/sim/src/world/ground_nav.rs FORCE_LEAP_APEX_RATIO  # ballistic ForceLeap arc apex height ratio, a trajectory clamp
+crates/sim/src/world/ground_nav.rs FORCE_LEAP_EXCHANGE_MS  # duration of replicated ForceLeap landing choreography exchange (ms)
+crates/sim/src/world/ground_nav.rs FORCE_LEAP_HIT_MS  # hit moment of replicated ForceLeap landing choreography exchange (ms)
+crates/sim/src/world/ground_nav.rs FORCE_LEAP_MAX_APEX_M  # upper clamp on ForceLeap ballistic apex height (metres)
+crates/sim/src/world/ground_nav.rs FORCE_LEAP_MAX_MS  # upper clamp on ForceLeap ballistic duration (ms)
+crates/sim/src/world/ground_nav.rs FORCE_LEAP_MAX_RANGE_M  # upper clamp on ForceLeap reach (metres), a sandbox bound
+crates/sim/src/world/ground_nav.rs FORCE_LEAP_MIN_APEX_M  # lower clamp on ForceLeap ballistic apex height (metres)
+crates/sim/src/world/ground_nav.rs FORCE_LEAP_MIN_MS  # lower clamp on ForceLeap ballistic duration (ms)
+crates/sim/src/world/ground_nav.rs FORCE_LEAP_MIN_RANGE_M  # lower clamp on ForceLeap trigger distance (metres)
+crates/sim/src/world/ground_nav.rs FORCE_LEAP_SPEED_MPS  # ForceLeap horizontal ballistic speed (m/s), a trajectory clamp
+crates/sim/src/world/ground_nav.rs FORCE_LEAP_STANDOFF_M  # melee landing standoff distance from target centre for ForceLeap (metres)
+crates/sim/src/world/ground_nav.rs GROUND_NAV_MOVE_EPS  # floating-point zero threshold for horizontal movement steps
+crates/sim/src/world/ground_nav.rs GROUND_NAV_TURN_DEG_S  # smooth yaw turn speed in ground_nav mode (degrees/s)
+crates/sim/src/world/ground_nav.rs MAX_FORCE_LEAPS  # hard cap on ForceLeap arcs in the air and in Snapshot::force_leaps, a memory bound
+crates/sim/src/world/ground_nav.rs MAX_MOD_NAV_GOALS  # hard cap on active mod nav goals persisted in Snapshot::mod_nav_goals, a memory bound
+crates/sim/src/world/ground_nav.rs MAX_REPLICATED_EXCHANGES  # hard cap on active replicated CombatExchange entries in Snapshot
+crates/sim/src/world/ground_nav.rs WAIST_Z  # the height of the thin ray that tests a step for a body the level already holds, a test point
+crates/sim/src/world/ground_nav.rs WALL_END_PROBES  # how many spots along a wall the search for its end looks at, a search resolution
+crates/sim/src/world/sim_v7.rs CREATURE_SIZE_MEDIUM  # nwscript CREATURE_SIZE_MEDIUM, the size a body with no template reports
+crates/sim/src/world/modes.rs STRIP_TABLE  # button-stripping capability lookup table
+crates/sim/src/world/sim_v7.rs DEFAULT_EXCHANGE_DURATION_MS  # Sim ABI v7 fallback exchange animation duration when guest passes 0, a host clamp
+crates/sim/src/world/sim_v7.rs DEFAULT_MELEE_REACH_M  # Sim ABI v7 melee weapon reach reported in SimActorSummary/WeaponView, a view fallback
+crates/sim/src/world/sim_v7.rs DEFAULT_RANGED_REACH_M  # Sim ABI v7 ranged weapon reach fallback when baseitems.2da gives 0, a view fallback
+crates/sim/src/world/sim_v7.rs GRENADE_RELEASE_MS  # release timing (ms) of KOTOR's throwgren animation clip before spawning the lobbed bolt
+crates/sim/src/world/sim_v7.rs MAX_BUFFERED_MOD_RECORDS  # Sim ABI v7 per-world ring cap on buffered mod combat logs/feedback/exchanges, a memory bound
+crates/sim/src/world/sim_v7.rs MAX_EXCHANGE_DURATION_MS  # Sim ABI v7 upper clamp on PlayCombatExchange duration (ms), a sandbox bound
+crates/sim/src/world/sim_v7.rs MAX_MOD_BLOW_DAMAGE  # Sim ABI v7 upper clamp on DealCombatBlow damage points, a sandbox bound
+crates/sim/src/world/sim_v7.rs MAX_TEMP_ATTACKS_DELTA  # Sim ABI v7 upper clamp on ApplyTempRoundMod extra attacks, a sandbox bound
+crates/sim/src/world/sim_v7.rs MAX_TEMP_MOD_DELTA  # Sim ABI v7 upper clamp on ApplyTempRoundMod stat delta, a sandbox bound
+crates/sim/src/world/sim_v7.rs MAX_TEMP_MOD_DURATION_MS  # Sim ABI v7 upper clamp on temporary round mod / combat_until lookahead (ms), a sandbox bound
+crates/sim/src/world/sim_v7.rs MAX_TEMP_SHIELD_POINTS  # Sim ABI v7 upper clamp on ApplyTempRoundMod shield pool points, a sandbox bound
+crates/sim/src/world/sim_v7.rs PENDING_GRENADE_LOB  # internal PendingCast::flags bit marking a Classic grenade throw awaiting its animation release moment

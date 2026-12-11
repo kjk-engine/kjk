@@ -360,6 +360,14 @@ pub(crate) enum Verb {
         /// Network conditions between host and guest under `--coop`
         #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
         coop_netem: String,
+        /// Play with the Classic KOTOR combat mod loaded
+        /// (`profiles/classic-GAME.toml`). The player's party fights every
+        /// other fight in classic real time with pause and the rest in the
+        /// action combat, and a few fights switch mode halfway through
+        /// (`playthrough::hybrid`). Checkpoints are kept under
+        /// `kjk-artifacts/checkpoints/<game>-hybrid/`
+        #[arg(long, conflicts_with_all = ["droids", "coop"])]
+        hybrid: bool,
     },
     /// A game's routes (`data/routes/<game>/`) played through as the chain
     /// they make, each from the checkpoint its header names, the branches
@@ -422,6 +430,12 @@ pub(crate) enum Verb {
         /// Network conditions between host and guest under `--coop`
         #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
         coop_netem: String,
+        /// Every route played with `--hybrid`: the Classic KOTOR combat mod
+        /// loaded, and the party's fights alternating between classic
+        /// real time with pause and the action combat. Checkpoints are kept
+        /// under `kjk-artifacts/checkpoints/<game>-hybrid/`
+        #[arg(long, conflicts_with_all = ["droids", "coop"])]
+        hybrid: bool,
     },
     /// Conversations: a module's DLGs, and conversations run headless
     Dialogue {
@@ -888,6 +902,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
             build,
             coop,
             coop_netem,
+            hybrid,
         } => {
             if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
                 eprintln!("--coop-netem: {error}");
@@ -946,6 +961,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                         build,
                         coop,
                         coop_netem,
+                        hybrid,
                     },
                 ),
                 Err(error) => {
@@ -970,6 +986,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
             droids,
             coop,
             coop_netem,
+            hybrid,
         } => {
             if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
                 eprintln!("--coop-netem: {error}");
@@ -995,6 +1012,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                     droids: droids.is_some(),
                     coop,
                     coop_netem,
+                    hybrid,
                 },
             )
         }
