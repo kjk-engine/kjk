@@ -1,6 +1,6 @@
 //! The script viewer as a place to write scripts: the project's scripts
 //! held as drafts while they are edited, written to the project's folder
-//! (`NAME.nss`), compiled (`level_edit::scripts`) and tried
+//! (`NAME.nss`), compiled (`studio_core::scripts`) and tried
 //! (`kjk try-script`, which runs one in the module installed headless and
 //! prints its trace) on a thread of its own.
 

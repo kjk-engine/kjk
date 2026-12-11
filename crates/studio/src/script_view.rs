@@ -75,7 +75,7 @@ pub fn read(
     name: &str,
 ) -> ScriptView {
     // A name that is no script's names no file of the folder
-    // (`level_edit::scripts::file`).
+    // (`studio_core::scripts::file`).
     let own =
         |extension: &str| std::fs::read(studio_core::scripts::file(project, name, extension)?).ok();
     let layer_of = |restype| {

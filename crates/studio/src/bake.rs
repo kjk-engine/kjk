@@ -10,7 +10,7 @@
 //!
 //! - a module with a levels file bakes once, held to that file;
 //! - a module with a share bakes twice: once to measure each room's level,
-//!   then held to the share of it (`level_edit::levels::levels_from_log`).
+//!   then held to the share of it (`studio_core::levels::levels_from_log`).
 //!
 //! The bake lands where the scripts put theirs,
 //! `target/light-kinds/game/bake-<module>/bake/<label>`, with its dump,

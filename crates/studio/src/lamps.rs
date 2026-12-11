@@ -1,5 +1,5 @@
 //! The asset picker's Lamps tab: the lamps of the install that can be
-//! placed by hand (`level_edit::lamps`, `kjk_game::lamps`).
+//! placed by hand (`studio_core::lamps`, `kjk_game::lamps`).
 //!
 //! The library looks through two sets of models, a few each frame while
 //! the tab is shown, so the window keeps drawing:
