@@ -1,9 +1,9 @@
 // Rain running off the meshes (`rain_runoff.rs`). Each drip point draws
 // `SLOTS` quads, numbered in their vertices' z. A point with little water
-// lets drops hang under its edge, fall and splash. A point past the stream's
-// water pours a ribbon along its arc, broken into dashes as it falls, and
-// splashes where the arc lands. The debug view draws each drip edge instead,
-// coloured by its water.
+// lets drops hang under its edge and fall. A point past the stream's water
+// pours a ribbon along its arc, broken into dashes as it falls. The splash
+// system (`rain_splashes`) splashes where they land. The debug view draws
+// each drip edge instead, coloured by its water.
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
@@ -58,12 +58,9 @@ const MAX_CONES: u32 = 8u;
 const MIN_PIXELS: f32 = 1.2;
 const FORWARD_G: f32 = 0.6;
 const EVERY_WAY: f32 = 0.35;
-// A stream's ribbon pieces; its other slots are splashes.
-const RIBBON: u32 = 7u;
 
 const DROP: u32 = 0u;
 const BEAD: u32 = 1u;
-const SPLASH: u32 = 2u;
 const EDGE: u32 = 3u;
 const STREAM: u32 = 4u;
 
@@ -76,7 +73,7 @@ struct Out {
     // x across the quad (-1 to 1), y along it (0 to 1).
     @location(0) at: vec2<f32>,
     @location(1) light: vec3<f32>,
-    // x the kind, y a stream's release time or a splash's age, z how far a
+    // x the kind, y a stream's release time, z how far a
     // stream has broken into drops, w the point's random number.
     @location(2) extra: vec4<f32>,
 }
@@ -228,7 +225,6 @@ fn vertex(vertex: Vertex) -> Out {
     let p1 = points[min(point * 3u + 1u, last)];
     let p2 = points[min(point * 3u + 2u, last)];
     let origin = p0.xyz;
-    let landed = p0.w > 0.0;
     let fall_s = abs(p0.w);
     let launch = p1.xyz;
     let water = p1.w;
@@ -256,49 +252,35 @@ fn vertex(vertex: Vertex) -> Out {
     let to_eye_o = eye - origin;
     let light = water_light(origin, to_eye_o / max(length(to_eye_o), 0.05)) * runoff.tint.rgb * runoff.look.x;
     let drop_w = runoff.shape.x;
-    let life = runoff.flow.w;
-    let splash = runoff.flow.z;
+    // Drops near the camera are drawn brighter, so light rain still shows
+    // close up where the standard view shows none.
+    let near = mix(runoff.flow.z, 1.0, smoothstep(4.0, 16.0, length(to_eye_o)));
 
     if water >= runoff.flow.y {
         let heavy = clamp(sqrt(water / runoff.flow.y), 1.0, 3.0);
-        if slot < RIBBON {
-            let u = fall_s * (f32(slot) + corner.y + 0.5) / f32(RIBBON);
-            let at = arc(origin, launch, u);
-            let velocity = arc_velocity(launch, u);
-            let speed = max(length(velocity), 0.05);
-            let distance = max(length(eye - at), 0.05);
-            // A stream thins as it speeds up: the same water through a
-            // faster, narrower ribbon.
-            let thin = clamp(sqrt(max(length(launch), 0.3) / speed), 0.35, 1.0);
-            let wide = runoff.shape.y * heavy * thin;
-            let width = max(wide, MIN_PIXELS * pixel_at(distance));
-            let side = side_of(velocity / speed, normalize(eye - at));
-            out.clip = position_world_to_clip(at + side * (corner.x * width));
-            out.light = light * (wide / width) * 1.6;
-            out.extra = vec4<f32>(f32(STREAM), globals.time - u, smoothstep(0.06, 0.4, u), seed);
-            return out;
-        }
-        if !landed {
-            return out;
-        }
-        let k = f32(slot - RIBBON);
-        let period = life * 1.15;
-        let age = fract(globals.time / period + seed * 7.0 + k * 0.37);
-        let jitter = vec2<f32>(fract(seed * 13.7 + floor(globals.time / period + k) * 0.61) - 0.5, fract(seed * 5.3 + k * 0.29) - 0.5) * 0.06 * heavy;
-        let foot = arc(origin, launch, fall_s) + vec3<f32>(jitter.x, 0.004, jitter.y);
-        let size = splash * sqrt(heavy) * (0.5 + 0.7 * age);
-        let drawn = max(size, 4.0 * pixel_at(max(length(eye - foot), 0.05)));
-        out.clip = position_world_to_clip(standing(foot, drawn, drawn * 0.8, corner));
-        out.light = light * 0.5 * (size / drawn) * (size / drawn);
-        out.extra = vec4<f32>(f32(SPLASH), age, 0.0, seed);
+        let u = fall_s * (f32(slot) + corner.y + 0.5) / f32(slots);
+        let at = arc(origin, launch, u);
+        let velocity = arc_velocity(launch, u);
+        let speed = max(length(velocity), 0.05);
+        let distance = max(length(eye - at), 0.05);
+        // A stream thins as it speeds up: the same water through a
+        // faster, narrower ribbon.
+        let thin = clamp(sqrt(max(length(launch), 0.3) / speed), 0.35, 1.0);
+        let wide = runoff.shape.y * heavy * thin;
+        let width = max(wide, MIN_PIXELS * pixel_at(distance));
+        let side = side_of(velocity / speed, normalize(eye - at));
+        out.clip = position_world_to_clip(at + side * (corner.x * width));
+        out.light = light * (wide / width) * 1.6;
+        out.extra = vec4<f32>(f32(STREAM), globals.time - u, smoothstep(0.06, 0.4, u), seed);
         return out;
     }
 
     let rate = max(runoff.flow.x * water, 1e-3);
     let interval = 1.0 / rate;
-    let period = f32(slots) * interval;
-    let t = fract(globals.time / period + seed + f32(slot) / f32(slots)) * period;
     let hang = min(0.5 * interval, 0.8);
+    // Each slot lets one drop go a period, and the drop must land within it.
+    let period = max(f32(slots) * interval, hang + fall_s + 0.05);
+    let t = fract(globals.time / period + seed + f32(slot) / f32(slots)) * period;
     if t < hang {
         // The drop gathers under the edge.
         let grow = t / hang;
@@ -307,7 +289,7 @@ fn vertex(vertex: Vertex) -> Out {
         let drawn = max(size, MIN_PIXELS * pixel_at(distance));
         let foot = origin - vec3<f32>(0.0, drawn * 0.9, 0.0);
         out.clip = position_world_to_clip(standing(foot, drawn, drawn * 1.3, corner));
-        out.light = light * (size / drawn) * (size / drawn) * 0.8;
+        out.light = light * near * (size / drawn) * (size / drawn) * 0.8;
         out.extra.x = f32(BEAD);
         return out;
     }
@@ -322,18 +304,9 @@ fn vertex(vertex: Vertex) -> Out {
         let tail = at - velocity * runoff.shape.z;
         let head = select(at, tail + normalize(velocity) * length_m, length(velocity) * runoff.shape.z < length_m);
         out.clip = position_world_to_clip(streak(tail, head, drawn_w, corner));
-        out.light = light * (drop_w / drawn_w) * clamp(drop_w * 3.0 / length_m, 0.12, 1.0);
+        out.light = light * near * (drop_w / drawn_w) * clamp(drop_w * 3.0 / length_m, 0.12, 1.0);
         out.extra.x = f32(DROP);
         return out;
-    }
-    if landed && tf < fall_s + life {
-        let age = (tf - fall_s) / life;
-        let foot = arc(origin, launch, fall_s) + vec3<f32>(0.0, 0.004, 0.0);
-        let size = splash * 0.6 * (0.5 + 0.7 * age);
-        let drawn = max(size, 4.0 * pixel_at(max(length(eye - foot), 0.05)));
-        out.clip = position_world_to_clip(standing(foot, drawn, drawn * 0.8, corner));
-        out.light = light * 0.4 * (size / drawn) * (size / drawn);
-        out.extra = vec4<f32>(f32(SPLASH), age, 0.0, seed);
     }
     return out;
 }
@@ -349,13 +322,6 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     } else if kind == BEAD {
         let r = length(vec2<f32>(x, (y - 0.5) * 2.0));
         shape = exp(-r * r * 4.0);
-    } else if kind == SPLASH {
-        // A crown: a thin arc that rises and spreads, and fades as it falls.
-        let age = in.extra.y;
-        let d = length(vec2<f32>(x, y * 1.6));
-        let rim = exp(-pow((d - 0.85) / 0.12, 2.0)) * step(0.02, y);
-        let lift = 1.0 - smoothstep(0.55, 1.0, y / max(1.0 - 0.6 * age, 0.2));
-        shape = rim * lift * (1.0 - age) * (1.0 - age);
     } else if kind == EDGE {
         shape = 1.0;
     } else if kind == STREAM {
@@ -366,7 +332,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         let beat = fract(in.extra.y * 11.0 + in.extra.w * 17.0);
         let on = mix(1.0, 0.4, broken);
         let dash = 1.0 - smoothstep(on - 0.12, on, beat) * broken;
-        shape = across * mix(1.0, 0.8 + 0.4 * dash, 1.0) * dash;
+        shape = across * dash;
     }
     return vec4<f32>(in.light * shape, 0.0);
 }

@@ -133,7 +133,7 @@ const CLAMPED: &[(&str, &[&str])] = &[
     ("glow_shell.wesl", &["sway["]),
     ("volumetrics.wesl", &["vol.lights["]),
     ("rain_fall.wesl", &["lights.lights[", "rain.cones[", "rain.zone_min[", "rain.zone_max["]),
-    ("rain_splashes.wesl", &["splashes["]),
+    ("rain_splashes.wesl", &["splashes[", "extra["]),
     ("rain_runoff.wesl", &["lights.lights[", "runoff.cones[", "points["]),
     ("ssr.wesl", &["ddgi.probes[", "lights.lights["]),
     ("rt_gi.wesl", &["ddgi.probes[", "lights.lights[", "fitted["]),

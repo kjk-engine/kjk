@@ -26,7 +26,8 @@
 //! point with more than `stream_at` keeps the film's speed and pours in a
 //! thin ribbon along a ballistic arc, under gravity and the look file's
 //! wind. The arc is traced against the meshes on the CPU, so the shader
-//! knows when the water lands and splashes there.
+//! knows when the water lands. The splash system (`rain_splashes`) splashes
+//! there, from extra slots timed to the drops (`ExtraSplashes`).
 //!
 //! The look file's `[rain_runoff]` table tunes it. `exclude` lists models
 //! or mesh nodes (by name, any case) that shed no water.
@@ -59,8 +60,13 @@ use crate::viewer::LoadedScene;
 const SHADER: Handle<Shader> = uuid_handle!("8a2d6f13-4c7e-4b95-a1e8-9f3b5c7d2e61");
 
 /// Quads drawn per drip point: drops in flight, or a stream's ribbon
-/// pieces and its splashes.
+/// pieces.
 const SLOTS: u32 = 10;
+/// About how long a splash lasts (`rain_splashes`' own `life`), to give a
+/// drip point enough splash slots that no landing waits for a free one.
+const SPLASH_LIFE_S: f32 = 0.24;
+/// Splashes a second where a stream lands, at the least stream.
+const STREAM_SPLASHES: f32 = 12.0;
 const MAX_CONES: usize = 8;
 const GRAVITY: f32 = 9.81;
 /// How quickly a falling drop takes the wind's speed (seconds).
@@ -104,8 +110,11 @@ struct RunoffLook {
     min_fall: f32,
     drop_width: f32,
     stream_width: f32,
-    splash_size: f32,
-    splash_life: f32,
+    /// How much brighter a drop is within 4 metres of the camera than past 16.
+    near_gain: f32,
+    /// How much brighter a drip's splash is than a raindrop's; a stream's
+    /// is brighter again by its water.
+    splash_gain: f32,
     brightness: f32,
     exclude: Vec<String>,
     wind: Vec3,
@@ -158,7 +167,7 @@ fn read_look(module: &str) -> Option<RunoffLook> {
                 .map(|s| s.to_ascii_lowercase())
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or(Vec::new());
     let to_bevy = game_to_bevy();
     let zones = rain
         .zones
@@ -196,10 +205,8 @@ fn read_look(module: &str) -> Option<RunoffLook> {
         stream_width: get_f32(own, "stream_width")
             .unwrap_or(0.01)
             .clamp(0.0005, 0.1),
-        splash_size: get_f32(own, "splash_size")
-            .unwrap_or(0.07)
-            .clamp(0.005, 1.0),
-        splash_life: get_f32(own, "splash_life").unwrap_or(0.2).clamp(0.02, 2.0),
+        near_gain: get_f32(own, "near_gain").unwrap_or(5.0).clamp(1.0, 20.0),
+        splash_gain: get_f32(own, "splash_gain").unwrap_or(2.5).clamp(0.0, 50.0),
         brightness: get_f32(own, "brightness").unwrap_or(25.0).max(0.0),
         exclude,
         wind: to_bevy * Vec3::new(rain.wind[0], rain.wind[1], 0.0),
@@ -908,8 +915,8 @@ pub struct RunoffParams {
     fall: Vec4,
     /// x a drop's width, y a stream's, z the streak's time, w the drag's.
     shape: Vec4,
-    /// x drops a second per unit of water, y the water a stream needs, z a
-    /// splash's size, w its life.
+    /// x drops a second per unit of water, y the water a stream needs, z
+    /// how much brighter a drop is near the camera.
     flow: Vec4,
     /// x the brightness, y the area lights' gain, z the cones', w the
     /// cones' count.
@@ -1009,18 +1016,61 @@ fn quads_mesh(count: u32) -> Mesh {
 #[derive(Component)]
 struct RunoffEntity;
 
+/// The splash slots for where `p`'s water lands. A drip point's splashes
+/// land with its drops, as `rain_runoff.wesl` times them. A stream's land
+/// at random, a little apart.
+fn splash_slots(p: &Point, seed: f32, look: &RunoffLook) -> Vec<crate::rain_splashes::ExtraSplash> {
+    let at = arc(p.origin, p.launch, look.wind, p.land);
+    let (interval, first, spread, gain) = if p.water >= look.stream_at {
+        let heavy = (p.water / look.stream_at).sqrt().clamp(1.0, 3.0);
+        (
+            1.0 / (STREAM_SPLASHES * heavy),
+            seed,
+            0.03 * heavy,
+            look.splash_gain * 2.0 * heavy,
+        )
+    } else {
+        let gap = 1.0 / (look.drops_per_m2 * p.water).max(1e-3);
+        let hang = (0.5 * gap).min(0.8);
+        let period = (SLOTS as f32 * gap).max(hang + p.land + 0.05);
+        let interval = period / SLOTS as f32;
+        // Drops land `interval` apart, the first at `hang + land - seed *
+        // period` seconds.
+        (
+            interval,
+            -(hang + p.land - seed * period) / interval,
+            0.005,
+            look.splash_gain,
+        )
+    };
+    let n = ((SPLASH_LIFE_S / interval).ceil() as u32).clamp(1, 4);
+    (0..n)
+        .map(|k| crate::rain_splashes::ExtraSplash {
+            at,
+            period: interval * n as f32,
+            phase: ((first + k as f32) / n as f32).rem_euclid(1.0),
+            spread,
+            gain,
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_runoff(
     mut commands: Commands,
     scene: Res<SceneContent>,
     exposure: Res<RainExposure>,
     old: Query<Entity, With<RunoffEntity>>,
+    mut splashes: ResMut<crate::rain_splashes::ExtraSplashes>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<RunoffMaterial>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     for e in &old {
         commands.entity(e).despawn();
+    }
+    if !splashes.0.is_empty() {
+        splashes.0 = Default::default();
     }
     if scene.0.rooms.is_empty() {
         return;
@@ -1035,8 +1085,12 @@ fn spawn_runoff(
     }
     let debug = debug_view();
     let mut bytes = Vec::with_capacity(points.len() * 48);
+    let mut landings = Vec::new();
     for (i, p) in points.iter().enumerate() {
         let seed = (i as u32).wrapping_mul(2_654_435_761) as f32 / u32::MAX as f32;
+        if !debug && p.land > 0.0 {
+            landings.extend(splash_slots(p, seed, &look));
+        }
         for word in [
             p.origin.x, p.origin.y, p.origin.z, p.land, p.launch.x, p.launch.y, p.launch.z,
             p.water, p.other.x, p.other.y, p.other.z, seed,
@@ -1044,16 +1098,12 @@ fn spawn_runoff(
             bytes.extend_from_slice(&word.to_le_bytes());
         }
     }
+    splashes.0 = std::sync::Arc::new(landings);
     let mut params = RunoffParams {
         counts: UVec4::new(points.len() as u32, SLOTS, u32::from(debug), 0),
         fall: look.wind.extend(GRAVITY),
         shape: Vec4::new(look.drop_width, look.stream_width, look.streak_s, DRAG_S),
-        flow: Vec4::new(
-            look.drops_per_m2,
-            look.stream_at,
-            look.splash_size,
-            look.splash_life,
-        ),
+        flow: Vec4::new(look.drops_per_m2, look.stream_at, look.near_gain, 0.0),
         look: Vec4::new(
             look.brightness,
             look.light_gain,
