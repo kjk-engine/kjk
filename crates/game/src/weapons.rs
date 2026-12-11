@@ -306,6 +306,11 @@ pub struct GunShape {
 /// shoulder stands (`seat`). On the blaster rifle (`w_blstrrfl_001`) the
 /// top of the stock stands 3.64 cm above the middle of its rear end.
 const COMB_DROP: f32 = 0.0364;
+/// The furthest (metres) a gun's seat may stand under the line of its
+/// barrel through the muzzle (`seat`). A gun with no stock is then seated
+/// at its receiver rather than at the bottom of its grip, so it is held as
+/// high as a rifle.
+const SEAT_UNDER_BARREL_MOST: f32 = 0.03;
 /// How far (metres) along the barrel from its rearmost point a gun's rear
 /// end is taken to reach, for its top and its side toward the face
 /// (`seat`). The blaster carbine's scope starts 3 to 5 cm ahead of its
@@ -363,7 +368,10 @@ const CHEEK_SIDE: f32 = 0.022;
 ///   high beside the cheek as the blaster rifle's stock. The middle of a
 ///   gun's rear end is no good for this, since not every gun has a stock.
 ///   The blaster carbine's rear end is the back of its grip, and its middle
-///   stands 19 cm lower than the top of the gun there.
+///   stands 19 cm lower than the top of the gun there. The seat is never
+///   more than `SEAT_UNDER_BARREL_MOST` under the line of the barrel, which
+///   stands `barrel_high` above the grip. Without that limit, the blaster carbine's seat stood 19 cm
+///   under its barrel, and the carbine was held above the head.
 /// - Across, the middle of its rear end, or further out from the face on a
 ///   gun wider than the blaster rifle, so that the side of its rear end
 ///   toward the face stands where the blaster rifle's does. The heavy
@@ -372,6 +380,7 @@ fn seat(
     triangles: &[[Vec3; 3]],
     (barrel, up): (Vec3, Vec3),
     (rearmost, butt): (f32, Vec3),
+    barrel_high: f32,
 ) -> Vec3 {
     let rear: Vec<Vec3> = (triangles.iter().flatten())
         .filter(|p| (rearmost..rearmost + REAR_END).contains(&p.dot(barrel)))
@@ -387,7 +396,7 @@ fn seat(
         .reduce(f32::min);
     let [ahead, ..] = asset_ja::rig::POCKET;
     // How far under the seat the grip (the gun's origin) stands.
-    let high = top - COMB_DROP;
+    let high = (top - COMB_DROP).max(barrel_high - SEAT_UNDER_BARREL_MOST);
     let low_grip = ((high - LOW_GRIP_FROM).max(0.0) * LOW_GRIP_OUT).min(LOW_GRIP_OUT_MOST);
     let along = butt
         .dot(barrel)
@@ -484,7 +493,7 @@ impl GunShape {
             .copied()
             .collect();
         let butt = rear.iter().sum::<Vec3>() / rear.len().max(1) as f32;
-        let seat = seat(&triangles, (barrel, up), (rearmost, butt));
+        let seat = seat(&triangles, (barrel, up), (rearmost, butt), muzzle.dot(up));
         Some(GunShape {
             muzzle,
             barrel,
