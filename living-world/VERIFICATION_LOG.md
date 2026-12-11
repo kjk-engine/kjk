@@ -4,6 +4,24 @@ Audit trail of Neon's reviews of OpenCode batches, retargeting QA findings, and 
 
 ---
 
+## 2026-12-11 — Batch 2 Full KOTOR 1 Sweep Verified (Qwen 4 Commits `f204ab254..ecac46878`)
+
+### Verdict: **APPROVED** (84/84 K1 modules valid, 0 errors, 0 warnings)
+
+- **Coverage & validation against local K1 install:**
+  - `kjk living-world dump k1 --out living-world/modules`: 117 K1 modules dumped, 0 failed.
+  - `kjk living-world validate living-world/modules`: **84 valid, 0 failed, 0 warnings** (3 pilot + 81 Batch 2 modules; **100% of K1 modules with eligible NPCs**).
+  - `cargo xtask publish-check`: **2,862 files in index, 0 findings** (zero copyrighted game text or ignored dumps committed).
+  - **Totals:** 1,487 NPC assignments (**483 active**, **1,004 `do_not_touch`**), including 31 `pair_conversation` pairs (62 NPCs), 6 `trio_huddle` trios (18 NPCs), 212 `guard_watch`, 107 `casual_idle_variety`, 28 `merchant_attend`, 19 `cantina_patron`, 12 `meditate`, 10 `inspect_prop`, 9 `work_console`, 5 `injured_or_exhausted`, 1 `sit_relax`.
+- **Spot-check & judgment-call highlights:**
+  - Spot-checked `tat_m17aa` (Anchorhead): strong contextual reads (Sharina Fizark `injured_or_exhausted`, Gate Guard Billan `guard_watch`, Duros/tradesman & Czerka officer/tradesman reciprocal pairs, scripted mechanic left `do_not_touch`).
+  - Correctly overrode `[ELIGIBLE]` on humanoid corpses (`danm14ae`, `danm15`, `manm28aa`) and left them `do_not_touch`.
+  - Honestly flagged subtle edge cases for Neon's future visual pass: stationary non-humanoid shopkeepers/judges given `casual_idle_variety` (`kas_m22aa`, `manm26aa`, `manm26ab`), astromech tagged humanoid (`korr_m33ab`), posed duel standoff (`end_m01aa`), and Darth Malak (`sta_m45aa`/`ab`/`ac`).
+  - Note: 14 `stunt_*` cutscene modules were included; safe because `Director` yields instantly during cutscenes/dialogue, though TSL Batch 3 can skip `stunt_*` if desired to focus purely on playable areas.
+- **Next:** Ready for **Batch 3 (KOTOR II / TSL full sweep)** on Qwen 4 while Neon wires verified CC0 retargeted clips + upper-body blending into the M2 Director.
+
+---
+
 ## 2026-12-11 — Pilot Batch 1 Verified (Qwen 4 Commits `b28a9a052..0f0e4ce07`)
 
 ### Verdict: **APPROVED** (3/3 modules valid, 0 errors, 0 warnings)
