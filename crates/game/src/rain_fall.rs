@@ -16,8 +16,16 @@
 //! lightning's flash, and by the look file's light cones (the floodlights).
 //! Each light is weighed by how much a drop scatters forward: a drop
 //! between the camera and a light shines, a drop lit from behind the camera
-//! is faint. A drop that no light reaches keeps only the look file's
-//! ambient, so the rain is nearly invisible in the dark.
+//! is faint. The area's lights fade faster with distance than they do on
+//! surfaces, since their wide radii would light every drop in the plaza.
+//!
+//! A drop also takes the light of the surfaces near it (`RainLit`): the
+//! frame drawn so far round it, where the surface it shows is close behind
+//! it. Rain in front of a neon sign or a lit wall turns its colour; rain in
+//! front of the sky or a far tower does not. A drop that no light reaches
+//! keeps only the look file's ambient, so the rain is nearly invisible in
+//! the dark. This follows Tatarchuk's ToyShop rain (2006), which lights
+//! each streak from the lights and the scene round it.
 //!
 //! A drop shows only inside the look file's `rain_zone` boxes, and only
 //! where the rain reaches (`rain::RainExposure`). The exposure is read on
@@ -99,10 +107,55 @@ pub struct RainSetup {
     pub cone_gain: f32,
     /// How bright the far layer is against the middle one.
     pub haze: f32,
+    pub lit: RainLit,
     pub zones: Vec<(Vec3, Vec3)>,
     /// Light cones: apex, unit way, length, the cone's half angle's
     /// cosine, colour.
     pub cones: Vec<(Vec3, Vec3, f32, f32, Vec3)>,
+}
+
+/// How the drops take their light from what is round them (the look file's
+/// `[rain]`). A drop takes the frame round it where the surface it shows is
+/// close behind it, so rain shows under signs and lit walls and fades in the
+/// dark between them.
+#[derive(Clone, Copy, Debug)]
+pub struct RainLit {
+    /// How much of the frame round a drop it takes.
+    pub surround: f32,
+    /// How wide that round is, a share of the frame's height.
+    pub reach: f32,
+    /// The metres past which a surface behind a drop lights it less, as the
+    /// square of its distance.
+    pub behind_m: f32,
+    /// The most light one tap of the frame gives, so a few small bright
+    /// windows do not light the rain like a wall.
+    pub cap: f32,
+    /// The share of that light the near and far layers take.
+    pub near_share: f32,
+    pub far_share: f32,
+    /// How sharply the area's lights fade with distance: a drop at a share
+    /// `d` of a light's radius takes `(1 - d)` to this power more.
+    pub light_falloff: f32,
+    /// The near layer's brightness and its drops' width against the middle
+    /// layer's.
+    pub near_gain: f32,
+    pub near_width: f32,
+}
+
+impl Default for RainLit {
+    fn default() -> Self {
+        Self {
+            surround: 60.0,
+            reach: 0.03,
+            behind_m: 15.0,
+            cap: 1.0,
+            near_share: 1.0,
+            far_share: 0.1,
+            light_falloff: 3.0,
+            near_gain: 0.6,
+            near_width: 1.2,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
@@ -133,6 +186,13 @@ pub struct RainParams {
     zone_min: [Vec4; MAX_ZONES],
     zone_max: [Vec4; MAX_ZONES],
     cones: [RainCone; MAX_CONES],
+    /// `RainLit`: x the surround, y its reach, z the lights' falloff, w a
+    /// debug view of one light (`KJK_RAIN_DEBUG`: 1 the ambient, 2 the
+    /// area's lights, 3 the cones, 4 the surround).
+    lit: Vec4,
+    /// `RainLit`: x the metres behind, y the cap, z and w the near and far
+    /// layers' shares.
+    near_light: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -274,8 +334,8 @@ pub fn spawn(
         Layer {
             across_m: 12.0,
             height_m: 12.0,
-            width_m: setup.width_m * 2.0,
-            gain: 1.4,
+            width_m: setup.width_m * setup.lit.near_width,
+            gain: setup.lit.near_gain,
             length: 1.25,
             fade_in: (0.9, 2.0),
             fade_out: (4.5, 6.0),
@@ -320,6 +380,21 @@ pub fn spawn(
         zone_min: [Vec4::ZERO; MAX_ZONES],
         zone_max: [Vec4::ZERO; MAX_ZONES],
         cones: [RainCone::default(); MAX_CONES],
+        lit: Vec4::new(
+            setup.lit.surround,
+            setup.lit.reach,
+            setup.lit.light_falloff,
+            std::env::var("KJK_RAIN_DEBUG")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0),
+        ),
+        near_light: Vec4::new(
+            setup.lit.behind_m,
+            setup.lit.cap,
+            setup.lit.near_share,
+            setup.lit.far_share,
+        ),
     };
     for (i, layer) in layers.iter().enumerate() {
         params.layers[i * 3..i * 3 + 3].copy_from_slice(&layer.params());

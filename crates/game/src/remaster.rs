@@ -115,6 +115,8 @@ pub struct RainConfig {
     pub cone_gain: f32,
     /// How bright the far haze of rain is against the middle layer.
     pub haze: f32,
+    /// How the drops take their light from what is round them.
+    pub lit: crate::rain_fall::RainLit,
     /// Outdoor bounding boxes `(min, max)` in KOTOR game coords where rain is permitted.
     pub zones: Vec<([f32; 3], [f32; 3])>,
 }
@@ -426,6 +428,23 @@ pub fn load_look(module: &str) -> Option<LookFile> {
                 light_gain: get_f32(rain_tbl, "light_gain").unwrap_or(1.0).max(0.0),
                 cone_gain: get_f32(rain_tbl, "cone_gain").unwrap_or(1.0).max(0.0),
                 haze: get_f32(rain_tbl, "haze").unwrap_or(10.0).max(0.0),
+                lit: {
+                    let lit = crate::rain_fall::RainLit::default();
+                    let get = |key: &str, default: f32| {
+                        get_f32(rain_tbl, key).unwrap_or(default).max(0.0)
+                    };
+                    crate::rain_fall::RainLit {
+                        surround: get("surround", lit.surround),
+                        reach: get("surround_reach", lit.reach),
+                        behind_m: get("surround_behind", lit.behind_m).max(0.1),
+                        cap: get("surround_cap", lit.cap),
+                        near_share: get("surround_near", lit.near_share),
+                        far_share: get("surround_far", lit.far_share),
+                        light_falloff: get("light_falloff", lit.light_falloff),
+                        near_gain: get("near_gain", lit.near_gain),
+                        near_width: get("near_width", lit.near_width).max(0.1),
+                    }
+                },
                 zones,
             });
         }
@@ -1151,6 +1170,7 @@ fn apply_remaster_on_scene(
             light_gain: rain.light_gain,
             cone_gain: rain.cone_gain,
             haze: rain.haze,
+            lit: rain.lit,
             zones,
             cones,
         };
