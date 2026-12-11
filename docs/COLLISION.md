@@ -781,8 +781,10 @@ kjk collision ja t1_sour                # a Jedi Academy level's collision and f
 kjk collision probes [k1 end_m01aa]     # known answers, differentials, cost (collision::probes, collision_odyssey::probes)
 kjk collision trace k1 end_m01aa 15,20,0 15,30,0 [--shape capsule]
     [--doors openable|closed|all] [--repeat dx,dy,dz,N] [--no-clip|--clip F]
-kjk collision audit k1 end_m01aa [--cell 0.25] [--seeds walkmesh] [--zoom x,y,r]
+kjk [--profile FILE] collision audit k1 end_m01aa [--cell 0.25] [--seeds walkmesh] [--zoom x,y,r]
 ```
+
+Passing `--profile FILE` to `kjk collision audit` opens the install through the profile's mod layers, including collision boxes, solid props, and solid panels from `areas/<module>.toml` and new maps from `maps/<module>.toml`. kjk Studio's Audit button invokes `kjk --profile <temp-profile> collision audit` this way.
 
 ## Render-mesh slopes at wall feet (the low ones left out)
 The floor clutter rule (above) now leaves out the trims, skirts and

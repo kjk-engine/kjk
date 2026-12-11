@@ -31,13 +31,66 @@ as Valve's test app 480), so Steam co-op is for builds made from source
 
 | OS | package | inside |
 |---|---|---|
-| Windows | `kjk-<version>-windows-<arch>.zip` | `kjk.exe`, `README.txt`, `LICENSE.txt`, `NOTICE.txt`, `THIRD-PARTY-LICENSES.html` |
-| macOS | `kjk-<version>-macos-<arch>.tar.gz` | `kjk.app` (the program in `Contents/MacOS`), the same texts |
-| Linux, Steam Deck | `kjk-<version>-linux-<arch>.tar.gz` | `kjk`, the same texts |
+| Windows | `kjk-<version>-windows-<arch>.zip` | `kjk.exe`, `kjk-save-editor.exe`, `README.txt`, `LICENSE.txt`, `NOTICE.txt`, `THIRD-PARTY-LICENSES.html`, `THIRD-PARTY-LICENSES-save-editor.html` |
+| macOS | `kjk-<version>-macos-<arch>.tar.gz` | `kjk.app` and `kjk Save Editor.app` (each program in its `Contents/MacOS`), the same texts |
+| Linux, Steam Deck | `kjk-<version>-linux-<arch>.tar.gz` | `kjk`, `kjk-save-editor`, the same texts |
+
+The save editor (`kjk-save-editor`, `crates/save_editor`) opens a kjk save
+and changes it. `dist` builds it from the same commit in a cargo run of its
+own, so `kjk` is built the same with or without it.
+`THIRD-PARTY-LICENSES-save-editor.html` lists the licences of the crates
+the save editor is built from. `THIRD-PARTY-LICENSES.html` lists `kjk`'s.
 
 `<version>` is `git describe --tags --match 'v*' --always --dirty`. Each OS packs its
 own: a Windows package is made on Windows, a macOS one on a Mac (both
 architectures need a build each), a Linux one on Linux.
+
+### The kjk Studio package
+
+kjk Studio (`docs/modding-sdk/studio/GUIDE.md`) is not in the player's
+package. It has a package of its own, so the player's package stays the
+same with or without Studio, and players who do not build mods download
+none of it.
+
+```bash
+cargo xtask dist --studio               # build and pack kjk Studio
+cargo xtask dist --studio --skip-build  # pack the last build again
+```
+
+The package is `kjk-studio-<os>-<arch>-<version>`, a `.zip` on Windows
+and a `.tar.gz` on macOS and Linux, written to `target/packages/`. Its
+name puts the version last, unlike the player's package. kjk Launcher
+0.6.0 and older install the first release asset whose name ends with
+`-<os>-<arch>` and the archive's extension, so placing the version last
+prevents older launchers from mistaking the Studio package for the game.
+The Nexus upload (`nexus-release.yml`) uploads only files whose names
+start with `kjk-v`, so it skips Studio packages too.
+
+The package holds:
+
+- `kjk-studio` (`kjk Studio.app` on macOS).
+- A sibling `kjk` (`kjk.app` on macOS) that Studio launches for test play,
+  lightmap bakes, collision audits, and script or conversation trials.
+  This `kjk` is built with `--no-default-features --features
+  wasm-mods,editor_tools,fsr`. The `editor_tools` feature adds the four
+  verbs Studio runs (`detail-bake`, `collision audit`, `try-script`, and
+  `try-conversation`), which are absent from the player's release `kjk`.
+- `data/lights`, the built-in lighting tables read by Studio and bakes.
+- The Modding SDK documents (`docs/modding-sdk/`) and AI agent
+  instruction files (`skills/`).
+- `README.txt`, `LICENSE.txt`, `NOTICE.txt` (including the MIT copyright
+  and permission notice for the embedded `line-md` SVG icons),
+  `THIRD-PARTY-LICENSES.html` for its `kjk`, and
+  `THIRD-PARTY-LICENSES-studio.html` for `kjk-studio`.
+
+Both programs are built in `target/studio`, `kjk-studio` first and its
+`kjk` after it, sharing compiled crates under fat LTO so CI runners stay
+within memory limits. `--studio` takes neither `--dlss` nor `--pgo`.
+
+Unpack the Studio package into its own folder rather than over the
+player's package, or its `kjk` will replace the player's. kjk Launcher
+0.7.0 installs and launches kjk Studio as a separate component under
+`versions/<version>/studio/` (`kjk-launcher-cli studio install`).
 
 ### DLSS in a Windows or Linux package
 
@@ -178,8 +231,19 @@ release → Run workflow) it makes the packages as the run's artifacts and
 no Release. Each package is built on its own runner: macOS on Apple
 silicon, Windows and Linux on x86-64 (Ubuntu 22.04's glibc).
 
+The kjk Studio package ("The kjk Studio package" above) is built in a
+`studio` job of its own on each OS, beside the player's package, sharing
+the `dist-fat-v3` rust cache and clearing `target/packages` after
+uploading so packages are not archived into the rust cache. The workflow
+checks that it holds its readme, its licence texts (including the
+`line-md` MIT notice), `data/lights`, SDK docs and skills, that
+`kjk-studio` and its sibling `kjk` start with `--help`, and that this
+`kjk` exposes `detail-bake`, `collision audit`, `try-script`, and
+`try-conversation`. The draft takes each package that built and names any
+OS whose Studio package is missing.
+
 The sim determinism test runs on each OS in a job of its own, beside the
-package's build. The draft leaves out the package of an OS whose test did
+package's build. The draft leaves out the packages of an OS whose test did
 not pass. `cargo xtask dist` builds `kjk` and the save editor at once (the
 editor in `target/editor`) and writes the licence pages meanwhile. The
 builds read the dependencies from a rust cache. A tag's run cannot save a

@@ -1,0 +1,183 @@
+# kjk Studio Agent Link
+
+This guide is for AI agents and automation tools driving kjk Studio (`kjk-studio`). When the agent link is enabled, an agent on the same computer can read what the user has selected, inspect the open mod folder and scene, and run edits through the same command bus that Studio's own UI uses.
+
+See [GUIDE.md](GUIDE.md) for kjk Studio's mod-folder layout and workflows, and `skills/kjk-studio/SKILL.md` for a quick-reference skill file.
+
+## Turning the Link On
+
+The link is off by default. Turn it on in the **Agent** workspace inside kjk Studio, or start Studio with `KJK_EDITOR_LINK=1` (add `--headless` for automated runs so no window opens).
+
+While enabled, Studio uses a folder inside `<kjk>/studio/`:
+
+- `%APPDATA%\kjk\studio\editor-link` on Windows;
+- `~/Library/Application Support/kjk/studio/editor-link` on macOS;
+- `~/.config/kjk/studio/editor-link` on Linux.
+
+To run two Studio instances side by side without sharing an inbox, set `KJK_EDITOR_LINK=NAME` (letters, digits, `-`, and `_`, anything other than `1`). That instance uses `studio/editor-link-NAME`. Setting `KJK_HOME` moves kjk's folder and the link folder with it.
+
+Nothing listens on the network. Only a local program with write access to the link folder can send commands.
+
+If `live.json` is missing or stale, the link is off; ask the user to enable it in the **Agent** workspace.
+
+## Unified Command Bus (`studio_core::bus::CommandBus`)
+
+Every command in kjk Studio — whether triggered from the GUI window, passed via `--cmds`, or sent through the agent link's `inbox.txt` — runs through `studio_core::bus::CommandBus::dispatch`. This guarantees identical state transitions and undo history across all three paths:
+
+- **One undo history.** Every edit, script draft update (`SetDraft`), logic-block change (`SetBlocks`), and template edit goes through the command bus and can be undone or redone cleanly.
+- **State-ID batching.** `begin` and `end` record the editor's `state_id` rather than undo stack depth, so a batch always collapses into a single undo step even when the 200-step undo cap is reached.
+- **Strict batch stop.** Nested `begin` commands are refused. If any command inside a `begin` ... `end` batch fails, every following command in that batch (including `camera` and `begin`) is answered with a skip error and does not execute until `end` closes the batch.
+- **In-process level and project switching.** Switching levels (`ui file level <module>`) or creating a new map (`ui file new <name>`) happens inside the same process without restarting Studio. Wait until `module` in `live.json` names the new level before sending edits for it.
+- **Per-instance inbox state.** Whether existing inbox lines are kept (`keep_inbox`) lives in per-instance `AgentLinkState` rather than a process-wide environment variable. Returning to the project picker never leaks stale inbox lines into another project.
+
+## Reading State (`live.json`)
+
+Studio writes `live.json` up to four times per second whenever state changes:
+
+- `project`, `folder`, `game`, `module`, `area` — the open mod ID, mod folder path, game (`k1` or `tsl`), active module, and area name. `new_map` is `true` for a map recipe in `maps/<module>.toml`.
+- `unsaved` — `true` when unsaved edits exist.
+- `selected` and `selection` — primary selected target and full selection list (for example `Object(Placeable, 3)`, `Prop(0)`, `Box(2)`, `Room(1)`, `Light(0)`).
+- `select_command` — the exact command that selects the current target again (for example `edit select MetalBox` or `edit select placeable 3`).
+- `details` — template, tag, position, facing, `behaviour` (scripts, events, numbers, container flags, items), and `links` (`names` and `named_by`, read from compiled scripts).
+- `camera` — viewport position (`at`, in meters), `yaw` and `pitch` (in degrees), and the `camera` command to restore it.
+- `messages` — recent Studio status messages, newest last.
+- `answers` and `answered` — the last **200** answered commands, numbered from `1` since the link turned on. Record `answered` before writing a batch of `N` lines; your batch's answers are numbered `answered + 1` through `answered + N`.
+- `script_errors` — scripts in `override/*.nss` that failed to compile, with file, line, and reason.
+- `trying` and `last_try` — running or most recent headless `try-script` or `try-conversation` result (script name, success flag, up to 200 output lines, and debug stop count).
+- `recovery_found` — `true` when Studio is offering a recovery copy from an unclean exit.
+- `lights_own`, `kinds_own`, `levels_own` — whether this level sets `own_lights`, which fitting kinds the mod overrides in `lighting/kinds.toml`, and whether custom room bake targets exist in `.kjk-studio/bake-levels.toml`.
+- `markers_hidden` — object kinds whose viewport markers are hidden.
+- `auditing`, `audit` — running status and lines from the latest collision containment audit.
+- `baking`, `bake_shown`, `bake_kept`, `bake_stale`, `light_view` — bake progress, active viewport bake, kept bake under `bakes/<module>/`, staleness flag, and viewport lighting mode (`Off`, `Live`, `LampsOnly`, or `Baked`).
+- `timings` — `frame_ms`, `frame_worst_ms`, `redraw_ms`, and `save_ms` in milliseconds.
+
+Coordinates use Z-up meters. Facing (`yaw`) is in degrees counterclockwise from `+X`.
+
+## Sending Commands (`inbox.txt`)
+
+Write one command per line to a temporary file in the link folder (such as `inbox.tmp`), then atomically rename it to `inbox.txt`. Studio picks up `inbox.txt` within 250 ms, removes it, executes the lines in order through `CommandBus`, and records every result in `answers` and in the **Agent** workspace log.
+
+- Every command — including `ui` commands — is answered in `answers` with `ok` (optionally followed by `: <details>`, such as `ok: line 3` or a listing) when accepted, or with an error message when invalid or refused. Accepted `ui` commands take effect on the next UI frame.
+- Lines left in `inbox.txt` while the link was off do not run when the user turns the link on. Studio moves them to `inbox-old.txt` and records answer `0` explaining that they were set aside.
+
+## Safety Rules and Refusals
+
+Because an agent may read untrusted text from third-party mods or dialogues, `studio_core::agent_link` enforces two hard boundaries.
+
+### Commands the Link Refuses
+
+- `ui confirm save`, `ui confirm discard`, `ui confirm cancel` — only the user answers the Save changes prompt in Studio's window.
+- `recover` and `recover discard` — only the user takes or discards a recovery copy in Studio's window.
+- `keys set`, `keys clear`, `keys reset` — only the user changes saved keyboard shortcuts (`keys` alone still lists them).
+
+There is no `publish` command in kjk Studio. Built-in lighting data is updated by developers outside Studio with `cargo xtask publish-lights <mod-folder>`.
+
+### Allowed File Paths
+
+Every file path passed through the link is canonicalized (resolving the nearest existing parent and rejecting `..` escapes and dangling symlinks) and checked against per-use roots:
+
+| Command | Allowed folders |
+|---|---|
+| `copy to FILE` | Link folder only |
+| `paste from FILE`, `script text NAME FILE` | Link folder or open project folder |
+| `export FOLDER` | Subfolder inside `<kjk>/studio/exports` only (the exports root itself is refused) |
+| `light view baked FOLDER` | Open project folder, Studio bakes folder, or link folder |
+
+Always write temporary scripts or clipboard files inside the link folder before referencing them with `script text` or `paste from`. Never write directly into the open project folder from outside Studio while Studio has it open, because Studio's next save writes its own in-memory state.
+
+## Command Reference
+
+Commands may be written with or without a leading `edit`. Wrap arguments containing spaces in double quotes (for example `tag "Metal Box"`).
+
+### Core `CommandBus` Commands
+
+These lines parse directly through `studio_core::bus::parse_line`:
+
+| Command | Action |
+|---|---|
+| `begin` / `end` | Group edits into one undo step; stops the batch on the first failure |
+| `undo` / `redo` | Undo or redo one step |
+| `save` | Validate and save the mod folder (`mod.toml`, `override/`, `areas/`, `maps/`, `lighting/`, `records/quests.rec.toml`, `.kjk-studio/`) and end the current edit run |
+| `select none` / `select sun` / `select entry` | Clear selection, select the custom sun, or select the map entry point |
+| `select <kind> <index>` | Select target by kind (`creature`, `placeable`, `door`, `waypoint`, `trigger`, `sound`, `encounter`, `store`, `prop`, `panel`, `box`, `room`, `light`, `fitted`, `lamp`, `effect`) and 0-based index |
+| `move <x> <y> <z>` / `move by <dx> <dy> <dz>` | Move primary selection to coordinates, or offset all selected targets |
+| `turn <degrees>` | Set yaw of primary selection in degrees |
+| `resize <sx> <sy> <sz>` | Resize selected collision box (each side >= 0.02 m) |
+| `scale <factor>` | Scale selected prop or panel (`0.05` to `20.0`) |
+| `role <solid\|walkable\|block\|floor>` | Change selected collision box role |
+| `duplicate` / `delete` | Duplicate or delete all selected targets |
+| `add box <x> <y> <z> <sx> <sy> <sz> [<yaw> <role>]` | Add a collision box |
+| `add prop <kotor\|ja> <model> <x> <y> <z>` | Add a KOTOR or Jedi Academy prop |
+| `add panel <texture> <x> <y> <z>` | Add a textured panel |
+| `add light <x> <y> <z> <r> <g> <b> <radius>` | Add a placed point light |
+| `add lamp <model> [<mesh> <room\|placeable>] <x> <y> <z>` | Add a visible lamp |
+| `add effect <path> <x> <y> <z>` | Add a Jedi Academy ambient effect |
+| `add link <jump\|drop> <fx> <fy> <fz> <tx> <ty> <tz>` | Add a navigation link |
+| `sun <x> <y> <z> <r> <g> <b> <mult> <radius>` / `sun reset` | Set or clear the custom sun |
+| `remove <kind> <name>` | Write a `remove` entry for a lower mod's area entry (`prop`, `panel`, `box`, `link`, `effect`, `light`, `lamp`, or `sun`) |
+| `draft <name> <source...>` / `draft clear <name>` | Set or remove a script draft through undo |
+
+### Scene, Query, and Workspace Commands
+
+Studio's Agent workspace also accepts viewport, inspection, template, conversation, quest, item, script, and export commands:
+
+- **Inspection (writes JSON or PNG into the link folder):**
+  - `list` → `objects.json` (every object, prop, panel, box, lamp, light, room, and entry with its select command).
+  - `catalog` → `catalog.json` (templates, items, scripts, modules, KOTOR rooms, Jedi Academy props and skies, lamps, and logic block kinds).
+  - `floormap [metres]` → `floor.json` (walkable floor grid points, bounds, room boxes, and doorways).
+  - `details <target>` → `details.json` (full details of one object without changing selection).
+  - `conversation <name> show` → `conversation.json` (lines, replies, scripts, journal entries, and links).
+  - `properties` → `properties.json` (all item property definitions and table rows).
+  - `level` → `level.json` (complete level dump including counts, lighting, nav stats, quests, items, scripts, and problems).
+  - `shot` / `shot view` → `view.png` (full window or viewport-only screenshot).
+  - `ground <x> <y>` / `floor <x> <y>` — answers surface or walkable floor heights at `(x, y)`.
+- **Camera and placement:** `camera <x> <y> <z> <yaw> <pitch>`, `frame`, `drop`, `add room <model> [home | <x> <y> <z>]`, `entry [<x> <y> <z>]`, `seam`, `nav on|off`, `add <creature|placeable|door|waypoint|trigger|sound|store|encounter> <template> <x> <y> <z>`.
+- **Behaviour, items, quests, conversations, scripts:**
+  - `tag <name>`, `name <field> <text>`, `number <field> <value>`, `flag <useable|inventory> <on|off>`, `link <module> [<waypoint>]`, `entrance add <module> <template> <x> <y> <z> <tag>`.
+  - `blocks <event> add <kind> [args...]` — attaches logic blocks (stored as `kjb_` scripts).
+  - `item new|name|text|tag|number|add|give|remove|drop|find|properties|property ...`.
+  - `quest new|entry|end|show|drop ...` (stored in `records/quests.rec.toml`).
+  - `conversation new|screen|say|replies|lead|script|quest|try ...`.
+  - `script text <name> <file-in-link-folder>`, `script compile`, `script <event> <name>`, `script try <script> [<tag>]`, `script debug <script> [<tag>]`.
+- **Lighting, testing, and export:**
+  - `light colour|radius|cone|strip|reason ...`, `light view <off|live|lamps|baked [folder]>`.
+  - `bake`, `bake keep`, `bake drop`, `bake renew`, `audit`, `play`, `mod version [<semver>]`, `export [<folder>]`.
+- **Workspace UI:** `ui file level <module>`, `ui file new <name>`, `ui file open [<project>]`, `ui view [<script>]`, `ui conversation`, `ui link off`, `ui quit`.
+
+## Examples
+
+Place two crates as a single undoable batch:
+
+```text
+begin
+add placeable plc_crate 53.1 61.6 8.76
+add placeable plc_crate 54.1 61.6 8.76
+end
+```
+
+Stage a custom script inside the link folder, load it, compile it, and test it headlessly:
+
+```text
+script text kje_door_open /path/to/studio/editor-link/kje_door_open.nss
+script compile
+script try kje_door_open kje_seal_door
+```
+
+Remove a collision box contributed by a lower mod in the profile:
+
+```text
+remove box other-mod.box-3
+save
+```
+
+Build a quiz conversation and test it headlessly without opening a game window:
+
+```text
+conversation new kje_quiz
+conversation kje_quiz screen computer
+conversation kje_quiz say start "Which Sith Lord was buried here first?"
+conversation kje_quiz replies line 0 "Marka Ragnos." "Ajunta Pall."
+conversation kje_quiz say reply 1 "Correct. The seal opens."
+conversation kje_quiz script line 1 kje_door_open
+conversation try kje_quiz kje_terminal 2
+```

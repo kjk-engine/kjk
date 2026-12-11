@@ -94,14 +94,18 @@ the games' own compiled scripts; nothing of them is in the repo.
   in a row. The decompiler takes blocks 64 deep, which is deeper than the
   compiler writes, and 64 steps (`++`, `--`) in a row. No script of either
   game comes near any of these. Past a limit the mistake is named.
-- `kjk try-script <game> <module> SCRIPT [--on TAG]
-  [--seconds N] [--all]` (in a build from source and in the `kjk` of the
-  SDK's package, not in the player's) runs one compiled script
-  once in the module
+- Mod folders keep script sources in `override/*.nss` (compiled when the
+  profile loads; no `.ncs` files are stored in a mod folder). kjk Studio
+  compiles a project's scripts to check for errors and writes debug notes
+  to `.kjk-studio/debug/<script>.ndb` (`docs/modding-sdk/studio/GUIDE.md`).
+- `kjk [--profile FILE] try-script <game> <module> SCRIPT [--on TAG]
+  [--seconds N] [--all]` (in a build from source and in the `kjk` inside
+  the kjk Studio package via the `editor_tools` feature, not in the
+  player's release package) runs one compiled script once in the module
   installed headless, for the object tagged TAG (else the player), then
   steps on N seconds (2 by default). The script is read through the
-  module's layers, as the game would read it: the module's own archives
-  and the install's shared ones. It is added to
+  profile's mod layers (folders and `.kjkmod` archives, compiling
+  `override/*.nss` at load) and the install's layers. It is added to
   the module's library (`Library::with_script`), so it runs where nothing
   names it yet. It prints the script's own trace from the run on:
   its runs, the code it deferred, and the scripts it started with
@@ -109,12 +113,14 @@ the games' own compiled scripts; nothing of them is in the repo.
   world is stepped, and one line says how many lines of theirs were left
   out. `--all` prints the whole trace. It also prints conversation lines,
   faults and the scripts named but missing, and fails when the script did
-  not run or faulted (`launcher::script_try`).
-- `--debug NAME.ndb` records the run line by line as well: a stop at each
+  not run or faulted (`launcher::script_try`). kjk Studio's Scripts
+  workspace runs it with a temporary `--profile`.
+- `--debug FILE.ndb` records the run line by line as well: a stop at each
   source line the script starts, with its function, the calls that led
   there, its locals and the script's globals (at most 2 000 stops). The
   notes it reads are the compiler's (`compile_debug`,
-  `script_ncs::compile::Debug`): where each line's code starts, each
+  `script_ncs::compile::Debug`, stored by kjk Studio under
+  `.kjk-studio/debug/<script>.ndb`): where each line's code starts, each
   function's code, each local's place on the stack while it lives, and
   each global's, written as text (`kjk-ndb 1`). The VM shows a run to a
   watcher (`vm::observe`, per thread, set only by a debugger: a run

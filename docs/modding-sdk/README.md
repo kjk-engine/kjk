@@ -1,45 +1,67 @@
-# kjk Modding SDK (Tier 1, `engine_api = "0.1"`)
+# kjk Modding SDK
 
-`kjk` stages every mod **virtually** over untouched game installs using scoped profiles (`profiles/<name>.toml`). Your base KOTOR / TSL / Jedi Academy folder never has files overwritten, and two co-op players automatically verify identical rulebooks, virtual patches, and merged records before starting a session.
+`kjk` mounts every mod virtually over untouched game installs using profiles (`profiles/<name>.toml`). Your base KOTOR, TSL, and Jedi Academy folders are never modified, and co-op players verify identical rules, simulation files, and merged records before a session starts.
 
-## What Tier-1 Mods and Profiles Support
+## The Four Parts of the SDK
 
-A Tier-1 mod directory (`mod.toml`) can combine up to three declarative layers:
+| Part | Where it lives | Who uses it |
+|---|---|---|
+| **Documents** | `docs/modding-sdk/`, including kjk Studio guides in `docs/modding-sdk/studio/` | Modders learning formats, workflows, and limits |
+| **AI agent instructions** | `skills/` and `docs/skills/`, including [kjk Studio skill](../../skills/kjk-studio/SKILL.md) | AI agents building or checking mods |
+| **CLI tools** | `kjk mod` and `kjk profile` inside `kjk` | Modders, agents, and CI |
+| **kjk Studio** | The `kjk-studio` program, in its own release package (`kjk-studio-<os>-<arch>-<version>`) | Modders who want a visual level, script, and lighting editor |
 
-1. **Runtime Rule Overlays (`rules/*.toml`)** — tune movement, combat, XP, cooldowns, and rulebook constants checked against valid min/max bounds. Supported for `k1`, `tsl`, and `ja` (Jedi Academy supports rules-only mods).
-2. **Field-Level Record Merges (`records/*.rec.toml`)** — create, edit, or tombstone 2DA rows and global/module GFF templates (`k1` and `tsl` only) with:
-   - Module-scoped template IDs (`k1:mod/<module>/<kind>/<resref>`) so per-module items/creatures never collide.
-   - Post-merge row references (`{ ref_row = "spells:kjk_force_push" }`) resolved automatically after all 2DA rows are numbered.
-   - Valid TOML list mutations (`{ add = [...], remove = [...] }`), scalar edits, `{ clear = true }`, and tombstones (`deleted = true`).
-3. **Override Assets (`override/`)** — textures, models, sounds, GUI layouts, or custom assets staged virtually (`k1` and `tsl`).
+kjk Studio creates ordinary kjk mods. A mod authored in Studio uses the same `mod.toml` manifest, loads through the same profiles, and passes the same `kjk mod check`, `kjk mod pack`, `kjk mod sign`, and `kjk mod verify` commands as any hand-authored mod.
 
-Separately, a staging profile (`profiles/<name>.toml`) can also mount:
+## Guides and Specifications
 
-- **Legacy TSLPatcher Mods (`kind = "tsl_patch"` in `[[layers]]`)** — existing community TSLPatcher / HoloPatcher mods (`tslpatchdata/` or `changes.ini` / `namespaces.ini`, `k1` and `tsl` only) executed virtually into `kjk`'s content-addressed cache (`KJK_STORE` or the OS cache directory), including in-process cross-platform NWScript compilation (`[CompileList]`).
+- [Tier-1 Modding Specification](tier1-spec.md) — `mod.toml` (`engine_api` `"0.1"` through `"0.4"`), rule overlays, record patches, powers, styles, text tables, scripts, and `engine_api = "0.4"` level folders (`areas/`, `maps/`, `lighting/`, `bakes/`, `ja/`).
+- [Tier-3 Modding Specification](tier3-spec.md) — WebAssembly modules (`[wasm]`), `kjk mod build`, and co-op/replay verification.
+- [kjk Studio Guide](studio/GUIDE.md) — editing existing areas, building new maps, placing props and lights, baking lightmaps, authoring quests/scripts/conversations, test play, and exporting `.kjkmod` archives.
+- [kjk Studio Agent Link](studio/AGENT.md) — driving kjk Studio through the unified command bus and Agent workspace.
+- [Importing Legacy Projects](studio/IMPORT.md) — converting `kjk-editor` 0.20.x projects and legacy exports into kjk Studio mod folders.
+
+## What Mods and Profiles Support
+
+A mod folder (`mod.toml`) can combine declarative and visual layers:
+
+1. **Runtime Rule Overlays (`rules/*.toml`)** — tune movement, combat, XP, cooldowns, and rulebook constants checked against valid min/max bounds. Supported for `k1`, `tsl`, and `ja`.
+2. **Field-Level Record Merges (`records/*.rec.toml`)** — create, edit, or tombstone 2DA rows and global or module GFF templates (`k1` and `tsl`), including journal quests in `records/quests.rec.toml` keyed by quest tag.
+   - Module-scoped template IDs (`k1:mod/<module>/<kind>/<resref>`) keep per-module edits isolated.
+   - Post-merge row references (`{ ref_row = "spells:kjk_force_push" }`) resolve after all 2DA rows are numbered.
+3. **Override Assets and Source Scripts (`override/`)** — textures, models, sounds, GUI layouts, conversations, templates, edited `.git`/`.are` files, and `.nss` script sources compiled automatically when the profile loads (`k1` and `tsl`).
+4. **Level, Lighting, and Map Data (`engine_api = "0.4"`)** — area additions (`areas/<module>.toml`), new map recipes (`maps/<module>.toml`), custom light fitting kinds (`lighting/kinds.toml`), kept lightmap bakes (`bakes/<module>/`), and Jedi Academy room cuts (`ja/cuts/<level>.toml`), declared under `[capabilities]` (`areas`, `lighting`, `maps`, `ja_assets`).
+5. **WebAssembly Modules (Tier 3)** — custom simulation and view hooks in `[wasm]`, covered in [tier3-spec.md](tier3-spec.md).
+
+A staging profile (`profiles/<name>.toml`) can mount mod folders (`kind = "mod_folder"`), packed archives (`kind = "kjkmod"`), and legacy TSLPatcher / HoloPatcher mods (`kind = "tsl_patch"`). Folders and packed `.kjkmod` archives behave identically and produce the same simulation digest.
 
 ### Precedence Model
 
-- **Override assets (`override/`, loose files) and `tsl_patch` outputs** follow their exact order in the profile's `[[layers]]` (later enabled layers win; a `mod_folder` placed after a `tsl_patch` layer overrides the patcher's output, and each `tsl_patch` layer sees earlier `mod_folder` and `tsl_patch` layers when running).
-- **`rules/*.toml` overlays** follow the profile's `[[layers]]` order interleaved with the solved dependency order among `mod.toml` mods, with any profile-level `rules_override` applied last.
-- **`records/*.rec.toml` merges** run in solved dependency order (using the profile `[[layers]]` index as the primary tie-breaker) and layer **on top** of base, `mod_folder`, and materialized `tsl_patch` resources.
+- **Override assets (`override/`, loose files), modules, and `tsl_patch` outputs** follow their exact order in the profile's `[[layers]]`. Later enabled layers win on collision.
+- **Area entries (`areas/<module>.toml`) and light kinds (`lighting/kinds.toml`)** merge entry by entry across layers. Later layers replace matching names or remove them with `remove = [...]`, while keeping untouched entries from earlier layers.
+- **`rules/*.toml` overlays** follow the profile's `[[layers]]` order interleaved with solved mod dependencies, with any profile-level `rules_override` applied last.
+- **`records/*.rec.toml` merges** run in solved dependency order (using profile `[[layers]]` index as primary tie-breaker) on top of base, `mod_folder`, `kjkmod`, and `tsl_patch` resources.
 
 ## Quickstart
 
 ```sh
-# 1. Scaffold a starter mod (tier1-rules for k1/tsl/ja; tier1-records or tier1-hybrid for k1/tsl)
-kjk mod new ./my_force_mod --template tier1-hybrid --game tsl
+# 1. Scaffold a starter mod (tier1-rules, tier1-records, tier1-hybrid, or studio)
+kjk mod new ./my-adventure --template studio --game k1
 
-# 2. Validate manifest, rules, and record patches (--json or --format json supported)
-kjk mod check ./my_force_mod --json
+# 2. Open and edit the mod folder visually in kjk Studio
+kjk-studio
 
-# 3. Validate an entire staging profile (paths, load order, cycles, conflicts, rules)
-kjk mod check ./profiles/my_run.toml --json
+# 3. Validate a mod folder or an entire profile
+kjk mod check ./my-adventure --json
 kjk profile check ./profiles/my_run.toml --json
 
-# 4. Compare a virtual overlay against a legacy HoloPatcher/TSLPatcher-patched game folder
+# 4. Pack into a redistributable .kjkmod archive and verify it
+kjk mod pack ./my-adventure --out ./my-adventure.kjkmod
+kjk mod verify ./my-adventure.kjkmod
+
+# 5. Play with a profile (global --profile flag works with any subcommand)
+kjk --profile ./profiles/my_run.toml play --stage ebo_m12aa
+
+# 6. Compare a virtual overlay against a legacy HoloPatcher/TSLPatcher-patched folder
 kjk mod legacy-parity ./virtual_overlay --against ./legacy_patched --only-source --json
 ```
-
-See [tier1-spec.md](tier1-spec.md) for the complete schema reference.
-
-A Tier-3 mod also brings code as a WebAssembly module. [tier3-spec.md](tier3-spec.md) describes its `[wasm]` section, `kjk mod build`, and what co-op peers and replays compare.
