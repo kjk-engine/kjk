@@ -1276,6 +1276,7 @@ fn animate_remaster_atmosphere(
     >,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     air: Res<crate::fog_grid::FogGridFrame>,
+    beam_maps: Res<crate::fog_beams::BeamMaps>,
 ) {
     if !is_active() {
         return;
@@ -1313,7 +1314,7 @@ fn animate_remaster_atmosphere(
         tf.rotation = rot;
         tf.scale = Vec3::splat(scale);
         let lit = air
-            .drop_light(pos)
+            .drop_light(pos, &beam_maps)
             .map_or(Vec3::ONE, |light| Vec3::ONE + light);
         let tint = Vec3::from_array(puff.tint) * lit;
         if let Some(mut mat) = materials.get_mut(&puff.material) {

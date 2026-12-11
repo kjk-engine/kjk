@@ -223,6 +223,9 @@ pub struct BeamMaps {
     faces: Vec<Face>,
     /// The sun's face, if it has one.
     sun_face: Option<u32>,
+    /// Every face's map, kept for the steam, which is lit on the CPU
+    /// (`BeamMaps::lit`).
+    depths: Vec<f32>,
     /// The area load, the fitted lights' count, the marks, the sun and the
     /// beams' cone the maps were made for.
     made_for: Option<(u32, usize, Vec<BeamMark>, Option<Vec3>, f32, f32)>,
@@ -481,7 +484,7 @@ fn make_maps(
     let image = if layers == 0 {
         map_image(1, vec![OPEN])
     } else {
-        map_image(layers, depths)
+        map_image(layers, depths.clone())
     };
     let _ = images.insert(&BEAM_MAPS, image);
     info!(
@@ -503,8 +506,84 @@ fn make_maps(
         slots,
         faces,
         sun_face,
+        depths,
         made_for: Some(made_for),
     };
+}
+
+impl BeamMaps {
+    /// How much of the `k`th chosen light's light reaches `p`, from its maps,
+    /// as `fog_grid.wesl`'s `beam_lit` gives it. `along` is where on the
+    /// light's line its light comes from, and `half_length` half the line.
+    pub(crate) fn lit(&self, k: usize, p: Vec3, along: f32, half_length: f32) -> f32 {
+        let Some(slot) = self.slots.get(k) else {
+            return 1.0;
+        };
+        if slot.y == 0 {
+            return 1.0;
+        }
+        if slot.z == 1 {
+            let n = slot.y as f32;
+            let t = ((along / half_length.max(1e-3) + 1.0) * 0.5 * n - 0.5).clamp(0.0, n - 1.0);
+            let k0 = t.floor() as u32;
+            let k1 = (k0 + 1).min(slot.y - 1);
+            let f = t - k0 as f32;
+            return self.face_lit(slot.x + k0, p) * (1.0 - f) + self.face_lit(slot.x + k1, p) * f;
+        }
+        let first = slot.x;
+        if slot.y == 6 {
+            let at = self.faces[first as usize].from_world.inverse().w_axis.truncate();
+            let d = p - at;
+            let a = d.abs();
+            let side = if a.x >= a.y && a.x >= a.z {
+                u32::from(d.x <= 0.0)
+            } else if a.y >= a.z {
+                2 + u32::from(d.y <= 0.0)
+            } else {
+                4 + u32::from(d.z <= 0.0)
+            };
+            return self.face_lit(first + side, p);
+        }
+        self.face_lit(first, p)
+    }
+
+    fn face_lit(&self, f: u32, p: Vec3) -> f32 {
+        let Some(face) = self.faces.get(f as usize) else {
+            return 1.0;
+        };
+        let texels = MAP_SIZE * MAP_SIZE;
+        let Some(map) = self.depths.get(f as usize * texels..(f as usize + 1) * texels) else {
+            return 1.0;
+        };
+        let local = face.from_world.transform_point3(p);
+        let size = MAP_SIZE as f32;
+        let mut uv = local.truncate() * face.scale;
+        let mut texel = 2.0 / (face.scale * size);
+        if !face.ortho {
+            if local.z <= face.near {
+                return 1.0;
+            }
+            uv /= local.z;
+            texel *= local.z;
+        }
+        if uv.x.abs() >= 1.0 || uv.y.abs() >= 1.0 || local.z >= face.far {
+            return 1.0;
+        }
+        let st = Vec2::new(uv.x * 0.5 + 0.5, 0.5 - uv.y * 0.5) * size - 0.5;
+        let base = st.floor();
+        let frac = st - base;
+        let z = local.z - (0.1 + texel * 2.0);
+        let top = MAP_SIZE as i32 - 1;
+        let mut lit = [0.0_f32; 4];
+        for (k, l) in lit.iter_mut().enumerate() {
+            let x = (base.x as i32 + (k & 1) as i32).clamp(0, top) as usize;
+            let y = (base.y as i32 + (k >> 1) as i32).clamp(0, top) as usize;
+            *l = if map[y * MAP_SIZE + x] >= z { 1.0 } else { 0.0 };
+        }
+        let top_row = lit[0] + (lit[1] - lit[0]) * frac.x;
+        let bottom_row = lit[2] + (lit[3] - lit[2]) * frac.x;
+        top_row + (bottom_row - top_row) * frac.y
+    }
 }
 
 /// The sun's map: it looks down the sun's way over the walkable rooms.

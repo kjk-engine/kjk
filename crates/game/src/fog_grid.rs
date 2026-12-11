@@ -302,6 +302,8 @@ pub(crate) struct FogGridFrame {
     lights: Vec<FogLight>,
     /// Volumetrics at Low: a coarser grid (`LOW_GRID`).
     low: bool,
+    /// How many of the first lights have maps (`fog_beams.rs`).
+    beam_lights: usize,
 }
 
 impl FogGridFrame {
@@ -312,15 +314,20 @@ impl FogGridFrame {
     /// The light the grid's lamps shine on a wisp of steam at `p`, as
     /// `fog_grid.wesl`'s `drop_light` gives it to the rain, times the look
     /// file's `steam_light`. None when the grid does not run or
-    /// `KJK_RAIN_LIGHT=screen`.
-    pub(crate) fn drop_light(&self, p: Vec3) -> Option<Vec3> {
+    /// `KJK_RAIN_LIGHT=screen`. A light with maps lights the wisp only where
+    /// its maps say it reaches it (`fog_beams::BeamMaps::lit`).
+    pub(crate) fn drop_light(
+        &self,
+        p: Vec3,
+        beams: &crate::fog_beams::BeamMaps,
+    ) -> Option<Vec3> {
         let tuning = self.tuning.as_ref()?;
         if crate::air_light::rain_light() != crate::air_light::RainLight::Grid {
             return None;
         }
         let core2 = tuning.drop_core * tuning.drop_core;
         let mut sum = Vec3::ZERO;
-        for light in &self.lights {
+        for (k, light) in self.lights.iter().enumerate() {
             let rel = p - light.pos_radius.truncate();
             let way = light.way.truncate();
             let along = rel.dot(way).clamp(-light.way.w, light.way.w);
@@ -339,7 +346,14 @@ impl FogGridFrame {
                 cone = t * t * (3.0 - 2.0 * t);
             }
             let core = light.colour_core.w;
-            sum += light.colour_core.truncate() * (window * window * cone * core * core / (core2 + d2));
+            // A light with a wider core, such as a floodlight's beam, keeps
+            // it, as in `fog_grid.wesl`'s `drop_light`.
+            let mut lit =
+                light.colour_core.truncate() * (window * window * cone * core * core / (core2.max(core * core) + d2));
+            if k < self.beam_lights && lit.max_element() > 0.0 {
+                lit *= beams.lit(k, p, along, light.way.w);
+            }
+            sum += lit;
         }
         Some(sum * tuning.steam_light)
     }
@@ -528,6 +542,7 @@ fn gather(
         }));
     }
     frame.lights.extend(scored.iter().map(|(_, light)| *light));
+    frame.beam_lights = beam_lights.len();
     frame.low = visual.volumetrics_quality == crate::visual_settings::VolumetricsQuality::Low;
     frame.strength = visual.volumetrics_strength;
     frame.generation = area.generation;

@@ -371,7 +371,14 @@ fn inject(
         let d = rel - light.way.xyz * along;
         let d2 = dot(d, d);
         let r2 = light.pos_radius.w * light.pos_radius.w;
-        on_drop += drop_light(light, middle, r2, drop_core2);
+        var on_this_drop = drop_light(light, middle, r2, drop_core2);
+        // A light with maps lights a drop only where it reaches it
+        // (`fog_beams.rs`), as it lights the air.
+        if block_lights[k] < beams.counts.x && any(on_this_drop > vec3<f32>(0.0)) {
+            let drop_along = clamp(dot(middle - light.pos_radius.xyz, light.way.xyz), -light.way.w, light.way.w);
+            on_this_drop *= beam_lit(block_lights[k], light.pos_radius.xyz + light.way.xyz * drop_along, middle, drop_along, light.way.w);
+        }
+        on_drop += on_this_drop;
         if d2 >= r2 {
             continue;
         }
@@ -467,7 +474,9 @@ fn inject(
 // The light `light` shines on a drop at `p`: the light's own strength in
 // the air (its colour times its core squared) spread over a core of
 // `drop_core2` square metres instead, so it is the same as the air's away
-// from the lamp.
+// from the lamp. A light whose own core is wider, such as a floodlight's
+// beam, keeps its own core, so a drop in the beam is lit as the air there
+// is and not many times more.
 fn drop_light(light: FogLight, p: vec3<f32>, r2: f32, drop_core2: f32) -> vec3<f32> {
     let rel = p - light.pos_radius.xyz;
     let along = clamp(dot(rel, light.way.xyz), -light.way.w, light.way.w);
@@ -484,7 +493,7 @@ fn drop_light(light: FogLight, p: vec3<f32>, r2: f32, drop_core2: f32) -> vec3<f
         let out_cos = dot(light.aim.xyz, d * inverseSqrt(max(d2, 1e-6)));
         cone = smoothstep(light.aim.w - 0.2, light.aim.w + 0.08, out_cos);
     }
-    return light.colour_core.rgb * (window * window * cone * core * core / (drop_core2 + d2));
+    return light.colour_core.rgb * (window * window * cone * core * core / (max(drop_core2, core * core) + d2));
 }
 }
 
