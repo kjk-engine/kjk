@@ -48,9 +48,9 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `korr_m36aa` | Korriban - Valley of Dark Lords | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `lev_m40aa` | Leviathan - Prison Block | Queued for Batch 2 (17 eligible NPCs). |
 | `[ ]` | `k1` | `lev_m40ab` | Leviathan - Command Deck | Queued for Batch 2 (3 eligible NPCs). |
-| `[ ]` | `k1` | `lev_m40ac` | Leviathan - Hangar | Queued for Batch 2 (16 eligible NPCs). |
+| `[x]` | `k1` | `lev_m40ac` | Leviathan - Hangar | Choreographed (16 eligible). Validator OK, 0 warnings; 16 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `lev_m40ad` | Leviathan - Bridge | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active, 7 locked. Text-only batch, screenshots skipped. |
-| `[ ]` | `k1` | `manm26aa` | Manaan - Ahto West | Queued for Batch 2 (4 eligible NPCs). |
+| `[x]` | `k1` | `manm26aa` | Manaan - Ahto West | Choreographed (4 eligible). Validator OK, 0 warnings; 11 active, 18 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `manm26ab` | Manaan - Ahto East | Queued for Batch 2 (4 eligible NPCs). |
 | `[x]` | `k1` | `manm26ac` | Manaan - West Central | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `manm26ad` | Manaan - Docking Bay | Choreographed (7 eligible). Validator OK, 0 warnings; 7 active, 1 pair. Text-only batch, screenshots skipped. |
@@ -58,7 +58,7 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[x]` | `k1` | `manm26mg` | Manaan - Swoop Track | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active, 0 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `manm27aa` | Manaan - Sith Base | Queued for Batch 2 (9 eligible NPCs). |
 | `[ ]` | `k1` | `manm28aa` | Manaan - Hrakert Station | Queued for Batch 2 (1 eligible NPCs). |
-| `[ ]` | `k1` | `manm28ab` | Manaan - Sea Floor | Queued for Batch 2 (1 eligible NPCs). |
+| `[x]` | `k1` | `manm28ab` | Manaan - Sea Floor | Choreographed (1 eligible). Validator OK, 0 warnings; 1 active, 6 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `manm28ac` | Manaan - Kolto Control | Queued for Batch 2 (2 eligible NPCs). |
 | `[x]` | `k1` | `sta_m45aa` | Star Forge - Deck 1 | Choreographed (6 eligible). Validator OK, 0 warnings; 6 active, 1 trio, 19 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `sta_m45ab` | Star Forge - Deck 2 | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active, 10 locked. Text-only batch, screenshots skipped. |
@@ -66,29 +66,29 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `stunt_03a` | m40ad | Queued for Batch 2 (13 eligible NPCs). |
 | `[x]` | `k1` | `stunt_06` | m40ad | Choreographed (9 eligible). Validator OK, 0 warnings; 9 active, 1 pair, 4 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `stunt_12` | Untitled | Queued for Batch 2 (5 eligible NPCs). |
-| `[ ]` | `k1` | `stunt_14` | Untitled | Queued for Batch 2 (3 eligible NPCs). |
+| `[x]` | `k1` | `stunt_14` | Untitled | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active, 14 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `stunt_18` | Untitled | Choreographed (1 eligible). Validator OK, 0 warnings; 1 active, 2 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `stunt_19` | Untitled | Choreographed (4 eligible). Validator OK, 0 warnings; 4 active, 5 locked. Text-only batch, screenshots skipped. |
-| `[ ]` | `k1` | `stunt_42` | M12aa | Queued for Batch 2 (2 eligible NPCs). |
+| `[x]` | `k1` | `stunt_42` | M12aa | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `stunt_44` | M12aa | Queued for Batch 2 (2 eligible NPCs). |
 | `[x]` | `k1` | `stunt_50a` | Untitled | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active, 0 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `stunt_51a` | Untitled | Choreographed (7 eligible). Validator OK, 0 warnings; 7 active, 2 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `stunt_54a` | Untitled | Queued for Batch 2 (5 eligible NPCs). |
 | `[x]` | `k1` | `stunt_55a` | Untitled | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active, 2 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `stunt_56a` | Untitled | Choreographed (10 eligible). Validator OK, 0 warnings; 10 active, 2 locked, 1 pair. Text-only batch, screenshots skipped. |
-| `[ ]` | `k1` | `stunt_57` | Untitled | Queued for Batch 2 (5 eligible NPCs). |
+| `[x]` | `k1` | `stunt_57` | Untitled | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active, 0 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `tar_m02ab` | Taris - Upper City North | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active, 26 locked. Text-only batch, screenshots skipped. |
-| `[ ]` | `k1` | `tar_m02ac` | Taris - Upper City South | Queued for Batch 2 (4 eligible NPCs). |
-| `[ ]` | `k1` | `tar_m02af` | Taris - Hideout | Queued for Batch 2 (1 eligible NPCs). |
+| `[x]` | `k1` | `tar_m02ac` | Taris - Upper City South | Choreographed (4 eligible). Validator OK, 0 warnings; 4 active, 22 locked. Text-only batch, screenshots skipped. |
+| `[x]` | `k1` | `tar_m02af` | Taris - Hideout | Choreographed (1 eligible). Validator OK, 0 warnings; 1 active, 0 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `tar_m03ab` | Taris - Lower City Apartments | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active, 6 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `tar_m03ad` | Taris - Lower City Apartments | Queued for Batch 2 (1 eligible NPCs). |
-| `[ ]` | `k1` | `tar_m03ae` | Taris - Javyar's Cantina | Queued for Batch 2 (11 eligible NPCs). |
+| `[x]` | `k1` | `tar_m03ae` | Taris - Javyar's Cantina | Choreographed (11 eligible). Validator OK, 0 warnings; 12 active, 15 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `tar_m03af` | Taris - Swoop Platform | Queued for Batch 2 (6 eligible NPCs). |
 | `[x]` | `k1` | `tar_m04aa` | Taris - Undercity | Choreographed (17 eligible). Validator OK, 0 warnings; 17 active, 26 locked, 1 pair, 1 trio. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `tar_m05aa` | Taris - Lower Sewers | Queued for Batch 2 (1 eligible NPCs). |
 | `[x]` | `k1` | `tar_m05ab` | Taris - Upper Sewers | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active, 12 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `tar_m08aa` | Taris - Davik's Estate | Choreographed (20 eligible). Validator OK, 0 warnings; 20 active, 14 locked. Text-only batch, screenshots skipped. |
-| `[ ]` | `k1` | `tar_m09aa` | Taris - Sith Base | Queued for Batch 2 (6 eligible NPCs). |
+| `[x]` | `k1` | `tar_m09aa` | Taris - Sith Base | Choreographed (6 eligible). Validator OK, 0 warnings; 6 active, 29 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `tar_m10aa` | Taris - Black Vulkar Base | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `tar_m10ab` | Taris - Black Vulkar Base | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `tar_m10ac` | Taris - Black Vulkar Base | Queued for Batch 2 (6 eligible NPCs). |

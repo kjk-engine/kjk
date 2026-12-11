@@ -1,0 +1,77 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "stunt_57",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_yoda",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Vandar stands at the Cross of Glory ceremony in a calm, subdued manner, honoring the hero on behalf of the Jedi Council."
+                        },
+                        {
+                            "npc_id":  "c01_dodonna",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Admiral Dodonna stands at the ceremony with a focused, proud air as she bestows the Cross of Glory on the hero."
+                        },
+                        {
+                            "npc_id":  "c02_jedicounf",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Jedi Council member stands as part of the honor guard at the ceremony and watches the proceedings with focus."
+                        },
+                        {
+                            "npc_id":  "c03_jedicounm",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Jedi Council member stands quietly as part of the honor guard at the ceremony."
+                        },
+                        {
+                            "npc_id":  "c04_jedimemf",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Jedi Master stands a relaxed watch as part of the honor guard at the ceremony."
+                        }
+                    ]
+}

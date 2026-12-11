@@ -1,0 +1,21 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "tar_m02af",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_carth",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Carth stands watch at the hideout with a soldier\u0027s focused guard while the others wait inside."
+                        }
+                    ]
+}
