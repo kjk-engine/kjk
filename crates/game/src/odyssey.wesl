@@ -4439,8 +4439,10 @@ struct WetSurface {
 const WET_DROPS_FAR: f32 = 14.0;
 // How strongly a film asks the SSR pass to reflect off a wall or hull.
 const WET_SSR: f32 = 0.30;
-// How blurred the reflection in the film between the puddles is.
-const WET_DECK_SSR_ROUGH: f32 = 0.24;
+// How blurred the reflection in the film between the puddles is. The SSR
+// pass blurs a reflection by its roughness, so this stays low enough for
+// the deck to mirror the ship and the lights.
+const WET_DECK_SSR_ROUGH: f32 = 0.10;
 
 fn wet_hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
