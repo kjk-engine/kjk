@@ -111,13 +111,34 @@ jobs:
 
       - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev mesa-vulkan-drivers
+
+      - name: Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+
+      - name: Use lld-link on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "RUSTFLAGS=-Clinker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link: $lld"
+          }
 
       - name: Build kjk and kjk-studio
-        run: cargo build --release -p launcher -p studio
+        run: cargo build --release -p launcher -p studio --no-default-features --features launcher/editor_tools
 
       - name: Run proving-ground headless short demo (Linux)
         if: runner.os == 'Linux'
+        env:
+          KJK_RAYS: "off"
         shell: bash
         run: |
           set -euo pipefail
@@ -152,6 +173,8 @@ jobs:
 
       - name: Run proving-ground headless short demo (Windows)
         if: runner.os == 'Windows'
+        env:
+          KJK_RAYS: "off"
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
