@@ -1,0 +1,469 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "unk_m43aa",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_unk43_theone",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.9,
+                            "rationale":  "The One leads the Rakatan tribe and drives the Temple plot, so the scripted leader stays untouched and his script owns his animation."
+                        },
+                        {
+                            "npc_id":  "c01_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands in the posed guard line facing east, so a focused guard watch fits him holding the settlement\u0027s eastern approach."
+                        },
+                        {
+                            "npc_id":  "c02_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands in the posed guard line beside the wicker footlockers, so a focused guard watch fits him holding the camp stores."
+                        },
+                        {
+                            "npc_id":  "c03_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands in the posed guard line near the zone controller, so a focused guard watch fits him holding the settlement\u0027s northern edge."
+                        },
+                        {
+                            "npc_id":  "c04_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands in the posed guard line at the eastern camp, so a focused guard watch fits him holding the far side of the settlement."
+                        },
+                        {
+                            "npc_id":  "c05_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands in the posed guard line beside the bench, so a subdued guard watch fits him keeping a quiet watch over the camp."
+                        },
+                        {
+                            "npc_id":  "c06_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands in the posed guard line at the eastern camp, so a subdued guard watch fits him keeping a quiet watch over the settlement."
+                        },
+                        {
+                            "npc_id":  "c07_unk43_rancor2",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c08_unk43_rancor3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c09_unk43_blk1",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "A Rakatan Elite warrior stands near the Temple approach where the Elders were fought, so a tense guard watch fits him holding the ground in a war camp."
+                        },
+                        {
+                            "npc_id":  "c10_unk43_blk2",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "A Rakatan Elite warrior stands near the Temple approach where the Elders were fought, so a focused guard watch fits him holding the ground beside the first elite."
+                        },
+                        {
+                            "npc_id":  "c11_unk43_rakstory",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "Loremaster Gjarshi greets the player and offers the tribe\u0027s histories, so a focused casual idle fits the loremaster standing in the settlement rather than standing guard."
+                        },
+                        {
+                            "npc_id":  "c12_unk41_rakfan",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "Luo admires the player and hopes to be taught, so a casual idle keeps the follower present in the settlement without posting him as a guard."
+                        },
+                        {
+                            "npc_id":  "c13_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands beside the black banner near the settlement\u0027s center, so a tense guard watch fits him holding the tribe\u0027s standard in a war camp."
+                        },
+                        {
+                            "npc_id":  "c14_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands over the settlement\u0027s western side, so a tense guard watch fits him holding the western approach in a war camp."
+                        },
+                        {
+                            "npc_id":  "c15_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands over the settlement\u0027s center, so a focused guard watch fits him holding the camp\u0027s middle ground."
+                        },
+                        {
+                            "npc_id":  "c16_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands beside the food pile and benches, so a subdued guard watch fits him keeping a quiet watch over the camp\u0027s supplies."
+                        },
+                        {
+                            "npc_id":  "c17_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands beside the wicker bins, so a casual guard watch fits him keeping an easy watch over the camp stores."
+                        },
+                        {
+                            "npc_id":  "c18_unk43_blkwanderer",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c19_unk43_blkwanderer"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Two Black Rakata warriors face each other 1.6 metres apart and confer about the war, so a tense pair exchange fits the two warriors talking strategy."
+                        },
+                        {
+                            "npc_id":  "c19_unk43_blkwanderer",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c18_unk43_blkwanderer"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The second Black Rakata warrior faces the first 1.6 metres apart and joins the conferral, so a tense pair exchange fits the two warriors talking strategy."
+                        },
+                        {
+                            "npc_id":  "c20_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands over the settlement\u0027s western side, so a tense guard watch fits him holding the western approach in a war camp."
+                        },
+                        {
+                            "npc_id":  "c21_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands near the zone controller at the eastern camp, so a focused guard watch fits him holding the settlement\u0027s eastern edge."
+                        },
+                        {
+                            "npc_id":  "c22_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands near the zone controller in the settlement\u0027s center, so a subdued guard watch fits him keeping a quiet watch over the camp."
+                        },
+                        {
+                            "npc_id":  "c23_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands over the settlement\u0027s western side, so a casual guard watch fits him keeping an easy watch over the camp."
+                        },
+                        {
+                            "npc_id":  "c24_unk43_rancor4",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c25_unk43_redpris",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.9,
+                            "rationale":  "A rescued Elder warrior thanks the player after the fight, so his scripted beat stays untouched and his script owns his animation."
+                        },
+                        {
+                            "npc_id":  "c26_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands over the northern settlement, so a subdued guard watch fits him keeping a quiet watch over the camp\u0027s northern ground."
+                        },
+                        {
+                            "npc_id":  "c27_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands over the settlement\u0027s southern side, so a tense guard watch fits him holding the southern approach in a war camp."
+                        },
+                        {
+                            "npc_id":  "c28_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands over the western settlement, so a casual guard watch fits him keeping an easy watch over the camp\u0027s western ground."
+                        },
+                        {
+                            "npc_id":  "c29_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands over the southern settlement, so a focused guard watch fits him holding the southern approach."
+                        },
+                        {
+                            "npc_id":  "c30_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands alone at the eastern camp, so a tense guard watch fits him holding the far side of the settlement in a war camp."
+                        },
+                        {
+                            "npc_id":  "c31_unk43_blkwanderer",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Black Rakata warrior stands over the southern settlement, so a subdued guard watch fits him keeping a quiet watch over the camp\u0027s southern ground."
+                        },
+                        {
+                            "npc_id":  "c32_unk43_rancor1",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        }
+                    ]
+}
