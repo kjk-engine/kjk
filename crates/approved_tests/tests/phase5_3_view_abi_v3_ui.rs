@@ -1762,27 +1762,29 @@ height = 120
     use ui::intent::{GameAction, GuiSound, Intent};
     use ui::screen::Screen;
     use ui::screens::container::Container;
-    let mut loot_vm = ViewModel::default();
-    loot_vm.loot = Some(ui::vm::LootView {
-        container: 42,
-        title: b"Remains".to_vec(),
-        rows: vec![ui::vm::LootRow {
-            name: b"Medpac".to_vec(),
-            icon: None,
-            count: 1,
-            items: vec![99],
-            stacks: vec![1],
-            pending: false,
-        }],
-        give: vec![ui::vm::LootRow {
-            name: b"Vibroblade".to_vec(),
-            icon: None,
-            count: 1,
-            items: vec![100],
-            stacks: vec![1],
-            pending: false,
-        }],
-    });
+    let loot_vm = ViewModel {
+        loot: Some(ui::vm::LootView {
+            container: 42,
+            title: b"Remains".to_vec(),
+            rows: vec![ui::vm::LootRow {
+                name: b"Medpac".to_vec(),
+                icon: None,
+                count: 1,
+                items: vec![99],
+                stacks: vec![1],
+                pending: false,
+            }],
+            give: vec![ui::vm::LootRow {
+                name: b"Vibroblade".to_vec(),
+                icon: None,
+                count: 1,
+                items: vec![100],
+                stacks: vec![1],
+                pending: false,
+            }],
+        }),
+        ..ViewModel::default()
+    };
     let mut screen = Container::default();
     let mut out = Vec::new();
     screen.press("BTN_OK", &loot_vm, &mut out);
