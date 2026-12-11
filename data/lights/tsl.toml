@@ -336,6 +336,11 @@ on = "room"
 lamp = false
 
 [[kind]]
+texture = "dxn_flora1"
+on = "room"
+lamp = false
+
+[[kind]]
 texture = "dxn_grs6"
 on = "room"
 form = "faint"
