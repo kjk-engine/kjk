@@ -192,6 +192,7 @@ pub mod splash;
 pub mod ssr;
 pub mod view_mods;
 pub mod volumetrics;
+pub mod air_light;
 pub mod fog_grid;
 pub mod water_sdf;
 pub mod water_spectrum;

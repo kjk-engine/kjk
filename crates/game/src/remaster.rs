@@ -465,6 +465,8 @@ pub fn load_look(module: &str) -> Option<LookFile> {
                         light_falloff: get("light_falloff", lit.light_falloff),
                         near_gain: get("near_gain", lit.near_gain),
                         near_width: get("near_width", lit.near_width).max(0.1),
+                        grid_gain: get("grid_light", lit.grid_gain).max(0.0),
+                        grid_surround: get("grid_surround", lit.grid_surround).clamp(0.0, 1.0),
                     }
                 },
                 zones,
@@ -1240,6 +1242,10 @@ fn apply_remaster_on_scene(
             lit: rain.lit,
             zones,
             cones,
+            fog: look
+                .fog_near
+                .zip(look.fog_far)
+                .map(|(near, far)| Vec2::new(near, far)),
         };
         commands.spawn((
             crate::rain_fall::spawn(&setup, &mut meshes, &mut rain_materials, &mut images),
@@ -1266,6 +1272,7 @@ fn animate_remaster_atmosphere(
         (Without<RemasterSteamPuff>, Without<RemasterTrafficStreak>),
     >,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
+    air: Res<crate::fog_grid::FogGridFrame>,
 ) {
     if !is_active() {
         return;
@@ -1302,8 +1309,12 @@ fn animate_remaster_atmosphere(
         tf.translation = pos;
         tf.rotation = rot;
         tf.scale = Vec3::splat(scale);
+        let lit = air
+            .drop_light(pos)
+            .map_or(Vec3::ONE, |light| Vec3::ONE + light);
+        let tint = Vec3::from_array(puff.tint) * lit;
         if let Some(mut mat) = materials.get_mut(&puff.material) {
-            mat.params.tint = Vec4::new(puff.tint[0], puff.tint[1], puff.tint[2], alpha);
+            mat.params.tint = tint.extend(alpha);
         }
     }
 
