@@ -4,7 +4,8 @@
 //                              its painted neon and windows) into a small image.
 // SKY_BLUR      (`blur_*`):    blurs the small image wide, one way per pass.
 // SKY_SETTLE    (`settle`):    blends the blurred image with the previous
-//                              frame's, so passing speeders do not make it flicker.
+//                              frame's, turned with the camera, so passing
+//                              speeders do not make it flicker.
 // SKY_COMPOSITE (`composite`): lays the blurred light over each pixel as haze,
 //                              more of it the farther the pixel is.
 
@@ -28,6 +29,13 @@ struct SkyHaze {
     // rgb: the colour the air gives the light times its gain, w: the
     // share of far pixels under which the unseen rest count as dark.
     tint: vec4<f32>,
+    // Turns a way seen from the camera now into the same way seen from the
+    // camera of the previous frame (rotation only: the light is far).
+    to_previous: mat4x4<f32>,
+    // The projection's x scale, y scale, x offset and y offset, now and in
+    // the previous frame.
+    proj: vec4<f32>,
+    prev_proj: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> sky: SkyHaze;
@@ -133,8 +141,44 @@ fn settle(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let fresh = textureLoad(new_tex, gid.xy, 0);
-    let old = textureLoad(old_tex, gid.xy, 0);
-    let keep = f32(sky.small.w) / 1000.0;
+    var keep = f32(sky.small.w) / 1000.0;
+    // The previous frame's light is looked up where the same part of the
+    // sky was then, so it does not trail behind a turning camera.
+    let view = vec2<f32>(sky.bounds.zw - sky.bounds.xy);
+    let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * f32(sky.small.z) / view;
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let way = vec3<f32>((ndc.x + sky.proj.z) / sky.proj.x, (ndc.y + sky.proj.w) / sky.proj.y, -1.0);
+    let then = (sky.to_previous * vec4<f32>(way, 0.0)).xyz;
+    var old = vec4<f32>(0.0);
+    if then.z < -1e-3 {
+        let back = -then.z;
+        let px = (sky.prev_proj.x * then.x + sky.prev_proj.z * then.z) / back;
+        let py = (sky.prev_proj.y * then.y + sky.prev_proj.w * then.z) / back;
+        let prev_uv = vec2<f32>(px * 0.5 + 0.5, 0.5 - py * 0.5);
+        // Bilinear, by hand: the texel's place in the previous small image.
+        let t = prev_uv * view / f32(sky.small.z) - vec2<f32>(0.5);
+        let hi = vec2<f32>(sky.small.xy) - vec2<f32>(1.0);
+        if all(t >= vec2<f32>(-0.5)) && all(t <= hi + vec2<f32>(0.5)) {
+            let c = clamp(t, vec2<f32>(0.0), hi);
+            let i = vec2<i32>(floor(c));
+            let f = c - floor(c);
+            let j = min(i + vec2<i32>(1), vec2<i32>(hi));
+            let a = mix(textureLoad(old_tex, i, 0), textureLoad(old_tex, vec2<i32>(j.x, i.y), 0), f.x);
+            let b = mix(textureLoad(old_tex, vec2<i32>(i.x, j.y), 0), textureLoad(old_tex, j, 0), f.x);
+            old = mix(a, b, f.y);
+            // The blur's last few texels by the frame's edge lean on the
+            // edge's own pixels. Carried inward by a turn they would leave a
+            // streak, so near the edge a moving camera keeps less of them.
+            let margin = max(sky.source.w * 2.5, 1.0);
+            let edge = min(min(c.x, hi.x - c.x), min(c.y, hi.y - c.y));
+            let moved = length(t - vec2<f32>(gid.xy));
+            keep *= mix(1.0, saturate(edge / margin), saturate(moved * 4.0));
+        } else {
+            keep = 0.0;
+        }
+    } else {
+        keep = 0.0;
+    }
     textureStore(out_tex, gid.xy, mix(fresh, old, keep));
 }
 }

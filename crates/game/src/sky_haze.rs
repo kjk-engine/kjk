@@ -12,7 +12,8 @@
 //!    holds the light the far city sends from around that direction.
 //! 3. `settle` blends it with the previous frame's image, keeping
 //!    `history` of the old one, so lights that move far away, such as
-//!    passing speeders, do not make the haze flicker.
+//!    passing speeders, do not make the haze flicker. The old image is
+//!    turned with the camera first, so the haze does not trail a turn.
 //! 4. `composite` lays the blurred light over each pixel as haze. A pixel
 //!    farther than `start` metres gets more of it the farther it is, up
 //!    to `most`, and what lies behind the haze is dimmed by `dim` of that.
@@ -62,7 +63,7 @@ const SHADER: Handle<Shader> = uuid_handle!("b3a1f6d2-4c8e-4e07-9a52-7d1e0c6f2b8
 
 /// How many pixels one texel of the small image covers, each way.
 const STEP: u32 = 8;
-const UNIFORM_BYTES: usize = 6 * 16;
+const UNIFORM_BYTES: usize = 6 * 16 + 64 + 2 * 16;
 
 /// How the haze is tuned in an area: the look file's `[sky_haze]` table.
 #[derive(Clone, Debug, PartialEq)]
@@ -461,6 +462,9 @@ struct ViewHaze {
     settled: [TextureView; 2],
     parity: usize,
     generation: u32,
+    /// The previous frame's camera turn (`view_from_world`'s rotation) and
+    /// projection, for `settle`.
+    previous: Option<(Mat3, Vec4)>,
     /// Whether the settled image holds a frame of this area at this size.
     warm: bool,
 }
@@ -473,6 +477,8 @@ fn pack_uniform(
     look: &SkyHazeLook,
     tint: Vec3,
     keep: f32,
+    to_previous: Mat3,
+    prev_proj: Vec4,
 ) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(UNIFORM_BYTES);
     let floats = |values: [f32; 4], bytes: &mut Vec<u8>| {
@@ -509,8 +515,23 @@ fn pack_uniform(
     );
     floats([look.start, look.density, look.most, look.dim], &mut bytes);
     floats([tint.x, tint.y, tint.z, look.fill], &mut bytes);
+    for f in Mat4::from_mat3(to_previous).to_cols_array() {
+        bytes.extend_from_slice(&f.to_le_bytes());
+    }
+    floats(projection(clip_from_view).to_array(), &mut bytes);
+    floats(prev_proj.to_array(), &mut bytes);
     debug_assert_eq!(bytes.len(), UNIFORM_BYTES);
     bytes
+}
+
+/// The projection's x scale, y scale, x offset and y offset.
+fn projection(clip_from_view: Mat4) -> Vec4 {
+    Vec4::new(
+        clip_from_view.x_axis.x,
+        clip_from_view.y_axis.y,
+        clip_from_view.z_axis.x,
+        clip_from_view.z_axis.y,
+    )
 }
 
 type SkyHazeView = (
@@ -596,6 +617,7 @@ fn pass(
             parity: 0,
             warm: false,
             generation: frame.generation,
+            previous: None,
         });
     if haze.size != small {
         haze.size = small;
@@ -615,6 +637,11 @@ fn pass(
     }
     let keep = if haze.warm { look.history } else { 0.0 };
     haze.warm = true;
+    let world_from_view = Mat3::from_mat4(extracted.world_from_view.to_matrix());
+    let proj = projection(extracted.clip_from_view);
+    let (prev_view_from_world, prev_proj) =
+        haze.previous.unwrap_or((world_from_view.transpose(), proj));
+    haze.previous = Some((world_from_view.transpose(), proj));
     let current = haze.parity;
     let previous = 1 - current;
     haze.parity = previous;
@@ -628,6 +655,8 @@ fn pass(
             look,
             frame.tint,
             keep,
+            prev_view_from_world * world_from_view,
+            prev_proj,
         ),
     );
 
