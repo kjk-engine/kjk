@@ -35,23 +35,38 @@ Whenever Neon adds new `.bvh` / `.glb` / `.gltf` clips to `living-world/samples/
 
 ---
 
-## Workflow B — Module Choreography & Vision QA (Unlocks at M3)
+## Workflow B — Module Choreography & Vision QA (Ready Now!)
 
-For each unchecked `[ ]` module in `QUEUE.md`:
+### Step 0 — Dump Scene Cards on the Windows Machine (Once per Batch or All Modules)
+
+```powershell
+# Dump the 3 pilot modules first:
+cargo run -p launcher -- living-world dump k1 tar_m02af --out living-world/modules
+cargo run -p launcher -- living-world dump k1 tar_m03aa --out living-world/modules
+cargo run -p launcher -- living-world dump k1 danm13 --out living-world/modules
+
+# Or dump every module in KOTOR 1 / TSL:
+cargo run -p launcher -- living-world dump k1 --out living-world/modules
+cargo run -p launcher -- living-world dump tsl --out living-world/modules
+```
+
+Each module folder gets `scene_dump.json`, `scene_cards.md`, and `choreography.template.json` (with exact `npc_id`s and safety locks pre-populated).
+
+### Step 1–9 — Per-Module Loop (Repeat for Every `[ ]` Module in `QUEUE.md`)
 
 1. Claim the module in `QUEUE.md` (`[ ]` → `[~]`).
-2. Read `living-world/modules/<module>/scene_cards.md` room by room.
-3. For each NPC, infer their role & context from: area name, NPC name/appearance, opening `.dlg` lines, nearby placeables (within 4m), and nearby NPCs (within 3.5m).
-4. Write `living-world/modules/<module>/choreography.json` using only approved presets from `CLIP_CATALOG.md`.
-5. Run the deterministic validator CLI. If it fails, fix the reported errors and re-run (max 3 retries; if still failing, mark `[!needs-neon-review]`).
-6. Render room screenshots via `kjk module k1 <module> --headless --cmds ...` into `living-world/modules/<module>/screenshots/`.
-7. Visually inspect each screenshot for:
-   - Backwards facing away from props or conversation partners
-   - Visible limb/body clipping into furniture, consoles, or walls
-   - Cloned crowd poses (3+ adjacent NPCs doing the exact same motion)
-   - Tone mismatch (e.g., wounded/prisoner NPC looking cheerful)
+2. Copy `living-world/modules/<module>/choreography.template.json` to `living-world/modules/<module>/choreography.json`.
+3. Read `living-world/modules/<module>/scene_cards.md` **one room at a time**.
+4. For each `[ELIGIBLE]` NPC, assign a preset from `BehaviorPreset` (`casual_idle_variety`, `pair_conversation`, `trio_huddle`, `work_console`, `tinker_repair`, `inspect_prop`, `merchant_attend`, `guard_watch`, `cantina_patron`, `sit_relax`, `meditate`, `injured_or_exhausted`, or `do_not_touch`), plus `tone` (`casual`, `lively`, `tense`, `subdued`, `drunk`, `focused`), `partner_ids`, `target_placeable_id`, `confidence`, and a 1-sentence `rationale`. Leave `[LOCK:*]` NPCs as `do_not_touch`.
+5. Run the deterministic validator CLI:
+   ```powershell
+   cargo run -p launcher -- living-world validate living-world/modules/<module>
+   ```
+   Fix every `[ERROR]` (and resolve any `[WARN]` crowd-uniformity issues) until it prints `OK` (max 3 retries; if blocked, mark `[!]` in `QUEUE.md`).
+6. Run the pre-computed `Vision QA Capture` command listed at the top of `scene_cards.md` to render room screenshots on your Windows GPU.
+7. Visually inspect the rendered PNGs for backwards facing, clipping into furniture/walls, cloned neighbor poses, or tone mismatches.
 8. Write `living-world/modules/<module>/PROGRESS.md` with:
-   - Summary table (total NPCs, assigned, `do_not_touch`, pairs formed)
-   - Visual QA notes (with relative screenshot links)
+   - Summary table (total NPCs, assigned, `do_not_touch`, pairs/trios formed)
+   - Visual QA notes (with screenshot filenames)
    - `## Flagged for Neon` (any ambiguous or broken cases)
-9. Mark the module `[x]` (or `[!needs-neon-review]`) in `QUEUE.md`, commit your changes, and move to the next `[ ]` module.
+9. Mark the module `[x]` (or `[!]`) in `QUEUE.md`, commit your changes, and move to the next `[ ]` module.

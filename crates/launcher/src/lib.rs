@@ -255,6 +255,27 @@ fn parse_size(text: &str) -> Result<(u32, u32), String> {
 }
 
 #[derive(Subcommand)]
+enum LivingWorldCommand {
+    /// Dump module scene cards (`scene_dump.json`, `scene_cards.md`, and
+    /// `choreography.template.json`) for one module or all modules.
+    Dump {
+        /// k1 or tsl
+        game: String,
+        /// Module resref (e.g. `tar_m02af`); omit to dump all modules
+        module: Option<String>,
+        /// Output directory (default: `living-world/modules`)
+        #[arg(long, default_value = "living-world/modules")]
+        out: std::path::PathBuf,
+    },
+    /// Deterministically validate `choreography.json` against `scene_dump.json`
+    /// for one module folder or an entire `modules/` directory.
+    Validate {
+        /// Path to a single module folder or parent `modules/` folder
+        path: std::path::PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Find the KOTOR 1, TSL and Jedi Academy installs and report them.
     Games,
@@ -296,6 +317,12 @@ enum Command {
         game: String,
         /// A module, e.g. end_m01aa; all modules when left out
         module: Option<String>,
+    },
+    /// Living World choreography tooling: dump module scene cards or validate
+    /// generated `choreography.json` packs. Opens no window.
+    LivingWorld {
+        #[command(subcommand)]
+        cmd: LivingWorldCommand,
     },
     /// List resources after precedence, with the layer each one comes from.
     Ls {
@@ -925,6 +952,14 @@ pub fn run() -> ExitCode {
             size,
             runtime::Scene::Setup { start },
         ),
+        Some(Command::LivingWorld { cmd }) => match cmd {
+            LivingWorldCommand::Dump { game, module, out } => {
+                kjk_game::living_world::dump::run_dump(&discover(), &game, module.as_deref(), &out)
+            }
+            LivingWorldCommand::Validate { path } => {
+                kjk_game::living_world::dump::run_validate(&path)
+            }
+        },
         Some(Command::Module {
             game,
             module,

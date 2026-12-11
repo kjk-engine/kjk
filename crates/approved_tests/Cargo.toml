@@ -120,5 +120,9 @@ required-features = ["wasm"]
 name = "ext_anim_retarget"
 required-features = ["rig"]
 
+[[test]]
+name = "living_world_validator"
+required-features = ["rig"]
+
 [lints]
 workspace = true

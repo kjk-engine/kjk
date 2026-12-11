@@ -126,6 +126,7 @@ mod legacy_blend;
 pub use legacy_blend::probes as legacy_blend_probes;
 pub mod light_probes;
 pub mod lighting_bakes;
+pub mod living_world;
 pub mod lobby_guest;
 pub mod lobby_host;
 pub mod lock_on;
