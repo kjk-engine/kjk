@@ -287,8 +287,9 @@ fn vertex(vertex: Vertex) -> Out {
         let jitter = vec2<f32>(fract(seed * 13.7 + floor(globals.time / period + k) * 0.61) - 0.5, fract(seed * 5.3 + k * 0.29) - 0.5) * 0.06 * heavy;
         let foot = arc(origin, launch, fall_s) + vec3<f32>(jitter.x, 0.004, jitter.y);
         let size = splash * sqrt(heavy) * (0.5 + 0.7 * age);
-        out.clip = position_world_to_clip(standing(foot, size, size * 0.8, corner));
-        out.light = light * 1.2;
+        let drawn = max(size, 4.0 * pixel_at(max(length(eye - foot), 0.05)));
+        out.clip = position_world_to_clip(standing(foot, drawn, drawn * 0.8, corner));
+        out.light = light * 0.5 * (size / drawn) * (size / drawn);
         out.extra = vec4<f32>(f32(SPLASH), age, 0.0, seed);
         return out;
     }
@@ -329,8 +330,9 @@ fn vertex(vertex: Vertex) -> Out {
         let age = (tf - fall_s) / life;
         let foot = arc(origin, launch, fall_s) + vec3<f32>(0.0, 0.004, 0.0);
         let size = splash * 0.6 * (0.5 + 0.7 * age);
-        out.clip = position_world_to_clip(standing(foot, size, size * 0.8, corner));
-        out.light = light;
+        let drawn = max(size, 4.0 * pixel_at(max(length(eye - foot), 0.05)));
+        out.clip = position_world_to_clip(standing(foot, drawn, drawn * 0.8, corner));
+        out.light = light * 0.4 * (size / drawn) * (size / drawn);
         out.extra = vec4<f32>(f32(SPLASH), age, 0.0, seed);
     }
     return out;

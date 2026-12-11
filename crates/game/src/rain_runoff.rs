@@ -77,6 +77,15 @@ const FULL_RUN_M: f32 = 3.0;
 const LONGEST_FALL_S: f32 = 2.5;
 /// The longest stretch of a drip edge one drip point stands for.
 const PIECE_M: f32 = 0.6;
+/// The bend water meets when it drips onto a panel laid under the edge.
+const GAP_BEND: f32 = 1.2;
+/// A flat patch bigger than this (square metres) is a floor with drains.
+const FLOOR_M2: f32 = 60.0;
+
+fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
 /// The look file's `[rain_runoff]`, with the rain's light and wind.
 #[derive(Clone, Debug)]
@@ -182,16 +191,16 @@ fn read_look(module: &str) -> Option<RunoffLook> {
             .clamp(1.0, 65_536.0) as usize,
         min_fall: get_f32(own, "min_fall").unwrap_or(0.25).max(0.0),
         drop_width: get_f32(own, "drop_width")
-            .unwrap_or(0.005)
+            .unwrap_or(0.008)
             .clamp(0.0005, 0.05),
         stream_width: get_f32(own, "stream_width")
-            .unwrap_or(0.006)
+            .unwrap_or(0.01)
             .clamp(0.0005, 0.1),
         splash_size: get_f32(own, "splash_size")
             .unwrap_or(0.07)
             .clamp(0.005, 1.0),
         splash_life: get_f32(own, "splash_life").unwrap_or(0.2).clamp(0.02, 2.0),
-        brightness: get_f32(own, "brightness").unwrap_or(4.0).max(0.0),
+        brightness: get_f32(own, "brightness").unwrap_or(25.0).max(0.0),
         exclude,
         wind: to_bevy * Vec3::new(rain.wind[0], rain.wind[1], 0.0),
         zones,
@@ -227,7 +236,9 @@ struct Face {
 /// Where a face's water goes across one of its edges.
 #[derive(Clone, Copy)]
 enum Out {
-    Face(u32),
+    /// Onto a face, over an edge where the surface turns down by an angle
+    /// (radians, 0 where it does not): fast, heavy water leaves there.
+    Face(u32, f32, (u32, u32)),
     Drip(u32),
     Stays,
 }
@@ -537,13 +548,71 @@ fn build(scene: &LoadedScene, exposure: &RainExposure, look: &RunoffLook) -> Vec
     // Each face's shares: where its water goes and what part of it.
     let mut shares: Vec<Vec<(Out, f32)>> = vec![Vec::new(); faces.len()];
     let mut feeders = vec![0u32; faces.len()];
+
+    // Flat faces that touch make one flat patch. Its water spreads until it
+    // spills over the patch's edges, so the patch shares it among them by
+    // their length. On a patch as big as a floor most water finds a drain:
+    // only the faces along its open edges spill.
+    let flat = |f: &Face| f.carries && f.downhill == Vec3::ZERO;
+    let mut patch: Vec<u32> = (0..faces.len() as u32).collect();
+    fn root(patch: &mut [u32], mut f: u32) -> u32 {
+        while patch[f as usize] != f {
+            patch[f as usize] = patch[patch[f as usize] as usize];
+            f = patch[f as usize];
+        }
+        f
+    }
+    for list in edges.values() {
+        for pair in list.windows(2) {
+            if flat(&faces[pair[0] as usize]) && flat(&faces[pair[1] as usize]) {
+                let (x, y) = (root(&mut patch, pair[0]), root(&mut patch, pair[1]));
+                patch[x as usize] = y;
+            }
+        }
+    }
+    let mut members: HashMap<u32, Vec<u32>> = HashMap::new();
     for (i, face) in faces.iter().enumerate() {
+        if flat(face) {
+            let r = root(&mut patch, i as u32);
+            patch[i] = r;
+            members.entry(r).or_default().push(i as u32);
+        }
+    }
+
+    let patch_area: HashMap<u32, f32> = members
+        .iter()
+        .map(|(&r, list)| (r, list.iter().map(|&f| faces[f as usize].area).sum()))
+        .collect();
+    for (first, face) in faces.iter().enumerate() {
         if !face.carries {
             continue;
         }
+        let r = patch[first];
+        let floor = flat(face) && patch_area[&r] > FLOOR_M2;
+        let sides: Vec<(usize, usize)> = if flat(face) && !floor {
+            if r != first as u32 {
+                shares[first] = vec![(Out::Face(r, 0.0, (0, 0)), 1.0)];
+                feeders[r as usize] += 1;
+                continue;
+            }
+            members[&r]
+                .iter()
+                .flat_map(|&f| (0..3).map(move |k| (f as usize, k)))
+                .filter(|&(f, k)| {
+                    let v = faces[f].v;
+                    let (a, b) = (v[k], v[(k + 1) % 3]);
+                    !edges[&(a.min(b), a.max(b))]
+                        .iter()
+                        .any(|&o| o as usize != f && patch[o as usize] == r)
+                })
+                .collect()
+        } else {
+            (0..3).map(|k| (first, k)).collect()
+        };
         let mut list = Vec::new();
         let mut total = 0.0;
-        for k in 0..3 {
+        for (i, k) in sides {
+            let face = &faces[i];
             let (m, len) = out_normal(face, k);
             let (a, b) = (face.v[k], face.v[(k + 1) % 3]);
             let key = (a.min(b), a.max(b));
@@ -565,8 +634,8 @@ fn build(scene: &LoadedScene, exposure: &RainExposure, look: &RunoffLook) -> Vec
                 || (carrier.is_none()
                     && others.iter().any(|&o| faces[o as usize].normal.y <= DOWN_Y));
             let weight = if face.downhill == Vec3::ZERO {
-                // A flat face spills only over its open edges.
-                if opens { len } else { 0.0 }
+                // A floor's face spills only over its own open edges.
+                if floor && !opens { 0.0 } else { len }
             } else {
                 m.dot(face.downhill).max(0.0) * len
             };
@@ -584,7 +653,7 @@ fn build(scene: &LoadedScene, exposure: &RainExposure, look: &RunoffLook) -> Vec
                 .map(|(_, f)| f)
                 .filter(|&f| f != i as u32 && faces.get(f as usize).is_some_and(|f| f.carries));
             let out = if let Some(f) = caught {
-                Out::Face(f)
+                Out::Face(f, GAP_BEND, key)
             } else if opens {
                 let id = *drip_of.entry(key).or_insert_with(|| {
                     drips.push(DripEdge {
@@ -606,22 +675,36 @@ fn build(scene: &LoadedScene, exposure: &RainExposure, look: &RunoffLook) -> Vec
                         .unwrap_or(0);
                     out_normal(next, k2).0.dot(next.downhill) > 0.1
                 };
-                if comes_back { Out::Stays } else { Out::Face(o) }
+                let mid = (verts[a as usize] + verts[b as usize]) * 0.5;
+                let convex = (next.centroid - mid).dot(face.normal) < -1e-4;
+                let bend = if convex {
+                    face.normal.dot(next.normal).clamp(-1.0, 1.0).acos()
+                } else {
+                    0.0
+                };
+                if comes_back {
+                    Out::Stays
+                } else {
+                    Out::Face(o, bend, key)
+                }
             } else {
                 Out::Stays
             };
+            if matches!(out, Out::Stays) && face.downhill == Vec3::ZERO {
+                continue;
+            }
             total += weight;
             list.push((out, weight));
         }
         if total > 0.0 {
             for (out, w) in &mut list {
                 *w /= total;
-                if let Out::Face(o) = out {
+                if let Out::Face(o, _, _) = out {
                     feeders[*o as usize] += 1;
                 }
             }
         }
-        shares[i] = list;
+        shares[first] = list;
     }
 
     // Each face's water: what it catches, and what runs onto it.
@@ -668,7 +751,7 @@ fn build(scene: &LoadedScene, exposure: &RainExposure, look: &RunoffLook) -> Vec
         let total = water[fi];
         if total <= 0.0 {
             for (out, _) in &shares[fi] {
-                if let Out::Face(o) = out {
+                if let Out::Face(o, _, _) = out {
                     let o = *o as usize;
                     feeders[o] = feeders[o].saturating_sub(1);
                     if feeders[o] == 0 && !done[o] {
@@ -682,9 +765,29 @@ fn build(scene: &LoadedScene, exposure: &RainExposure, look: &RunoffLook) -> Vec
         let run = run_in[fi] / total + face.run;
         let speed = 0.2 + 0.8 * (face.slope_sin * (run / FULL_RUN_M).min(1.0)).sqrt();
         for &(out, share) in &shares[fi] {
-            let w = total * share;
+            let mut w = total * share;
             match out {
-                Out::Face(o) => {
+                Out::Face(o, bend, (a, b)) => {
+                    // A slow trickle clings round a bend; a fast, heavy
+                    // film carries on its way and leaves the surface.
+                    let leaves = smoothstep(0.35, 1.0, bend)
+                        * smoothstep(0.35, 0.8, speed)
+                        * smoothstep(0.15, 1.0, w * look.amount / look.stream_at);
+                    if leaves > 0.0 {
+                        let id = *drip_of.entry((a, b)).or_insert_with(|| {
+                            drips.push(DripEdge {
+                                a: verts[a as usize],
+                                b: verts[b as usize],
+                                ..default()
+                            });
+                            drips.len() as u32 - 1
+                        });
+                        let drip = &mut drips[id as usize];
+                        drip.water += w * leaves;
+                        drip.flow += face.downhill * w * leaves;
+                        drip.speed += speed * w * leaves;
+                        w *= 1.0 - leaves;
+                    }
                     let o = o as usize;
                     water[o] += w;
                     run_in[o] += w * run;
