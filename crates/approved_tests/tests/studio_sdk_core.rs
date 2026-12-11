@@ -357,17 +357,17 @@ const GOLDEN_INSTALL: &[(&str, &str)] = &[
     ),
     (
         "sim_folder/full",
-        "254cf5e943bf2874c5de3fdb417a4fe2a9a8e1941cd85faace84a09474ece557",
+        "10d063d1f06231ec2749778e00f2c25488405c018af54b05f9a089dede57fa97",
     ),
     ("client_folder/sim", "none"),
     (
         "client_folder/full",
-        "73d089c55d7128709a42956f449b08386f408723ce48703500ce94a1b52f64e8",
+        "7ce13aaa0988138eba1e4b4ee8905a00a792d27871c5728c93c20e88ebaff625",
     ),
     ("client_archive/sim", "none"),
     (
         "client_archive/full",
-        "9d6c393cb93a5c8637b2305151a02e181db61278fb71e4047304c3af17053741",
+        "8545101e8b1cad87c17aba1f7c2fc4761d08381dbd53973b8ddf64fc769b886c",
     ),
     (
         "sim_archive/sim",
@@ -375,7 +375,7 @@ const GOLDEN_INSTALL: &[(&str, &str)] = &[
     ),
     (
         "sim_archive/full",
-        "8819071d2c0c6d51f5fcdb2f533dfb693a9150d676a0263f37c557a5f3188dc5",
+        "61cfa8f779019ce50142852fa75e388a55fb849329e1075de681e2e209dbed21",
     ),
 ];
 

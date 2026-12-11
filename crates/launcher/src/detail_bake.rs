@@ -2010,6 +2010,7 @@ pub fn probes() -> sim::probe::Checks {
                 texels: Vec::new(),
                 clamp: false,
                 scale,
+                prop: None,
             })
             .collect();
         fit_field("probe", &mut maps, middles, most);

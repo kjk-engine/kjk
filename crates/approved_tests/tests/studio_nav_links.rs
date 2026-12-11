@@ -2805,7 +2805,7 @@ fn nav_links_coop_rollback_save_and_replay() {
         .expect("replay Action::CrossLink recording without divergence");
     assert_eq!(replayed_end.hash(), rec_end.hash());
 
-    // Sub-check E: Handshake rejects older `rules::EDITION` (`Refusal::Build`) and
+    // Sub-check E: Handshake rejects older `rules::EDITION` (`Refusal::RulesEdition`) and
     // mismatched `sim_world` (`Refusal::GameData`), while accepting matching `sim_world`
     // with extra visual-only mods.
     let make_world_data = |sim_digest: [u8; 32]| WorldData {
@@ -2815,7 +2815,9 @@ fn nav_links_coop_rollback_save_and_replay() {
     let host_wd = make_world_data([0xAA; 32]);
     let mismatch_wd = make_world_data([0xBB; 32]);
     let make_creds = |name: &str, edition: u64, wd: &WorldData, visual_mods: u16| Credentials {
-        build: format!("m3-nav-links:rules-{edition:016x}"),
+        build: "m3-nav-links".to_string(),
+        rules_edition: edition,
+        sync_capable: false,
         games: vec![GameFingerprint {
             game: Game::Kotor1.key().to_string(),
             digest: wd.digest,
@@ -2909,7 +2911,7 @@ fn nav_links_coop_rollback_save_and_replay() {
                 make_creds("old-rules", rules::EDITION ^ 1, &host_wd, 0),
                 &mut now,
             ),
-            Err(Refusal::Build { .. })
+            Err(Refusal::RulesEdition { .. })
         ),
         "peer with older rules::EDITION must be refused"
     );
