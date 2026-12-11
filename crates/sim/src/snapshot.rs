@@ -1848,6 +1848,10 @@ pub struct Snapshot {
     /// in rising actor id order. Empty in unmodded runs and left out of
     /// `first_party_hash()`.
     pub mod_facing_goals: Vec<(SimId, crate::world::ground_nav::FacingGoalEntry)>,
+    /// Active off-mesh navigation link crossings in progress
+    /// (`ActiveLinkCrossings`), in rising actor id order. Empty on levels
+    /// without navigation links and left out of `first_party_hash()`.
+    pub link_crossings: Vec<(SimId, crate::walk::LinkCrossing)>,
     pub(crate) shared: SimRng,
     pub(crate) authority: SimRng,
     pub(crate) next_id: u32,
@@ -1940,9 +1944,10 @@ impl Snapshot {
     ///   exchanges and `ForceLeap` arcs (PR 5.4), empty in unmodded runs and
     ///   left out so unmodded equivalence is unchanged.
     /// - Tail `ai_styles`, `mod_nav_goals`, `mod_facing_goals`, `mod_pause`,
-    ///   and `world_conversations`: the party members' AI styles, active
-    ///   `[sim]` mod navigation/facing goals, mod pause ownership/reason, and
-    ///   world-holding conversation count. A recording made before them has
+    ///   `world_conversations`, and `link_crossings`: the party members' AI
+    ///   styles, active `[sim]` mod navigation/facing goals, mod pause
+    ///   ownership/reason, world-holding conversation count, and active
+    ///   off-mesh navigation link crossings. A recording made before them has
     ///   none of them, so they are left out.
     pub fn first_party_hash(&self) -> SnapshotHash {
         SnapshotHash(*blake3::hash(&self.encode_first_party_state()).as_bytes())
@@ -2905,6 +2910,7 @@ impl Snapshot {
             crate::world::ground_nav::FacingGoalEntry::encode_list(&self.mod_facing_goals, out);
             encode_mod_pause(self.mod_pause, out);
             out.u32(self.world_conversations);
+            crate::walk::LinkCrossing::encode_list(&self.link_crossings, out);
         }
     }
 
@@ -3041,7 +3047,14 @@ impl Snapshot {
             damage_taken,
             cheats,
             (combat_exchanges, force_leaps),
-            (ai_styles, mod_nav_goals, mod_facing_goals, mod_pause, world_conversations),
+            (
+                ai_styles,
+                mod_nav_goals,
+                mod_facing_goals,
+                mod_pause,
+                world_conversations,
+                link_crossings,
+            ),
         ) = if current {
             let lost = read_fixed(&mut input, &0, |input| input.u64(), "lost flag")?;
             let in_combat = decode_bool(&mut input, "in combat flag")?;
@@ -3106,15 +3119,22 @@ impl Snapshot {
                     } else {
                         (None, 0)
                     };
+                let link_crossings =
+                    if input.since(crate::since::snapshot::PORT_KJK_STUDIO_NAV_LINKS) {
+                        crate::walk::LinkCrossing::decode_list(&mut input)?
+                    } else {
+                        Vec::new()
+                    };
                 (
                     ai_styles,
                     mod_nav_goals,
                     mod_facing_goals,
                     mod_pause,
                     world_conversations,
+                    link_crossings,
                 )
             } else {
-                (Vec::new(), Vec::new(), Vec::new(), None, 0)
+                (Vec::new(), Vec::new(), Vec::new(), None, 0, Vec::new())
             };
             let spawned = Arc::new(decode_spawned(&mut input)?);
             let goods = Arc::new(Goods::decode(&mut input)?);
@@ -3244,7 +3264,7 @@ impl Snapshot {
                 damage_taken,
                 cheats,
                 (Vec::new(), Vec::new()),
-                (Vec::new(), Vec::new(), Vec::new(), None, 0),
+                (Vec::new(), Vec::new(), Vec::new(), None, 0, Vec::new()),
             )
         };
         let has_phase4_state = input.since(crate::since::snapshot::PHASE4_MOD_STATE_AND_MANIFEST);
@@ -3353,6 +3373,7 @@ impl Snapshot {
             ai_styles,
             mod_nav_goals,
             mod_facing_goals,
+            link_crossings,
             shared,
             authority,
             next_id,

@@ -814,10 +814,10 @@ pub(super) fn move_actors(
             if let Some(walker) = fighting.0.mind.walker.as_ref() {
                 if let Some(crossing) = walker.link {
                     link_crossings.0.insert(id.0.0, crossing);
-                } else if seat.is_none() {
+                } else {
                     link_crossings.0.remove(&id.0.0);
                 }
-            } else if seat.is_none() {
+            } else if seat.is_none() || !modes.ground_nav() {
                 link_crossings.0.remove(&id.0.0);
             }
         }

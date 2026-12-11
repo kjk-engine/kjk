@@ -2605,7 +2605,12 @@ fn target(
     if let Some(mut walk) = targeted.walk {
         match walk.stride(level, &state, &ps, spot(walk.choice), sim_ms) {
             Stride::Steer(command) => {
+                let server_crossing = snapshot
+                    .link_crossings
+                    .iter()
+                    .any(|(id, c)| *id == me.id && c.phase == sim::walk::LinkPhase::InTransit);
                 if ground_nav
+                    && !server_crossing
                     && let Some((link_index, reverse)) = walk.take_pending_link_cross()
                 {
                     outgoing.0.push(sim::action::Action::CrossLink {

@@ -221,6 +221,7 @@ impl SimWorld {
             ai_styles: Vec::new(),
             mod_nav_goals: Vec::new(),
             mod_facing_goals: Vec::new(),
+            link_crossings: Vec::new(),
             shared: SimRng::new(config.seed, 0),
             authority,
             next_id,
@@ -315,7 +316,9 @@ impl SimWorld {
         world.insert_resource(ground_nav::ActiveForceLeaps::from_snapshot(
             &snapshot.force_leaps,
         ));
-        world.insert_resource(ground_nav::ActiveLinkCrossings::default());
+        world.insert_resource(ground_nav::ActiveLinkCrossings::from_snapshot(
+            &snapshot.link_crossings,
+        ));
         world.insert_resource(sim_v7::ModPauseState::from_snapshot(snapshot.mod_pause));
         world.insert_resource(mod_components);
         world.insert_resource(mod_kv);
@@ -366,6 +369,7 @@ impl SimWorld {
                 &snapshot.progress.careers,
                 classes.as_ref(),
                 &driving,
+                &snapshot.link_crossings,
                 tsl,
                 away,
                 false,
@@ -783,6 +787,7 @@ impl SimWorld {
                 &snapshot.progress.careers,
                 level.scripts().map(|library| library.classes()),
                 &driving,
+                &snapshot.link_crossings,
                 tsl,
                 away,
                 !allow_hybrid,
@@ -966,6 +971,10 @@ impl SimWorld {
             mod_facing_goals: self
                 .world
                 .resource::<sim_v7::ModFacingGoals>()
+                .to_snapshot(),
+            link_crossings: self
+                .world
+                .resource::<ground_nav::ActiveLinkCrossings>()
                 .to_snapshot(),
             shared,
             authority,
@@ -1231,10 +1240,15 @@ fn sync_entity(
     careers: &std::collections::BTreeMap<u32, crate::levels::Career>,
     classes: Option<&crate::levels::Classes>,
     driving: &[Seat],
+    link_crossings: &[(SimId, crate::walk::LinkCrossing)],
     tsl: bool,
     away: bool,
     sanitize_hybrid: bool,
 ) {
+    let link_crossing = link_crossings
+        .binary_search_by_key(&entity.id, |(id, _)| *id)
+        .ok()
+        .map(|i| link_crossings[i].1);
     match entity.kind {
         Kind::Avatar(seat) => {
             let player = entity
@@ -1258,7 +1272,10 @@ fn sync_entity(
                     sheet.force_levels = Sheet::force_levels_of(career, classes);
                 }
             }
-            let fighter = entity.fighter.unwrap_or_else(|| Fighter::of(&sheet));
+            let mut fighter = entity.fighter.unwrap_or_else(|| Fighter::of(&sheet));
+            if let Some(walker) = fighter.mind.walker.as_mut() {
+                walker.link = link_crossing;
+            }
             em.insert((Player(player), Fighting(fighter), PlayerSheet(sheet)));
             if driving.contains(&seat) {
                 em.remove::<Avatar>();
@@ -1310,7 +1327,10 @@ fn sync_entity(
                 },
                 Placed(entity.position),
             ));
-            if let (Some(player), Some(fighter)) = (entity.player, entity.fighter) {
+            if let (Some(player), Some(mut fighter)) = (entity.player, entity.fighter) {
+                if let Some(walker) = fighter.mind.walker.as_mut() {
+                    walker.link = link_crossing;
+                }
                 em.insert((Player(player), Fighting(fighter)));
                 if let Some(seat) = fighter.mind.driver {
                     em.insert(Avatar(seat));
