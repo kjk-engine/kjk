@@ -3892,7 +3892,7 @@ fn command_words(
                 return Err(plan.errors.join("; "));
             }
             let out_path = match folder {
-                [] => store::kjk_folder(|var| std::env::var(var).ok())
+                [] => studio_core::studio_folder(|var| std::env::var(var).ok())
                     .ok_or("kjk's folder is not known: name a destination file to export to")?
                     .join("exports")
                     .join(format!("{mod_id}.kjkmod")),
@@ -7726,7 +7726,7 @@ fn link_path(state: &EditorState, path: &str, of: agent_link::Use) -> Result<Pat
     let folders = agent_link::Folders {
         link: crate::agent::Link::folder(),
         project: Some(state.editor.project.folder.clone()),
-        exports: store::kjk_folder(|var| std::env::var(var).ok())
+        exports: studio_core::studio_folder(|var| std::env::var(var).ok())
             .map(|folder| folder.join("exports")),
         bakes: crate::light_kinds_of(&state.setup.program),
     };

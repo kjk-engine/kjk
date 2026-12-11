@@ -3,7 +3,7 @@
 //!
 //! The link is off until the toolbar's Agent link (or `KJK_EDITOR_LINK=1`)
 //! turns it on. While it is on, the editor keeps `live.json` in
-//! `<kjk's folder>/editor-link/` up to date: the project, the level, the
+//! `<kjk's folder>/studio/editor-link/` up to date: the project, the level, the
 //! selection as the details panel describes it, the camera, the last
 //! messages, and the answers to the agent's commands. And it runs each line
 //! an agent writes to `inbox.txt` there as a command, as `--cmds` runs
@@ -192,10 +192,10 @@ fn words_of(line: &str) -> Vec<String> {
 }
 
 impl Link {
-    /// The link's folder: `editor-link` in kjk's own folder. An editor
+    /// The link's folder: `studio/editor-link` in kjk's own folder. An editor
     /// started with `KJK_EDITOR_LINK=NAME` (any name but `1`, of letters,
-    /// digits, `-` and `_`) has `editor-link-NAME`, so two editors open at
-    /// once each have a folder of their own.
+    /// digits, `-` and `_`) has `studio/editor-link-NAME`, so two editors open
+    /// at once each have a folder of their own.
     pub fn folder() -> Option<PathBuf> {
         let named = std::env::var(VAR).ok().filter(|name| {
             !name.is_empty()
@@ -207,7 +207,7 @@ impl Link {
             Some(name) => format!("editor-link-{name}"),
             None => "editor-link".to_string(),
         };
-        store::kjk_folder(|var| std::env::var(var).ok()).map(|folder| folder.join(name))
+        studio_core::studio_folder(|var| std::env::var(var).ok()).map(|folder| folder.join(name))
     }
 
     /// Turns the link on: its folder made, with the README for agents.

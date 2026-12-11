@@ -120,7 +120,6 @@ class Link:
         self.home = home
         self.candidates = [
             os.path.join(home, "studio", "editor-link"),
-            os.path.join(home, "editor-link"),
         ]
         self.folder = self.candidates[0]
         self.live = os.path.join(self.folder, "live.json")

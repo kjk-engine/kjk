@@ -4,7 +4,7 @@
 //! where it has the same action, and keep the editor's own keys beside
 //! them where Unreal Engine 5 has none.
 //!
-//! The keys are kept in a file the user can edit, `editor-keys.toml` in
+//! The keys are kept in a file the user can edit, `studio/editor-keys.toml` in
 //! kjk's own folder (`KJK_EDITOR_KEYS` names another file). The editor
 //! writes the file with every action and its keys when there is none, and
 //! reads it again when it changes. The Keys window (File, Keys...) and the
@@ -839,12 +839,13 @@ impl Keymap {
 }
 
 /// The keys file: the one `KJK_EDITOR_KEYS` names, else
-/// `editor-keys.toml` in kjk's own folder.
+/// `studio/editor-keys.toml` in kjk's own folder.
 pub(crate) fn file() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("KJK_EDITOR_KEYS").filter(|path| !path.is_empty()) {
         return Some(PathBuf::from(path));
     }
-    store::kjk_folder(|var| std::env::var(var).ok()).map(|folder| folder.join("editor-keys.toml"))
+    studio_core::studio_folder(|var| std::env::var(var).ok())
+        .map(|folder| folder.join("editor-keys.toml"))
 }
 
 /// The keys as the editor holds them: the map, the file it was read from,

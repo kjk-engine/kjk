@@ -7,22 +7,50 @@ on:
   push:
     branches: [main]
     paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
       - "crates/studio/**"
       - "crates/studio_core/**"
       - "crates/level_data/**"
       - "crates/map_build/**"
       - "crates/fonts/**"
+      - "crates/game/**"
+      - "crates/vfs/**"
+      - "crates/record/**"
+      - "crates/console/**"
+      - "crates/sim/**"
+      - "crates/collision/**"
+      - "crates/asset_odyssey/**"
+      - "crates/asset_ja/**"
+      - "crates/fmt_odyssey/**"
+      - "crates/fmt_ja/**"
+      - "crates/script_ncs/**"
+      - "crates/store/**"
       - "crates/approved_tests/tests/studio_editor.rs"
       - "third_party/transform-gizmo/**"
       - "third_party/transform-gizmo-egui/**"
       - ".github/workflows/studio.yml"
   pull_request:
     paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
       - "crates/studio/**"
       - "crates/studio_core/**"
       - "crates/level_data/**"
       - "crates/map_build/**"
       - "crates/fonts/**"
+      - "crates/game/**"
+      - "crates/vfs/**"
+      - "crates/record/**"
+      - "crates/console/**"
+      - "crates/sim/**"
+      - "crates/collision/**"
+      - "crates/asset_odyssey/**"
+      - "crates/asset_ja/**"
+      - "crates/fmt_odyssey/**"
+      - "crates/fmt_ja/**"
+      - "crates/script_ncs/**"
+      - "crates/store/**"
       - "crates/approved_tests/tests/studio_editor.rs"
       - "third_party/transform-gizmo/**"
       - "third_party/transform-gizmo-egui/**"
@@ -103,7 +131,7 @@ jobs:
             --cmds "edit box 0 4 0.5 2 2 1; edit add light point 0 4 2; edit save; quit"
           test -f "$MOD/mod.toml"
           test -f "$MOD/areas/course.toml"
-          grep -q 'box_1' "$MOD/areas/course.toml"
+          grep -q 'demo-course.box-1' "$MOD/areas/course.toml"
           grep -q '\[\[light\]\]' "$MOD/areas/course.toml"
           ./target/release/kjk mod check "$MOD"
           ./target/release/kjk mod pack "$MOD" --out "$WORK/demo-course.kjkmod"
@@ -142,7 +170,7 @@ jobs:
           $areaPath = Join-Path $mod "areas\course.toml"
           if (-not (Test-Path $areaPath)) { throw "missing areas/course.toml" }
           $areaText = Get-Content -Raw $areaPath
-          if ($areaText -notmatch 'box_1') { throw "missing box_1 in areas/course.toml" }
+          if ($areaText -notmatch 'demo-course\.box-1') { throw "missing demo-course.box-1 in areas/course.toml" }
           if ($areaText -notmatch '\[\[light\]\]') { throw "missing light in areas/course.toml" }
           & .\target\release\kjk.exe mod check $mod
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -1,7 +1,7 @@
 //! The Lighting that kjk Studio's Play, Play here and walk mode start `kjk`
 //! with (`kjk --lighting`). `kjk` then lights that run as chosen, whatever
 //! the game's options hold, and leaves the options as they are. The choice is
-//! kept for the next time Studio opens, in `editor-play.toml` in kjk's folder.
+//! kept for the next time Studio opens, in `studio/editor-play.toml` in kjk's folder.
 
 use std::path::PathBuf;
 
@@ -57,12 +57,13 @@ pub(crate) fn of_word(word: &str) -> Result<Option<&'static str>, String> {
 }
 
 /// The file that keeps the choice: the one `KJK_EDITOR_PLAY` names, else
-/// `editor-play.toml` in kjk's own folder.
+/// `studio/editor-play.toml` in kjk's own folder.
 fn file() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("KJK_EDITOR_PLAY").filter(|path| !path.is_empty()) {
         return Some(PathBuf::from(path));
     }
-    store::kjk_folder(|var| std::env::var(var).ok()).map(|folder| folder.join("editor-play.toml"))
+    studio_core::studio_folder(|var| std::env::var(var).ok())
+        .map(|folder| folder.join("editor-play.toml"))
 }
 
 /// The choice kept from the last time, else the game's options.

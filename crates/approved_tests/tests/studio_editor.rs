@@ -1145,8 +1145,8 @@ fn studio_sun() {
 }
 
 /// Project save/reopen round-trip covering GIT objects (including moving
-/// doors — updated doc comment per finding 89), props, panels, boxes,
-/// lights, lamps, effects, and validation refusals. No installs.
+/// doors), props, panels, boxes, lights, lamps, effects, and validation
+/// refusals. No installs.
 #[test]
 fn studio_round_trip() {
     let (root, project) = sample_project("round_trip", "k1", "danm13", "m13aa");
