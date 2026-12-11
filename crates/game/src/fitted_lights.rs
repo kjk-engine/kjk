@@ -167,6 +167,9 @@ pub struct Light {
     /// for a light that shines all ways.
     pub aim: Vec3,
     pub cone: f32,
+    /// How much it lights the air (the volumetrics): 1 for a lamp, less for
+    /// a light that a remaster light file places with no lamp to show it.
+    pub air: f32,
 }
 
 /// What a kind of fitting does (an entry of `data/lights/<game>.toml`).
@@ -523,6 +526,7 @@ fn placed_in(text: &str, area: &str, anywhere: bool) -> Vec<(Light, Option<Strin
                 half: number(table.get("half")).unwrap_or(0.0),
                 aim: three(table.get("aim")).unwrap_or(Vec3::ZERO),
                 cone: number(table.get("cone")).unwrap_or(0.0),
+                air: number(table.get("air")).unwrap_or(1.0),
             };
             let instead =
                 (table.get("instead_of").and_then(toml_edit::Item::as_str)).map(str::to_string);
@@ -630,6 +634,9 @@ fn remaster_lights(area: &str, text: &str, lights: &mut Vec<Light>, sources: &mu
             if let Some(cone) = number(table.get("cone")) {
                 light.cone = cone;
             }
+            if let Some(air) = number(table.get("air")) {
+                light.air = air;
+            }
         }
         if found == 0 {
             bevy::log::warn!(
@@ -735,6 +742,7 @@ fn lights_of(kind: &Kind, fittings: &[[f32; 14]], cut: &[bool], out: &mut Vec<Li
                 half: 0.0,
                 aim,
                 cone: if aim == Vec3::ZERO { 0.0 } else { kind.cone },
+                air: 1.0,
             }
         }));
         return;
@@ -756,6 +764,7 @@ fn lights_of(kind: &Kind, fittings: &[[f32; 14]], cut: &[bool], out: &mut Vec<Li
             half: 0.0,
             aim: Vec3::ZERO,
             cone: 0.0,
+            air: 1.0,
         }));
         return;
     }
@@ -789,6 +798,7 @@ fn lights_of(kind: &Kind, fittings: &[[f32; 14]], cut: &[bool], out: &mut Vec<Li
             half,
             aim: if faces { facing } else { Vec3::ZERO },
             cone: if faces { kind.cone } else { 0.0 },
+            air: 1.0,
         });
     }
 }
@@ -1562,6 +1572,7 @@ fn fill(loaded: &LoadedScene, lit_rooms: &BTreeSet<usize>) -> Vec<Light> {
             half: 0.0,
             aim: Vec3::ZERO,
             cone: 0.0,
+            air: 1.0,
         }));
     }
     bevy::log::info!(
@@ -2239,6 +2250,8 @@ pub struct GridLight {
     pub aim: bevy::math::Vec4,
     /// The room it is in, which decides the rooms it reaches.
     pub room: Option<usize>,
+    /// How much it lights the air (`Light::air`).
+    pub air: f32,
 }
 
 /// The grid with no light in it.
@@ -2291,6 +2304,7 @@ pub(crate) fn prebuild_from_lights(
             way: (to_bevy * light.way).normalize_or_zero().extend(light.half),
             aim: (to_bevy * light.aim).normalize_or_zero().extend(light.cone),
             room: fight.room_of(&loaded.rooms, light.at),
+            air: light.air,
         })
         .collect();
     let rooms = loaded.rooms.len().min(crate::material::VIS_ROOMS);
@@ -2487,7 +2501,9 @@ fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
     scales
 }
 
-const GRID_CACHE_FORMAT: &str = "fitted-lights-v3";
+const GRID_CACHE_FORMAT: &str = "fitted-lights-v4";
+/// The bytes of one placed light in the grid's cache.
+const PLACED_BYTES: usize = 68;
 
 fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
     let used = prebuilt
@@ -2495,7 +2511,7 @@ fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
         .iter()
         .rposition(|&b| b != 0)
         .map_or(0, |i| i + 1);
-    let mut out = Vec::with_capacity(4 + prebuilt.placed.len() * 64 + used);
+    let mut out = Vec::with_capacity(4 + prebuilt.placed.len() * PLACED_BYTES + used);
     out.extend_from_slice(&(prebuilt.placed.len() as u32).to_le_bytes());
     let push_vec4 = |buf: &mut Vec<u8>, v: bevy::math::Vec4| {
         for f in v.to_array() {
@@ -2510,6 +2526,7 @@ fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
         push_vec4(&mut out, light.way);
         push_vec4(&mut out, light.aim);
         out.extend_from_slice(&light.room.map_or(u32::MAX, |r| r as u32).to_le_bytes());
+        out.extend_from_slice(&light.air.to_le_bytes());
     }
     out.extend_from_slice(&prebuilt.grid[..used]);
     out
@@ -2520,7 +2537,7 @@ fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
         return None;
     }
     let count = u32::from_le_bytes(bytes[0..4].try_into().ok()?) as usize;
-    let placed_bytes = count.checked_mul(64)?;
+    let placed_bytes = count.checked_mul(PLACED_BYTES)?;
     let body_end = 4usize.checked_add(placed_bytes)?;
     if bytes.len() < body_end || bytes.len() - body_end > GRID_WORDS * 4 {
         return None;
@@ -2532,7 +2549,7 @@ fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
     };
     let mut placed = Vec::with_capacity(count);
     for i in 0..count {
-        let c = &bytes[4 + i * 64..4 + (i + 1) * 64];
+        let c = &bytes[4 + i * PLACED_BYTES..4 + (i + 1) * PLACED_BYTES];
         let position_radius = bevy::math::Vec4::new(
             read_f32(c, 0)?,
             read_f32(c, 4)?,
@@ -2560,6 +2577,7 @@ fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
             way,
             aim,
             room,
+            air: read_f32(c, 64)?,
         });
     }
     let mut grid = bytes[body_end..].to_vec();
@@ -3010,6 +3028,7 @@ mod remaster_tests {
             half: 0.0,
             aim: Vec3::ZERO,
             cone: 0.0,
+            air: 1.0,
         }
     }
 
