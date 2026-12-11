@@ -1832,6 +1832,10 @@ pub struct Lit {
 }
 
 impl Lit {
+    pub fn material(&self) -> bevy::asset::AssetId<OdysseyMaterial> {
+        self.material.id()
+    }
+
     /// Back to its mesh's own alpha and self-illumination (`ir` its model).
     pub fn reset(&mut self, ir: &ModelIr) {
         if let Some(mesh) = ir.meshes.iter().find(|mesh| mesh.node == self.node) {

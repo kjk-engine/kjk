@@ -33,6 +33,7 @@ struct OdysseyParams {
 struct Animated {
     illum_alpha: vec4<f32>,
     uv: vec4<f32>,
+    sides: vec4<f32>,
 }
 
 // Flags: see `material.rs`.
@@ -114,13 +115,19 @@ fn near_cut(instance_index: u32, position: vec3<f32>) -> bool {
 
 // Leaves out what the surface's main pass does not draw. The texture is
 // read before anything is discarded, as the main pass reads it.
-fn cut(in: VertexOutput) {
+fn cut(in: VertexOutput, front: bool) {
 @if(NEAR_CUT) {
 @if(VERTEX_OUTPUT_INSTANCE_INDEX) {
     let cut_away = near_cut(in.instance_index, in.world_position.xyz);
 } @else {
     let cut_away = false;
 }
+}
+@if(TWO_SIDED) {
+    let moving = animated[min(params.slot, 1023u)];
+    if select(moving.sides.y, moving.sides.x, front) <= 0.0 {
+        discard;
+    }
 }
 @if(MOTION_PROXY) {
 @if(NEAR_CUT) {
@@ -196,7 +203,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     // Before the cut, so the slopes are taken where every fragment runs.
     let normal = seen_normal(in, front);
 }
-    cut(in);
+    cut(in, front);
     var out: FragmentOutput;
 @if(NORMAL_PREPASS) {
     out.normal = vec4<f32>(normal * 0.5 + vec3<f32>(0.5), 1.0);
@@ -216,7 +223,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
 } @else {
 // A prepass of depth alone.
 @fragment
-fn fragment(in: VertexOutput) {
-    cut(in);
+fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) {
+    cut(in, front);
 }
 }
