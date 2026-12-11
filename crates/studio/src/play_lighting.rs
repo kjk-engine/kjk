@@ -1,8 +1,7 @@
-//! The Lighting that the editor's Play, Play here and walk mode start kjk
-//! with (`kjk --lighting`, `docs/LEVEL-EDIT.md`). kjk then lights that run
-//! as chosen, whatever the game's options hold, and leaves the options as
-//! they are. The choice is kept for the next time the editor opens, in
-//! `editor-play.toml` in kjk's own folder.
+//! The Lighting that kjk Studio's Play, Play here and walk mode start `kjk`
+//! with (`kjk --lighting`). `kjk` then lights that run as chosen, whatever
+//! the game's options hold, and leaves the options as they are. The choice is
+//! kept for the next time Studio opens, in `editor-play.toml` in kjk's folder.
 
 use std::path::PathBuf;
 
@@ -85,9 +84,6 @@ pub(crate) fn save(value: Option<&str>) -> Result<(), String> {
          lighting = \"{}\"\n",
         value.unwrap_or("options")
     );
-    // kjk's own folder is not there before something is kept in it.
-    if let Some(folder) = path.parent() {
-        let _ = std::fs::create_dir_all(folder);
-    }
-    std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))
+    // Finding 75: atomic write via `.new` + rename so crashes never truncate the file.
+    crate::write_atomic(&path, text.as_bytes())
 }

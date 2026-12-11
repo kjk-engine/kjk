@@ -94,6 +94,9 @@ pub(crate) fn ranked<'c>(choices: &'c [Choice], typed: &str) -> Vec<&'c Choice> 
 struct Remembered {
     open: bool,
     over_list: bool,
+    /// Popup area rect from the previous frame, checked against the current
+    /// frame's pointer position so fast clicks on suggestions never miss (finding 59).
+    list_rect: Option<egui::Rect>,
     highlight: usize,
     chosen: bool,
 }
@@ -137,7 +140,16 @@ pub(crate) fn field(
         remembered.highlight = 0;
         remembered.chosen = false;
     }
-    remembered.open = response.has_focus() || (remembered.open && remembered.over_list);
+    let pointer_in_list = remembered.list_rect.is_some_and(|rect| {
+        ui.input(|input| {
+            input
+                .pointer
+                .latest_pos()
+                .is_some_and(|pos| rect.contains(pos))
+        })
+    });
+    remembered.open =
+        response.has_focus() || (remembered.open && (remembered.over_list || pointer_in_list));
     let mut picked = None;
     if remembered.open || response.lost_focus() {
         let choices = choices();
@@ -200,12 +212,15 @@ pub(crate) fn field(
             // open: a drag of its scrollbar may leave the list. The list
             // closed then, and the field took what was typed so far.
             let held = remembered.over_list && ui.input(|input| input.pointer.any_down());
+            remembered.list_rect = Some(shown.response.rect);
             remembered.over_list = shown.response.contains_pointer() || held;
         } else {
             remembered.over_list = false;
+            remembered.list_rect = None;
         }
     } else {
         remembered.over_list = false;
+        remembered.list_rect = None;
     }
     if let Some(value) = &picked {
         text.clone_from(value);
@@ -353,7 +368,15 @@ pub(crate) fn items(state: &EditorState) -> Vec<Choice> {
             note: "project".to_string(),
         })
         .collect();
-    all.extend(game_items(state).iter().cloned());
+    let mut seen: std::collections::HashSet<String> =
+        all.iter().map(|c| c.value.to_ascii_lowercase()).collect();
+    // Finding 59: deduplicate game items already overridden in the project.
+    all.extend(
+        game_items(state)
+            .iter()
+            .filter(|c| seen.insert(c.value.to_ascii_lowercase()))
+            .cloned(),
+    );
     all
 }
 
@@ -493,11 +516,21 @@ pub(crate) fn scripts(state: &EditorState) -> Vec<Choice> {
             note: "project".to_string(),
         })
         .collect();
-    all.extend(state.setup.scripts.iter().map(|value| Choice {
-        value: value.clone(),
-        name: String::new(),
-        note: String::new(),
-    }));
+    let mut seen: std::collections::HashSet<String> =
+        all.iter().map(|c| c.value.to_ascii_lowercase()).collect();
+    // Finding 59: deduplicate game scripts already overridden in the project.
+    all.extend(
+        state
+            .setup
+            .scripts
+            .iter()
+            .filter(|value| seen.insert(value.to_ascii_lowercase()))
+            .map(|value| Choice {
+                value: value.clone(),
+                name: String::new(),
+                note: String::new(),
+            }),
+    );
     all
 }
 
@@ -511,7 +544,14 @@ pub(crate) fn conversations(state: &EditorState) -> Vec<Choice> {
             note: "project".to_string(),
         })
         .collect();
-    all.extend(game_conversations(state));
+    let mut seen: std::collections::HashSet<String> =
+        all.iter().map(|c| c.value.to_ascii_lowercase()).collect();
+    // Finding 59: deduplicate game conversations already overridden in the project.
+    all.extend(
+        game_conversations(state)
+            .into_iter()
+            .filter(|c| seen.insert(c.value.to_ascii_lowercase())),
+    );
     all
 }
 

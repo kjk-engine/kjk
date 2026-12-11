@@ -21,8 +21,17 @@ pub fn profile_arg(path: &std::path::Path) -> std::ffi::OsString {
     arg
 }
 
-/// The runs going now.
-static RUNNING: Mutex<Vec<Arc<Mutex<Child>>>> = Mutex::new(Vec::new());
+/// The runs going now, plus a `stopped` latch set by `stop_all()` so concurrent
+/// spawns cannot leak past shutdown or project switch (finding 49).
+struct Running {
+    stopped: bool,
+    children: Vec<Arc<Mutex<Child>>>,
+}
+
+static RUNNING: Mutex<Running> = Mutex::new(Running {
+    stopped: false,
+    children: Vec::new(),
+});
 
 /// How often a run is asked whether it has ended.
 const EVERY: Duration = Duration::from_millis(50);
@@ -46,18 +55,40 @@ fn read_all<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandl
 }
 
 /// Runs `command` to its end and gives what it wrote, as `Command::output`
-/// does. The run is kept while it goes, so `stop_all` can stop it: its
-/// status is then the one of a run that was stopped.
+/// does. Hides any console window on Windows (finding 43) and honors
+/// `stop_all()` without spawning leaks (finding 49).
 pub fn output(mut command: Command) -> std::io::Result<Output> {
+    if lock(&RUNNING).stopped {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "Studio is stopping child processes",
+        ));
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     let mut child = command.spawn()?;
     let stdout = read_all(child.stdout.take());
     let stderr = read_all(child.stderr.take());
     let child = Arc::new(Mutex::new(child));
-    lock(&RUNNING).push(child.clone());
+    {
+        let mut running = lock(&RUNNING);
+        if running.stopped {
+            let _ = lock(&child).kill();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "Studio stopped child processes",
+            ));
+        }
+        running.children.push(child.clone());
+    }
     let status = loop {
         match lock(&child).try_wait() {
             Ok(Some(status)) => break Ok(status),
@@ -65,7 +96,9 @@ pub fn output(mut command: Command) -> std::io::Result<Output> {
             Err(error) => break Err(error),
         }
     };
-    lock(&RUNNING).retain(|kept| !Arc::ptr_eq(kept, &child));
+    lock(&RUNNING)
+        .children
+        .retain(|kept| !Arc::ptr_eq(kept, &child));
     Ok(Output {
         status: status?,
         stdout: stdout.join().unwrap_or_else(|_| Vec::new()),
@@ -73,9 +106,17 @@ pub fn output(mut command: Command) -> std::io::Result<Output> {
     })
 }
 
-/// Stops every run still going. The editor calls it as it closes.
+/// Stops every run still going and latches `stopped` so concurrent threads
+/// cannot spawn new children until `reset_stopped()` is called (finding 49).
 pub fn stop_all() {
-    for child in lock(&RUNNING).drain(..) {
+    let mut running = lock(&RUNNING);
+    running.stopped = true;
+    for child in running.children.drain(..) {
         let _ = lock(&child).kill();
     }
+}
+
+/// Clears the `stopped` latch after an in-process project/level switch.
+pub fn reset_stopped() {
+    lock(&RUNNING).stopped = false;
 }

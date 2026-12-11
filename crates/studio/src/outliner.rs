@@ -57,7 +57,8 @@ pub(crate) fn outliner(
                     rows
                 }
             };
-            let selection = state.editor.selection();
+            // Finding 60: O(1) selection lookup via hashed discriminant key.
+            let selection = SelectedSet::of(state.editor.selection());
             let mut clicked: Option<(Target, bool)> = None;
             egui::ScrollArea::vertical().show(ui, |ui| {
                 // The level's sun, the game's or the project's.
@@ -171,7 +172,7 @@ pub(crate) fn outliner(
                                 }
                             }
                             let row = ui.selectable_label(
-                                state.editor.selected == Some(Target::Entry),
+                                selection.contains(&Target::Entry),
                                 "Player start",
                             );
                             if row.clicked() {
@@ -491,5 +492,34 @@ fn shipped_lighting_section(
             state.apply_many(edits);
             state.say("Copied built-in lighting into this mod for editing.");
         }
+    }
+}
+
+/// O(1) membership set for [`Target`] in the outliner (finding 60).
+struct SelectedSet(std::collections::HashSet<(u8, usize)>);
+
+impl SelectedSet {
+    fn key(target: Target) -> (u8, usize) {
+        match target {
+            Target::Object(kind, index) => (kind as u8, index),
+            Target::Prop(at) => (100, at),
+            Target::Panel(at) => (101, at),
+            Target::Box(at) => (102, at),
+            Target::Room(at) => (103, at),
+            Target::Entry => (104, 0),
+            Target::Light(at) => (105, at),
+            Target::Fitted(at) => (106, at),
+            Target::Lamp(at) => (107, at),
+            Target::Effect(at) => (108, at),
+            Target::Sun => (109, 0),
+        }
+    }
+
+    fn of(targets: Vec<Target>) -> SelectedSet {
+        SelectedSet(targets.into_iter().map(Self::key).collect())
+    }
+
+    fn contains(&self, target: &Target) -> bool {
+        self.0.contains(&Self::key(*target))
     }
 }

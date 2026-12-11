@@ -231,7 +231,9 @@ pub fn rise(target: Target) -> f32 {
 /// Every marker the view shows from `eye`, the farthest first (the order
 /// they are drawn in).
 pub fn layout(state: &EditorState, camera: &Camera, eye: &GlobalTransform) -> Vec<Shown> {
-    let mut wanted: Vec<(Target, Icon, egui::Color32, f32)> = Vec::new();
+    // Finding 60: carry each marker's world position directly so the loop
+    // below never calls `state.editor.placement(target)` per entry.
+    let mut wanted: Vec<(Target, [f32; 3], Icon, egui::Color32, f32)> = Vec::new();
     for entry in state.editor.entries() {
         // A kind whose markers are hidden shows only what is selected of it.
         if state.hidden.contains(&entry.kind)
@@ -253,53 +255,65 @@ pub fn layout(state: &EditorState, camera: &Camera, eye: &GlobalTransform) -> Ve
             Kind::Door | Kind::Store => Icon::Dot,
         };
         let target = Target::Object(entry.kind, entry.index);
-        wanted.push((target, icon, colour(state::kind_colour(entry.kind).1), 1.0));
+        wanted.push((
+            target,
+            entry.position,
+            icon,
+            colour(state::kind_colour(entry.kind).1),
+            1.0,
+        ));
     }
     let area = &state.editor.project.area_file;
-    for at in 0..area.props.len() {
+    for (at, prop) in area.props.iter().enumerate() {
         wanted.push((
             Target::Prop(at),
+            prop.position,
             Icon::Square,
             colour(state::PROP_MARKER.1),
             1.0,
         ));
     }
-    for at in 0..area.panels.len() {
+    for (at, panel) in area.panels.iter().enumerate() {
         wanted.push((
             Target::Panel(at),
+            panel.position,
             Icon::Square,
             colour(state::PROP_MARKER.1),
             1.0,
         ));
     }
-    for at in 0..area.lamps.len() {
+    for (at, lamp) in area.lamps.iter().enumerate() {
         wanted.push((
             Target::Lamp(at),
+            lamp.at,
             Icon::Light,
             colour(state::LAMP_MARKER.1),
             1.0,
         ));
     }
-    for at in 0..area.effects.len() {
+    for (at, effect) in area.effects.iter().enumerate() {
         wanted.push((
             Target::Effect(at),
+            effect.at,
             Icon::Flame,
             colour(state::EFFECT_MARKER.1),
             1.0,
         ));
     }
     // The sun, in the sky the way it stands from the level's middle.
-    if state.editor.sun().is_some() {
+    if let Some(sun) = state.editor.sun() {
         wanted.push((
             Target::Sun,
+            sun_marker(state.editor.level_middle, sun.at),
             Icon::Light,
             egui::Color32::from_rgb(255, 214, 90),
             1.6,
         ));
     }
-    if state.editor.project.map.is_some() {
+    if let Some(map) = &state.editor.project.map {
         wanted.push((
             Target::Entry,
+            map.entry,
             Icon::Post,
             colour(state::ENTRY_MARKER.1),
             1.3,
@@ -308,26 +322,18 @@ pub fn layout(state: &EditorState, camera: &Camera, eye: &GlobalTransform) -> Ve
     if state.show_lights {
         for (at, light) in area.lights.iter().enumerate() {
             let shown = colour(state::light_texture(light.colour).1);
-            wanted.push((Target::Light(at), Icon::Light, shown, 1.0));
+            wanted.push((Target::Light(at), light.at, Icon::Light, shown, 1.0));
         }
         for (at, (light, _)) in state.editor.seen_lights.iter().enumerate() {
             let shown = colour(state::light_texture(light.colour).1);
-            wanted.push((Target::Fitted(at), Icon::Light, shown, 0.6));
+            wanted.push((Target::Fitted(at), light.at, Icon::Light, shown, 0.6));
         }
     }
 
     let eye_at = eye.translation();
     let ahead = *eye.forward();
     let mut shown: Vec<Shown> = Vec::new();
-    for (target, icon, tint, size) in wanted {
-        let Some((mut position, _)) = state.editor.placement(target) else {
-            continue;
-        };
-        if target == Target::Sun
-            && let Some(sun) = state.editor.sun()
-        {
-            position = sun_marker(state.editor.level_middle, sun.at);
-        }
+    for (target, position, icon, tint, size) in wanted {
         let world = game_to_bevy() * (Vec3::from_array(position) + Vec3::Z * rise(target));
         let distance = world.distance(eye_at);
         let selected = state.editor.selected == Some(target);

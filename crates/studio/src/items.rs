@@ -164,7 +164,10 @@ pub(crate) fn adventure_items(
                     if let Some(typed) = kept_text(ui, ui_state, &key, &shown, (260.0, 1))
                         && !typed.is_empty()
                     {
-                        command.push(format!("item name {name} {typed}"));
+                        // Finding 54: route through typed_texts so edits commit before Save/Play.
+                        ui_state
+                            .typed_texts
+                            .push((state::TypedText::ItemName(name.clone()), typed));
                     }
                 });
                 ui.label("Description");
@@ -177,7 +180,10 @@ pub(crate) fn adventure_items(
                     let cost = made.gff.root.int("Cost").unwrap_or(0).to_string();
                     let key = format!("item cost {name}");
                     if let Some(typed) = kept_text(ui, ui_state, &key, &cost, (80.0, 1)) {
-                        command.push(format!("item number {name} Cost {typed}"));
+                        // Finding 54: route through typed_texts so edits commit before Save/Play.
+                        ui_state
+                            .typed_texts
+                            .push((state::TypedText::ItemCost(name.clone()), typed));
                     }
                 });
                 ui.label("Properties");

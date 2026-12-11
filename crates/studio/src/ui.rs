@@ -208,7 +208,7 @@ pub struct UiState {
     pub(crate) new_property: BTreeMap<String, (Option<u16>, u16, u16, u16)>,
     /// A number being dragged, by its field's name, with its value so far:
     /// it is made one change when the drag ends.
-    pub(crate) number_drag: Option<(String, f64)>,
+    pub(crate) number_drag: Option<(Option<Target>, String, f64)>,
     /// The encounter whose spawn points are placed by clicks on the floor.
     pub(crate) spawning: Option<Target>,
     /// Where a drag that selects everything in its box began.
@@ -429,23 +429,34 @@ pub(crate) fn attach_egui(
 /// (`kjk_game::scene`, `encoded_view`). bevy_egui's own shader turns the
 /// colour to linear light last, for a texture that keeps linear values,
 /// which left the panels too dark.
-pub(crate) fn egui_writes_gamma(mut shaders: ResMut<Assets<bevy::shader::Shader>>) {
+/// Pure helper patching bevy_egui's WESL fragment shader so panels write
+/// gamma-encoded colours matching kjk's scene render target (finding 85).
+pub(crate) fn patch_egui_gamma_shader(source: &str) -> Option<String> {
     const LINEAR: &str = "return vec4<f32>(linear_from_gamma_rgb(color_gamma.rgb), color_gamma.a);";
+    if !source.contains(LINEAR) {
+        return None;
+    }
+    Some(source.replace(LINEAR, "return color_gamma;"))
+}
+
+pub(crate) fn egui_writes_gamma(mut shaders: ResMut<Assets<bevy::shader::Shader>>) {
     let Some(mut shader) = shaders.get_mut(&bevy_egui::render::EGUI_SHADER_HANDLE) else {
-        warn!(target: "editor", "egui's shader is not loaded: the panels' colours stay linear");
+        error!(target: "studio", "egui shader not loaded; panel colours may look too dark");
         return;
     };
     let bevy::shader::Source::Wesl(source) = &shader.source else {
-        warn!(target: "editor", "egui's shader is not WESL: the panels' colours stay linear");
+        error!(target: "studio", "egui shader is not WESL; gamma patch did not apply");
         return;
     };
-    if !source.contains(LINEAR) {
-        warn!(target: "editor", "egui's shader changed: the panels' colours stay linear");
+    let Some(patched) = patch_egui_gamma_shader(source) else {
+        error!(
+            target: "studio",
+            "bevy_egui shader changed upstream; gamma patch did not match"
+        );
         return;
-    }
-    let source = source.replace(LINEAR, "return color_gamma;");
+    };
     let path = shader.path.clone();
-    *shader = bevy::shader::Shader::from_wesl(source, path);
+    *shader = bevy::shader::Shader::from_wesl(patched, path);
 }
 
 /// How many frames the panels stay out after a picture of the view alone
@@ -527,7 +538,8 @@ fn pick_pending(
         let shown = crate::markers::layout(state, camera, eye);
         if let Some(target) = crate::markers::under(&shown, egui::pos2(point.x, point.y)) {
             state.editor.select(Some(target), state.pending_pick_adds);
-            state.say(format!("picked {target:?}"));
+            let label = target_label(state, target);
+            state.say(format!("Selected {label}."));
             return;
         }
     }
@@ -536,15 +548,57 @@ fn pick_pending(
             let floor = state::ground(state, ray);
             let picked = state::pick(state, &scene.0, ray, floor);
             state.editor.select(picked, state.pending_pick_adds);
-            let (origin, direction) = (ray.0.to_array(), ray.1.to_array());
             match state.editor.selected {
-                Some(target) => state.say(format!("picked {target:?}")),
-                None => state.say(format!(
-                    "nothing under {point}: the ray from {origin:.2?} along {direction:.2?} meets nothing"
-                )),
+                Some(target) => {
+                    let label = target_label(state, target);
+                    state.say(format!("Selected {label}."));
+                }
+                None => state.say("Nothing under cursor."),
             }
         }
-        None => state.say(format!("no camera ray through {point}")),
+        None => state.say("Viewport camera is not ready."),
+    }
+}
+
+/// Human-readable label for a selected target (finding 78: never print raw Debug).
+pub(crate) fn target_label(state: &EditorState, target: Target) -> String {
+    match target {
+        Target::Object(kind, index) => match state.editor.entry(kind, index) {
+            Some(entry) => {
+                let tag = state.tag_of(&entry);
+                if tag.is_empty() {
+                    format!("{} #{index}", state::kind_name(kind))
+                } else {
+                    format!("{} \"{tag}\"", state::kind_name(kind))
+                }
+            }
+            None => format!("{} #{index}", state::kind_name(kind)),
+        },
+        Target::Prop(at) => state
+            .editor
+            .project
+            .area_file
+            .props
+            .get(at)
+            .map_or_else(|| format!("prop #{at}"), |p| format!("prop \"{}\"", p.name)),
+        Target::Panel(at) => state.editor.project.area_file.panels.get(at).map_or_else(
+            || format!("panel #{at}"),
+            |p| format!("panel \"{}\"", p.name),
+        ),
+        Target::Box(at) => state
+            .editor
+            .project
+            .area_file
+            .boxes
+            .get(at)
+            .map_or_else(|| format!("box #{at}"), |b| format!("box \"{}\"", b.name)),
+        Target::Room(at) => format!("room #{at}"),
+        Target::Entry => "level entry point".to_string(),
+        Target::Light(at) => format!("light #{at}"),
+        Target::Fitted(at) => format!("fitted light #{at}"),
+        Target::Lamp(at) => format!("lamp #{at}"),
+        Target::Effect(at) => format!("effect #{at}"),
+        Target::Sun => "area sun".to_string(),
     }
 }
 

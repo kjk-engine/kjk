@@ -517,6 +517,8 @@ impl Rooms {
             return;
         }
         self.adjusting = None;
+        // Finding 76: discard any in-progress polygon points when removing a cut.
+        self.points.clear();
         self.change(|rooms| {
             let removed = rooms.rooms.cuts.remove(cut);
             format!(
@@ -537,6 +539,8 @@ impl Rooms {
 
     fn delete(&mut self, room: usize) {
         self.adjusting = None;
+        // Finding 76: discard any in-progress polygon points when deleting a room.
+        self.points.clear();
         self.change(|rooms| {
             let name = rooms.rooms.names[room].clone();
             if rooms.rooms.remove(room) {
@@ -803,6 +807,43 @@ fn repaint(mut rooms: ResMut<Rooms>, scene: Res<SceneContent>, mut images: ResMu
     }
 }
 
+/// Projects a 3D segment `[a, b]` to screen space, clipping against the
+/// camera's near plane so edges crossing behind the camera do not vanish or
+/// invert (finding 76).
+fn segment_on_screen(
+    cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+    a: [f32; 3],
+    b: [f32; 3],
+) -> Option<[egui::Pos2; 2]> {
+    let (camera, eye) = cameras.iter().next()?;
+    let to_bevy = kjk_game::scene::game_to_bevy();
+    let wa = to_bevy * Vec3::from_array(a);
+    let wb = to_bevy * Vec3::from_array(b);
+    let origin = eye.translation();
+    let forward = *eye.forward();
+    let near = 0.15_f32;
+    let da = (wa - origin).dot(forward);
+    let db = (wb - origin).dot(forward);
+    if da <= near && db <= near {
+        return None;
+    }
+    let pa = if da < near {
+        let t = (near - da) / (db - da);
+        wa.lerp(wb, t)
+    } else {
+        wa
+    };
+    let pb = if db < near {
+        let t = (near - db) / (da - db);
+        wb.lerp(wa, t)
+    } else {
+        wb
+    };
+    let sa = camera.world_to_viewport(eye, pa).ok()?;
+    let sb = camera.world_to_viewport(eye, pb).ok()?;
+    Some([egui::pos2(sa.x, sa.y), egui::pos2(sb.x, sb.y)])
+}
+
 /// Where a place of the level (metres) is in the view, if it is before
 /// the camera.
 fn on_screen(
@@ -831,7 +872,10 @@ fn window(
             crate::ui::use_fonts(&ctx, fonts);
         }
     }
-    controls.paused = ctx.egui_wants_keyboard_input();
+    // Finding 76: pause FlyControls while typing or when pointer is over egui panels.
+    let right_down = ctx.input(|input| input.pointer.secondary_down());
+    controls.paused =
+        ctx.egui_wants_keyboard_input() || (!right_down && ctx.is_pointer_over_egui());
     rooms.refresh_shape();
     let mut root = egui::Ui::new(
         ctx.clone(),
@@ -961,12 +1005,8 @@ fn window(
             if shallow {
                 continue;
             }
-            let ends = (
-                on_screen(&cameras, solid.corners[a]),
-                on_screen(&cameras, solid.corners[b]),
-            );
-            if let (Some(a), Some(b)) = ends {
-                painter.line_segment([a, b], egui::Stroke::new(width, tint));
+            if let Some(seg) = segment_on_screen(&cameras, solid.corners[a], solid.corners[b]) {
+                painter.line_segment(seg, egui::Stroke::new(width, tint));
             }
         }
     }
@@ -1228,9 +1268,12 @@ fn panel(ui: &mut egui::Ui, rooms: &mut Rooms) {
         ui.horizontal(|ui| {
             ui.label("Name");
             let field = ui.text_edit_singleline(&mut rooms.rename);
-            if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            // Finding 76: commit room rename on any blur (click away or Enter).
+            if field.lost_focus() {
                 let name = rooms.rename.clone();
-                rooms.name(room, &name);
+                if !name.trim().is_empty() && name != rooms.rooms.names[room] {
+                    rooms.name(room, &name);
+                }
             }
         });
     }

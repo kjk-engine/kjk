@@ -398,16 +398,26 @@ pub(crate) fn script_text(
     ),
     catalog: Option<&script_ncs::Catalog>,
 ) -> bool {
-    // The completion offered last frame, which Tab takes.
-    let offered_id = egui::Id::new("script completion");
-    let offered: Option<(usize, usize, String)> = ui.data(|data| data.get_temp(offered_id));
-    let take = offered.is_some()
+    // Finding 77: key completion state by script name, verify the script's own
+    // TextEdit has keyboard focus before consuming Tab, and verify the range
+    // still holds the expected prefix before replacing.
+    let offered_id = egui::Id::new(("script completion", name));
+    let text_edit_id = ui.make_persistent_id(("script text field", name));
+    let offered: Option<(usize, usize, String, String)> = ui.data(|data| data.get_temp(offered_id));
+    let editor_focused = ui.memory(|m| m.has_focus(text_edit_id));
+    let take = editor_focused
+        && offered.is_some()
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
     let mut placed: Option<usize> = None;
-    if take && let Some((from, to, name)) = offered.clone() {
+    if take && let Some((from, to, expected_prefix, replacement)) = offered.clone() {
         let (from_byte, to_byte) = (char_byte(text, from), char_byte(text, to));
-        text.replace_range(from_byte..to_byte, &name);
-        placed = Some(from + name.chars().count());
+        if from_byte <= to_byte
+            && to_byte <= text.len()
+            && text.get(from_byte..to_byte) == Some(expected_prefix.as_str())
+        {
+            text.replace_range(from_byte..to_byte, &replacement);
+            placed = Some(from + replacement.chars().count());
+        }
     }
     let font = egui::FontId::monospace(12.0);
     let dark = ui.visuals().dark_mode;
@@ -475,7 +485,7 @@ pub(crate) fn script_text(
                 // another script was opened put the last script's text
                 // in this one.
                 let output = egui::TextEdit::multiline(text)
-                    .id_salt(("script text field", name))
+                    .id(text_edit_id)
                     .code_editor()
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::ZERO)
@@ -498,13 +508,14 @@ pub(crate) fn script_text(
                 let cursor =
                     placed.or_else(|| output.cursor_range.map(|range| range.primary.index.0));
                 let focused = output.response.has_focus();
-                ui.data_mut(|data| data.remove::<(usize, usize, String)>(offered_id));
+                ui.data_mut(|data| data.remove::<(usize, usize, String, String)>(offered_id));
                 if focused && let (Some(cursor), Some(catalog)) = (cursor, catalog) {
                     let offer = completion(text, cursor, catalog);
                     if let Some(first) = offer.first() {
-                        let from = cursor - word_before(text, cursor).chars().count();
+                        let prefix = word_before(text, cursor);
+                        let from = cursor - prefix.chars().count();
                         ui.data_mut(|data| {
-                            data.insert_temp(offered_id, (from, cursor, first.clone()))
+                            data.insert_temp(offered_id, (from, cursor, prefix, first.clone()))
                         });
                     }
                     ui.data_mut(|data| data.insert_temp(egui::Id::new("script offer"), offer));
@@ -569,8 +580,11 @@ fn completion(text: &str, cursor: usize, catalog: &script_ncs::Catalog) -> Vec<S
         .filter(|name| name.to_ascii_lowercase().starts_with(&lower) && *name != typed)
         .map(str::to_string)
         .collect();
-    found.sort_by_key(|name| name.len());
+    // Finding 88: sort alphabetically before dedup, then rank by length so
+    // duplicate names across routines/constants are always deduplicated.
+    found.sort();
     found.dedup();
+    found.sort_by_key(|name| name.len());
     found.truncate(8);
     found
 }

@@ -284,6 +284,9 @@ fn run(plan: &Plan, send: &Sender<Step>) -> Result<PathBuf, String> {
                 share,
                 plan.entry.ceiling,
             );
+            // Finding 51: clean up the pass-1 scratch output directory immediately
+            // so pass 1 never leaves an uncleaned `{label}-first` directory behind.
+            let _ = std::fs::remove_dir_all(&first);
             if levels.is_empty() {
                 return Err(format!(
                     "Pass 1 returned no {} room brightness values.",

@@ -588,7 +588,10 @@ impl Chord {
         if released([KeyCode::ShiftLeft, KeyCode::ShiftRight]) && !ctrl && !alt {
             return Some(alone("Shift"));
         }
-        if released([KeyCode::ControlLeft, KeyCode::ControlRight]) && !shift && !alt {
+        // Finding 75: only accept Ctrl-alone on platforms where Control is the
+        // command modifier (on macOS, releasing Control when Super/Cmd is the
+        // command key should not hijack shortcuts).
+        if !MAC && released([KeyCode::ControlLeft, KeyCode::ControlRight]) && !shift && !alt {
             return Some(alone("Ctrl"));
         }
         if released([KeyCode::AltLeft, KeyCode::AltRight]) && !ctrl && !shift {
@@ -865,8 +868,8 @@ impl Keys {
             })?;
             kept = Some(beside);
         }
-        std::fs::write(file, self.map.write())
-            .map_err(|why| format!("{}: {why}", file.display()))?;
+        // Finding 75: atomic write via `.new` + rename so crashes never truncate keybindings.
+        crate::write_atomic(file, self.map.write().as_bytes())?;
         self.unread = false;
         self.changed = self.modified();
         Ok(kept)

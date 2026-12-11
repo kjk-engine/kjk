@@ -1070,8 +1070,13 @@ fn texels(
         &mut pending,
     );
     // Each lightmap's scale, from how many metres its stored texel covers
-    // (`scale_for`), and then its triangles' texels.
+    // (`scale_for`), and then its triangles' texels. Prop lightmaps already
+    // pack 2x2 texel blocks at `scale = 1` and must not be upscaled (finding 51).
     for (map, stored) in maps.iter_mut().enumerate() {
+        if stored.prop.is_some() {
+            stored.scale = 1;
+            continue;
+        }
         let (world, texels) = densities.get(map).copied().unwrap_or((0.0, 0.0));
         let metres = if texels > 0.0 { (world / texels).sqrt() } else { 0.0 };
         stored.scale = scale_for(metres, stored.width.max(stored.height));
@@ -1211,7 +1216,7 @@ fn prop_texels(
             height: side,
             texels: vec![[0.0; 4]; side * side],
             clamp: true,
-            scale: SCALE,
+            scale: 1,
             prop: Some(PropMap {
                 room,
                 line: project_props::baked_line(prop, &name),

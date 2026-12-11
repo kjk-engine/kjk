@@ -494,7 +494,12 @@ pub(crate) fn conversation_window(
         })
     };
     let (openings, lost) = talk_tree(&dlg);
-    // What each opening's condition checks, read once.
+    // Finding 55: invalidate cached condition checks whenever scripts recompile.
+    if ui_state.talk_checks_round != state.script_round {
+        ui_state.talk_checks.clear();
+        ui_state.talk_checks_round = state.script_round;
+    }
+    // What each opening's condition checks, read once per script_round.
     for link in &dlg.starts {
         let script = &link.active.script;
         if !script.is_empty() && !ui_state.talk_checks.contains_key(script) {
@@ -687,7 +692,13 @@ pub(crate) fn conversation_window(
                             .map_or(&[][..], |parent| &parent.links[..]),
                     }
                 };
-                let astray = via.is_some_and(|at| among(at).get(at.place()).is_some_and(|link| link.index as usize != index));
+                // Finding 55: use `is_none_or` so an out-of-bounds link index is
+                // also caught and cleared instead of treated as valid.
+                let astray = via.is_some_and(|at| {
+                    among(at)
+                        .get(at.place())
+                        .is_none_or(|link| link.index as usize != index)
+                });
                 let via = via.filter(|_| !astray);
                 if astray {
                     select = Some((side, index, None));

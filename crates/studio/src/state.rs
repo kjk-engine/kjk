@@ -2133,6 +2133,11 @@ fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
             .textures
             .insert(name.to_string(), colour_texture(rgba));
     }
+    // Finding 53: evict cached prop models no longer referenced by the area so
+    // editing/browsing never grows RAM unboundedly.
+    let active_keys: std::collections::HashSet<String> =
+        scene_props.iter().map(|p| p.key()).collect();
+    state.prop_models.retain(|key, _| active_keys.contains(key));
     state.drawn = drawn;
     state.built = state.editor.changes();
     state.followed = u64::MAX;
@@ -2307,13 +2312,20 @@ pub(crate) fn redraw(
 }
 
 /// Each drawn thing's models and marker moved to where the project has it
-/// now: an edit shows before the scene is drawn again.
+/// now: an edit shows before the scene is drawn again. Gated on `(changes,
+/// redraws)` so idle frames do zero work (finding 60).
 pub(crate) fn follow(
     state: Res<EditorState>,
     scene: Option<Res<SceneContent>>,
     mut roots: Query<(&SceneModel, &mut Transform)>,
+    mut last: Local<Option<(u64, u64)>>,
 ) {
     let Some(scene) = scene else { return };
+    let key = (state.editor.changes(), state.redraws as u64);
+    if *last == Some(key) {
+        return;
+    }
+    *last = Some(key);
     let mut wanted: BTreeMap<usize, Mat4> = BTreeMap::new();
     for (target, models) in &state.drawn.things {
         let Some((position, facing)) = state.editor.placement(*target) else {
@@ -3471,7 +3483,9 @@ pub(crate) fn add_object(
 /// commands, and a command's words are split at every space and line
 /// break, so a text of several paragraphs came out as one line.
 pub(crate) enum TypedText {
+    ItemName(String),
     ItemText(String),
+    ItemCost(String),
     QuestEntry { tag: String, id: u32, end: bool },
     PanelTexture(usize),
 }
@@ -3480,11 +3494,27 @@ pub(crate) enum TypedText {
 /// entry` set theirs here too.
 fn set_typed(state: &mut EditorState, what: TypedText, text: &str) -> Result<(), String> {
     match what {
+        TypedText::ItemName(name) => change_item(
+            state,
+            &name,
+            studio_core::items::ItemChange::Name(text.to_string()),
+        ),
         TypedText::ItemText(name) => change_item(
             state,
             &name,
             studio_core::items::ItemChange::Text(text.to_string()),
         ),
+        TypedText::ItemCost(name) => {
+            let value: f64 = text
+                .trim()
+                .parse()
+                .map_err(|_| format!("{text:?} is not a number"))?;
+            change_item(
+                state,
+                &name,
+                studio_core::items::ItemChange::Number("Cost".to_string(), value),
+            )
+        }
         TypedText::QuestEntry { tag, id, end } => {
             let mut jrl = journal(state);
             studio_core::journal::set_entry(&mut jrl, &tag, id, text, end)?;
@@ -3910,7 +3940,12 @@ fn command_words(
             state.copied = Some(copy_text(state)?);
         }
         ["copy", "to", path @ ..] => {
-            let path = link_path(state, &path.join(" "), agent_link::Use::Write)?;
+            // Finding 88: reject empty destination path.
+            let joined = path.join(" ");
+            if joined.trim().is_empty() {
+                return Err("copy to requires a destination file path".into());
+            }
+            let path = link_path(state, &joined, agent_link::Use::Write)?;
             std::fs::write(&path, copy_text(state)?)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
             state.say(format!("Copied to {}.", path.display()));
@@ -4005,9 +4040,7 @@ fn command_words(
             }
         }
         ["turn", "by", degrees] => {
-            let degrees: f32 = degrees
-                .parse()
-                .map_err(|_| format!("{degrees:?} is not a number of degrees"))?;
+            let degrees = number(degrees)?;
             let centre = state
                 .editor
                 .selection_centre()
@@ -4385,18 +4418,22 @@ fn command_words(
         }
         ["light", "view", view, rest @ ..] => {
             use kjk_game::fitted_lights::Mode;
-            state.light_view = match *view {
+            let next_mode = match *view {
                 "game" => Mode::Off,
                 "live" => Mode::Live,
                 "lamps" => Mode::LampsOnly,
                 "baked" => Mode::Baked,
                 _ => return Err("light view takes game, live, lamps or baked".into()),
             };
-            // The folder's path may hold spaces, which split it into
-            // several words. Only a path of one word was taken, and a
-            // longer one was passed over without a word.
-            if !rest.is_empty() {
-                state.bake = Some(link_path(state, &rest.join(" "), agent_link::Use::Bake)?);
+            // Finding 88: validate `link_path` before mutating `state.light_view`.
+            let next_bake = if !rest.is_empty() {
+                Some(link_path(state, &rest.join(" "), agent_link::Use::Bake)?)
+            } else {
+                None
+            };
+            state.light_view = next_mode;
+            if let Some(bake) = next_bake {
+                state.bake = Some(bake);
             } else if state.light_view == Mode::Baked && state.bake.is_none() {
                 state.bake = state.setup.bakes.first().cloned();
                 if state.bake.is_none() {
@@ -4710,10 +4747,13 @@ fn command_words(
             state.write_drafts()?;
             compile_scripts(state);
         }
-        ["script", "try", name] => try_script(state, name, None, false, cameras)?,
-        ["script", "try", name, tag] => try_script(state, name, Some(tag), false, cameras)?,
-        ["script", "debug", name] => try_script(state, name, None, true, cameras)?,
-        ["script", "debug", name, tag] => try_script(state, name, Some(tag), true, cameras)?,
+        // Finding 57: accept multi-word object tags containing spaces.
+        ["script", kind @ ("try" | "debug"), name, tag @ ..] => {
+            let debug = *kind == "debug";
+            let joined = tag.join(" ");
+            let on = (!joined.is_empty()).then_some(joined.as_str());
+            try_script(state, name, on, debug, cameras)?;
+        }
         ["script", label, script] => {
             let target = selected(state)?;
             let script = if *script == "-" { "" } else { script };

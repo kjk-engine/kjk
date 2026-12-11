@@ -510,17 +510,22 @@ pub(crate) fn details(
                         crate::lighting::kind_section(ui, state);
                     }
                     ui.separator();
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add_enabled_ui(editable, |ui| {
-                            if ui.button("Duplicate").on_hover_text("Ctrl+D").clicked() {
+                            let dup_key = state.keys.map.shown(crate::keys::Action::Duplicate);
+                            if ui.button("Duplicate").on_hover_text(dup_key).clicked() {
                                 state.pending_commands.push("duplicate".into());
                             }
-                            if ui.button("Delete").on_hover_text("Delete").clicked() {
+                            let del_key = state.keys.map.shown(crate::keys::Action::Delete);
+                            if ui.button("Delete").on_hover_text(del_key).clicked() {
                                 state.pending_commands.push("delete".into());
                             }
+                            let drop_key = state.keys.map.shown(crate::keys::Action::DropToFloor);
                             if ui
                                 .button("Drop to floor")
-                                .on_hover_text("Snap selection down onto the walkable floor (End)")
+                                .on_hover_text(format!(
+                                    "Snap selection down onto the walkable floor ({drop_key})"
+                                ))
                                 .clicked()
                             {
                                 state.pending_commands.push("drop".into());
@@ -967,13 +972,35 @@ pub(crate) fn number_field(
     key: &str,
     (now, min, max, whole): (f64, f64, f64, bool),
 ) -> Option<f64> {
+    let owner = ui_state.typed_for;
+    // Finding 56: clear stale drag state if the selection changed or pointer was released.
+    if ui_state
+        .number_drag
+        .as_ref()
+        .is_some_and(|(for_target, dragged, _)| {
+            *for_target != owner || (dragged == key && !ui.input(|input| input.pointer.any_down()))
+        })
+    {
+        // Keep the value only for the single drag_stopped frame below; clear
+        // immediately if the owner target changed.
+        if ui_state
+            .number_drag
+            .as_ref()
+            .is_some_and(|(for_target, _, _)| *for_target != owner)
+        {
+            ui_state.number_drag = None;
+        }
+    }
     let mut value = match &ui_state.number_drag {
-        Some((dragged, value)) if dragged == key => *value,
+        Some((for_target, dragged, value)) if *for_target == owner && dragged == key => *value,
         _ => now,
     };
+    // Finding 56: `.update_while_editing(false)` prevents partial typed digits
+    // from firing premature undo/template edits before Enter or blur.
     let mut drag = egui::DragValue::new(&mut value)
         .range(min..=max)
-        .speed(if whole { 0.2 } else { 0.05 });
+        .speed(if whole { 0.2 } else { 0.05 })
+        .update_while_editing(false);
     if whole {
         drag = drag.max_decimals(0);
     } else {
@@ -981,15 +1008,21 @@ pub(crate) fn number_field(
     }
     let response = ui.add(drag);
     if response.dragged() {
-        ui_state.number_drag = Some((key.to_string(), value));
+        ui_state.number_drag = Some((owner, key.to_string(), value));
         return None;
     }
     let ended = response.drag_stopped()
         && ui_state
             .number_drag
             .as_ref()
-            .is_some_and(|(dragged, _)| dragged == key);
-    if ended {
+            .is_some_and(|(for_target, dragged, _)| *for_target == owner && dragged == key);
+    if ended
+        || (!ui.input(|input| input.pointer.any_down())
+            && ui_state
+                .number_drag
+                .as_ref()
+                .is_some_and(|(_, dragged, _)| dragged == key))
+    {
         ui_state.number_drag = None;
     }
     let value = if whole { value.round() } else { value };

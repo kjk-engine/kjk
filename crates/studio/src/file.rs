@@ -572,6 +572,7 @@ fn apply_switch(
     new_state: EditorState,
     scene: kjk_game::viewer::LoadedScene,
 ) {
+    crate::child::reset_stopped();
     let keep_link = ui_state.link.take();
     *state = new_state;
     *ui_state = UiState::default();

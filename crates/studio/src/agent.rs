@@ -695,6 +695,41 @@ impl Link {
     /// lists.
     fn write_objects(&self, state: &EditorState) -> Result<usize, String> {
         let mut listed: Vec<serde_json::Value> = Vec::new();
+        // Finding 60: precompute tag counts once so building `objects.json` is O(N)
+        // instead of O(N^2).
+        let entries = state.editor.entries();
+        let mut first_by_tag: BTreeMap<String, (studio_core::Kind, usize)> = BTreeMap::new();
+        for entry in &entries {
+            let tag = state.tag_of(entry);
+            if !tag.is_empty() {
+                first_by_tag
+                    .entry(tag.to_ascii_lowercase())
+                    .or_insert((entry.kind, entry.index));
+            }
+        }
+        for entry in &entries {
+            let target = Target::Object(entry.kind, entry.index);
+            let tag = state.tag_of(entry);
+            let is_first = !tag.is_empty()
+                && !tag.contains(' ')
+                && first_by_tag.get(&tag.to_ascii_lowercase()) == Some(&(entry.kind, entry.index));
+            let select = if is_first {
+                format!("edit select {tag}")
+            } else {
+                format!(
+                    "edit select {} {}",
+                    state::kind_name(entry.kind),
+                    entry.index
+                )
+            };
+            listed.push(serde_json::json!({
+                "target": format!("{target:?}"),
+                "name": format!("{tag} ({})", entry.template),
+                "position": entry.position,
+                "facing": entry.facing,
+                "select_command": select,
+            }));
+        }
         let mut list = |target: Target, name: String| {
             let placed = state.editor.placement(target);
             listed.push(serde_json::json!({
@@ -705,13 +740,6 @@ impl Link {
                 "select_command": select_command(state, target),
             }));
         };
-        for entry in state.editor.entries() {
-            let tag = state.tag_of(&entry);
-            list(
-                Target::Object(entry.kind, entry.index),
-                format!("{tag} ({})", entry.template),
-            );
-        }
         let project = &state.editor.project;
         for (at, prop) in project.area_file.props.iter().enumerate() {
             list(Target::Prop(at), format!("{} ({})", prop.name, prop.model));
@@ -827,7 +855,7 @@ impl Link {
                 .iter()
                 .map(|(n, command, answer)| serde_json::json!({"n": n, "command": command, "answer": answer}))
                 .collect::<Vec<_>>(),
-            "guide": "README.md in this folder (docs/LEVEL-EDIT-AGENT.md)",
+            "guide": "README.md in this folder (docs/modding-sdk/studio/AGENT.md)",
         });
         let text = serde_json::to_string_pretty(&live).unwrap_or_else(|_| live.to_string());
         if text == self.written {
