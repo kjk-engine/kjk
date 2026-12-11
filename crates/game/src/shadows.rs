@@ -878,8 +878,8 @@ impl PlaceablePoseEpoch {
 /// idle characters keep identical atlas coordinates even as neighbors churn.
 pub(crate) struct StickyTileSlots {
     frame: u64,
-    assigned: HashMap<(usize, u64), (usize, u64)>,
-    owner: [Option<(usize, u64)>; TILES],
+    assigned: HashMap<(Entity, u64), (usize, u64)>,
+    owner: [Option<(Entity, u64)>; TILES],
 }
 
 impl Default for StickyTileSlots {
@@ -903,8 +903,8 @@ impl StickyTileSlots {
         self.frame = self.frame.wrapping_add(1);
     }
 
-    pub(crate) fn take(&mut self, model: usize, light_key: u64) -> Option<usize> {
-        let key = (model, light_key);
+    pub(crate) fn take(&mut self, caster: Entity, light_key: u64) -> Option<usize> {
+        let key = (caster, light_key);
         if let Some(&(slot, _)) = self.assigned.get(&key) {
             self.assigned.insert(key, (slot, self.frame));
             return Some(slot);
@@ -1943,7 +1943,7 @@ fn upload(
                     break;
                 }
                 let light_key = sticky_light_key(&lights[index], index);
-                let atlas_slot = sticky.take(caster.model, light_key).unwrap_or(slot);
+                let atlas_slot = sticky.take(caster.root, light_key).unwrap_or(slot);
                 let rect = crate::shadow_tiles::slot_rect_for(atlas_slot, *atlas_cfg);
                 list.tiles[slot] = gpu_tile_for(
                     view_proj,
@@ -2004,7 +2004,9 @@ fn upload(
             }
             placed += count;
             list.count += 1;
-            slots.0.push(caster.model);
+            if !slots.0.contains(&caster.model) {
+                slots.0.push(caster.model);
+            }
         }
     }
     if ultra {
@@ -2029,7 +2031,9 @@ fn upload(
             }
             ultra_placed += count;
             list.count += 1;
-            slots.0.push(caster.model);
+            if !slots.0.contains(&caster.model) {
+                slots.0.push(caster.model);
+            }
         }
     }
     // The boxes nearest the camera, each with the lights that cast its

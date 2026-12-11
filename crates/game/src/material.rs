@@ -1639,6 +1639,8 @@ pub struct OdysseyMaterial {
     pub rank: f32,
     /// A motion proxy's (`motion_only`).
     pub motion_only: bool,
+    /// A planar dismemberment wound cross-section cap (`wound_cap`).
+    pub wound_cap: bool,
     pub listed_quads: bool,
     /// How the mesh is drawn while its alpha is below 1 and while it is 1,
     /// for a mesh whose alpha a clip keys (`Looks`). `None` for the rest.
@@ -2257,6 +2259,7 @@ impl OdysseyMaterial {
             emitted: None,
             rank: 0.0,
             motion_only: false,
+            wound_cap: false,
             listed_quads: false,
             looks: None,
             on_top: false,
@@ -2378,6 +2381,30 @@ impl OdysseyMaterial {
     /// The same surface as a motion proxy's (`motion_proxy`): drawn only
     /// into the camera's prepass, its depth and motion where the surface is
     /// solid (`PROXY_SOLID`), and nowhere else.
+    /// Marks this bare material as a procedural planar wound cross-section cap
+    /// (`WOUND_CAP` in `odyssey.wesl`): `heat` in `0.0..=1.0`, `kind` in
+    /// `0=SaberFlesh, 1=SaberMetal, 2=BladeFlesh, 3=BladeMetal`.
+    pub fn wound_cap(mut self, heat: f32, kind: f32) -> OdysseyMaterial {
+        self.wound_cap = true;
+        self.culled = false;
+        self.emitted = None;
+        self.listed_quads = false;
+        self.particles = NO_PARTICLES;
+        self.params.flags |= OPAQUE_SURFACE;
+        self.params.uv_offset = Vec2::new(heat.clamp(0.0, 1.0), kind);
+        self
+    }
+
+    /// Two-sided sliced body material with dark charred backface lining so
+    /// hollow armor shells, droid plates, and open robes are never see-through.
+    pub fn sliced_body(mut self) -> OdysseyMaterial {
+        self.culled = false;
+        if self.params.flags & OPAQUE_SURFACE != 0 {
+            self.params.glow.w = 1.0;
+        }
+        self
+    }
+
     pub fn motion_only(mut self) -> OdysseyMaterial {
         self.lightmap = None;
         self.envmap = None;
@@ -2447,6 +2474,7 @@ impl OdysseyMaterial {
             listed_quads: self.listed_quads,
             cut,
             motion_only: self.motion_only,
+            wound_cap: self.wound_cap,
             on_top: self.on_top,
             glowing,
             water,
@@ -2454,7 +2482,7 @@ impl OdysseyMaterial {
             room_unlit,
             alpha_test,
             area_lights,
-            plain_unlit: self.params.flags & PLAIN_UNLIT_MASK == UNLIT,
+            plain_unlit: !self.wound_cap && self.params.flags & PLAIN_UNLIT_MASK == UNLIT,
             has_lightmap: flag(HAS_LIGHTMAP),
             has_dir_lightmap: flag(HAS_DIR_LIGHTMAP),
             has_pbr_rm: flag(HAS_PBR_RM),
@@ -2526,6 +2554,9 @@ impl OdysseyMaterial {
         }
         if spec.motion_only {
             mat = mat.motion_only();
+        }
+        if spec.wound_cap {
+            mat = mat.bare().wound_cap(0.0, 0.0);
         }
         mat
     }
@@ -3686,6 +3717,7 @@ pub(crate) struct WarmupSpec {
     pub listed_quads: bool,
     pub cut: bool,
     pub motion_only: bool,
+    pub wound_cap: bool,
     pub on_top: bool,
     pub glowing: bool,
     pub water: bool,
@@ -3719,6 +3751,7 @@ pub struct OdysseyKey {
     /// then discards it too.
     cut: bool,
     motion_only: bool,
+    wound_cap: bool,
     on_top: bool,
     /// Non-depth-writing HDR glow marker (`glow.x > 1.5`) read by `legacy_blend`
     /// to keep linear HDR emitters out of the gamma MRT pass.
@@ -3792,6 +3825,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
                     AlphaMode::Opaque | AlphaMode::Mask(_)
                 ),
             motion_only: material.motion_only,
+            wound_cap: material.wound_cap,
             on_top: material.on_top,
             glowing: material.params.glow.x > 1.5 && (!depth_write || material.on_top),
             water: material.params.flags & WATER != 0,
@@ -3816,7 +3850,9 @@ impl From<&OdysseyMaterial> for OdysseyKey {
                 && surface == Surface::Cutout
                 && !particles
                 && a2c_enabled(),
-            plain_unlit: split && material.params.flags & PLAIN_UNLIT_MASK == UNLIT,
+            plain_unlit: split
+                && !material.wound_cap
+                && material.params.flags & PLAIN_UNLIT_MASK == UNLIT,
             has_lightmap: !split || material.params.flags & HAS_LIGHTMAP != 0,
             has_dir_lightmap: enhanced && (!split || material.params.flags & HAS_DIR_LIGHTMAP != 0),
             has_pbr_rm: enhanced && (!split || material.params.flags & HAS_PBR_RM != 0),
@@ -4223,6 +4259,9 @@ impl Material for OdysseyMaterial {
             }
             if key.room_unlit {
                 fragment.shader_defs.push("ROOM_SURFACE".into());
+            }
+            if key.wound_cap {
+                fragment.shader_defs.push("WOUND_CAP".into());
             }
             if split && key.plain_unlit && !key.particles {
                 fragment.shader_defs.push("PLAIN_UNLIT_SURFACE".into());

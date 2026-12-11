@@ -156,7 +156,7 @@ struct Asked {
 
 /// The marks' images, from the combat effects' textures (`install`).
 #[derive(Resource)]
-struct Looks {
+pub(crate) struct Looks {
     images: BTreeMap<&'static str, Handle<Image>>,
     /// Each stage's material, by its texture, made once.
     materials: BTreeMap<&'static str, Handle<GlowMaterial>>,
@@ -195,7 +195,7 @@ struct BoltStages {
 }
 
 #[derive(Resource, Default)]
-struct State {
+pub(crate) struct State {
     laid: VecDeque<Laid>,
     /// Blades' hits lately: striker, struck, when (the view's ms).
     hits: Vec<(SimId, SimId, f32)>,
@@ -204,6 +204,9 @@ struct State {
     bolts_seen: BTreeSet<(SimId, u16)>,
     /// When each body's last bolt burn was laid (snapshot ms).
     last_burn: BTreeMap<SimId, u64>,
+    /// Bodies already dismembered this scene: skip laying new post-kill saber
+    /// marks during the 400 ms `COMP_MS` window.
+    pub(crate) severed_bodies: BTreeSet<SimId>,
     generation: u32,
     count: u32,
     /// How many bolt burns were laid.
@@ -302,8 +305,8 @@ impl Looks {
     }
 
     /// The mark's stages: its burn, alpha-blended, then its glow, added
-    /// (`Glowing`).
-    fn stages(
+    /// (`Glowing`). Reused by `severing` for the exterior scorch collar.
+    pub(crate) fn stages(
         &mut self,
         materials: &mut Assets<GlowMaterial>,
     ) -> Vec<(Handle<GlowMaterial>, bool)> {
@@ -443,6 +446,7 @@ fn mark(
         state.hits.clear();
         state.bolts_seen.clear();
         state.last_burn.clear();
+        state.severed_bodies.clear();
     }
     let now = view_ms(&presented.0) as f32;
     looks.pulse(now / 1000.0, &mut materials);
@@ -505,6 +509,9 @@ fn mark(
     // however many blades, marks and burns meet it.
     let mut posed: BTreeMap<SimId, Vec<Posed>> = BTreeMap::new();
     for &(by, victim, _) in &state.hits {
+        if state.severed_bodies.contains(&victim) {
+            continue;
+        }
         let blades = (wielders.0.iter())
             .filter(|(who, ..)| *who == by)
             .filter_map(|&(_, _, index)| *drawn.0.get(index)?)

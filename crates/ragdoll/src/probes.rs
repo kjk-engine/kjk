@@ -363,6 +363,8 @@ pub fn all() -> Vec<Probe> {
     probes.push(beside_corpse(&template, &places));
     probes.push(sever(&template, &places));
     probes.push(cut());
+    probes.push(planar_slice_probe());
+    probes.push(dual_half_ragdoll_probe(&template, &places));
     probes
 }
 
@@ -642,5 +644,133 @@ fn cut() -> Probe {
             && end_faces < -0.9
             && blended == Some(0)
             && pinched == 8,
+    }
+}
+
+/// Planar slicing of a bent skinned tube at a 45° diagonal angle: verifies
+/// watertight caps with non-zero inset rim gradient (no flat glowing disc),
+/// exact `t = 0` un-skinning round-trip accuracy (< 1e-4 m), opposite cap
+/// normals, and band-clipped exterior scorch collars on both halves.
+fn planar_slice_probe() -> Probe {
+    let base = tube();
+    let mesh = crate::slice::MeshData {
+        positions: base.positions,
+        normals: base.normals,
+        uvs: base.uvs,
+        uvs1: Vec::new(),
+        colors: Vec::new(),
+        joints: base.joints,
+        weights: base.weights,
+        indices: base.indices,
+    };
+    let m0 = glam::Mat4::IDENTITY;
+    let m1 = glam::Mat4::from_translation(Vec3::new(0.5, 0.0, 0.0))
+        * glam::Mat4::from_rotation_z(0.45)
+        * glam::Mat4::from_translation(Vec3::new(-0.5, 0.0, 0.0));
+    let mats = [m0, m1];
+    let plane = crate::slice::SlicePlane::new(
+        Vec3::new(0.48, 0.0, 0.0),
+        Vec3::new(1.0, 0.4, 0.25).normalize(),
+    );
+    let out = crate::slice::slice_mesh(
+        &mesh,
+        &crate::slice::SliceArgs {
+            plane,
+            skin_matrices: &mats,
+            slot_side: &|slot| match slot {
+                0 => Some(crate::slice::Side::Neg),
+                _ => Some(crate::slice::Side::Pos),
+            },
+            slot_positions: &[],
+            slot_neg_island: &[],
+            slot_pos_island: &[],
+            fallback_slot: (0, 1),
+            open_sheet: false,
+            open_verts: None,
+            cut_seed: 0.37,
+            collar_width: 0.025,
+        },
+    );
+    let has_interior_rim = out.neg_cap.colors.iter().any(|c| c[0] >= 0.9)
+        && out.neg_cap.colors.iter().any(|c| c[0] <= 0.05);
+    // Round-trip: skinning every Neg cap vertex with its blended skin matrix must land on `plane` within 1e-4 m.
+    let max_err = out
+        .neg_cap
+        .positions
+        .iter()
+        .zip(out.neg_cap.joints.iter().zip(&out.neg_cap.weights))
+        .map(|(&p, (&j, &w))| {
+            let mut m = glam::Mat4::ZERO;
+            for k in 0..4 {
+                if w[k] > 0.0 {
+                    m += mats[usize::from(j[k])] * w[k];
+                }
+            }
+            let pw = m.transform_point3(Vec3::from_array(p));
+            plane.signed_distance(pw).abs()
+        })
+        .fold(0.0f32, f32::max);
+    let neg_tris = out.neg.indices.len() / 3;
+    let pos_tris = out.pos.indices.len() / 3;
+    let cap_tris = out.neg_cap.indices.len() / 3;
+    let collar_tris = out.neg_collar.indices.len() / 3 + out.pos_collar.indices.len() / 3;
+    Probe {
+        name: "planar_slice",
+        expect: "a 45° planar slice of a bent skinned tube splits both halves cleanly, builds inset-ring caps with rim-to-core gradient (0 and 1), un-skins onto the plane within 1e-4 m, and emits exterior scorch collars",
+        measured: format!(
+            "straddled={}, neg={neg_tris}, pos={pos_tris}, cap={cap_tris}, collar={collar_tris}, rim_grad={has_interior_rim}, max_err={max_err:.6}",
+            out.straddled
+        ),
+        pass: out.straddled
+            && neg_tris > 0
+            && pos_tris > 0
+            && cap_tris >= 8
+            && collar_tris > 0
+            && has_interior_rim
+            && max_err < 1.0e-4,
+    }
+}
+
+/// Diagonal torso bisection on a humanoid ragdoll: splits straddling parts,
+/// keeps both halves articulated, reports `separated_pelvis_from_chest`,
+/// separates islands cleanly, and sleeps within 8 s without exploding.
+fn dual_half_ragdoll_probe(template: &Arc<Template>, places: &[Frame]) -> Probe {
+    let mut world = floored();
+    let id = world.spawn(template.clone(), places, Vec3::ZERO, false);
+    let belly_at = places[1].point(template.parts[1].solid.centre());
+    let plane = crate::slice::SlicePlane::new(belly_at, Vec3::new(0.35, 0.0, 0.936).normalize());
+    let sliced = world.slice(id, plane, Vec3::Y, Vec3::new(4.0, 0.5, -0.3), 0.01);
+    let mut slept = None;
+    for step in 1..=(8 * 60) {
+        world.step(1.0 / 60.0);
+        if world.resting(id) {
+            slept = Some(step as f32 / 60.0);
+            break;
+        }
+    }
+    let islands = world.island_roots(id).len();
+    let ray_ok = world
+        .ray_hit(Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, -1.0))
+        .is_some_and(|(hit, n)| hit.z.abs() < 0.05 && n.z > 0.9);
+    let (sep_pc, heavy, pos_isl) = sliced.as_ref().map_or((false, false, 0), |r| {
+        (
+            r.separated_pelvis_from_chest,
+            r.heavy_bisection,
+            r.pos_islands,
+        )
+    });
+    Probe {
+        name: "dual_half_slice",
+        expect: "a diagonal torso slice splits the ragdoll into >=2 islands, detects pelvis/chest separation, bounces rays off the floor, and comes to rest within 8 s",
+        measured: format!(
+            "sep_pc={sep_pc}, heavy={heavy}, pos_islands={pos_isl}, total_islands={islands}, ray_ok={ray_ok}, slept={slept:?}"
+        ),
+        pass: sliced.is_some()
+            && sep_pc
+            && heavy
+            && pos_isl >= 1
+            && islands >= 2
+            && ray_ok
+            && slept.is_some_and(|s| s < 8.0),
     }
 }

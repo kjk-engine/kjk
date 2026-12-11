@@ -168,7 +168,7 @@ fn ragdoll_physics() {
             probe.measured
         );
     }
-    assert_eq!(probes.len(), 11);
+    assert_eq!(probes.len(), 13);
     assert!(
         probes.iter().all(|probe| probe.pass),
         "ragdoll probes failed"

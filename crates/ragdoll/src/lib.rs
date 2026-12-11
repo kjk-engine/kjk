@@ -21,13 +21,15 @@ pub mod cut;
 pub mod humanoid;
 #[cfg(feature = "probes")]
 pub mod probes;
+pub mod slice;
 mod world;
 
 pub use body::{
     Group, Joint, JointKind, JointPlan, Material, Node, Part, PartPlan, Plan, Rider, Shape,
     Skeleton, Solid, Template, Vertex, Way, closest_on_segment,
 };
-pub use world::{Id, Muscles, World};
+pub use slice::{CapMesh, CollarMesh, MeshData, Side, SliceArgs, SliceOutput, SlicePlane};
+pub use world::{Id, Muscles, PartSplit, SliceResult, World};
 
 use glam::{Quat, Vec3};
 

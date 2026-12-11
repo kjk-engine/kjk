@@ -292,6 +292,7 @@ dependencies = [
  "edit",
  "fmt_odyssey",
  "game",
+ "glam 0.33.11",
  "launcher",
  "loose",
  "loose_wear",

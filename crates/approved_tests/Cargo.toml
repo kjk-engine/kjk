@@ -22,6 +22,7 @@ collision = { workspace = true, features = ["probes"] }
 commands = { workspace = true, features = ["probes"] }
 collision_odyssey = { workspace = true, features = ["probes"] }
 fmt_odyssey.workspace = true
+glam.workspace = true
 loose = { workspace = true, features = ["probes"] }
 loose_wear.workspace = true
 mod_abi.workspace = true
