@@ -1,0 +1,584 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "tat_m17aa",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_tat17_03shari_01",
+                            "preset":  "injured_or_exhausted",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "Sharina Fizark begs for help with nothing left and her children hungry, so an exhausted, weary idle fits her desperation."
+                        },
+                        {
+                            "npc_id":  "c01_tat17_11iziz_01",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c02_tat17_11guard_01",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.85,
+                            "rationale":  "Gate Guard Billan checks Czerka authorization at the town gate and lets no one leave without papers, so a tense guard watch fits his checkpoint."
+                        },
+                        {
+                            "npc_id":  "c03_tat17_12rodia_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c30_tat17_news_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Duros miner and the Anchorhead tradesman stand 1.3 m apart facing each other comparing the mining shifts and the kolto prices, so a casual pair conversation fits."
+                        },
+                        {
+                            "npc_id":  "c04_tat17_12trade_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c26_tat17_news_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Czerka Trade Officer brushes off the tradesman who stands 1.1 m away facing him, calling him ship-rat rabble, so a tense pair conversation fits."
+                        },
+                        {
+                            "npc_id":  "c05_tat17_05mecha_01",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c06_tat17_12trade_01",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Czerka Trade Officer has business to attend to and shooes away every citizen, so a focused merchant attend fits his desk work."
+                        },
+                        {
+                            "npc_id":  "c07_tat17_12rodia_03",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "The Duros miner stands beside a fellow citizen between shifts with no work available, so a casual idle fits his downtime."
+                        },
+                        {
+                            "npc_id":  "c08_tat17_12rodia_04",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "The Duros miner stands alone with hardly any shifts left this week, so a subdued idle fits his weary stand-down."
+                        },
+                        {
+                            "npc_id":  "c09_tat17_12trade_02",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c35_tat17_12comm_01",
+                                                "c38_tat17_12rodia_04"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Czerka Trade Officer, the citizen, and the Duros miner stand in a facing huddle 1.5-1.7 m apart, all grumbling about Czerka and the Sand People, so a tense trio huddle fits."
+                        },
+                        {
+                            "npc_id":  "c10_tat17_12trade_03",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c28_tat17_news_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Czerka Trade Officer deals with the tradesman who stands 2.0 m away facing him about the trade floor business, so a casual pair conversation fits."
+                        },
+                        {
+                            "npc_id":  "c11_tat17_ronto2",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c12_tat17_astro_02",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c13_tat17_astro_03",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c14_tat17_12comm_07",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "The citizen stands quietly near the Dark Jedi patrol muttering about the mines and Czerka, so a subdued idle fits his worn-out mood."
+                        },
+                        {
+                            "npc_id":  "c15_tat17_ronto",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c16_tat17_darkjedi01",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c17_tat17_darkjedi02",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c18_tat17_darkjedi03",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c19_tat17_xxjawa_01",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c20_tat17_xxjawa_01",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c21_tat17_xxjawa_01",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c22_tat17_xxjawa_01",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c23_tat17_xxjawa_01",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c24_tat17_xxjawa_01",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c25_tat17_news_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c37_tat17_12rodia_03"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The tradesman and the Duros miner stand 1.4 m apart facing each other trading news about the exports, so a casual pair conversation fits."
+                        },
+                        {
+                            "npc_id":  "c26_tat17_news_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c04_tat17_12trade_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The tradesman keeps talking to the irritable Czerka Trade Officer 1.1 m away despite being brushed off, so he holds the same tense pair conversation."
+                        },
+                        {
+                            "npc_id":  "c27_tat17_news_06",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The tradesman tends his spot on the busy trade floor among the droids and Jawas, so a casual merchant attend fits."
+                        },
+                        {
+                            "npc_id":  "c28_tat17_news_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c10_tat17_12trade_03"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The tradesman questions the Czerka Trade Officer face to face 2.0 m away about the kolto restrictions, so he holds the same casual pair conversation."
+                        },
+                        {
+                            "npc_id":  "c29_tat17_news_07",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Anchorhead tradesman works his corner of the trade floor spreading kolto news, so a casual merchant attend fits his post."
+                        },
+                        {
+                            "npc_id":  "c30_tat17_news_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c03_tat17_12rodia_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The tradesman shares kolto tank news with the Duros miner face to face 1.3 m away, so he holds the same casual pair conversation."
+                        },
+                        {
+                            "npc_id":  "c31_tat17_news_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c36_tat17_12rodia_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The tradesman and the Duros miner stand 1.2 m apart facing each other, both downbeat about the scarce mining shifts, so a subdued pair conversation fits."
+                        },
+                        {
+                            "npc_id":  "c32_tat17_12comm_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c39_tat17_12rodia_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The citizen whose moisture farm was wiped out talks downbeat with the weary Duros miner 0.9 m away facing him, so a subdued pair conversation fits."
+                        },
+                        {
+                            "npc_id":  "c33_tat17_12comm_01",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "The citizen stands with the miner 1.1 m away weighing whether to give up digging, so a subdued idle fits the gloom."
+                        },
+                        {
+                            "npc_id":  "c34_tat17_12comm_01",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "The citizen grumbles that the Sand People wiped out his farm and Czerka did nothing, so a tense idle fits his bitterness."
+                        },
+                        {
+                            "npc_id":  "c35_tat17_12comm_01",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c09_tat17_12trade_02",
+                                                "c38_tat17_12rodia_04"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The citizen joins the same huddle with the Trade Officer and the Duros miner, airing what Czerka has done to his farm, so the tense trio huddle fits."
+                        },
+                        {
+                            "npc_id":  "c36_tat17_12rodia_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c31_tat17_news_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Duros miner laments the shrinking mines face to face with the tradesman 1.2 m away, so he holds the same subdued pair conversation."
+                        },
+                        {
+                            "npc_id":  "c37_tat17_12rodia_03",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c25_tat17_news_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Duros miner chats with the tradesman about the colony\u0027s economy face to face 1.4 m away, so he holds the same casual pair conversation."
+                        },
+                        {
+                            "npc_id":  "c38_tat17_12rodia_04",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c09_tat17_12trade_02",
+                                                "c35_tat17_12comm_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Duros miner stands in the same facing huddle with the citizen and the Trade Officer, all complaining about the colony\u0027s luck, so the tense trio huddle fits."
+                        },
+                        {
+                            "npc_id":  "c39_tat17_12rodia_01",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c32_tat17_12comm_01"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Duros miner listens to the ruined farmer face to face 0.9 m away, both discouraged, so he holds the same subdued pair conversation."
+                        },
+                        {
+                            "npc_id":  "c40_tat17_astro_03",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        }
+                    ]
+}

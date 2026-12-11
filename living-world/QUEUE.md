@@ -35,13 +35,13 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `end_m01aa` | Endar Spire - Command Module | Queued for Batch 2 (5 eligible NPCs). |
 | `[ ]` | `k1` | `end_m01ab` | Endar Spire - Starboard Section | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `kas_m22aa` | Kashyyyk - Czerka Landing Port | Queued for Batch 2 (15 eligible NPCs). |
-| `[ ]` | `k1` | `kas_m22ab` | Kashyyyk - The Great Walkway | Queued for Batch 2 (5 eligible NPCs). |
+| `[x]` | `k1` | `kas_m22ab` | Kashyyyk - The Great Walkway | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active, 1 trio. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `kas_m23aa` | Kashyyyk - Village of Rwookrrorro | Choreographed (1 eligible). Validator OK, 0 warnings; 1 guard post, 14 script-locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `kas_m23ab` | Kashyyyk - Woorwill's Home | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `kas_m23ac` | Kashyyyk - Worrroznor's Home | Queued for Batch 2 (1 eligible NPCs). |
-| `[ ]` | `k1` | `kas_m23ad` | Kashyyyk - Hall of the Chieftain | Queued for Batch 2 (9 eligible NPCs). |
+| `[x]` | `k1` | `kas_m23ad` | Kashyyyk - Hall of the Chieftain | Choreographed (9 eligible). Validator OK, 0 warnings; 9 active, 0 locked. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `kas_m24aa` | Kashyyyk - Upper Shadowlands | Queued for Batch 2 (4 eligible NPCs). |
-| `[ ]` | `k1` | `kas_m25aa` | Kashyyyk - Lower Shadowlands | Queued for Batch 2 (5 eligible NPCs). |
+| `[x]` | `k1` | `kas_m25aa` | Kashyyyk - Lower Shadowlands | Choreographed (5 eligible). Validator OK, 0 warnings; 5 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `korr_m33aa` | Korriban - Dreshdae | Queued for Batch 2 (6 eligible NPCs). |
 | `[x]` | `k1` | `korr_m33ab` | Korriban - Sith Academy Entrance | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `korr_m35aa` | Korriban - Sith Academy | Queued for Batch 2 (3 eligible NPCs). |
@@ -53,7 +53,7 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `manm26aa` | Manaan - Ahto West | Queued for Batch 2 (4 eligible NPCs). |
 | `[ ]` | `k1` | `manm26ab` | Manaan - Ahto East | Queued for Batch 2 (4 eligible NPCs). |
 | `[x]` | `k1` | `manm26ac` | Manaan - West Central | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active. Text-only batch, screenshots skipped. |
-| `[ ]` | `k1` | `manm26ad` | Manaan - Docking Bay | Queued for Batch 2 (7 eligible NPCs). |
+| `[x]` | `k1` | `manm26ad` | Manaan - Docking Bay | Choreographed (7 eligible). Validator OK, 0 warnings; 7 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `manm26ae` | Manaan - East Central | Queued for Batch 2 (8 eligible NPCs). |
 | `[ ]` | `k1` | `manm26mg` | Manaan - Swoop Track | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `manm27aa` | Manaan - Sith Base | Queued for Batch 2 (9 eligible NPCs). |
@@ -93,7 +93,7 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[ ]` | `k1` | `tar_m10ab` | Taris - Black Vulkar Base | Queued for Batch 2 (3 eligible NPCs). |
 | `[ ]` | `k1` | `tar_m10ac` | Taris - Black Vulkar Base | Queued for Batch 2 (6 eligible NPCs). |
 | `[ ]` | `k1` | `tar_m11ab` | Taris - Hidden Bek Base | Queued for Batch 2 (1 eligible NPCs). |
-| `[ ]` | `k1` | `tat_m17aa` | Tatooine - Anchorhead | Queued for Batch 2 (25 eligible NPCs). |
+| `[x]` | `k1` | `tat_m17aa` | Tatooine - Anchorhead | Choreographed (25 eligible). Validator OK, 0 warnings; 25 active, 6 pairs, 1 trio. Text-only batch, screenshots skipped. |
 | `[ ]` | `k1` | `tat_m17ab` | Tatooine - Docking Bay | Queued for Batch 2 (4 eligible NPCs). |
 | `[ ]` | `k1` | `tat_m17ac` | Tatooine - Droid Shop | Queued for Batch 2 (2 eligible NPCs). |
 | `[ ]` | `k1` | `tat_m17ad` | Tatooine - Hunting Lodge | Queued for Batch 2 (4 eligible NPCs). |

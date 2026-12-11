@@ -1,0 +1,133 @@
+{
+    "schema_version":  1,
+    "game":  "k1",
+    "module":  "kas_m23ad",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_kas23_chuunda_01",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Chuundar holds the Hall of the Chieftain and reminds everyone what opposing him cost them, so a tense guard watch fits the new chieftain asserting authority."
+                        },
+                        {
+                            "npc_id":  "c01_kas23_gorwook_01",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.6,
+                            "rationale":  "Gorwooken stands quietly at court beside the Czerka guard, an advisor waiting on the chieftain, so a subdued idle fits his patient presence."
+                        },
+                        {
+                            "npc_id":  "c02_zaalbar",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Zaalbar stands armed beside Chuundar after delivering news of Freyyr\u0027s death, so a focused guard watch fits him holding the chieftain\u0027s hall."
+                        },
+                        {
+                            "npc_id":  "c03_kas23_czerkaloy",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Czerka guard stands armed among the Wookiees in the chieftain\u0027s hall, an occupier watching his surroundings, so a tense guard watch fits."
+                        },
+                        {
+                            "npc_id":  "c04_kas23_wookguard2",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Wookiee guard posts beside his fellow guard 1.6 m away in the hall, watching the room, so a tense guard watch fits."
+                        },
+                        {
+                            "npc_id":  "c05_kas23_wookguard2",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Wookiee guard stands his post beside storage bins 1.2 m from his fellow guard, keeping the hall orderly, so a focused guard watch fits."
+                        },
+                        {
+                            "npc_id":  "c06_kas23_wookguard",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Wookiee guard holds a relaxed post beside his fellow guard near the wicker bins, so a casual guard watch keeps the posted guards varied."
+                        },
+                        {
+                            "npc_id":  "c07_kas23_wookguard",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Wookiee guard stands his post 1.6 m from his fellow guard in the hall, so a casual guard watch fits his steady watch."
+                        },
+                        {
+                            "npc_id":  "c08_kas23_czerkaloy",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The second Czerka guard stands beside Gorwooken 2.7 m away in the hall, watching the court, so a casual guard watch fits."
+                        }
+                    ]
+}
