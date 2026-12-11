@@ -5,7 +5,7 @@
 //! fitted light. Enables crisp real-time lighting and shadows on unbaked areas
 //! (Dune Sea, custom mods) or baked areas under `KJK_RT_DIRECT=all`.
 //!
-//! Only registered and compiled when `RayStructures` is available (non-Metal HW RT GPUs).
+//! Only registered and compiled when `RayStructures` is available (HW RT GPUs).
 //! Controlled via `KJK_RT_DIRECT=off|auto|all` (or `KJK_RT=off`) and `KJK_RT_DIRECT_DEBUG=1`.
 
 use std::num::NonZero;

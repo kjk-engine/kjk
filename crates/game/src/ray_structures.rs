@@ -5,10 +5,9 @@
 //! also traces rays against them (`ray_debug`).
 //!
 //! The structures can be built on a card that offers ray queries
-//! (`WgpuFeatures::EXPERIMENTAL_RAY_QUERY`), except under Metal
-//! (`RayQueries::available`). The Odyssey material's layout
-//! and Bevy's buffers are then made for them when the plugins finish
-//! (`available`). They are built and traced only while Shadows is at Ultra
+//! (`WgpuFeatures::EXPERIMENTAL_RAY_QUERY`, `RayQueries::available`). The
+//! Odyssey material's layout and Bevy's buffers are then made for them when
+//! the plugins finish (`available`). They are built and traced only while Shadows is at Ultra
 //! and the anti-aliasing is TAA or DLSS (`RayQueries::traced`). Under MSAA,
 //! Ultra draws as High does. `KJK_RAYS=on` makes a run use Ultra whatever
 //! Shadows says. With `KJK_RAYS=off` the render device is made without ray
@@ -221,6 +220,11 @@ pub fn asked() -> Option<bool> {
 /// functions read it, as they cannot read a resource.
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 
+/// Whether the backend is Metal. It is set when the plugins finish. A
+/// merged structure's matrices are then written as Metal reads them
+/// (`matrix_bytes`).
+static METAL: AtomicBool = AtomicBool::new(false);
+
 /// Whether ray-traced acceleration structures are actively traced this frame
 /// (`RayQueries::traced`). Material specialization reads it alongside `available()`.
 static TRACED_IN_SHADERS: AtomicBool = AtomicBool::new(false);
@@ -252,15 +256,8 @@ pub fn set_traced_in_shaders(traced: bool) {
 pub struct RayQueries {
     /// The render device has `WgpuFeatures::EXPERIMENTAL_RAY_QUERY`.
     pub offered: bool,
-    /// The card offers ray queries, the backend is not Metal, and `KJK_RAYS`
-    /// is not `off`. The options then offer Shadows at Ultra.
-    ///
-    /// wgpu 29's Metal shaders cannot walk a ray query's candidate hits.
-    /// Naga writes `rayQueryProceed` as a flag that stays true and drops
-    /// `rayQueryConfirmIntersection`, so `ray_visibility`'s loop never ends
-    /// and the GPU abandons the whole frame, which then shows black. Every
-    /// shadow ray needs that loop to leave out the fragment's own body and
-    /// the lights that do not cast from a caster (`ray_blocks`).
+    /// The card offers ray queries and `KJK_RAYS` is not `off`. The options
+    /// then offer Shadows at Ultra.
     pub available: bool,
     /// The structures are built and traced this frame. They are available,
     /// Shadows is at Ultra or `KJK_RAYS=on` asks for it, and the
@@ -503,11 +500,12 @@ impl Plugin for RayStructuresPlugin {
             .is_some_and(|adapter| Backends::from(adapter.backend) == Backends::METAL);
         let queries = RayQueries {
             offered,
-            available: offered && !metal && asked() != Some(false),
+            available: offered && asked() != Some(false),
             traced: false,
             held: false,
         };
         AVAILABLE.store(queries.available, Ordering::Relaxed);
+        METAL.store(metal, Ordering::Relaxed);
         info!(
             offered = queries.offered,
             metal,
@@ -1019,6 +1017,24 @@ fn rows(placed: Mat4) -> [f32; 12] {
     out
 }
 
+/// The bytes of a geometry's matrix in a merged structure's transform
+/// buffer. wgpu takes three rows of four floats (`rows`), as Vulkan does.
+/// wgpu 30's Metal backend hands the buffer to Metal as it is, and Metal
+/// reads it as four columns of three floats. So under Metal the matrix is
+/// written as columns, or each geometry stands at a scrambled place and no
+/// ray meets it.
+fn matrix_bytes(rows: [f32; 12], metal: bool) -> [u8; MATRIX_BYTES as usize] {
+    let values = match metal {
+        false => rows,
+        true => std::array::from_fn(|at| rows[(at % 3) * 4 + at / 3]),
+    };
+    let mut bytes = [0; MATRIX_BYTES as usize];
+    for (at, value) in values.into_iter().enumerate() {
+        bytes[at * 4..at * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
 /// A placed vertex is already in the world.
 const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
@@ -1163,10 +1179,9 @@ fn merged_parts(
         .enumerate()
         .map(|(at, chunk)| {
             let mut bytes = Vec::with_capacity(chunk.len() * MATRIX_BYTES as usize);
+            let metal = METAL.load(Ordering::Relaxed);
             for input in chunk {
-                for value in input.placed {
-                    bytes.extend_from_slice(&value.to_le_bytes());
-                }
+                bytes.extend_from_slice(&matrix_bytes(input.placed, metal));
             }
             let transforms = device.create_buffer_with_data(&BufferInitDescriptor {
                 label: Some(label),
