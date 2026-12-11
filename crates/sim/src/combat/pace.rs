@@ -470,6 +470,18 @@ pub fn hit_lock_ms_with_rules(tier: Tier, book: &rules::RuleBook) -> u64 {
     book.ai.duelling.tiers.hit_lock_ms[tier as usize]
 }
 
+/// Extra guard delay (ms) added when a creature of `tier` just parried a swing
+/// on one side and faces a follow-up from a different side within
+/// `ai.duelling.tiers.switch_window_ms`.
+pub fn side_switch_ms(tier: Tier) -> u64 {
+    side_switch_ms_with_rules(tier, &rules::DEFAULTS)
+}
+
+/// [`side_switch_ms`] reading a live [`rules::RuleBook`].
+pub fn side_switch_ms_with_rules(tier: Tier, book: &rules::RuleBook) -> u64 {
+    book.ai.duelling.tiers.side_switch_ms[tier as usize]
+}
+
 /// Whether a creature's guard is down: it was hit `hit_ms` ago and its tier's
 /// lockout (`hit_lock_ms`) is not over, or the swing it faces began `swing`'s
 /// first number ago (ms) and its second, the delay (`guard_delay_ms`), has not

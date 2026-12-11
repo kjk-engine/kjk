@@ -100,6 +100,120 @@ pub fn in_arc_with_rules(
     math::dot(flat_way(origin, point), forward) > threshold
 }
 
+/// Whether a swinging blade from `attacker`, contacting a defender at `origin`
+/// facing `yaw` at `point` moving along `direction`, enters within the front
+/// block arc `threshold` (cosine of half-angle).
+///
+/// Preserves QUIRKS.md Q-0084: an attacker standing behind the defender
+/// (`dot <= sabers.defence.rear_floor`) is never blocked even if the blade tip
+/// pokes through the front. Otherwise the blade's 2D travel line is intersected
+/// with a torso cylinder of radius `sabers.defence.torso_radius` to find its
+/// entry angle, averaged with the direction to `attacker` so dead-front swings
+/// stay blockable while side swings angled around the flank wrap past a guard.
+pub fn blade_arc_check(
+    origin: Vec3,
+    yaw: f32,
+    threshold: f32,
+    attacker: Vec3,
+    point: Vec3,
+    direction: Vec3,
+    book: &rules::RuleBook,
+) -> bool {
+    let (forward, _, _) = math::angle_vectors([0.0, yaw, 0.0]);
+    let to_attacker = flat_way(origin, attacker);
+    let dot_att = math::dot(to_attacker, forward);
+    if dot_att <= book.sabers.defence.rear_floor {
+        return false;
+    }
+    let r = book.sabers.defence.torso_radius;
+    let flat_dir_len = math::flat_length(direction);
+    // Vertical and steep overhead swings (such as A_T2B) are judged by the
+    // attacker's direction rather than a 2D horizontal cylinder entry.
+    if flat_dir_len < 0.7 || r <= 0.0 {
+        return dot_att > threshold;
+    }
+    let dx = direction[0] / flat_dir_len;
+    let dy = direction[1] / flat_dir_len;
+    let mx = point[0] - origin[0];
+    let my = point[1] - origin[1];
+    let b = mx * dx + my * dy;
+    let c = mx * mx + my * my - r * r;
+    let t = if c > 0.0 && b >= 0.0 {
+        0.0
+    } else {
+        let disc = b * b - c;
+        if disc >= 0.0 { -b - disc.sqrt() } else { -b }
+    };
+    let ex = mx + t * dx;
+    let ey = my + t * dy;
+    let elen = (ex * ex + ey * ey).sqrt();
+    let dot_entry = if elen > 1e-6 {
+        (ex * forward[0] + ey * forward[1]) / elen
+    } else {
+        dot_att
+    };
+    0.65 * dot_att + 0.35 * dot_entry > threshold
+}
+
+/// Whether a blade swing from `attacker` hitting `origin` (facing `yaw`) at
+/// `point` along `direction` lies inside the arc covered at defence `level`.
+pub fn blade_in_arc(
+    origin: Vec3,
+    yaw: f32,
+    level: u8,
+    attacker: Vec3,
+    point: Vec3,
+    direction: Vec3,
+) -> bool {
+    blade_in_arc_with_rules(
+        origin,
+        yaw,
+        level,
+        attacker,
+        point,
+        direction,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`blade_in_arc`] reading a live [`rules::RuleBook`].
+pub fn blade_in_arc_with_rules(
+    origin: Vec3,
+    yaw: f32,
+    level: u8,
+    attacker: Vec3,
+    point: Vec3,
+    direction: Vec3,
+    book: &rules::RuleBook,
+) -> bool {
+    let Some(threshold) = arc_threshold(level, Against::Blade, book) else {
+        return false;
+    };
+    blade_arc_check(origin, yaw, threshold, attacker, point, direction, book)
+}
+
+/// Whether `guard` can block a swinging blade from `attacker` entering at
+/// `point` along `direction` at `now`.
+pub fn can_block_blade_with_rules(
+    guard: &Guard,
+    attacker: Vec3,
+    point: Vec3,
+    direction: Vec3,
+    now: u64,
+    book: &rules::RuleBook,
+) -> bool {
+    ready(guard, now)
+        && blade_in_arc_with_rules(
+            guard.ps.origin,
+            guard.ps.view[1],
+            guard.level,
+            attacker,
+            point,
+            direction,
+            book,
+        )
+}
+
 /// The unit way from `from` to `to` across the floor.
 fn flat_way(from: Vec3, to: Vec3) -> Vec3 {
     let mut way = math::sub(to, from);

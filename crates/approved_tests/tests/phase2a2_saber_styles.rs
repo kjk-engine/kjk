@@ -28,6 +28,7 @@ fn side(points: i32, guard: Guard, block_cost_permille: u32) -> Side {
         chance: 500,
         critical: false,
         heavy: false,
+        heavy_break: false,
         power: 1,
         attacking: false,
         faking: false,

@@ -65,6 +65,10 @@ pub struct Side {
     pub critical: bool,
     /// Swinging a heavy style (`duel::heavy`).
     pub heavy: bool,
+    /// Whether a heavy swing's guard-crush roll succeeded against a
+    /// non-perfect block (`heavy_break_chance_with_rules`). Rolled by the
+    /// world from its authority RNG so `resolve` stays pure.
+    pub heavy_break: bool,
     /// Its swing's power (`power::attack`).
     pub power: i32,
     pub attacking: bool,
@@ -312,6 +316,40 @@ pub fn blocked_cost_with_rules(
     }
 }
 
+/// The chance (percent, 0..=100) that a heavy-style swing breaks straight
+/// through an ordinary block (`Guard::Held`, `Guard::Active`, `Guard::Npc`).
+/// Scales linearly with the attacker's KOTOR hit chance above
+/// `duel.block.heavy_break_from` up to `duel.block.heavy_break_max` at
+/// `combat.margin.most`, plus `duel.block.heavy_break_tired` when the blocker's
+/// Stamina is at or below `duel.block.weary_parry`.
+pub fn heavy_break_chance(chance: i64, defender_points: i32) -> u32 {
+    heavy_break_chance_with_rules(chance, defender_points, &rules::DEFAULTS)
+}
+
+/// [`heavy_break_chance`] reading a live [`rules::RuleBook`].
+pub fn heavy_break_chance_with_rules(
+    chance: i64,
+    defender_points: i32,
+    book: &rules::RuleBook,
+) -> u32 {
+    let b = &book.duel.block;
+    let floor = b.heavy_break_from;
+    let ceil = book.combat.margin.most;
+    let base = if chance <= floor || ceil <= floor {
+        0
+    } else {
+        let num = (chance.min(ceil) - floor) as u64 * u64::from(b.heavy_break_max);
+        let den = (ceil - floor) as u64;
+        (num / den) as u32
+    };
+    let weary = if defender_points <= b.weary_parry {
+        b.heavy_break_tired
+    } else {
+        0
+    };
+    base.saturating_add(weary).min(100)
+}
+
 /// What an attacker whose swing was blocked (not perfectly) plays, by the
 /// `points` it has left once the swing and the block are paid for
 /// (`block::BOUNCE_BANDS`): a heavy stagger when it is nearly spent, the
@@ -375,6 +413,11 @@ impl Deal<'_> {
     /// next swing does not do the same again.
     fn blocker_pays(&mut self, base: i32) -> Guarded {
         let cost = blocked_cost_with_rules(base, self.a.chance, self.a.critical, self.book);
+        let cost = if self.a.heavy {
+            scaled_block_cost(cost, self.book.duel.block.heavy_times)
+        } else {
+            cost
+        };
         let cost = scaled_block_cost(cost, self.d.block_cost_permille);
         if self.d.points - cost < 0 {
             self.x.took[1] = match (self.a.critical, self.a.heavy) {
@@ -464,14 +507,14 @@ impl Deal<'_> {
             Guard::Npc => {
                 let [weary_to, plain_to] = b.creature_bands;
                 let band = match d.points {
-                    points if self.a.heavy || points <= weary_to => 0,
+                    points if points <= weary_to => 0,
                     points if points <= plain_to => 1,
                     _ => 2,
                 };
-                if band == 0 {
+                if self.a.heavy || band == 0 {
                     self.x.took[1] = Took::WearyParry;
                 }
-                self.x.good = band == 2 && d.npc;
+                self.x.good = !self.a.heavy && band == 2 && d.npc;
                 b.creature_parry[band]
             }
             Guard::Perfect | Guard::None => unreachable!("a blocker blocks"),
@@ -493,13 +536,22 @@ impl Deal<'_> {
     /// points it has left pick what it plays (`bounce`).
     fn blocked(&mut self) {
         let b = &self.book.duel.block;
-        self.x.stopped = true;
-        let guarded = self.blocker();
         if self.d.guard == Guard::Perfect {
+            self.x.stopped = true;
+            self.blocker();
             self.perfect();
             self.x.took[0] = perfectly_blocked(self.a.points, self.book);
             return;
         }
+        if self.a.heavy && self.a.heavy_break {
+            self.x.stopped = false;
+            self.x.took[0] = Took::Nothing;
+            self.x.took[1] = Took::Stagger;
+            self.x.points[1] -= b.heavy_break_cost;
+            return;
+        }
+        self.x.stopped = true;
+        let guarded = self.blocker();
         self.x.points[0] -= b.blocked;
         if matches!(guarded, Guarded::TooTired | Guarded::Emptied) {
             return;

@@ -397,9 +397,11 @@ impl Clash {
         };
         if !d.attacking {
             parry(d, self.point);
-            let overwhelms =
-                a.anim_power + a.offence > power::style_level_with_rules(d.style, book) + d.defence;
-            if self.met && overwhelms {
+            let margin = (a.anim_power + a.offence)
+                - (power::style_level_with_rules(d.style, book) + d.defence);
+            let strong_crush = matches!(a.style, Style::Strong | Style::Desann)
+                && margin >= book.sabers.clash.state_crush_margin;
+            if (self.met && margin > 0) || strong_crush {
                 crush = true;
             } else {
                 retry = true;

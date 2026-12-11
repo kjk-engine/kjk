@@ -2797,3 +2797,90 @@ pub fn probes() -> Checks {
     )
     .collect()
 }
+
+/// In-world probes for the saber combat overhaul (2026-12):
+/// - NPC attacked from behind never gets a lucky back-parry (`duel.block.fallback = 0`).
+/// - A fresh attacking NPC never auto-parries body hits mid-swing (`Man::guards`).
+/// - JA physical blade-on-blade intersections clash deterministically even at 95% hit chance.
+pub fn overhaul_probes() -> Checks {
+    let backstab = || -> Result<String, String> {
+        let text = "scenario probe\nrules advanced\nseed 7\n\
+                    fighter 0 medium x=-45 yaw=0 defence=2 tiers=2 fp=100 hp=40000\n\
+                    creature medium x=0 yaw=0 defence=2 tiers=2 hp=40000\n\
+                    begin\ntick 1 b0=attack\ntick 60\n\
+                    duel c0 tier=boss rest=9000\n\
+                    tick 240 b0=attack c0=0\n";
+        let (ticks, met) = played(text)?;
+        let back_parries = met
+            .iter()
+            .filter(|e| e.guard == Guard::Npc && e.stopped)
+            .count();
+        check(
+            !ticks.is_empty() && back_parries == 0,
+            format!("back-parries={back_parries} over {} ticks", ticks.len()),
+        )
+    };
+    let mid_swing = || -> Result<String, String> {
+        let text = "scenario probe\nrules advanced\nseed 7\n\
+                    fighter 0 medium x=0 defence=2 tiers=2 fp=100 hp=40000\n\
+                    creature medium x=45 yaw=180 defence=2 tiers=2 hp=40000\n\
+                    begin\ntick 1 b0=attack\ntick 60\nduel c0 points=90\n\
+                    tick 200 b0=attack\n";
+        tap::listen();
+        let res = play(text);
+        let tapped = tap::take();
+        tap::stop();
+        let ticks = res?;
+        let fresh_mid_swing_body_parry = tapped.iter().any(|e| {
+            if let Tapped::Exchange {
+                tick,
+                guard: Guard::Npc,
+                stopped: true,
+                met: false,
+                ..
+            } = *e
+            {
+                ticks
+                    .iter()
+                    .find(|fr| fr.tick == tick)
+                    .and_then(creature)
+                    .is_some_and(|f| f.saber.current_move.attack())
+            } else {
+                false
+            }
+        });
+        check(
+            !fresh_mid_swing_body_parry,
+            format!(
+                "fresh mid-swing body parry={fresh_mid_swing_body_parry} across {} tapped events",
+                tapped.len()
+            ),
+        )
+    };
+    let ja_clash = || -> Result<String, String> {
+        let text = "scenario probe\nrules ja\nseed 7\n\
+                    fighter 0 medium x=0 defence=2 tiers=2 fp=100 hp=40000\n\
+                    fighter 1 medium x=45 yaw=180 defence=2 tiers=2 fp=100 hp=40000\n\
+                    sheet 0 level=20\nsheet 1 level=1\n\
+                    begin\ntick 1 b0=attack b1=attack\ntick 60\n\
+                    tick 20 b0=attack\ntick 600 b0=attack b1=attack\n";
+        tap::listen();
+        let res = play(text);
+        let tapped = tap::take();
+        tap::stop();
+        let ticks = res?;
+        let clashes = tapped
+            .iter()
+            .filter(|e| matches!(e, Tapped::Clash { .. }))
+            .count();
+        check(
+            !ticks.is_empty() && clashes > 0,
+            format!("JA blade-on-blade clashes at 95% hit chance: {clashes}"),
+        )
+    };
+    vec![
+        ("no_npc_lucky_back_parry", backstab()),
+        ("fresh_npc_drops_body_guard_mid_swing", mid_swing()),
+        ("ja_blade_clash_deterministic", ja_clash()),
+    ]
+}
