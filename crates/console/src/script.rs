@@ -19,6 +19,23 @@ pub enum Command {
     /// giving their size (`1280x720`), then each frame's ms since the first:
     /// what a video of them is timed by.
     Film(String, Duration),
+    /// A film on its own clock (`film 80s NAME 30fps`): the game's time
+    /// moves exactly one frame's share of a second for each frame it
+    /// renders, and every frame is recorded, however long each takes to
+    /// draw. Its frames are `frames` in all, `fps` a second, and the film
+    /// clock (`Timeline`) is 0 at its first.
+    FilmFrames {
+        name: String,
+        frames: u32,
+        fps: u32,
+    },
+    /// Moves the camera along a path on the film clock (`path FILE`), or
+    /// lets it go (`path off`).
+    Path(Option<crate::path::CameraPath>),
+    /// Sets the rain's intensity on the film clock, going from one value to
+    /// another over a time (`rain 0 1 30 8`: from 0 to 1 over 30 s, 8 s in),
+    /// or hands the rain back to the weather (`rain off`).
+    Rain(Option<crate::path::RainRamp>),
     /// Writes the runtime's state to `<name>.json` in the run folder.
     Dump(String),
     /// Puts the camera at a point (game space, metres) looking along a yaw
@@ -102,6 +119,8 @@ const CLIP_USAGE: &str = "clip takes a name, seconds of game time and fps";
 /// captures while the game runs.
 const CLIP_FPS: u32 = 12;
 
+const RAIN_USAGE: &str =
+    "rain takes from, to, seconds and a start in seconds (rain 0 1 30 8), or off";
 const CAMERA_USAGE: &str = "camera takes five or six numbers: x y z yaw pitch [fov]";
 const SIZE_USAGE: &str =
     "size takes a width and a height in pixels, each from 1 to 8192, or 0 0 for a minimized window";
@@ -131,6 +150,24 @@ impl fmt::Display for Command {
             Command::Film(name, duration) => {
                 write!(f, "film {}ms {name}", duration.as_millis())
             }
+            Command::FilmFrames { name, frames, fps } => {
+                write!(f, "film {frames} frames at {fps} fps {name}")
+            }
+            Command::Path(Some(path)) => {
+                write!(
+                    f,
+                    "path of {} keys over {} s",
+                    path.keys().len(),
+                    path.length()
+                )
+            }
+            Command::Path(None) => f.write_str("path off"),
+            Command::Rain(Some(ramp)) => write!(
+                f,
+                "rain {} {} {} {}",
+                ramp.from, ramp.to, ramp.seconds, ramp.start
+            ),
+            Command::Rain(None) => f.write_str("rain off"),
             Command::Dump(name) => write!(f, "dump {name}"),
             Command::Camera(pose) => {
                 write!(
@@ -256,6 +293,22 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
                 file_stem(name).ok_or_else(|| error("names use letters, digits, '-' and '_'"))?,
                 of.to_ascii_lowercase(),
             ),
+            ("film", [amount, name, fps]) => {
+                let usage =
+                    "a film on its own clock is film DURATION NAME FPSfps, like film 80s pad 30fps";
+                let Some(WaitFor::Time(duration)) = wait_for(amount) else {
+                    return Err(error(usage));
+                };
+                let name = file_stem(name)
+                    .ok_or_else(|| error("names use letters, digits, '-' and '_'"))?;
+                let fps = fps
+                    .strip_suffix("fps")
+                    .and_then(|fps| fps.parse::<u32>().ok())
+                    .filter(|fps| (1..=120).contains(fps))
+                    .ok_or_else(|| error(usage))?;
+                let frames = (duration.as_secs_f64() * f64::from(fps)).round().max(1.0) as u32;
+                Command::FilmFrames { name, frames, fps }
+            }
             ("film", [amount, rest @ ..]) if rest.len() <= 1 => {
                 let Some(WaitFor::Time(duration)) = wait_for(amount) else {
                     return Err(error("film takes a duration like 3s, then a name"));
@@ -271,6 +324,37 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
                 Command::Film(name, duration)
             }
             ("film", _) => return Err(error("film takes a duration like 3s, then a name")),
+            ("path", ["off"]) => Command::Path(None),
+            ("path", [file]) => {
+                let text = std::fs::read_to_string(file)
+                    .map_err(|why| error(&format!("path: {file}: {why}")))?;
+                Command::Path(Some(
+                    crate::path::CameraPath::parse(&text)
+                        .map_err(|why| error(&format!("path: {file}: {why}")))?,
+                ))
+            }
+            ("path", _) => return Err(error("path takes a file of keys, or off")),
+            ("rain", ["off"]) => Command::Rain(None),
+            ("rain", [from, to, seconds, start @ ..]) if start.len() <= 1 => {
+                let number = |word: &str| {
+                    word.strip_suffix('s')
+                        .unwrap_or(word)
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|n| n.is_finite() && *n >= 0.0)
+                };
+                let ramp = (|| {
+                    Some(crate::path::RainRamp {
+                        from: number(from)?,
+                        to: number(to)?,
+                        seconds: number(seconds)?,
+                        start: start.first().map_or(Some(0.0), |start| number(start))?,
+                    })
+                })()
+                .ok_or_else(|| error(RAIN_USAGE))?;
+                Command::Rain(Some(ramp))
+            }
+            ("rain", _) => return Err(error(RAIN_USAGE)),
             ("dump", []) => {
                 dumps += 1;
                 Command::Dump(format!("dump-{dumps}"))
