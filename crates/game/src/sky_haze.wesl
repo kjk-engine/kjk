@@ -132,10 +132,10 @@ fn settle(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= sky.small.x || gid.y >= sky.small.y {
         return;
     }
-    let new = textureLoad(new_tex, gid.xy, 0);
+    let fresh = textureLoad(new_tex, gid.xy, 0);
     let old = textureLoad(old_tex, gid.xy, 0);
     let keep = f32(sky.small.w) / 1000.0;
-    textureStore(out_tex, gid.xy, mix(new, old, keep));
+    textureStore(out_tex, gid.xy, mix(fresh, old, keep));
 }
 }
 
