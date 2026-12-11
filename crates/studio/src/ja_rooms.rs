@@ -85,6 +85,8 @@ pub struct Rooms {
     reshow: bool,
     message: String,
     fonts_set: bool,
+    viewport: egui::Rect,
+    looking_in_view: bool,
 }
 
 /// A room's colour, from its name, so a room keeps its colour while others
@@ -222,6 +224,8 @@ impl Rooms {
             reshow: true,
             message,
             fonts_set: false,
+            viewport: egui::Rect::NOTHING,
+            looking_in_view: false,
         };
         let level = rooms.built();
         rooms.drawn = level.tally.rooms.clone();
@@ -688,6 +692,21 @@ impl Rooms {
     }
 }
 
+/// Registers the Jedi Academy rooms systems gated on [`Rooms`] being present.
+pub(crate) fn register_systems(app: &mut App) {
+    app.add_systems(
+        Update,
+        (commands, rebuild, repaint, reshow)
+            .chain()
+            .run_if(resource_exists::<Rooms>),
+    )
+    .add_systems(
+        EguiPrimaryContextPass,
+        window.run_if(resource_exists::<Rooms>),
+    )
+    .add_systems(Update, publish.run_if(resource_exists::<Rooms>));
+}
+
 /// Adds the rooms tool to the game's app.
 pub fn install(app: &mut App, rooms: Rooms) {
     app.insert_resource(rooms)
@@ -706,12 +725,8 @@ pub fn install(app: &mut App, rooms: Rooms) {
         })
         .add_plugins(EguiPlugin::default())
         .add_systems(Startup, crate::ui::egui_writes_gamma)
-        .add_systems(
-            Update,
-            (crate::ui::attach_egui, commands, rebuild, repaint, reshow).chain(),
-        )
-        .add_systems(EguiPrimaryContextPass, window)
-        .add_systems(Update, publish);
+        .add_systems(Update, crate::ui::attach_egui);
+    register_systems(app);
 }
 
 fn commands(mut rooms: ResMut<Rooms>, mut requests: ResMut<console::EditRequests>) {
@@ -861,6 +876,7 @@ fn window(
     mut rooms: ResMut<Rooms>,
     mut controls: ResMut<FlyControls>,
     cameras: Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+    buttons: Option<Res<ButtonInput<MouseButton>>>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
     let ctx = ctx.clone();
@@ -872,10 +888,26 @@ fn window(
             crate::ui::use_fonts(&ctx, fonts);
         }
     }
-    // Finding 76: pause FlyControls while typing or when pointer is over egui panels.
-    let right_down = ctx.input(|input| input.pointer.secondary_down());
-    controls.paused =
-        ctx.egui_wants_keyboard_input() || (!right_down && ctx.is_pointer_over_egui());
+    if controls.keys.is_none() {
+        controls.keys = Some(crate::keys::fly_keys(
+            &crate::keys::Keys::load(&mut |problem| bevy::log::warn!("{problem}")).map,
+        ));
+    }
+    let pointer_now = ctx.pointer_hover_pos();
+    let over_view_now =
+        crate::ui::pointer_over_3d_viewport(&ctx, rooms.viewport, pointer_now);
+    let right_down = buttons
+        .as_ref()
+        .is_some_and(|buttons| buttons.pressed(MouseButton::Right));
+    let right_just_pressed = buttons
+        .as_ref()
+        .is_some_and(|buttons| buttons.just_pressed(MouseButton::Right));
+    if right_just_pressed && over_view_now {
+        rooms.looking_in_view = true;
+    } else if !right_down {
+        rooms.looking_in_view = false;
+    }
+    controls.paused = ctx.egui_wants_keyboard_input() || !rooms.looking_in_view;
     rooms.refresh_shape();
     let mut root = egui::Ui::new(
         ctx.clone(),
@@ -894,6 +926,7 @@ fn window(
         root.available_rect_before_wrap(),
         egui::Sense::click_and_drag(),
     );
+    rooms.viewport = view.rect;
     let pointer = view.interact_pointer_pos().or(view.hover_pos());
     let ray = pointer.and_then(|at| crate::state::ray_at(&cameras, Vec2::new(at.x, at.y)));
     // What the pointer is over: a placed point, else a line of the shape.
@@ -1012,10 +1045,9 @@ fn window(
     }
     if let Some(shape) = &rooms.shape {
         for (&(a, b), &shallow) in shape.edges.iter().zip(&shape.shallow) {
-            let ends = (
-                on_screen(&cameras, shape.corners[a]),
-                on_screen(&cameras, shape.corners[b]),
-            );
+            let Some(seg) = segment_on_screen(&cameras, shape.corners[a], shape.corners[b]) else {
+                continue;
+            };
             let points = (shape.corner_points[a], shape.corner_points[b]);
             let under = !shallow
                 && over_line
@@ -1027,9 +1059,7 @@ fn window(
             } else {
                 egui::Stroke::new(if under { 3.0 } else { 1.5 }, yellow)
             };
-            if let (Some(a), Some(b)) = ends {
-                painter.line_segment([a, b], stroke);
-            }
+            painter.line_segment(seg, stroke);
         }
     }
     let held = rooms.dragging.map(|(index, _)| index);

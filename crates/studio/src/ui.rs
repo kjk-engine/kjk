@@ -367,6 +367,63 @@ impl Default for UiState {
     }
 }
 
+/// Registers all editor systems gated on [`EditorState`] being present.
+/// Called by both [`install`] and [`crate::picker::install`] so opening a
+/// project from the picker switches into the editor in-process.
+pub(crate) fn register_systems(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        state::redraw.run_if(resource_exists::<EditorState>),
+    )
+    .add_systems(
+        Update,
+        (
+            state::commands_from_console.after(ConsoleQueue),
+            pick_pending,
+            match_pending,
+            state::follow,
+            crate::listen::hold,
+            crate::assets::make_thumbnails,
+            state::publish,
+            take_shot,
+        )
+            .chain()
+            .run_if(resource_exists::<EditorState>),
+    )
+    .add_systems(
+        EguiPrimaryContextPass,
+        panels.run_if(resource_exists::<EditorState>),
+    )
+    .add_systems(
+        Update,
+        crate::file::close_requests.run_if(resource_exists::<EditorState>),
+    )
+    .add_systems(
+        Last,
+        crate::file::leave.run_if(resource_exists::<EditorState>),
+    );
+}
+
+/// Returns `true` when `pos` lies inside the 3D `viewport` and is not covered
+/// by any non-background egui layer (windows, popups, menus, or modals).
+///
+/// Under `egui 0.36.2` and `bevy_egui 0.43`, `Context::is_pointer_over_egui()`
+/// counts the full-screen background `root` UI unless `Context::run_ui` was
+/// called, so we inspect `layer_id_at` directly instead.
+pub(crate) fn pointer_over_3d_viewport(
+    ctx: &egui::Context,
+    viewport: egui::Rect,
+    pos: Option<egui::Pos2>,
+) -> bool {
+    let Some(pos) = pos else {
+        return false;
+    };
+    viewport.contains(pos)
+        && ctx
+            .layer_id_at(pos)
+            .is_none_or(|layer| layer.order == egui::Order::Background)
+}
+
 /// Adds the editor to the game's app: its state, egui, and the systems.
 pub fn install(app: &mut App, state: EditorState, headless: bool) {
     app.insert_resource(state)
@@ -386,25 +443,8 @@ pub fn install(app: &mut App, state: EditorState, headless: bool) {
         .add_plugins(EguiPlugin::default())
         .init_resource::<UiState>()
         .add_systems(Startup, egui_writes_gamma)
-        .add_systems(PreUpdate, state::redraw)
-        .add_systems(
-            Update,
-            (
-                attach_egui,
-                state::commands_from_console.after(ConsoleQueue),
-                pick_pending,
-                match_pending,
-                state::follow,
-                crate::listen::hold,
-                crate::assets::make_thumbnails,
-                state::publish,
-                take_shot,
-            )
-                .chain(),
-        )
-        .add_systems(EguiPrimaryContextPass, panels)
-        .add_systems(Update, crate::file::close_requests)
-        .add_systems(Last, crate::file::leave);
+        .add_systems(Update, attach_egui);
+    register_systems(app);
 }
 
 /// egui draws on the scene's camera. The scene's cameras keep stored,
@@ -788,7 +828,7 @@ fn panels(
         }
     }
     let pointer_now = ctx.pointer_hover_pos();
-    let over_view_now = pointer_now.is_some_and(|at| ui.viewport.contains(at));
+    let over_view_now = pointer_over_3d_viewport(&ctx, ui.viewport, pointer_now);
     let right_down = buttons
         .as_ref()
         .is_some_and(|buttons| buttons.pressed(MouseButton::Right));
@@ -796,13 +836,9 @@ fn panels(
         .as_ref()
         .is_some_and(|buttons| buttons.just_pressed(MouseButton::Right));
     let active_ws = crate::workspace::active(ui.workspace);
-    // Finding 52: only enter fly-look when right-click starts inside the 3D
-    // viewport and not over an egui panel; keep it active until released.
-    if right_just_pressed
-        && active_ws.uses_viewport()
-        && over_view_now
-        && !ctx.is_pointer_over_egui()
-    {
+    // Only enter fly-look when right-click starts inside the 3D viewport and
+    // not over a floating egui layer; keep it active until released.
+    if right_just_pressed && active_ws.uses_viewport() && over_view_now {
         ui.looking_in_view = true;
     } else if !right_down || !active_ws.uses_viewport() {
         ui.looking_in_view = false;

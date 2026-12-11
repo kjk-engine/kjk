@@ -3633,5 +3633,51 @@ fn studio_rig_cli_import_and_proving_ground_headless() {
         Some(1)
     );
 
+    // 3. Exercise no-arg picker startup opening a project in-process via
+    // `--cmds "edit open ..."` without panicking on missing Picker.
+    let picker_home = root.join("picker-home");
+    let picker_cmds =
+        "edit open k1 course picker-demo; wait 2; edit box 1 2 0.5 2 2 1; edit save; dump picker_opened; quit";
+    let picker_out = Command::new(&studio_bin)
+        .current_dir(&root)
+        .env("KJK_HOME", &picker_home)
+        .args(["--headless", "--cmds", picker_cmds])
+        .output()
+        .expect("run kjk-studio no-arg picker headless");
+    assert!(
+        picker_out.status.success(),
+        "kjk-studio no-arg picker run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&picker_out.stdout),
+        String::from_utf8_lossy(&picker_out.stderr),
+    );
+    let picker_mod = picker_home.join("studio").join("projects").join("picker-demo");
+    assert!(
+        picker_mod.join("mod.toml").is_file(),
+        "expected no-arg picker to create {}",
+        picker_mod.join("mod.toml").display()
+    );
+    let picker_dump_path = [
+        picker_home.join("logs"),
+        root.join("kjk-artifacts").join("runs"),
+    ]
+    .iter()
+    .filter_map(|dir| std::fs::read_dir(dir).ok())
+    .flatten()
+    .filter_map(Result::ok)
+    .map(|entry| entry.path().join("picker_opened.json"))
+    .find(|path| path.is_file())
+    .expect("expected picker_opened.json from no-arg picker run");
+    let picker_dump: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&picker_dump_path).expect("read picker_opened.json"),
+    )
+    .expect("parse picker_opened.json");
+    assert_eq!(
+        picker_dump["facts"]["editor"]["boxes"]
+            .as_array()
+            .map(Vec::len),
+        Some(1),
+        "expected editor systems to run and publish boxes after opening from picker"
+    );
+
     let _ = std::fs::remove_dir_all(root);
 }

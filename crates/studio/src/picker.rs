@@ -52,7 +52,6 @@ pub(crate) struct Picker {
     new_map_open: bool,
     new_map_error: Option<String>,
     message: Option<String>,
-    headless: bool,
     fonts_set: bool,
 }
 
@@ -262,9 +261,9 @@ pub fn install(app: &mut App, headless: bool) {
         new_map_open: false,
         new_map_error: None,
         message: None,
-        headless,
         fonts_set: false,
     })
+    .insert_resource(crate::file::Headless(headless))
     .insert_resource(kjk_game::rolloff::LightingMode::Enhanced)
     .insert_resource(FlyControls {
         keys_need_look: true,
@@ -277,9 +276,30 @@ pub fn install(app: &mut App, headless: bool) {
     })
     .add_plugins(EguiPlugin::default())
     .add_systems(Startup, crate::ui::egui_writes_gamma)
-    .add_systems(Update, (crate::ui::attach_egui, take_names, commands))
-    .add_systems(EguiPrimaryContextPass, window)
-    .add_systems(Update, publish);
+    .add_systems(Update, crate::ui::attach_egui)
+    .add_systems(
+        Update,
+        (take_names, commands, publish).run_if(resource_exists::<Picker>),
+    )
+    .add_systems(
+        EguiPrimaryContextPass,
+        window.run_if(resource_exists::<Picker>),
+    )
+    .add_systems(
+        Update,
+        close_without_editor.run_if(not(resource_exists::<crate::state::EditorState>)),
+    );
+    crate::ui::register_systems(app);
+    crate::ja_rooms::register_systems(app);
+}
+
+fn close_without_editor(
+    mut events: MessageReader<bevy::window::WindowCloseRequested>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if events.read().next().is_some() {
+        exit.write(AppExit::Success);
+    }
 }
 
 fn read_names(
@@ -361,8 +381,11 @@ fn validate_open(
     folder: Option<&Path>,
     base: Option<&str>,
 ) -> Result<PathBuf, String> {
-    // Finding 58: verify game is installed before leaving picker.
-    if !picker.games.iter().any(|(g, _)| *g == game) {
+    // Verify the game is installed before leaving the picker, except for the
+    // built-in proving-ground `course` module which needs no install.
+    let is_course =
+        module.eq_ignore_ascii_case("course") && base.is_none() && game != Game::JediAcademy;
+    if !is_course && !picker.games.iter().any(|(g, _)| *g == game) {
         return Err(format!(
             "{} is not installed on this computer.",
             game_label(game)
@@ -404,9 +427,9 @@ fn validate_open(
 
 fn open(
     picker: &mut Picker,
-    mut commands: Option<&mut Commands>,
-    mut content: Option<&mut kjk_game::scene::SceneContent>,
-    exit: &mut MessageWriter<AppExit>,
+    commands: &mut Commands,
+    content: &mut kjk_game::scene::SceneContent,
+    camera_request: &mut console::CameraRequest,
     (game, module, project): (Game, &str, &str),
     folder: Option<&Path>,
     base: Option<&str>,
@@ -418,18 +441,6 @@ fn open(
             return;
         }
     };
-    if picker.headless {
-        let base_note = base.map_or(String::new(), |b| format!(" --new-map={b}"));
-        let message = format!(
-            "would open {} {} in {}{base_note}",
-            game.key(),
-            module,
-            resolved_folder.display()
-        );
-        info!(target: "studio", "{message}");
-        picker.message = Some(message);
-        return;
-    }
     if game == Game::JediAcademy {
         let project_name = resolved_folder
             .file_name()
@@ -437,15 +448,17 @@ fn open(
             .unwrap_or(project);
         match crate::ja_rooms::Rooms::open(module, Some(project_name)) {
             Ok((rooms, scene)) => {
-                if let (Some(commands), Some(content)) =
-                    (commands.as_deref_mut(), content.as_deref_mut())
-                {
-                    *content.0 = scene;
-                    commands.insert_resource(rooms);
-                    picker.message = Some(format!("Opened Jedi Academy level {module}."));
-                } else {
-                    exit.write(AppExit::Success);
+                if let Some((position, direction)) = scene.entry {
+                    camera_request.0 = Some(console::CameraPose {
+                        position: [position[0], position[1], position[2] + 1.6],
+                        yaw: direction[1].atan2(direction[0]).to_degrees(),
+                        pitch: -5.0,
+                        fov: None,
+                    });
                 }
+                *content.0 = scene;
+                commands.insert_resource(rooms);
+                commands.remove_resource::<Picker>();
             }
             Err(why) => picker.message = Some(format!("Failed to open Jedi Academy level: {why}")),
         }
@@ -458,14 +471,18 @@ fn open(
     {
         Ok((state, scene)) => {
             record_recent(&resolved_folder);
-            if let (Some(commands), Some(content)) = (commands, content) {
-                *content.0 = scene;
-                commands.insert_resource(state);
-                commands.insert_resource(crate::ui::UiState::default());
-                commands.remove_resource::<Picker>();
-            } else {
-                exit.write(AppExit::Success);
+            if let Some((position, direction)) = scene.entry {
+                camera_request.0 = Some(console::CameraPose {
+                    position: [position[0], position[1], position[2] + 1.6],
+                    yaw: direction[1].atan2(direction[0]).to_degrees(),
+                    pitch: -5.0,
+                    fov: None,
+                });
             }
+            *content.0 = scene;
+            commands.insert_resource(state);
+            commands.insert_resource(crate::ui::UiState::default());
+            commands.remove_resource::<Picker>();
         }
         Err(why) => picker.message = Some(format!("Failed to open project: {why}")),
     }
@@ -474,6 +491,9 @@ fn open(
 fn commands(
     mut picker: ResMut<Picker>,
     mut requests: ResMut<console::EditRequests>,
+    mut commands: Commands,
+    mut content: ResMut<kjk_game::scene::SceneContent>,
+    mut camera_request: ResMut<console::CameraRequest>,
     mut exit: MessageWriter<AppExit>,
 ) {
     for words in std::mem::take(&mut requests.0) {
@@ -486,13 +506,18 @@ fn commands(
                 };
                 let project =
                     (rest.first()).map_or_else(|| project_for(module), |name| name.to_string());
+                let explicit_folder = Path::new(&project);
+                let folder = (explicit_folder.is_absolute()
+                    || project.contains(std::path::MAIN_SEPARATOR)
+                    || project.contains('/'))
+                .then_some(explicit_folder);
                 open(
                     &mut picker,
-                    None,
-                    None,
-                    &mut exit,
+                    &mut commands,
+                    &mut content,
+                    &mut camera_request,
                     (game, module, &project),
-                    None,
+                    folder,
                     None,
                 );
             }
@@ -503,9 +528,9 @@ fn commands(
                 };
                 open(
                     &mut picker,
-                    None,
-                    None,
-                    &mut exit,
+                    &mut commands,
+                    &mut content,
+                    &mut camera_request,
                     (game, name, name),
                     None,
                     Some(base),
@@ -542,6 +567,7 @@ fn window(
     mut picker: ResMut<Picker>,
     mut commands: Commands,
     mut content: ResMut<kjk_game::scene::SceneContent>,
+    mut camera_request: ResMut<console::CameraRequest>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else { return };
@@ -742,9 +768,9 @@ fn window(
     if let Some((game, base, name)) = making {
         open(
             picker,
-            Some(&mut commands),
-            Some(&mut content),
-            &mut exit,
+            &mut commands,
+            &mut content,
+            &mut camera_request,
             (game, &name, &name),
             None,
             Some(&base),
@@ -753,9 +779,9 @@ fn window(
     if let Some((game, module, project, folder)) = opening {
         open(
             picker,
-            Some(&mut commands),
-            Some(&mut content),
-            &mut exit,
+            &mut commands,
+            &mut content,
+            &mut camera_request,
             (game, &module, &project),
             folder.as_deref(),
             None,

@@ -179,7 +179,7 @@ fn main() -> ExitCode {
                 games: Box::new(|| serde_json::Value::Null),
                 scene: runtime::Scene::Loaded(Box::default()),
                 plugins: Some(Box::new(move |app| picker::install(app, headless))),
-                asks_before_closing: false,
+                asks_before_closing: true,
                 sound: false,
                 tool_window: Some(NAME),
                 profile: None,
