@@ -1273,6 +1273,11 @@ fn particle_limits() {
 /// script's clip. Needs `--features rig`
 /// (kjk's library, Bevy); skips without a TSL install.
 /// (proposed 2026-10-07)
+/// A placeable whose look changes in play starts the new look's loop at its
+/// first key, once the clip on the way there has played; one whose look was
+/// set when the scene was built keeps the animations' clock
+/// (`placeable_loop_starts_with_its_look`, issue 1167, proposed 2026-12-11,
+/// awaiting approval; no install).
 #[test]
 fn script_room_clips() {
     #[cfg(not(feature = "rig"))]
