@@ -27,6 +27,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("ADS follows the zoom", ads_follows_zoom()),
         ("aim the same in every camera", aim_same_in_every_camera()),
         ("stick turn while aiming", stick_turn_while_aiming()),
+        ("triggers turn on screens", triggers_turn_on_screens()),
         ("parked axis", parked_axis()),
         ("stick step", stick_step()),
         ("keys over stick", keys_over_stick()),
@@ -383,6 +384,21 @@ impl PadWorld {
         self.0.update();
     }
 
+    /// Pulls `button` of `pad` (a trigger) to `value`, from 0 to 1, for a
+    /// frame.
+    fn pull(&mut self, pad: Entity, button: GamepadButton, value: f32) {
+        use bevy::input::gamepad::{RawGamepadButtonChangedEvent, RawGamepadEvent};
+        self.0.world_mut().write_message(RawGamepadEvent::Button(
+            RawGamepadButtonChangedEvent::new(pad, button, value),
+        ));
+        self.0.update();
+    }
+
+    /// The turn the screens were sent on the last frame.
+    fn screen_turn(&self) -> f32 {
+        self.0.world().resource::<ScreenKeys>().2
+    }
+
     /// Moves `axis` of `pad` to `value` for a frame.
     fn axis(&mut self, pad: Entity, axis: GamepadAxis, value: f32) {
         use bevy::input::gamepad::{RawGamepadAxisChangedEvent, RawGamepadEvent};
@@ -431,6 +447,7 @@ impl PadWorld {
             );
             seen.0.extend(input.keys);
             seen.1.extend(input.raw);
+            seen.2 = input.turn;
         }
         let mut world = PadWorld::new();
         world
@@ -461,9 +478,10 @@ impl PadWorld {
     }
 }
 
-/// The moves and raw input names the screens were sent (`PadWorld::screens`).
+/// The moves and raw input names the screens were sent, and the turn they
+/// were last sent (`PadWorld::screens`).
 #[derive(Resource, Default)]
-struct ScreenKeys(Vec<ui::input::Key>, Vec<String>);
+struct ScreenKeys(Vec<ui::input::Key>, Vec<String>, f32);
 
 /// How long each frame of `PadWorld::screens` lasts (seconds).
 const SCREEN_FRAME: f32 = 1.0 / 60.0;
@@ -1373,6 +1391,47 @@ fn emulated_controller_camera_triggers_start() -> Result<String, String> {
             "turn_x={turn_x:?}, turn_y={turn_y:?}, rt_attack={}, rt_turn={:?}, other_axis_turn={other_axis_turn:?}, start_in_play={start_in_play}, start_on_screen={start_on_screen}",
             rt_actions.held(Action::Attack),
             rt_actions.turn
+        ),
+    )
+}
+
+/// On a screen, the triggers turn as the right stick does (the character
+/// page's figure): the right trigger as a push to the right, the left as a
+/// push to the left, as far as each is pulled. A light pull inside the dead
+/// zone, or both pulled alike, turns nothing, and the stick pushed further
+/// than the triggers are pulled wins.
+fn triggers_turn_on_screens() -> Result<String, String> {
+    use GamepadButton::{LeftTrigger2, RightTrigger2};
+    let (mut world, pad) = PadWorld::screens();
+    let mut turned = Vec::new();
+    let mut turn = |world: &mut PadWorld, button: GamepadButton, value: f32| {
+        world.pull(pad, button, value);
+        turned.push(world.screen_turn());
+    };
+    turn(&mut world, RightTrigger2, 1.0);
+    turn(&mut world, RightTrigger2, 0.5);
+    turn(&mut world, RightTrigger2, 0.1);
+    turn(&mut world, RightTrigger2, 0.0);
+    turn(&mut world, LeftTrigger2, 1.0);
+    turn(&mut world, RightTrigger2, 1.0);
+    turn(&mut world, RightTrigger2, 0.0);
+    // The stick swept from rest, so that it counts (`Settle`), then pushed
+    // to the left further than the left trigger is pulled (0.5).
+    world.pull(pad, LeftTrigger2, 0.5);
+    world.axis(pad, GamepadAxis::RightStickX, 0.1);
+    world.axis(pad, GamepadAxis::RightStickX, -0.9);
+    let stick = world.screen_turn();
+    let near = |found: f32, wanted: f32| (found - wanted).abs() < 1e-3;
+    let wanted = [1.0, 0.5, 0.0, 0.0, -1.0, 0.0, -1.0];
+    let ok = turned
+        .iter()
+        .zip(wanted)
+        .all(|(found, wanted)| near(*found, wanted))
+        && stick < -0.8;
+    check(
+        ok,
+        format!(
+            "trigger turns {turned:?} (wanted {wanted:?}), stick over the left trigger {stick}"
         ),
     )
 }

@@ -163,6 +163,8 @@ struct Catalogue {
     /// What `ui` commands of the console left for the next frame's input.
     scripted: Vec<Vec<String>>,
     scripted_hold: Option<[f32; 2]>,
+    /// The right stick's sideways push a script holds (`ui turn X`).
+    scripted_turn: f32,
     sticks: Held,
     last_pointer: Option<Vec2>,
     rows: Rows,
@@ -216,6 +218,7 @@ impl Catalogue {
             chrome: Chrome::default(),
             scripted: Vec::new(),
             scripted_hold: None,
+            scripted_turn: 0.0,
             sticks: Held::default(),
             last_pointer: None,
             rows: Rows::default(),
@@ -643,7 +646,7 @@ fn step(
     console_input(
         &std::mem::take(&mut cat.scripted),
         &mut input,
-        &mut cat.scripted_hold,
+        (&mut cat.scripted_hold, &mut cat.scripted_turn),
     );
 
     // A pad names each button pressed on its own (`Pad:North`), so a chord
