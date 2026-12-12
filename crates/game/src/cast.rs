@@ -3940,11 +3940,12 @@ impl Cast {
         let view = scene.creature_views.iter().find(|view| view.body == model);
         let dead = view.and_then(|view| view.clips.dead.as_ref());
         let head_unsafe = view.and_then(|view| view.head_unsafe.as_deref());
+        let rest_turns = view.and_then(|view| view.head_rest_turns.as_deref());
         crate::face::Face::new(
             (placed, nodes),
             clips,
             [standing, dead],
-            head_unsafe,
+            (head_unsafe, rest_turns),
             crate::stance::phase(root),
         )
     }

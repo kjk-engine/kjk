@@ -554,7 +554,18 @@ pub struct CreatureView {
     /// chain (`Face::new` skips binding any borrowed clip that keys them);
     /// `None` when none exist (the common case).
     pub head_unsafe: Option<Arc<std::collections::HashSet<String>>>,
+    /// The nodes of its hung head that carry a rigid mesh of their own and
+    /// whose rest is turned from the rest of the same node in the body or a
+    /// supermodel. Each comes with that model's rest
+    /// (`asset_odyssey::anim::rigid_rest_turns`). `Face::new` holds such a
+    /// node at the head's own rest when a clip keys it at that rest only.
+    /// `None` when the head has no such node, which is the common case.
+    pub head_rest_turns: Option<Arc<RestTurns>>,
 }
+
+/// Node names (lowercase), each with the rests that clips may key it at, as
+/// `asset_odyssey::anim::rigid_rest_turns` gives them.
+pub type RestTurns = HashMap<String, Vec<[f32; 4]>>;
 
 /// The KOTOR clips a creature's state picks, from its model or its
 /// supermodels; `None` where the chain has none.
@@ -4505,11 +4516,19 @@ impl CreatureLoad {
         });
         self.placed += 1;
         let mut head_unsafe = None;
+        let mut head_rest_turns = None;
         if let (Some(head), Some(hook), Some(hook_node)) = (&look.head, hook, hook_node) {
             match cached(loaded, resolver, head)? {
                 Some(mut ir) => {
                     retexture_head(&mut ir, look.head_texture.as_deref());
                     head_unsafe = head_unsafe_nodes_in_chain(
+                        loaded,
+                        resolver,
+                        game,
+                        &models[body_index].ir,
+                        &ir,
+                    )?;
+                    head_rest_turns = head_rest_turns_in_chain(
                         loaded,
                         resolver,
                         game,
@@ -4576,6 +4595,7 @@ impl CreatureLoad {
             aligned: look.head_row.map(|_| aligned),
             hologram: look.hologram,
             head_unsafe,
+            head_rest_turns,
         }))
     }
 
@@ -4885,41 +4905,58 @@ pub(crate) fn clip_in(
     Ok(None)
 }
 
-const UNSAFE_RIGID_CACHE_CAP: usize = 512;
+/// How many `(game, target, parent)` pairs each of `pair_cached`'s caches keeps.
+const PAIR_CACHE_CAP: usize = 512;
 
-type UnsafeRigidCache = LruCache<String, Option<Arc<std::collections::HashSet<String>>>>;
+/// A cache of what is worked out for a `(game, target, parent)` pair of
+/// models. `None` stands for an empty result, so a pair with nothing to
+/// adapt allocates nothing.
+type PairCache<T> = Mutex<Option<LruCache<String, Option<Arc<T>>>>>;
 
-/// Per-`(game, target, parent)` cache of
-/// `asset_odyssey::anim::unsafe_rigid_nodes` (`None` when empty, so safe pairs
-/// allocate nothing and check in O(1)).
-static UNSAFE_RIGID_CACHE: Mutex<Option<UnsafeRigidCache>> = Mutex::new(None);
-
-fn unsafe_rigid_nodes_cached(
+/// `compute` for the pair `target` and `parent` in `game`, kept in `cache`
+/// and worked out only the first time. `compute` returns `None` for an
+/// empty result.
+fn pair_cached<T>(
+    cache: &PairCache<T>,
     game: Game,
-    target: &ModelIr,
-    parent: &ModelIr,
-) -> Option<Arc<std::collections::HashSet<String>>> {
+    (target, parent): (&ModelIr, &ModelIr),
+    compute: impl FnOnce() -> Option<T>,
+) -> Option<Arc<T>> {
     let key = format!(
         "{game:?} {} {}",
         target.name.to_ascii_lowercase(),
         parent.name.to_ascii_lowercase()
     );
     {
-        let mut cache = UNSAFE_RIGID_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = cache
-            .get_or_insert_with(|| LruCache::new(UNSAFE_RIGID_CACHE_CAP, usize::MAX))
+            .get_or_insert_with(|| LruCache::new(PAIR_CACHE_CAP, usize::MAX))
             .get(&key)
         {
             return found.clone();
         }
     }
-    let nodes = asset_odyssey::anim::unsafe_rigid_nodes(target, parent);
-    let entry = (!nodes.is_empty()).then(|| Arc::new(nodes));
-    let mut cache = UNSAFE_RIGID_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = compute().map(Arc::new);
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
     cache
-        .get_or_insert_with(|| LruCache::new(UNSAFE_RIGID_CACHE_CAP, usize::MAX))
+        .get_or_insert_with(|| LruCache::new(PAIR_CACHE_CAP, usize::MAX))
         .insert(key, entry.clone(), 0);
     entry
+}
+
+/// `asset_odyssey::anim::unsafe_rigid_nodes` by pair, so safe pairs check in
+/// O(1).
+static UNSAFE_RIGID_CACHE: PairCache<std::collections::HashSet<String>> = Mutex::new(None);
+
+fn unsafe_rigid_nodes_cached(
+    game: Game,
+    target: &ModelIr,
+    parent: &ModelIr,
+) -> Option<Arc<std::collections::HashSet<String>>> {
+    pair_cached(&UNSAFE_RIGID_CACHE, game, (target, parent), || {
+        let nodes = asset_odyssey::anim::unsafe_rigid_nodes(target, parent);
+        (!nodes.is_empty()).then_some(nodes)
+    })
 }
 
 /// Adapts a clip borrowed from `parent` for `target`:
@@ -4938,18 +4975,73 @@ fn adapt_borrowed_clip(
     clip: Arc<AnimationIr>,
     talking: bool,
 ) -> Option<Arc<AnimationIr>> {
-    let Some(unsafe_nodes) = unsafe_rigid_nodes_cached(game, target, parent) else {
-        return Some(clip);
+    let clip = match unsafe_rigid_nodes_cached(game, target, parent) {
+        Some(unsafe_nodes) if !asset_odyssey::anim::clip_avoids_nodes(&clip, &unsafe_nodes) => {
+            if talking {
+                return None;
+            }
+            Arc::new(asset_odyssey::anim::clip_without_node_orientations(
+                &clip,
+                &unsafe_nodes,
+            ))
+        }
+        _ => clip,
     };
-    if asset_odyssey::anim::clip_avoids_nodes(&clip, &unsafe_nodes) {
-        return Some(clip);
+    Some(match rigid_rest_turns_cached(game, target, parent) {
+        Some(turns) => {
+            asset_odyssey::anim::clip_holding_rigid_rest(&clip, &turns).map_or(clip, Arc::new)
+        }
+        None => clip,
+    })
+}
+
+/// `asset_odyssey::anim::rigid_rest_turns` by pair.
+static RIGID_REST_TURNS_CACHE: PairCache<RestTurns> = Mutex::new(None);
+
+fn rigid_rest_turns_cached(
+    game: Game,
+    target: &ModelIr,
+    parent: &ModelIr,
+) -> Option<Arc<RestTurns>> {
+    pair_cached(&RIGID_REST_TURNS_CACHE, game, (target, parent), || {
+        let turns = asset_odyssey::anim::rigid_rest_turns(target, parent);
+        (!turns.is_empty()).then_some(turns)
+    })
+}
+
+/// `rigid_rest_turns_cached` for `head`, against `body` and against each
+/// supermodel down `body`'s chain. A node gets the rest of every one of
+/// these models whose rest differs from the head's, because the head plays
+/// clips from all of them (`clip_in`). Unlike `head_unsafe_nodes_in_chain`,
+/// the body itself is checked too, because the body's own clips also play
+/// on the head. Returns `None` when no model gives any node.
+fn head_rest_turns_in_chain(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    game: Game,
+    body: &ModelIr,
+    head: &ModelIr,
+) -> Result<Option<Arc<RestTurns>>, String> {
+    let mut combined: Option<RestTurns> = None;
+    let mut add = |turns: Option<Arc<RestTurns>>| {
+        for (node, rests) in turns.iter().flat_map(|turns| turns.iter()) {
+            (combined.get_or_insert_with(HashMap::new))
+                .entry(node.clone())
+                .or_default()
+                .extend(rests);
+        }
+    };
+    add(rigid_rest_turns_cached(game, head, body));
+    let mut seen = vec![body.name.to_ascii_lowercase()];
+    let mut next = next_supermodel(body, &mut seen);
+    while let Some(super_name) = next {
+        let Some(parent) = cached(cache, resolver, &super_name)? else {
+            break;
+        };
+        add(rigid_rest_turns_cached(game, head, &parent));
+        next = next_supermodel(&parent, &mut seen);
     }
-    if talking {
-        return None;
-    }
-    Some(Arc::new(
-        asset_odyssey::anim::clip_without_node_orientations(&clip, &unsafe_nodes),
-    ))
+    Ok(combined.map(Arc::new))
 }
 
 /// Union of `unsafe_rigid_nodes_cached` for `head` against every supermodel in
