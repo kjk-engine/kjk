@@ -1031,6 +1031,7 @@ impl Hud {
             quads,
             wide: kept.out.wide.clone(),
             sized: kept.out.sized.clone(),
+            turns: kept.out.turns.clone(),
             marks: kept.out.marks.clone(),
             glass: None,
         };

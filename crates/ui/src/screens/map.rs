@@ -210,6 +210,11 @@ impl Page for Map {
     const NAME: &'static str = "map";
     const LAYOUT: &'static str = "map";
 
+    /// Return to the spaceport; in an area without it, Close.
+    fn first_focuses(&self, _: &ViewModel) -> Vec<String> {
+        ["BTN_RETURN", "BTN_EXIT"].map(str::to_string).to_vec()
+    }
+
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let notes = vm.map.as_ref().map_or(&[][..], |map| &map.notes[..]);
         match control.tag.as_str() {

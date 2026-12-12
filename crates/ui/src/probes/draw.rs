@@ -25,6 +25,7 @@ pub(super) fn rasters() -> Vec<Check> {
         centre: None,
         wide: Vec::new(),
         sized: Vec::new(),
+        turns: Vec::new(),
         marks: Vec::new(),
         glass: None,
         quads: vec![white_quad([0.0, 0.0, 320.0, 240.0])],
@@ -43,6 +44,7 @@ pub(super) fn rasters() -> Vec<Check> {
         centre: None,
         wide: Vec::new(),
         sized: Vec::new(),
+        turns: Vec::new(),
         marks: Vec::new(),
         glass: None,
         quads: vec![Quad {
@@ -58,6 +60,7 @@ pub(super) fn rasters() -> Vec<Check> {
         centre: None,
         wide: Vec::new(),
         sized: Vec::new(),
+        turns: Vec::new(),
         marks: Vec::new(),
         glass: None,
         quads: vec![Quad {
@@ -78,6 +81,7 @@ pub(super) fn rasters() -> Vec<Check> {
         centre: None,
         wide: Vec::new(),
         sized: Vec::new(),
+        turns: Vec::new(),
         marks: Vec::new(),
         glass: None,
         quads: vec![Quad { clip, ..bar }],

@@ -427,3 +427,40 @@ fn stand_ins() -> Result<String, String> {
     expect(&format!("hidden: {hidden:?}"), hidden == want)?;
     Ok("Hanharr's slot in Mira's place, the Handmaiden's shown".into())
 }
+
+/// Where the party screen opens: on the first slot with a companion
+/// offered (the first slot, or the third with the first two empty), and
+/// on OK with no table told yet.
+pub(super) fn first_focus() -> Vec<Check> {
+    let mut assets = Fake::new();
+    let controls = (0..3)
+        .map(|slot| format!("BTN_NPC{slot}"))
+        .chain(["BTN_DONE".to_string()])
+        .enumerate()
+        .map(|(at, tag)| button(&tag, [20, 10 + at as i32 * 40, 100, 30], b""))
+        .collect();
+    assets
+        .layouts
+        .insert("partyselection", root(640, 480, controls));
+    let mut opening = |vm: &ViewModel| {
+        let mut stack = opened("party", &mut assets, vm);
+        stack.step(&mut assets, vm, &keys(&[]));
+        stack.focused().map(str::to_string)
+    };
+    let first = opening(&table(false, PartyChange::May));
+    let mut gap = table(false, PartyChange::May);
+    if let Some(table) = gap.party_selection.as_mut() {
+        table.companions[0] = None;
+    }
+    let third = opening(&gap);
+    let none = opening(&ViewModel::default());
+    let at = |tag: &str| Some(tag.to_string());
+    vec![check(
+        "party_first_focus",
+        expect(
+            &format!("first offered slot, past empty ones, else OK: {first:?} {third:?} {none:?}"),
+            first == at("BTN_NPC0") && third == at("BTN_NPC2") && none == at("BTN_DONE"),
+        )
+        .map(|()| "opens on the first companion offered, else OK".into()),
+    )]
+}

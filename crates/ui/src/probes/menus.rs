@@ -1025,7 +1025,8 @@ pub(super) fn pad_on_pages() -> Vec<Check> {
     };
     let mut menu = opened("options_in_game", &mut assets, &party);
     let mut walked = Vec::new();
-    for key in [Key::Up, Key::Down, Key::Down] {
+    // From Save Game, where the page opens.
+    for key in [Key::Down, Key::Down, Key::Up] {
         menu.step(&mut assets, &party, &keys(&[key]));
         walked.push(menu.focused().map(str::to_string));
     }
@@ -1037,12 +1038,21 @@ pub(super) fn pad_on_pages() -> Vec<Check> {
     let none = lone
         .step(&mut assets, &alone, &keys(&[Key::Second]))
         .intents;
+    // Where the game may not be saved (nowhere to save from), the page
+    // opens on the next of its first choices: Gameplay.
+    let lone_focus = lone.focused().map(str::to_string);
     let tags = |tags: [&str; 3]| tags.map(|tag| Some(tag.to_string())).to_vec();
     vec![check("pad_on_pages", {
         expect(
-            &format!("Up and Down follow the page's own links: {walked:?}"),
-            walked == tags(["BTN_SAVEGAME", "BTN_GAMEPLAY", "BTN_AUTOPAUSE"]),
+            &format!("opens on Save Game, else Gameplay: {lone_focus:?}"),
+            lone_focus.as_deref() == Some("BTN_GAMEPLAY"),
         )
+        .and_then(|()| {
+            expect(
+                &format!("Up and Down follow the page's own links: {walked:?}"),
+                walked == tags(["BTN_GAMEPLAY", "BTN_AUTOPAUSE", "BTN_GAMEPLAY"]),
+            )
+        })
         .and_then(|()| {
             expect(
                 &format!("Y shows the next member, round to the first: {next:?}"),
@@ -5722,15 +5732,168 @@ pub(super) fn character_stance() -> Vec<Check> {
         .is_some_and(|(close, stance)| {
             stance.top == close.top
                 && stance.left > close.left + close.width
-                && stance.left + stance.width < 84 + 310
+                && stance.left + stance.width == 84 + 310
         });
     vec![check("character_stance", {
         expect(&format!("shown and stepped {wrong:?}"), wrong.is_empty())
             .and_then(|()| expect("hidden for a member not kept", unkept))
-            .and_then(|()| expect("beside Close, short of the member's view's edge", beside))
+            .and_then(|()| {
+                expect(
+                    "beside Close, to the member's view's edge (no AI Style beside it)",
+                    beside,
+                )
+            })
             .map(|()| {
                 "the set a member stands in shown, its pick stepped under MDA with sets, greyed otherwise".into()
             })
+    })]
+}
+
+/// The character page turns its member's figure:
+/// - It starts facing the camera.
+/// - The right stick pushed right for a quarter second turns it an eighth
+///   of a turn (half a turn a second), and pushed left turns it back.
+/// - A press on the figure's view, then the pointer moved 60 pixels right
+///   with the button held, turns it by 60 times `DRAG_TURN`, a whole turn
+///   to 480 pixels. Let go, the pointer moving turns it no more.
+/// - Only a move over the view turns it: dragged out over the stats it
+///   stops, and brought back in, still held, it goes on with no jump.
+/// - A press off the view (on the stats) and a drag turn nothing.
+/// - Another member shown starts facing the camera, and so does the first
+///   shown again, though only the other was shown and not turned.
+pub(super) fn character_turn() -> Vec<Check> {
+    use crate::vm::CharacterView;
+    use std::f32::consts::TAU;
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", bar());
+    let controls = vec![
+        button("BTN_EXIT", [75, 516, 120, 28], b"Close"),
+        button("LBL_3DCHAR", [84, 134, 310, 360], b""),
+    ];
+    assets.layouts.insert("character", root(800, 600, controls));
+    let vm = ViewModel {
+        character: Some(CharacterView::default()),
+        ..ViewModel::default()
+    };
+    let window = (800.0, 600.0);
+    let quiet = UiInput {
+        window,
+        dt: 0.016,
+        ..UiInput::default()
+    };
+    let mut stack = opened("character", &mut assets, &vm);
+    stack.step(&mut assets, &vm, &quiet);
+    let turned = |stack: &Stack, vm: &ViewModel| {
+        stack
+            .state_of("LBL_3DCHAR", vm)
+            .and_then(|state| state.scene_turn)
+    };
+    let near = |found: Option<f32>, wanted: f32| {
+        found.is_some_and(|found| {
+            let off = (found - wanted.rem_euclid(TAU)).rem_euclid(TAU);
+            off.min(TAU - off) < 0.001
+        })
+    };
+    let start = turned(&stack, &vm);
+    let stick = |turn: f32| UiInput {
+        turn,
+        dt: 0.25,
+        ..quiet.clone()
+    };
+    stack.step(&mut assets, &vm, &stick(1.0));
+    let right = turned(&stack, &vm);
+    stack.step(&mut assets, &vm, &stick(-1.0));
+    let back = turned(&stack, &vm);
+    // The pointer: in the view's middle, then 60 pixels to its right.
+    let point = |at: [f32; 2], click: bool, held: bool| UiInput {
+        pointer: Some(at),
+        moved: true,
+        click,
+        held,
+        ..quiet.clone()
+    };
+    let middle = [84.0 + 155.0, 134.0 + 180.0];
+    stack.step(&mut assets, &vm, &point(middle, true, true));
+    stack.step(
+        &mut assets,
+        &vm,
+        &point([middle[0] + 60.0, middle[1]], false, true),
+    );
+    let dragged = turned(&stack, &vm);
+    stack.step(
+        &mut assets,
+        &vm,
+        &point([middle[0] + 60.0, middle[1]], false, false),
+    );
+    stack.step(
+        &mut assets,
+        &vm,
+        &point([middle[0] + 200.0, middle[1]], false, false),
+    );
+    let let_go = turned(&stack, &vm);
+    // A press on the stats, right of the view, then a drag.
+    stack.step(&mut assets, &vm, &point([600.0, 300.0], true, true));
+    stack.step(&mut assets, &vm, &point([700.0, 300.0], false, true));
+    stack.step(&mut assets, &vm, &point([700.0, 300.0], false, false));
+    let off_view = turned(&stack, &vm);
+    // A press on the view, dragged out over the stats: no turn. Brought
+    // back in, still held, at 30 pixels right of the middle: no jump. Then
+    // 20 pixels more on the view: 20 pixels' turn.
+    let at = |dx: f32| [middle[0] + dx, middle[1]];
+    stack.step(&mut assets, &vm, &point(middle, true, true));
+    stack.step(&mut assets, &vm, &point([600.0, middle[1]], false, true));
+    stack.step(&mut assets, &vm, &point([700.0, middle[1]], false, true));
+    let dragged_out = turned(&stack, &vm);
+    stack.step(&mut assets, &vm, &point(at(30.0), false, true));
+    let back_in = turned(&stack, &vm);
+    stack.step(&mut assets, &vm, &point(at(50.0), false, true));
+    stack.step(&mut assets, &vm, &point(at(50.0), false, false));
+    let after_back_in = turned(&stack, &vm);
+    let other = ViewModel {
+        viewed: 1,
+        ..vm.clone()
+    };
+    let other_start = turned(&stack, &other);
+    // The first member, still turned, shown again after the other was
+    // shown for a frame and not turned: it faces the camera.
+    stack.step(&mut assets, &other, &quiet);
+    stack.step(&mut assets, &vm, &quiet);
+    let first_again = turned(&stack, &vm);
+    stack.step(&mut assets, &other, &stick(1.0));
+    let other_right = turned(&stack, &other);
+    let drag = 60.0 * TAU / 480.0;
+    vec![check("character_turn", {
+        expect(
+            &format!("start {start:?}, stick right {right:?}, left {back:?}"),
+            near(start, 0.0) && near(right, TAU / 8.0) && near(back, 0.0),
+        )
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "dragged {dragged:?}, after letting go {let_go:?}, off the view {off_view:?}"
+                ),
+                near(dragged, drag) && near(let_go, drag) && near(off_view, drag),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "dragged out over the stats {dragged_out:?}, back in {back_in:?}, then 20 pixels {after_back_in:?}"
+                ),
+                near(dragged_out, drag)
+                    && near(back_in, drag)
+                    && near(after_back_in, drag + 20.0 * TAU / 480.0),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "another member {other_start:?}, the first again {first_again:?}, the other turned {other_right:?}"
+                ),
+                near(other_start, 0.0) && near(first_again, 0.0) && near(other_right, TAU / 8.0),
+            )
+        })
+        .map(|()| "the right stick and a drag on the figure turn it; nothing else does".into())
     })]
 }
 
@@ -5787,11 +5950,7 @@ pub(super) fn character_ai_style() -> Vec<Check> {
             wrong.push(format!("style {style}: {found:?}"));
         }
     }
-    let own = vm_of(None);
-    let hidden = stack
-        .state_of(AI_STYLE, &own)
-        .is_some_and(|state| state.hidden);
-    let silent = press(&mut stack, &mut assets, &own, AI_STYLE).is_empty();
+    // The row as the companion's page has it: Stance and AI Style halves.
     let row = (stack.extent_of("BTN_STANCE"))
         .zip(stack.extent_of(AI_STYLE))
         .is_some_and(|(stance, style)| {
@@ -5799,6 +5958,11 @@ pub(super) fn character_ai_style() -> Vec<Check> {
                 && style.left > stance.left + stance.width
                 && style.left + style.width == 84 + 310
         });
+    let own = vm_of(None);
+    let hidden = stack
+        .state_of(AI_STYLE, &own)
+        .is_some_and(|state| state.hidden);
+    let silent = press(&mut stack, &mut assets, &own, AI_STYLE).is_empty();
     vec![check("character_ai_style", {
         expect(&format!("shown and stepped {wrong:?}"), wrong.is_empty())
             .and_then(|()| expect("hidden for a player's own character", hidden))
@@ -5931,7 +6095,8 @@ pub(super) fn equip_lists_open_at_top() -> Vec<Check> {
     press(&mut stack, &mut assets, &vm, "BTN_BACK");
     press(&mut stack, &mut assets, &vm, "BTN_INV_WEAP_L");
     press(&mut stack, &mut assets, &vm, "LB_ITEMS");
-    stack.step(&mut assets, &vm, &keys(&[Key::Up, Key::Activate]));
+    // The cursor on the list's top row: Activate chooses the first item.
+    stack.step(&mut assets, &vm, &keys(&[Key::Activate]));
     let raised = press(&mut stack, &mut assets, &vm, "BTN_EQUIP");
     let wanted = Intent::Game(GameAction::Equip {
         who: 7,
@@ -7190,4 +7355,433 @@ pub(super) fn graphics_staged_display() -> Vec<Check> {
         )
         .map(|()| "1920x1080 chosen, 1600x900 put first, Apply sends 1920x1080".into()),
     )]
+}
+
+/// The character page opens on Close, and Stance's and AI Style's tips
+/// show wherever the player steers the focus to them:
+/// - Opened before the member's sheet has come, it rests on Close, and
+///   stays there as the sheet comes. No tip shows.
+/// - Right to Stance shows its tip, and Right to AI Style shows AI Style's.
+/// - The player's own character shown (the pad's X), AI Style is hidden and
+///   the focus goes to Close, where no tip shows.
+/// - The mouse moved onto Stance shows its tip too.
+pub(super) fn character_stance_tip() -> Vec<Check> {
+    use crate::vm::CharacterView;
+    let mut assets = Fake::new();
+    // The tips' font, so that a tip is drawn.
+    assets.fonts.insert("dialogfont16x16");
+    assets.layouts.insert("top", bar());
+    let controls = vec![
+        button("BTN_EXIT", [75, 516, 120, 28], b"Close"),
+        button("LBL_3DCHAR", [84, 134, 310, 360], b""),
+    ];
+    assets.layouts.insert("character", root(800, 600, controls));
+    let vm_of = |style: Option<u8>| ViewModel {
+        character: Some(CharacterView {
+            id: 7,
+            ai_style: style,
+            stance_setting: Some("saber.stance.seat0".into()),
+            ..CharacterView::default()
+        }),
+        stances: vec![("_humanoid_kotor".to_string(), "KOTOR Jedi".to_string())],
+        session_rules: Some(crate::vm::DUEL_RULES.to_string()),
+        ..ViewModel::default()
+    };
+    let (early, companion, own) = (ViewModel::default(), vm_of(Some(0)), vm_of(None));
+    // The focus after a frame of `input`, and the quads drawn.
+    let seen = |stack: &mut Stack, assets: &mut Fake, vm: &ViewModel, input: &UiInput| {
+        let frame = stack.step(assets, vm, input);
+        let count: usize = frame.layers.iter().map(|layer| layer.quads.len()).sum();
+        (stack.focused().map(str::to_string), count)
+    };
+    let mut stack = opened("character", &mut assets, &early);
+    let before = stack.focused().map(str::to_string);
+    seen(&mut stack, &mut assets, &companion, &keys(&[]));
+    let opened_on = seen(&mut stack, &mut assets, &companion, &keys(&[]));
+    let stance = seen(&mut stack, &mut assets, &companion, &keys(&[Key::Right]));
+    let style = seen(&mut stack, &mut assets, &companion, &keys(&[Key::Right]));
+    seen(&mut stack, &mut assets, &own, &keys(&[]));
+    let switched = seen(&mut stack, &mut assets, &own, &keys(&[]));
+    // The mouse moved onto Stance's middle (the layout fills the window).
+    let hovered = stack.extent_of("BTN_STANCE").map(|at| {
+        let input = UiInput {
+            pointer: Some([
+                (at.left + at.width / 2) as f32,
+                (at.top + at.height / 2) as f32,
+            ]),
+            moved: true,
+            ..keys(&[])
+        };
+        seen(&mut stack, &mut assets, &own, &input)
+    });
+    let at = |tag: &str| Some(tag.to_string());
+    vec![check("character_stance_tip", {
+        expect(
+            &format!("rests on Close before and after the sheet: {before:?} {opened_on:?}"),
+            before == at("BTN_EXIT") && opened_on.0 == at("BTN_EXIT"),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("Right to Stance, then AI Style, each with its tip: {stance:?} {style:?}, Close {opened_on:?}"),
+                stance.0 == at("BTN_STANCE")
+                    && style.0 == at("BTN_AISTYLE")
+                    && stance.1 > opened_on.1
+                    && style.1 > opened_on.1,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("AI Style hidden, to Close: {switched:?}"),
+                switched.0 == at("BTN_EXIT"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the mouse onto Stance shows its tip: {hovered:?}"),
+                hovered.is_some_and(|(focus, count)| focus == at("BTN_STANCE") && count > switched.1),
+            )
+        })
+        .map(|()| "opens on Close, the tips shown where the player steers".into())
+    })]
+}
+
+/// The abilities page opens on Action bar, its list's chosen row drawn
+/// unlit and its right side (the chosen row's name) empty. From Action bar,
+/// Up goes to the list's last row and Down round to its first, whichever
+/// row was last chosen; the row lights and its name shows. With the focus
+/// back on Action bar, the name stays. For a member with no skills, Up and
+/// Down leave the focus on Action bar.
+pub(super) fn abilities_bar_top() -> Vec<Check> {
+    use crate::vm::{CharacterView, Entry};
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", bar());
+    let mut list = button("LB_ABILITY", [20, 20, 200, 240], b"");
+    list.kind = Kind::ListBox;
+    list.proto = Some(Box::new(button("PROTOITEM", [0, 0, 200, 40], b"")));
+    let name = Control {
+        kind: Kind::Label,
+        ..button("LBL_NAME", [300, 20, 200, 30], b"")
+    };
+    let controls = vec![list, button("BTN_EXIT", [20, 400, 100, 28], b"Close"), name];
+    assets.layouts.insert("abilities", root(640, 480, controls));
+    let named = |name: &str| Entry {
+        name: name.as_bytes().to_vec(),
+        ..Entry::default()
+    };
+    let vm = ViewModel {
+        character: Some(CharacterView {
+            skills: ["Computer Use", "Demolitions", "Stealth"]
+                .map(named)
+                .to_vec(),
+            ..CharacterView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let lit = |stack: &Stack| {
+        let list = stack
+            .state_of("LB_ABILITY", &vm)
+            .and_then(|state| state.list);
+        let name = (stack.state_of("LBL_NAME", &vm))
+            .and_then(|state| state.text)
+            .map_or_else(String::new, |text| {
+                String::from_utf8_lossy(&text).into_owned()
+            });
+        (
+            stack.focused().map(str::to_string),
+            list.and_then(|list| list.selected),
+            name,
+        )
+    };
+    let mut stack = opened("abilities", &mut assets, &vm);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    let opening = lit(&stack);
+    stack.step(&mut assets, &vm, &keys(&[Key::Up]));
+    let up = lit(&stack);
+    // Up a row to Demolitions, then down past Stealth out of the list, and
+    // across to Action bar if that came to Close.
+    for key in [Key::Up, Key::Down, Key::Down] {
+        stack.step(&mut assets, &vm, &keys(&[key]));
+    }
+    if stack.focused() == Some("BTN_EXIT") {
+        stack.step(&mut assets, &vm, &keys(&[Key::Right]));
+    }
+    let bar = lit(&stack);
+    stack.step(&mut assets, &vm, &keys(&[Key::Down]));
+    let down = lit(&stack);
+    // A member with nine skills, six rows shown: Up from Action bar comes
+    // to the ninth, scrolled into view.
+    let nine = ViewModel {
+        character: Some(CharacterView {
+            skills: (1..=9).map(|n| named(&format!("Skill {n}"))).collect(),
+            ..CharacterView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let mut long = opened("abilities", &mut assets, &nine);
+    long.step(&mut assets, &nine, &keys(&[]));
+    long.step(&mut assets, &nine, &keys(&[Key::Up]));
+    // The first row shown and the cursor's row, as the stack keeps them.
+    let scrolled = long.list_at("LB_ABILITY");
+    // A member with no skills: an empty list.
+    let none = ViewModel {
+        character: Some(CharacterView::default()),
+        ..ViewModel::default()
+    };
+    let mut bare = opened("abilities", &mut assets, &none);
+    bare.step(&mut assets, &none, &keys(&[]));
+    let mut empty = Vec::new();
+    for key in [Key::Up, Key::Down] {
+        empty.push(bare.focused().map(str::to_string));
+        bare.step(&mut assets, &none, &keys(&[key]));
+    }
+    empty.push(bare.focused().map(str::to_string));
+    let at =
+        |tag: &str, row: Option<usize>, name: &str| (Some(tag.to_string()), row, name.to_string());
+    vec![check("abilities_bar_top", {
+        expect(
+            &format!("opens on Action bar, no row lit, nothing on the right: {opening:?}"),
+            opening == at("BTN_ACTIONBAR", None, ""),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("Up from Action bar comes to the last row: {up:?}"),
+                up == at("LB_ABILITY", Some(2), "Stealth"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("back on Action bar, no row lit, its name kept: {bar:?}"),
+                bar == at("BTN_ACTIONBAR", None, "Stealth"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Down from Action bar comes round to the first row: {down:?}"),
+                down == at("LB_ABILITY", Some(0), "Computer Use"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("nine rows, six shown: the ninth chosen and in view: {scrolled:?}"),
+                scrolled.is_some_and(|(first, row)| row == 8 && first > 0 && first <= 8),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("with no skills, Up and Down stay on Action bar: {empty:?}"),
+                empty == vec![Some("BTN_ACTIONBAR".to_string()); 3],
+            )
+        })
+        .map(|()| {
+            "empty on the right until the list is reached; Up to its last row, Down to its first"
+                .into()
+        })
+    })]
+}
+
+/// The triggers turn the abilities page's filter (Skills, Powers, Feats)
+/// and leave the highlight where it was:
+/// - On Action bar, it stays there.
+/// - On a skill's row, it stays on the list, at the first power.
+/// - Turned to Feats, which the member has none of, it goes to Action bar.
+pub(super) fn abilities_filter_keeps_focus() -> Vec<Check> {
+    use crate::vm::{CharacterView, Entry};
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", bar());
+    let mut list = button("LB_ABILITY", [20, 60, 200, 200], b"");
+    list.kind = Kind::ListBox;
+    list.proto = Some(Box::new(button("PROTOITEM", [0, 0, 200, 40], b"")));
+    let name = Control {
+        kind: Kind::Label,
+        ..button("LBL_NAME", [300, 60, 200, 30], b"")
+    };
+    let controls = vec![
+        button("BTN_SKILLS", [20, 20, 60, 20], b"Skills"),
+        button("BTN_POWERS", [90, 20, 60, 20], b"Powers"),
+        button("BTN_FEATS", [160, 20, 60, 20], b"Feats"),
+        list,
+        button("BTN_EXIT", [20, 400, 100, 28], b"Close"),
+        name,
+    ];
+    assets.layouts.insert("abilities", root(640, 480, controls));
+    let named = |name: &str| Entry {
+        name: name.as_bytes().to_vec(),
+        ..Entry::default()
+    };
+    let vm = ViewModel {
+        character: Some(CharacterView {
+            skills: ["Computer Use", "Demolitions", "Stealth"]
+                .map(named)
+                .to_vec(),
+            powers: ["Force Push", "Heal"].map(named).to_vec(),
+            ..CharacterView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let seen = |stack: &Stack| {
+        let filter = ["BTN_SKILLS", "BTN_POWERS", "BTN_FEATS"]
+            .into_iter()
+            .find(|tag| stack.state_of(tag, &vm).is_some_and(|state| state.selected));
+        let row = (stack.state_of("LB_ABILITY", &vm))
+            .and_then(|state| state.list)
+            .and_then(|list| list.selected);
+        let name = (stack.state_of("LBL_NAME", &vm))
+            .and_then(|state| state.text)
+            .map_or_else(String::new, |text| {
+                String::from_utf8_lossy(&text).into_owned()
+            });
+        (filter, stack.focused().map(str::to_string), row, name)
+    };
+    let mut stack = opened("abilities", &mut assets, &vm);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    stack.step(&mut assets, &vm, &keys(&[Key::NextPage]));
+    let on_bar = seen(&stack);
+    // Back to Skills, Up to its last row, then on to Powers.
+    for key in [Key::PrevPage, Key::Up, Key::NextPage] {
+        stack.step(&mut assets, &vm, &keys(&[key]));
+    }
+    let on_row = seen(&stack);
+    stack.step(&mut assets, &vm, &keys(&[Key::NextPage]));
+    let on_empty = seen(&stack);
+    let at = |filter: &'static str, focus: &str, row: Option<usize>, name: &str| {
+        (Some(filter), Some(focus.to_string()), row, name.to_string())
+    };
+    vec![check("abilities_filter_keeps_focus", {
+        expect(
+            &format!("on Action bar, Powers shown and the highlight kept: {on_bar:?}"),
+            on_bar == at("BTN_POWERS", "BTN_ACTIONBAR", None, ""),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("on a skill, Powers shown from its first row: {on_row:?}"),
+                on_row == at("BTN_POWERS", "LB_ABILITY", Some(0), "Force Push"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("on to Feats, none, the highlight to Action bar: {on_empty:?}"),
+                on_empty == at("BTN_FEATS", "BTN_ACTIONBAR", None, ""),
+            )
+        })
+        .map(|()| "the triggers turn the filter and keep the highlight off the filter".into())
+    })]
+}
+
+/// On an in-game page, the pad never steps to the menu bar's tabs (the
+/// bumpers turn the pages) nor to the character page's alignment bar,
+/// which only shows the alignment: Up, Left and Right from Close leave the
+/// focus on Close. The mouse still clicks a tab, which turns to its page.
+pub(super) fn pad_skips_tab_bar() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", bar());
+    let alignment = Control {
+        kind: Kind::Slider,
+        ..button("SLD_ALIGN", [100, 150, 40, 200], b"")
+    };
+    let controls = vec![button("BTN_EXIT", [75, 420, 120, 28], b"Close"), alignment];
+    assets.layouts.insert("character", root(640, 480, controls));
+    assets.layouts.insert("equip", root(640, 480, Vec::new()));
+    let vm = ViewModel {
+        character: Some(crate::vm::CharacterView::default()),
+        ..ViewModel::default()
+    };
+    let mut stack = opened("character", &mut assets, &vm);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    let mut seen = vec![stack.focused().map(str::to_string)];
+    for key in [Key::Up, Key::Left, Key::Right, Key::Up] {
+        stack.step(&mut assets, &vm, &keys(&[key]));
+        seen.push(stack.focused().map(str::to_string));
+    }
+    // A click on the Equip tab (the 640 × 480 layout centred in the
+    // 800 × 600 window).
+    let click = UiInput {
+        pointer: Some([77.0 + 26.0 + 80.0, 43.0 + 20.0 + 60.0]),
+        moved: true,
+        click: true,
+        ..keys(&[])
+    };
+    stack.step(&mut assets, &vm, &click);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    let page = stack.top().map(|screen| screen.0.to_string());
+    vec![check("pad_skips_tab_bar", {
+        expect(
+            &format!("the focus stays on Close: {seen:?}"),
+            seen.iter().all(|tag| tag.as_deref() == Some("BTN_EXIT")),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("a click on the Equip tab turns to it: {page:?}"),
+                page.as_deref() == Some("equip"),
+            )
+        })
+        .map(|()| "the pad keeps off the tabs and the alignment bar; the mouse clicks a tab".into())
+    })]
+}
+
+/// Another member shown on the character page (the pad's X) reshapes the
+/// row in the same frame: Stance has the whole row for the player's own
+/// character, which has no AI Style, and half of it beside a companion's
+/// AI Style. The focus stays where it was, on Close here.
+pub(super) fn character_member_switch() -> Vec<Check> {
+    use crate::vm::CharacterView;
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", bar());
+    let controls = vec![
+        button("BTN_EXIT", [75, 516, 120, 28], b"Close"),
+        button("LBL_3DCHAR", [84, 134, 310, 360], b""),
+    ];
+    assets.layouts.insert("character", root(800, 600, controls));
+    let vm_of = |style: Option<u8>| ViewModel {
+        character: Some(CharacterView {
+            id: 7,
+            ai_style: style,
+            stance_setting: Some("stance".into()),
+            ..CharacterView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let (own, companion) = (vm_of(None), vm_of(Some(0)));
+    let mut stack = opened("character", &mut assets, &own);
+    // The pointer moved off the page: the player has touched the menu, so
+    // the focus is the player's.
+    let moved = UiInput {
+        moved: true,
+        ..keys(&[])
+    };
+    stack.step(&mut assets, &own, &moved);
+    let rest = stack.focused().map(str::to_string);
+    let right = |stack: &Stack| {
+        stack
+            .extent_of("BTN_STANCE")
+            .map(|stance| stance.left + stance.width)
+    };
+    let whole = right(&stack);
+    stack.step(&mut assets, &companion, &keys(&[]));
+    let (half, on_companion) = (right(&stack), stack.focused().map(str::to_string));
+    stack.step(&mut assets, &own, &keys(&[]));
+    let (back, on_own) = (right(&stack), stack.focused().map(str::to_string));
+    let edge = Some(84 + 310);
+    vec![check("character_member_switch", {
+        expect(
+            &format!("rests on Close: {rest:?}"),
+            rest.as_deref() == Some("BTN_EXIT"),
+        )
+        .and_then(|()| expect(&format!("the whole row alone: {whole:?}"), whole == edge))
+        .and_then(|()| {
+            expect(
+                &format!("half the row beside AI Style: {half:?}"),
+                half.is_some_and(|right| right < 84 + 310),
+            )
+        })
+        .and_then(|()| expect(&format!("the whole row again: {back:?}"), back == edge))
+        .and_then(|()| {
+            expect(
+                &format!("the focus stays on Close: {on_companion:?}, {on_own:?}"),
+                [&on_companion, &on_own]
+                    .iter()
+                    .all(|tag| tag.as_deref() == Some("BTN_EXIT")),
+            )
+        })
+        .map(|()| "the row reshaped for each member, the focus kept".into())
+    })]
 }

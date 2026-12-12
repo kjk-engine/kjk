@@ -70,6 +70,8 @@ pub struct Ui {
     /// Where the console's `ui down` and `ui drag` hold the main button
     /// down, until `ui up` lets it go.
     scripted_hold: Option<[f32; 2]>,
+    /// The right stick's sideways push a script holds (`ui turn X`).
+    scripted_turn: f32,
     /// What is drawn over play: KOTOR's HUD as last drawn, the floating
     /// target block's hold, and the layouts of barks, the conversation, the
     /// status summary and the area transition panel, once read.
@@ -199,6 +201,7 @@ impl Ui {
             layer_roles: Vec::new(),
             scripted: Vec::new(),
             scripted_hold: None,
+            scripted_turn: 0.0,
             over: ui::over_play::OverPlay::default(),
             settings_revision: 0,
             datapad_up: None,
@@ -877,7 +880,8 @@ fn requests(
                 None => warn!(target: "console", "ui script: {what:?} is not a script's screen"),
             },
             [
-                "nav" | "type" | "back" | "pointer" | "click" | "raw" | "down" | "drag" | "up",
+                "nav" | "type" | "back" | "pointer" | "click" | "raw" | "down" | "drag" | "up"
+                | "turn",
                 ..,
             ] => {
                 ui.scripted.push(request);
@@ -1046,12 +1050,27 @@ fn member(vm: &ui::vm::ViewModel, n: &str) -> Option<u32> {
 /// Y` moves the held pointer, and `ui up X Y` lets the button go there. The
 /// pointer stays where the button is held, frame after frame, until `ui up`
 /// (`held`), so a drag can be pictured halfway.
+///
+/// `ui turn X` pushes the right stick sideways, from -1 (left) to 1
+/// (right), frame after frame until `ui turn 0` (`turn`).
 pub(crate) fn console_input(
     pending: &[Vec<String>],
     input: &mut ui::input::UiInput,
-    held: &mut Option<[f32; 2]>,
+    (held, turn): (&mut Option<[f32; 2]>, &mut f32),
 ) {
     use ui::input::Key;
+    for words in pending {
+        if let [verb, x] = words.as_slice()
+            && verb == "turn"
+            && let Ok(x) = x.parse::<f32>()
+            && x.is_finite()
+        {
+            *turn = x.clamp(-1.0, 1.0);
+        }
+    }
+    if *turn != 0.0 {
+        input.turn = *turn;
+    }
     if let Some(at) = *held {
         input.pointer = Some(at);
         input.held = true;
@@ -1295,7 +1314,7 @@ fn step(
     console_input(
         &std::mem::take(&mut ui.scripted),
         &mut input,
-        &mut ui.scripted_hold,
+        (&mut ui.scripted_hold, &mut ui.scripted_turn),
     );
     ui.summary_hover = false;
     if waiting {
