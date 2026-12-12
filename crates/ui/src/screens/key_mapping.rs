@@ -4,7 +4,9 @@
 //! activating one asks for its new key or button (`optkeyentry`). It opens
 //! on the tab of what the player plays with (`ViewModel::pad_playing`). Accept
 //! keeps the changes, Cancel puts back what the page opened with (both
-//! devices), Default restores the shown device's own.
+//! devices), Default restores the shown device's own. Cancel or Back after
+//! a binding changed first asks whether to leave without saving
+//! (`Discard`).
 //!
 //! A binding another action has is not taken from it silently: the entry
 //! says whose it is, and the same key again swaps the two (the other takes
@@ -123,20 +125,40 @@ pub struct KeyMapping {
     listed: Tab,
     /// Each binding's setting when the page opened (`key.jump` = `Space`).
     before: Vec<(String, String)>,
+    /// Whether any binding differs from `before`, as of this frame's view
+    /// (`window`).
+    changed: bool,
+}
+
+/// Each binding's setting in `vm`, on both devices, in the rows' order.
+fn bindings(vm: &ViewModel) -> Vec<(String, String)> {
+    [Device::Keys, Device::Pad]
+        .into_iter()
+        .flat_map(|device| {
+            device
+                .rows(vm)
+                .iter()
+                .filter(|row| !row.action.is_empty())
+                .map(move |row| setting(device, &row.action, &row.key))
+        })
+        .collect()
+}
+
+/// The settings that put the bindings back to `before`, the pad's chord
+/// modifier first so that the chords waiting on it land where they were.
+fn restored(before: &[(String, String)]) -> Vec<Intent> {
+    let modifier = format!("{}.{}", Device::Pad.prefix(), PAD_MODIFIER);
+    before
+        .iter()
+        .filter(|(key, _)| key == &modifier)
+        .chain(before.iter().filter(|(key, _)| key != &modifier))
+        .map(|(key, value)| Intent::Setting(key.clone(), value.clone()))
+        .collect()
 }
 
 impl KeyMapping {
     pub fn new(vm: &ViewModel) -> KeyMapping {
-        let before = [Device::Keys, Device::Pad]
-            .into_iter()
-            .flat_map(|device| {
-                device
-                    .rows(vm)
-                    .iter()
-                    .filter(|row| !row.action.is_empty())
-                    .map(move |row| setting(device, &row.action, &row.key))
-            })
-            .collect();
+        let before = bindings(vm);
         let tab = if vm.pad_playing {
             Tab::Pad
         } else {
@@ -146,6 +168,7 @@ impl KeyMapping {
             tab,
             listed: tab,
             before,
+            changed: false,
         }
     }
 
@@ -413,17 +436,20 @@ impl Screen for KeyMapping {
         }
     }
 
+    /// With a binding changed, Back asks first whether to leave without
+    /// saving (`Discard`), which puts the bindings back. With none changed
+    /// it closes the page.
     fn back(&mut self, out: &mut Vec<Intent>) {
-        let modifier = format!("{}.{}", Device::Pad.prefix(), PAD_MODIFIER);
-        for (key, value) in self
-            .before
-            .iter()
-            .filter(|(key, _)| key == &modifier)
-            .chain(self.before.iter().filter(|(key, _)| key != &modifier))
-        {
-            out.push(Intent::Setting(key.clone(), value.clone()));
+        if self.changed {
+            out.push(Intent::OpenFor(DISCARD, discard_words(&self.before)));
+        } else {
+            out.push(Intent::Close);
         }
-        out.push(Intent::Close);
+    }
+
+    /// Notes whether a binding changed since the page opened, for `back`.
+    fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
+        self.changed = bindings(vm) != self.before;
     }
 
     fn first_focus(&self) -> Option<&str> {
@@ -1305,5 +1331,89 @@ fn button_paragraphs(lines: &[String], vm: &ViewModel) -> ControlState {
             ..ListView::default()
         }),
         ..ControlState::default()
+    }
+}
+
+/// The box that asks whether to leave the key mapping without saving.
+pub const DISCARD: &str = "keymap_discard";
+
+/// The bindings to put back, as `Discard` is opened for them: a binding a
+/// line, its key and value a tab apart.
+fn discard_words(before: &[(String, String)]) -> String {
+    before
+        .iter()
+        .map(|(key, value)| format!("{key}\t{value}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The question over the key mapping when Cancel or Back leaves it with a
+/// binding changed (`KeyMapping::back`). Yes puts the bindings back as the
+/// page opened with them and closes both. No, or Back, closes the question
+/// and stays on the page.
+pub struct Discard {
+    before: Vec<(String, String)>,
+    asked: super::message::Message,
+}
+
+impl Discard {
+    pub fn new(words: &str) -> Discard {
+        let before = words
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        Discard {
+            before,
+            asked: super::message::Message::new(strings::KEYS_DISCARD_ASK),
+        }
+    }
+}
+
+impl Screen for Discard {
+    fn id(&self) -> ScreenId {
+        ScreenId(DISCARD)
+    }
+
+    fn layout(&self) -> &str {
+        "confirm"
+    }
+
+    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
+        let words = |words: &str| ControlState {
+            text: Some(strings::bytes(words)),
+            ..ControlState::default()
+        };
+        match control.tag.as_str() {
+            "BTN_OK" => words(strings::YES),
+            "BTN_CANCEL" => words(strings::NO),
+            _ => self.asked.state(control, vm),
+        }
+    }
+
+    fn press(&mut self, tag: &str, _: &ViewModel, out: &mut Vec<Intent>) {
+        match tag {
+            "BTN_OK" => {
+                out.push(Intent::Close);
+                out.extend(restored(&self.before));
+                out.push(Intent::Close);
+            }
+            "BTN_CANCEL" => out.push(Intent::Close),
+            _ => {}
+        }
+    }
+
+    /// No is focused first, so that a stray press keeps the changes.
+    fn first_focus(&self) -> Option<&str> {
+        Some("BTN_CANCEL")
+    }
+
+    fn fit_drawn(
+        &mut self,
+        gui: &mut fmt_odyssey::gui::Gui,
+        textures: &mut dyn crate::draw::Textures,
+        source: crate::skin::Source,
+    ) {
+        self.asked.fit_drawn(gui, textures, source);
     }
 }

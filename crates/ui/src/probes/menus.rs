@@ -7698,11 +7698,11 @@ pub(super) fn key_modifier_unbound() -> Vec<Check> {
         pad_kind: "xbox".into(),
         ..ViewModel::default()
     };
-    // Cancel puts the modifier back unbound on the button it was, first.
+    // Cancel, once a binding has changed and Yes is chosen to leave without
+    // saving, puts the modifier back unbound on the button it was, first.
     let mut page = opened("options_keymap", &mut assets, &unbound);
-    let cancelled = page
-        .step(&mut assets, &unbound, &keys(&[Key::Back]))
-        .intents;
+    page.step(&mut assets, &bound, &keys(&[Key::Back]));
+    let cancelled = press(&mut page, &mut assets, &bound, "BTN_OK");
     let mut page = opened("options_keymap", &mut assets, &unbound);
     press(&mut page, &mut assets, &unbound, "BTN_Filter_Mini");
     let shown: Vec<(String, Option<String>, Option<String>)> = page
@@ -7776,6 +7776,189 @@ pub(super) fn key_modifier_unbound() -> Vec<Check> {
             )
         })
         .map(|()| "sticks unbind it, rows and entries say it is unbound".into())
+    })]
+}
+
+/// Leaving the key mapping with a binding changed asks first ("Are you sure
+/// you want to exit without saving your keybinds?"):
+/// - With nothing changed, or a change put back by hand, Back closes the
+///   page at once and asks nothing.
+/// - With a change, Back (a pad's B, Escape) or the Cancel button opens the
+///   question, No focused, and nothing is put back yet.
+/// - No, Back on the question, or A on the No it opens on, closes the
+///   question and stays on the page.
+/// - Yes (Up then A or Enter, a click, or a pad's Menu) puts every binding
+///   back, the chord modifier first, and closes both.
+/// - Accept keeps the change and asks nothing.
+pub(super) fn key_discard() -> Vec<Check> {
+    use crate::screens::key_mapping::DISCARD;
+    use crate::vm::KeyRow;
+    let mut assets = Fake::new();
+    keymap_layouts(&mut assets);
+    let row = |action: &str, label: &str, key: &str| KeyRow {
+        action: action.into(),
+        label: label.into(),
+        key: key.into(),
+        movement: false,
+        shares: Vec::new(),
+    };
+    let vm = ViewModel {
+        keys: vec![row("jump", "Jump", "Space")],
+        pad_keys: vec![
+            row("modifier", "Chord modifier", "LeftTrigger"),
+            row("jump", "Jump", "South"),
+        ],
+        ..ViewModel::default()
+    };
+    // The pad's Jump moved to X, and the keyboard's Jump unbound.
+    let changed = ViewModel {
+        keys: vec![row("jump", "Jump", "")],
+        pad_keys: vec![
+            row("modifier", "Chord modifier", "LeftTrigger"),
+            row("jump", "Jump", "West"),
+        ],
+        ..ViewModel::default()
+    };
+    let top = |page: &Stack| page.top().map(|id| id.0);
+    let put_back = vec![
+        Intent::Setting("pad.modifier".into(), "LeftTrigger".into()),
+        Intent::Setting("key.jump".into(), "Space".into()),
+        Intent::Setting("pad.jump".into(), "South".into()),
+    ];
+    // Nothing changed: Back closes at once.
+    let mut page = opened("options_keymap", &mut assets, &vm);
+    let unchanged = page.step(&mut assets, &vm, &keys(&[Key::Back])).intents;
+    let unchanged_top = top(&page);
+    // Changed and changed back: still nothing asked.
+    let mut page = opened("options_keymap", &mut assets, &vm);
+    page.step(&mut assets, &changed, &keys(&[]));
+    let reverted = page.step(&mut assets, &vm, &keys(&[Key::Back])).intents;
+    let reverted_top = top(&page);
+    // Back with a change asks; Back on the question stays.
+    let mut page = opened("options_keymap", &mut assets, &vm);
+    let asked = page
+        .step(&mut assets, &changed, &keys(&[Key::Back]))
+        .intents;
+    let asked_top = top(&page);
+    page.step(&mut assets, &changed, &keys(&[]));
+    let focus = page.focused().map(str::to_string);
+    let words = |tag: &str, page: &Stack| {
+        page.state_of(tag, &changed)
+            .and_then(|state| state.text)
+            .map(|text| String::from_utf8_lossy(&text).into_owned())
+    };
+    let (yes, no) = (words("BTN_OK", &page), words("BTN_CANCEL", &page));
+    let message: Vec<String> = page
+        .state_of("LB_MESSAGE", &changed)
+        .and_then(|state| state.list)
+        .map(|list| {
+            list.rows
+                .iter()
+                .map(|row| String::from_utf8_lossy(&row.text).into_owned())
+                .collect()
+        })
+        .unwrap_or_else(Vec::new);
+    let back_on_question = page
+        .step(&mut assets, &changed, &keys(&[Key::Back]))
+        .intents;
+    let back_on_question_top = top(&page);
+    // A on the No it opens on stays too.
+    page.step(&mut assets, &changed, &keys(&[Key::Back]));
+    let no_pressed = page
+        .step(&mut assets, &changed, &keys(&[Key::Activate]))
+        .intents;
+    let no_top = top(&page);
+    // Up to Yes, then A (Enter): every binding put back, both closed.
+    page.step(&mut assets, &changed, &keys(&[Key::Back]));
+    page.step(&mut assets, &changed, &keys(&[Key::Up]));
+    let yes_focus = page.focused().map(str::to_string);
+    let yes_pressed = page
+        .step(&mut assets, &changed, &keys(&[Key::Activate]))
+        .intents;
+    let yes_top = top(&page);
+    // The Cancel button (a click) asks as Back does; Yes clicked puts back.
+    let mut page = opened("options_keymap", &mut assets, &vm);
+    page.step(&mut assets, &changed, &keys(&[]));
+    let cancel_button = press(&mut page, &mut assets, &changed, "BTN_Cancel");
+    let cancel_top = top(&page);
+    let yes_clicked = press(&mut page, &mut assets, &changed, "BTN_OK");
+    let yes_clicked_top = top(&page);
+    // A pad's Menu on the question presses Yes.
+    let mut page = opened("options_keymap", &mut assets, &vm);
+    page.step(&mut assets, &changed, &keys(&[Key::Back]));
+    let menu = page
+        .step(&mut assets, &changed, &keys(&[Key::Accept]))
+        .intents;
+    let menu_top = top(&page);
+    // Accept keeps the change and asks nothing.
+    let mut page = opened("options_keymap", &mut assets, &vm);
+    page.step(&mut assets, &changed, &keys(&[]));
+    let accepted = press(&mut page, &mut assets, &changed, "BTN_Accept");
+    let accepted_top = top(&page);
+    vec![check("key_discard", {
+        expect(
+            &format!(
+                "unchanged {unchanged:?} {unchanged_top:?}, reverted {reverted:?} {reverted_top:?}"
+            ),
+            unchanged.is_empty()
+                && unchanged_top.is_none()
+                && reverted.is_empty()
+                && reverted_top.is_none(),
+        )
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "asked {asked:?} on {asked_top:?}, focus {focus:?}, {yes:?}/{no:?}, {message:?}"
+                ),
+                asked.is_empty()
+                    && asked_top == Some(DISCARD)
+                    && focus.as_deref() == Some("BTN_CANCEL")
+                    && yes.as_deref() == Some("Yes")
+                    && no.as_deref() == Some("No")
+                    && message.join(" ").contains(
+                        "Are you sure you want to exit without saving your keybinds?",
+                    ),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "Back on it {back_on_question:?} {back_on_question_top:?}, No {no_pressed:?} {no_top:?}"
+                ),
+                back_on_question.is_empty()
+                    && back_on_question_top == Some("options_keymap")
+                    && no_pressed.is_empty()
+                    && no_top == Some("options_keymap"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Up then A: focus {yes_focus:?}, {yes_pressed:?} {yes_top:?}"),
+                yes_focus.as_deref() == Some("BTN_OK")
+                    && yes_pressed == put_back
+                    && yes_top.is_none(),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "Cancel {cancel_button:?} {cancel_top:?}, Yes clicked {yes_clicked:?} {yes_clicked_top:?}, Menu {menu:?} {menu_top:?}"
+                ),
+                cancel_button.is_empty()
+                    && cancel_top == Some(DISCARD)
+                    && yes_clicked == put_back
+                    && yes_clicked_top.is_none()
+                    && menu == put_back
+                    && menu_top.is_none(),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Accept {accepted:?} {accepted_top:?}"),
+                accepted.is_empty() && accepted_top.is_none(),
+            )
+        })
+        .map(|()| "asks only with a change; No and Back stay, Yes puts back".into())
     })]
 }
 

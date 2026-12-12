@@ -120,6 +120,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::key_holds());
     checks.extend(menus::key_modifier_moved());
     checks.extend(menus::key_modifier_unbound());
+    checks.extend(menus::key_discard());
     checks.extend(menus::key_rows_stay());
     checks.extend(menus::key_shared_pad());
     checks.extend(menus::key_confirm_twice());

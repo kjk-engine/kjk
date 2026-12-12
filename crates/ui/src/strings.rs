@@ -617,6 +617,10 @@ pub const SOLO_TITLE: &str = "Play alone";
 pub const HOST_TITLE: &str = "Host a game";
 pub const PORT_HINT: &str = "Port: type to change";
 pub const CANCEL: &str = "Cancel";
+pub const YES: &str = "Yes";
+pub const NO: &str = "No";
+/// The question when Back leaves the key mapping with a binding changed.
+pub const KEYS_DISCARD_ASK: &str = "Are you sure you want to exit without saving your keybinds?";
 pub const SELECT: &str = "Select";
 pub const TABS: &str = "Tabs";
 pub const MENU: &str = "Menu";
