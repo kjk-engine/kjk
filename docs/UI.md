@@ -1577,6 +1577,9 @@ KOTOR 2's name layout in character creation reaches past the box that
 it draws, so there the keys stand under the box's lowest buttons,
 Cancel and OK, and each key is at most four fifths as tall as OK.
 
+The bumpers switch the menu bar's tabs with the click that a press on a
+tab makes (`screens::tabs::key`).
+
 ## The minimap and the map page
 
 KOTOR's minimap at the HUD's top left (`ui::screens::hud::minimap`,

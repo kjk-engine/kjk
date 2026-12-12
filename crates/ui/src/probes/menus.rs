@@ -1170,6 +1170,23 @@ pub(super) fn save_cheats() -> Vec<Check> {
     )]
 }
 
+/// The bumpers switch the menu bar's tabs with the click that a press on
+/// the bar's tab makes (`screens::tabs::key`).
+pub(super) fn bar_bumper_click() -> Vec<Check> {
+    let mut out = Vec::new();
+    let taken = crate::screens::tabs::key(Key::NextTab, "inventory", &mut out);
+    vec![check(
+        "bar_bumper_click",
+        expect(
+            &format!("a click, then the next tab: {out:?}"),
+            taken
+                && out.first() == Some(&Intent::Sound(crate::intent::GuiSound::Clicked))
+                && matches!(out.get(1), Some(Intent::Swap(_))),
+        )
+        .map(|()| format!("{out:?}")),
+    )]
+}
+
 /// A save is chosen as the cursor comes to it, so a pad's A on it loads.
 /// The pad's X bookmarks the save, and never loads it
 /// (`screens::save_groups`).

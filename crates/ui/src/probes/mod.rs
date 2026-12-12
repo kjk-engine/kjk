@@ -125,6 +125,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::key_names());
     checks.extend(menus::pad_menus());
     checks.extend(menus::pad_saves());
+    checks.extend(menus::bar_bumper_click());
     for (name, probe) in crate::icons::MADE.iter().filter_map(|family| family.probe) {
         checks.push(check(name, probe()));
     }
