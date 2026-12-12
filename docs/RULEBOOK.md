@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `52938c777a0c127a`.
+Edition `e493b19129c8a434`.
 
 ## Contents
 
@@ -691,8 +691,8 @@ the wheel or shows it again.
 
 The ring shows up to 28 entries at once, and it grows larger as the number
 of entries grows. When the character has more than 28 entries, each notch of
-the mouse wheel turns the ring by one entry. On a controller, RB held keeps
-the wheel open, and each press of LB turns the ring on by one entry. No
+the mouse wheel turns the ring by one entry. On a controller, RB held (a click of
+RB locks on) keeps the wheel open, and each press of LB turns the ring on by one entry. No
 button turns it back. The ring turns only
 while the wheel points at no item kind with an outer arc, because the same
 controls step through that arc.

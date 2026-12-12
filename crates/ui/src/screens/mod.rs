@@ -179,6 +179,9 @@ pub const SCREENS: &[Registered] = &[
     worded("key_entry", |then, vm| {
         boxed(key_mapping::KeyEntry::new(then?, vm))
     }),
+    worded(key_mapping::DISCARD, |then, _| {
+        boxed(key_mapping::Discard::new(then?))
+    }),
     screen(combat_options::NAME, |_| {
         boxed(combat_options::CombatOptions::default())
     }),

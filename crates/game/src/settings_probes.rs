@@ -12,6 +12,11 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("reversed mouse", reversed_mouse()),
         ("lock-on takes its buttons", lock_on_takes_buttons()),
         ("layout 15 kick and saber style", layout_15()),
+        ("layout 16 held chords", layout_16()),
+        ("controller presets", pad_presets()),
+        ("controller hold time", hold_time()),
+        ("presets set every binding", presets_set_every_binding()),
+        ("one crouch on the controller", pad_one_crouch()),
         ("bindings refused", refused()),
         ("pad reset", pad_reset()),
         ("feedback defaults", feedback_reset()),
@@ -34,6 +39,8 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("old files get slots 7 to 10", added_slots_file()),
         ("lb layer", lb_layer()),
         ("pad modifier", pad_modifier()),
+        ("pad modifier unbound", pad_modifier_unbound()),
+        ("default and cancel on both devices", reset_and_cancel()),
     ]
 }
 
@@ -549,7 +556,7 @@ fn bar_defaults() -> Result<String, String> {
         ("bar_8", "Action bar slot 8", "Digit8", ""),
         ("bar_9", "Action bar slot 9", "Digit9", ""),
         ("bar_10", "Action bar slot 10", "Digit0", ""),
-        ("wheel", "Power wheel", "KeyF", "RightTrigger"),
+        ("wheel", "Power wheel", "KeyF", "RightTrigger:Hold"),
         ("bar_setup", "Action bar setup", "", ""),
         ("right_hand", "Right hand", "BracketRight", ""),
         ("left_hand", "Left hand", "BracketLeft", ""),
@@ -594,7 +601,7 @@ fn bar_defaults() -> Result<String, String> {
 /// with the D-pad's down. Layout 5 put the next feat attack on the D-pad's
 /// up and the third bar slot on LB with X. So Jump, rebound to the D-pad's
 /// up, and Draw or holster weapon, rebound to LB with X, get back their
-/// defaults, A and the D-pad's down. The wheel takes its default, RB.
+/// defaults, A and the D-pad's down. The wheel takes its default, RB held.
 /// Nothing ends on two actions, and the file is saved with the layout now
 /// (`KEY_LAYOUT`) and without the removed actions.
 fn old_layout_file() -> Result<String, String> {
@@ -624,7 +631,7 @@ fn old_layout_file() -> Result<String, String> {
         ("key.left_hand", "BracketLeft"),
         ("key.next_feat", "KeyT"),
         ("pad.jump", "South"),
-        ("pad.wheel", "RightTrigger"),
+        ("pad.wheel", "RightTrigger:Hold"),
         ("pad.use", "West"),
         ("pad.security", "LB+DPadDown"),
         ("pad.holster", "DPadDown"),
@@ -1041,9 +1048,10 @@ fn chords_read() -> Result<String, String> {
 }
 
 /// Files of layout 14. In one, Saber style still on its old default (LB with
-/// the D-pad's right) and Kick unbound both take layout 15's defaults: no
-/// setting left for them, so Saber style shares the orbit's LB with the
-/// D-pad's left and Kick takes LB with its right. In another, a Saber style
+/// the D-pad's right) and Kick unbound both take their defaults: no setting
+/// left for them, so Kick takes LB with the D-pad's right, and Saber style
+/// the right stick's click, where layout 16 put it, beside the orbit's LB
+/// with the D-pad's left. In another, a Saber style
 /// the player moved keeps its chord and Kick still takes its default. In a
 /// third, a Kick the player bound keeps its chord.
 fn layout_15() -> Result<String, String> {
@@ -1074,16 +1082,18 @@ fn layout_15() -> Result<String, String> {
     let got = |read: &BTreeMap<String, String>, key: &str| read.get(key).cloned();
     let some = |value: &str| Some(value.to_string());
     let defaults = crate::settings::Settings::defaults().pads();
+    let named = |action| defaults.chord(action).map(crate::pad::Chord::name);
     check(
         got(&old, "pad.saber_style").is_none()
             && got(&old, "pad.kick").is_none()
             && got(&old, "pad.orbit") == some("LB+DPadLeft")
-            && got(&old, "keys.layout") == some("15")
+            && got(&old, "keys.layout") == some(KEY_LAYOUT.1)
             && got(&moved, "pad.saber_style") == some("LB+RB")
             && got(&moved, "pad.kick").is_none()
             && got(&kick, "pad.kick") == some("LB+RB")
             && got(&kick, "pad.saber_style").is_none()
-            && defaults.chord(Action::SaberStyle) == defaults.chord(Action::Orbit)
+            && named(Action::SaberStyle) == some("RightThumb")
+            && named(Action::Orbit) == some("LB+DPadLeft")
             && defaults.chord(Action::Kick).is_some()
             && defaults.chord(Action::Kick) != defaults.chord(Action::SaberStyle),
         format!("old {old:?}, moved {moved:?}, kick {kick:?}"),
@@ -1092,11 +1102,12 @@ fn layout_15() -> Result<String, String> {
 
 /// A file of layout 10 with Lock-On unbound, its buttons still on the old
 /// actions: Lock-On takes the middle mouse button and the right stick's
-/// click, and Swap camera shoulder, Saber style and the orbit take layout
-/// 12's defaults (no setting: the left Ctrl, LB with the D-pad's right and
-/// LB with its left). In a second file, a Swap camera shoulder and a Saber
-/// style the player moved keep their bindings, and a Lock-On the player
-/// bound keeps its button. In a third, of layout 11, a Crouch the player
+/// click, and Swap camera shoulder, Saber style and the orbit take their
+/// defaults (no setting). Layout 16 then moves Lock-On, still on the right
+/// stick's click, to RB, its default now (no setting), and Saber style
+/// takes the right stick's click. In a second file, a Swap camera shoulder
+/// and a Saber style the player moved keep their bindings, and a Lock-On
+/// the player bound keeps its key. In a third, of layout 11, a Crouch the player
 /// put on the left Ctrl keeps it, Swap camera shoulder takes Caps Lock and
 /// Crouch (toggle) takes C. In a fourth, of layout 12 (Swap camera shoulder
 /// saved on the left Ctrl, Crouch on C), all three move to layout 13's
@@ -1150,12 +1161,12 @@ fn lock_on_takes_buttons() -> Result<String, String> {
     check(
         got(&old, "key.lock_on") == some("MouseMiddle")
             && got(&old, "key.swap_shoulder").is_none()
-            && got(&old, "pad.lock_on") == some("RightThumb")
+            && got(&old, "pad.lock_on").is_none()
             && got(&old, "pad.saber_style").is_none()
             && got(&old, "pad.orbit").is_none()
             && got(&moved, "key.lock_on") == some("KeyQ")
             && got(&moved, "key.swap_shoulder") == some("MouseMiddle")
-            && got(&moved, "pad.lock_on") == some("RightThumb")
+            && got(&moved, "pad.lock_on").is_none()
             && got(&moved, "pad.saber_style") == some("LB+North")
             && got(&moved, "pad.orbit").is_none()
             && got(&ctrl, "key.crouch") == some("ControlLeft")
@@ -1292,7 +1303,7 @@ fn pad_rows() -> Result<String, String> {
         .map(|row| (row.action.as_str(), row.key.as_str()));
     check(
         stick.is_empty()
-            && rows.len() == ACTIONS.len() - STICK.len() + 1
+            && rows.len() == ACTIONS.len() - STICK.len() - PAD_UNSHOWN.len() + 1
             && first == Some(("modifier", "LeftTrigger")),
         format!(
             "{} rows, first {first:?}, the stick's among them: {stick:?}",
@@ -1306,7 +1317,7 @@ fn pad_rows() -> Result<String, String> {
 /// `LT+LB`, an action already on an LT chord moves to the LB chord, Block
 /// moves to LT alone, and the alternate attack and Aim move to LB alone. No
 /// clash remains, and the result persists across a save and a load. Making
-/// RB the modifier moves the power wheel off RB, onto LB. Start, chords and
+/// RB the modifier moves the power wheel off RB, onto LB held. Start, chords and
 /// unknown names are refused as a modifier, and `reset pad` brings LB back.
 fn pad_modifier() -> Result<String, String> {
     let folder = std::env::temp_dir().join(format!("kjk-pad-modifier-{}", std::process::id()));
@@ -1330,14 +1341,15 @@ fn pad_modifier() -> Result<String, String> {
         (Action::Block, "LeftTrigger2"),
         (Action::Aim, "LeftTrigger"),
         (Action::AltAttack, "LeftTrigger"),
-        (Action::Wheel, "RightTrigger"),
+        (Action::Wheel, "RightTrigger:Hold"),
+        (Action::LockOn, "RightTrigger"),
     ]
     .into_iter()
     .filter(|(action, want)| named(&pad_map, *action).as_deref() != Some(*want))
     .map(|(action, want)| format!("{action:?} {:?}, not {want}", named(&pad_map, action)))
     .collect();
-    let migrated_ok =
-        wrong.is_empty() && pad_map.modifier() == bevy::input::gamepad::GamepadButton::LeftTrigger2;
+    let migrated_ok = wrong.is_empty()
+        && pad_map.modifier() == Some(bevy::input::gamepad::GamepadButton::LeftTrigger2);
     let clashed = clashes(&settings.pad_rows());
 
     // Persistence across save/load.
@@ -1349,7 +1361,7 @@ fn pad_modifier() -> Result<String, String> {
     settings.apply("pad.modifier", "LB+South");
     settings.apply("pad.modifier", "Nonsense");
     let refused_ok =
-        settings.pads().modifier() == bevy::input::gamepad::GamepadButton::LeftTrigger2;
+        settings.pads().modifier() == Some(bevy::input::gamepad::GamepadButton::LeftTrigger2);
 
     // Reset puts pad.modifier and all chords back to LB defaults.
     settings.apply("reset", "pad");
@@ -1358,7 +1370,7 @@ fn pad_modifier() -> Result<String, String> {
     // RB as the modifier takes the power wheel off RB.
     settings.apply("pad.modifier", "RightTrigger");
     let wheel = named(&settings.pads(), Action::Wheel);
-    let wheel_ok = wheel.as_deref() == Some("LeftTrigger");
+    let wheel_ok = wheel.as_deref() == Some("LeftTrigger:Hold");
 
     let _ = std::fs::remove_dir_all(&folder);
     check(
@@ -1529,6 +1541,553 @@ fn next_feat_style() -> Result<String, String> {
         format!(
             "style button sent by the next-feat key with one blade, with anything else, \
              by the saber style key with one blade, with anything else: {seen:?}"
+        ),
+    )
+}
+
+/// Layout 16's held chords. The defaults: the power wheel on RB held, Lock-On
+/// on RB clicked, Saber style on the right stick's click and the orbit on LB
+/// with the D-pad's left, and no clash among them. Files of layout 15:
+/// - All three on their old defaults (the wheel on RB, Lock-On on the right
+///   stick's click, Saber style on the orbit's chord) take the new ones: no
+///   setting is left for them, and the orbit keeps its chord.
+/// - A Lock-On the player moved to Y keeps it, and the wheel and Saber style
+///   still move.
+/// - With Use moved to the right stick's click, Saber style finds it taken
+///   and is left unbound, and Use keeps it.
+/// - A Saber style the player unbound stays unbound.
+/// - A file of layout 16 that keeps the wheel on RB clicked is not moved.
+fn layout_16() -> Result<String, String> {
+    let file = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        let mut read: BTreeMap<String, String> = pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        relayout(&mut read);
+        read
+    };
+    let olds = [
+        ("pad.wheel", "RightTrigger"),
+        ("pad.lock_on", "RightThumb"),
+        ("pad.saber_style", "LB+DPadLeft"),
+    ];
+    let with = |extra: &[(&'static str, &'static str)]| {
+        let mut pairs = vec![("keys.layout", "15"), ("pad.orbit", "LB+DPadLeft")];
+        pairs.extend(olds);
+        for (key, value) in extra {
+            pairs.retain(|(other, _)| other != key);
+            pairs.push((key, value));
+        }
+        file(&pairs)
+    };
+    let old = with(&[]);
+    let moved = with(&[("pad.lock_on", "North")]);
+    let used = with(&[("pad.use", "RightThumb")]);
+    let unbound = with(&[("pad.saber_style", "none")]);
+    let kept = file(&[("keys.layout", "16"), ("pad.wheel", "RightTrigger")]);
+    let got = |read: &BTreeMap<String, String>, key: &str| read.get(key).cloned();
+    let some = |value: &str| Some(value.to_string());
+    let defaults = Settings::defaults();
+    let pads = defaults.pads();
+    let named = |action| pads.chord(action).map(crate::pad::Chord::name);
+    let clashed = all_clashes(&defaults);
+    check(
+        named(Action::Wheel) == some("RightTrigger:Hold")
+            && named(Action::LockOn) == some("RightTrigger")
+            && named(Action::SaberStyle) == some("RightThumb")
+            && named(Action::Orbit) == some("LB+DPadLeft")
+            && clashed.is_empty()
+            && ["pad.wheel", "pad.lock_on", "pad.saber_style"]
+                .iter()
+                .all(|key| got(&old, key).is_none())
+            && got(&old, "pad.orbit") == some("LB+DPadLeft")
+            && got(&old, "keys.layout") == some(KEY_LAYOUT.1)
+            && got(&moved, "pad.lock_on") == some("North")
+            && got(&moved, "pad.wheel").is_none()
+            && got(&moved, "pad.saber_style").is_none()
+            && got(&used, "pad.use") == some("RightThumb")
+            && got(&used, "pad.saber_style") == some(UNBOUND)
+            && got(&unbound, "pad.saber_style") == some(UNBOUND)
+            && got(&kept, "pad.wheel") == some("RightTrigger"),
+        format!(
+            "defaults wheel {:?}, lock-on {:?}, style {:?}, orbit {:?}, clashes {clashed:?}; \
+             old {old:?}; moved {moved:?}; used {used:?}; unbound {unbound:?}; kept {kept:?}",
+            named(Action::Wheel),
+            named(Action::LockOn),
+            named(Action::SaberStyle),
+            named(Action::Orbit),
+        ),
+    )
+}
+
+/// The controller tab has one Crouch row, named "Crouch", and no Crouch
+/// (toggle): the controller options' "Toggle crouch" makes it hold or
+/// toggle. A Crouch (toggle) an older file binds on the controller is left
+/// unbound, so no row the player cannot see acts. The keyboard keeps both
+/// of its rows.
+///
+/// An older file (with no layout) with Crouch (toggle) on the controller's
+/// Y loses that binding as it loads, before its bindings move onto the
+/// current layout: Leader keeps Y, the bindings still match Default, and
+/// the file no longer has it. A Crouch (toggle) chosen for the controller
+/// later is refused.
+fn pad_one_crouch() -> Result<String, String> {
+    let folder = std::env::temp_dir().join(format!("kjk-one-crouch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let path = folder.join("settings.json");
+    std::fs::write(
+        &path,
+        r#"{ "pad.crouch": "East", "pad.crouch_toggle": "North" }"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let mut loaded = Settings::load_from(Some(path.clone()));
+    let leader = loaded
+        .pads()
+        .chord(Action::Leader)
+        .map(crate::pad::Chord::name);
+    let loaded_preset = loaded.pad_preset();
+    let kept = loaded.value("pad.crouch_toggle").map(str::to_string);
+    let file = std::fs::read_to_string(&path).unwrap_or_else(|_| String::new());
+    loaded.apply("pad.crouch_toggle", "South");
+    let refused = loaded.value("pad.crouch_toggle").is_none()
+        && loaded
+            .pads()
+            .chord(Action::Jump)
+            .map(crate::pad::Chord::name)
+            == Some("South".to_string());
+    let _ = std::fs::remove_dir_all(&folder);
+    if leader.as_deref() != Some("North")
+        || loaded_preset != Some("default")
+        || kept.is_some()
+        || file.contains("pad.crouch_toggle")
+        || !refused
+    {
+        return Err(format!(
+            "older file: leader {leader:?}, preset {loaded_preset:?}, crouch (toggle) kept \
+             {kept:?}, in the file {}, a new one refused {refused}",
+            file.contains("pad.crouch_toggle")
+        ));
+    }
+
+    let mut settings = Settings::load_from(None);
+    settings
+        .values
+        .insert("pad.crouch_toggle".into(), "North".into());
+    let rows = settings.pad_rows();
+    let crouch_rows: Vec<(String, String)> = rows
+        .iter()
+        .filter(|row| row.action.starts_with("crouch"))
+        .map(|row| (row.action.clone(), row.label.clone()))
+        .collect();
+    let toggle = settings.pads().chord(Action::CrouchToggle);
+    let (keys, _) = key_rows();
+    let key_crouch = keys
+        .iter()
+        .filter(|row| row.action.starts_with("crouch"))
+        .count();
+    check(
+        crouch_rows == [("crouch".to_string(), "Crouch".to_string())]
+            && toggle.is_none()
+            && key_crouch == 2,
+        format!(
+            "controller crouch rows {crouch_rows:?}, crouch (toggle) on the pad {toggle:?}, \
+             keyboard crouch rows {key_crouch}"
+        ),
+    )
+}
+
+/// Each controller preset sets every controller binding, not only the ones
+/// its description names. From a file with every pad action moved to
+/// another button or unbound, the chord modifier moved to RB and then
+/// unbound, and a mod's button binding, each preset leaves exactly what it
+/// leaves in a fresh file: the same stored `pad.` and `modpad.` values,
+/// the same chords for every action, and LB as the chord modifier.
+fn presets_set_every_binding() -> Result<String, String> {
+    let buttons = ["North", "LB+East", "DPadDown:Hold", "none"];
+    let mut wrong = Vec::new();
+    for (preset, _) in PAD_PRESETS {
+        let mut fresh = Settings::load_from(None);
+        fresh.apply(PAD_PRESET, preset);
+        let mut messy = Settings::load_from(None);
+        for (index, (_, name, ..)) in ACTIONS.iter().enumerate() {
+            messy
+                .values
+                .insert(format!("pad.{name}"), buttons[index % buttons.len()].into());
+        }
+        messy
+            .values
+            .insert(PAD_MODIFIER.into(), "RightTrigger".into());
+        messy
+            .values
+            .insert(PAD_MODIFIER_UNBOUND.into(), "true".into());
+        messy
+            .values
+            .insert(format!("{MODPAD_PREFIX}some_mod.pause"), "Start".into());
+        let scrambled = messy.pads();
+        messy.apply(PAD_PRESET, preset);
+        let pad_values = |settings: &Settings| -> Vec<(String, String)> {
+            settings
+                .values
+                .iter()
+                .filter(|(key, _)| {
+                    (key.starts_with("pad.") && pad_action(key).is_some())
+                        || key.starts_with(MODPAD_PREFIX)
+                        || *key == PAD_MODIFIER
+                        || *key == PAD_MODIFIER_UNBOUND
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        };
+        let differs = ACTIONS
+            .iter()
+            .filter(|(action, ..)| messy.pads().chord(*action) != fresh.pads().chord(*action))
+            .count();
+        let moved = ACTIONS
+            .iter()
+            .filter(|(action, ..)| scrambled.chord(*action) != fresh.pads().chord(*action))
+            .count();
+        if pad_values(&messy) != pad_values(&fresh)
+            || differs != 0
+            || messy.pads().modifier() != Some(crate::pad::DEFAULT_MODIFIER)
+            || messy.pad_preset() != Some(preset)
+            || moved < ACTIONS.len() / 2
+        {
+            wrong.push(format!(
+                "{preset}: stored {:?} not {:?}, {differs} actions differ, modifier {:?}, \
+                 preset {:?}, {moved} moved before",
+                pad_values(&messy),
+                pad_values(&fresh),
+                messy.pads().modifier(),
+                messy.pad_preset()
+            ));
+        }
+    }
+    check(
+        wrong.is_empty(),
+        if wrong.is_empty() {
+            format!(
+                "{} presets each reset all {} pad actions, the chord modifier and mod buttons",
+                PAD_PRESETS.len(),
+                ACTIONS.len()
+            )
+        } else {
+            wrong.join("; ")
+        },
+    )
+}
+
+/// The controller options' hold time (`pad.hold_ms`): 200 ms in a fresh
+/// file, a chosen time kept across a save and a load, and one outside 25 to
+/// 500 ms or not a number read as the nearest end or the default. A
+/// preset chosen leaves the hold time, and a hold time chosen leaves the
+/// preset: the bindings still match Default, not Custom.
+fn hold_time() -> Result<String, String> {
+    use ui::screens::options::HOLD_TIME;
+    let folder = std::env::temp_dir().join(format!("kjk-hold-time-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let path = folder.join("settings.json");
+    let mut settings = Settings::load_from(Some(path.clone()));
+    let fresh = settings.pads().hold_ms();
+    settings.apply(HOLD_TIME, "350");
+    let chosen = settings.pads().hold_ms();
+    let preset = settings.pad_preset();
+    settings.apply("pad.preset", "souls_like");
+    let after_preset = settings.pads().hold_ms();
+    let reloaded = Settings::load_from(Some(path)).pads().hold_ms();
+    let mut read = |value: &str| {
+        settings.apply(HOLD_TIME, value);
+        settings.pads().hold_ms()
+    };
+    let odd = [
+        read("5"),
+        read("9000"),
+        read("soon"),
+        read("NaN"),
+        read("inf"),
+        read("-50"),
+        read(""),
+        read("212.5"),
+    ];
+    let _ = std::fs::remove_dir_all(&folder);
+    check(
+        fresh == 200.0
+            && chosen == 350.0
+            && preset == Some("default")
+            && after_preset == 350.0
+            && reloaded == 350.0
+            && odd == [25.0, 500.0, 200.0, 200.0, 200.0, 25.0, 200.0, 212.5],
+        format!(
+            "fresh {fresh}, chosen {chosen} (preset {preset:?}), after Souls-like \
+             {after_preset}, reloaded {reloaded}; 5, 9000, soon, NaN, inf, -50, empty \
+             and 212.5 read {odd:?}"
+        ),
+    )
+}
+
+/// The controller presets (`pad.preset`). Every preset the key mapping
+/// lists has its bindings. A fresh file is on Default. Souls-like puts
+/// Lock-On on the right stick's click and Saber style on RB clicked, the
+/// power wheel staying on RB held, with no clash among them, and the
+/// bindings then match Souls-like alone. A binding changed after matches no preset.
+/// Wheel-first binds the defaults before layout 16. Default puts every
+/// binding back, the chord modifier too. An unknown
+/// preset changes nothing, and `pad.preset` is never kept.
+fn pad_presets() -> Result<String, String> {
+    let folder = std::env::temp_dir().join(format!("kjk-pad-presets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let mut settings = Settings::load_from(Some(folder.join("settings.json")));
+    let named =
+        |settings: &Settings, action| settings.pads().chord(action).map(crate::pad::Chord::name);
+    let some = |value: &str| Some(value.to_string());
+    let fresh = settings.pad_preset();
+    settings.apply("pad.preset", "souls_like");
+    let souls = settings.pad_preset();
+    let souls_binds =
+        [Action::Wheel, Action::LockOn, Action::SaberStyle].map(|action| named(&settings, action));
+    let souls_clashes = clashes(&settings.pad_rows());
+    settings.apply("pad.preset", "wheel_first");
+    let wheel_first = settings.pad_preset();
+    let wheel_first_binds = [
+        Action::Wheel,
+        Action::LockOn,
+        Action::SaberStyle,
+        Action::Orbit,
+    ]
+    .map(|action| named(&settings, action));
+    settings.apply("pad.preset", "wheel_first_alt");
+    let alt = settings.pad_preset();
+    let alt_binds = [
+        Action::Wheel,
+        Action::LockOn,
+        Action::SaberStyle,
+        Action::Orbit,
+    ]
+    .map(|action| named(&settings, action));
+    let alt_clashes = clashes(&settings.pad_rows());
+    settings.apply("pad.preset", "souls_like");
+    settings.apply("pad.jump", "North");
+    let changed = settings.pad_preset();
+    settings.apply("pad.modifier", "LeftTrigger2");
+    settings.apply("pad.preset", "default");
+    let back = settings.pad_preset();
+    let modifier_back = settings.pads().modifier() == crate::pad::PadMap::default().modifier();
+    settings.apply("pad.preset", "nonsense");
+    let unknown = settings.pad_preset();
+    let kept = settings.values.contains_key("pad.preset");
+    let listed: Vec<&str> = ui::screens::key_mapping::PAD_PRESETS
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| crate::settings::pad_preset_known(name))
+        .collect();
+    let _ = std::fs::remove_dir_all(&folder);
+    check(
+        fresh == Some("default")
+            && souls == Some("souls_like")
+            && souls_binds
+                == [
+                    some("RightTrigger:Hold"),
+                    some("RightThumb"),
+                    some("RightTrigger"),
+                ]
+            && souls_clashes.is_empty()
+            && wheel_first == Some("wheel_first")
+            && wheel_first_binds
+                == [
+                    some("RightTrigger"),
+                    some("RightThumb"),
+                    some("LB+DPadLeft"),
+                    some("LB+DPadLeft:Hold"),
+                ]
+            && alt == Some("wheel_first_alt")
+            && alt_binds
+                == [
+                    some("RightTrigger"),
+                    some("LB+DPadLeft"),
+                    some("RightThumb"),
+                    some("LB+DPadLeft:Hold"),
+                ]
+            && alt_clashes.is_empty()
+            && changed.is_none()
+            && back == Some("default")
+            && modifier_back
+            && unknown == Some("default")
+            && !kept
+            && listed.len() == ui::screens::key_mapping::PAD_PRESETS.len(),
+        format!(
+            "fresh {fresh:?}, souls-like {souls:?} {souls_binds:?} clashes {souls_clashes:?}, \
+             wheel-first {wheel_first:?} {wheel_first_binds:?}, \
+             changed {changed:?}, back {back:?} modifier {modifier_back}, unknown {unknown:?}, \
+             kept {kept}, listed with bindings {listed:?}"
+        ),
+    )
+}
+
+/// Unbinding the chord modifier leaves its chords unbound in play and shown
+/// as waiting (`none+South`), its button an ordinary one (a hold may be bound
+/// to it), and a chord a swap moves kept on it. Choosing a modifier again
+/// moves the waiting chords onto the new button, and that button's own
+/// actions onto the old one.
+fn pad_modifier_unbound() -> Result<String, String> {
+    let mut settings = Settings::defaults();
+    let key = |settings: &Settings, action: &str| {
+        settings
+            .pad_rows()
+            .into_iter()
+            .find(|row| row.action == action)
+            .map_or_else(String::new, |row| row.key)
+    };
+    let chorded: Vec<(String, String)> = settings
+        .pad_rows()
+        .into_iter()
+        .filter_map(|row| Some((row.action.clone(), row.key.strip_prefix("LB+")?.to_string())))
+        .collect();
+    let on_rt: Vec<String> = settings
+        .pad_rows()
+        .into_iter()
+        .filter(|row| row.key == "RightTrigger" || row.key == "RightTrigger:Hold")
+        .map(|row| row.action)
+        .collect();
+    settings.apply("pad.modifier", "none");
+    let unbound = settings.pads().modifier();
+    let modifier_row = key(&settings, ui::screens::key_mapping::PAD_MODIFIER);
+    let waiting = chorded.iter().all(|(action, button)| {
+        key(&settings, action) == format!("none+{button}")
+            && pad_action(&format!("pad.{action}"))
+                .is_some_and(|action| settings.pads().chord(action).is_none())
+    });
+    let preset = settings.pad_preset();
+    settings.apply("pad.jump", "none+North");
+    let swapped = key(&settings, "jump");
+    let swapped_off = settings.pads().chord(Action::Jump);
+    settings.apply("pad.crouch", "LeftTrigger:Hold");
+    let held = key(&settings, "crouch");
+    settings.apply("pad.modifier", "RightTrigger");
+    let rebound = settings.pads().modifier();
+    let moved = chorded
+        .iter()
+        .filter(|(action, _)| action != "jump")
+        .all(|(action, button)| key(&settings, action) == format!("RightTrigger+{button}"));
+    let traded = on_rt.iter().all(|action| {
+        key(&settings, action)
+            .strip_suffix(":Hold")
+            .unwrap_or(&key(&settings, action))
+            == "LeftTrigger"
+    });
+    let flag = settings.values.contains_key("pad.modifier_unbound");
+    check(
+        unbound.is_none()
+            && modifier_row == "none+LeftTrigger"
+            && !chorded.is_empty()
+            && waiting
+            && preset.is_none()
+            && swapped == "none+North"
+            && swapped_off.is_none()
+            && held == "LeftTrigger:Hold"
+            && rebound == Some(bevy::input::gamepad::GamepadButton::RightTrigger)
+            && moved
+            && !on_rt.is_empty()
+            && traded
+            && !flag,
+        format!(
+            "unbound {unbound:?}, its row {modifier_row:?}, chords {chorded:?} waiting \
+             {waiting}, preset {preset:?}, jump {swapped:?} ({swapped_off:?}), crouch \
+             {held:?}, rebound {rebound:?}, moved {moved}, RT's {on_rt:?} traded {traded}, \
+             flag {flag}"
+        ),
+    )
+}
+
+/// The key mapping's Default and Cancel, as its intents reach the settings:
+/// - Cancel (`KeyMapping::back`) sends every row as it was when the page
+///   opened, the chord modifier first. With the modifier bound then, and
+///   unbound, a preset, a hold and a new modifier chosen since, the rows
+///   come back as they were. With it unbound then (its row naming the
+///   button it was), they come back too, its chords waiting on that button.
+/// - Default on the controller's tab (`reset pad`) puts the pad back to its
+///   defaults from any of these, the Default preset in use and the
+///   modifier bound, and leaves the keys as they are. Default on a
+///   keyboard tab (`reset keys`) puts the keys back, and leaves the pad.
+fn reset_and_cancel() -> Result<String, String> {
+    let defaults = Settings::defaults();
+    let cancel = |settings: &mut Settings, rows: &[KeyRow]| {
+        let sent: Vec<(String, String)> = rows
+            .iter()
+            .map(|row| {
+                let value = if row.key.is_empty() {
+                    UNBOUND.to_string()
+                } else {
+                    row.key.clone()
+                };
+                (format!("pad.{}", row.action), value)
+            })
+            .collect();
+        let modifier = format!("pad.{}", ui::screens::key_mapping::PAD_MODIFIER);
+        for (key, value) in sent
+            .iter()
+            .filter(|(key, _)| *key == modifier)
+            .chain(sent.iter().filter(|(key, _)| *key != modifier))
+        {
+            settings.apply(key, value);
+        }
+    };
+    // Bound when the page opened.
+    let mut settings = Settings::defaults();
+    let opened = settings.pad_rows();
+    settings.apply("pad.modifier", "none");
+    settings.apply("pad.preset", "wheel_first");
+    settings.apply("pad.jump", "North:Hold");
+    settings.apply("pad.modifier", "RightTrigger");
+    cancel(&mut settings, &opened);
+    let bound_back = settings.pad_rows() == opened && settings.pads() == defaults.pads();
+    // Unbound when the page opened, with a hold on the old modifier.
+    settings.apply("pad.modifier", "none");
+    settings.apply("pad.crouch", "LeftTrigger:Hold");
+    let unbound_opened = settings.pad_rows();
+    let unbound_pads = settings.pads();
+    settings.apply("pad.modifier", "RightTrigger");
+    settings.apply("pad.preset", "souls_like");
+    settings.apply("pad.use", "none");
+    cancel(&mut settings, &unbound_opened);
+    let unbound_back = settings.pad_rows() == unbound_opened && settings.pads() == unbound_pads;
+    // Choosing LB again then moves nothing onto RB.
+    settings.apply("pad.modifier", "LeftTrigger");
+    let block = settings
+        .pads()
+        .chord(Action::Block)
+        .map(crate::pad::Chord::name);
+    // Default on the controller's tab, the keys changed too.
+    settings.apply("pad.modifier", "none");
+    settings.apply("key.jump", "KeyJ");
+    settings.apply("key.use", "none");
+    settings.apply("reset", "pad");
+    let pad_reset = settings.pads() == defaults.pads()
+        && settings.pad_rows() == defaults.pad_rows()
+        && settings.pad_preset() == Some("default")
+        && !settings.values.contains_key("pad.modifier_unbound");
+    let keys_kept = settings.keys() != defaults.keys();
+    // Default on a keyboard tab, the pad changed too.
+    settings.apply("pad.jump", "North");
+    settings.apply("reset", "keys");
+    let keys_reset = settings.keys() == defaults.keys();
+    let pad_kept = settings
+        .pads()
+        .chord(Action::Jump)
+        .map(crate::pad::Chord::name);
+    check(
+        bound_back
+            && unbound_back
+            && block.as_deref() == Some("LeftTrigger")
+            && pad_reset
+            && keys_kept
+            && keys_reset
+            && pad_kept.as_deref() == Some("North"),
+        format!(
+            "cancel from bound {bound_back}, from unbound {unbound_back}, Block then \
+             {block:?}; pad reset {pad_reset} keys kept {keys_kept}; keys reset {keys_reset} \
+             pad kept {pad_kept:?}"
         ),
     )
 }

@@ -4,7 +4,9 @@
 //! activating one asks for its new key or button (`optkeyentry`). It opens
 //! on the tab of what the player plays with (`ViewModel::pad_playing`). Accept
 //! keeps the changes, Cancel puts back what the page opened with (both
-//! devices), Default restores the shown device's own.
+//! devices), Default restores the shown device's own. Cancel or Back after
+//! a binding changed first asks whether to leave without saving
+//! (`Discard`).
 //!
 //! A binding another action has is not taken from it silently: the entry
 //! says whose it is, and the same key again swaps the two (the other takes
@@ -36,12 +38,54 @@ const PAD_CANCEL: &str = "Start";
 /// LB, the default button held for a chord's second layer.
 const PAD_SHIFT: &str = "LeftTrigger";
 
-/// The entry's instructions while a pad binds. `{shift}` and `{menu}` are
-/// the pad's names for the configured modifier button and Start.
-const PRESS_PAD: &str = "Press a button. Hold {shift} and press another button for a chord with {shift}. Press {shift} alone and let it go to bind {shift} alone. Press {menu} to cancel. Press Backspace on the keyboard to unbind it.";
-/// The entry's instructions while choosing the controller's chord modifier.
-const PRESS_PAD_MODIFIER: &str =
-    "Press a button to use as the chord modifier. Press {menu} to cancel.";
+/// The entry's instructions while a pad binds, a bullet point each.
+/// `{shift}`, `{menu}`, `{ls}` and `{rs}` are the pad's names for the
+/// configured modifier button, Start and the sticks' clicks.
+const PRESS_PAD: [&str; 5] = [
+    "Click a button to bind a click.",
+    "Hold a button to bind a hold.",
+    "Hold {shift} with a button for a chord.",
+    "Hold {ls} and {rs} clicks together to unbind.",
+    "{menu} cancels.",
+];
+/// The two buttons whose hold together unbinds on a pad's entry: the
+/// sticks' clicks. Neither is likely wanted in a chord with the other.
+const UNBIND_STICKS: [&str; 2] = ["LeftThumb", "RightThumb"];
+/// The entry's instructions while choosing the controller's chord modifier,
+/// with what sets it apart from every other button. It binds as it goes
+/// down, with no click or hold of its own. It can only be held,
+/// and the new button trades bindings with the old one (`{shift}`,
+/// `settings::migrate_pad_modifier`). Unbound, it leaves its chords
+/// waiting (`UNBOUND_MODIFIER_PREFIX`).
+const PRESS_PAD_MODIFIER: [&str; 6] = [
+    "Press a button to make it the chord modifier.",
+    "Hold it with another button for a chord.",
+    "It can only be held.",
+    "It trades bindings with {shift}.",
+    "Hold {ls} and {rs} clicks together to unbind.",
+    "{menu} cancels.",
+];
+/// The point in place of the one naming `{shift}` while the chord modifier
+/// is unbound: on the modifier's entry, and on any other.
+const MODIFIER_UNBOUND_POINTS: [&str; 2] = [
+    "Its waiting chords move onto it.",
+    "The chord modifier is unbound, so no chords.",
+];
+/// How the key mapping's rows name a chord on an unbound chord modifier
+/// (`none+South`): the button it waits with for a modifier to be chosen.
+pub const UNBOUND_MODIFIER_PREFIX: &str = "none+";
+/// The words a chord on an unbound chord modifier is shown with, before its
+/// button.
+pub const UNBOUND_MODIFIER_WORDS: &str = "(chord modifier unbound) +";
+/// The entry's instructions while a key binds.
+const PRESS_KEY: [&str; 3] = [
+    "Press a key or mouse button to bind.",
+    "Escape cancels.",
+    "Backspace unbinds.",
+];
+/// What starts each of the instructions' points. The game's fonts have no
+/// bullet sign.
+const BULLET: &str = "- ";
 
 impl Device {
     /// The settings' prefix of its bindings (`key.jump`, `pad.jump`).
@@ -81,20 +125,40 @@ pub struct KeyMapping {
     listed: Tab,
     /// Each binding's setting when the page opened (`key.jump` = `Space`).
     before: Vec<(String, String)>,
+    /// Whether any binding differs from `before`, as of this frame's view
+    /// (`window`).
+    changed: bool,
+}
+
+/// Each binding's setting in `vm`, on both devices, in the rows' order.
+fn bindings(vm: &ViewModel) -> Vec<(String, String)> {
+    [Device::Keys, Device::Pad]
+        .into_iter()
+        .flat_map(|device| {
+            device
+                .rows(vm)
+                .iter()
+                .filter(|row| !row.action.is_empty())
+                .map(move |row| setting(device, &row.action, &row.key))
+        })
+        .collect()
+}
+
+/// The settings that put the bindings back to `before`, the pad's chord
+/// modifier first so that the chords waiting on it land where they were.
+fn restored(before: &[(String, String)]) -> Vec<Intent> {
+    let modifier = format!("{}.{}", Device::Pad.prefix(), PAD_MODIFIER);
+    before
+        .iter()
+        .filter(|(key, _)| key == &modifier)
+        .chain(before.iter().filter(|(key, _)| key != &modifier))
+        .map(|(key, value)| Intent::Setting(key.clone(), value.clone()))
+        .collect()
 }
 
 impl KeyMapping {
     pub fn new(vm: &ViewModel) -> KeyMapping {
-        let before = [Device::Keys, Device::Pad]
-            .into_iter()
-            .flat_map(|device| {
-                device
-                    .rows(vm)
-                    .iter()
-                    .filter(|row| !row.action.is_empty())
-                    .map(move |row| setting(device, &row.action, &row.key))
-            })
-            .collect();
+        let before = bindings(vm);
         let tab = if vm.pad_playing {
             Tab::Pad
         } else {
@@ -104,6 +168,7 @@ impl KeyMapping {
             tab,
             listed: tab,
             before,
+            changed: false,
         }
     }
 
@@ -114,21 +179,80 @@ impl KeyMapping {
         }
     }
 
-    /// The tab's rows; the pad's bound ones first, those it leaves to the
-    /// keyboard (none bound) after them.
+    /// The tab's rows, always in one order: a rebound or unbound action
+    /// keeps its place.
     fn shown<'a>(&self, vm: &'a ViewModel) -> impl Iterator<Item = &'a KeyRow> + use<'a> {
         let tab = self.tab;
-        let rows = self.device().rows(vm);
-        let shown = move |bound: bool| {
-            rows.iter().filter(move |row| match tab {
-                Tab::Movement => bound && row.movement,
-                Tab::Game => bound && !row.movement,
-                Tab::Pad => row.key.is_empty() != bound,
-            })
-        };
-        shown(true).chain(shown(false))
+        self.device().rows(vm).iter().filter(move |row| match tab {
+            Tab::Movement => row.movement,
+            Tab::Game => !row.movement,
+            Tab::Pad => true,
+        })
+    }
+
+    /// The list's lines. On the controller's tab the presets come first,
+    /// under their heading, then the bindings under theirs.
+    fn lines<'a>(&self, vm: &'a ViewModel) -> Vec<Line<'a>> {
+        let mut lines = Vec::new();
+        if self.tab == Tab::Pad {
+            lines.push(Line::Heading(PRESETS_HEADING));
+            lines.extend(
+                PAD_PRESETS
+                    .iter()
+                    .map(|(name, label)| Line::Preset(name, label)),
+            );
+            // Custom, in use whenever the bindings match no preset. Choosing
+            // it changes nothing.
+            lines.push(Line::Preset(CUSTOM_PRESET, CUSTOM_LABEL));
+            lines.push(Line::Heading(BINDINGS_HEADING));
+        }
+        lines.extend(self.shown(vm).map(Line::Binding));
+        lines
     }
 }
+
+/// A line of the key mapping's list.
+enum Line<'a> {
+    Heading(&'static str),
+    /// A controller preset, by its settings name and its label.
+    Preset(&'static str, &'static str),
+    Binding(&'a KeyRow),
+}
+
+/// The controller presets on the top of the controller's tab: each one's
+/// settings name (`pad.preset`, which sets its bindings) and its label,
+/// where `{Button}` is that button's picture (`button_words`).
+pub const PAD_PRESETS: [(&str, &str); 4] = [
+    (
+        "default",
+        "Default: {RightTrigger} locks on, hold: power wheel, {RightThumb} changes saber style",
+    ),
+    (
+        "souls_like",
+        "Souls-like: {RightThumb} locks on, {RightTrigger} changes saber style, hold: power wheel",
+    ),
+    (
+        "wheel_first",
+        "Wheel-first: {RightThumb} lock on, {RightTrigger} power wheel, {LB+DPadLeft} saber style, hold: orbit",
+    ),
+    (
+        "wheel_first_alt",
+        "Wheel-first (alt): {RightThumb} saber style, {RightTrigger} power wheel, {LB+DPadLeft} lock on, hold: orbit",
+    ),
+];
+/// The last preset line, in use when the bindings match no preset in
+/// `PAD_PRESETS`. It has no bindings of its own.
+const CUSTOM_PRESET: &str = "custom";
+const CUSTOM_LABEL: &str = "Custom";
+/// The line of the controller's tab where its bindings start: after the
+/// presets' heading, the presets, Custom and the bindings' heading.
+pub const PAD_BINDINGS_FROM: usize = PAD_PRESETS.len() + 3;
+/// The setting a controller preset is chosen by.
+pub const PAD_PRESET: &str = "pad.preset";
+const PRESETS_HEADING: &str = "Presets";
+const BINDINGS_HEADING: &str = "Bindings";
+/// What a preset in use shows at its right.
+const IN_USE: &str = "In use";
 
 /// A row's height and its words' indent (layout pixels): a line of the
 /// list's font with a binding's buttons beside it.
@@ -196,8 +320,33 @@ impl Screen for KeyMapping {
             "LST_EventList" => ControlState {
                 list: Some(ListView {
                     rows: self
-                        .shown(vm)
-                        .map(|row| {
+                        .lines(vm)
+                        .into_iter()
+                        .map(|line| {
+                            let row = match line {
+                                Line::Heading(label) => {
+                                    return Row {
+                                        text: strings::bytes(label),
+                                        section: true,
+                                        underline: true,
+                                        ..Row::default()
+                                    };
+                                }
+                                // A preset, "In use" at its right while the
+                                // bindings match it.
+                                Line::Preset(name, label) => {
+                                    let (text, buttons) = button_words(label, vm);
+                                    return Row {
+                                        text,
+                                        buttons,
+                                        value: (vm.pad_preset == name
+                                            || (name == CUSTOM_PRESET && vm.pad_preset.is_empty()))
+                                        .then(|| strings::bytes(IN_USE)),
+                                        ..Row::default()
+                                    };
+                                }
+                                Line::Binding(row) => row,
+                            };
                             if row.action.is_empty() {
                                 return Row {
                                     text: strings::bytes(&row.label),
@@ -207,13 +356,30 @@ impl Screen for KeyMapping {
                             }
                             // The action at the row's left, its binding at
                             // its right: a pad's as its buttons (`icons`).
-                            let drawn = device == Device::Pad && !row.key.is_empty();
+                            // A held chord's buttons have "Hold" at their
+                            // left.
+                            // A chord waiting on an unbound chord modifier
+                            // has words saying so before its button.
+                            let drawn = device == Device::Pad && !bound_key(row).is_empty();
+                            let waiting = bound_key(row).strip_prefix(UNBOUND_MODIFIER_PREFIX);
+                            let key = waiting.unwrap_or(bound_key(row));
+                            let clicked = key.strip_suffix(HOLD_SUFFIX);
+                            let value = if drawn {
+                                let words = [
+                                    waiting.map(|_| UNBOUND_MODIFIER_WORDS),
+                                    clicked.map(|_| HOLD_BADGE_WORD),
+                                ];
+                                let words: Vec<&str> = words.into_iter().flatten().collect();
+                                (!words.is_empty()).then(|| strings::bytes(&words.join(" ")))
+                            } else {
+                                Some(strings::bytes(&device.shown(bound_key(row), vm)))
+                            };
                             Row {
                                 text: strings::bytes(&row.label),
-                                badge: drawn
-                                    .then(|| crate::icons::pad_texture(&vm.pad_kind, &row.key)),
-                                value: (!drawn)
-                                    .then(|| strings::bytes(&device.shown(&row.key, vm))),
+                                badge: drawn.then(|| {
+                                    crate::icons::pad_texture(&vm.pad_kind, clicked.unwrap_or(key))
+                                }),
+                                value,
                                 ..Row::default()
                             }
                         })
@@ -258,25 +424,32 @@ impl Screen for KeyMapping {
     }
 
     fn row(&mut self, _: &str, index: usize, vm: &ViewModel, out: &mut Vec<Intent>) {
-        if let Some(row) = self.shown(vm).nth(index)
-            && !row.action.is_empty()
-        {
-            let (key, _) = setting(self.device(), &row.action, &row.key);
-            out.push(Intent::OpenFor("key_entry", key));
+        match self.lines(vm).into_iter().nth(index) {
+            Some(Line::Preset(name, _)) if name != CUSTOM_PRESET => {
+                out.push(Intent::Setting(PAD_PRESET.into(), name.into()));
+            }
+            Some(Line::Binding(row)) if !row.action.is_empty() => {
+                let (key, _) = setting(self.device(), &row.action, &row.key);
+                out.push(Intent::OpenFor("key_entry", key));
+            }
+            _ => {}
         }
     }
 
+    /// With a binding changed, Back asks first whether to leave without
+    /// saving (`Discard`), which puts the bindings back. With none changed
+    /// it closes the page.
     fn back(&mut self, out: &mut Vec<Intent>) {
-        let modifier = format!("{}.{}", Device::Pad.prefix(), PAD_MODIFIER);
-        for (key, value) in self
-            .before
-            .iter()
-            .filter(|(key, _)| key == &modifier)
-            .chain(self.before.iter().filter(|(key, _)| key != &modifier))
-        {
-            out.push(Intent::Setting(key.clone(), value.clone()));
+        if self.changed {
+            out.push(Intent::OpenFor(DISCARD, discard_words(&self.before)));
+        } else {
+            out.push(Intent::Close);
         }
-        out.push(Intent::Close);
+    }
+
+    /// Notes whether a binding changed since the page opened, for `back`.
+    fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
+        self.changed = bindings(vm) != self.before;
     }
 
     fn first_focus(&self) -> Option<&str> {
@@ -452,8 +625,15 @@ const NAMES: &[(&str, &str)] = &[
 
 /// A chord's name as shown, in the names of the pad played with last
 /// (`LB+South` as `LB+A`, `LeftTrigger2+South` as `LT+A`, `RightTrigger` as
-/// `RB`). An unbound one shows as a dash.
+/// `RB`). A held chord (`RightTrigger:Hold`) shows as `RB (hold)`. An
+/// unbound one shows as a dash.
 pub fn chord_name(chord: &str, vm: &ViewModel) -> String {
+    if let Some(button) = chord.strip_prefix(UNBOUND_MODIFIER_PREFIX) {
+        return format!("{UNBOUND_MODIFIER_WORDS} {}", chord_name(button, vm));
+    }
+    if let Some(clicked) = chord.strip_suffix(HOLD_SUFFIX) {
+        return format!("{} {HELD_WORD}", chord_name(clicked, vm));
+    }
     let button = |name: &str| {
         vm.pad_names
             .iter()
@@ -477,7 +657,9 @@ pub fn chord_name(chord: &str, vm: &ViewModel) -> String {
 }
 
 /// Layout pixels the entry's message box grows by.
-const ENTRY_GROW: i32 = 5 * 18;
+const ENTRY_GROW: i32 = 9 * 18;
+/// Layout pixels the entry's message box widens by.
+const ENTRY_WIDEN: i32 = 80;
 
 /// The words of a message box, a paragraph a row, each wrapped to it.
 fn paragraphs(words: &[&str]) -> ControlState {
@@ -485,8 +667,13 @@ fn paragraphs(words: &[&str]) -> ControlState {
         list: Some(ListView {
             rows: words
                 .iter()
-                .map(|words| Row {
+                .enumerate()
+                // The first paragraph, the action being bound, underlined;
+                // the points at the left.
+                .map(|(index, words)| Row {
                     text: strings::bytes(words),
+                    underline: index == 0,
+                    left: words.starts_with(BULLET),
                     ..Row::default()
                 })
                 .collect(),
@@ -500,6 +687,19 @@ fn paragraphs(words: &[&str]) -> ControlState {
 /// The raw input's name of a key let go (`Released:ShiftLeft`), which only
 /// the key entry reads.
 pub const RELEASED_RAW: &str = "Released:";
+
+/// The raw input's name of a pad button held down for the controller's hold
+/// time (`Held:Pad:RightTrigger`), which only the key entry reads. The game
+/// sends it once per hold.
+pub const HELD_RAW: &str = "Held:";
+
+/// What a held chord's name ends with (`RightTrigger:Hold`), as the game's
+/// pad map names it (`pad::HOLD_SUFFIX`).
+pub const HOLD_SUFFIX: &str = ":Hold";
+/// The word beside a held chord's buttons.
+pub const HELD_WORD: &str = "(hold)";
+/// The word beside a held chord's button pictures.
+pub const HOLD_BADGE_WORD: &str = "Hold";
 
 /// Asking for an action's new key or button (KOTOR's message box): the next one
 /// pressed is it; Escape, a pad's Menu or Cancel keeps the old one, and
@@ -516,7 +716,11 @@ pub const RELEASED_RAW: &str = "Released:";
 /// another button is pressed while it is held, the binding is the chord of
 /// the two (`LB+South`, or `LeftTrigger2+South` with LT as the modifier).
 /// If the modifier is let go first, the binding is the modifier alone. Any
-/// other button binds alone as soon as it is pressed.
+/// other button, or a chord with the modifier, binds as its button is let
+/// go: a click if it was let go before the hold time, and a hold
+/// (`RightTrigger:Hold`) if the game said it was held that long
+/// (`HELD_RAW`). The modifier has no hold: however long it is held, letting
+/// it go alone binds it alone.
 pub struct KeyEntry {
     device: Device,
     action: String,
@@ -536,17 +740,56 @@ pub struct KeyEntry {
     /// Whether the held modifier has made no chord yet. Letting it go then
     /// binds the modifier alone (`pad_chord`).
     pad_waits: bool,
+    /// Which of the sticks' clicks (`UNBIND_STICKS`) are down in the entry.
+    sticks: [bool; 2],
+    /// Whether both sticks' clicks went down together, to unbind, and one
+    /// is still down. Nothing binds meanwhile.
+    unbinding: bool,
+    /// The pad binding pressed and not yet let go (`LB+South`), with the
+    /// button whose release binds it (`South`), and whether that button has
+    /// been held for the hold time.
+    pending: Option<Pending>,
+}
+
+/// A pad binding pressed in the key entry, bound when its button is let go
+/// (`KeyEntry::pending`).
+#[derive(Debug, Clone)]
+struct Pending {
+    chord: String,
+    button: String,
+    long: bool,
+}
+
+impl Pending {
+    /// The binding it makes: its chord, as a hold if it was held long.
+    fn binding(&self) -> String {
+        if self.long {
+            format!("{}{HOLD_SUFFIX}", self.chord)
+        } else {
+            self.chord.clone()
+        }
+    }
 }
 
 /// The pad's chord modifier button by its settings name (`LeftTrigger` for
-/// LB, the default).
+/// LB, the default), empty while it is unbound. With no rows shown yet, LB.
 fn pad_modifier(vm: &ViewModel) -> &str {
     vm.pad_keys
         .iter()
         .find(|row| row.action == PAD_MODIFIER)
-        .map(|row| row.key.as_str())
-        .filter(|key| !key.is_empty())
-        .unwrap_or(PAD_SHIFT)
+        .map_or(PAD_SHIFT, bound_key)
+}
+
+/// A row's binding as the page shows it. The chord modifier's row names
+/// the button it was while it is unbound (`none+LeftTrigger`), so that
+/// Cancel can put it back as it was (`KeyMapping::back`); it is shown and
+/// bound as unbound (empty).
+fn bound_key(row: &KeyRow) -> &str {
+    if row.action == PAD_MODIFIER && row.key.starts_with(UNBOUND_MODIFIER_PREFIX) {
+        ""
+    } else {
+        &row.key
+    }
 }
 
 impl KeyEntry {
@@ -568,37 +811,65 @@ impl KeyEntry {
             device,
             action: action.to_string(),
             label: row.map_or(action.to_string(), |row| row.label.clone()),
-            current: row.map_or(String::new(), |row| row.key.clone()),
+            current: row.map_or(String::new(), |row| bound_key(row).to_string()),
             clash: None,
             held: Vec::new(),
             modifier: pad_modifier(vm).to_string(),
             modifier_held: false,
             pad_waits: false,
+            sticks: [false; 2],
+            unbinding: false,
+            pending: None,
         }
     }
 
     /// The pad binding a raw pad input makes (`Pad:South`, `Pad:LeftTrigger`
     /// then `Pad:South` for `LB+South`, the modifier let go as
     /// `Released:Pad:LeftTrigger` for LB alone, or a pre-formed
-    /// `Pad:LB+South`). None while the modifier waits, and for a button let
-    /// go that binds nothing.
+    /// `Pad:LB+South`). A button pressed waits (`pending`) and binds as it
+    /// is let go, as a hold if `Held:Pad:` came for it first. None while a
+    /// button or the modifier waits, and for a button let go that binds
+    /// nothing, such as the one whose press opened the entry.
     fn pad_chord(&mut self, key: &str) -> Option<String> {
         if let Some(released) = key
             .strip_prefix(RELEASED_RAW)
             .and_then(|key| key.strip_prefix(PAD_RAW))
         {
+            if let Some(pending) = self.pending.take_if(|pending| pending.button == released) {
+                if released == self.modifier {
+                    self.modifier_held = false;
+                }
+                return Some(pending.binding());
+            }
             if released != self.modifier {
                 return None;
             }
             self.modifier_held = false;
-            return std::mem::take(&mut self.pad_waits).then(|| released.to_string());
+            if !std::mem::take(&mut self.pad_waits) {
+                return None;
+            }
+            return Some(released.to_string());
+        }
+        if let Some(held) = key
+            .strip_prefix(HELD_RAW)
+            .and_then(|key| key.strip_prefix(PAD_RAW))
+        {
+            // The modifier's own hold is let be: it only makes chords.
+            if let Some(pending) = self.pending.as_mut().filter(|pending| {
+                pending.button == held && held != self.modifier && self.action != PAD_MODIFIER
+            }) {
+                pending.long = true;
+            }
+            return None;
         }
         let pressed = key.strip_prefix(PAD_RAW)?;
         // The modifier itself is one button, never a chord.
         if pressed.contains('+') {
             return (self.action != PAD_MODIFIER).then(|| pressed.to_string());
         }
-        if self.action == PAD_MODIFIER {
+        // The modifier binds as it goes down, but for a stick's click, which
+        // waits to be let go in case the other stick unbinds.
+        if self.action == PAD_MODIFIER && !UNBIND_STICKS.contains(&pressed) {
             return Some(pressed.to_string());
         }
         if pressed == self.modifier {
@@ -606,16 +877,23 @@ impl KeyEntry {
             self.pad_waits = true;
             return None;
         }
-        if !self.modifier_held {
-            return Some(pressed.to_string());
-        }
-        self.pad_waits = false;
-        let prefix = if self.modifier == PAD_SHIFT {
-            "LB"
+        let chord = if self.modifier_held {
+            self.pad_waits = false;
+            let prefix = if self.modifier == PAD_SHIFT {
+                "LB"
+            } else {
+                self.modifier.as_str()
+            };
+            format!("{prefix}+{pressed}")
         } else {
-            self.modifier.as_str()
+            pressed.to_string()
         };
-        Some(format!("{prefix}+{pressed}"))
+        self.pending = Some(Pending {
+            chord,
+            button: pressed.to_string(),
+            long: false,
+        });
+        None
     }
 
     /// The binding a key or button pressed now makes, with the modifiers
@@ -692,8 +970,24 @@ impl KeyEntry {
     /// them can take the old key, the next press swaps them. When some
     /// cannot (`refused_at_current`), it says which actions move to the old
     /// key and which are left without a key.
+    /// A binding as the entry's words name it: a pad's by its picture
+    /// (`pad_token`), a key by its name.
+    fn named(&self, binding: &str, vm: &ViewModel) -> String {
+        match self.device {
+            Device::Pad => pad_token(binding),
+            Device::Keys => self.device.shown(binding, vm),
+        }
+    }
+
     fn clash_message(&self, binding: &str, others: &[KeyRow], vm: &ViewModel) -> String {
-        let shown = self.device.shown(binding, vm);
+        let shown = self.named(binding, vm);
+        // A free binding pressed after another was asked for.
+        if others.is_empty() {
+            return format!(
+                "{shown} is free. Press {shown} again to bind {} to it.",
+                self.label
+            );
+        }
         let (left, moved): (Vec<&KeyRow>, Vec<&KeyRow>) = others
             .iter()
             .partition(|other| self.refused_at_current(other, vm));
@@ -704,7 +998,7 @@ impl KeyEntry {
         }
         let mut message = format!("{named} Press {shown} again to bind {} to it.", self.label);
         if !moved.is_empty() {
-            let old = self.device.shown(&self.current, vm);
+            let old = self.named(&self.current, vm);
             message += &format!(" {} will move to {old}.", names(&moved));
         }
         message + &format!(" {} will be left without a key.", names(&left))
@@ -747,30 +1041,69 @@ impl Screen for KeyEntry {
         let pad = self.device == Device::Pad;
         match control.tag.as_str() {
             "LB_MESSAGE" => {
-                let how = if pad && self.action == PAD_MODIFIER {
-                    PRESS_PAD_MODIFIER.replace("{menu}", &chord_name(PAD_CANCEL, vm))
+                let points: &[&str] = if pad && self.action == PAD_MODIFIER {
+                    &PRESS_PAD_MODIFIER
                 } else if pad {
-                    PRESS_PAD
-                        .replace("{shift}", &chord_name(&self.modifier, vm))
-                        .replace("{menu}", &chord_name(PAD_CANCEL, vm))
+                    &PRESS_PAD
                 } else {
-                    strings::PRESS_KEY.to_string()
+                    &PRESS_KEY
                 };
-                let now = match &self.clash {
-                    Some((binding, others)) => self.clash_message(binding, others, vm),
-                    None if pad && self.pad_waits => {
-                        let shown = chord_name(&self.modifier, vm);
+                // On a pad, the buttons are named by their pictures
+                // (`pad_token`), and the message is a sentence a line.
+                let name = |binding: &str| self.named(binding, vm);
+                let how: Vec<String> = points
+                    .iter()
+                    .map(|point| {
+                        let point = match (point.contains("{shift}"), pad) {
+                            (true, true) if self.modifier.is_empty() => {
+                                MODIFIER_UNBOUND_POINTS[usize::from(self.action != PAD_MODIFIER)]
+                            }
+                            _ => point,
+                        };
+                        let point = point
+                            .replace("{shift}", &name(&self.modifier))
+                            .replace("{menu}", &name(PAD_CANCEL))
+                            .replace("{ls}", &name(UNBIND_STICKS[0]))
+                            .replace("{rs}", &name(UNBIND_STICKS[1]));
+                        format!("{BULLET}{point}")
+                    })
+                    .collect();
+                let waiting = self.pending.as_ref().filter(|_| pad);
+                let now = match (&self.clash, waiting) {
+                    _ if pad && self.unbinding => format!(
+                        "Keep holding {} and {} clicks to unbind.",
+                        name(UNBIND_STICKS[0]),
+                        name(UNBIND_STICKS[1])
+                    ),
+                    (_, Some(pending)) if pending.long => {
+                        format!("Let go to bind {}.", name(&pending.binding()))
+                    }
+                    (_, Some(pending)) => format!(
+                        "Let go now to bind {}. Keep holding to bind {}.",
+                        name(&pending.chord),
+                        name(&format!("{}{HOLD_SUFFIX}", pending.chord))
+                    ),
+                    (Some((binding, others)), None) => self.clash_message(binding, others, vm),
+                    (None, None) if pad && self.pad_waits => {
+                        let shown = name(&self.modifier);
                         format!(
-                            "You are holding {shown}. Let go of it to bind {shown} alone, or press another button for a chord with {shown}."
+                            "You are holding {shown}. Press another button for a chord. Let go to bind {shown} alone."
                         )
                     }
-                    None => format!(
-                        "{} {}",
-                        strings::NOW_ON,
-                        self.device.shown(&self.current, vm)
-                    ),
+                    (None, None) => format!("{} {}", strings::NOW_ON, name(&self.current)),
                 };
-                paragraphs(&[&self.label, &how, &now])
+                let mut rows = vec![self.label.clone()];
+                rows.extend(how);
+                if pad {
+                    rows.push(String::new());
+                    rows.extend(sentences(&now));
+                    button_paragraphs(&rows, vm)
+                } else {
+                    rows.push(String::new());
+                    rows.push(now);
+                    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+                    paragraphs(&rows)
+                }
             }
             "BTN_OK" => ControlState {
                 hidden: true,
@@ -794,9 +1127,26 @@ impl Screen for KeyEntry {
         Some("BTN_CANCEL")
     }
 
-    /// Room for its three paragraphs, the instructions two lines.
+    /// Room for its title, the instructions a line each, and what it binds now,
+    /// each line centred as the message box has them.
     fn shape(&self, gui: &mut fmt_odyssey::gui::Gui) {
         super::message::taller(gui, ENTRY_GROW);
+        // Wider by `ENTRY_WIDEN`, so that each point fits on one line.
+        gui.extent.width += ENTRY_WIDEN;
+        gui.extent.left -= ENTRY_WIDEN / 2;
+        for control in &mut gui.controls {
+            if control.tag == "LB_MESSAGE" {
+                control.extent.width += ENTRY_WIDEN;
+                if let Some(proto) = control.proto.as_deref_mut() {
+                    proto.extent.width += ENTRY_WIDEN;
+                }
+                if let Some(bar) = control.scrollbar.as_deref_mut() {
+                    bar.extent.left += ENTRY_WIDEN;
+                }
+            } else {
+                control.extent.left += ENTRY_WIDEN / 2;
+            }
+        }
     }
 
     /// Every key or button pressed is the entry's (none presses the page's
@@ -808,15 +1158,52 @@ impl Screen for KeyEntry {
             out.push(Intent::Close);
             return true;
         }
+        // On a pad's entry, both sticks' clicks held together for the hold
+        // time unbind. While both are down, neither binds: the one pressed
+        // first stops waiting, and their releases bind nothing.
+        if self.device == Device::Pad {
+            let stick = |prefix: &str| {
+                key.strip_prefix(prefix)
+                    .and_then(|key| key.strip_prefix(PAD_RAW))
+                    .and_then(|button| UNBIND_STICKS.iter().position(|stick| *stick == button))
+            };
+            if let Some(index) = stick("") {
+                self.sticks[index] = true;
+            }
+            if let Some(index) = stick(RELEASED_RAW) {
+                self.sticks[index] = false;
+            }
+            if self.sticks == [true; 2] {
+                self.unbinding = true;
+                self.pending = None;
+                if stick(HELD_RAW).is_some() {
+                    let (key, value) = setting(self.device, &self.action, "");
+                    out.push(Intent::Setting(key, value));
+                    out.push(Intent::Close);
+                }
+                return true;
+            }
+            if self.unbinding {
+                // Let go before the hold time: nothing is bound until both
+                // are up again.
+                self.unbinding = self.sticks.contains(&true);
+                return true;
+            }
+        }
         // Backspace or Delete on the keyboard takes the binding away, so the
         // action has no key or button (`settings::UNBOUND`): for one the
-        // player does not want, such as Lock-On. The controller's chord
-        // modifier is never left without one.
-        if matches!(key, "Backspace" | "Delete") && self.action != PAD_MODIFIER {
+        // player does not want, such as Lock-On, or the controller's chord
+        // modifier.
+        if matches!(key, "Backspace" | "Delete") {
             let (key, value) = setting(self.device, &self.action, "");
             out.push(Intent::Setting(key, value));
             out.push(Intent::Close);
             return true;
+        }
+        // A pad button held long only says how a pad button pressed binds.
+        let held = key.starts_with(HELD_RAW);
+        if held && self.device == Device::Keys {
+            return false;
         }
         let made;
         let binding = match (self.device, pad) {
@@ -830,7 +1217,7 @@ impl Screen for KeyEntry {
                 // same frame).
                 None => return false,
             },
-            (Device::Pad, _) if pad.is_some() || key.starts_with(RELEASED_RAW) => {
+            (Device::Pad, _) if pad.is_some() || held || key.starts_with(RELEASED_RAW) => {
                 match self.pad_chord(key) {
                     Some(chord) => {
                         made = chord;
@@ -848,7 +1235,11 @@ impl Screen for KeyEntry {
             return true;
         }
         let others = self.others(binding, vm);
-        if !others.is_empty() && self.clash.as_ref().map(|(b, _)| b.as_str()) != Some(binding) {
+        // A binding other actions have is asked for twice. Once the entry
+        // is asking, any other binding is asked for twice too, even a free
+        // one, so a wrong first press is never confirmed by a different one.
+        let asked = self.clash.as_ref().map(|(asked, _)| asked.as_str());
+        if asked != Some(binding) && (!others.is_empty() || asked.is_some()) {
             self.clash = Some((binding.to_string(), others));
             return true;
         }
@@ -865,5 +1256,164 @@ impl Screen for KeyEntry {
         out.push(Intent::Setting(key, value));
         out.push(Intent::Close);
         true
+    }
+}
+
+/// Words as a row shows them, with each `{Button}` (`{RightTrigger}`, or a
+/// chord, `{LB+South}`) a `paint::BUTTON_MARK` where that button's picture
+/// goes, and the pictures in order: a preset's label, or the key entry's
+/// words on a pad.
+pub fn button_words(label: &str, vm: &ViewModel) -> (Vec<u8>, Vec<String>) {
+    let mut words = Vec::new();
+    let mut buttons = Vec::new();
+    let mut rest = label;
+    while let Some((before, after)) = rest.split_once('{') {
+        let Some((button, after)) = after.split_once('}') else {
+            break;
+        };
+        words.extend(strings::bytes(before));
+        words.push(crate::paint::BUTTON_MARK);
+        buttons.push(crate::icons::pad_texture(&vm.pad_kind, button));
+        rest = after;
+    }
+    words.extend(strings::bytes(rest));
+    (words, buttons)
+}
+
+/// A pad binding as the key entry's words name it, for `button_words`: its
+/// picture (`{LB+South}`), with "(hold)" after it when it is held, or a
+/// dash when it is unbound.
+fn pad_token(binding: &str) -> String {
+    if let Some(button) = binding.strip_prefix(UNBOUND_MODIFIER_PREFIX) {
+        return format!("{UNBOUND_MODIFIER_WORDS} {}", pad_token(button));
+    }
+    if binding.is_empty() {
+        return strings::UNBOUND.to_string();
+    }
+    match binding.strip_suffix(HOLD_SUFFIX) {
+        Some(clicked) => format!("{{{clicked}}} {HELD_WORD}"),
+        None => format!("{{{binding}}}"),
+    }
+}
+
+/// A message as the key entry shows it: each of its sentences on a line of
+/// its own, so that no line wraps and its pictures stay in place.
+fn sentences(message: &str) -> Vec<String> {
+    message
+        .split_inclusive(". ")
+        .map(|sentence| sentence.trim().to_string())
+        .filter(|sentence| !sentence.is_empty())
+        .collect()
+}
+
+/// The words of the key entry's message box on a pad, a line a row, with
+/// the pictures of the buttons they name (`button_words`).
+fn button_paragraphs(lines: &[String], vm: &ViewModel) -> ControlState {
+    ControlState {
+        list: Some(ListView {
+            rows: lines
+                .iter()
+                .enumerate()
+                .map(|(index, line)| {
+                    let (text, buttons) = button_words(line, vm);
+                    // The first line, the action being bound, underlined; the
+                    // points at the left.
+                    Row {
+                        text,
+                        buttons,
+                        underline: index == 0,
+                        left: line.starts_with(BULLET),
+                        ..Row::default()
+                    }
+                })
+                .collect(),
+            fit: true,
+            ..ListView::default()
+        }),
+        ..ControlState::default()
+    }
+}
+
+/// The box that asks whether to leave the key mapping without saving.
+pub const DISCARD: &str = "keymap_discard";
+
+/// The bindings to put back, as `Discard` is opened for them: a binding a
+/// line, its key and value a tab apart.
+fn discard_words(before: &[(String, String)]) -> String {
+    before
+        .iter()
+        .map(|(key, value)| format!("{key}\t{value}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The question over the key mapping when Cancel or Back leaves it with a
+/// binding changed (`KeyMapping::back`). Yes puts the bindings back as the
+/// page opened with them and closes both. No, or Back, closes the question
+/// and stays on the page.
+pub struct Discard {
+    before: Vec<(String, String)>,
+    asked: super::message::Message,
+}
+
+impl Discard {
+    pub fn new(words: &str) -> Discard {
+        let before = words
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        Discard {
+            before,
+            asked: super::message::Message::new(strings::KEYS_DISCARD_ASK),
+        }
+    }
+}
+
+impl Screen for Discard {
+    fn id(&self) -> ScreenId {
+        ScreenId(DISCARD)
+    }
+
+    fn layout(&self) -> &str {
+        "confirm"
+    }
+
+    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
+        let words = |words: &str| ControlState {
+            text: Some(strings::bytes(words)),
+            ..ControlState::default()
+        };
+        match control.tag.as_str() {
+            "BTN_OK" => words(strings::YES),
+            "BTN_CANCEL" => words(strings::NO),
+            _ => self.asked.state(control, vm),
+        }
+    }
+
+    fn press(&mut self, tag: &str, _: &ViewModel, out: &mut Vec<Intent>) {
+        match tag {
+            "BTN_OK" => {
+                out.push(Intent::Close);
+                out.extend(restored(&self.before));
+                out.push(Intent::Close);
+            }
+            "BTN_CANCEL" => out.push(Intent::Close),
+            _ => {}
+        }
+    }
+
+    /// No is focused first, so that a stray press keeps the changes.
+    fn first_focus(&self) -> Option<&str> {
+        Some("BTN_CANCEL")
+    }
+
+    fn fit_drawn(
+        &mut self,
+        gui: &mut fmt_odyssey::gui::Gui,
+        textures: &mut dyn crate::draw::Textures,
+        source: crate::skin::Source,
+    ) {
+        self.asked.fit_drawn(gui, textures, source);
     }
 }

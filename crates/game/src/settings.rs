@@ -223,6 +223,7 @@ pub fn mod_pad_chord(raw: &str) -> Option<crate::pad::Chord> {
     Some(crate::pad::Chord {
         modifier: None,
         button,
+        held: false,
     })
 }
 
@@ -1330,13 +1331,14 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 89] = [
+const DEFAULTS: [(&str, &str); 90] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
     (ui::screens::options::LOOK_CURVE, "nonlinear"),
     ("pad.invert", "false"),
     ("pad.deadzone", "0.13"),
+    (ui::screens::options::HOLD_TIME, "200"),
     ("pad.rumble", "true"),
     (ui::screens::options::CROUCH_TOGGLE, "false"),
     ("camera.invert", "false"),
@@ -1614,7 +1616,20 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// Layout 15 gave LB with the D-pad's right to Kick, as `main` binds it,
 /// and moved Saber style off it onto the camera's orbit chord, LB with the
 /// D-pad's left, which the two share (`ADDED_15`).
-const KEY_LAYOUT: (&str, &str) = ("keys.layout", "15");
+/// Layout 16 gave the controller held chords (`pad::Chord::held`): the
+/// power wheel moved to RB held, Lock-On from the right stick's click to RB
+/// clicked, and Saber style off the orbit's chord back to the right stick's
+/// click (`ADDED_16`). The orbit stays on LB with the D-pad's left.
+const KEY_LAYOUT: (&str, &str) = ("keys.layout", "16");
+
+/// The controller chords layout 16 moved, each with the default it had
+/// before, in the order they move: the power wheel frees RB clicked for
+/// Lock-On, and Lock-On frees the right stick's click for Saber style.
+const ADDED_16: [(&str, &str); 3] = [
+    ("wheel", "RightTrigger"),
+    ("lock_on", "RightThumb"),
+    ("saber_style", "LB+DPadLeft"),
+];
 
 /// The settings' names of the actions layout 9 added.
 const ADDED_9: [&str; 2] = ["previous_interaction", "next_interaction"];
@@ -1771,6 +1786,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::screens::options::LOOK_CURVE,
             "pad.invert",
             "pad.deadzone",
+            ui::screens::options::HOLD_TIME,
             "pad.rumble",
             ui::screens::options::CROUCH_TOGGLE,
             crate::aim_assist::ON,
@@ -2001,7 +2017,10 @@ impl Settings {
         {
             match serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
                 Ok(mut read) => {
-                    changed = undo_unkept(&mut read)
+                    // First, so that moving bindings onto the current layout
+                    // never sees them and moves no other binding off them.
+                    changed = pad_unshown(&mut read);
+                    changed |= undo_unkept(&mut read)
                         | relayout(&mut read)
                         | retire_mda(&mut read, movie_duels_found() != vfs::MovieDuels::Absent)
                         | block_on_alt(&mut read);
@@ -2259,6 +2278,29 @@ impl Settings {
     /// the pad's chords, `pad`) back. Keys must name a key a binding may
     /// use, chords a chord (or `none`).
     pub fn apply(&mut self, key: &str, value: &str) {
+        // The controller binds no Crouch (toggle) (`PAD_UNSHOWN`).
+        if pad_action(key).is_some_and(|action| PAD_UNSHOWN.contains(&action)) {
+            warn!("{key}: the controller has one Crouch, which Toggle crouch makes toggle");
+            return;
+        }
+        // A chord on an unbound chord modifier (`none+South`, as a swap in
+        // the key mapping moves one) is kept on the button the modifier was.
+        let kept;
+        let value = match value.strip_prefix(UNBOUND_MODIFIER_PREFIX) {
+            Some(button) if pad_action(key).is_some() => {
+                let Some(chord) = crate::pad::Chord::named(button) else {
+                    warn!("{value}: not a chord a binding may use");
+                    return;
+                };
+                kept = crate::pad::Chord {
+                    modifier: Some(self.modifier_button()),
+                    ..chord
+                }
+                .name();
+                kept.as_str()
+            }
+            _ => value,
+        };
         if key == UNDO_ON_START {
             if value.is_empty() {
                 self.values.remove(key);
@@ -2330,6 +2372,38 @@ impl Settings {
             self.save();
             return;
         }
+        // A controller preset puts every pad binding and the chord modifier
+        // back to their defaults, then sets the preset's own bindings.
+        if key == PAD_PRESET {
+            let Some(bindings) = pad_preset_bindings(value) else {
+                warn!("{value}: no controller preset of that name");
+                return;
+            };
+            self.values.remove(PAD_MODIFIER);
+            self.values.remove(PAD_MODIFIER_UNBOUND);
+            for (_, name, ..) in ACTIONS {
+                self.values.remove(&format!("pad.{name}"));
+            }
+            self.values
+                .retain(|name, _| !name.starts_with(MODPAD_PREFIX));
+            for (name, chord) in bindings {
+                self.values.insert(format!("pad.{name}"), (*chord).into());
+            }
+            self.save();
+            return;
+        }
+        // A held chord on the chord modifier is refused: the modifier only
+        // makes chords, so it has no click or hold of its own.
+        if pad_action(key).is_some()
+            && crate::pad::Chord::named(value).is_some_and(|chord| {
+                chord.held
+                    && chord.modifier.is_none()
+                    && Some(chord.button) == self.pads().modifier()
+            })
+        {
+            warn!("{value}: the chord modifier cannot be held for an action");
+            return;
+        }
         let defaults = Settings::default_values();
         match (key, value) {
             ("reset", "keys") => {
@@ -2342,6 +2416,7 @@ impl Settings {
             }
             ("reset", "pad") => {
                 self.values.remove(PAD_MODIFIER);
+                self.values.remove(PAD_MODIFIER_UNBOUND);
                 for (_, name, ..) in ACTIONS {
                     self.values.remove(&format!("pad.{name}"));
                 }
@@ -2400,6 +2475,24 @@ impl Settings {
                 return;
             }
             (name, button) if name == PAD_MODIFIER => {
+                // Unbound, the modifier keeps its button for its chords, which
+                // wait unbound until a modifier is chosen again. Unbound on a
+                // named button (`none+LeftTrigger`, as Cancel in the key
+                // mapping puts it back), that button is chosen first, so the
+                // chords wait on it as they did.
+                if let Some(was) = button.strip_prefix(UNBOUND_MODIFIER_PREFIX) {
+                    self.apply(PAD_MODIFIER, was);
+                    self.values
+                        .insert(PAD_MODIFIER_UNBOUND.into(), "true".into());
+                    self.save();
+                    return;
+                }
+                if button == UNBOUND {
+                    self.values
+                        .insert(PAD_MODIFIER_UNBOUND.into(), "true".into());
+                    self.save();
+                    return;
+                }
                 let Some(new_mod) = modifier_named(button) else {
                     warn!("{button}: not a button a pad modifier may use");
                     return;
@@ -2410,6 +2503,7 @@ impl Settings {
                 }
                 self.values
                     .insert(PAD_MODIFIER.into(), crate::pad::button_name(new_mod));
+                self.values.remove(PAD_MODIFIER_UNBOUND);
             }
             (name, chord)
                 if (pad_action(name).is_some() || name.starts_with(MODPAD_PREFIX))
@@ -2478,8 +2572,15 @@ impl Settings {
         }
     }
 
+    /// Whether the player unbound the controller's chord modifier
+    /// (`PadMap::without_modifier`).
+    fn modifier_unbound(&self) -> bool {
+        self.on(PAD_MODIFIER_UNBOUND)
+    }
+
     /// The configured controller chord modifier button (`LeftTrigger` / LB
-    /// by default).
+    /// by default). While it is unbound, the button it was, which its chords
+    /// still name.
     pub(crate) fn modifier_button(&self) -> bevy::input::gamepad::GamepadButton {
         self.values
             .get(PAD_MODIFIER)
@@ -2504,7 +2605,7 @@ impl Settings {
             button if button == new_mod => old_mod,
             button => button,
         };
-        let current = self.pads();
+        let current = self.pads_kept();
         for (action, name, ..) in ACTIONS {
             let Some(chord) = current.chord(action) else {
                 continue;
@@ -2512,6 +2613,7 @@ impl Settings {
             let moved = crate::pad::Chord {
                 modifier: chord.modifier.map(swap),
                 button: swap(chord.button),
+                held: chord.held,
             };
             if moved != chord {
                 self.values.insert(format!("pad.{name}"), moved.name());
@@ -2521,10 +2623,54 @@ impl Settings {
 
     /// The pad's chords: the defaults, with a file's `pad.<action>` over
     /// them (a chord's name, `Chord::name`, or `none` to unbind it).
+    /// The controller preset the pad's bindings and chord modifier match
+    /// (`PAD_PRESETS`), if any.
+    pub fn pad_preset(&self) -> Option<&'static str> {
+        let pads = self.pads();
+        PAD_PRESETS.iter().find_map(|(name, bindings)| {
+            let preset = crate::pad::PadMap::with_modifier(
+                crate::pad::DEFAULT_MODIFIER,
+                bindings.iter().filter_map(|(action, chord)| {
+                    let action = pad_action(&format!("pad.{action}"))?;
+                    Some((action, crate::pad::Chord::named(chord)))
+                }),
+            );
+            preset.same_bindings(&pads).then_some(*name)
+        })
+    }
+
     pub fn pads(&self) -> crate::pad::PadMap {
-        crate::pad::PadMap::with_modifier(
+        let pads = self.pads_kept().with_hold_ms(self.hold_ms());
+        if self.modifier_unbound() {
+            pads.without_modifier()
+        } else {
+            pads
+        }
+    }
+
+    /// How long (ms) a controller button must be held for a held chord to
+    /// act, as the controller options set it (`HOLD_TIME`).
+    fn hold_ms(&self) -> f32 {
+        self.values
+            .get(ui::screens::options::HOLD_TIME)
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|ms| ms.is_finite())
+            .unwrap_or(crate::pad::HOLD_MS)
+    }
+
+    /// `pads` as the settings keep them: a chord on the chord modifier
+    /// still bound while the modifier is unbound.
+    fn pads_kept(&self) -> crate::pad::PadMap {
+        crate::pad::PadMap::with_modifier_held(
             self.modifier_button(),
+            !self.modifier_unbound(),
             ACTIONS.iter().filter_map(|(action, name, ..)| {
+                // The controller has one Crouch, which the controller
+                // options' "Toggle crouch" makes hold or toggle, so a Crouch
+                // (toggle) an older file binds on it is left unbound.
+                if PAD_UNSHOWN.contains(action) {
+                    return None;
+                }
                 let value = self.values.get(&format!("pad.{name}"))?;
                 let chord = crate::pad::Chord::named(value);
                 if chord.is_none() && value != UNBOUND {
@@ -2960,26 +3106,51 @@ impl Settings {
     /// The pad's rows the key mapping's controller tab shows: the chord
     /// modifier button first, then every action but the stick's (moving, and
     /// walking by how far it is pushed), its chord's name (`LB+South`; empty
+    /// where none is bound). While the chord modifier is unbound, its row
+    /// names the button it was after `UNBOUND_MODIFIER_PREFIX`, and a chord
+    /// on it is named as `UNBOUND_MODIFIER_PREFIX` and its
+    /// button (`none+South`).
     /// where none is bound).
     pub fn pad_rows(&self) -> Vec<KeyRow> {
-        let map = self.pads();
+        let map = self.pads_kept();
+        let unbound = self.modifier_unbound();
+        let modifier = self.modifier_button();
+        let named = |chord: crate::pad::Chord| {
+            if unbound && chord.modifier == Some(modifier) {
+                let alone = crate::pad::Chord {
+                    modifier: None,
+                    ..chord
+                };
+                format!("{UNBOUND_MODIFIER_PREFIX}{}", alone.name())
+            } else {
+                chord.name()
+            }
+        };
         std::iter::once(KeyRow {
             action: ui::screens::key_mapping::PAD_MODIFIER.to_string(),
             label: "Chord modifier".to_string(),
-            key: crate::pad::button_name(map.modifier()),
+            key: format!(
+                "{}{}",
+                if unbound { UNBOUND_MODIFIER_PREFIX } else { "" },
+                crate::pad::button_name(modifier)
+            ),
             movement: false,
             shares: Vec::new(),
         })
         .chain(
             ACTIONS
                 .iter()
-                .filter(|(action, ..)| !STICK.contains(action))
+                .filter(|(action, ..)| !STICK.contains(action) && !PAD_UNSHOWN.contains(action))
                 .map(|(action, name, label, _, movement)| KeyRow {
                     action: name.to_string(),
-                    label: label.to_string(),
-                    key: map
-                        .chord(*action)
-                        .map_or_else(String::new, crate::pad::Chord::name),
+                    // One Crouch, held or toggled as the controller options
+                    // say (`PAD_UNSHOWN`).
+                    label: if *action == Action::Crouch {
+                        "Crouch".to_string()
+                    } else {
+                        label.to_string()
+                    },
+                    key: map.chord(*action).map_or_else(String::new, named),
                     movement: *movement,
                     shares: shares(*action),
                 }),
@@ -2987,6 +3158,11 @@ impl Settings {
         .collect()
     }
 }
+
+/// The actions the controller binds none of, besides the stick's: Crouch
+/// (toggle), since the controller's one Crouch holds or toggles as the
+/// controller options' "Toggle crouch" says.
+const PAD_UNSHOWN: [Action; 1] = [Action::CrouchToggle];
 
 /// The actions the left stick does, which no pad chord binds.
 const STICK: [Action; 5] = [
@@ -3037,13 +3213,78 @@ fn shares(action: Action) -> Vec<String> {
 
 /// The setting holding the controller's chord modifier button.
 const PAD_MODIFIER: &str = "pad.modifier";
+/// The setting set (`true`) while the controller's chord modifier is
+/// unbound. `PAD_MODIFIER` keeps the button it was meanwhile.
+const PAD_MODIFIER_UNBOUND: &str = "pad.modifier_unbound";
+/// How the key mapping names a chord on an unbound chord modifier.
+use ui::screens::key_mapping::UNBOUND_MODIFIER_PREFIX;
+
+/// The setting a controller preset is chosen by (`key_mapping::PAD_PRESETS`).
+/// It is never kept: the bindings it sets are.
+pub(crate) const PAD_PRESET: &str = ui::screens::key_mapping::PAD_PRESET;
+
+/// Each controller preset's bindings that differ from the defaults, by
+/// action name. Every preset in `key_mapping::PAD_PRESETS` has a row.
+/// - `default`: the defaults. A click of RB locks on, a hold of RB opens
+///   the power wheel, and the right stick's click changes the saber style.
+/// - `souls_like`: the default's two clicks the other way round, as action
+///   games after Dark Souls have them. The right stick's click locks on,
+///   and a click of RB changes the saber style. A hold of RB still opens
+///   the power wheel.
+/// - `wheel_first`: the defaults before layout 16. The right stick's click
+///   locks on, and a click of RB opens the power wheel. LB with the
+///   D-pad's left clicked changes the saber style, and held (`Chord::held`)
+///   it orbits, where layout 15 told the two apart by the camera's turn.
+/// - `wheel_first_alt`: `wheel_first` with Saber style and Lock-On swapped.
+///   The right stick's click changes the saber style (its default), and LB
+///   with the D-pad's left clicked locks on. Held, that chord still orbits.
+const PAD_PRESETS: [(&str, &[(&str, &str)]); 4] = [
+    ("default", &[]),
+    (
+        "souls_like",
+        &[("lock_on", "RightThumb"), ("saber_style", "RightTrigger")],
+    ),
+    (
+        "wheel_first",
+        &[
+            ("lock_on", "RightThumb"),
+            ("wheel", "RightTrigger"),
+            ("saber_style", "LB+DPadLeft"),
+            ("orbit", "LB+DPadLeft:Hold"),
+        ],
+    ),
+    (
+        "wheel_first_alt",
+        &[
+            ("lock_on", "LB+DPadLeft"),
+            ("wheel", "RightTrigger"),
+            ("orbit", "LB+DPadLeft:Hold"),
+        ],
+    ),
+];
+
+/// Whether the game has bindings for the controller preset `name`.
+#[cfg(feature = "probes")]
+pub(crate) fn pad_preset_known(name: &str) -> bool {
+    pad_preset_bindings(name).is_some()
+}
+
+/// A controller preset's bindings that differ from the defaults.
+fn pad_preset_bindings(name: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    PAD_PRESETS
+        .iter()
+        .find(|(preset, _)| *preset == name)
+        .map(|(_, bindings)| *bindings)
+}
 
 /// The single pad button `name` names if it may serve as the chord modifier
 /// (any button in `BUTTONS` except `Start`, which cancels remapping and opens
 /// the pause menu).
 fn modifier_named(name: &str) -> Option<bevy::input::gamepad::GamepadButton> {
     let chord = crate::pad::Chord::named(name)?;
-    (chord.modifier.is_none() && chord.button != bevy::input::gamepad::GamepadButton::Start)
+    (chord.modifier.is_none()
+        && !chord.held
+        && chord.button != bevy::input::gamepad::GamepadButton::Start)
         .then_some(chord.button)
 }
 
@@ -3117,6 +3358,21 @@ fn retire_v0_24_0_effects(read: &mut BTreeMap<String, String>) -> bool {
         }
     }
     true
+}
+
+/// Drops the controller bindings of the actions the controller binds none
+/// of (`PAD_UNSHOWN`: Crouch (toggle), which "Toggle crouch" replaces)
+/// from an older file. A binding left there would hold a button no row
+/// shows, and moving bindings onto the current layout would move a shown
+/// binding off it.
+fn pad_unshown(read: &mut BTreeMap<String, String>) -> bool {
+    let mut dropped = false;
+    for (action, name, ..) in ACTIONS {
+        if PAD_UNSHOWN.contains(&action) {
+            dropped |= read.remove(&format!("pad.{name}")).is_some();
+        }
+    }
+    dropped
 }
 
 /// Drops the retired `game.coop_unpause` key from older settings files.
@@ -3228,6 +3484,7 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
     if read.get(key).is_some_and(|saved| saved == layout) {
         return false;
     }
+    let original = read.clone();
     if saved < 3
         && read
             .remove("mouse.reverse")
@@ -3317,6 +3574,25 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
             || (saved < 10 && ADDED_10.contains(&name))
     };
     place_defaults(read, placed, &["key.", "pad."]);
+    // Last, because the older steps place today's defaults, and those
+    // already have Saber style on the right stick's click. Each chord still
+    // on its old default takes its new one, in the order of `ADDED_16`.
+    // So does one that an older step of this same move left unbound because
+    // the old default of another action was still on its new chord. A chord
+    // the player chose, or unbound, is kept.
+    if saved < 16 {
+        for (name, old) in ADDED_16 {
+            let setting = format!("pad.{name}");
+            let reopened = read.get(&setting).is_some_and(|value| {
+                value == old
+                    || (value == UNBOUND && original.get(&setting).is_none_or(|was| was != UNBOUND))
+            });
+            if reopened {
+                read.remove(&setting);
+            }
+            place_defaults(read, |placed| placed == name, &["pad."]);
+        }
+    }
     read.insert(key.into(), layout.into());
     true
 }
@@ -3605,6 +3881,7 @@ impl Settings {
             matches!(movie_duels_found(), vfs::MovieDuels::Incomplete { .. });
         ui.vm.keys = self.rows_with_mods(mod_inputs);
         ui.vm.pad_keys = self.pad_rows_with_mods(mod_inputs);
+        ui.vm.pad_preset = self.pad_preset().unwrap_or("").to_string();
     }
 }
 

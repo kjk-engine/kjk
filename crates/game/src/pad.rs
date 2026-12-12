@@ -46,17 +46,51 @@ pub(crate) const SHIFT: GamepadButton = DEFAULT_MODIFIER;
 /// layer.
 pub(crate) const RB: GamepadButton = GamepadButton::RightTrigger;
 
-/// A pad binding: a button, alone or with a modifier button held (`modifier`).
+/// A pad binding: a button, alone or with a modifier button held
+/// (`modifier`), clicked or held (`held`). A clicked chord acts as its
+/// button goes down. A held chord acts once its button has been down for
+/// the hold time (`PadMap::hold_ms`), and stays on until the button is let
+/// go. A click and a hold may share one button: the click then acts as the
+/// button is let go before the hold time, and the hold once it is held that
+/// long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chord {
     pub modifier: Option<GamepadButton>,
     pub button: GamepadButton,
+    pub held: bool,
 }
+
+/// How long (ms) a button must be held down for a held chord to act
+/// (`Chord::held`) by default. The controller options set it from
+/// `HOLD_MS_LEAST` to `HOLD_MS_MOST` (`PadMap::hold_ms`). A deliberate
+/// click of a controller button lasts about 80 to 150 ms, so 200 ms leaves
+/// room for a deliberate click while the power wheel opens with little
+/// wait. A relaxed click can reach 200 ms, so a slow tap may now and then
+/// count as a hold.
+pub const HOLD_MS: f32 = 200.0;
+
+/// The shortest and longest hold times the controller options offer (ms).
+pub const HOLD_MS_LEAST: f32 = 25.0;
+pub const HOLD_MS_MOST: f32 = 500.0;
+
+/// What the settings file adds to a held chord's name (`RB:Hold`,
+/// `LB+South:Hold`).
+pub const HOLD_SUFFIX: &str = ui::screens::key_mapping::HOLD_SUFFIX;
 
 const fn alone(button: GamepadButton) -> Chord {
     Chord {
         modifier: None,
         button,
+        held: false,
+    }
+}
+
+/// `button` alone, held for the hold time.
+const fn held(button: GamepadButton) -> Chord {
+    Chord {
+        modifier: None,
+        button,
+        held: true,
     }
 }
 
@@ -64,7 +98,13 @@ const fn shifted(button: GamepadButton) -> Chord {
     Chord {
         modifier: Some(DEFAULT_MODIFIER),
         button,
+        held: false,
     }
+}
+
+/// Whether `chord` is `button` alone, clicked or held.
+fn on_button(chord: Option<Chord>, button: GamepadButton) -> bool {
+    chord.is_some_and(|chord| chord.modifier.is_none() && chord.button == button)
 }
 
 /// Whether a chord's name (`RightTrigger`, `LB+RightTrigger`) has RB as its
@@ -85,19 +125,20 @@ pub(crate) fn names_rb(chord: &str) -> bool {
 /// the view, a break (the menu's too) and the bug report stay the
 /// keyboard's.
 ///
-/// RB held alone keeps the power wheel open. LB held alone blocks. A player
+/// RB held for the hold time opens the power wheel and keeps it open, and RB
+/// clicked locks the camera onto an enemy, or lets go of it (`lock_on`).
+/// LB held alone blocks. A player
 /// may rebind both, as every other action. LB is also the layer's button,
 /// so a chord with LB held is named `LB+` and another button. LB held with
 /// A, B, X or Y uses the action bar's first four slots. LB held with the
 /// right trigger attacks while the block is held (`UNDER_BLOCK`), which
 /// aims the block. The D-pad's left and right turn the target's action
 /// (Swap to previous and next interaction), as KOTOR's pad does. The right
-/// stick's click locks the camera onto an enemy, or lets go of it
-/// (`lock_on`). The camera's orbit, which the right stick's click used to
-/// hold, is LB with the D-pad's left, and Saber style shares it, as both
-/// shared the stick's click: holding it orbits and its stick pushed up or
-/// down zooms, and tapping it changes the style as it is let go
-/// (`TAP_ON_ORBIT`). LB with the D-pad's right kicks.
+/// stick's click changes the saber style. The camera's orbit is LB with the
+/// D-pad's left: holding it orbits and its stick pushed up or down zooms.
+/// A player may give Saber style the orbit's chord too, and a tap of it
+/// then changes the style as it is let go (`TAP_ON_ORBIT`). LB with the
+/// D-pad's right kicks.
 ///
 /// The left trigger is both the alternate attack and Aim. LB held with the
 /// right trigger is also the saber throw, kata and ranged feat action
@@ -120,8 +161,8 @@ const PAD: [(Action, Chord); 32] = {
         (Action::NextInteraction, alone(DPadRight)),
         (Action::Leader, alone(North)),
         (Action::Stealth, alone(LeftThumb)),
-        (Action::LockOn, alone(RightThumb)),
-        (Action::Wheel, alone(RB)),
+        (Action::LockOn, alone(RB)),
+        (Action::Wheel, held(RB)),
         (Action::Block, alone(SHIFT)),
         (Action::Inventory, alone(Select)),
         (Action::NextFeat, alone(DPadUp)),
@@ -136,7 +177,7 @@ const PAD: [(Action, Chord); 32] = {
         (Action::Form, shifted(LeftThumb)),
         (Action::Follow, shifted(RightThumb)),
         (Action::Orbit, shifted(DPadLeft)),
-        (Action::SaberStyle, shifted(DPadLeft)),
+        (Action::SaberStyle, alone(RightThumb)),
         (Action::QuickSave, shifted(Start)),
         (Action::Ready, shifted(Select)),
     ]
@@ -158,8 +199,9 @@ const UNDER_BLOCK: Action = Action::Attack;
 /// blade attacks while it blocks there and throws nothing.
 const HELD_UNDER_BLOCK: Action = Action::DuelAltAttack;
 
-/// The action that shares the orbit's chord (`PAD`): it fires as the chord
-/// is let go, unless the stick turned the camera meanwhile.
+/// The action that may share the orbit's chord, if a player gives it that
+/// chord: it then fires as the chord is let go, unless the stick turned the
+/// camera meanwhile.
 const TAP_ON_ORBIT: Action = Action::SaberStyle;
 
 /// The chords that answer a join request, beside `PAD`'s Ready and Follow
@@ -183,7 +225,7 @@ pub(crate) fn cycle_badges(
     let map = pad_map.unwrap_or_else(|| PadMap::defaults());
     let back = map.chord(Action::PreviousInteraction)?;
     let on = map.chord(Action::NextInteraction)?;
-    Some([back, on].map(|chord| ui::icons::pad_texture(kind.key(), &chord.name())))
+    Some([back, on].map(|chord| ui::icons::pad_texture(kind.key(), &chord.button_names())))
 }
 
 /// The power wheel's bumper badges as the wheel shows them beside its two
@@ -200,11 +242,12 @@ pub(crate) fn wheel_badges(
         return None;
     };
     let map = pad_map.unwrap_or_else(|| PadMap::defaults());
-    let step = map.modifier();
-    let on = if map.chord(Action::Wheel) == Some(alone(step)) {
-        String::new()
-    } else {
-        ui::icons::pad_texture(kind.key(), &alone(step).name())
+    // With the chord modifier unbound, nothing steps the wheel.
+    let on = match map.modifier() {
+        Some(step) if !on_button(map.chord(Action::Wheel), step) => {
+            ui::icons::pad_texture(kind.key(), &alone(step).name())
+        }
+        _ => String::new(),
     };
     Some([String::new(), on])
 }
@@ -256,13 +299,31 @@ const BUTTONS: [GamepadButton; 17] = {
 
 impl Chord {
     /// As the settings file keeps it: `South`, `RightTrigger`, `LB+South`,
-    /// `LeftTrigger2+South`.
+    /// `LeftTrigger2+South`, and held `RightTrigger:Hold` (`HOLD_SUFFIX`).
     pub fn name(self) -> String {
+        format!(
+            "{}{}",
+            self.clicked().button_names(),
+            if self.held { HOLD_SUFFIX } else { "" }
+        )
+    }
+
+    /// The chord's buttons by their settings names, without `HOLD_SUFFIX`:
+    /// what its button badge draws (`ui::icons::pad_texture`).
+    pub fn button_names(self) -> String {
         let button = button_name(self.button);
         match self.modifier {
             Some(DEFAULT_MODIFIER) => format!("LB+{button}"),
             Some(modifier) => format!("{}+{button}", button_name(modifier)),
             None => button,
+        }
+    }
+
+    /// The same buttons, clicked.
+    pub fn clicked(self) -> Chord {
+        Chord {
+            held: false,
+            ..self
         }
     }
 
@@ -272,6 +333,10 @@ impl Chord {
     /// with itself (`LB+LeftTrigger`), or legacy `RB+...` from layout 4,
     /// names no chord.
     pub fn named(name: &str) -> Option<Chord> {
+        let (name, held) = match name.strip_suffix(HOLD_SUFFIX) {
+            Some(name) => (name, true),
+            None => (name, false),
+        };
         let find_button = |btn: &str| {
             BUTTONS
                 .iter()
@@ -288,29 +353,36 @@ impl Chord {
             Some(Chord {
                 modifier: Some(modifier),
                 button,
+                held,
             })
         } else {
             let button = find_button(name)?;
             Some(Chord {
                 modifier: None,
                 button,
+                held,
             })
         }
     }
 }
 
-/// Which chords do what, and which button is the configured chord modifier.
+/// Which chords do what, which button is the configured chord modifier
+/// (none when the player unbinds it, `without_modifier`), and how long a
+/// held chord must be held (`hold_ms`).
 #[derive(Resource, Debug, Clone, PartialEq)]
 pub struct PadMap {
     pub(crate) bindings: BTreeMap<Action, Chord>,
-    modifier: GamepadButton,
+    modifier: Option<GamepadButton>,
+    /// How long (ms) a button must be held for a held chord to act.
+    hold_ms: f32,
 }
 
 impl Default for PadMap {
     fn default() -> PadMap {
         PadMap {
             bindings: PAD.iter().chain(&SHARED).copied().collect(),
-            modifier: DEFAULT_MODIFIER,
+            modifier: Some(DEFAULT_MODIFIER),
+            hold_ms: HOLD_MS,
         }
     }
 }
@@ -334,11 +406,31 @@ impl PadMap {
         modifier: GamepadButton,
         bound: impl IntoIterator<Item = (Action, Option<Chord>)>,
     ) -> PadMap {
+        PadMap::with_modifier_held(modifier, true, bound)
+    }
+
+    /// `with_modifier`, the modifier only held (`only_held`) or, while it
+    /// is unbound, left with any hold bound to its button, which acts as
+    /// any other button does then (`without_modifier`).
+    pub fn with_modifier_held(
+        modifier: GamepadButton,
+        only_held: bool,
+        bound: impl IntoIterator<Item = (Action, Option<Chord>)>,
+    ) -> PadMap {
         let mut map = PadMap {
-            modifier,
+            modifier: Some(modifier),
             ..PadMap::default()
         };
         for (action, chord) in bound {
+            // The modifier only makes chords: it has no hold of its own, so
+            // a held chord on it acts as it goes down, as Block on LB does.
+            let chord = chord.map(|chord| {
+                if only_held && chord.modifier.is_none() && chord.button == modifier {
+                    chord.clicked()
+                } else {
+                    chord
+                }
+            });
             match chord {
                 Some(chord) => map.bindings.insert(action, chord),
                 None => map.bindings.remove(&action),
@@ -347,8 +439,49 @@ impl PadMap {
         map
     }
 
-    /// The configured chord modifier button (`LeftTrigger` / LB by default).
-    pub fn modifier(&self) -> GamepadButton {
+    /// Whether a held chord shares the buttons of `chord`, a clicked one, so
+    /// that a click of them acts only as they are let go (`Chord::held`).
+    fn held_beside(&self, chord: Chord) -> bool {
+        !chord.held
+            && self
+                .bindings
+                .values()
+                .any(|other| other.held && other.clicked() == chord)
+    }
+
+    /// The same map with no chord modifier: the chords on its modifier
+    /// are left unbound, and that button acts as any other does. The
+    /// settings keep those chords for when a modifier is chosen again.
+    pub fn without_modifier(mut self) -> PadMap {
+        if let Some(modifier) = self.modifier.take() {
+            self.bindings
+                .retain(|_, chord| chord.modifier != Some(modifier));
+        }
+        self
+    }
+
+    /// The same map with held chords acting after `ms` (clamped to
+    /// `HOLD_MS_LEAST` to `HOLD_MS_MOST`).
+    pub fn with_hold_ms(mut self, ms: f32) -> PadMap {
+        self.hold_ms = ms.clamp(HOLD_MS_LEAST, HOLD_MS_MOST);
+        self
+    }
+
+    /// How long (ms) a button must be held for a held chord to act
+    /// (`HOLD_MS` by default).
+    pub fn hold_ms(&self) -> f32 {
+        self.hold_ms
+    }
+
+    /// Whether `other` binds the same chords to the same actions with the
+    /// same chord modifier, whatever its hold time.
+    pub fn same_bindings(&self, other: &PadMap) -> bool {
+        self.bindings == other.bindings && self.modifier == other.modifier
+    }
+
+    /// The configured chord modifier button (`LeftTrigger` / LB by default),
+    /// none when it is unbound.
+    pub fn modifier(&self) -> Option<GamepadButton> {
         self.modifier
     }
 
@@ -395,14 +528,17 @@ impl PadMap {
     /// dedicated second layer (suppressing the `Alone` bindings, except
     /// `UNDER_BLOCK`).
     fn chord_modifier_for(&self, pad: &Gamepad, button: GamepadButton) -> Option<GamepadButton> {
-        if pad.pressed(self.modifier)
-            && button != self.modifier
+        // The configured modifier, held, and not the button itself.
+        let held = self
+            .modifier
+            .filter(|&modifier| pad.pressed(modifier) && button != modifier);
+        if let Some(modifier) = held
             && self
                 .bindings
                 .values()
-                .any(|chord| chord.modifier == Some(self.modifier) && chord.button == button)
+                .any(|chord| chord.modifier == Some(modifier) && chord.button == button)
         {
-            return Some(self.modifier);
+            return Some(modifier);
         }
         if let Some(modifier) = self.bindings.values().find_map(|chord| {
             chord
@@ -411,7 +547,7 @@ impl PadMap {
         }) {
             return Some(modifier);
         }
-        (pad.pressed(self.modifier) && button != self.modifier).then_some(self.modifier)
+        held
     }
 }
 
@@ -868,12 +1004,18 @@ impl PadKind {
         }
     }
 
-    /// A chord as its prompts show it: `X`, `RB`, `LB+A`, `L1+Cross`, `LT+A`.
+    /// A chord as its prompts show it: `X`, `RB`, `LB+A`, `L1+Cross`, `LT+A`,
+    /// and a held one as `RB (hold)`.
     pub fn chord(self, chord: Chord) -> String {
         let button = self.name(chord.button);
-        match chord.modifier {
+        let buttons = match chord.modifier {
             Some(modifier) => format!("{}+{button}", self.name(modifier)),
             None => button.to_string(),
+        };
+        if chord.held {
+            format!("{buttons} (hold)")
+        } else {
+            buttons
         }
     }
 }
@@ -1074,7 +1216,7 @@ impl Prompts<'_> {
         let chord = self.pads.as_ref().and_then(|pads| pads.chord(action));
         let badge = match (device, chord) {
             (Device::Pad(kind), Some(chord)) => {
-                Some(ui::icons::pad_texture(kind.key(), &chord.name()))
+                Some(ui::icons::pad_texture(kind.key(), &chord.button_names()))
             }
             _ => None,
         };
@@ -1491,6 +1633,20 @@ pub(crate) struct Pressed {
     /// `modifier` alone (Block by default) is not held until `modifier` is let
     /// go.
     chorded: std::collections::HashSet<(Entity, GamepadButton)>,
+    /// For each held `(entity, button)`, when it went down and whether it
+    /// has been held for the hold time (`Down`). Kept on the frame it is let
+    /// go.
+    down: std::collections::HashMap<(Entity, GamepadButton), Down>,
+}
+
+/// A button held down: when it went down (ms of `Time`), whether it has
+/// been held for the hold time (`PadMap::hold_ms`), and whether it got
+/// there this frame.
+#[derive(Debug, Clone, Copy, Default)]
+struct Down {
+    at: f64,
+    long: bool,
+    crossed: bool,
 }
 
 /// The modifier (if any) a press of `button` on `pad` counts on now. While the
@@ -1502,9 +1658,8 @@ fn layer_now(
     wheeling: bool,
     pad_map: &PadMap,
 ) -> Option<Option<GamepadButton>> {
-    let modifier = pad_map.modifier();
     if wheeling {
-        if button == modifier && pad_map.chord(Action::Wheel) != Some(alone(modifier)) {
+        if pad_map.modifier() == Some(button) && !on_button(pad_map.chord(Action::Wheel), button) {
             None
         } else {
             Some(None)
@@ -1517,13 +1672,36 @@ fn layer_now(
 impl Pressed {
     /// Records the modifier of the buttons `pad` pressed this frame
     /// (`layer_now`), and whether one of them made a chord of `pad_map`
-    /// (`chorded`).
-    fn press(&mut self, entity: Entity, pad: &Gamepad, wheeling: bool, pad_map: &PadMap) {
+    /// (`chorded`). It also times the buttons held at `now` (ms of `Time`,
+    /// `Down`).
+    fn press(
+        &mut self,
+        entity: Entity,
+        pad: &Gamepad,
+        (wheeling, now): (bool, f64),
+        pad_map: &PadMap,
+    ) {
+        for (_, down) in self
+            .down
+            .iter_mut()
+            .filter(|((owner, _), _)| *owner == entity)
+        {
+            let long = now - down.at >= f64::from(pad_map.hold_ms());
+            down.crossed = long && !down.long;
+            down.long = long;
+        }
         for button in pad
             .digital()
             .get_just_pressed()
             .filter(|button| is_known(**button))
         {
+            self.down.insert(
+                (entity, *button),
+                Down {
+                    at: now,
+                    ..Down::default()
+                },
+            );
             let layer = layer_now(pad, *button, wheeling, pad_map);
             self.layers.insert((entity, *button), layer);
             if let Some(Some(modifier)) = layer
@@ -1550,6 +1728,12 @@ impl Pressed {
             .unwrap_or_else(|| layer_now(pad, button, wheeling, pad_map))
     }
 
+    /// How long `button` of `entity` has been down (`Down`), while it is
+    /// held or on the frame it is let go.
+    fn down(&self, entity: Entity, button: GamepadButton) -> Option<Down> {
+        self.down.get(&(entity, button)).copied()
+    }
+
     /// Whether `entity`'s held `modifier` has made a chord since it went down
     /// (`chorded`).
     fn chorded(&self, entity: Entity, modifier: GamepadButton) -> bool {
@@ -1563,6 +1747,8 @@ impl Pressed {
             .retain(|(entity, button), _| held(*entity, *button));
         self.chorded
             .retain(|(entity, modifier)| held(*entity, *modifier));
+        self.down
+            .retain(|(entity, button), _| held(*entity, *button));
     }
 }
 
@@ -1769,6 +1955,7 @@ pub(crate) fn sample(
     presses.pressed.clear();
     let mut pushed = IVec2::ZERO;
     let mut look = Vec2::ZERO;
+    let now = time.elapsed_secs_f64() * 1000.0;
     // The action sharing the orbit's chord, if one does (`TAP_ON_ORBIT`).
     let tap = pad_map
         .chord(Action::Orbit)
@@ -1790,7 +1977,9 @@ pub(crate) fn sample(
         if used {
             next.device = Device::Pad(PadKind::of(pad.vendor_id(), pad.product_id()));
         }
-        let first_layer = !pad.pressed(pad_map.modifier());
+        let first_layer = !pad_map
+            .modifier()
+            .is_some_and(|modifier| pad.pressed(modifier));
         presses.pressed.extend(
             pad.digital()
                 .get_just_pressed()
@@ -1811,22 +2000,26 @@ pub(crate) fn sample(
                 *stepping = true;
             }
         }
-        let wheel_step_button = pad_map.modifier();
         if wheeling
-            && pad_map.chord(Action::Wheel) != Some(alone(wheel_step_button))
+            && let Some(wheel_step_button) = pad_map.modifier()
+            && !on_button(pad_map.chord(Action::Wheel), wheel_step_button)
             && pad.just_pressed(wheel_step_button)
         {
             next.wheel_step += 1;
         }
-        pressed.press(entity, pad, wheeling, pad_map);
+        pressed.press(entity, pad, (wheeling, now), pad_map);
         let layer = |button| pressed.layer(entity, pad, button, wheeling, pad_map);
         for (action, chord) in &pad_map.bindings {
             // While a switchable combat mode (e.g. Classic KOTOR RTwP) is on
             // during play, suppress conflicting JA gamepad combat bindings and
-            // any stock chord claimed by an active mod's gamepad binding.
+            // any stock chord claimed by an active mod's gamepad binding. A
+            // mod that claims buttons claims both their click and their hold
+            // (RB's Lock-On and power wheel).
             if !menus
                 && ((classic_active && classic_mode_suppressed(*action))
-                    || active_mod_pad_chords.contains(chord))
+                    || active_mod_pad_chords
+                        .iter()
+                        .any(|claimed| claimed.clicked() == chord.clicked()))
             {
                 continue;
             }
@@ -1864,8 +2057,25 @@ pub(crate) fn sample(
             } else {
                 *action
             };
-            next.held |= Bits::from(pad.pressed(chord.button)) * bit(action);
-            next.pressed |= Bits::from(pad.just_pressed(chord.button) && !on_release) * bit(action);
+            // A held chord acts once its button has been down for the hold
+            // time. A clicked chord that shares its buttons with a held
+            // one acts for the frame its button is let go before then.
+            let down = pressed.down(entity, chord.button);
+            let long = down.is_some_and(|down| down.long);
+            let (on, went) = if chord.held {
+                let on = pad.pressed(chord.button) && long;
+                (on, on && down.is_some_and(|down| down.crossed))
+            } else if pad_map.held_beside(*chord) {
+                let click = pad.just_released(chord.button) && down.is_some() && !long;
+                (click, click)
+            } else {
+                (
+                    pad.pressed(chord.button),
+                    pad.just_pressed(chord.button) && !on_release,
+                )
+            };
+            next.held |= Bits::from(on) * bit(action);
+            next.pressed |= Bits::from(went) * bit(action);
         }
         if menus {
             continue;

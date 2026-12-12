@@ -673,6 +673,35 @@ const ADS_SPEEDS: &[(&str, &str)] = &[
     ("1.5", "ADS Look Speed: 150%"),
 ];
 
+/// The setting of how long (ms) a controller button must be held for its
+/// hold binding to act (`game::pad::PadMap::hold_ms`): 25 to 500, 200 by
+/// default.
+pub const HOLD_TIME: &str = "pad.hold_ms";
+
+/// The hold times offered (`HOLD_TIME`), 25 ms to 500 ms in steps of 25 ms.
+const HOLD_TIMES: &[(&str, &str)] = &[
+    ("25", "Hold Time: 25 ms"),
+    ("50", "Hold Time: 50 ms"),
+    ("75", "Hold Time: 75 ms"),
+    ("100", "Hold Time: 100 ms"),
+    ("125", "Hold Time: 125 ms"),
+    ("150", "Hold Time: 150 ms"),
+    ("175", "Hold Time: 175 ms"),
+    ("200", "Hold Time: 200 ms"),
+    ("225", "Hold Time: 225 ms"),
+    ("250", "Hold Time: 250 ms"),
+    ("275", "Hold Time: 275 ms"),
+    ("300", "Hold Time: 300 ms"),
+    ("325", "Hold Time: 325 ms"),
+    ("350", "Hold Time: 350 ms"),
+    ("375", "Hold Time: 375 ms"),
+    ("400", "Hold Time: 400 ms"),
+    ("425", "Hold Time: 425 ms"),
+    ("450", "Hold Time: 450 ms"),
+    ("475", "Hold Time: 475 ms"),
+    ("500", "Hold Time: 500 ms"),
+];
+
 /// The setting of the controller's look curve (`game::pad::LookCurve`):
 /// `linear`, `nonlinear` (the default) or `exponential`.
 pub const LOOK_CURVE: &str = "pad.curve";
@@ -984,7 +1013,7 @@ enum Reshape {
 /// boxes. Its Invert camera box is hidden (the Mouse Settings page has it),
 /// and its Controller Settings button stands outside the box, under Mouse
 /// Settings.
-const RESHAPED: [(&str, Reshape); 40] = [
+const RESHAPED: [(&str, Reshape); 42] = [
     ("options", Reshape::Below("BTN_SOUND", INTERFACE_BUTTON)),
     (
         "options_camera",
@@ -1099,6 +1128,14 @@ const RESHAPED: [(&str, Reshape); 40] = [
     (
         "options_controller",
         Reshape::Stack(("BTN_RESOLUTION", "SLI_GAMMA"), &["BTN_ADS"]),
+    ),
+    (
+        "options_controller",
+        Reshape::Stack(("BTN_RESOLUTION", "BTN_ADS"), &["BTN_HOLD"]),
+    ),
+    (
+        "options_controller",
+        Reshape::Lower(CONTROLLER_BOXES, "BTN_RESOLUTION"),
     ),
     (
         "options_controller",
@@ -1254,6 +1291,7 @@ const PAGES: [Spec; 17] = [
             ("SLI_GAMMA", Slider("pad.sensitivity")),
             ("LBL_GAMMA", Text(strings::LOOK_SPEED)),
             ("BTN_ADS", Dial(ADS_SENSITIVITY, ADS_SPEEDS, "1")),
+            ("BTN_HOLD", Dial(HOLD_TIME, HOLD_TIMES, "200")),
             ("BTN_RESOLUTION", Dial("pad.deadzone", DEAD_ZONES, "0.13")),
             ("BTN_CURVE", Cycle(LOOK_CURVE, LOOK_CURVES)),
             ("CB_SHADOWS", ToggleAs("pad.invert", strings::INVERT_LOOK)),
@@ -1271,6 +1309,7 @@ const PAGES: [Spec; 17] = [
         help: &[
             ("SLI_GAMMA", Ours(strings::LOOK_SPEED_HELP)),
             ("BTN_ADS", Ours(strings::ADS_LOOK_SPEED_HELP)),
+            ("BTN_HOLD", Ours(strings::HOLD_TIME_HELP)),
             ("BTN_RESOLUTION", Ours(strings::DEAD_ZONE_HELP)),
             ("BTN_CURVE", Ours(strings::LOOK_CURVE_HELP)),
             ("CB_SHADOWS", Told(42453)),

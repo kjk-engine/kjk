@@ -1844,6 +1844,9 @@ pub struct ViewModel {
     /// named (`xbox`, `playstation`, `nintendo`, `deck`; `icons`).
     pub pad_names: Vec<(String, String)>,
     pub pad_kind: String,
+    /// The controller preset the pad's bindings match (`default`,
+    /// `souls_like`; `key_mapping::PAD_PRESETS`), or empty when they match none.
+    pub pad_preset: String,
     /// The player plays with a pad (last touched it, not a key or the
     /// mouse): the key mapping opens on the controller's tab.
     pub pad_playing: bool,

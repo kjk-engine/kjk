@@ -28,8 +28,6 @@ pub const DEBUG: &str = "Debug";
 pub const CONTROLLER: &str = "Controller";
 pub const CONTROLLER_SETTINGS: &str = "Controller Settings";
 pub const CONTROLLER_OPTIONS: &str = "Controller Options";
-pub const PRESS_KEY: &str =
-    "Press a key or mouse button. Press Escape to cancel, or Backspace to unbind it.";
 pub const NOW_ON: &str = "Now:";
 pub const UNBOUND: &str = "-";
 pub const KEYS_TITLE: &str = "Keyboard and Mouse";
@@ -281,6 +279,11 @@ pub const AIM_POINT: &str = "Aim point";
 pub const AIM_POINT_HELP: &str = "Where on an enemy aim assist aims, from the chest to the head. The default is the chest. When the reticle is already on the enemy's head, aim assist aims at the head.";
 pub const AIM_DEBUG: &str = "Show aim assist debug";
 pub const AIM_DEBUG_HELP: &str = "Draws what aim assist works with, for testing. The inner cone is yellow and the outer cone is blue. The line of sight to the enemy aim assist helps with is green, and the enemy's body is red.";
+pub const HOLD_TIME_HELP: &str = "How long a controller button must be held before its hold binding acts, such as RB held for the power wheel: 25 ms to 500 ms.
+
+A shorter time makes holds act sooner, but a slow click may count as a hold. A longer time leaves more room for a click, but holds take longer to act.
+
+Default: 200 ms.";
 pub const DEAD_ZONE_HELP: &str = "How far a stick must move before it registers, as a share of its travel from its middle: 0% to 100%. At 100% the stick does not move the view or the character at all.\n\nA worn stick that drifts on its own needs a larger dead zone. 0% takes every movement of the stick, however small: the view may drift, or your character creep, if a stick does not rest exactly in its middle.\n\nDefault: 13%.";
 pub const GRAPHICS: &str = "Graphics";
 pub const GAMMA: &str = "Gamma";
@@ -614,6 +617,10 @@ pub const SOLO_TITLE: &str = "Play alone";
 pub const HOST_TITLE: &str = "Host a game";
 pub const PORT_HINT: &str = "Port: type to change";
 pub const CANCEL: &str = "Cancel";
+pub const YES: &str = "Yes";
+pub const NO: &str = "No";
+/// The question when Back leaves the key mapping with a binding changed.
+pub const KEYS_DISCARD_ASK: &str = "Are you sure you want to exit without saving your keybinds?";
 pub const SELECT: &str = "Select";
 pub const TABS: &str = "Tabs";
 pub const MENU: &str = "Menu";

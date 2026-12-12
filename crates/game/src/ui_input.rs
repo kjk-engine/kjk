@@ -64,6 +64,10 @@ pub(crate) struct Held {
     scroll: Repeat,
     /// The direction last let go, and the seconds since.
     let_go: Option<(Key, f32)>,
+    /// Each bindable pad button held down, and the seconds since it went
+    /// down, so that a hold of the hold time (`PadMap::hold_ms`) is sent
+    /// once (`HELD_RAW`).
+    pad_down: std::collections::HashMap<GamepadButton, f32>,
 }
 
 /// The direction opposite `key`'s, for a move of the focus.
@@ -265,6 +269,34 @@ pub(crate) fn gather(
                 .filter(|button| crate::pad::is_bindable(**button))
                 .map(|button| format!("{RELEASED_RAW}{}", named(*button))),
         );
+        // A button held for the hold time (`PadMap::hold_ms`) is sent once
+        // more, as held
+        // (`Held:Pad:RightTrigger`), so that `KeyEntry` can bind its hold.
+        for button in gamepad.digital().get_just_released() {
+            held.pad_down.remove(button);
+        }
+        for button in gamepad
+            .digital()
+            .get_pressed()
+            .filter(|button| crate::pad::is_bindable(**button))
+        {
+            let since = held.pad_down.entry(*button).or_insert(0.0);
+            if gamepad.just_pressed(*button) {
+                *since = 0.0;
+            }
+            let before = *since;
+            if !gamepad.just_pressed(*button) {
+                *since += dt;
+            }
+            let hold = pad_map.hold_ms() / 1000.0;
+            if before < hold && *since >= hold {
+                input.raw.push(format!(
+                    "{}{}",
+                    ui::screens::key_mapping::HELD_RAW,
+                    named(*button)
+                ));
+            }
+        }
         let (left, right) = (sticks.left, sticks.right);
         if stick.length() < left.length() {
             stick = left;
