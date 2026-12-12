@@ -22,8 +22,8 @@
 //!   image-button row keeps a square at its left for a frame, an icon and
 //!   a stack's count (KOTOR's: at the square's foot, right); a chain row
 //!   is KOTOR's feat flow (`flow_cells`): up to three feats' squares
-//!   joined by arrows; the scroll bar shows arrows and a thumb sized to
-//!   what shows;
+//!   joined by arrows; the scroll bar shows its frame between its two
+//!   arrows, which pulse, and a thumb in the frame sized to what shows;
 //! - a progress bar's fill grows from the left (from the bottom when the
 //!   layout says not from the left), tinted as a border's fill is.
 //!
@@ -1695,15 +1695,20 @@ impl<'a> Painter<'a> {
                 let total = (heights.iter().sum::<i32>() - list.padding).max(0);
                 let above: i32 = heights.iter().take(first).sum::<i32>() + view.offset;
                 let last = (total - room).max(0);
+                // Words to read show their bar only while they do not fit.
                 self.scrollbar(
                     bar,
-                    total as usize,
-                    room.max(0) as usize,
-                    above.clamp(0, last) as usize,
+                    (
+                        total as usize,
+                        room.max(0) as usize,
+                        above.clamp(0, last) as usize,
+                    ),
+                    false,
                     out,
                 );
             } else {
-                self.scrollbar(bar, view.rows.len(), shown, view.first, out);
+                // Rows to pick show their bar at all times.
+                self.scrollbar(bar, (view.rows.len(), shown, view.first), true, out);
             }
         }
     }
@@ -1864,41 +1869,69 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// A list's scroll bar `bar` for `count` rows, `shown` of them in view
+    /// from `first`, as KOTOR 2 draws it (`bar_parts`). The bar's frame
+    /// (`BORDER`) stands between its arrows. The thumb stands inside the
+    /// frame, as long as the share of the rows that shows, and it fills the
+    /// whole track while every row shows. Both arrows show whenever the bar
+    /// does, whether or not the list can scroll that way, and they pulse at
+    /// the pulsing alpha (`pulsing`).
+    ///
+    /// With `always`, the bar shows also while every row shows, as a list of
+    /// rows to pick shows it in KOTOR 2 (the save list). Without it, the bar
+    /// shows only while some rows do not show, as a list of words to read
+    /// (a description, a popup's message) shows it. A list that shows no row
+    /// has no bar.
     pub(crate) fn scrollbar(
         &mut self,
         bar: &Control,
-        count: usize,
-        shown: usize,
-        first: usize,
+        (count, shown, first): (usize, usize, usize),
+        always: bool,
         out: &mut DrawList,
     ) {
-        if count <= shown || shown == 0 {
+        if shown == 0 || (!always && count <= shown) {
             return;
         }
-        let [l, t, w, h] = rect_of(bar);
-        if let Some(arrow) = bar.dir.as_ref().map(|image| image.image.clone()) {
-            if first > 0 {
-                self.image(self.source, &arrow, [l, t, w, w], [1.0; 4], out);
-            }
-            if first + shown < count
-                && let Some(id) = self.texture(self.source, &arrow)
-            {
-                out.quads.push(Quad {
-                    uv: [0.0, 1.0, 1.0, 0.0],
-                    ..Quad::image([l, t + h - w, w, w], id, [1.0; 4])
-                });
-            }
+        let parts = bar_parts(&mut *self.textures, self.source, bar);
+        if let Some(border) = textured(&bar.border) {
+            let tint = rgba(self.color(border.color), 1.0);
+            self.frame(border, None, parts.frame, tint, out);
         }
-        if let Some(thumb) = bar.thumb.as_ref().map(|image| image.image.clone()) {
-            let (top, track, size) = thumb_track(bar, count, shown);
-            let at = (track - size) * first as f32 / (count - shown) as f32;
+        if let Some(thumb) = bar.thumb.as_ref().map(|image| image.image.clone())
+            && count > 0
+        {
+            let [left, top, width, track] = parts.track;
+            let size = track * (shown as f32 / count as f32).min(1.0);
+            let at = if count > shown {
+                (track - size) * first.min(count - shown) as f32 / (count - shown) as f32
+            } else {
+                0.0
+            };
             self.image(
                 self.source,
                 &thumb,
-                [l + 2.0, top + at, w - 4.0, size],
+                [left, top + at, width, size],
                 [1.0; 4],
                 out,
             );
+        }
+        if let Some(arrow) = bar.dir.as_ref().map(|image| image.image.clone()) {
+            let [l, t, w, h] = rect_of(bar);
+            let tall = parts.arrow;
+            let color = [1.0, 1.0, 1.0, self.pulsing];
+            let from = out.quads.len();
+            self.image(self.source, &arrow, [l, t, w, tall], color, out);
+            // The lower arrow is the same picture upside down.
+            if let Some(id) = self.texture(self.source, &arrow) {
+                out.quads.push(Quad {
+                    uv: [0.0, 1.0, 1.0, 0.0],
+                    additive: self.textures.additive(id),
+                    ..Quad::image([l, t + h - tall, w, tall], id, color)
+                });
+            }
+            if out.quads.len() > from {
+                self.pulses.push(from..out.quads.len());
+            }
         }
     }
 
@@ -1985,17 +2018,61 @@ pub fn flow_cell_at(proto: &Control, x: f32, cells: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// A list's scrollbar `bar` for `count` rows, `shown` of them in view:
-/// where its thumb's track begins, how long it is, and the thumb's length
-/// (layout pixels; the track lies between the arrows, a bar's width each).
-pub(crate) fn thumb_track(bar: &Control, count: usize, shown: usize) -> (f32, f32, f32) {
-    let [_, t, w, h] = rect_of(bar);
-    let track = h - 2.0 * w - 4.0;
-    (
-        t + w + 2.0,
+/// Where a list's scroll bar draws its parts, in layout pixels, as KOTOR
+/// 2 draws them (`bar_parts`).
+pub(crate) struct BarParts {
+    /// How tall each arrow is. An arrow is as wide as the bar.
+    pub arrow: f32,
+    /// The bar's frame, between its arrows.
+    pub frame: [f32; 4],
+    /// The thumb's track, inside the frame.
+    pub track: [f32; 4],
+}
+
+/// Where the scroll bar `bar`, read from `source`, draws its parts. Its
+/// arrows stand at its top and at its foot, each as wide as the bar. An
+/// arrow is as tall as its picture's own shape gives at that width, or as
+/// tall as the bar is wide when the bar has no arrow picture. The frame
+/// stands between the arrows. The thumb's track is inside the frame, in
+/// from its edges by the frame's dimension, or by 2 when the bar has no
+/// frame.
+pub(crate) fn bar_parts(textures: &mut dyn Textures, source: Source, bar: &Control) -> BarParts {
+    let [l, t, w, h] = rect_of(bar);
+    let arrow = (bar.dir.as_ref())
+        .filter(|dir| !none(&dir.image))
+        .and_then(|dir| textures.texture(source, &dir.image))
+        .map(|id| textures.size(id))
+        .filter(|(wide, tall)| *wide > 0 && *tall > 0)
+        .map_or(w, |(wide, tall)| w * tall as f32 / wide as f32);
+    let inset = textured(&bar.border).map_or(2.0, |border| dimension(&*textures, border));
+    let frame = [l, t + arrow, w, (h - 2.0 * arrow).max(0.0)];
+    let track = [
+        l + inset,
+        frame[1] + inset,
+        (w - 2.0 * inset).max(0.0),
+        (frame[3] - 2.0 * inset).max(0.0),
+    ];
+    BarParts {
+        arrow,
+        frame,
         track,
-        track * shown as f32 / count.max(1) as f32,
-    )
+    }
+}
+
+/// A list's scrollbar `bar`, read from `source`, for `count` rows, `shown`
+/// of them in view: where its thumb's track begins, how long it is, and
+/// the thumb's length, in layout pixels (`bar_parts`). The thumb fills the
+/// track while every row shows.
+pub(crate) fn thumb_track(
+    textures: &mut dyn Textures,
+    source: Source,
+    bar: &Control,
+    count: usize,
+    shown: usize,
+) -> (f32, f32, f32) {
+    let track = bar_parts(textures, source, bar).track;
+    let share = (shown as f32 / count.max(1) as f32).min(1.0);
+    (track[1], track[3], track[3] * share)
 }
 
 /// Where a bordered control's text goes, as KOTOR 2's executable places

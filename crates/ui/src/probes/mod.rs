@@ -70,6 +70,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(draw::rasters());
     checks.extend(paint::all());
     checks.extend(paint::toggle_pictures());
+    checks.extend(paint::scroll_bar_look());
     checks.extend(paint::target_column_frames());
     checks.extend(paint::whole_lines());
     checks.extend(tree::all());

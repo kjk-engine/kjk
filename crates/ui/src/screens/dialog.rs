@@ -234,6 +234,11 @@ impl Dialog {
                 bar.extent.top += dy;
             }
         }
+        // The replies' bar shows only while they overflow, though the bar of
+        // a list of rows to pick shows at all times.
+        if !overflows {
+            list.scrollbar = None;
+        }
         let max_scroll = if !overflows || rows.is_empty() {
             0
         } else {

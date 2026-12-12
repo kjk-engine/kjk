@@ -3038,7 +3038,8 @@ impl Entry {
                 if last == 0 {
                     return None;
                 }
-                let (top, track, size) = crate::paint::thumb_track(bar, count, shown);
+                let (top, track, size) =
+                    crate::paint::thumb_track(textures, self.source, bar, count, shown);
                 let [left, _, width, _] = crate::paint::rect_of(bar);
                 let across = (left..left + width).contains(&at[0]);
                 if !across || !(top..top + track).contains(&at[1]) {
@@ -3071,7 +3072,8 @@ impl Entry {
         else {
             return;
         };
-        let (top, track, size) = crate::paint::thumb_track(&bar, reach.count, reach.shown);
+        let (top, track, size) =
+            crate::paint::thumb_track(textures, self.source, &bar, reach.count, reach.shown);
         let along = ((y - top) / (track - size).max(1.0)).clamp(0.0, 1.0);
         let to = (along * reach.last as f32).round() as usize;
         if to != reach.at {
