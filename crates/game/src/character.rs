@@ -392,12 +392,13 @@ fn item_text(
     fitted: &[ItemLook],
     bao_dur_met: bool,
 ) -> ItemText {
-    let order = assets.requirement_headings();
-    let requirements = ui::assets::with_fitted_requirements(
-        &look.requirements,
-        fitted.iter().flat_map(|upgrade| &upgrade.requirements),
-        &order,
-    );
+    let added = fitted.iter().flat_map(|upgrade| &upgrade.requirements);
+    let requirements = if added.clone().next().is_none() {
+        look.requirements.clone()
+    } else {
+        let order = assets.requirement_headings();
+        ui::assets::with_fitted_requirements(&look.requirements, added, &order)
+    };
     let line = |strref| assets.text(Source::Campaign, strref).unwrap_or(Vec::new());
     ItemText {
         requirements,

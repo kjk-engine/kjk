@@ -116,29 +116,21 @@ fn near_cut(instance_index: u32, position: vec3<f32>) -> bool {
 // Leaves out what the surface's main pass does not draw. The texture is
 // read before anything is discarded, as the main pass reads it.
 fn cut(in: VertexOutput, front: bool) {
-@if(NEAR_CUT) {
-@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+@if(NEAR_CUT && VERTEX_OUTPUT_INSTANCE_INDEX) {
     let cut_away = near_cut(in.instance_index, in.world_position.xyz);
 } @else {
     let cut_away = false;
 }
-}
 @if(TWO_SIDED) {
     let moving = animated[min(params.slot, 1023u)];
-    if select(moving.sides.y, moving.sides.x, front) <= 0.0 {
-        discard;
-    }
+    let side_off = select(moving.sides.y, moving.sides.x, front) <= 0.0;
+} @else {
+    let side_off = false;
 }
 @if(MOTION_PROXY) {
-@if(NEAR_CUT) {
-    if coverage(in) < f32(constants::PROXY_SOLID_PERMILLE) / 1000.0 || cut_away {
+    if coverage(in) < f32(constants::PROXY_SOLID_PERMILLE) / 1000.0 || cut_away || side_off {
         discard;
     }
-} @else {
-    if coverage(in) < f32(constants::PROXY_SOLID_PERMILLE) / 1000.0 {
-        discard;
-    }
-}
 } @else {
 @if(CUT_ZERO_ALPHA) {
     let alpha = coverage(in);
@@ -148,32 +140,18 @@ fn cut(in: VertexOutput, front: bool) {
         0.0,
         1.0,
     );
-@if(NEAR_CUT) {
-    if cut_away || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
+    if cut_away || side_off || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
         discard;
     }
 } @else {
-    if alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
+    if cut_away || side_off || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
         discard;
     }
 }
 } @else {
-@if(NEAR_CUT) {
-    if cut_away || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
+    if cut_away || side_off {
         discard;
     }
-} @else {
-    if alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
-        discard;
-    }
-}
-}
-} @else {
-@if(NEAR_CUT) {
-    if cut_away {
-        discard;
-    }
-}
 }
 }
 }

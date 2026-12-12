@@ -1448,16 +1448,11 @@ fn shown_kit(
     world: &crate::world::SimWorld,
     snapshot: &crate::Snapshot,
 ) -> Option<crate::traps::LaidKit> {
-    let level = world.level();
-    let (library, module) = level.scripts().zip(level.module())?;
     let me =
         (snapshot.entities.iter()).find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))?;
-    let (worn, fighter) = (me.sheet?, me.fighter.as_ref()?);
-    let now = crate::combat::effects::sheet_now(worn, fighter, snapshot.time_ms);
-    let in_combat = fighter.in_combat(snapshot.time_ms);
-    let reach =
-        crate::traps::character_reach(Some(library), (&worn, &now), in_combat, &rules::DEFAULTS);
-    crate::traps::laid_kit(&snapshot.goods, library.items(), &module.traps, reach)
+    let sheets = (me.sheet.as_ref()?, me.fighter.as_ref()?);
+    let (goods, now) = (&snapshot.goods, snapshot.time_ms);
+    crate::traps::next_kit(goods, world.level(), sheets, now, &rules::DEFAULTS)
 }
 
 /// `steps` steps at `at`, the lay key pressed on the first (held one step);

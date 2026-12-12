@@ -346,19 +346,15 @@ pub(crate) const MINE_ICON: &str = "g_i_trapkit001";
 const STEALTH_ICON: &str = "i_mistealth";
 
 /// The kit the character whose own sheet is `sheet` lays next, as the lay
-/// picks it (`sim::traps::laid_kit`). It is the deadliest kit the character
-/// can set. The catalog and `traps.2da` are those of `level`.
+/// picks it (`sim::traps::next_kit`), under the session's rule book.
 pub(crate) fn laid_kit(
     snapshot: &sim::Snapshot,
     level: &sim::Level,
-    (sheet, fighter): (&sim::combat::Sheet, &sim::combat::Fighter),
+    sheets: (&sim::combat::Sheet, &sim::combat::Fighter),
+    active: Option<&crate::profile::ActiveRules>,
 ) -> Option<sim::traps::LaidKit> {
-    let (library, module) = level.scripts().zip(level.module())?;
-    let now = sim::combat::effects::sheet_now(*sheet, fighter, snapshot.time_ms);
-    let in_combat = fighter.in_combat(snapshot.time_ms);
-    let reach =
-        sim::traps::character_reach(Some(library), (sheet, &now), in_combat, &rules::DEFAULTS);
-    sim::traps::laid_kit(&snapshot.goods, library.items(), &module.traps, reach)
+    let book = active.map_or(&rules::DEFAULTS, |active| &*active.0);
+    sim::traps::next_kit(&snapshot.goods, level, sheets, snapshot.time_ms, book)
 }
 
 /// The icon of the first of `templates` that names an item.
@@ -1020,9 +1016,10 @@ fn show(
     mut parts: Query<(&mut Transform, &mut Visibility)>,
     mut icon: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
     mut facts: ResMut<console::DumpFacts>,
-    (mut hud_model, hud_layouts): (
+    (mut hud_model, hud_layouts, active_rules): (
         ResMut<crate::kotor_hud_model::KotorHudModel>,
         Option<Res<crate::kotor_hud_model::KotorHudLayouts>>,
+        Option<Res<crate::profile::ActiveRules>>,
     ),
     (mut ui, made, kotor, (picking, real, bar_use), mut cameras, scene): KotorSide,
 ) {
@@ -1184,7 +1181,10 @@ fn show(
     );
     let mine = swap
         .as_ref()
-        .and_then(|swap| laid_kit(snapshot, &swap.level, (&sheet, &fighter)));
+        .and_then(|swap| {
+            let rules = active_rules.as_deref();
+            laid_kit(snapshot, &swap.level, (&sheet, &fighter), rules)
+        });
     // How each bar slot stands, from what the character can use now, and
     // the devices the party carries.
     let (now, devices) = swap
