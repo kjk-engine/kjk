@@ -11,8 +11,9 @@
 //! run with a window keeps the render schedule multithreaded whatever
 //! `KJK_EXEC` names; headless runs make no surface and still take it.
 
+use bevy::app::{FixedMainScheduleOrder, MainScheduleOrder};
 use bevy::core_pipeline::{Core2d, Core3d};
-use bevy::ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
+use bevy::ecs::schedule::{InternedScheduleLabel, ScheduleLabel, SingleThreadedExecutor};
 use bevy::prelude::*;
 use bevy::render::renderer::RenderGraph;
 use bevy::render::{ExtractSchedule, Render, RenderApp};
@@ -51,6 +52,23 @@ impl Plugin for ExecutorsPlugin {
             single(main, Update);
             single(main, PostUpdate);
             single(main, Last);
+        }
+        // `allmain`: every other schedule of the main app's frame too (the
+        // fixed-step ones, `StateTransition`, `SpawnScene` and the like),
+        // which Bevy runs on the multithreaded executor.
+        if has("allmain") {
+            let main = app.main_mut();
+            let mut labels: Vec<InternedScheduleLabel> = Vec::new();
+            if let Some(order) = main.world().get_resource::<MainScheduleOrder>() {
+                labels.extend(order.labels.iter().copied());
+                labels.extend(order.startup_labels.iter().copied());
+            }
+            if let Some(order) = main.world().get_resource::<FixedMainScheduleOrder>() {
+                labels.extend(order.labels.iter().copied());
+            }
+            for label in labels {
+                single(main, label);
+            }
         }
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
