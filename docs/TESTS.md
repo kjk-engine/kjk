@@ -438,6 +438,12 @@ do not divide evenly among the threads. Translucent, turned, clipped,
 additive and grey quads cross the bands, and its textures are drawn both
 enlarged and shrunk. With a band that skipped its first row, the check
 failed.
+The check `chargen_name_filled_in` was added to `gui_layouts` on 2026-12-12
+and awaits approval. It checks that the name step of character creation
+opens with a random name, as both games do, and that the button that
+starts the game is then usable. It also checks that going back and opening
+the name step again draws a new name, and that a name the player typed is
+the name the new game is played with.
 The checks `virtual_screen_seen_scale`, `virtual_screen_placement`,
 `virtual_screen_clicks_land` and `virtual_screen_round_trip` were added to
 `gui_layouts` for the catalogue in the game

@@ -872,7 +872,98 @@ pub(super) fn all() -> Vec<Check> {
         class_tiles(),
         class_tiles_turn_back(),
         k1_skill_points(),
+        name_filled_in(),
     ]
+}
+
+/// A letter table whose every draw is the letter `a`: its names are
+/// `Aaa` and longer.
+fn all_a() -> fmt_odyssey::ltr::Ltr {
+    let set = fmt_odyssey::ltr::LetterSet {
+        start: vec![1.0; 28],
+        mid: vec![1.0; 28],
+        end: vec![1.0; 28],
+    };
+    fmt_odyssey::ltr::Ltr {
+        single: set.clone(),
+        pairs: vec![set.clone(); 28],
+        triples: vec![vec![set; 28]; 28],
+    }
+}
+
+/// The name step opens with a random name in the box, as both games do.
+/// Back leaves the name step without a name, and the next opening draws a
+/// new one. The name in the box when the player accepts it is the
+/// character's.
+fn name_filled_in() -> Check {
+    let mut assets = Fake::new();
+    layouts(&mut assets);
+    let mut vm = chargen_vm();
+    if let Some(chargen) = vm.chargen.as_mut() {
+        chargen.names = Some(crate::vm::NameTables {
+            male: all_a(),
+            female: all_a(),
+            last: all_a(),
+        });
+    }
+    let mut stack = Stack::new(crate::screens::open);
+    stack.open("chargen:solo", &vm);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    presses(
+        &mut stack,
+        &mut assets,
+        &vm,
+        &[
+            "BTN_SEL3",
+            "QUICK_CHAR_BTN",
+            "BTN_STEPNAME1",
+            "BTN_ARRR",
+            "BTN_ACCEPT",
+            "BTN_STEPNAME2",
+        ],
+    );
+    let opened = text(&stack, &vm, "NAME_BOX_EDIT");
+    let ends_enabled = stack
+        .state_of("END_BTN", &vm)
+        .is_some_and(|state| !state.disabled);
+    // Backed out without a name, then opened again.
+    presses(&mut stack, &mut assets, &vm, &["BTN_BACK", "BTN_STEPNAME2"]);
+    let reopened = text(&stack, &vm, "NAME_BOX_EDIT");
+    // A typed name accepted, and the character played.
+    stack.step(&mut assets, &vm, &typed("x"));
+    let typed_name = text(&stack, &vm, "NAME_BOX_EDIT");
+    let played = presses(&mut stack, &mut assets, &vm, &["END_BTN", "BTN_STEPNAME3"]);
+    let kept = played
+        .iter()
+        .find_map(|intent| match intent {
+            Intent::Session(SessionIntent::Solo {
+                character: Some(made),
+                ..
+            }) => Some(made.name.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(String::new);
+    check(
+        "chargen_name_filled_in",
+        expect(
+            &format!("the name step opens with a random name: {opened:?}"),
+            opened.starts_with("Aaa") && opened.contains(' '),
+        )
+        .and_then(|()| expect("the random name can be accepted at once", ends_enabled))
+        .and_then(|()| {
+            expect(
+                &format!("after Back, the step opens with a random name again: {reopened:?}"),
+                reopened.starts_with("Aaa"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the accepted name is the character's: {typed_name:?} then {kept:?}"),
+                !typed_name.is_empty() && typed_name.ends_with('x') && kept == typed_name,
+            )
+        })
+        .map(|()| format!("opened with {opened:?}, played as {kept:?}")),
+    )
 }
 
 /// Level-1 KOTOR 1 skill points in creation halve only the class base

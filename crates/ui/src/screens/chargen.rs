@@ -957,6 +957,12 @@ impl Chargen {
         self.cell = 0;
         self.chosen = None;
         self.step = step;
+        // Both games put a random name in the box when the name step opens
+        // and no name has been given yet. A name the player gave stays.
+        // Back restores the empty name, so the next opening draws again.
+        if step == Step::Name && self.choices.name.as_str().trim().is_empty() {
+            self.random_name(vm);
+        }
     }
 
     /// The class's recommended skills, each as high as the points go in
