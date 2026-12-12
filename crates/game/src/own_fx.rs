@@ -34,10 +34,10 @@
 //!   `cdead`.
 //!
 //! The view's look only. Loops keep the animations' clock (`anim` holds
-//! it, the particles with it). A placeable's changes, and the loop a change
-//! starts, keep the sim's clock. The particles' randomness is the view's
-//! own. A model's ground is not known to its particles, so none bounce
-//! [verify].
+//! it, the particles with it). A placeable's loop and its changes keep
+//! the sim's clock, from when the view first sees the placeable. The
+//! particles' randomness is the view's own. A model's ground is not known
+//! to its particles, so none bounce [verify].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -210,8 +210,8 @@ struct Mover {
 
 /// What a placeable shows as the sim has it: whether a snapshot was seen
 /// yet, its look, the loop it holds and the clip on its way there, since
-/// when (sim ms; `None` as the scene was built, so no way there plays), and
-/// the hit points it had lost and when it last lost some.
+/// when (sim ms; `None` where no sim runs), and the hit points it had lost
+/// and when it last lost some.
 #[derive(Debug, Default)]
 struct Look {
     seen: bool,
@@ -262,24 +262,33 @@ pub(crate) fn look_clips() -> impl Iterator<Item = String> {
 }
 
 impl Look {
+    /// The look it is placed with where no sim runs (`kjk module`). Its
+    /// loop keeps the animations' clock.
+    fn place(&mut self, state: u8, clips: &BTreeMap<String, Arc<AnimationIr>>) {
+        self.seen = true;
+        self.state = state;
+        self.held = clips
+            .get(&look::clip_name(state))
+            .or_else(|| clips.get("default"))
+            .cloned();
+    }
+
     /// What the snapshot of `at` (sim ms) says of it: its look and the hit
-    /// points it lost. A look its model has no loop for is not taken up
-    /// (the executable drops it), but where the scene is built, which holds
-    /// `default` instead; a change plays its way there first.
+    /// points it lost. The first snapshot places it. Its loop starts at its
+    /// first key from that snapshot, with no way there. This holds after a
+    /// load too. A later look its model has no loop for is not taken up. A
+    /// change plays its way there first.
     fn see(
         &mut self,
         (state, damage): (u8, u16),
         clips: &BTreeMap<String, Arc<AnimationIr>>,
         at: f64,
     ) -> bool {
-        let first = !std::mem::replace(&mut self.seen, true);
+        let first = !self.seen;
         let mut changed = false;
         if first {
-            self.state = state;
-            self.held = clips
-                .get(&look::clip_name(state))
-                .or_else(|| clips.get("default"))
-                .cloned();
+            self.place(state, clips);
+            self.since = Some(at);
         } else if state != self.state
             && let Some(held) = clips.get(&look::clip_name(state))
         {
@@ -302,11 +311,10 @@ impl Look {
     /// The clip it plays at `now` (sim ms; `seconds` the animations' clock)
     /// and how far in: its way to its look once, a blow's `damage` once
     /// while it is closed (as the executable plays it), then its look's
-    /// loop. The loop of a look that changed in play starts at its first key
-    /// once the way there has played, as the executable starts every new
-    /// animation; Korriban's last Star Map times its closing to the end of
-    /// its reveal (issue 1167). The loop of a look held since the scene was
-    /// built keeps the animations' clock.
+    /// loop. The loop starts at its first key once the way there has
+    /// played, as the executable starts every new animation; Korriban's last
+    /// Star Map times its closing to the end of its reveal (issue 1167). A
+    /// look placed where no sim runs keeps the animations' clock.
     fn playing(
         &self,
         clips: &BTreeMap<String, Arc<AnimationIr>>,
@@ -457,7 +465,7 @@ fn look(
                 (&mut mover.look, &loaded.own_fx[mover.fx].plays)
                 && !look.seen
             {
-                look.see((*placed, 0), clips, 0.0);
+                look.place(*placed, clips);
             }
         }
         return;
@@ -975,9 +983,10 @@ pub fn probes() -> Checks {
 /// A placeable's loop starts at its first key when its look changes in
 /// play, once the way there has played, and not at the animations' clock
 /// (issue 1167). A placeable whose look was already set when the scene was
-/// built keeps the animations' clock. The clips are made up: a 10 s
-/// `off2on`, a 3 s `on` and a 40 s `animloop06`, read with the animations'
-/// clock at 123 s.
+/// built, after a load too, starts its loop at its first key when the view
+/// first sees it. Only a placeable placed where no sim runs keeps the
+/// animations' clock. The clips are made up: a 10 s `off2on`, a 3 s `on`
+/// and a 40 s `animloop06`, read with the animations' clock at 123 s.
 #[cfg(feature = "probes")]
 fn loop_start_probe() -> Result<String, String> {
     const UNFOLD: f32 = 10.0;
@@ -1021,14 +1030,20 @@ fn loop_start_probe() -> Result<String, String> {
     // Then the reveal from 11 s, which has no way there, read at 16 s.
     changed.see((look::ANIMLOOP + 5, 0), &clips, 11_000.0);
     let revealing = moment(&changed, 16_000.0);
-    // A scene built with the reveal playing.
-    let mut built = Look::default();
-    built.see((look::ANIMLOOP + 5, 0), &clips, 0.0);
-    let kept = moment(&built, 16_000.0);
+    let mut loaded = Look::default();
+    loaded.see((look::ANIMLOOP + 5, 0), &clips, 500_000.0);
+    let restarted = moment(&loaded, 512_000.0);
+    let mut placed = Look::default();
+    placed.place(look::ANIMLOOP + 5, &clips);
+    let kept = moment(&placed, 16_000.0);
     check(
-        near(&on, "on", 1.0) && near(&revealing, &reveal, 5.0) && near(&kept, &reveal, CLOCK % REVEAL),
+        near(&on, "on", 1.0)
+            && near(&revealing, &reveal, 5.0)
+            && near(&restarted, &reveal, 12.0)
+            && near(&kept, &reveal, CLOCK % REVEAL),
         format!(
-            "on {on:?} (wanted 1 s), the reveal {revealing:?} (wanted 5 s), built with it {kept:?} (wanted {:.0} s)",
+            "on {on:?} (wanted 1 s), the reveal {revealing:?} (wanted 5 s), \
+             after a load {restarted:?} (wanted 12 s), with no sim {kept:?} (wanted {:.0} s)",
             CLOCK % REVEAL
         ),
     )

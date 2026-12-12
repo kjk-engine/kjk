@@ -1274,10 +1274,13 @@ fn particle_limits() {
 /// (kjk's library, Bevy); skips without a TSL install.
 /// (proposed 2026-10-07)
 /// A placeable whose look changes in play starts the new look's loop at its
-/// first key, once the clip on the way there has played; one whose look was
-/// set when the scene was built keeps the animations' clock
+/// first key, once the clip on the way there has played
 /// (`placeable_loop_starts_with_its_look`, issue 1167, proposed 2026-12-11,
-/// approved 2026-12-12; no install).
+/// approved 2026-12-12; no install). A placeable whose look was already set
+/// when the scene was built, after a load too, starts its loop at its first
+/// key when the view first sees it. Only a placeable placed where no sim
+/// runs keeps the animations' clock (changed 2026-12-12, awaiting
+/// approval).
 #[test]
 fn script_room_clips() {
     #[cfg(not(feature = "rig"))]
