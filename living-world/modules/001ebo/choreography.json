@@ -1,0 +1,35 @@
+{
+    "schema_version":  1,
+    "game":  "tsl",
+    "module":  "001ebo",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_hk50",
+                            "preset":  "inspect_prop",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  "p014_steamventred01",
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The HK-50 protocol droid stands beside a steam vent in the ship\u0027s crew quarters and periodically inspects it."
+                        },
+                        {
+                            "npc_id":  "c01_3cfd",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        }
+                    ]
+}

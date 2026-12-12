@@ -1,0 +1,49 @@
+{
+    "schema_version":  1,
+    "game":  "tsl",
+    "module":  "650dan",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_vrook",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Master Vrook sits in deep contemplation in the rebuilt Jedi enclave, listening through the Force."
+                        },
+                        {
+                            "npc_id":  "c01_zezkaiell",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Master Zez-Kai Ell meditates quietly in the contemplative enclave, feeling the visitor\u0027s arrival through the Force."
+                        },
+                        {
+                            "npc_id":  "c02_kavar",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Master Kavar rests in calm meditation in the enclave, at ease while the Force carries word of the player."
+                        }
+                    ]
+}
