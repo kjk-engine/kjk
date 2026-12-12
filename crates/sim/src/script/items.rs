@@ -608,6 +608,26 @@ impl State {
         self.items.remove(&item);
     }
 
+    /// Uses up one mine kit for a mine laid, as `use_one` does, and tells
+    /// the module with its "item lost" event. The original sends that event
+    /// for every mine laid, even when kits are left in the stack. TSL's
+    /// Khoonda needs it, because its script `a_check_mine` counts the
+    /// minefields on that event. When the last kit is used up, the item
+    /// leaves the party, and the scripts' step raises the event itself
+    /// (`world::scripts`). So this queues it only while kits are left.
+    pub(crate) fn use_kit_telling_module(&mut self, module: &crate::module::ModuleData, kit: u32) {
+        self.use_one(kit);
+        if self.items.get(&kit).is_none() {
+            return;
+        }
+        let hook = super::Hook::UnacquireItem;
+        if let Some(script) = hook.in_scripts(super::Holder::Module, &module.module_scripts) {
+            let mut pending = super::Pending::new(script, super::MODULE);
+            pending.entering = Some(ObjectId(kit));
+            self.pending.push(pending);
+        }
+    }
+
     /// The first item casting `spells.2da` row `row` with a use left, in id
     /// order, that `holder` carries and may use so (`ItemFacts::ready`) or
     /// `user` wears.

@@ -18,6 +18,9 @@
 //! and finds each by `traps::detects` (Awareness, a die and a base, less
 //! while running: `rules::traps::detect`; a flagged trap is found anyway). A party member's find is the
 //! party's: every member has it, the players see it and are told.
+//! After the detections, each step sets which traps the party sees
+//! (`party_sight`). A trap is seen while it is flagged, the party has
+//! detected it, or its faction is the party's or friendly to the party.
 //!
 //! Disarming and recovering (S7, S8): a seat's `Action::Disarm` or
 //! `Recover` on a trap the party sees, within reach, with Demolitions,
@@ -64,7 +67,7 @@ use crate::combat::sheet::skills;
 use crate::input::{Seat, TickInput};
 use crate::inventory::{Catalog, PARTY};
 use crate::math::flat_distance as across;
-use crate::module::ObjectData;
+use crate::module::{ObjectData, Standing};
 use crate::notice::{Explosion, Notice, Sound};
 use crate::rng::SimRng;
 use crate::script::{
@@ -458,6 +461,7 @@ pub(crate) fn detect(
         .map(|thing| thing.id.0)
         .collect();
     let standing = view.module.repute.with(&state.reputation);
+    let mut found_now = Vec::new();
     for looker in view.things.iter().filter(|thing| {
         thing.hp.is_some_and(|(hp, _)| hp > 0) && thing.character.is_some_and(|c| !c.downed)
     }) {
@@ -483,8 +487,7 @@ pub(crate) fn detect(
             let kept = state.traps.get(&id.0);
             let faction = faction(state, id, facts);
             if kept.is_some_and(|kept| kept.detected_by.contains(&looker.id.0))
-                || faction == character.faction
-                || standing.of(character.faction, faction) >= book.world.factions.friendly_at_least
+                || spares(&standing, character.faction, faction, book)
                 || distance(middle(found), looker.position) - view.module.ranges.trap_radius_m
                     > book.traps.detect.range_m
             {
@@ -511,6 +514,7 @@ pub(crate) fn detect(
                 }
             }
             if found.trap & trap::PARTY_SEES == 0 {
+                found_now.push(id);
                 out.changes.push(Change::Trap {
                     object: id,
                     bits: found.trap | trap::PARTY_SEES,
@@ -522,6 +526,59 @@ pub(crate) fn detect(
                     .map_or(u32::MAX, |row| row.name);
                 out.notices.push((None, Notice::TrapSeen { name }));
             }
+        }
+    }
+    party_sight(view, state, out, (&party[..], &found_now[..]), &standing, book);
+}
+
+/// Whether a creature of `looker` faction leaves a trap of `trap` faction
+/// alone: it is its own faction, or a faction friendly to it.
+fn spares(standing: &Standing<'_>, looker: u8, trap: u8, book: &rules::RuleBook) -> bool {
+    trap == looker || standing.of(looker, trap) >= book.world.factions.friendly_at_least
+}
+
+/// Sets which traps the party sees, after this step's detections. The
+/// original shows a trap to the player while the trap is flagged, the
+/// party has detected it, or the trap's faction is the party's or friendly
+/// to the party. A trap seen only for its faction is hidden again when its
+/// faction turns hostile. A trap the party detected or laid stays seen,
+/// because laying a mine counts the whole party as having detected it. The
+/// player is not told of a trap seen for its faction. TSL's Khoonda needs
+/// this: the militia's minefield there is spawned by a script and is
+/// friendly to the party. `found_now` holds the traps this step's
+/// detections already showed.
+fn party_sight(
+    view: &View,
+    state: &State,
+    out: &mut Out,
+    (party, found_now): (&[u32], &[ObjectId]),
+    standing: &Standing<'_>,
+    book: &rules::RuleBook,
+) {
+    let Some(party_faction) = view
+        .things
+        .iter()
+        .find_map(|thing| thing.character.filter(|c| c.party).map(|c| c.faction))
+    else {
+        return;
+    };
+    for found in armed_traps(view).filter(|found| !found_now.contains(&found.id)) {
+        let Some(facts) = found.facts.as_deref() else {
+            continue;
+        };
+        let flagged = facts.trap.as_ref().is_some_and(|trap| trap.flagged);
+        let detected = state
+            .traps
+            .get(&found.id.0)
+            .is_some_and(|kept| kept.detected_by.iter().any(|id| party.contains(id)));
+        let sees = flagged
+            || detected
+            || spares(standing, party_faction, faction(state, found.id, facts), book);
+        if sees != (found.trap & trap::PARTY_SEES != 0) {
+            out.changes.push(Change::Trap {
+                object: found.id,
+                bits: found.trap ^ trap::PARTY_SEES,
+            });
         }
     }
 }
@@ -714,7 +771,7 @@ fn lay(
     let ranks = character.worn.skills[skills::DEMOLITIONS];
     let (got, laid) = crate::traps::lay_with_rules(total, ranks, roll, &trap_row, book);
     if laid.is_some() {
-        state.use_one(item);
+        state.use_kit_telling_module(view.module, item);
     }
     out.notices.push((
         Some(tell),
@@ -915,7 +972,7 @@ fn mine_door(
     let Some(laid) = laid else {
         return false;
     };
-    state.use_one(item);
+    state.use_kit_telling_module(view.module, item);
     let set = (row, laid, total);
     if let Some(mine) = make_mine(view, level, state, out, user, set, door.position) {
         state.door_mines.insert(

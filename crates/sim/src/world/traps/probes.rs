@@ -3,7 +3,7 @@
 
 use crate::action::{Action, Verb};
 use crate::combat::Sheet;
-use crate::combat::sheet::factions::{HOSTILE_1, PLAYER};
+use crate::combat::sheet::factions::{FRIENDLY_1, HOSTILE_1, PLAYER};
 use crate::input::Seat;
 use crate::inventory::{Catalog, FIRST_ITEM, Item, PARTY};
 use crate::module::{ObjectData, ObjectKind, Placement, Repute};
@@ -72,11 +72,12 @@ object GetEnteringObject();
 "#;
 
 /// Scripts that tell the player one word.
-const SAYS: [(&str, &str); 4] = [
+const SAYS: [(&str, &str); 5] = [
     ("probe_sprung", "sprung"),
     ("probe_disarmed", "disarmed"),
     ("probe_gate_sprung", "gate sprung"),
     ("probe_unlocked", "unlocked"),
+    ("probe_lost", "lost"),
 ];
 
 fn library() -> crate::script::Library {
@@ -567,13 +568,41 @@ fn place_seats(world: &mut crate::world::SimWorld, at: [[f32; 2]; 2]) {
     }
 }
 
-/// Sets object `index`'s trap bits.
+/// Sets object `index`'s trap bits. When the party sees the trap, the
+/// players are recorded as having detected it, as every way of finding a
+/// trap in play records them (`world::traps::party_sight` keeps the bit
+/// only so).
 fn mark(world: &mut crate::world::SimWorld, index: u32, bits: u8) {
     let mut objects = world.world.query::<&mut crate::world::Object>();
     for mut object in objects.iter_mut(&mut world.world) {
         if object.index == index {
             object.state.trap = bits;
         }
+    }
+    if bits & trap::PARTY_SEES == 0 {
+        return;
+    }
+    let snapshot = world.snapshot();
+    let trap_id = snapshot
+        .entities
+        .iter()
+        .find(|entity| matches!(entity.kind, crate::Kind::Object(_, i) if i == index))
+        .map(|entity| entity.id.0);
+    let players: Vec<u32> = snapshot
+        .entities
+        .iter()
+        .filter(|entity| matches!(entity.kind, crate::Kind::Avatar(_)))
+        .map(|entity| entity.id.0)
+        .collect();
+    if let Some(trap_id) = trap_id {
+        let mut state = world.script_state().clone();
+        let kept = state.traps.entry(trap_id).or_default();
+        for player in players {
+            if !kept.detected_by.contains(&player) {
+                kept.detected_by.push(player);
+            }
+        }
+        world.set_script_state(state);
     }
 }
 
@@ -979,6 +1008,70 @@ pub(crate) fn skill_uses() -> Vec<(&'static str, Result<String, String>)> {
         Ok((
             bits.is_some_and(|bits| bits & trap::PARTY_SEES != 0) && told && kept,
             format!("bits {bits:?}, told {told}, kept {kept}"),
+        ))
+    });
+    // The party sees a mine of a faction friendly to it without detecting
+    // it. The player has Awareness 0 and stands far off. This is how the
+    // original shows the militia's minefield at TSL's Khoonda. When the
+    // mine's faction turns hostile, the mine is hidden again. Once the
+    // party has detected it, the mine is seen whatever its faction.
+    run("friendly_mine_seen", &|| {
+        let mut world = world_shaped("probe_sprung", skilled(0, 0), 1, 15, |data| {
+            if let Some(Placement::Own(mine)) = data.placements.get_mut(MINE as usize) {
+                mine.faction = FRIENDLY_1;
+            }
+            let (player, friend) = (usize::from(PLAYER), usize::from(FRIENDLY_1));
+            data.repute.rows[player][friend] = 100;
+            data.repute.rows[friend][player] = 100;
+        })?;
+        let friendly = stretch(&mut world, 1, 3, AWAY, &[]);
+        let id = friendly
+            .last
+            .entities
+            .iter()
+            .find(|entity| matches!(entity.kind, crate::Kind::Object(_, MINE)))
+            .map(|entity| entity.id.0)
+            .ok_or("no mine")?;
+        let player = friendly
+            .last
+            .entities
+            .iter()
+            .find(|entity| matches!(entity.kind, crate::Kind::Avatar(_)))
+            .map(|entity| entity.id.0)
+            .ok_or("no player")?;
+        let told = friendly
+            .notices
+            .iter()
+            .any(|(_, notice)| matches!(notice, Notice::TrapSeen { .. }));
+        let mut state = world.script_state().clone();
+        state.traps.entry(id).or_default().faction = Some(HOSTILE_1);
+        world.set_script_state(state);
+        let hostile = stretch(&mut world, 4, 3, AWAY, &[]);
+        let mut state = world.script_state().clone();
+        state.traps.entry(id).or_default().detected_by.push(player);
+        world.set_script_state(state);
+        let detected = stretch(&mut world, 7, 3, AWAY, &[]);
+        let sees = |ran: &Stretch| {
+            trap_bits(&ran.last, MINE).is_some_and(|bits| bits & trap::PARTY_SEES != 0)
+        };
+        let (friendly, hostile, detected) = (sees(&friendly), sees(&hostile), sees(&detected));
+        Ok((
+            friendly && !told && !hostile && detected,
+            format!("friendly {friendly} (told {told}), hostile {hostile}, detected {detected}"),
+        ))
+    });
+    // The party sees a mine of its own faction without detecting it.
+    run("own_faction_mine_seen", &|| {
+        let mut world = world_shaped("probe_sprung", skilled(0, 0), 1, 15, |data| {
+            if let Some(Placement::Own(mine)) = data.placements.get_mut(MINE as usize) {
+                mine.faction = PLAYER;
+            }
+        })?;
+        let ran = stretch(&mut world, 1, 3, AWAY, &[]);
+        let bits = trap_bits(&ran.last, MINE);
+        Ok((
+            bits.is_some_and(|bits| bits & trap::PARTY_SEES != 0),
+            format!("bits {bits:?}"),
         ))
     });
     // A creature of the trap's faction never looks for its own traps.
@@ -1435,6 +1528,23 @@ pub(crate) fn laying() -> Vec<(&'static str, Result<String, String>)> {
             format!("{mines:?} bits {bits:?} kept {kept:?} kit left {kit_left} {line:?}"),
         ))
     });
+    // Every mine laid sends the module one "item lost" event, as in the
+    // original. This holds when kits are left in the stack, and when the
+    // last kit is used up. TSL's Khoonda counts its minefields on it.
+    for (name, kits) in [("lay_tells_module", 3), ("lay_last_kit_tells_module", 1)] {
+        run(name, &move || {
+            let mut world = world_shaped("probe_sprung", skilled(0, 3), 1, 15, |data| {
+                (data.module_scripts).push(("Mod_OnUnAqreItem".into(), "probe_lost".into()));
+            })?;
+            give_kits(&mut world, kits);
+            let done = lay_stretch(&mut world, 1, lay_ms, LAY_AT, ALLY_AT);
+            let told = (done.notices.iter())
+                .filter(|(_, notice)| matches!(notice, Notice::Said(said) if said == "lost"))
+                .count();
+            let mines = laid(&world, &done.last).len();
+            Ok((mines == 1 && told == 1, format!("{mines} laid, told {told}")))
+        });
+    }
     // A hostile walking onto it springs it; so after a snapshot and the
     // scripts' state are restored (a save's load).
     run("laid_springs_on_hostile", &|| {
