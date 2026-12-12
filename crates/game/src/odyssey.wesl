@@ -370,6 +370,13 @@ const HIGHLIGHT_GAIN: f32 = 6.0;
 // A fight's light lighting a point less than this is not traced for
 // shadows there, nor added. It would not show.
 const FAINT: f32 = 0.002;
+// One area lamp lights a model with at most twice its colour. A room's
+// mesh keeps its lamps uncapped. `light_probes::LAMP_MOST` must match.
+const LAMP_MOST: f32 = 2.0;
+
+fn lamp_strength(strength: f32, room: bool) -> f32 {
+    return select(min(strength, LAMP_MOST), strength, room);
+}
 // How many rooms a fight's light can be kept from (`material::VIS_ROOMS`).
 const VIS_ROOMS: u32 = 128u;
 // Rec. 601 luma: how bright a baked light reads.
@@ -5339,7 +5346,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let direction = to_light / max(1e-4, distance);
                 let facing = select(max(0.0, dot(normal, direction)), 1.0, even);
                 let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
-                let strength = ((reach * light.color_multiplier.w) * falloff) * light.color_multiplier.rgb;
+                let strength = lamp_strength(reach * light.color_multiplier.w * falloff, room) * light.color_multiplier.rgb;
                 if light.kind.x != 0u {
                     ambient_sum = ambient_sum + strength * ambient_colour;
                 } else {
@@ -5389,7 +5396,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let direction = to_light / max(1e-4, distance);
             let facing = select(max(0.0, dot(normal, direction)), 1.0, even);
             let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
-            let strength = ((reach * light.color_multiplier.w) * falloff) * light.color_multiplier.rgb;
+            let strength = lamp_strength(reach * light.color_multiplier.w * falloff, room) * light.color_multiplier.rgb;
             if light.kind.x != 0u {
                 // A light that only brightens the ambient: no direction.
                 ambient_sum = ambient_sum + strength * ambient_colour;

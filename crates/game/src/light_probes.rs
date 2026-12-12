@@ -1572,6 +1572,10 @@ fn pixels_of<'t>(
     })
 }
 
+/// The most one area lamp lights a model with, as `odyssey.wesl`'s
+/// `LAMP_MOST` caps it.
+const LAMP_MOST: f32 = 2.0;
+
 fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
     let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -1610,7 +1614,7 @@ pub fn without_lamps(
         // lights. Its share is not added back: the probes' light never
         // grows past what the lightmaps hold.
         let strength = (lamp.color_multiplier.truncate()
-            * (reach * lamp.color_multiplier.w * falloff))
+            * (reach * lamp.color_multiplier.w * falloff).min(LAMP_MOST))
             .max(Vec3::ZERO);
         let facing = if lamp.kind.x != 0 {
             1.0
