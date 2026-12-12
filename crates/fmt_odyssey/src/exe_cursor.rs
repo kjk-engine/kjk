@@ -264,7 +264,8 @@ fn picture_of(bytes: &[u8]) -> Result<Cursor, FormatError> {
         return Err(unsupported(format!("{bits} bits a pixel")));
     }
     let abs_tall = tall.unsigned_abs();
-    if width <= 0 || width > 256 || abs_tall < 2 || abs_tall > 512 || !abs_tall.is_multiple_of(2) {
+    if !(1..=256).contains(&width) || !(2..=512).contains(&abs_tall) || !abs_tall.is_multiple_of(2)
+    {
         return Err(unsupported(format!("a picture {width} by {tall}")));
     }
     let (width, height) = (width as usize, (abs_tall / 2) as usize);
