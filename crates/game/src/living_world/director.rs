@@ -75,7 +75,7 @@ const PASSERBY_GLANCE_M: f32 = 4.2;
 /// Closer radius (metres) where even conversing NPCs briefly glance at the player.
 const PASSERBY_CLOSE_M: f32 = 2.2;
 /// Maximum distance (metres) at which a conversation partner counts as present.
-const PARTNER_MAX_DIST_M: f32 = 4.5;
+const PARTNER_MAX_DIST_M: f32 = 2.5;
 /// Smooth view-only body turn rate (degrees/sec) for pair/prop orientation.
 const BODY_TURN_DEG_S: f32 = 120.0;
 

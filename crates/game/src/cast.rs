@@ -4514,8 +4514,9 @@ impl Cast {
                                     c.holds(who) || c.speaker == who || c.owner == who
                                 });
                                 let now = newest.time_ms;
-                                let moving =
-                                    at.state.velocity[0].hypot(at.state.velocity[1]) > 0.15;
+                                let moving = (at.state.velocity[0] * UNIT)
+                                    .hypot(at.state.velocity[1] * UNIT)
+                                    > 0.15;
                                 let standing_able = ent.fighter.is_none_or(|f| {
                                     f.can_defend(now)
                                         && f.grapple.is_none()
@@ -4550,7 +4551,7 @@ impl Cast {
                     samples.push(crate::living_world::director::ActorSample {
                         id,
                         instance_index,
-                        origin: at.origin,
+                        origin: soles(at.origin).to_array(),
                         head_world: head_world(id, at.origin),
                         facing_rad: member.figure.yaw().unwrap_or(at.view[1]).to_radians(),
                         is_player_or_party,
