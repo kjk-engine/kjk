@@ -17,6 +17,10 @@ use ui::input::{Key, UiInput};
 
 /// A stick past this counts as a press.
 const STICK: f32 = 0.5;
+/// The right stick's sideways push inside this is no push: a stick at rest
+/// seldom sits at its exact middle. The triggers' pull inside it is none
+/// either.
+const TURN_DEAD: f32 = 0.2;
 /// A held direction, on the D-pad or the left stick, repeats after this
 /// long, then this often (seconds).
 const FIRST_REPEAT: f32 = 0.35;
@@ -271,6 +275,20 @@ pub(crate) fn gather(
         }
         if scroll.abs() < right.y.abs() {
             scroll = right.y;
+        }
+        if input.turn.abs() < right.x.abs() && right.x.abs() > TURN_DEAD {
+            input.turn = right.x.clamp(-1.0, 1.0);
+        }
+        // The triggers turn as the right stick does, as far as each is
+        // pulled: the right one to the right, the left one to the left.
+        let pulled = |button: GamepadButton| {
+            (gamepad.get(button))
+                .unwrap_or(if gamepad.pressed(button) { 1.0 } else { 0.0 })
+                .clamp(0.0, 1.0)
+        };
+        let triggers = pulled(GamepadButton::RightTrigger2) - pulled(GamepadButton::LeftTrigger2);
+        if input.turn.abs() < triggers.abs() && triggers.abs() > TURN_DEAD {
+            input.turn = triggers;
         }
     }
     let moving = dpad.or_else(|| stick_key(stick));

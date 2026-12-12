@@ -154,4 +154,11 @@ impl Page for Journal {
     fn first_focus(&self) -> Option<&str> {
         Some("LB_ITEMS")
     }
+
+    /// The first quest; with none, Messages Log, else Close.
+    fn first_focuses(&self, _: &ViewModel) -> Vec<String> {
+        ["LB_ITEMS", "BTN_MESSAGES", "BTN_EXIT"]
+            .map(str::to_string)
+            .to_vec()
+    }
 }

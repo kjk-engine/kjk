@@ -480,6 +480,10 @@ pub struct ControlState {
     /// which is what the same lens sees through a view of the control's
     /// shape.
     pub scene_size: Option<[f32; 2]>,
+    /// How far the 3D view's figure is turned about its upright axis, in
+    /// radians, counterclockwise seen from above. The game turns the figure
+    /// alone, not its stage (`DrawList::turns`).
+    pub scene_turn: Option<f32>,
     /// A colour in place of the layout's: its text's, its border's, a
     /// bar's fill.
     pub tint: Option<[f32; 3]>,
@@ -998,6 +1002,49 @@ impl<'a> Painter<'a> {
         );
     }
 
+    /// A tip as `tooltip` draws it, over `at` (its bottom left), its words
+    /// wrapped to lines no wider than `widest`, and moved left or down as
+    /// far as it must be to stay inside `within` (a layout's extent).
+    pub fn tooltip_within(
+        &mut self,
+        words: &[u8],
+        at: [f32; 2],
+        widest: f32,
+        within: [f32; 4],
+        out: &mut DrawList,
+    ) {
+        let Some((_, font)) = self.textures.font(self.source, HINT_FONT) else {
+            return;
+        };
+        let (pad, rim) = (TIP_PAD, 1.0);
+        let [left, top, width, _] = within;
+        let lines = wrap(&font, words, widest.min(width - 2.0 * pad).max(1.0));
+        let wide = (lines.iter().map(|line| font.measure(line)))
+            .fold(0.0, f32::max)
+            .ceil();
+        let pitch = font.line_height().ceil();
+        let tall = pitch * lines.len() as f32;
+        let (w, h) = (wide + 2.0 * pad, tall + 2.0 * pad);
+        let l = at[0].min(left + width - w).max(left);
+        let t = (at[1] - h).max(top);
+        let color = rgba(self.palette.base, 1.0);
+        out.quads.push(Quad::solid([l, t, w, h], color));
+        out.quads.push(Quad::solid(
+            [l + rim, t + rim, w - 2.0 * rim, h - 2.0 * rim],
+            [0.0, 0.0, 0.0, 0.85],
+        ));
+        // A pixel wider than the widest line, so the lines break as here.
+        let inner = [l + pad, t + pad, wide + 1.0, tall];
+        self.text(
+            HINT_FONT,
+            words,
+            inner,
+            align::LEFT | align::TOP,
+            color,
+            out,
+        );
+    }
+
     /// What it paints next is `tag`, a control of kjk's own that no
     /// layout holds, of `kind` at `rect`: its mark, when it leaves marks,
     /// takes the words set until `close_own`, which is given what this
@@ -1133,7 +1180,8 @@ impl<'a> Painter<'a> {
         let Some((_, font)) = self.font_at(&text.font, size) else {
             return words;
         };
-        let [_, _, width, height] = rect_of(control);
+        // The box the words are drawn in: inside the control's frame.
+        let [_, _, width, height] = self.inside_frame(control);
         let lines = ((height / font.line_height().max(1.0)).floor() as usize).max(1);
         let fits = |words: &[u8]| wrap(&font, words, width).len() <= lines;
         std::iter::once(words)
@@ -1369,6 +1417,9 @@ impl<'a> Painter<'a> {
             });
             if state.wide {
                 out.wide.push(texture);
+            }
+            if let Some(turn) = state.scene_turn {
+                out.turns.push((texture, turn));
             }
         }
         match control.kind {

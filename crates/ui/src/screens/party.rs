@@ -419,6 +419,18 @@ impl Screen for Party {
         Some("BTN_DONE")
     }
 
+    /// The first slot with a companion offered; with none, OK.
+    fn first_focuses(&self, vm: &ViewModel) -> Vec<String> {
+        let table = Party::table(vm);
+        let slots = table.map_or(0, |table| table.companions.len());
+        (0..=u8::MAX)
+            .take(slots)
+            .filter(|npc| companion(table, *npc).is_some())
+            .map(|npc| format!("BTN_NPC{npc}"))
+            .chain(std::iter::once("BTN_DONE".to_string()))
+            .collect()
+    }
+
     fn focused(&mut self, tag: &str, _vm: &ViewModel) {
         self.focus = Some(tag.to_string());
     }

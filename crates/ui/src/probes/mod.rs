@@ -72,6 +72,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(paint::toggle_pictures());
     checks.extend(paint::target_column_frames());
     checks.extend(paint::whole_lines());
+    checks.extend(paint::shorter_words_inside_frame());
     checks.extend(tree::all());
     checks.extend(stack::all());
     checks.extend(stack::mod_layouts());
@@ -109,6 +110,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(debug_character::all());
     checks.extend(galaxy::all());
     checks.extend(party::all());
+    checks.extend(party::first_focus());
     checks.extend(portraits::all());
     checks.extend(lobby::all());
     checks.extend(pazaak::all());
@@ -157,6 +159,12 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::equip_headgear_eye());
     checks.extend(menus::character_stance());
     checks.extend(menus::character_ai_style());
+    checks.extend(menus::character_turn());
+    checks.extend(menus::character_stance_tip());
+    checks.extend(menus::abilities_bar_top());
+    checks.extend(menus::abilities_filter_keeps_focus());
+    checks.extend(menus::pad_skips_tab_bar());
+    checks.extend(menus::character_member_switch());
     checks.extend(menus::equip_lists_as_kotor());
     checks.extend(menus::equip_tells_off_hand());
     checks.extend(menus::equip_locks_slots());

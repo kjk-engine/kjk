@@ -50,6 +50,11 @@ pub struct UiInput {
     pub held: bool,
     /// Wheel notches, up positive.
     pub wheel: f32,
+    /// The right stick's sideways push, from -1 (left) to 1 (right), and 0
+    /// inside its dead zone, or the triggers' pull where it is the stronger
+    /// (the right trigger as a push to the right). A screen may turn
+    /// something with it (`Screen::stick`).
+    pub turn: f32,
     /// The window's size in its logical pixels (macOS's points), which the
     /// screens are laid out in.
     pub window: (f32, f32),
@@ -73,6 +78,7 @@ impl Default for UiInput {
             click: false,
             held: false,
             wheel: 0.0,
+            turn: 0.0,
             window: (0.0, 0.0),
             scale_factor: 1.0,
             dt: 0.0,

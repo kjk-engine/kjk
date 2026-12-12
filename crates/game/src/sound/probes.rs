@@ -51,6 +51,10 @@ pub fn pause_probes() -> Checks {
         ),
         ("occlusion_walls_doors_and_ramp", super::occlusion_probe()),
         (
+            "menu_keeps_world_sounds_paused_after_its_opening",
+            crate::sim_host::MenuHush::probe(),
+        ),
+        (
             "foot_tracker_hysteresis_and_cooldown",
             crate::ambience::foot_tracker_probe(),
         ),

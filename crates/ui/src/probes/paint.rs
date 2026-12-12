@@ -623,3 +623,47 @@ pub(super) fn whole_lines() -> Vec<Check> {
         .map(|()| format!("{plain} glyphs cut through without whole lines, none with them")),
     )]
 }
+
+/// The shorter words a control offers (`ControlState::shorter`) are chosen
+/// for the box its words are drawn in, inside its frame: "Stance: KOTOR
+/// Jedi" wraps to two lines, which the button's whole box has room for but
+/// the box inside its frame does not, so the button shows "KOTOR Jedi"
+/// rather than "Stance:" alone, its second line cut off.
+pub(super) fn shorter_words_inside_frame() -> Vec<Check> {
+    let mut fake = Fake::new();
+    // Letters 9 apart on lines 18 apart.
+    fake.font = Arc::new(Font {
+        texture: "grid".into(),
+        glyphs: vec![
+            asset_odyssey::font::Glyph {
+                uv: [0.0, 0.0, 1.0, 1.0],
+                width: 8.0,
+                height: 16.0,
+            };
+            256
+        ],
+        height: 16.0,
+        spacing_r: 1.0,
+        spacing_b: 2.0,
+    });
+    // 120 × 40 in all, 100 × 20 inside a frame 10 wide: two lines of 13
+    // letters in all, one of 11 inside.
+    let control = Control {
+        border: Some(Border {
+            dimension: 10,
+            ..Border::default()
+        }),
+        ..button("BTN_STANCE", [0, 0, 120, 40], b"")
+    };
+    let state = ControlState {
+        text: Some(b"Stance: KOTOR Jedi".to_vec()),
+        shorter: vec![b"KOTOR Jedi".to_vec()],
+        ..ControlState::default()
+    };
+    let shown = Painter::new(&mut fake, Palette::k1()).shown_words(&control, &state);
+    let shown = String::from_utf8_lossy(&shown).into_owned();
+    vec![check("shorter_words_inside_frame", {
+        expect(&format!("shown {shown:?}"), shown == "KOTOR Jedi")
+            .map(|()| "the shorter words fit inside the frame".into())
+    })]
+}

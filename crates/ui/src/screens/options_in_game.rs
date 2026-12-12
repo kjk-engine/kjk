@@ -84,6 +84,14 @@ impl Page for OptionsInGame {
         Some("BTN_GAMEPLAY")
     }
 
+    /// Save Game; where the game may not be saved now, Load Game; where no
+    /// game may be loaded either, Gameplay.
+    fn first_focuses(&self, _: &ViewModel) -> Vec<String> {
+        ["BTN_SAVEGAME", "BTN_LOADGAME", "BTN_GAMEPLAY"]
+            .map(str::to_string)
+            .to_vec()
+    }
+
     /// `BTN_QUIT`'s copy one button's pitch below it (`copy_below`), and
     /// the Interface page's button under Sound, as on the main options
     /// page. The two quit buttons move down a pitch to make room for it.
