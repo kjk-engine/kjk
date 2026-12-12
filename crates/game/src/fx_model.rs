@@ -595,8 +595,9 @@ impl Drawing<'_, '_> {
     /// times theirs (`material::GpuAnimated::sides`). On the `first` call
     /// each mesh takes a material of its own, so the other copies of the
     /// model are drawn as before. A mesh whose clips key its alpha already
-    /// has a material of its own (`Lit`), and it keeps it. A mesh is drawn
-    /// from both sides only once its sides are set. Where no material
+    /// has a material of its own (`Lit`), and it keeps it, so its clips
+    /// must have begun (`begin_effects`) before the first call. A mesh is
+    /// drawn from both sides only once its sides are set. Where no material
     /// plugin runs, or no slot is left, the mesh stays as it was. It
     /// returns whether the model's meshes stood yet. They do not on the
     /// frame the model is spawned.
@@ -604,8 +605,11 @@ impl Drawing<'_, '_> {
         let Some(animated) = self.animated.as_deref_mut() else {
             return false;
         };
-        let keyed: Vec<AssetId<OdysseyMaterial>> =
-            (spawned.lit.iter().flatten()).map(Lit::material).collect();
+        let keyed: Vec<AssetId<OdysseyMaterial>> = if first {
+            (spawned.lit.iter().flatten()).map(Lit::material).collect()
+        } else {
+            Vec::new()
+        };
         let meshes = meshes_of(spawned, &self.children, &self.mesh_materials);
         for entity in &meshes {
             let Ok(mut handle) = self.mesh_materials.get_mut(*entity) else {
@@ -626,6 +630,7 @@ impl Drawing<'_, '_> {
                 && let Some(mut material) = self.materials.get_mut(&handle.0)
             {
                 material.culled = false;
+                material.sided = true;
             }
         }
         !meshes.is_empty()
@@ -785,6 +790,10 @@ pub struct Begun<'a> {
 }
 
 impl Begun<'_> {
+    pub fn spawned(&self) -> &Spawned {
+        self.spawned
+    }
+
     /// Its sprays lit by the room's light at their emitters, `dt` seconds
     /// on (`particle_light`). `globals` says where the entities its sprays
     /// hang from are.

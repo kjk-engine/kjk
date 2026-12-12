@@ -777,8 +777,7 @@ pub struct GpuAnimated {
     pub uv: Vec4,
     /// x multiplies the alpha of its front faces, and y multiplies the
     /// alpha of its back faces. A face whose number is 0 is not drawn at
-    /// all. Only a material drawn from both sides (`OdysseyMaterial::culled`
-    /// false) shows its back faces.
+    /// all. Only a material with `OdysseyMaterial::sided` reads them.
     pub sides: Vec4,
 }
 
@@ -1672,6 +1671,12 @@ pub struct OdysseyMaterial {
     /// it. Set for every model's mesh but decals (`scene`); effects' cards
     /// and particles are drawn from both sides.
     pub culled: bool,
+    /// Its front and back faces are drawn at alphas of their own
+    /// (`GpuAnimated::sides`), and either side may be left out. Only a
+    /// shield bubble round the main character has it (`fx_model::Drawing::
+    /// sides`). A shader that may leave a side out discards, which costs
+    /// the early depth test, so no other surface takes that shader.
+    pub sided: bool,
     /// An emitter's particles, and their place among their model's
     /// emitters: drawn after every other surface, in that order
     /// (`EMITTERS_LAST`).
@@ -2317,6 +2322,7 @@ impl OdysseyMaterial {
             dir_lightmap: None,
             surface,
             culled: false,
+            sided: false,
             emitted: None,
             rank: 0.0,
             motion_only: false,
@@ -3827,6 +3833,8 @@ pub struct OdysseyKey {
     blend: Option<BlendState>,
     depth_write: bool,
     culled: bool,
+    /// Drawn from both sides at alphas of their own (`OdysseyMaterial::sided`).
+    sided: bool,
     particles: bool,
     listed_quads: bool,
     /// It discards alpha 0 (`DISCARD_ZERO_ALPHA`) and has a prepass, which
@@ -3896,6 +3904,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
             blend: surface_blend,
             depth_write,
             culled: material.culled,
+            sided: material.sided && !material.culled,
             particles,
             listed_quads: material.listed_quads,
             // Only a prepass reads it, and Bevy draws a blended or added
@@ -4230,7 +4239,7 @@ impl Material for OdysseyMaterial {
                 } else if key.cut {
                     fragment.shader_defs.push("CUT_ZERO_ALPHA".into());
                 }
-                if !key.culled {
+                if key.sided {
                     fragment.shader_defs.push("TWO_SIDED".into());
                 }
                 if key.a2c && descriptor.multisample.count > 1 && overdraw_debug() == 0 {
@@ -4342,10 +4351,7 @@ impl Material for OdysseyMaterial {
             if !key.depth_write && !key.particles {
                 fragment.shader_defs.push("TRANSPARENT_SURFACE".into());
             }
-            // Only a surface drawn from both sides can drop one side
-            // (`GpuAnimated::sides`). A shader that may discard loses the
-            // early depth test, so the others do not take the test.
-            if !key.culled {
+            if key.sided {
                 fragment.shader_defs.push("TWO_SIDED".into());
             }
             if key.room_unlit {

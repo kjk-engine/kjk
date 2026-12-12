@@ -524,9 +524,10 @@ struct Live {
     aimed: bool,
     /// The bubble round its character that it makes, if it is one.
     shell: Option<Shell>,
-    /// Its meshes are drawn from both sides, with materials of their own
-    /// (`Drawing::sides`).
-    sided: bool,
+    /// The alphas its meshes' front and back faces were last drawn at,
+    /// from materials of their own (`Drawing::sides`). None while they are
+    /// drawn as the model has them.
+    sides: Option<(f32, f32)>,
 }
 
 /// What the executable does to the player's own screen, as of the frame
@@ -1841,7 +1842,7 @@ fn spawn(
                 shell: on_feet
                     .then(|| Shell::of(&spawned.model.placed.ir))
                     .flatten(),
-                sided: false,
+                sides: None,
                 spawned,
                 anchor: asked.anchor,
                 hung: hooked.is_some(),
@@ -2310,12 +2311,15 @@ fn draw(
             if let Ok(mut visibility) = drawing.visibility.get_mut(live.spawned.root) {
                 visibility.set_if_neq(shown);
             }
+            let mut begun = drawing.begin_effects(&mut live.spawned, (now_ms, dt));
             // Another character's bubble, or one the camera no longer
             // follows, is drawn as KOTOR draws it.
-            if let Some(sides) = sides.or(live.sided.then_some((1.0, 0.0))) {
-                live.sided |= drawing.sides(&live.spawned, !live.sided, sides);
+            let sides = sides.or(live.sides.map(|_| (1.0, 0.0)));
+            if let Some(sides) = sides.filter(|sides| live.sides != Some(*sides))
+                && drawing.sides(begun.spawned(), live.sides.is_none(), sides)
+            {
+                live.sides = Some(sides);
             }
-            let mut begun = drawing.begin_effects(&mut live.spawned, (now_ms, dt));
             begun.light(&room_light, &globals, dt);
             begun
         })

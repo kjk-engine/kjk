@@ -10067,12 +10067,11 @@ character can set. Setting a mine takes 2 seconds, and the character
 must stand still. The check is made the same way as for disarming, against
 the mine's set DC. A character with 5 or more
 ranks in Demolitions gains a +2 bonus. A character
-can set a mine when the check could reach the mine's set DC with the best
-possible roll. Out of combat, that roll is 20.
-In combat, it is 20, the highest face of the die.
-If the character can set none of the party's mines, Set Mine tries the most
-powerful one. The total of the
-check is added to the mine's own detection and disarm DCs, so a well-set
+can set a mine only if the check could succeed. Out of combat, the check
+counts as a roll of 20. In combat, the character
+can roll at most 20. If the character can set
+none of the party's mines, Set Mine tries the most powerful one. The total
+of the check is added to the mine's own detection and disarm DCs, so a well-set
 mine is harder to find and to disarm. The party may have at most
 15 mines set in one area.
 

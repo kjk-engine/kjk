@@ -83,16 +83,17 @@ fn coverage(in: VertexOutput) -> f32 {
     return alpha;
 }
 
-// Leaves out what the surface's main pass does not draw.
+// Leaves out what the surface's main pass does not draw. The texture is
+// read before anything is discarded, as the main pass reads it.
 fn cut(in: VertexOutput, front: bool) {
 @if(TWO_SIDED) {
     let moving = animated[min(params.slot, 1023u)];
-    if select(moving.sides.y, moving.sides.x, front) <= 0.0 {
-        discard;
-    }
+    let side_off = select(moving.sides.y, moving.sides.x, front) <= 0.0;
+} @else {
+    let side_off = false;
 }
 @if(MOTION_PROXY) {
-    if coverage(in) < f32(constants::PROXY_SOLID_PERMILLE) / 1000.0 {
+    if coverage(in) < f32(constants::PROXY_SOLID_PERMILLE) / 1000.0 || side_off {
         discard;
     }
 } @else {
@@ -104,14 +105,18 @@ fn cut(in: VertexOutput, front: bool) {
         0.0,
         1.0,
     );
-    if alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
+    if side_off || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
         discard;
     }
 } @else {
-    if alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
+    if side_off || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
         discard;
     }
 }
+} @else {
+    if side_off {
+        discard;
+    }
 }
 }
 }

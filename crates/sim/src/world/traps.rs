@@ -576,7 +576,7 @@ fn party_sight(
             .get(&found.id.0)
             .is_some_and(|kept| kept.detected_by.iter().any(|id| party.contains(id)));
         let trap_faction = faction(state, found.id, facts);
-        let hostile = !spares(standing, party_faction, trap_faction, book);
+        let hostile = crate::traps::hostile(standing, party_faction, trap_faction, book);
         let shown_now = found_now.contains(&found.id);
         let sees = shown_now || flagged || detected || !hostile;
         let before = if shown_now {
