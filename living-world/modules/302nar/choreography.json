@@ -1,0 +1,945 @@
+{
+    "schema_version":  1,
+    "game":  "tsl",
+    "module":  "302nar",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_geriel",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c01_kahranna",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Kahranna idles among the refugees and waits for word of a pilot to carry them away."
+                        },
+                        {
+                            "npc_id":  "c02_nadaa",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Nadaa idles among the refugees and worries whether Saquesh\u0027s men have taken her daughter Adana."
+                        },
+                        {
+                            "npc_id":  "c03_odis",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Odis the smuggler idles impatiently at his spot and presses strangers for luck at the docks."
+                        },
+                        {
+                            "npc_id":  "c04_refugeem",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c05_serrocothug1",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Serroco thug stands watch over the southern quarter and tells strangers to get out of his territory."
+                        },
+                        {
+                            "npc_id":  "c06_exchangethug302_2",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c07_exchangethug302_1",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c08_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c09_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c10_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c11_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c12_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c13_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c14_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c15_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c16_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c17_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c18_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c19_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c20_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c21_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c22_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c23_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c24_overseer",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Saquesh the Overseer attends his business post in his quarters after arranging the refugee deal and Nadaa\u0027s sale to him."
+                        },
+                        {
+                            "npc_id":  "c25_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c26_hussef",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Hussef the refugee spokesman idles while looking out for the other refugees and plans to speak with the Overseer."
+                        },
+                        {
+                            "npc_id":  "c27_veteranm",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Kaul tends his post selling information to strangers for twenty credits."
+                        },
+                        {
+                            "npc_id":  "c28_refugeem",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c29_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c30_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c31_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c32_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c33_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c34_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c35_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c36_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c37_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c38_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c39_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c40_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c41_serrocoleader",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Serroco leader stands watch over the stronghold and barks at strangers to get out."
+                        },
+                        {
+                            "npc_id":  "c42_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c43_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c44_refugeem",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c45_veteranm",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c46_veteranm",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c47_aaida",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Aaida idles among the refugees and mourns her husband Lootra lost in the Jedi Civil War."
+                        },
+                        {
+                            "npc_id":  "c48_serrocothugveteran",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Serroco veteran stands armed watch at the stronghold\u0027s edge and vows to cut down more refugees."
+                        },
+                        {
+                            "npc_id":  "c49_serrocothugveteran",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Serroco veteran stands armed watch beside the leader and keeps the gang\u0027s ground."
+                        },
+                        {
+                            "npc_id":  "c50_serrocothugveteran",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Serroco veteran stands armed watch and mutters that the gang must stick together."
+                        },
+                        {
+                            "npc_id":  "c51_serrocothugveteran",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Serroco veteran stands armed watch near the leader and guards the gang\u0027s ground."
+                        },
+                        {
+                            "npc_id":  "c52_serrocothug1",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Serroco thug stands watch over his eastern territory and threatens strangers to mind their business."
+                        },
+                        {
+                            "npc_id":  "c53_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c54_serrocothugcommon",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c55_personal_guard1",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Weeq personal guard stands armed watch near the Overseer\u0027s quarters and sizes up every stranger who enters."
+                        },
+                        {
+                            "npc_id":  "c56_personal_guard2",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The second Weeq personal guard stands armed watch at the far end of the Overseer\u0027s quarters and watches the approach."
+                        },
+                        {
+                            "npc_id":  "c57_refugeem",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The refugee man idles in despair and says the refugees have nothing left to give or steal."
+                        },
+                        {
+                            "npc_id":  "c58_refugeem",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c59_refugeem",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c60_refugeem",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c61_refugeem",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c62_refugeem",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c63_exchangethug302_3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c64_refugeem",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The refugee man idles in despair and says there is nothing left to steal."
+                        },
+                        {
+                            "npc_id":  "c65_refugeem",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c66_adana",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Adana, the young woman the player saved from Saquesh\u0027s hounds, idles in the alley and greets returning strangers."
+                        }
+                    ]
+}

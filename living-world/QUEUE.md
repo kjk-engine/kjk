@@ -118,10 +118,10 @@ eligible NPCs were skipped and are not listed here.
 | `[ ]` | `tsl` | `004ebo` | Ebon Hawk - Interior | Queued for Batch 3 (27 eligible NPCs). |
 | `[ ]` | `tsl` | `102per` | Peragus - Mining Tunnels | Queued for Batch 3 (1 eligible NPCs). |
 | `[ ]` | `tsl` | `106per` | Peragus - Hangar Bay | Queued for Batch 3 (1 eligible NPCs). |
-| `[ ]` | `tsl` | `152har` | Harbinger - Crew Quarters | Queued for Batch 3 (3 eligible NPCs). |
+| `[x]` | `tsl` | `152har` | Harbinger - Crew Quarters | Choreographed (3 eligible). Validator OK, 0 warnings; 0 active, deactivated droids left to the engine. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `154har` | Harbinger - Command Deck | Queued for Batch 3 (1 eligible NPCs). |
 | `[ ]` | `tsl` | `201tel` | Citadel Station - Dock Module | Queued for Batch 3 (7 eligible NPCs). |
-| `[ ]` | `tsl` | `202tel` | Citadel Station - Entertainment | Queued for Batch 3 (9 eligible NPCs). |
+| `[x]` | `tsl` | `202tel` | Citadel Station - Entertainment | Choreographed (9 eligible). Validator OK, 0 warnings; 9 active. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `203tel` | Citadel Station - Residential 082 East | Choreographed (10 eligible). Validator OK, 0 warnings; 10 active, 2 pairs. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `204tel` | Citadel Station - Residential 082 West | Queued for Batch 3 (3 eligible NPCs). |
 | `[ ]` | `tsl` | `207tel` | Citadel Station - Cantina | Queued for Batch 3 (11 eligible NPCs). |
@@ -136,7 +136,7 @@ eligible NPCs were skipped and are not listed here.
 | `[x]` | `tsl` | `261tel` | Telos - Polar Plateau | Choreographed (4 eligible). Validator OK, 0 warnings; 4 active. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `262tel` | Telos - Secret Academy | Choreographed (6 eligible). Validator OK, 0 warnings; 6 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `301nar` | Nar Shaddaa - Refugee Landing Pad | Choreographed (23 eligible). Validator OK, 0 warnings; 23 active, 1 pair, 2 trios. Text-only batch, screenshots skipped. |
-| `[ ]` | `tsl` | `302nar` | Nar Shaddaa - Refugee Quad | Queued for Batch 3 (19 eligible NPCs). |
+| `[x]` | `tsl` | `302nar` | Nar Shaddaa - Refugee Quad | Choreographed (19 eligible). Validator OK, 0 warnings; 19 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `303nar` | Nar Shaddaa - Docks | Queued for Batch 3 (15 eligible NPCs). |
 | `[x]` | `tsl` | `304nar` | Nar Shaddaa - Jekk'Jekk Tarr | Choreographed (71 eligible). Validator OK, 0 warnings; 71 active, 14 pairs, 3 trios. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `305nar` | Nar Shaddaa - Jekk'Jekk Tarr Tunnels | Choreographed (35 eligible). Validator OK, 0 warnings; 35 active. Text-only batch, screenshots skipped. |
@@ -155,11 +155,11 @@ eligible NPCs were skipped and are not listed here.
 | `[ ]` | `tsl` | `511ond` | Merchant Quarter | Queued for Batch 3 (6 eligible NPCs). |
 | `[ ]` | `tsl` | `512ond` | Iziz - Western Square | Queued for Batch 3 (12 eligible NPCs). |
 | `[x]` | `tsl` | `601dan` | Dantooine - Khoonda Plains | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active. Text-only batch, screenshots skipped. |
-| `[ ]` | `tsl` | `605dan` | Dantooine - Enclave Courtyard | Queued for Batch 3 (2 eligible NPCs). |
+| `[x]` | `tsl` | `605dan` | Dantooine - Enclave Courtyard | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `610dan` | Dantooine - Enclave Sublevel | Queued for Batch 3 (3 eligible NPCs). |
 | `[ ]` | `tsl` | `650dan` | Dantooine - Rebuilt Jedi Enclave | Queued for Batch 3 (3 eligible NPCs). |
 | `[x]` | `tsl` | `702kor` | Korriban - Sith Academy | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active. Text-only batch, screenshots skipped. |
-| `[ ]` | `tsl` | `711kor` | Korriban - Secret Tomb | Queued for Batch 3 (1 eligible NPCs). |
+| `[x]` | `tsl` | `711kor` | Korriban - Secret Tomb | Choreographed (1 eligible). Validator OK, 0 warnings; 0 active (corpse left to the engine), 38 do_not_touch. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `851nih` | Ravager - Command Deck | Queued for Batch 3 (56 eligible NPCs). |
 | `[ ]` | `tsl` | `852nih` | Ravager - Bridge | Queued for Batch 3 (28 eligible NPCs). |
 | `[ ]` | `tsl` | `903mal` | Malachor V - Trayus Academy | Queued for Batch 3 (69 eligible NPCs). |
