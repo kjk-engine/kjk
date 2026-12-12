@@ -19,7 +19,7 @@ use crate::input::Key;
 use crate::intent::{Intent, SessionIntent};
 use crate::keyboard::Pressed;
 use crate::paint::ControlState;
-use crate::screen::{Screen, ScreenId};
+use crate::screen::{RowClick, Screen, ScreenId};
 use crate::screens::message::Message;
 use crate::screens::save_groups::{self, Browse, NameBox, planet_and_area};
 use crate::screens::tab::{enabled, hidden, image, text};
@@ -204,10 +204,12 @@ impl Screen for SaveLoad {
                 text: Some(strings::bytes(strings::LOAD)),
                 ..enabled(save.is_some() && !self.browse.selecting)
             },
+            // In select mode, Back reads Cancel and leaves select mode.
+            "BTN_BACK" if self.browse.selecting => text(strings::CANCEL),
             "BTN_BACK" => text(strings::BACK),
             tag => self
                 .browse
-                .state(tag, vm, save, false)
+                .state(tag, vm)
                 .unwrap_or_else(ControlState::default),
         }
     }
@@ -222,10 +224,9 @@ impl Screen for SaveLoad {
                     self.pointed = 0;
                 }
             }
-            "BTN_BACK" => out.push(Intent::Close),
+            "BTN_BACK" => self.back(out),
             tag => {
-                let save = self.save(vm);
-                if let Some(row) = self.browse.press(tag, save, vm, out) {
+                if let Some(row) = self.browse.press(tag, vm) {
                     self.pointed = row;
                 }
             }
@@ -247,15 +248,28 @@ impl Screen for SaveLoad {
         Some(self.browse.pad_hints(self.save(vm), vm, false))
     }
 
-    /// A right click on a save's row bookmarks it.
-    fn alt_row(&mut self, _: &str, index: usize, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
+    /// A right click on a save's row bookmarks it, a middle click renames
+    /// it, and a Ctrl+click picks it in select mode (`Browse::other_click`).
+    /// Saving, the first row is the new save, which takes none of these.
+    fn other_click(
+        &mut self,
+        _: &str,
+        index: usize,
+        click: RowClick,
+        vm: &ViewModel,
+        out: &mut Vec<Intent>,
+    ) -> bool {
         let index = if self.saving {
             index.checked_sub(1)
         } else {
             Some(index)
         };
         let save = index.and_then(|index| self.browse.shown(vm).get(index).copied());
-        self.browse.alt_row(save, out)
+        let taken = self.browse.other_click(save, click, false, out);
+        if taken && click == RowClick::CtrlLeft {
+            self.pointed = index.map_or(0, |at| at + usize::from(self.saving));
+        }
+        taken
     }
 
     fn shows_cursor(&self, list: &str) -> bool {
@@ -302,14 +316,6 @@ impl Screen for SaveLoad {
         } else {
             out.push(Intent::Close);
         }
-    }
-
-    fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
-        self.browse.window(vm);
-    }
-
-    fn reshapes(&mut self) -> bool {
-        self.browse.reshapes()
     }
 
     fn shape(&self, gui: &mut Gui) {

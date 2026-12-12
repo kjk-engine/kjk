@@ -32,6 +32,10 @@ pub enum Key {
     /// Select or Share): a save's rename. A screen with no use for it
     /// leaves it.
     Third,
+    /// Ctrl+A on the keyboard: every item of a list picked, where a screen
+    /// picks items (the save screens' select mode). A screen with no use
+    /// for it leaves it.
+    SelectAll,
     ScrollUp,
     ScrollDown,
     Backspace,
@@ -52,6 +56,8 @@ pub struct UiInput {
     pub click: bool,
     /// The main button is held down (a drag goes on while it is).
     pub held: bool,
+    /// Ctrl is held down: a click with it on a save's row picks the save.
+    pub ctrl: bool,
     /// Wheel notches, up positive.
     pub wheel: f32,
     /// The window's size in its logical pixels (macOS's points), which the
@@ -76,6 +82,7 @@ impl Default for UiInput {
             moved: false,
             click: false,
             held: false,
+            ctrl: false,
             wheel: 0.0,
             window: (0.0, 0.0),
             scale_factor: 1.0,

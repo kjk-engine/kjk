@@ -694,6 +694,25 @@ fn right_click(at: [f32; 2]) -> UiInput {
     }
 }
 
+/// A middle click, the mouse wheel pressed, at layout point `at`.
+fn middle_click(at: [f32; 2]) -> UiInput {
+    UiInput {
+        raw: vec!["MouseMiddle".into()],
+        ..right_click(at)
+    }
+}
+
+/// A left click with Ctrl held at layout point `at`.
+fn ctrl_click(at: [f32; 2]) -> UiInput {
+    UiInput {
+        click: true,
+        held: true,
+        ctrl: true,
+        raw: Vec::new(),
+        ..right_click(at)
+    }
+}
+
 /// The save screens' characters, bookmarks, renames and select mode with
 /// the mouse and the keys (`screens::save_groups`):
 /// - on the main menu the list shows the saves of the latest save's
@@ -702,17 +721,18 @@ fn right_click(at: [f32; 2]) -> UiInput {
 /// - Switch Characters goes through the characters in the order of their
 ///   latest saves, two characters with the same name apart, and the saves
 ///   that recorded no character are "Old Save Game";
-/// - a bookmarked save's row shows a bookmark, and Bookmark or a right
-///   click on a row marks the save, or takes its bookmark away;
-/// - Rename opens the save name box with the save's name, and its OK gives
-///   the save the name typed;
-/// - Select All picks the saves that are not bookmarked, a click picks a
-///   bookmarked one by hand or lets a save go, and Delete asks once before
-///   it deletes every save picked; in select mode Select All stands where
-///   Rename stood;
-/// - Back leaves select mode before it closes the screen;
+/// - a bookmarked save's row shows a bookmark, and a right click on a row
+///   marks the save, or takes its bookmark away;
+/// - a middle click on a row opens the save name box with the save's name,
+///   and its OK gives the save the name typed;
+/// - a Ctrl+click on a row turns select mode on and picks the save, a click
+///   then picks another, Back reads Cancel and leaves select mode;
+/// - Ctrl+A turns select mode on and picks the saves that are not
+///   bookmarked, a click picks a bookmarked one by hand or lets a save go,
+///   and Delete asks once before it deletes every save picked;
+/// - Escape leaves select mode before it closes the screen;
 /// - the Host screen has no select mode, because its Delete is the seats;
-/// - the added buttons stand in a row over the list, which starts lower.
+/// - kjk adds no buttons, and the list keeps its whole height.
 pub(super) fn save_groups() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert("saveload", saveload());
@@ -727,23 +747,22 @@ pub(super) fn save_groups() -> Vec<Check> {
         press(&mut load, &mut assets, &vm, "BTN_FILTER");
         characters.push(shown(&load, &vm));
     }
-    // Bookmarks: the first row by the button, the bookmarked second row by
-    // the button and by a right click.
-    let unmarked_words = words(&load, &vm, "BTN_BOOKMARK");
-    let marked = press(&mut load, &mut assets, &vm, "BTN_BOOKMARK");
-    load.click_row("LB_GAMES", 1);
-    load.step(&mut assets, &vm, &keys(&[]));
-    let marked_words = words(&load, &vm, "BTN_BOOKMARK");
-    let unmarked = press(&mut load, &mut assets, &vm, "BTN_BOOKMARK");
     let top = load.extent_of("LB_GAMES").map_or(0, |list| list.top) as f32;
-    let right: Vec<Intent> = load
-        .step(&mut assets, &vm, &right_click([100.0, top + 45.0]))
-        .intents
-        .into_iter()
-        .filter(|intent| matches!(intent, Intent::BookmarkSave(..)))
-        .collect();
-    // Rename: the box opens with the save's name, and OK renames it.
-    press(&mut load, &mut assets, &vm, "BTN_RENAME");
+    // The middle of the list's nth row, 30 pixels a row.
+    let at = |row: f32| [100.0, top + 15.0 + 30.0 * row];
+    let bookmarks = |intents: Vec<Intent>| -> Vec<Intent> {
+        intents
+            .into_iter()
+            .filter(|intent| matches!(intent, Intent::BookmarkSave(..)))
+            .collect()
+    };
+    // Bookmarks: the first row bookmarked, the bookmarked second row's
+    // bookmark taken away, both by a right click.
+    let marked = bookmarks(load.step(&mut assets, &vm, &right_click(at(0.0))).intents);
+    let unmarked = bookmarks(load.step(&mut assets, &vm, &right_click(at(1.0))).intents);
+    // Rename: a middle click opens the box with the save's name, and OK
+    // renames it.
+    load.step(&mut assets, &vm, &middle_click(at(1.0)));
     let renaming = named(&mut load);
     load.step(&mut assets, &vm, &keys(&[Key::Backspace; 40]));
     load.step(&mut assets, &vm, &typed("Swoop race"));
@@ -752,22 +771,25 @@ pub(super) fn save_groups() -> Vec<Check> {
         .filter(|intent| matches!(intent, Intent::RenameSave(..)))
         .collect();
     let after_rename = load.top().map(|screen| screen.0);
-    // Select mode: Select All, a bookmarked save picked by hand and let go,
-    // Delete asked, OK.
-    let before = (
-        hidden_on(&load, &vm, "BTN_SELECTALL"),
-        hidden_on(&load, &vm, "BTN_RENAME"),
-    );
-    press(&mut load, &mut assets, &vm, "BTN_SELECT");
-    let selecting = (
-        words(&load, &vm, "BTN_SELECT"),
-        hidden_on(&load, &vm, "BTN_SELECTALL"),
-        hidden_on(&load, &vm, "BTN_RENAME"),
+    // Select mode by a Ctrl+click, another save picked by a click, and
+    // left by Cancel.
+    load.step(&mut assets, &vm, &ctrl_click(at(0.0)));
+    let by_ctrl = (
         words(&load, &vm, "BTN_DELETE"),
-        load.state_of("BTN_DELETE", &vm)
-            .is_some_and(|state| state.disabled),
+        words(&load, &vm, "BTN_BACK"),
     );
-    press(&mut load, &mut assets, &vm, "BTN_SELECTALL");
+    load.click_row("LB_GAMES", 2);
+    load.step(&mut assets, &vm, &keys(&[]));
+    let by_click = words(&load, &vm, "BTN_DELETE");
+    press(&mut load, &mut assets, &vm, "BTN_BACK");
+    let cancelled = (
+        load.top().map(|screen| screen.0),
+        words(&load, &vm, "BTN_DELETE"),
+        words(&load, &vm, "BTN_BACK"),
+    );
+    // Select mode by Ctrl+A: the saves that are not bookmarked picked, a
+    // bookmarked save picked by hand and let go, Delete asked, OK.
+    load.step(&mut assets, &vm, &keys(&[Key::SelectAll]));
     let red = |stack: &Stack| {
         stack
             .state_of("LB_GAMES", &vm)
@@ -793,7 +815,7 @@ pub(super) fn save_groups() -> Vec<Check> {
     load.step(&mut assets, &vm, &keys(&[Key::Back]));
     let first_back = (
         load.top().map(|screen| screen.0),
-        hidden_on(&load, &vm, "BTN_SELECTALL"),
+        words(&load, &vm, "BTN_BACK"),
     );
     load.step(&mut assets, &vm, &keys(&[Key::Back]));
     let second_back = load.top().map(|screen| screen.0);
@@ -820,34 +842,16 @@ pub(super) fn save_groups() -> Vec<Check> {
         save.state_of("BTN_FILTER", &fresh)
             .is_some_and(|state| !state.disabled),
     );
-    let host = opened("host", &mut assets, &vm);
-    let hosting = [
-        hidden_on(&host, &vm, "BTN_SELECT"),
-        hidden_on(&host, &vm, "BTN_SELECTALL"),
-        hidden_on(&host, &vm, "BTN_BOOKMARK"),
-        hidden_on(&host, &vm, "BTN_RENAME"),
-    ];
+    // Hosting: neither a Ctrl+click nor Ctrl+A turns select mode on.
+    let mut host = opened("host", &mut assets, &vm);
+    host.step(&mut assets, &vm, &ctrl_click(at(1.0)));
+    host.step(&mut assets, &vm, &keys(&[Key::SelectAll]));
+    let hosting = words(&host, &vm, "BTN_BACK");
+    // No buttons added, and the list keeps its whole height.
     let solo = opened("solo", &mut assets, &vm);
-    let row = ["BTN_BOOKMARK", "BTN_SELECT", "BTN_RENAME"].map(|tag| solo.extent_of(tag));
-    let shared = solo.extent_of("BTN_SELECTALL") == row[2];
+    let added = ["BTN_BOOKMARK", "BTN_SELECT", "BTN_RENAME", "BTN_SELECTALL"]
+        .map(|tag| solo.extent_of(tag).is_some());
     let list = solo.extent_of("LB_GAMES");
-    let in_a_row = shared
-        && list.is_some_and(|list| {
-            list.top > 83
-                && row.iter().all(|button| {
-                    button.is_some_and(|button| {
-                        button.top == 83
-                            && button.top + button.height < list.top
-                            && button.left >= list.left
-                            && button.left + button.width <= list.left + list.width
-                    })
-                })
-                && row.windows(2).all(|pair| {
-                    pair[0]
-                        .zip(pair[1])
-                        .is_some_and(|(a, b)| a.left + a.width < b.left)
-                })
-        });
     let rows = |rows: &[&str]| rows.iter().map(|row| row.to_string()).collect::<Vec<_>>();
     let revan = |saves: &[&str]| (rows(saves), "Revan".to_string());
     vec![check("save_groups", {
@@ -870,19 +874,18 @@ pub(super) fn save_groups() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!(
-                    "bookmarked, then the bookmark taken away by the button and by a right \
-                     click: {unmarked_words:?} {marked:?} {marked_words:?} {unmarked:?} {right:?}"
+                    "a right click bookmarks, and takes a bookmark away: {marked:?} {unmarked:?}"
                 ),
-                unmarked_words == "Bookmark"
-                    && marked == vec![Intent::BookmarkSave("a2".into(), true)]
-                    && marked_words == "Remove Bookmark"
-                    && unmarked == vec![Intent::BookmarkSave("a1".into(), false)]
-                    && right == vec![Intent::BookmarkSave("a1".into(), false)],
+                marked == vec![Intent::BookmarkSave("a2".into(), true)]
+                    && unmarked == vec![Intent::BookmarkSave("a1".into(), false)],
             )
         })
         .and_then(|()| {
             expect(
-                &format!("renamed in the save name box: {renaming:?} {renamed:?} {after_rename:?}"),
+                &format!(
+                    "a middle click renames in the save name box: {renaming:?} {renamed:?} \
+                     {after_rename:?}"
+                ),
                 renaming == ("save_rename", "Lower City".to_string())
                     && renamed == vec![Intent::RenameSave("a1".into(), "Swoop race".into())]
                     && after_rename == Some("load"),
@@ -890,14 +893,18 @@ pub(super) fn save_groups() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("select mode on: {before:?} {selecting:?}"),
-                before == (true, false)
-                    && selecting == ("Cancel".into(), false, true, "Delete (0)".into(), true),
+                &format!(
+                    "a Ctrl+click picks a save in select mode, a click another, and Cancel \
+                     leaves it: {by_ctrl:?} {by_click:?} {cancelled:?}"
+                ),
+                by_ctrl == ("Delete (1)".into(), "Cancel".into())
+                    && by_click == "Delete (2)"
+                    && cancelled == (Some("load"), "Delete".into(), "Back".into()),
             )
         })
         .and_then(|()| {
             expect(
-                &format!("Select All passes the bookmarked save by: {all:?}"),
+                &format!("Ctrl+A passes the bookmarked save by: {all:?}"),
                 all == ("Delete (2)".into(), vec![true, false, true]),
             )
         })
@@ -925,8 +932,8 @@ pub(super) fn save_groups() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("Back leaves select mode, then closes: {first_back:?} {second_back:?}"),
-                first_back == (Some("load"), true) && second_back.is_none(),
+                &format!("Escape leaves select mode, then closes: {first_back:?} {second_back:?}"),
+                first_back == (Some("load"), "Back".into()) && second_back.is_none(),
             )
         })
         .and_then(|()| {
@@ -939,13 +946,13 @@ pub(super) fn save_groups() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("hosting, no select mode: {hosting:?}"),
-                hosting == [true, true, false, false],
+                hosting == "Back",
             )
         })
         .and_then(|()| {
             expect(
-                &format!("the buttons in a row over the list: {row:?} {list:?}"),
-                in_a_row,
+                &format!("no buttons added, the list at its own place: {added:?} {list:?}"),
+                added == [false; 4] && list.is_some_and(|list| list.top == 83),
             )
         })
         .map(|()| "characters, bookmarks, rename, select mode, delete".into())
@@ -1088,7 +1095,7 @@ pub(super) fn save_party() -> Vec<Check> {
 /// - the View button opens the rename box with the pad's keyboard under
 ///   it: A types the focused key, X takes away a letter, Y types a space,
 ///   and Menu renames the save;
-/// - the layout is shaped again when the mouse takes over from the pad.
+/// - the list stays as it is when the mouse takes over from the pad.
 pub(super) fn save_groups_pad() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert("saveload", saveload());
@@ -1178,12 +1185,15 @@ pub(super) fn save_groups_pad() -> Vec<Check> {
         .into_iter()
         .filter(|intent| matches!(intent, Intent::RenameSave(..)))
         .collect();
-    // The mouse takes over: the row of buttons comes back.
+    // The mouse takes over: the list stays as it is, with no buttons added.
     let mouse = grouped_vm();
     let mut back = opened("load", &mut assets, &pad);
     back.step(&mut assets, &mouse, &keys(&[]));
     back.step(&mut assets, &mouse, &keys(&[]));
-    let row_back = back.extent_of("BTN_BOOKMARK").is_some();
+    let same = back.extent_of("BTN_BOOKMARK").is_none()
+        && back
+            .extent_of("LB_GAMES")
+            .is_some_and(|list| list.top == 83);
     let pair = |buttons: &str, words: &str| (buttons.to_string(), words.to_string());
     vec![check("save_groups_pad", {
         expect(
@@ -1251,12 +1261,7 @@ pub(super) fn save_groups_pad() -> Vec<Check> {
                     && renamed == vec![Intent::RenameSave("a2".into(), "Upper City".into())],
             )
         })
-        .and_then(|()| {
-            expect(
-                &format!("the mouse brings the row back: {row_back}"),
-                row_back,
-            )
-        })
+        .and_then(|()| expect(&format!("the mouse leaves the list as it is: {same}"), same))
         .map(|()| "no row, X, Y, A, B, View, the keyboard".into())
     })]
 }

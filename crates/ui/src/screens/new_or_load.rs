@@ -17,7 +17,7 @@ use crate::input::Key;
 use crate::intent::SessionIntent;
 use crate::intent::{DEFAULT_PORT, Intent};
 use crate::paint::ControlState;
-use crate::screen::{Screen, ScreenId};
+use crate::screen::{RowClick, Screen, ScreenId};
 use crate::screens::campaign;
 use crate::screens::main_menu::SEATS;
 use crate::screens::save_groups::planet_and_area;
@@ -173,10 +173,12 @@ impl Screen for NewOrLoad {
                 text: Some(strings::bytes(strings::START)),
                 ..enabled(!self.browse.selecting)
             },
+            // In select mode, Back reads Cancel and leaves select mode.
+            "BTN_BACK" if self.browse.selecting => text(strings::CANCEL),
             "BTN_BACK" => text(strings::BACK),
             tag => self
                 .browse
-                .state(tag, vm, self.save(vm), self.host)
+                .state(tag, vm)
                 .unwrap_or_else(ControlState::default),
         }
     }
@@ -192,10 +194,9 @@ impl Screen for NewOrLoad {
                 }
             }
             "BTN_SAVELOAD" => self.start(vm, out),
-            "BTN_BACK" => out.push(Intent::Close),
+            "BTN_BACK" => self.back(out),
             tag => {
-                let save = self.save(vm);
-                if let Some(row) = self.browse.press(tag, save, vm, out) {
+                if let Some(row) = self.browse.press(tag, vm) {
                     self.pointed = row;
                 }
             }
@@ -218,12 +219,25 @@ impl Screen for NewOrLoad {
         Some(self.browse.pad_hints(self.save(vm), vm, self.host))
     }
 
-    /// A right click on a save's row bookmarks it.
-    fn alt_row(&mut self, _: &str, index: usize, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
+    /// A right click on a save's row bookmarks it, a middle click renames
+    /// it, and a Ctrl+click picks it in select mode (`Browse::other_click`).
+    /// The first row is the new game, which takes none of these.
+    fn other_click(
+        &mut self,
+        _: &str,
+        index: usize,
+        click: RowClick,
+        vm: &ViewModel,
+        out: &mut Vec<Intent>,
+    ) -> bool {
         let save = index
             .checked_sub(1)
             .and_then(|index| self.browse.shown(vm).get(index).copied());
-        self.browse.alt_row(save, out)
+        let taken = self.browse.other_click(save, click, self.host, out);
+        if taken && click == RowClick::CtrlLeft {
+            self.pointed = index;
+        }
+        taken
     }
 
     fn shows_cursor(&self, list: &str) -> bool {
@@ -233,14 +247,6 @@ impl Screen for NewOrLoad {
     /// In select mode, the pad's hint for B reads Cancel.
     fn cancels(&self) -> bool {
         self.browse.selecting
-    }
-
-    fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
-        self.browse.window(vm);
-    }
-
-    fn reshapes(&mut self) -> bool {
-        self.browse.reshapes()
     }
 
     /// A row clicked is selected; Start, or a double click (`primary`),

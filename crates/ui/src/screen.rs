@@ -168,12 +168,15 @@ pub trait Screen: Send + Sync {
     fn pad_x(&self) -> Option<&str> {
         None
     }
-    /// A right click on row `index` of the list `list` (a save bookmarked).
-    /// True when the screen took it.
-    fn alt_row(
+    /// A click on row `index` of the list `list` other than a plain left
+    /// click (`RowClick`): on a save's row, a right click bookmarks the
+    /// save, a middle click renames it, and a Ctrl+click picks it. True
+    /// when the screen took it.
+    fn other_click(
         &mut self,
         _list: &str,
         _index: usize,
+        _click: RowClick,
         _vm: &ViewModel,
         _out: &mut Vec<Intent>,
     ) -> bool {
@@ -2164,6 +2167,20 @@ fn kept_in_frame(out: &mut DrawList, size: (f32, f32)) {
 const LEFT_CLICK: &str = "MouseLeft";
 /// The right mouse button's name among a frame's raw keys.
 const RIGHT_CLICK: &str = "MouseRight";
+/// The middle button's press by name, as the game gives it (`UiInput::raw`).
+const MIDDLE_CLICK: &str = "MouseMiddle";
+
+/// A click on a list's row other than a plain left click
+/// (`Screen::other_click`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowClick {
+    /// The right button.
+    Right,
+    /// The middle button, the mouse wheel pressed.
+    Middle,
+    /// The left button with Ctrl held.
+    CtrlLeft,
+}
 
 /// A screen's OK or Done, as KOTOR's layouts name them, for the pad's
 /// Menu where the screen names none (`Screen::accept`; not `BTN_ACCEPT`,
@@ -2446,15 +2463,25 @@ impl Entry {
             notches,
         };
         self.screen.pointer(pointer, vm, out);
-        // A right click on a list's row is the row's own (a save
-        // bookmarked), where the screen takes it.
-        if input.raw.iter().any(|key| key == RIGHT_CLICK)
+        // A right click, a middle click or a Ctrl+click on a list's row is
+        // the row's own (a save bookmarked, renamed or picked), where the
+        // screen takes it.
+        let click = if input.raw.iter().any(|key| key == RIGHT_CLICK) {
+            Some(RowClick::Right)
+        } else if input.raw.iter().any(|key| key == MIDDLE_CLICK) {
+            Some(RowClick::Middle)
+        } else if input.click && input.ctrl {
+            Some(RowClick::CtrlLeft)
+        } else {
+            None
+        };
+        if let Some(click) = click
             && let Some((tag, at)) = &under
             && gui
                 .find(tag)
                 .is_some_and(|control| control.kind == Kind::ListBox)
             && let Some((row, _)) = self.row_at(gui, textures, vm, tag, *at)
-            && self.screen.alt_row(tag, row, vm, out)
+            && self.screen.other_click(tag, row, click, vm, out)
         {
             return presses.len();
         }
@@ -2595,9 +2622,9 @@ impl Entry {
                 // took them (`Tab`), the triggers always.
                 Key::NextTab | Key::NextPage => self.step_tab(gui, vm, 1, out),
                 Key::PrevTab | Key::PrevPage => self.step_tab(gui, vm, -1, out),
-                // Only a screen that has a use for the View button takes it
-                // (`Screen::key`).
-                Key::Third => {}
+                // Only a screen that has a use for the View button or for
+                // Ctrl+A takes it (`Screen::key`).
+                Key::Third | Key::SelectAll => {}
             }
         }
         if !input.text.is_empty()

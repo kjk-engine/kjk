@@ -387,23 +387,23 @@ approved test, and it runs only through
 `kjk sim probes --only "save bookmarks"`.
 The checks `save_groups`, `save_groups_pad`, `chargen_name_keyboard` and
 `bar_bumper_click` were added to `gui_layouts` on 2026-12-12 and await
-approval. `save_groups` checks the save screens with the mouse: the saves of
-one character at a time, with two characters of the same name kept apart,
-the bookmark by the button and by a right click, the rename box, and the
-select mode, in which Select All passes the bookmarked saves by and Delete
-asks once before it deletes every save picked. `save_groups_pad` checks them
-with a pad: the row of buttons left out, the cursor's row shown as focused,
-X bookmarking without loading, Y and A in select mode, B leaving it, the
-pad's hints, and the View button's rename box with the pad's keyboard under
-it. `chargen_name_keyboard` checks the pad's keyboard under character
+approval. `save_groups` checks the save screens with the mouse and the
+keys: the saves of one character at a time, with two characters of the
+same name kept apart, the bookmark by a right click, the rename box by a
+middle click, select mode by a Ctrl+click and by Ctrl+A, in which Ctrl+A
+passes the bookmarked saves by and Delete asks once before it deletes
+every save picked, Back reading Cancel in select mode, no select mode
+while hosting, and no buttons added over the list. `save_groups_pad`
+checks them with a pad: the list at its whole height, the cursor's row
+shown as focused, X bookmarking without loading, Y and A in select mode,
+B leaving it, the pad's hints, and the View button's rename box with the
+pad's keyboard under it.
+`chargen_name_keyboard` checks the pad's keyboard under character
 creation's name box, in a name layout whose root is the whole screen, as
 KOTOR 2's is, and in one whose root is the box itself.
-`bar_bumper_click` checks that the bumpers switch the menu bar's tabs with
-a click. The check `pad_saves` of `gui_layouts` now
-checks that the pad's X bookmarks a save rather than loading it, and the
-check `save_load_click_select` now finds the list's rows from where the list
-is drawn, because the save screens put a row of buttons over the list. Those
-two changes also await approval.
+`bar_bumper_click` checks that the bumpers switch the menu bar's tabs with a
+click. The check `pad_saves` of `gui_layouts` now checks that the pad's X
+bookmarks a save rather than loading it. That change also awaits approval.
 The check `save_party` was added to `gui_layouts` on 2026-12-12 and
 awaits approval. It checks the save screens' party boxes, with the
 leader's portrait in `LBL_PM1` and an empty box left shown, the party

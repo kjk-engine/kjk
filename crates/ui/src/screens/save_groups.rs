@@ -14,30 +14,28 @@
 //!   latest save's character. The saves that recorded no character form one
 //!   group of their own ("Old Save Game"). The character's name stands over
 //!   the save's picture (`LBL_PCNAME`).
-//! - **Bookmarks.** Bookmark (`BTN_BOOKMARK`), a right click on a save's
-//!   row, or the pad's X marks the save as one to keep, or takes its mark
-//!   away. A bookmarked save's row shows a small bookmark at its left end,
-//!   in the interface's colour.
-//! - **Rename.** Rename (`BTN_RENAME`) or the pad's View button opens a box
-//!   with the save's name in it, on KOTOR's save name box (`RenameBox`). Its
-//!   OK gives the save the name typed. While a pad plays, the pad's keyboard
-//!   stands under the box (`keyboard`).
-//! - **Select mode.** Select (`BTN_SELECT`) or the pad's Y turns select mode
-//!   on. In select mode Select reads Cancel, and Select All
-//!   (`BTN_SELECTALL`) stands where Rename stood. A row clicked, or a row
-//!   the pad's A is pressed on, is picked or let go, and a picked row is
-//!   drawn in red. Select All, or the pad's Y, picks every save shown that
-//!   is not bookmarked. Delete then asks once whether to delete the saves
+//! - **Bookmarks.** A right click on a save's row, or the pad's X, marks
+//!   the save as one to keep, or takes its mark away. A bookmarked save's
+//!   row shows a small bookmark at its left end, in the interface's colour.
+//! - **Rename.** A middle click on a save's row, or the pad's View button,
+//!   opens a box with the save's name in it, on KOTOR's save name box
+//!   (`RenameBox`). Its OK gives the save the name typed. While a pad
+//!   plays, the pad's keyboard stands under the box (`keyboard`).
+//! - **Select mode.** A Ctrl+click on a save's row turns select mode on and
+//!   picks that save. Ctrl+A, or the pad's Y, turns select mode on and
+//!   picks every save shown that is not bookmarked. In select mode, a row
+//!   clicked, or a row the pad's A is pressed on, is picked or let go, and
+//!   a picked row is drawn in red. The pad's Y picks every save that is not
+//!   bookmarked again. Delete then asks once whether to delete the saves
 //!   picked (`DeleteSaves`), and deletes them all. A bookmarked save can
-//!   still be picked by hand. Cancel, Back or the pad's B leaves select
-//!   mode before Back closes the screen.
+//!   still be picked by hand. In select mode the screen's Back reads
+//!   Cancel. Cancel, Escape and the pad's B leave select mode before Back
+//!   closes the screen.
 //!
 //! KOTOR 2's layout (`saveload_p`, drawn for both games) has no bookmark,
-//! rename or select buttons. While the mouse and the keys play, `shape`
-//! adds them as copies of the Delete button, in a row over the list, which
-//! it moves down to make room. While a pad plays, the row is left out and
-//! the list keeps its whole height, because the pad's buttons do what the
-//! row's do (`Screen::pad_hints` names them).
+//! rename or select buttons, and kjk adds none: the mouse, the keys and the
+//! pad's buttons do what such buttons would (`Screen::pad_hints` names the
+//! pad's).
 
 use std::collections::BTreeSet;
 
@@ -49,7 +47,7 @@ use crate::input::Key;
 use crate::intent::{GuiSound, Intent};
 use crate::keyboard::{self, Keyboard, Pressed, ShapedFor};
 use crate::paint::{ControlState, ListView, Look, Row};
-use crate::screen::{Screen, ScreenId};
+use crate::screen::{RowClick, Screen, ScreenId};
 use crate::screens::message::Message;
 use crate::screens::tab::{image, text};
 use crate::skin::Source;
@@ -58,17 +56,10 @@ use crate::vm::{SaveView, ViewModel};
 
 /// Switch Characters: KOTOR 2's button.
 pub(crate) const SWITCH: &str = "BTN_FILTER";
-/// The buttons kjk adds over the list.
-pub(crate) const BOOKMARK: &str = "BTN_BOOKMARK";
-pub(crate) const SELECT: &str = "BTN_SELECT";
-pub(crate) const RENAME: &str = "BTN_RENAME";
-pub(crate) const SELECT_ALL: &str = "BTN_SELECTALL";
 /// The list of saves.
 pub(crate) const LIST: &str = "LB_GAMES";
-/// The button the added buttons copy.
-const TEMPLATE: &str = "BTN_DELETE";
-/// The gap between the added buttons and the list, and between the added
-/// buttons, in layout pixels.
+/// The gap between a name box and the pad's keyboard under it, in layout
+/// pixels.
 const GAP: i32 = 6;
 /// The box that asks before the saves picked are deleted.
 pub const DELETE_SCREEN: &str = "save_delete";
@@ -90,10 +81,6 @@ pub(crate) struct Browse {
     pub selecting: bool,
     /// The saves picked in select mode, by id.
     picked: BTreeSet<String>,
-    /// A pad plays (`ViewModel::pad_playing`), as last told (`window`).
-    pad: bool,
-    /// Whom the layout was last shaped for.
-    shaped: ShapedFor,
 }
 
 impl Browse {
@@ -276,49 +263,15 @@ impl Browse {
         }
     }
 
-    /// The states of the added buttons and of Switch Characters, for
-    /// `pointed` (the save the pointer is on). A button whose words do not
-    /// fit shows the shorter words given with them. `host`: the Host screen,
-    /// which has no select mode, because its Delete chooses the seats.
-    pub fn state(
-        &self,
-        tag: &str,
-        vm: &ViewModel,
-        pointed: Option<&SaveView>,
-        host: bool,
-    ) -> Option<ControlState> {
-        let button = |words: &str, shorter: &[&str], enabled: bool| ControlState {
-            text: Some(strings::bytes(words)),
-            shorter: shorter.iter().map(|words| strings::bytes(words)).collect(),
-            disabled: !enabled,
+    /// The state of Switch Characters, which shows the next character's
+    /// saves. A button whose words do not fit shows the shorter words given
+    /// with them.
+    pub fn state(&self, tag: &str, vm: &ViewModel) -> Option<ControlState> {
+        (tag == SWITCH).then(|| ControlState {
+            text: Some(strings::bytes(strings::SWITCH_CHARACTERS)),
+            shorter: vec![strings::bytes(strings::CHARACTERS)],
+            disabled: Browse::groups(vm).len() < 2,
             ..ControlState::default()
-        };
-        let hidden = || ControlState {
-            hidden: true,
-            ..ControlState::default()
-        };
-        let any = !self.shown(vm).is_empty();
-        Some(match tag {
-            SWITCH => button(
-                strings::SWITCH_CHARACTERS,
-                &[strings::CHARACTERS],
-                Browse::groups(vm).len() > 1,
-            ),
-            BOOKMARK => match pointed {
-                Some(save) if save.bookmarked => {
-                    button(strings::REMOVE_BOOKMARK, &[strings::UNBOOKMARK], true)
-                }
-                Some(_) => button(strings::BOOKMARK, &[], true),
-                None => button(strings::BOOKMARK, &[], false),
-            },
-            SELECT | SELECT_ALL if host => hidden(),
-            SELECT if self.selecting => button(strings::CANCEL, &[], true),
-            SELECT => button(strings::SELECT, &[], any),
-            SELECT_ALL if self.selecting => button(strings::SELECT_ALL, &[strings::ALL], any),
-            SELECT_ALL => hidden(),
-            RENAME if self.selecting => hidden(),
-            RENAME => button(strings::RENAME, &[], pointed.is_some()),
-            _ => return None,
         })
     }
 
@@ -343,106 +296,29 @@ impl Browse {
         }
     }
 
-    /// Whether a pad plays, as the stack tells it each frame
-    /// (`Screen::window`).
-    pub fn window(&mut self, vm: &ViewModel) {
-        self.pad = vm.pad_playing;
-    }
-
-    /// Whether the layout must be shaped again, because a pad now plays
-    /// where the mouse did, or the other way round (`Screen::reshapes`).
-    pub fn reshapes(&mut self) -> bool {
-        self.shaped.stale(self.pad)
-    }
-
-    /// The buttons the save screens add, in a row over the list of `gui`,
-    /// while the mouse and the keys play: Bookmark, Select, and Rename,
-    /// whose place Select All takes in select mode. They are copies of the
-    /// layout's Delete button, as tall as it, and share the list's width.
-    /// The list starts lower by a button's height and a gap, and is shorter
-    /// by as much. While a pad plays, the layout is left as it is.
+    /// The layout as the save screens draw it: the row the pad's focus is on
+    /// pulses (`pulse_rows`).
     pub fn shape(&self, gui: &mut Gui) {
-        self.shaped.set(self.pad);
         Browse::pulse_rows(gui);
-        if self.pad {
-            return;
-        }
-        let (Some(list), Some(template)) = (gui.find(LIST).cloned(), gui.find(TEMPLATE).cloned())
-        else {
-            return;
-        };
-        if gui.find(BOOKMARK).is_some() {
-            return;
-        }
-        let height = template.extent.height;
-        let strip = height + GAP;
-        // A list too short to give up a strip keeps its size, and the
-        // screen gets no added buttons.
-        if list.extent.height <= strip * 3 {
-            return;
-        }
-        if let Some(shown) = gui.controls.iter_mut().find(|control| control.tag == LIST) {
-            lower(shown, strip);
-        }
-        let width = (list.extent.width - 2 * GAP) / 3;
-        let first_id = gui.walk().map(|control| control.id).max().unwrap_or(0) + 1;
-        // Rename and Select All share the third place: one of them shows.
-        let places = [(BOOKMARK, 0), (SELECT, 1), (RENAME, 2), (SELECT_ALL, 2)];
-        for (at, (tag, place)) in places.into_iter().enumerate() {
-            let mut button = template.clone();
-            button.tag = tag.to_string();
-            button.id = first_id + at as i32;
-            // The focus reaches the button, and leaves it, by where it
-            // stands.
-            button.moveto = None;
-            button.extent.left = list.extent.left + place * (width + GAP);
-            button.extent.top = list.extent.top;
-            button.extent.width = width;
-            gui.controls.push(button);
-        }
     }
 
-    /// A button of the save screens pressed (`tag`), for `save` (the save
-    /// pointed at). It returns the row the pointer goes to when it moves:
-    /// the first row, once the list shows another character's saves.
-    pub fn press(
-        &mut self,
-        tag: &str,
-        save: Option<&SaveView>,
-        vm: &ViewModel,
-        out: &mut Vec<Intent>,
-    ) -> Option<usize> {
-        match tag {
-            SWITCH => {
-                self.switch(vm, true);
-                return Some(0);
-            }
-            BOOKMARK => {
-                if let Some(save) = save {
-                    out.push(Intent::BookmarkSave(save.id.clone(), !save.bookmarked));
-                }
-            }
-            SELECT => self.toggle_selecting(),
-            SELECT_ALL => self.pick_all(vm),
-            RENAME => {
-                if let Some(save) = save {
-                    out.push(Intent::OpenFor(
-                        RENAME_SCREEN,
-                        renamed(&save.id, &save.name),
-                    ));
-                }
-            }
-            _ => {}
-        }
-        None
+    /// Switch Characters pressed (`tag`): the next character's saves. It
+    /// returns the row the pointer goes to, the first row, once the list
+    /// shows another character's saves.
+    pub fn press(&mut self, tag: &str, vm: &ViewModel) -> Option<usize> {
+        (tag == SWITCH).then(|| {
+            self.switch(vm, true);
+            0
+        })
     }
 
-    /// The pad's own buttons on a save screen, before the stack hears them.
-    /// X bookmarks `save` (the save pointed at), or takes its bookmark away.
-    /// Y turns select mode on, and then picks every save that is not
-    /// bookmarked. The View button renames `save`. B leaves select mode. X
-    /// never loads a save. `host`: the Host screen, which has no select
-    /// mode. True when the key was taken.
+    /// The pad's own buttons on a save screen, and Ctrl+A, before the stack
+    /// hears them. X bookmarks `save` (the save pointed at), or takes its
+    /// bookmark away. Y turns select mode on, and then picks every save
+    /// that is not bookmarked. Ctrl+A does both at once. The View button
+    /// renames `save`. B and Escape leave select mode. X never loads a save.
+    /// `host`: the Host screen, which has no select mode. True when the key
+    /// was taken.
     pub fn key(
         &mut self,
         key: Key,
@@ -459,7 +335,17 @@ impl Browse {
                     out.push(Intent::BookmarkSave(save.id.clone(), !save.bookmarked));
                 }
             }
-            Key::Second if host => return false,
+            Key::Second | Key::SelectAll if host => return false,
+            Key::SelectAll => {
+                if self.shown(vm).is_empty() {
+                    return false;
+                }
+                clicked(out);
+                if !self.selecting {
+                    self.toggle_selecting();
+                }
+                self.pick_all(vm);
+            }
             Key::Second if self.selecting => {
                 clicked(out);
                 self.pick_all(vm);
@@ -528,14 +414,42 @@ impl Browse {
         hints
     }
 
-    /// A right click on a save's row: the save bookmarked, or its bookmark
-    /// taken away. True when the row was a save's.
-    pub fn alt_row(&self, save: Option<&SaveView>, out: &mut Vec<Intent>) -> bool {
+    /// A click on a save's row other than a plain left click. A right click
+    /// bookmarks the save, or takes its bookmark away. A middle click opens
+    /// the box that renames it, outside select mode. A Ctrl+click turns
+    /// select mode on, where it is off, and picks the save or lets it go.
+    /// `host`: the Host screen, which has no select mode. True when the
+    /// click was taken.
+    pub fn other_click(
+        &mut self,
+        save: Option<&SaveView>,
+        click: RowClick,
+        host: bool,
+        out: &mut Vec<Intent>,
+    ) -> bool {
         let Some(save) = save else {
             return false;
         };
+        match click {
+            RowClick::Right => {
+                out.push(Intent::BookmarkSave(save.id.clone(), !save.bookmarked));
+            }
+            RowClick::Middle if self.selecting => return false,
+            RowClick::Middle => {
+                out.push(Intent::OpenFor(
+                    RENAME_SCREEN,
+                    renamed(&save.id, &save.name),
+                ));
+            }
+            RowClick::CtrlLeft if host => return false,
+            RowClick::CtrlLeft => {
+                if !self.selecting {
+                    self.toggle_selecting();
+                }
+                self.pick(&save.id);
+            }
+        }
         out.push(Intent::Sound(GuiSound::Clicked));
-        out.push(Intent::BookmarkSave(save.id.clone(), !save.bookmarked));
         true
     }
 
@@ -585,20 +499,6 @@ pub fn party_now(vm: &ViewModel) -> Vec<String> {
         .iter()
         .filter_map(|member| member.portrait.clone())
         .collect()
-}
-
-/// `list` moved down by `by` layout pixels and made shorter by as much,
-/// its row and its scroll bar with it.
-fn lower(list: &mut Control, by: i32) {
-    list.extent.top += by;
-    list.extent.height -= by;
-    if let Some(proto) = list.proto.as_deref_mut() {
-        proto.extent.top += by;
-    }
-    if let Some(bar) = list.scrollbar.as_deref_mut() {
-        bar.extent.top += by;
-        bar.extent.height = (bar.extent.height - by).max(1);
-    }
 }
 
 /// The rename box's words: the save's id and its name, a line apart.

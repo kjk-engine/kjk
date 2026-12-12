@@ -134,9 +134,14 @@ pub(crate) fn gather(
         keys.is_some_and(|keys| keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
     // Alt+Enter is the window's (`display`), not the screens'.
     let alt = keys.is_some_and(|keys| keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]));
+    // Ctrl with a click picks a save, and Ctrl+A picks every save
+    // (`ui::screens::save_groups`).
+    let ctrl =
+        keys.is_some_and(|keys| keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
     let mut input = UiInput {
         window: (window_size.x, window_size.y),
         dt,
+        ctrl,
         ..UiInput::default()
     };
     for event in typed.read() {
@@ -153,6 +158,12 @@ pub(crate) fn gather(
             input.raw.push(format!("{:?}", event.key_code));
         }
         if alt && matches!(event.key_code, KeyCode::Enter | KeyCode::NumpadEnter) {
+            continue;
+        }
+        if ctrl && event.key_code == KeyCode::KeyA {
+            if !event.repeat {
+                input.keys.push(Key::SelectAll);
+            }
             continue;
         }
         if let Some(key) = key_of(event.key_code, shift) {
