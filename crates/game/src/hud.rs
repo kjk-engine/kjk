@@ -1179,12 +1179,10 @@ fn show(
         library,
         picking.as_deref(),
     );
-    let mine = swap
-        .as_ref()
-        .and_then(|swap| {
-            let rules = active_rules.as_deref();
-            laid_kit(snapshot, &swap.level, (&sheet, &fighter), rules)
-        });
+    let mine = swap.as_ref().and_then(|swap| {
+        let rules = active_rules.as_deref();
+        laid_kit(snapshot, &swap.level, (&sheet, &fighter), rules)
+    });
     // How each bar slot stands, from what the character can use now, and
     // the devices the party carries.
     let (now, devices) = swap
