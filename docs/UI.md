@@ -1517,6 +1517,32 @@ Saves created after using a cheat command outside test maps display
 KOTOR 2's unused time-played label). Bug reports include `console.txt`
 with the cheats flag and console log.
 
+**Characters, bookmarks and select mode** on the Load Game, Save Game,
+Solo, and Host screens (`ui::screens::save_groups`). The list shows the
+saves of one character at a time, as KOTOR 2's does. Switch Characters
+shows the next character's saves. The characters come in the order of
+their latest saves. A screen opens on the saves of the character being
+played. On the main menu it opens on the character of the latest save.
+Each character made in character creation gets a number of its own as
+its new game starts, and every save of that game records it
+(`CharacterDesc::id`). Two
+characters with the same name therefore keep their saves apart. A
+character made before kjk gave out these numbers is told apart by
+everything else that was made in character creation: the class, the sex,
+the portrait, the attributes, the skills, the name and the feats
+(`saves::character_key`). Saves that recorded no character at all are
+listed together as "Old Save Game". The character's name shows above the
+save's picture. Bookmark marks the save pointed at as one to keep, and
+the save's row then starts with a star. Pressing it again on that save
+takes the bookmark away. A save written over a bookmarked save keeps the
+bookmark. Select turns on select mode. In select mode, clicking a save
+picks it or lets it go, and a picked save's row is red. Select All picks
+every save in the list that is not bookmarked. Delete then asks once,
+and deletes every picked save. Select, which reads Cancel in select mode,
+and Back both leave select mode. While hosting, Delete is the seats
+button, so the Host screen has no select mode. The bookmark, select and
+select-all buttons stand in a row over the list.
+
 ## The minimap and the map page
 
 KOTOR's minimap at the HUD's top left (`ui::screens::hud::minimap`,

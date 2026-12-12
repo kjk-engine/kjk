@@ -128,6 +128,7 @@ fn quick(
         skills,
         name: name.to_string(),
         feats: Vec::new(),
+        id: None,
     })
 }
 

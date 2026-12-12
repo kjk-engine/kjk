@@ -629,6 +629,19 @@ pub const LOAD: &str = "Load";
 pub const RESTORE: &str = "Restore";
 pub const DELETE: &str = "Delete";
 pub const NO_SAVES: &str = "No saved games";
+/// The save screens' characters, bookmarks and select mode
+/// (`screens::save_groups`).
+pub const SWITCH_CHARACTERS: &str = "Switch Characters";
+pub const CHARACTERS: &str = "Characters";
+pub const OLD_SAVES: &str = "Old Save Game";
+pub const BOOKMARK: &str = "Bookmark";
+pub const REMOVE_BOOKMARK: &str = "Remove Bookmark";
+pub const UNBOOKMARK: &str = "Unbookmark";
+pub const SELECT_ALL: &str = "Select All";
+pub const ALL: &str = "All";
+pub const DELETE_ONE_SAVE: &str = "Delete the selected saved game?";
+/// `{count}` is how many.
+pub const DELETE_SAVES: &str = "Delete the {count} selected saved games?";
 /// The loading screen's hint line while a new area waits for its shaders to
 /// compile for more than a second.
 pub const PREPARING_SHADERS: &str = "Preparing shaders. This takes longer the first time.";

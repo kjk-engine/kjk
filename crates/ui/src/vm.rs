@@ -1161,6 +1161,15 @@ pub struct SaveView {
     /// A console command changed the game before this save
     /// (`saves::Meta::cheats`).
     pub cheats: bool,
+    /// The character it is of, as the save screens group the saves
+    /// (`saves::character_key`). None for a save that recorded no
+    /// character: those are grouped together. In play, `here` holds the
+    /// character played.
+    pub character: Option<String>,
+    /// The character's name, shown over the save's picture.
+    pub pc: String,
+    /// The player bookmarked it (`saves::Meta::bookmarked`).
+    pub bookmarked: bool,
 }
 
 /// One screen module of the UI catalogue as its list shows it: its status

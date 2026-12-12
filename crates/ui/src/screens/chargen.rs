@@ -1029,6 +1029,9 @@ impl Chargen {
             skills: self.choices.skills,
             name: self.choices.name.as_str().to_string(),
             feats: self.choices.feats.clone(),
+            // The game gives the character its number as the new game
+            // starts.
+            id: None,
         });
         Some(match self.then {
             Then::Solo => SessionIntent::Solo {

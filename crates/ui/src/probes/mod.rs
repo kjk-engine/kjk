@@ -87,6 +87,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::campaign());
     checks.extend(menus::saves());
     checks.extend(menus::save_cheats());
+    checks.extend(menus::save_groups());
     checks.extend(chargen::all());
     checks.extend(clicks::all());
     checks.extend(virtual_screen::all());

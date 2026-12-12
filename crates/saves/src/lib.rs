@@ -151,6 +151,49 @@ pub struct Meta {
     /// Sim-affecting mods active when this save was written (PR 4.3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mods: Vec<SavedModMeta>,
+    /// The player bookmarked it as a save to keep (`bookmark`). The save
+    /// screens' Select All passes it by. A save written over a bookmarked
+    /// one keeps the bookmark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bookmarked: bool,
+}
+
+/// The key the save screens group a save's character by: the number made
+/// for the character (`CharacterDesc::id`), else, for a character made
+/// before it had one, a hash of what was made (its class, sex, portrait,
+/// scores, skill ranks, name and feats). Two characters with the same name
+/// are told apart unless all of these are the same.
+pub fn character_key(made: &CharacterDesc) -> String {
+    if let Some(id) = made.id {
+        return format!("id-{id:016x}");
+    }
+    let made = CharacterDesc {
+        id: None,
+        ..made.clone()
+    };
+    let text = serde_json::to_vec(&made).expect("a character serializes");
+    format!("made-{}", &blake3::hash(&text).to_hex()[..16])
+}
+
+/// Bookmarks save `id` (`on`) or takes its bookmark away: only its
+/// `meta.json` changes, written beside it and renamed over it.
+pub fn bookmark(root: &Path, id: &str, on: bool) -> Result<(), String> {
+    let _io = SAVE_IO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let folder = checked(root, id)?;
+    let (mut meta, received) =
+        read_meta_received(&folder).map_err(|error| format!("{id}: {error}"))?;
+    if meta.bookmarked == on {
+        return Ok(());
+    }
+    meta.bookmarked = on;
+    let text =
+        serde_json::to_vec_pretty(&meta_file(&meta, received.as_ref())).expect("a meta serializes");
+    let fresh = folder.join(".meta.json.new");
+    fs_retry(|| std::fs::write(&fresh, &text)).map_err(failed(&fresh))?;
+    let target = folder.join(META);
+    fs_retry(|| std::fs::rename(&fresh, &target)).map_err(failed(&target))
 }
 
 /// `meta.json`: the meta, and where it came from if it is a copy
@@ -738,6 +781,17 @@ pub(crate) fn write_files_unlocked(
 ) -> Result<(), String> {
     let folder = checked(root, id)?;
     restore_unlocked(root);
+    // A save written over a bookmarked one keeps the bookmark.
+    let kept;
+    let meta = if !meta.bookmarked && read_meta(&folder).is_ok_and(|old| old.bookmarked) {
+        kept = Meta {
+            bookmarked: true,
+            ..meta.clone()
+        };
+        &kept
+    } else {
+        meta
+    };
     let (fresh, aside) = (beside(root, id, FRESH), beside(root, id, ASIDE));
     // Left by a write that stopped (an aside, once its save is in place).
     let remove = |path: &Path| fs_retry(|| std::fs::remove_dir_all(path)).map_err(failed(path));
@@ -1008,7 +1062,7 @@ mod probes;
 #[cfg(feature = "probes")]
 pub use corpus::probes as corpus_probes;
 #[cfg(feature = "probes")]
-pub use probes::{refusal_probes, story_probes};
+pub use probes::{bookmark_probes, refusal_probes, story_probes};
 #[cfg(feature = "probes")]
 pub use safety::probes as safety_probes;
 #[cfg(feature = "probes")]

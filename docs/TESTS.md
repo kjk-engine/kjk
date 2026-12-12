@@ -373,6 +373,25 @@ row with no module visited, and that the hint rows go down their columns,
 start over at a blank cell and keep KOTOR 2's planets apart. Saves from
 before the hints were kept are read by `old_saves_load`. They are not
 approved tests, and they run only through `kjk sim probes --only "save story"`.
+The probe group "save bookmarks" was proposed 2026-12-12 and awaits
+approval. It checks that a bookmarked save keeps its bookmark when a save
+is written over it, and that the bookmark can be taken away again. It also
+checks that a `meta.json` written before bookmarks reads as not
+bookmarked. Two more probes check the key that groups saves by character.
+A character with a number is keyed by that number, so two characters with
+the same name are told apart. A character made before characters had
+numbers is keyed by what was made in character creation, and the key read
+back from a save is the key it was written with. It is not an approved
+test, and it runs only through `kjk sim probes --only "save bookmarks"`.
+The check `save_groups` was added to `gui_layouts` on 2026-12-12 and awaits
+approval. It checks the save screens' characters, bookmarks and select
+mode. The list shows the saves of one character at a time, and Switch
+Characters goes through the characters, with two characters of the same
+name kept apart. Select All passes the bookmarked saves by, and Delete asks
+once before it deletes every save picked. The check
+`save_load_click_select` of `gui_layouts` now finds the list's rows from
+where the list is drawn, because the save screens put a row of buttons over
+the list. That change also awaits approval.
 `photo_camera` (photo mode) was proposed 2026-11-24 and awaits approval. It
 checks the photo camera's speeds, its ease to a stop, its zoom, tilt and
 pitch limits, and that it stays within 40 metres of the player's character

@@ -281,6 +281,7 @@ pub(super) fn made() -> Option<CharacterDesc> {
         skills: [0, 2, 0, 0, 0, 0, 0, 0],
         name: "Revan".into(),
         feats: Vec::new(),
+        id: None,
     })
 }
 

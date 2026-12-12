@@ -190,6 +190,12 @@ fn read_all_saves() -> SavesLoaded {
                 module: meta.module,
                 when: when(meta.saved),
                 cheats: meta.cheats,
+                character: meta.character.as_ref().map(saves::character_key),
+                pc: meta
+                    .character
+                    .as_ref()
+                    .map_or_else(String::new, |made| made.name.trim().to_string()),
+                bookmarked: meta.bookmarked,
             };
             (game, view)
         })
@@ -358,7 +364,9 @@ fn here(
     mut ui: ResMut<Ui>,
     world: Option<Res<WorldHere>>,
     swap: Option<Res<SceneSwap>>,
+    made: Option<Res<crate::character::Made>>,
     mut cached: Local<[Option<SaveView>; 2]>,
+    mut key: Local<Option<(ui::intent::CharacterDesc, String)>>,
 ) {
     let ui = &mut *ui;
     if ui.saves_for != Some(campaign(ui)) {
@@ -377,13 +385,27 @@ fn here(
     vm.load_in_play = world.is_some();
     let module = swap.filter(|_| world.is_some());
     let module = module.as_ref().and_then(|swap| swap.level.module());
-    if vm.here.as_ref().map(|here| &here.module) == module.map(|module| &module.name) {
+    // The character played: the save screens open on its saves. Its key
+    // is worked out again only when the character changes.
+    let made = made.as_deref().and_then(|made| made.0.as_ref());
+    if key.as_ref().map(|(of, _)| of) != made {
+        *key = made.map(|made| (made.clone(), saves::character_key(made)));
+    }
+    let character = key.as_ref().map(|(_, key)| key.as_str());
+    if vm
+        .here
+        .as_ref()
+        .map(|here| (here.module.as_str(), here.character.as_deref()))
+        == module.map(|module| (module.name.as_str(), character))
+    {
         return;
     }
     vm.here = module.map(|module| SaveView {
         name: module.area_title.clone(),
         area: module.area_title.clone(),
         module: module.name.clone(),
+        character: character.map(String::from),
+        pc: made.map_or_else(String::new, |made| made.name.trim().to_string()),
         ..SaveView::default()
     });
 }
@@ -437,6 +459,33 @@ fn act(
                     .and_then(|root| saves::delete(&root, &id));
                 if let Err(why) = deleted {
                     warn!(target: "saves", "not deleted: {why}");
+                }
+                schedule_refresh(
+                    &mut commands,
+                    ui,
+                    pending.as_deref_mut(),
+                    headless.as_deref(),
+                    scripted.as_deref(),
+                );
+            }
+            Intent::BookmarkSave(id, on) => {
+                let marked = folder()
+                    .ok_or_else(|| "no folder for saves here".to_string())
+                    .and_then(|root| saves::bookmark(&root, &id, on));
+                if let Err(why) = marked {
+                    warn!(target: "saves", "not bookmarked: {why}");
+                }
+                // The list shows the mark at once, and the disk is read
+                // again behind it.
+                for (_, save) in &mut ui.all_saves {
+                    if save.id == id {
+                        save.bookmarked = on;
+                    }
+                }
+                for save in &mut ui.vm.saves {
+                    if save.id == id {
+                        save.bookmarked = on;
+                    }
                 }
                 schedule_refresh(
                     &mut commands,

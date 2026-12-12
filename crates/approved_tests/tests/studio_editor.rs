@@ -3471,6 +3471,7 @@ fn studio_rig_test_play_save_reload_after_adding_box() {
         formats: None,
         cheats: false,
         mods: Vec::new(),
+        bookmarked: false,
     };
     let slot = saves::write(&saves_dir, None, &save, &meta).expect("write save");
 

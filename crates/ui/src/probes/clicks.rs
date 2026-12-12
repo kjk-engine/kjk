@@ -820,18 +820,23 @@ fn save_load_click_select() -> Check {
     };
     let mut stack = opened("load", &mut assets, &vm);
     let initial = selected(&stack);
+    // The save screens put a row of buttons over the list
+    // (`save_groups::shape`), so the rows are found from where the list is
+    // drawn. Each row is 30 pixels tall.
+    let top = stack.extent_of("LB_GAMES").map_or(83, |list| list.top) as f32;
+    let (row_0, row_1) = (top + 15.0, top + 45.0);
     // Hovering row 1 does not change selection or play Entered sound.
-    let hovered_frame = stack.step(&mut assets, &vm, &hover(100.0, 128.0));
+    let hovered_frame = stack.step(&mut assets, &vm, &hover(100.0, row_1));
     let after_hover = (
         selected(&stack),
         stack.hovered_row().map(|(tag, row)| (tag.to_string(), row)),
         hovered_frame.sounds.clone(),
     );
     // Clicking row 1 selects it.
-    stack.step(&mut assets, &vm, &click(100.0, 128.0));
+    stack.step(&mut assets, &vm, &click(100.0, row_1));
     let after_click = selected(&stack);
     // Moving mouse back across row 0 onto Load preserves row 1's selection.
-    stack.step(&mut assets, &vm, &hover(100.0, 98.0));
+    stack.step(&mut assets, &vm, &hover(100.0, row_0));
     stack.step(&mut assets, &vm, &hover(450.0, 425.0));
     let on_load_button = (selected(&stack), stack.hovered().map(str::to_string));
     let loaded = stack.step(&mut assets, &vm, &click(450.0, 425.0)).intents;
@@ -842,8 +847,8 @@ fn save_load_click_select() -> Check {
         stack.hovered_row().map(|(tag, row)| (tag.to_string(), row)),
     );
     // Double clicking row 0 loads save "quick".
-    stack.step(&mut assets, &vm, &click(100.0, 98.0));
-    let dbl = stack.step(&mut assets, &vm, &click(100.0, 98.0)).intents;
+    stack.step(&mut assets, &vm, &click(100.0, row_0));
+    let dbl = stack.step(&mut assets, &vm, &click(100.0, row_0)).intents;
     let load_intent = |id: &str| {
         vec![Intent::Session(SessionIntent::Solo {
             save: Some(id.into()),
