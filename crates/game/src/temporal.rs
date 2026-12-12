@@ -211,7 +211,7 @@ impl Antialias {
 
 /// The choice this run makes: `KJK_AA`'s, else the setting's.
 pub fn chosen(display: &Display) -> Antialias {
-    std::env::var("KJK_AA").map_or(display.antialias, |name| Antialias::named(&name))
+    crate::live_env::var("KJK_AA").map_or(display.antialias, |name| Antialias::named(&name))
 }
 
 /// The choices this machine offers: DLSS's where its card and build have it,

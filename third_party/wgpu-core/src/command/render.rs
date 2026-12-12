@@ -2095,7 +2095,13 @@ impl CommandEncoder {
                     multiview_mask: None,
                 };
                 match fill_arc_desc(desc, &mut arc_desc, &self.device) {
-                    Ok(()) => (RenderPass::new(self, arc_desc), None),
+                    Ok(()) => {
+                        if arc_desc.timestamp_writes.is_none() {
+                            arc_desc.timestamp_writes =
+                                crate::auto_times::take(label.as_deref());
+                        }
+                        (RenderPass::new(self, arc_desc), None)
+                    }
                     Err(err) => (
                         RenderPass::new_invalid(self, &label, err.map_pass_err(scope)),
                         None,

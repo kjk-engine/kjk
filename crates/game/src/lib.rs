@@ -224,9 +224,11 @@ pub mod story_watch;
 pub mod held_probes;
 #[cfg(feature = "probes")]
 pub use loose_parts::probes as loose_turn_probes;
+pub mod live_env;
 pub mod particle_light;
 mod particle_surfaces;
 mod pass_times;
+mod perf_server;
 pub mod ray_structures;
 mod remote_view;
 pub mod render_facts;

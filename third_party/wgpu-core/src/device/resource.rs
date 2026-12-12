@@ -5250,6 +5250,9 @@ impl Device {
         };
 
         let query_set = Arc::new(query_set);
+        if desc.label.as_deref() == Some(crate::auto_times::LABEL) {
+            crate::auto_times::register(&query_set);
+        }
 
         Ok(query_set)
     }

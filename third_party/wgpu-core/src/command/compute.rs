@@ -490,6 +490,8 @@ impl CommandEncoder {
                     .transpose()
                 {
                     Ok(timestamp_writes) => {
+                        let timestamp_writes = timestamp_writes
+                            .or_else(|| crate::auto_times::take(label.as_deref()));
                         let arc_desc = ArcComputePassDescriptor {
                             label,
                             timestamp_writes,

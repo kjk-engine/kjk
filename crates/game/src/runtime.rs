@@ -535,6 +535,7 @@ pub fn run(options: RunOptions) -> AppExit {
         crate::launch_times::LaunchTimesPlugin,
         crate::crash::DeviceLostPlugin,
         crate::render_facts::RenderFactsPlugin,
+        crate::perf_server::PerfServerPlugin,
     ))
     .add_systems(
         Startup,

@@ -30,7 +30,7 @@ pub use script::{
     CameraPose, Command, Frames, ParseError, Video, WaitFor, parse, parse_with_edits,
 };
 pub use video::AUDIO;
-pub use vitals::{RecentFrames, Spread, frames_spanning, recent_frames};
+pub use vitals::{FrameEnd, FrameStart, RecentFrames, Spread, frames_spanning, recent_frames};
 
 /// Frames in a row with no pipeline waiting before a screenshot is taken.
 const SETTLED_FRAMES: u32 = 3;

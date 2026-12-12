@@ -153,11 +153,23 @@ The copy is `wgpu-core` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
    without opening a pre-pass buffer. At submit, the "Transit" buffer is
    opened only when memory initialisation records a clear. Other backends
    are unchanged.
+3. `src/auto_times.rs` (new), `src/lib.rs`, `src/device/resource.rs`, and the
+   start of `begin_render_pass` in `src/command/render.rs` and of
+   `begin_compute_pass` in `src/command/compute.rs`: timestamps for every
+   pass, for kjk's perf server (`crates/game/src/perf_server.rs`). A query
+   set made under the label `kjk_auto_pass_times` is registered. While kjk
+   holds a frame's range of that set open, every render or compute pass that
+   asks for no timestamps of its own is given a pair from it, one at the
+   pass's start and one at its end, and is listed with its label. So the
+   server times every pass with no timing code in the passes. While no range
+   is open, a pass is left as it is, at the cost of one atomic load.
 
 The first change can be removed once upstream `wgpu-core` deduplicates
 repeated `AsAction::UseTlas` tracking within a command encoder. The second
 can be removed once upstream `wgpu-core` stops opening empty pre-pass and
-transit command buffers on Metal.
+transit command buffers on Metal. The third has no upstream equivalent. It
+must be carried again with every wgpu upgrade for as long as kjk keeps its
+perf server.
 
 ## gilrs 0.11.2 & gilrs-core 0.6.8
 
