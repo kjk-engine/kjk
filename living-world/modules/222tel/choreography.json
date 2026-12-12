@@ -1,0 +1,346 @@
+{
+    "schema_version":  1,
+    "game":  "tsl",
+    "module":  "222tel",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_sithsoldier",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Sith commando stands watch in the module\u0027s upper hall."
+                        },
+                        {
+                            "npc_id":  "c01_sithsoldier",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Sith commando stands watch near a desk in the module\u0027s hall."
+                        },
+                        {
+                            "npc_id":  "c02_sithsoldier",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Sith commando stands watch beside another commando in the module\u0027s hall."
+                        },
+                        {
+                            "npc_id":  "c03_sithsoldier",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Sith commando stands watch at the end of the module\u0027s hall."
+                        },
+                        {
+                            "npc_id":  "c04_sithsoldier",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Sith commando stands watch in the module\u0027s rear hall."
+                        },
+                        {
+                            "npc_id":  "c05_sithsoldier",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Sith commando stands watch near a corpse in the module\u0027s rear hall."
+                        },
+                        {
+                            "npc_id":  "c06_sithsoldier",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Sith commando stands watch in the module\u0027s rear hall."
+                        },
+                        {
+                            "npc_id":  "c07_sith_door",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.85,
+                            "rationale":  "A Sith commando posted at a module door keeps watch over the entrance."
+                        },
+                        {
+                            "npc_id":  "c08_sithsoldier",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Sith commando stands watch in the module\u0027s office area."
+                        },
+                        {
+                            "npc_id":  "c09_sithsoldier",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Sith commando stands watch beside a desk in the module\u0027s office area."
+                        },
+                        {
+                            "npc_id":  "c10_sithsoldier",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Sith commando stands watch in the module\u0027s office area."
+                        },
+                        {
+                            "npc_id":  "c11_fuel_sith",
+                            "preset":  "work_console",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  "p009_computerpanel",
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Dark Jedi Apprentice works at a floor-mounted computer panel beside his desk."
+                        },
+                        {
+                            "npc_id":  "c12_fuel_sith",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Sith commando stands watch in the module\u0027s office area."
+                        },
+                        {
+                            "npc_id":  "c13_fuel_sith",
+                            "preset":  "inspect_prop",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  "p015_corpse3",
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Sith commando stands over a corpse and examines it."
+                        },
+                        {
+                            "npc_id":  "c14_fuel_sith",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Sith commando stands watch in the module\u0027s office area."
+                        },
+                        {
+                            "npc_id":  "c15_fuel_sith",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Sith commando stands watch near a computer panel in the module\u0027s office area."
+                        },
+                        {
+                            "npc_id":  "c16_fuel_sith",
+                            "preset":  "work_console",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  "p009_computerpanel",
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Sith Assassin works at a floor-mounted computer panel right beside him."
+                        },
+                        {
+                            "npc_id":  "c17_navigator",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c21_officer"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Republic Navigator talks with a fellow officer on the cruiser bridge."
+                        },
+                        {
+                            "npc_id":  "c18_weaponsofficer",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c22_officer"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Republic Weapons Officer talks with a fellow officer on the cruiser bridge."
+                        },
+                        {
+                            "npc_id":  "c19_officer",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c20_officer",
+                                                "c23_officer"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Republic officer huddles with two fellow officers on the cruiser bridge."
+                        },
+                        {
+                            "npc_id":  "c20_officer",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c19_officer",
+                                                "c23_officer"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Republic officer huddles with two fellow officers on the cruiser bridge."
+                        },
+                        {
+                            "npc_id":  "c21_officer",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c17_navigator"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "A Republic officer talks with the Navigator on the cruiser bridge."
+                        },
+                        {
+                            "npc_id":  "c22_officer",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c18_weaponsofficer"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "A Republic officer talks with the Weapons Officer on the cruiser bridge."
+                        },
+                        {
+                            "npc_id":  "c23_officer",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c19_officer",
+                                                "c20_officer"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "A Republic officer huddles with two fellow officers on the cruiser bridge."
+                        }
+                    ]
+}
