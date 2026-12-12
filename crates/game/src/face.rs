@@ -51,14 +51,15 @@ pub(crate) struct Face {
 
 impl Face {
     /// The face of `head` with its body's `clips` and its standing and dead
-    /// clips (`idle`) bound; none when the head has no animated node. Any clip
-    /// that turns a node in `unsafe_nodes` (rigid head meshes whose rest frame
-    /// diverges from the body's supermodel) is skipped on the head while
-    /// preserving `Arc::ptr_eq` lookup for every safe clip. When a clip keys
-    /// a node of `rest_turns` only at the rest of the model the clip comes
-    /// from, the head holds that node at its own rest instead
-    /// (`asset_odyssey::anim::clip_holding_rigid_rest`). This keeps the
-    /// teeth of a head under `S_Male02` inside the mouth (https://github.com/kjk-engine/kjk/issues/1099).
+    /// clips (`idle`) bound; none when the head has no animated node. When a
+    /// clip keys a node of `rest_turns` only at the rest of the model the
+    /// clip comes from, the head holds that node at its own rest instead
+    /// (`viewer::held_at_rest`). This keeps the teeth of a head under
+    /// `S_Male02` inside the mouth (https://github.com/kjk-engine/kjk/issues/1099).
+    /// Then any clip that still turns a node in `unsafe_nodes` (rigid head
+    /// meshes whose rest frame diverges from the body's supermodel) is
+    /// skipped on the head. Every bound clip stays found by `Arc::ptr_eq`
+    /// on the body's clip.
     pub(crate) fn new<'a>(
         (head, nodes): (&Placed, &[Entity]),
         clips: impl IntoIterator<Item = &'a Arc<AnimationIr>>,
@@ -87,17 +88,14 @@ impl Face {
             unsafe_nodes.is_none_or(|nodes| asset_odyssey::anim::clip_avoids_nodes(clip, nodes))
         };
         let bind = |clip: &Arc<AnimationIr>| {
-            let held = rest_turns
-                .and_then(|turns| asset_odyssey::anim::clip_holding_rigid_rest(clip, turns));
-            match held {
-                Some(held) => crate::scene::animator(head, &Arc::new(held), nodes),
-                None => crate::scene::animator(head, clip, nodes),
-            }
+            let held = crate::viewer::held_at_rest(clip, rest_turns);
+            safe(&held)
+                .then(|| crate::scene::animator(head, &held, nodes))
+                .flatten()
         };
         let mut bound: Vec<(Arc<AnimationIr>, Animator)> = Vec::new();
         for clip in clips {
-            if safe(clip)
-                && !bound.iter().any(|(body, _)| Arc::ptr_eq(body, clip))
+            if !bound.iter().any(|(body, _)| Arc::ptr_eq(body, clip))
                 && let Some(animator) = bind(clip)
             {
                 bound.push((Arc::clone(clip), animator));
@@ -106,7 +104,7 @@ impl Face {
         Some(Face {
             rest,
             clips: bound,
-            idle: idle.map(|clip| clip.filter(|clip| safe(clip)).and_then(&bind)),
+            idle: idle.map(|clip| clip.and_then(&bind)),
             phase,
         })
     }

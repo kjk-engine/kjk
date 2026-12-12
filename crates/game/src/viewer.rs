@@ -4538,7 +4538,8 @@ impl CreatureLoad {
                     models.push(Placed {
                         attach: Some(hook),
                         hook: Some((body_index, hook_node)),
-                        clip: idle.clone(),
+                        clip: (idle.as_ref())
+                            .map(|clip| held_at_rest(clip, head_rest_turns.as_deref())),
                         envmap,
                         ..at(ir)
                     });
@@ -4838,6 +4839,29 @@ impl ModelCache<'_, '_> {
     }
 }
 
+/// The clip `name` that the function `clip` finds in the chain of
+/// `models[at]`, as that model plays it. A model hung on another model, such
+/// as a head on its body, holds its rigid nodes at its own rest where the
+/// clip keys them only at the rest of the model it hangs on or of one of
+/// that model's supermodels (`head_rest_turns_in_chain`).
+pub fn placed_clip(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    game: Game,
+    (models, at): (&[Placed], usize),
+    name: &str,
+) -> Result<Option<Arc<AnimationIr>>, String> {
+    let model = &models[at];
+    let Some(found) = clip(cache, resolver, game, &model.ir, name)? else {
+        return Ok(None);
+    };
+    let Some(body) = model.hook.and_then(|(body, _)| models.get(body)) else {
+        return Ok(Some(found));
+    };
+    let turns = head_rest_turns_in_chain(cache, resolver, game, &body.ir, &model.ir)?;
+    Ok(Some(held_at_rest(&found, turns.as_deref())))
+}
+
 /// A clip by name from a model or its supermodel chain (as reone
 /// finds it: the model's own first, then its supermodel's).
 /// The chain stops at `null`, an empty name, a missing model, or a model
@@ -4960,9 +4984,11 @@ fn unsafe_rigid_nodes_cached(
 }
 
 /// Adapts a clip borrowed from `parent` for `target`:
+/// - First, rigid nodes of `target` that the clip keys only at `parent`'s
+///   rest are held at `target`'s own rest (`held_at_rest`).
 /// - When `target` has no unsafe rigid-mesh nodes relative to `parent` (or the
-///   clip does not turn any of them), returns the shared `Arc<AnimationIr>`
-///   untouched with zero allocation.
+///   clip no longer turns any of them), returns that clip. It is the shared
+///   `Arc<AnimationIr>`, untouched, when no node was held.
 /// - For talking clips (`tlk*`), vetoes the borrowed clip so models like
 ///   `n_rakata` keep their upright speaking pose (#682).
 /// - For non-talking borrowed clips (`die`, `listen`, `hturnl`, `meditate`,
@@ -4975,24 +5001,30 @@ fn adapt_borrowed_clip(
     clip: Arc<AnimationIr>,
     talking: bool,
 ) -> Option<Arc<AnimationIr>> {
-    let clip = match unsafe_rigid_nodes_cached(game, target, parent) {
+    let clip = held_at_rest(
+        &clip,
+        rigid_rest_turns_cached(game, target, parent).as_deref(),
+    );
+    match unsafe_rigid_nodes_cached(game, target, parent) {
         Some(unsafe_nodes) if !asset_odyssey::anim::clip_avoids_nodes(&clip, &unsafe_nodes) => {
-            if talking {
-                return None;
-            }
-            Arc::new(asset_odyssey::anim::clip_without_node_orientations(
-                &clip,
-                &unsafe_nodes,
-            ))
+            (!talking).then(|| {
+                Arc::new(asset_odyssey::anim::clip_without_node_orientations(
+                    &clip,
+                    &unsafe_nodes,
+                ))
+            })
         }
-        _ => clip,
-    };
-    Some(match rigid_rest_turns_cached(game, target, parent) {
-        Some(turns) => {
-            asset_odyssey::anim::clip_holding_rigid_rest(&clip, &turns).map_or(clip, Arc::new)
-        }
-        None => clip,
-    })
+        _ => Some(clip),
+    }
+}
+
+/// `clip` as a model plays it when the rigid nodes in `turns` hold the
+/// model's own rest (`asset_odyssey::anim::clip_holding_rigid_rest`). It is
+/// `clip` itself when no node is held or there are no `turns`.
+pub(crate) fn held_at_rest(clip: &Arc<AnimationIr>, turns: Option<&RestTurns>) -> Arc<AnimationIr> {
+    turns
+        .and_then(|turns| asset_odyssey::anim::clip_holding_rigid_rest(clip, turns))
+        .map_or_else(|| Arc::clone(clip), Arc::new)
 }
 
 /// `asset_odyssey::anim::rigid_rest_turns` by pair.
@@ -5023,7 +5055,8 @@ fn head_rest_turns_in_chain(
     head: &ModelIr,
 ) -> Result<Option<Arc<RestTurns>>, String> {
     let mut combined: Option<RestTurns> = None;
-    let mut add = |turns: Option<Arc<RestTurns>>| {
+    let mut add = |parent: &ModelIr| {
+        let turns = rigid_rest_turns_cached(game, head, parent);
         for (node, rests) in turns.iter().flat_map(|turns| turns.iter()) {
             (combined.get_or_insert_with(HashMap::new))
                 .entry(node.clone())
@@ -5031,17 +5064,29 @@ fn head_rest_turns_in_chain(
                 .extend(rests);
         }
     };
-    add(rigid_rest_turns_cached(game, head, body));
+    add(body);
+    for_each_supermodel(cache, resolver, body, add)?;
+    Ok(combined.map(Arc::new))
+}
+
+/// Calls `visit` on each supermodel down `body`'s chain, nearest first,
+/// stopping at the first one that is missing or already seen.
+fn for_each_supermodel(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    body: &ModelIr,
+    mut visit: impl FnMut(&ModelIr),
+) -> Result<(), String> {
     let mut seen = vec![body.name.to_ascii_lowercase()];
     let mut next = next_supermodel(body, &mut seen);
     while let Some(super_name) = next {
         let Some(parent) = cached(cache, resolver, &super_name)? else {
             break;
         };
-        add(rigid_rest_turns_cached(game, head, &parent));
+        visit(&parent);
         next = next_supermodel(&parent, &mut seen);
     }
-    Ok(combined.map(Arc::new))
+    Ok(())
 }
 
 /// Union of `unsafe_rigid_nodes_cached` for `head` against every supermodel in
@@ -5055,19 +5100,13 @@ fn head_unsafe_nodes_in_chain(
     head: &ModelIr,
 ) -> Result<Option<Arc<std::collections::HashSet<String>>>, String> {
     let mut combined: Option<std::collections::HashSet<String>> = None;
-    let mut seen = vec![body.name.to_ascii_lowercase()];
-    let mut next = next_supermodel(body, &mut seen);
-    while let Some(super_name) = next {
-        let Some(parent) = cached(cache, resolver, &super_name)? else {
-            break;
-        };
-        if let Some(nodes) = unsafe_rigid_nodes_cached(game, head, &parent) {
+    for_each_supermodel(cache, resolver, body, |parent| {
+        if let Some(nodes) = unsafe_rigid_nodes_cached(game, head, parent) {
             combined
                 .get_or_insert_with(std::collections::HashSet::new)
                 .extend(nodes.iter().cloned());
         }
-        next = next_supermodel(&parent, &mut seen);
-    }
+    })?;
     Ok(combined.map(Arc::new))
 }
 
