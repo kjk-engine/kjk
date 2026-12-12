@@ -341,6 +341,8 @@ const WATER_BUMP: f32 = 1.0;
 const LIGHT_DYNAMIC_TYPE_ALL: u32 = 1u;
 // `GpuLight::kind.z` of a fight's light (`material::LIGHT_COMBAT`).
 const LIGHT_COMBAT: u32 = 1u;
+// `GpuLight::kind.w` of an animated room or placeable lamp (`material::LIGHT_SOURCE_ROOM_ANIMATED`).
+const LIGHT_SOURCE_ROOM_ANIMATED: u32 = 1u;
 // How much of a fight's light a surface turned away from it still takes.
 // That is light thrown about a corridor.
 // The share of a fight's light's radius within which it is at least half
@@ -2232,7 +2234,11 @@ fn contact_shade(position: vec3<f32>, normal: vec3<f32>, near: Near) -> f32 {
 // What `light` weighs in `room_shadow` at `position` of `room` facing
 // `normal`, or zero when it does not light the point.
 fn room_light_weight(light: GpuLight, position: vec3<f32>, normal: vec3<f32>, room: u32) -> vec3<f32> {
-    if light.kind.x != 0u || light.kind.z == LIGHT_COMBAT || !reaches_room(light, room) {
+    if light.kind.x != 0u
+        || light.kind.z == LIGHT_COMBAT
+        || light.kind.w == LIGHT_SOURCE_ROOM_ANIMATED
+        || !reaches_room(light, room)
+    {
         return vec3<f32>(0.0);
     }
     let radius = light.position_radius.w;

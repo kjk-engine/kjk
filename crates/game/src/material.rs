@@ -504,10 +504,11 @@ pub const LIGHT_COMBAT: u32 = 1;
 /// `GpuLight::kind.y` of a light that reaches everything, static meshes too
 /// (`odyssey.wesl`).
 pub const LIGHT_DYNAMIC_ALL: u32 = 1;
-/// `GpuLight::kind.w` of an animated room or placeable lamp (`own_fx`): it
-/// lights baked room surfaces via `LIGHT_COMBAT`, while keeping its own
-/// `dynamic_type` and sorting with ordinary lamps in `pick_lights` so it
-/// never crowds out real fight lights or suns.
+/// `GpuLight::kind.w` of an animated room or placeable lamp (`own_fx`): when
+/// its model's `dynamic_type == LIGHT_DYNAMIC_ALL`, it also takes
+/// `LIGHT_COMBAT` so it illuminates baked room surfaces (e.g. `153har`
+/// flickering corridor lights), while sorting with ordinary lamps in
+/// `pick_lights` so it never crowds out real fight lights or suns.
 pub const LIGHT_SOURCE_ROOM_ANIMATED: u32 = 1;
 
 /// The `GpuLight::kind` of a fight's light. It reaches everything, the
@@ -523,13 +524,22 @@ pub fn lamp_kind(ambient_only: bool, dynamic_type: u32) -> UVec4 {
 }
 
 /// The `GpuLight::kind` of an animated room or placeable lamp: preserves its
-/// model's `dynamic_type` and ranks as an ordinary lamp in `pick_lights`,
-/// while lighting baked room surfaces via `LIGHT_COMBAT`.
+/// model's `dynamic_type` and ranks as an ordinary lamp in `pick_lights`.
+/// Only lamps that light everything (`dynamic_type == LIGHT_DYNAMIC_ALL`)
+/// take `LIGHT_COMBAT` to illuminate baked room surfaces; people-only lamps
+/// (`dynamic_type == 2`, e.g. Taris cantinas `m02ae_09a` / `m03ae_09a`) stay
+/// non-combat so they animate on characters without strobing baked rooms or
+/// RT GI.
 pub fn animated_lamp_kind(ambient_only: bool, dynamic_type: u32) -> UVec4 {
+    let combat = if dynamic_type == LIGHT_DYNAMIC_ALL {
+        LIGHT_COMBAT
+    } else {
+        0
+    };
     UVec4::new(
         u32::from(ambient_only),
         dynamic_type,
-        LIGHT_COMBAT,
+        combat,
         LIGHT_SOURCE_ROOM_ANIMATED,
     )
 }
@@ -3614,6 +3624,20 @@ fn tiled_and_split_probes() -> sim::probe::Checks {
         && (lit_key.has_pbr_rm == lit_key.enhanced)
         && lit_key.shadowed;
 
+    // 5. animated_lamp_kind only promotes dynamic_type == LIGHT_DYNAMIC_ALL to LIGHT_COMBAT.
+    let anim_all = animated_lamp_kind(false, LIGHT_DYNAMIC_ALL);
+    let anim_people = animated_lamp_kind(false, 2);
+    let anim_static = animated_lamp_kind(true, 0);
+    let anim_kind_ok = anim_all
+        == UVec4::new(
+            0,
+            LIGHT_DYNAMIC_ALL,
+            LIGHT_COMBAT,
+            LIGHT_SOURCE_ROOM_ANIMATED,
+        )
+        && anim_people == UVec4::new(0, 2, 0, LIGHT_SOURCE_ROOM_ANIMATED)
+        && anim_static == UVec4::new(1, 0, 0, LIGHT_SOURCE_ROOM_ANIMATED);
+
     vec![
         (
             "light list category masks",
@@ -3641,6 +3665,13 @@ fn tiled_and_split_probes() -> sim::probe::Checks {
         (
             "odyssey key split shader flags",
             sim::probe::check(keys_ok, format!("keys_ok={keys_ok}")),
+        ),
+        (
+            "animated lamp kind dynamic_type gating",
+            sim::probe::check(
+                anim_kind_ok,
+                format!("all={anim_all:?} people={anim_people:?} static={anim_static:?}"),
+            ),
         ),
     ]
 }
