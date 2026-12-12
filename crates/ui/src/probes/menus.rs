@@ -391,6 +391,8 @@ fn saveload() -> Gui {
             linked("BTN_DELETE", 10, 410, -1, -1),
             linked("BTN_SAVELOAD", 11, 410, -1, -1),
             linked("BTN_BACK", 12, 410, -1, -1),
+            // KOTOR 2's Switch Characters.
+            linked("BTN_FILTER", 13, 410, -1, -1),
         ],
     )
 }
@@ -653,18 +655,49 @@ fn hidden_on(stack: &Stack, vm: &ViewModel, tag: &str) -> bool {
     stack.state_of(tag, vm).is_some_and(|state| state.hidden)
 }
 
-/// The save screens' characters, bookmarks and select mode
-/// (`screens::save_groups`):
+/// The rows `LB_GAMES` shows, each with whether it shows a bookmark.
+fn marked_games(stack: &Stack, vm: &ViewModel) -> Vec<(String, bool)> {
+    stack
+        .state_of("LB_GAMES", vm)
+        .and_then(|state| state.list)
+        .map_or(Vec::new(), |list| {
+            list.rows
+                .iter()
+                .map(|row| {
+                    let words = String::from_utf8_lossy(&row.text).into_owned();
+                    (words, row.mark.is_some())
+                })
+                .collect()
+        })
+}
+
+/// A right click at layout point `at` (the 640 × 480 layouts here are
+/// centred in the 800 × 600 window).
+fn right_click(at: [f32; 2]) -> UiInput {
+    UiInput {
+        pointer: Some([at[0] + 80.0, at[1] + 60.0]),
+        moved: true,
+        raw: vec!["MouseRight".into()],
+        ..keys(&[])
+    }
+}
+
+/// The save screens' characters, bookmarks, renames and select mode with
+/// the mouse and the keys (`screens::save_groups`):
 /// - on the main menu the list shows the saves of the latest save's
 ///   character, and in play the saves of the character played, also when it
 ///   has none yet;
 /// - Switch Characters goes through the characters in the order of their
 ///   latest saves, two characters with the same name apart, and the saves
 ///   that recorded no character are "Old Save Game";
-/// - Bookmark marks the save pointed at, or takes its bookmark away;
+/// - a bookmarked save's row shows a bookmark, and Bookmark or a right
+///   click on a row marks the save, or takes its bookmark away;
+/// - Rename opens the save name box with the save's name, and its OK gives
+///   the save the name typed;
 /// - Select All picks the saves that are not bookmarked, a click picks a
 ///   bookmarked one by hand or lets a save go, and Delete asks once before
-///   it deletes every save picked;
+///   it deletes every save picked; in select mode Select All stands where
+///   Rename stood;
 /// - Back leaves select mode before it closes the screen;
 /// - the Host screen has no select mode, because its Delete is the seats;
 /// - the added buttons stand in a row over the list, which starts lower.
@@ -672,28 +705,52 @@ pub(super) fn save_groups() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert("saveload", saveload());
     assets.layouts.insert("confirm", confirm_box());
+    assets.layouts.insert("savename", savename());
     let vm = grouped_vm();
     let shown = |stack: &Stack, vm: &ViewModel| (games(stack, vm), words(stack, vm, "LBL_PCNAME"));
     let mut load = opened("load", &mut assets, &vm);
+    let marks = marked_games(&load, &vm);
     let mut characters = vec![shown(&load, &vm)];
     for _ in 0..3 {
         press(&mut load, &mut assets, &vm, "BTN_FILTER");
         characters.push(shown(&load, &vm));
     }
-    // Bookmarks: the first row, then the bookmarked second row.
+    // Bookmarks: the first row by the button, the bookmarked second row by
+    // the button and by a right click.
     let unmarked_words = words(&load, &vm, "BTN_BOOKMARK");
     let marked = press(&mut load, &mut assets, &vm, "BTN_BOOKMARK");
     load.click_row("LB_GAMES", 1);
     load.step(&mut assets, &vm, &keys(&[]));
     let marked_words = words(&load, &vm, "BTN_BOOKMARK");
     let unmarked = press(&mut load, &mut assets, &vm, "BTN_BOOKMARK");
+    let top = load.extent_of("LB_GAMES").map_or(0, |list| list.top) as f32;
+    let right: Vec<Intent> = load
+        .step(&mut assets, &vm, &right_click([100.0, top + 45.0]))
+        .intents
+        .into_iter()
+        .filter(|intent| matches!(intent, Intent::BookmarkSave(..)))
+        .collect();
+    // Rename: the box opens with the save's name, and OK renames it.
+    press(&mut load, &mut assets, &vm, "BTN_RENAME");
+    let renaming = named(&mut load);
+    load.step(&mut assets, &vm, &keys(&[Key::Backspace; 40]));
+    load.step(&mut assets, &vm, &typed("Swoop race"));
+    let renamed: Vec<Intent> = press(&mut load, &mut assets, &vm, "BTN_OK")
+        .into_iter()
+        .filter(|intent| matches!(intent, Intent::RenameSave(..)))
+        .collect();
+    let after_rename = load.top().map(|screen| screen.0);
     // Select mode: Select All, a bookmarked save picked by hand and let go,
     // Delete asked, OK.
-    let before = hidden_on(&load, &vm, "BTN_SELECTALL");
+    let before = (
+        hidden_on(&load, &vm, "BTN_SELECTALL"),
+        hidden_on(&load, &vm, "BTN_RENAME"),
+    );
     press(&mut load, &mut assets, &vm, "BTN_SELECT");
     let selecting = (
         words(&load, &vm, "BTN_SELECT"),
         hidden_on(&load, &vm, "BTN_SELECTALL"),
+        hidden_on(&load, &vm, "BTN_RENAME"),
         words(&load, &vm, "BTN_DELETE"),
         load.state_of("BTN_DELETE", &vm)
             .is_some_and(|state| state.disabled),
@@ -756,27 +813,29 @@ pub(super) fn save_groups() -> Vec<Check> {
         hidden_on(&host, &vm, "BTN_SELECT"),
         hidden_on(&host, &vm, "BTN_SELECTALL"),
         hidden_on(&host, &vm, "BTN_BOOKMARK"),
+        hidden_on(&host, &vm, "BTN_RENAME"),
     ];
     let solo = opened("solo", &mut assets, &vm);
-    let row = ["BTN_FILTER", "BTN_BOOKMARK", "BTN_SELECT", "BTN_SELECTALL"]
-        .map(|tag| solo.extent_of(tag));
+    let row = ["BTN_BOOKMARK", "BTN_SELECT", "BTN_RENAME"].map(|tag| solo.extent_of(tag));
+    let shared = solo.extent_of("BTN_SELECTALL") == row[2];
     let list = solo.extent_of("LB_GAMES");
-    let in_a_row = list.is_some_and(|list| {
-        list.top > 83
-            && row.iter().all(|button| {
-                button.is_some_and(|button| {
-                    button.top == 83
-                        && button.top + button.height < list.top
-                        && button.left >= list.left
-                        && button.left + button.width <= list.left + list.width
+    let in_a_row = shared
+        && list.is_some_and(|list| {
+            list.top > 83
+                && row.iter().all(|button| {
+                    button.is_some_and(|button| {
+                        button.top == 83
+                            && button.top + button.height < list.top
+                            && button.left >= list.left
+                            && button.left + button.width <= list.left + list.width
+                    })
                 })
-            })
-            && row.windows(2).all(|pair| {
-                pair[0]
-                    .zip(pair[1])
-                    .is_some_and(|(a, b)| a.left + a.width < b.left)
-            })
-    });
+                && row.windows(2).all(|pair| {
+                    pair[0]
+                        .zip(pair[1])
+                        .is_some_and(|(a, b)| a.left + a.width < b.left)
+                })
+        });
     let rows = |rows: &[&str]| rows.iter().map(|row| row.to_string()).collect::<Vec<_>>();
     let revan = |saves: &[&str]| (rows(saves), "Revan".to_string());
     vec![check("save_groups", {
@@ -784,28 +843,44 @@ pub(super) fn save_groups() -> Vec<Check> {
             &format!("one character at a time, switched round: {characters:?}"),
             characters
                 == vec![
-                    revan(&["Upper City", "* Lower City", "Hideout"]),
+                    revan(&["Upper City", "Lower City", "Hideout"]),
                     revan(&["Endar Spire"]),
                     (rows(&["Old one"]), "Old Save Game".to_string()),
-                    revan(&["Upper City", "* Lower City", "Hideout"]),
+                    revan(&["Upper City", "Lower City", "Hideout"]),
                 ],
         )
         .and_then(|()| {
             expect(
-                &format!(
-                    "bookmarked, then the bookmark taken away: {unmarked_words:?} {marked:?} \
-                     {marked_words:?} {unmarked:?}"
-                ),
-                unmarked_words == "Bookmark"
-                    && marked == vec![Intent::BookmarkSave("a2".into(), true)]
-                    && marked_words == "Remove Bookmark"
-                    && unmarked == vec![Intent::BookmarkSave("a1".into(), false)],
+                &format!("the bookmarked save's row alone shows a bookmark: {marks:?}"),
+                marks.iter().map(|(_, mark)| *mark).collect::<Vec<_>>() == [false, true, false],
             )
         })
         .and_then(|()| {
             expect(
-                &format!("select mode on: {before} {selecting:?}"),
-                before && selecting == ("Cancel".into(), false, "Delete (0)".into(), true),
+                &format!(
+                    "bookmarked, then the bookmark taken away by the button and by a right \
+                     click: {unmarked_words:?} {marked:?} {marked_words:?} {unmarked:?} {right:?}"
+                ),
+                unmarked_words == "Bookmark"
+                    && marked == vec![Intent::BookmarkSave("a2".into(), true)]
+                    && marked_words == "Remove Bookmark"
+                    && unmarked == vec![Intent::BookmarkSave("a1".into(), false)]
+                    && right == vec![Intent::BookmarkSave("a1".into(), false)],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("renamed in the save name box: {renaming:?} {renamed:?} {after_rename:?}"),
+                renaming == ("save_rename", "Lower City".to_string())
+                    && renamed == vec![Intent::RenameSave("a1".into(), "Swoop race".into())]
+                    && after_rename == Some("load"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("select mode on: {before:?} {selecting:?}"),
+                before == (true, false)
+                    && selecting == ("Cancel".into(), false, true, "Delete (0)".into(), true),
             )
         })
         .and_then(|()| {
@@ -852,7 +927,7 @@ pub(super) fn save_groups() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("hosting, no select mode: {hosting:?}"),
-                hosting == [true, true, false],
+                hosting == [true, true, false, false],
             )
         })
         .and_then(|()| {
@@ -861,7 +936,193 @@ pub(super) fn save_groups() -> Vec<Check> {
                 in_a_row,
             )
         })
-        .map(|()| "characters, bookmarks, select mode, delete".into())
+        .map(|()| "characters, bookmarks, rename, select mode, delete".into())
+    })]
+}
+
+/// The save screens with a pad (`screens::save_groups`):
+/// - the row of buttons is left out, and the list keeps its whole height;
+/// - the row the pad's cursor is on shows as focused while the list has
+///   the focus;
+/// - X bookmarks the save pointed at and never loads it;
+/// - Y turns select mode on, A then picks the save the cursor is on, the
+///   next Y picks every save that is not bookmarked, and B leaves select
+///   mode without closing the screen;
+/// - the pad's hints name X, Y and the View button by what they do, and
+///   with the focus on a button under the list no two hints say the same;
+/// - the View button opens the rename box with the pad's keyboard under
+///   it: A types the focused key, X takes away a letter, Y types a space,
+///   and Menu renames the save;
+/// - the layout is shaped again when the mouse takes over from the pad.
+pub(super) fn save_groups_pad() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    assets.layouts.insert("confirm", confirm_box());
+    assets.layouts.insert("savename", savename());
+    let pad = ViewModel {
+        pad_playing: true,
+        ..grouped_vm()
+    };
+    let mut load = opened("load", &mut assets, &pad);
+    let no_row = load.extent_of("BTN_BOOKMARK").is_none()
+        && load
+            .extent_of("LB_GAMES")
+            .is_some_and(|list| list.top == 83);
+    // The list has the focus as the screen opens: the pad moves its cursor
+    // down a row and back.
+    load.step(&mut assets, &pad, &keys(&[Key::Down]));
+    load.step(&mut assets, &pad, &keys(&[Key::Up]));
+    let cursor = load.cursor_shown("LB_GAMES");
+    let only = |intents: Vec<Intent>| -> Vec<Intent> {
+        intents
+            .into_iter()
+            .filter(|intent| !matches!(intent, Intent::Sound(_)))
+            .collect()
+    };
+    let x = only(load.step(&mut assets, &pad, &keys(&[Key::Primary])).intents);
+    let hint_words = |stack: &Stack, assets: &mut Fake| {
+        stack
+            .hints(assets, &pad)
+            .into_iter()
+            .map(|hint| {
+                (
+                    hint.buttons.join("+"),
+                    String::from_utf8_lossy(&hint.words).into_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let hints = hint_words(&load, &mut assets);
+    // The focus moved down to a button under the list: no two hints say
+    // the same, so A's Select and Y's Select Saves stand apart.
+    let mut below = opened("load", &mut assets, &pad);
+    for _ in 0..6 {
+        if below.focused().is_some_and(|tag| tag.starts_with("BTN_")) {
+            break;
+        }
+        below.step(&mut assets, &pad, &keys(&[Key::Down]));
+    }
+    let on_button = below.focused().map(str::to_string);
+    let button_hints = hint_words(&below, &mut assets);
+    let distinct = {
+        let mut said: Vec<&str> = button_hints
+            .iter()
+            .map(|(_, words)| words.as_str())
+            .collect();
+        let all = said.len();
+        said.sort_unstable();
+        said.dedup();
+        said.len() == all
+    };
+    load.step(&mut assets, &pad, &keys(&[Key::Second]));
+    load.step(&mut assets, &pad, &keys(&[Key::Activate]));
+    let picked_one = words(&load, &pad, "BTN_DELETE");
+    let select_hints = hint_words(&load, &mut assets);
+    load.step(&mut assets, &pad, &keys(&[Key::Second]));
+    let picked_all = words(&load, &pad, "BTN_DELETE");
+    load.step(&mut assets, &pad, &keys(&[Key::Back]));
+    let left = (
+        load.top().map(|screen| screen.0),
+        words(&load, &pad, "BTN_DELETE"),
+    );
+    // The View button: the rename box with the keyboard.
+    load.step(&mut assets, &pad, &keys(&[Key::Third]));
+    let opened_keys = (
+        load.top().map(|screen| screen.0),
+        load.extent_of("BTN_KEY10").is_some(),
+    );
+    load.step(&mut assets, &pad, &keys(&[Key::Activate]));
+    let keyboard = (opened_keys, load.focused().map(str::to_string));
+    let typed_q = named(&mut load).1;
+    load.step(&mut assets, &pad, &keys(&[Key::Primary]));
+    load.step(&mut assets, &pad, &keys(&[Key::Second]));
+    let spaced = named(&mut load).1;
+    let renamed: Vec<Intent> = load
+        .step(&mut assets, &pad, &keys(&[Key::Accept]))
+        .intents
+        .into_iter()
+        .filter(|intent| matches!(intent, Intent::RenameSave(..)))
+        .collect();
+    // The mouse takes over: the row of buttons comes back.
+    let mouse = grouped_vm();
+    let mut back = opened("load", &mut assets, &pad);
+    back.step(&mut assets, &mouse, &keys(&[]));
+    back.step(&mut assets, &mouse, &keys(&[]));
+    let row_back = back.extent_of("BTN_BOOKMARK").is_some();
+    let pair = |buttons: &str, words: &str| (buttons.to_string(), words.to_string());
+    vec![check("save_groups_pad", {
+        expect(
+            &format!("no row of buttons, the list whole: {no_row}"),
+            no_row,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the cursor's row shown: {cursor:?}"),
+                cursor == Some(0),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("X bookmarks, and loads nothing: {x:?}"),
+                x == vec![Intent::BookmarkSave("a2".into(), true)],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the hints: {hints:?}"),
+                [
+                    pair("West", "Bookmark"),
+                    pair("North", "Select Saves"),
+                    pair("Select", "Rename"),
+                ]
+                .iter()
+                .all(|hint| hints.contains(hint)),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "on a button ({on_button:?}), no two hints say the same: {button_hints:?}"
+                ),
+                on_button
+                    .as_deref()
+                    .is_some_and(|tag| tag.starts_with("BTN_"))
+                    && distinct
+                    && button_hints.contains(&pair("North", "Select Saves")),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "Y, then A picks, Y picks the rest, B leaves: {picked_one:?} \
+                     {select_hints:?} {picked_all:?} {left:?}"
+                ),
+                picked_one == "Delete (1)"
+                    && select_hints.contains(&pair("North", "Select All"))
+                    && select_hints.contains(&pair("East", "Cancel"))
+                    && picked_all == "Delete (2)"
+                    && left == (Some("load"), "Delete".into()),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "the View button opens the keyboard, which types: {keyboard:?} \
+                     {typed_q:?} {spaced:?} {renamed:?}"
+                ),
+                keyboard == ((Some("save_rename"), true), Some("BTN_KEY10".into()))
+                    && typed_q == "Upper Cityq"
+                    && spaced == "Upper City "
+                    && renamed == vec![Intent::RenameSave("a2".into(), "Upper City".into())],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the mouse brings the row back: {row_back}"),
+                row_back,
+            )
+        })
+        .map(|()| "no row, X, Y, A, B, View, the keyboard".into())
     })]
 }
 
@@ -909,8 +1170,9 @@ pub(super) fn save_cheats() -> Vec<Check> {
     )]
 }
 
-/// A save is chosen as the cursor comes to it, so a pad's A on it loads,
-/// as X (a double click) does.
+/// A save is chosen as the cursor comes to it, so a pad's A on it loads.
+/// The pad's X bookmarks the save, and never loads it
+/// (`screens::save_groups`).
 pub(super) fn pad_saves() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert("saveload", saveload());
@@ -922,12 +1184,20 @@ pub(super) fn pad_saves() -> Vec<Check> {
     let mut by_x = opened("load", &mut assets, &vm);
     by_x.press("LB_GAMES");
     by_x.step(&mut assets, &vm, &keys(&[]));
-    let x = by_x.step(&mut assets, &vm, &keys(&[Key::Primary])).intents;
+    let x: Vec<Intent> = (by_x.step(&mut assets, &vm, &keys(&[Key::Primary])).intents)
+        .into_iter()
+        .filter(|intent| !matches!(intent, Intent::Sound(_)))
+        .collect();
+    let loaded = vec![Intent::Session(SessionIntent::Solo {
+        save: Some("quick".into()),
+        character: None,
+        campaign: None,
+    })];
     vec![check(
         "pad_saves",
         expect(
-            &format!("A loads as X does: {a:?} / {x:?}"),
-            !a.is_empty() && a == x,
+            &format!("A loads, X bookmarks: {a:?} / {x:?}"),
+            a == loaded && x == vec![Intent::BookmarkSave("quick".into(), true)],
         )
         .map(|()| format!("{a:?}")),
     )]

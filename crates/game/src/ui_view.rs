@@ -1081,6 +1081,7 @@ pub(crate) fn console_input(
             ["nav", "activate"] => keys.push(Key::Activate),
             ["nav", "primary"] => keys.push(Key::Primary),
             ["nav", "second"] => keys.push(Key::Second),
+            ["nav", "third"] => keys.push(Key::Third),
             ["raw", key] => input.raw.push(key.to_string()),
             ["back"] => keys.push(Key::Back),
             ["type", rest @ ..] => text.push_str(&rest.join(" ")),

@@ -61,6 +61,11 @@ pub const MADE: &[Made] = &[
         probe: None,
     },
     Made {
+        prefix: BOOKMARK,
+        make: |name, _| bookmark_icon(name),
+        probe: None,
+    },
+    Made {
         prefix: crate::components::datapad::PREFIX,
         make: crate::components::datapad::made,
         probe: Some(("datapad_textures", crate::components::datapad::probe)),
@@ -255,6 +260,50 @@ pub fn ring_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
         (length(p[0] - half, p[1] - half) - middle).abs() - width
     });
     Some((DISC_SIDE, DISC_SIDE, canvas.bytes()))
+}
+
+/// A bookmark: a white ribbon with a notch cut in its foot, on a clear
+/// square (`BOOKMARK_SIDE` pixels), drawn large so that it stays smooth. A
+/// save list draws it in the colour of its row's words (`paint::Row::mark`).
+pub const BOOKMARK: &str = "kjkbookmark";
+const BOOKMARK_SIDE: u32 = 128;
+
+/// The bookmark's texture (`BOOKMARK`), if `name` names it.
+pub fn bookmark_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    (name == BOOKMARK).then_some(())?;
+    let corners = [
+        [34.0, 10.0],
+        [94.0, 10.0],
+        [94.0, 118.0],
+        [64.0, 90.0],
+        [34.0, 118.0],
+    ];
+    let mut canvas = Canvas::new(BOOKMARK_SIDE, BOOKMARK_SIDE);
+    canvas.fill([1.0; 4], move |p| polygon(&corners, p));
+    Some((BOOKMARK_SIDE, BOOKMARK_SIDE, canvas.bytes()))
+}
+
+/// How far `p` is from the edge of the polygon `corners`: less than 0
+/// inside it, more than 0 outside.
+fn polygon(corners: &[[f32; 2]], p: [f32; 2]) -> f32 {
+    let mut nearest = f32::MAX;
+    let mut inside = false;
+    for (at, a) in corners.iter().enumerate() {
+        let b = corners[(at + corners.len() - 1) % corners.len()];
+        let edge = [b[0] - a[0], b[1] - a[1]];
+        let from = [p[0] - a[0], p[1] - a[1]];
+        let along = ((from[0] * edge[0] + from[1] * edge[1])
+            / (edge[0] * edge[0] + edge[1] * edge[1]))
+            .clamp(0.0, 1.0);
+        nearest = nearest.min(length(from[0] - edge[0] * along, from[1] - edge[1] * along));
+        // A ray to the right of `p` crosses the edge.
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+        {
+            inside = !inside;
+        }
+    }
+    if inside { -nearest } else { nearest }
 }
 
 /// A keyboard key's empty cap, its key's name written over it by the

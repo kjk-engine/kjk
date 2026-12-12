@@ -475,8 +475,8 @@ fn act(
                 if let Err(why) = marked {
                     warn!(target: "saves", "not bookmarked: {why}");
                 }
-                // The list shows the mark at once, and the disk is read
-                // again behind it.
+                // The list shows the mark at once, in place, so that it
+                // keeps its place and its cursor.
                 for (_, save) in &mut ui.all_saves {
                     if save.id == id {
                         save.bookmarked = on;
@@ -487,13 +487,28 @@ fn act(
                         save.bookmarked = on;
                     }
                 }
-                schedule_refresh(
-                    &mut commands,
-                    ui,
-                    pending.as_deref_mut(),
-                    headless.as_deref(),
-                    scripted.as_deref(),
-                );
+            }
+            Intent::RenameSave(id, name) => {
+                let renamed = folder()
+                    .ok_or_else(|| "no folder for saves here".to_string())
+                    .and_then(|root| saves::rename(&root, &id, &name));
+                match renamed {
+                    // The list shows the new name at once, in place, so that
+                    // it keeps its place and its cursor.
+                    Ok(()) => {
+                        for (_, save) in &mut ui.all_saves {
+                            if save.id == id {
+                                save.name = name.clone();
+                            }
+                        }
+                        for save in &mut ui.vm.saves {
+                            if save.id == id {
+                                save.name = name.clone();
+                            }
+                        }
+                    }
+                    Err(why) => warn!(target: "saves", "not renamed: {why}"),
+                }
             }
             // The party fell (I30 P13): the host loads its latest save in
             // place, for everyone (its own: never a copy of another's

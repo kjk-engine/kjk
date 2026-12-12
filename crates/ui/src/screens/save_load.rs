@@ -15,18 +15,18 @@ use fmt_odyssey::gui::{Control, Gui};
 
 use crate::draw::Textures;
 use crate::edit::EditBox;
+use crate::input::Key;
 use crate::intent::{Intent, SessionIntent};
+use crate::keyboard::Pressed;
 use crate::paint::ControlState;
 use crate::screen::{Screen, ScreenId};
 use crate::screens::message::Message;
-use crate::screens::save_groups::{self, Browse};
+use crate::screens::save_groups::{self, Browse, NameBox};
 use crate::screens::tab::{enabled, hidden, image, text};
 use crate::skin::Source;
 use crate::strings;
 use crate::vm::{SaveView, ViewModel};
 
-/// The longest name typed.
-const NAME_LONGEST: usize = 32;
 /// "Are you sure you want to overwrite the save game?"
 const OVERWRITE: u32 = 1591;
 
@@ -167,7 +167,7 @@ impl Screen for SaveLoad {
             "BTN_BACK" => text(strings::BACK),
             tag => self
                 .browse
-                .state(tag, vm, save)
+                .state(tag, vm, save, false)
                 .unwrap_or_else(ControlState::default),
         }
     }
@@ -185,11 +185,46 @@ impl Screen for SaveLoad {
             "BTN_BACK" => out.push(Intent::Close),
             tag => {
                 let save = self.save(vm);
-                if let Some(row) = save_groups::press(&mut self.browse, tag, save, vm, out) {
+                if let Some(row) = self.browse.press(tag, save, vm, out) {
                     self.pointed = row;
                 }
             }
         }
+    }
+
+    /// The pad's X, Y, View and B (`Browse::key`), and its bumpers, which
+    /// switch characters (`Browse::switch_key`).
+    fn key(&mut self, key: Key, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
+        if self.browse.switch_key(key, vm, out) {
+            self.pointed = 0;
+            return true;
+        }
+        let save = self.save(vm);
+        self.browse.key(key, save, vm, false, out)
+    }
+
+    fn pad_hints(&self, vm: &ViewModel) -> Option<Vec<(&'static [&'static str], Vec<u8>)>> {
+        Some(self.browse.pad_hints(self.save(vm), vm, false))
+    }
+
+    /// A right click on a save's row bookmarks it.
+    fn alt_row(&mut self, _: &str, index: usize, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
+        let index = if self.saving {
+            index.checked_sub(1)
+        } else {
+            Some(index)
+        };
+        let save = index.and_then(|index| self.browse.shown(vm).get(index).copied());
+        self.browse.alt_row(save, out)
+    }
+
+    fn shows_cursor(&self, list: &str) -> bool {
+        list == LIST
+    }
+
+    /// In select mode, the pad's hint for B reads Cancel.
+    fn cancels(&self) -> bool {
+        self.browse.selecting
     }
 
     /// A row clicked is selected; Save (Load), or a double click
@@ -229,8 +264,16 @@ impl Screen for SaveLoad {
         }
     }
 
+    fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
+        self.browse.window(vm);
+    }
+
+    fn reshapes(&mut self) -> bool {
+        self.browse.reshapes()
+    }
+
     fn shape(&self, gui: &mut Gui) {
-        save_groups::shape(gui);
+        self.browse.shape(gui);
     }
 
     fn first_focus(&self) -> Option<&str> {
@@ -308,7 +351,7 @@ impl Screen for Overwrite {
 /// over them.
 pub struct SaveName {
     slot: Option<String>,
-    name: EditBox,
+    named: NameBox,
 }
 
 impl SaveName {
@@ -316,8 +359,15 @@ impl SaveName {
         let (slot, name) = parted(asked);
         SaveName {
             slot,
-            name: EditBox::with(name, NAME_LONGEST),
+            named: NameBox::with(name),
         }
+    }
+
+    fn save(&self, out: &mut Vec<Intent>) {
+        out.push(Intent::Save {
+            slot: self.slot.clone(),
+            name: self.named.name.as_str(),
+        });
     }
 }
 
@@ -331,6 +381,9 @@ impl Screen for SaveName {
     }
 
     fn state(&self, control: &Control, _: &ViewModel) -> ControlState {
+        if let Some(state) = self.named.state(&control.tag) {
+            return state;
+        }
         match control.tag.as_str() {
             "BTN_OK" => text(strings::OK),
             "BTN_CANCEL" => text(strings::CANCEL),
@@ -339,25 +392,53 @@ impl Screen for SaveName {
     }
 
     fn press(&mut self, tag: &str, _: &ViewModel, out: &mut Vec<Intent>) {
+        match self.named.press(tag) {
+            Some(Pressed::Done) => return self.save(out),
+            Some(Pressed::Typed) => return,
+            None => {}
+        }
         match tag {
-            "BTN_OK" => out.push(Intent::Save {
-                slot: self.slot.clone(),
-                name: self.name.as_str(),
-            }),
+            "BTN_OK" => self.save(out),
             "BTN_CANCEL" => out.push(Intent::Close),
             _ => {}
         }
     }
 
+    /// While a pad plays, its X takes away a letter and its Y types a
+    /// space (`keyboard`).
+    fn key(&mut self, key: Key, _: &ViewModel, _: &mut Vec<Intent>) -> bool {
+        self.named.key(key)
+    }
+
+    fn pad_hints(&self, _: &ViewModel) -> Option<Vec<(&'static [&'static str], Vec<u8>)>> {
+        self.named.pad_hints()
+    }
+
+    fn accept(&self) -> Option<&str> {
+        Some("BTN_OK")
+    }
+
     fn edit(&mut self, tag: &str) -> Option<&mut EditBox> {
-        (tag == "EDITBOX").then_some(&mut self.name)
+        (tag == save_groups::EDIT).then_some(&mut self.named.name)
     }
 
     fn typing(&self) -> Option<&str> {
-        Some("EDITBOX")
+        Some(save_groups::EDIT)
+    }
+
+    fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
+        self.named.window(vm);
+    }
+
+    fn reshapes(&mut self) -> bool {
+        self.named.reshapes()
+    }
+
+    fn shape(&self, gui: &mut Gui) {
+        self.named.shape(gui);
     }
 
     fn first_focus(&self) -> Option<&str> {
-        Some("BTN_OK")
+        Some(self.named.first_focus("BTN_OK"))
     }
 }

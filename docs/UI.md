@@ -1517,31 +1517,65 @@ Saves created after using a cheat command outside test maps display
 KOTOR 2's unused time-played label). Bug reports include `console.txt`
 with the cheats flag and console log.
 
-**Characters, bookmarks and select mode** on the Load Game, Save Game,
-Solo, and Host screens (`ui::screens::save_groups`). The list shows the
-saves of one character at a time, as KOTOR 2's does. Switch Characters
-shows the next character's saves. The characters come in the order of
-their latest saves. A screen opens on the saves of the character being
-played. On the main menu it opens on the character of the latest save.
-Each character made in character creation gets a number of its own as
-its new game starts, and every save of that game records it
-(`CharacterDesc::id`). Two
-characters with the same name therefore keep their saves apart. A
-character made before kjk gave out these numbers is told apart by
-everything else that was made in character creation: the class, the sex,
-the portrait, the attributes, the skills, the name and the feats
-(`saves::character_key`). Saves that recorded no character at all are
-listed together as "Old Save Game". The character's name shows above the
-save's picture. Bookmark marks the save pointed at as one to keep, and
-the save's row then starts with a star. Pressing it again on that save
-takes the bookmark away. A save written over a bookmarked save keeps the
-bookmark. Select turns on select mode. In select mode, clicking a save
-picks it or lets it go, and a picked save's row is red. Select All picks
-every save in the list that is not bookmarked. Delete then asks once,
-and deletes every picked save. Select, which reads Cancel in select mode,
-and Back both leave select mode. While hosting, Delete is the seats
-button, so the Host screen has no select mode. The bookmark, select and
-select-all buttons stand in a row over the list.
+**Characters, bookmarks, renames and select mode** on the Load Game,
+Save Game, Solo, and Host screens (`ui::screens::save_groups`). The list
+shows the saves of one character at a time, as KOTOR 2's does. Switch
+Characters shows the next character's saves. The characters come in the
+order of their latest saves. A screen opens on the saves of the
+character being played. On the main menu it opens on the character of
+the latest save. Each character made in character creation gets a number
+of its own as its new game starts, and every save of that game records
+it (`CharacterDesc::id`). Two characters with the same name therefore
+keep their saves apart. A character made before kjk gave out these
+numbers is told apart by everything else that was made in character
+creation: the class, the sex, the portrait, the attributes, the skills,
+the name and the feats (`saves::character_key`). Saves that recorded no
+character at all are listed together as "Old Save Game". The character's
+name shows above the save's picture. Bookmark, or a right click on a
+save's row, marks the save as one to keep, and its row then shows a
+small bookmark at its left end. The bookmark is in the interface's
+colour, as KOTOR 2's row arrows are, and in the colour of the row's
+words while the row is lit. The save's name stays centred in the row.
+Doing it again on that save takes the bookmark away. A save written over a bookmarked save keeps the bookmark. Rename
+opens KOTOR's save name box with the save's name in it, titled Rename,
+and its OK gives the save the name typed. Bookmarking or renaming a save
+leaves the list where it was. Select turns on select mode. In select
+mode, clicking a save picks it or lets it go, and a picked save's row is
+red. Select All, which stands where Rename stood, picks every save in
+the list that is not bookmarked. Delete then asks once, and deletes
+every picked save. Select, which reads Cancel in select mode, and Back
+both leave select mode. While hosting, Delete is the seats button, so
+the Host screen has no select mode. The Bookmark, Select and Rename
+buttons stand in a row over the list while the mouse and the keys play.
+
+With a pad (`ViewModel::pad_playing`), the row of buttons is left out
+and the list keeps its whole height. A loads the save the cursor is on,
+as before. X bookmarks it, or takes its bookmark away, and X never loads
+a save. Y turns on select mode, and in select mode A picks the save the
+cursor is on, Y picks every save that is not bookmarked, and B leaves
+select mode. The View button (Back, Select or Share on some pads, the
+left middle button of a Steam Deck) renames the save. LB shows the
+previous character's saves and RB the next character's, with a click.
+The pad's hints name each of these buttons by what it does. Y's hint
+reads Select Saves, and Select All in select mode, so it never reads the
+same as A's Select. The row the cursor is on has the focus's look while
+the list has the focus, and its words pulse, so the focus shows as it
+comes to the list, even with one save.
+
+**The pad's keyboard** (`ui::keyboard`) stands under the save rename
+box, the save name box and character creation's name box while a pad
+plays. Its keys are copies of the box's OK button, so they have the
+skin's frames, corners, font and colours, and the stack's sounds. Four
+rows of ten keys hold the digits, the letters and the marks ' , . and -.
+The row under them holds Caps, Space, Delete and Done. Caps makes the
+letters capitals, Delete takes away the last letter, and Done does what
+the box's OK does. The pad's X takes away a letter and its Y types a
+space, wherever the focus is. The rename box starts with its focus on
+the first letter key, and a key typed goes after the save's name.
+The save boxes are popups, so their keys stand under the box's root.
+KOTOR 2's name layout in character creation reaches past the box that
+it draws, so there the keys stand under the box's lowest buttons,
+Cancel and OK, and each key is at most four fifths as tall as OK.
 
 ## The minimap and the map page
 

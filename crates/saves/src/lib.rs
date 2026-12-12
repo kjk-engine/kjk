@@ -175,19 +175,32 @@ pub fn character_key(made: &CharacterDesc) -> String {
     format!("made-{}", &blake3::hash(&text).to_hex()[..16])
 }
 
-/// Bookmarks save `id` (`on`) or takes its bookmark away: only its
-/// `meta.json` changes, written beside it and renamed over it.
+/// Bookmarks save `id` (`on`) or takes its bookmark away. Only its
+/// `meta.json` changes (`change_meta`).
 pub fn bookmark(root: &Path, id: &str, on: bool) -> Result<(), String> {
+    change_meta(root, id, |meta| meta.bookmarked = on)
+}
+
+/// Gives save `id` the name `name`, as the save screens list it. Only its
+/// `meta.json` changes (`change_meta`).
+pub fn rename(root: &Path, id: &str, name: &str) -> Result<(), String> {
+    change_meta(root, id, |meta| meta.name = name.to_string())
+}
+
+/// Save `id`'s `meta.json` changed by `change`, written beside it and
+/// renamed over it. Nothing is written when `change` leaves it as it was.
+fn change_meta(root: &Path, id: &str, change: impl FnOnce(&mut Meta)) -> Result<(), String> {
     let _io = SAVE_IO
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let folder = checked(root, id)?;
     let (mut meta, received) =
         read_meta_received(&folder).map_err(|error| format!("{id}: {error}"))?;
-    if meta.bookmarked == on {
+    let was = meta.clone();
+    change(&mut meta);
+    if meta == was {
         return Ok(());
     }
-    meta.bookmarked = on;
     let text =
         serde_json::to_vec_pretty(&meta_file(&meta, received.as_ref())).expect("a meta serializes");
     let fresh = folder.join(".meta.json.new");

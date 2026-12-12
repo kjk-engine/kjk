@@ -638,7 +638,14 @@ pub const BOOKMARK: &str = "Bookmark";
 pub const REMOVE_BOOKMARK: &str = "Remove Bookmark";
 pub const UNBOOKMARK: &str = "Unbookmark";
 pub const SELECT_ALL: &str = "Select All";
+/// The pad's hint for Y on the save screens, apart from A's "Select".
+pub const SELECT_SAVES: &str = "Select Saves";
 pub const ALL: &str = "All";
+pub const RENAME: &str = "Rename";
+/// The pad's keyboard's keys (`keyboard`).
+pub const CAPS: &str = "Caps";
+pub const SPACE: &str = "Space";
+pub const DONE: &str = "Done";
 pub const DELETE_ONE_SAVE: &str = "Delete the selected saved game?";
 /// `{count}` is how many.
 pub const DELETE_SAVES: &str = "Delete the {count} selected saved games?";

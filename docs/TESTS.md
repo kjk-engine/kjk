@@ -374,24 +374,35 @@ start over at a blank cell and keep KOTOR 2's planets apart. Saves from
 before the hints were kept are read by `old_saves_load`. They are not
 approved tests, and they run only through `kjk sim probes --only "save story"`.
 The probe group "save bookmarks" was proposed 2026-12-12 and awaits
-approval. It checks that a bookmarked save keeps its bookmark when a save
-is written over it, and that the bookmark can be taken away again. It also
-checks that a `meta.json` written before bookmarks reads as not
-bookmarked. Two more probes check the key that groups saves by character.
-A character with a number is keyed by that number, so two characters with
-the same name are told apart. A character made before characters had
-numbers is keyed by what was made in character creation, and the key read
-back from a save is the key it was written with. It is not an approved
-test, and it runs only through `kjk sim probes --only "save bookmarks"`.
-The check `save_groups` was added to `gui_layouts` on 2026-12-12 and awaits
-approval. It checks the save screens' characters, bookmarks and select
-mode. The list shows the saves of one character at a time, and Switch
-Characters goes through the characters, with two characters of the same
-name kept apart. Select All passes the bookmarked saves by, and Delete asks
-once before it deletes every save picked. The check
-`save_load_click_select` of `gui_layouts` now finds the list's rows from
-where the list is drawn, because the save screens put a row of buttons over
-the list. That change also awaits approval.
+approval. It checks that a bookmarked save keeps its bookmark when a save is
+written over it, and that the bookmark can be taken away again. It also
+checks that a renamed save has its new name and keeps everything else, its
+bookmark among it, and that a `meta.json` written before bookmarks reads as
+not bookmarked. Two more probes check the key that groups saves by
+character. A character with a number is keyed by that number, so two
+characters with the same name are told apart. A character made before
+characters had numbers is keyed by what was made in character creation, and
+the key read back from a save is the key it was written with. It is not an
+approved test, and it runs only through
+`kjk sim probes --only "save bookmarks"`.
+The checks `save_groups`, `save_groups_pad` and `chargen_name_keyboard` were
+added to `gui_layouts` on 2026-12-12 and await approval. `save_groups`
+checks the save screens with the mouse: the saves of one character at a
+time, with two characters of the same name kept apart, the bookmark by the
+button and by a right click, the rename box, and the select mode, in which
+Select All passes the bookmarked saves by and Delete asks once before it
+deletes every save picked. `save_groups_pad` checks them with a pad: the row
+of buttons left out, the cursor's row shown as focused, X bookmarking
+without loading, Y and A in select mode, B leaving it, the pad's hints, and
+the View button's rename box with the pad's keyboard under it.
+`chargen_name_keyboard` checks the pad's keyboard under character creation's
+name box, in a name layout whose root is the whole screen, as KOTOR 2's is,
+and in one whose root is the box itself. The check `pad_saves` of
+`gui_layouts` now checks that the pad's X
+bookmarks a save rather than loading it, and the check
+`save_load_click_select` now finds the list's rows from where the list is
+drawn, because the save screens put a row of buttons over the list. Those
+two changes also await approval.
 `photo_camera` (photo mode) was proposed 2026-11-24 and awaits approval. It
 checks the photo camera's speeds, its ease to a stop, its zoom, tilt and
 pitch limits, and that it stays within 40 metres of the player's character

@@ -874,6 +874,7 @@ pub(super) fn all() -> Vec<Check> {
         class_tiles_turn_back(),
         k1_skill_points(),
         name_filled_in(),
+        name_keyboard(),
     ]
 }
 
@@ -964,6 +965,158 @@ fn name_filled_in() -> Check {
             )
         })
         .map(|()| format!("opened with {opened:?}, played as {kept:?}")),
+    )
+}
+
+/// KOTOR 2's name box: the edit box, Random Name, and Cancel and OK side
+/// by side under them, the box's top left at `at` in its layout's root.
+/// The lowest buttons' foot is 144 pixels under the box's top.
+fn name_box(at: [i32; 2]) -> Vec<Control> {
+    [
+        ("NAME_BOX_EDIT", [10, 30, 300, 30]),
+        ("BTN_RANDOM", [10, 70, 300, 32]),
+        ("BTN_BACK", [10, 112, 145, 32]),
+        ("END_BTN", [165, 112, 145, 32]),
+    ]
+    .into_iter()
+    .map(|(tag, [left, top, width, height])| {
+        button(tag, [at[0] + left, at[1] + top, width, height], b"")
+    })
+    .collect()
+}
+
+/// Character creation at its name step, with `name` as the name layout,
+/// while a pad plays.
+fn at_name(name: Gui) -> (Stack, Fake, ViewModel) {
+    let mut assets = Fake::new();
+    layouts(&mut assets);
+    assets.layouts.insert("name", name);
+    let vm = ViewModel {
+        pad_playing: true,
+        ..chargen_vm()
+    };
+    let mut stack = Stack::new(crate::screens::open);
+    stack.open("chargen:solo", &vm);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    presses(
+        &mut stack,
+        &mut assets,
+        &vm,
+        &[
+            "BTN_SEL3",
+            "QUICK_CHAR_BTN",
+            "BTN_STEPNAME1",
+            "BTN_ARRR",
+            "BTN_ACCEPT",
+            "BTN_STEPNAME2",
+        ],
+    );
+    (stack, assets, vm)
+}
+
+/// Where the keyboard stands at the name step: the top of its first row
+/// and the foot of its last, in the name layout's pixels.
+fn keys_span(stack: &Stack) -> Option<(i32, i32)> {
+    let first = stack.extent_of("BTN_KEY10")?;
+    let last = stack.extent_of("BTN_KEYDONE")?;
+    Some((first.top, last.top + last.height))
+}
+
+/// Character creation's name box while a pad plays (`keyboard`): the pad's
+/// keyboard stands under the box. A press on a key types its letter, Caps
+/// makes the letters capitals, the pad's X takes away a letter and its Y
+/// types a space. Done does what OK does, and the character is played with
+/// the name typed. The pad's hints name X and Y by what they do.
+///
+/// The keyboard is checked in two name layouts. In the first, the layout's
+/// root is the whole 640 x 480 screen and the box stands in its middle, as
+/// in KOTOR 2: the keys stand under Cancel and OK, clear of the box's frame,
+/// and 40 pixels clear of the screen's foot. In the second, the root is the
+/// box itself, and the keys stand under the root.
+fn name_keyboard() -> Check {
+    let mut boxed = root(640, 480, name_box([0, 0]));
+    boxed.extent = fmt_odyssey::gui::Rect {
+        left: 160,
+        top: 150,
+        width: 320,
+        height: 160,
+    };
+    let (popup, _, _) = at_name(boxed);
+    let under_popup = keys_span(&popup);
+    let (mut stack, mut assets, vm) = at_name(root(640, 480, name_box([160, 150])));
+    let under_buttons = keys_span(&stack);
+    let placed = under_buttons.is_some_and(|(top, foot)| top >= 150 + 144 + 12 && foot <= 440)
+        && under_popup.is_some_and(|(top, foot)| top >= 160 && foot <= 480 - 150 - 40);
+    let hints: Vec<(String, String)> = stack
+        .hints(&mut assets, &vm)
+        .into_iter()
+        .map(|hint| {
+            (
+                hint.buttons.join("+"),
+                String::from_utf8_lossy(&hint.words).into_owned(),
+            )
+        })
+        .collect();
+    presses(
+        &mut stack,
+        &mut assets,
+        &vm,
+        &["BTN_KEY10", "BTN_KEYCAPS", "BTN_KEY11", "BTN_KEYCAPS"],
+    );
+    let typed_keys = text(&stack, &vm, "NAME_BOX_EDIT");
+    stack.step(&mut assets, &vm, &keys(&[Key::Primary]));
+    stack.step(&mut assets, &vm, &keys(&[Key::Second]));
+    presses(&mut stack, &mut assets, &vm, &["BTN_KEY12"]);
+    let typed_pad = text(&stack, &vm, "NAME_BOX_EDIT");
+    let played = presses(
+        &mut stack,
+        &mut assets,
+        &vm,
+        &["BTN_KEYDONE", "BTN_STEPNAME3"],
+    );
+    let kept = played.iter().find_map(|intent| match intent {
+        Intent::Session(SessionIntent::Solo {
+            character: Some(made),
+            ..
+        }) => Some(made.name.clone()),
+        _ => None,
+    });
+    let pair = |buttons: &str, words: &str| (buttons.to_string(), words.to_string());
+    check(
+        "chargen_name_keyboard",
+        expect(
+            &format!(
+                "the keyboard stands under the box's buttons in a whole-screen layout, and \
+                 under the root in a box's own layout (tops and feet): {under_buttons:?} / \
+                 {under_popup:?}"
+            ),
+            placed,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the hints: {hints:?}"),
+                hints.contains(&pair("West", "Delete")) && hints.contains(&pair("North", "Space")),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the keys type, Caps makes capitals: {typed_keys:?}"),
+                typed_keys == "qW",
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("X takes away a letter, Y types a space: {typed_pad:?}"),
+                typed_pad == "q e",
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Done plays the character so named: {kept:?}"),
+                kept.as_deref() == Some("q e"),
+            )
+        })
+        .map(|()| format!("typed {typed_pad:?} and played as {kept:?}")),
     )
 }
 

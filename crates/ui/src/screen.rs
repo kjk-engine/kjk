@@ -168,6 +168,31 @@ pub trait Screen: Send + Sync {
     fn pad_x(&self) -> Option<&str> {
         None
     }
+    /// A right click on row `index` of the list `list` (a save bookmarked).
+    /// True when the screen took it.
+    fn alt_row(
+        &mut self,
+        _list: &str,
+        _index: usize,
+        _vm: &ViewModel,
+        _out: &mut Vec<Intent>,
+    ) -> bool {
+        false
+    }
+    /// Whether the list `list` draws its cursor's row as focused while the
+    /// pad or the keys move the focus and the list has it. The player then
+    /// sees the focus come to the list, also when the cursor's row is the
+    /// row already chosen.
+    fn shows_cursor(&self, _list: &str) -> bool {
+        false
+    }
+    /// The pad's hints for the buttons that the screen takes itself in
+    /// `key` (X, Y and the pad's View button), each as its buttons and its
+    /// words. None keeps the stack's own hints for X and Y. Some drops
+    /// those and shows these after the hint for A.
+    fn pad_hints(&self, _vm: &ViewModel) -> Option<Vec<(&'static [&'static str], Vec<u8>)>> {
+        None
+    }
     /// Whether the list `list` chooses its row as the cursor moves to it
     /// (`select`: the save picked): Activate on a row then does its
     /// primary (Load), as a double click does, not choose it again.
@@ -1483,6 +1508,15 @@ impl Stack {
     }
 
     /// The first row the top screen's list `tag` shows, and its cursor row.
+    /// The row the top screen's list `tag` draws as focused, when it is a
+    /// list of the select kind that shows its cursor
+    /// (`Screen::shows_cursor`).
+    pub fn cursor_shown(&self, tag: &str) -> Option<usize> {
+        let entry = self.entries.last()?;
+        let row = entry.lists.get(tag).map_or(0, |cursor| cursor.row);
+        entry.cursor_row(tag, entry.active_tag() == Some(tag), Some(row))
+    }
+
     pub fn list_at(&self, tag: &str) -> Option<(usize, usize)> {
         let cursor = self.entries.last()?.lists.get(tag)?;
         Some((cursor.first, cursor.row))
@@ -2128,6 +2162,8 @@ fn kept_in_frame(out: &mut DrawList, size: (f32, f32)) {
 
 /// The left mouse button's raw name (`UiInput::raw`).
 const LEFT_CLICK: &str = "MouseLeft";
+/// The right mouse button's name among a frame's raw keys.
+const RIGHT_CLICK: &str = "MouseRight";
 
 /// A screen's OK or Done, as KOTOR's layouts name them, for the pad's
 /// Menu where the screen names none (`Screen::accept`; not `BTN_ACCEPT`,
@@ -2231,6 +2267,16 @@ impl Entry {
                     && self.screen.takes_focus(&control.tag, vm)
             })
             .collect()
+    }
+
+    /// The row a list of the select kind draws as focused: its cursor's
+    /// row (`row`) while the pad or the keys move the focus and the list
+    /// has it (`focused`), where the screen shows the cursor
+    /// (`Screen::shows_cursor`).
+    fn cursor_row(&self, tag: &str, focused: bool, row: Option<usize>) -> Option<usize> {
+        (self.nav && focused && self.screen.shows_cursor(tag))
+            .then_some(row)
+            .flatten()
     }
 
     fn active_tag(&self) -> Option<&str> {
@@ -2400,6 +2446,18 @@ impl Entry {
             notches,
         };
         self.screen.pointer(pointer, vm, out);
+        // A right click on a list's row is the row's own (a save
+        // bookmarked), where the screen takes it.
+        if input.raw.iter().any(|key| key == RIGHT_CLICK)
+            && let Some((tag, at)) = &under
+            && gui
+                .find(tag)
+                .is_some_and(|control| control.kind == Kind::ListBox)
+            && let Some((row, _)) = self.row_at(gui, textures, vm, tag, *at)
+            && self.screen.alt_row(tag, row, vm, out)
+        {
+            return presses.len();
+        }
         // A left click on a control is the control's, not a press to bind.
         let raw = input
             .raw
@@ -2537,6 +2595,9 @@ impl Entry {
                 // took them (`Tab`), the triggers always.
                 Key::NextTab | Key::NextPage => self.step_tab(gui, vm, 1, out),
                 Key::PrevTab | Key::PrevPage => self.step_tab(gui, vm, -1, out),
+                // Only a screen that has a use for the View button takes it
+                // (`Screen::key`).
+                Key::Third => {}
             }
         }
         if !input.text.is_empty()
@@ -3341,6 +3402,16 @@ impl Entry {
         {
             hints.push(hint(&["Start"], words));
         }
+        if let Some(own) = self.screen.pad_hints(vm) {
+            hints.retain(|hint| hint.buttons != ["West"] && hint.buttons != ["North"]);
+            let after_a = hints
+                .iter()
+                .position(|hint| hint.buttons == ["South"])
+                .map_or(0, |at| at + 1);
+            for (at, (buttons, words)) in own.into_iter().enumerate() {
+                hints.insert(after_a + at, hint(buttons, words));
+            }
+        }
         let bar = self.screen.tab_bar(vm);
         if bar {
             hints.push(hint(
@@ -3596,7 +3667,7 @@ impl Entry {
                         };
                     }
                     ListMode::Select => {
-                        list.focused = None;
+                        list.focused = self.cursor_row(&control.tag, focused, safe_row);
                         if list.hover.is_none() {
                             list.hover = hover_at;
                         }

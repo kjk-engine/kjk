@@ -13,13 +13,14 @@
 use fmt_odyssey::gui::{Control, Gui};
 
 use crate::edit::EditBox;
+use crate::input::Key;
 use crate::intent::SessionIntent;
 use crate::intent::{DEFAULT_PORT, Intent};
 use crate::paint::ControlState;
 use crate::screen::{Screen, ScreenId};
 use crate::screens::campaign;
 use crate::screens::main_menu::SEATS;
-use crate::screens::save_groups::{self, Browse, SELECT, SELECT_ALL};
+use crate::screens::save_groups::{self, Browse};
 use crate::screens::save_load::{cheats, pc_name, screenshot};
 use crate::screens::tab::{enabled, hidden, text};
 use crate::strings;
@@ -152,9 +153,6 @@ impl Screen for NewOrLoad {
             "LBL_TIMEPLAYED" => cheats(self.save(vm)),
             "LBL_PCNAME" => text(pc_name(&self.browse, self.save(vm), vm)),
             "LBL_PM1" | "LBL_PM2" | "LBL_PM3" | "CB_CLOUDSAVE" => hidden(),
-            // While hosting, the Delete button chooses the seats, so the
-            // screen has no select mode.
-            SELECT | SELECT_ALL if self.host => hidden(),
             "BTN_DELETE" if self.host => text(format!("{} {}", strings::SEATS, self.seats)),
             "BTN_DELETE" if self.browse.selecting => self.browse.delete_state(vm),
             "BTN_DELETE" => ControlState {
@@ -168,7 +166,7 @@ impl Screen for NewOrLoad {
             "BTN_BACK" => text(strings::BACK),
             tag => self
                 .browse
-                .state(tag, vm, self.save(vm))
+                .state(tag, vm, self.save(vm), self.host)
                 .unwrap_or_else(ControlState::default),
         }
     }
@@ -187,11 +185,52 @@ impl Screen for NewOrLoad {
             "BTN_BACK" => out.push(Intent::Close),
             tag => {
                 let save = self.save(vm);
-                if let Some(row) = save_groups::press(&mut self.browse, tag, save, vm, out) {
+                if let Some(row) = self.browse.press(tag, save, vm, out) {
                     self.pointed = row;
                 }
             }
         }
+    }
+
+    /// The pad's X, Y, View and B (`Browse::key`).
+    /// The pad's X, Y, View and B (`Browse::key`), and its bumpers, which
+    /// switch characters (`Browse::switch_key`).
+    fn key(&mut self, key: Key, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
+        if self.browse.switch_key(key, vm, out) {
+            self.pointed = 0;
+            return true;
+        }
+        let save = self.save(vm);
+        self.browse.key(key, save, vm, self.host, out)
+    }
+
+    fn pad_hints(&self, vm: &ViewModel) -> Option<Vec<(&'static [&'static str], Vec<u8>)>> {
+        Some(self.browse.pad_hints(self.save(vm), vm, self.host))
+    }
+
+    /// A right click on a save's row bookmarks it.
+    fn alt_row(&mut self, _: &str, index: usize, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
+        let save = index
+            .checked_sub(1)
+            .and_then(|index| self.browse.shown(vm).get(index).copied());
+        self.browse.alt_row(save, out)
+    }
+
+    fn shows_cursor(&self, list: &str) -> bool {
+        list == save_groups::LIST
+    }
+
+    /// In select mode, the pad's hint for B reads Cancel.
+    fn cancels(&self) -> bool {
+        self.browse.selecting
+    }
+
+    fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
+        self.browse.window(vm);
+    }
+
+    fn reshapes(&mut self) -> bool {
+        self.browse.reshapes()
     }
 
     /// A row clicked is selected; Start, or a double click (`primary`),
@@ -230,7 +269,7 @@ impl Screen for NewOrLoad {
     }
 
     fn shape(&self, gui: &mut Gui) {
-        save_groups::shape(gui);
+        self.browse.shape(gui);
     }
 
     fn edit(&mut self, tag: &str) -> Option<&mut EditBox> {

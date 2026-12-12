@@ -28,6 +28,10 @@ pub enum Key {
     /// The screen's second button (gamepad Y): Default, Take all. On an
     /// in-game page with no use of its own for it, the next party member.
     Second,
+    /// The screen's third button (gamepad View, which some pads call Back,
+    /// Select or Share): a save's rename. A screen with no use for it
+    /// leaves it.
+    Third,
     ScrollUp,
     ScrollDown,
     Backspace,

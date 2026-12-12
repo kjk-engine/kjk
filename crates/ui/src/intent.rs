@@ -418,6 +418,8 @@ pub enum Intent {
     DeleteSave(String),
     /// Bookmark the save with this id (true), or take its bookmark away.
     BookmarkSave(String, bool),
+    /// Give the save with this id (the first) this name (the second).
+    RenameSave(String, String),
     /// The party fallen (I30 P13): the host loads its latest save, for
     /// every seat.
     ReloadLatest,

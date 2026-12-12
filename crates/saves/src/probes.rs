@@ -1407,11 +1407,13 @@ fn scales_creatures_by_pc_level() -> Result<String, String> {
     )
 }
 
-/// The save screens' bookmarks and the key that groups saves by character
-/// (`kjk sim probes`, group "save bookmarks"):
+/// The save screens' bookmarks, renames and the key that groups saves by
+/// character (`kjk sim probes`, group "save bookmarks"):
 /// - a bookmarked save keeps its bookmark when a save is written over it,
 ///   and loses it when the bookmark is taken away, after which its
 ///   `meta.json` has no bookmark field at all;
+/// - a renamed save has its new name and keeps everything else, its
+///   bookmark among it;
 /// - a `meta.json` written before bookmarks reads as not bookmarked;
 /// - a character with a number is keyed by that number, so two characters
 ///   with the same name are told apart, and a renamed character is not;
@@ -1424,6 +1426,7 @@ pub fn bookmark_probes() -> sim::probe::Checks {
     let _ = std::fs::remove_dir_all(&root);
     let checks = vec![
         ("bookmark_kept_over_a_write", bookmark_kept(&root)),
+        ("rename_keeps_the_rest", rename_keeps_the_rest(&root)),
         ("meta_without_bookmark_reads", meta_without_bookmark()),
         ("character_keyed_by_number", keyed_by_number()),
         ("character_keyed_by_what_was_made", keyed_by_what_was_made()),
@@ -1459,6 +1462,31 @@ fn bookmark_kept(root: &Path) -> Result<String, String> {
         format!(
             "marked {marked}, written over {} as {:?}, unmarked {}",
             over.bookmarked, over.name, !unmarked
+        ),
+    )
+}
+
+fn rename_keeps_the_rest(root: &Path) -> Result<String, String> {
+    let meta = Meta {
+        name: "Upper City".into(),
+        module: "tar_m02aa".into(),
+        saved: 77,
+        ..Meta::default()
+    };
+    let id = write_encoded(root, Some("0002"), b"world", &meta, None)?;
+    bookmark(root, &id, true)?;
+    rename(root, &id, "Before the swoop race")?;
+    let renamed = read_meta(&root.join(&id))?;
+    let world = std::fs::read(root.join(&id).join(WORLD)).map_err(|error| error.to_string())?;
+    check(
+        renamed.name == "Before the swoop race"
+            && renamed.module == "tar_m02aa"
+            && renamed.saved == 77
+            && renamed.bookmarked
+            && world == b"world",
+        format!(
+            "{:?}, {}, saved {}, bookmarked {}",
+            renamed.name, renamed.module, renamed.saved, renamed.bookmarked
         ),
     )
 }

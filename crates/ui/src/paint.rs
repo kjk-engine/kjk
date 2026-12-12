@@ -118,6 +118,8 @@ pub struct Hint {
 /// A row's badge's height, of the row's, and the room kept at its right
 /// end (layout pixels) after a badge or a value.
 const BADGE: f32 = 0.95;
+/// A row's mark's height, of the row's (`Row::mark`).
+const MARK: f32 = 0.45;
 const ROW_END: f32 = 8.0;
 /// The outline of the chosen feat, in layout pixels.
 const FLOW_OUTLINE: f32 = 2.0;
@@ -264,6 +266,10 @@ pub struct Row {
     /// A chain's feats, left to right (KOTOR's feat flow), in place of the
     /// rest.
     pub cells: Vec<Cell>,
+    /// A small picture inside the row at its left end (a bookmarked save's
+    /// bookmark), over the row's frame. The row's words stay where they
+    /// would be without it.
+    pub mark: Option<String>,
 }
 
 /// The parts of a row with arrows that a pointer can be on
@@ -1713,6 +1719,9 @@ impl<'a> Painter<'a> {
     /// row's own border, beside it; any other the prototype.
     fn row(&mut self, proto: &Control, row: &Row, state: &ControlState, out: &mut DrawList) {
         self.row_body(proto, row, state, out);
+        if let Some(mark) = &row.mark {
+            self.mark(proto, mark, state, out);
+        }
         if let Some(badge) = &row.badge
             && let Some(id) = self.texture(Source::Campaign, badge)
         {
@@ -1740,6 +1749,23 @@ impl<'a> Painter<'a> {
             };
             self.control(&right, &words, out);
         }
+    }
+
+    /// A row's mark (`Row::mark`) inside its left end, over the row drawn
+    /// whole. The mark is in the interface's colour, as KOTOR 2's own row
+    /// arrows are. While the row is lit, greyed or refused, the mark is in
+    /// the colour of the row's words instead.
+    fn mark(&mut self, proto: &Control, mark: &str, state: &ControlState, out: &mut DrawList) {
+        let [l, t, _, h] = rect_of(proto);
+        let side = h * MARK;
+        let lit = state.focused || state.selected;
+        let tint = if lit || state.disabled || state.look.greyed || state.look.refused {
+            self.text_color(proto, state, None)
+        } else {
+            rgba(self.interface_colour(), 1.0)
+        };
+        let rect = [l + (h - side) / 2.0, t + (h - side) / 2.0, side, side];
+        self.image(self.source, mark, rect, tint, out);
     }
 
     fn row_body(&mut self, proto: &Control, row: &Row, state: &ControlState, out: &mut DrawList) {

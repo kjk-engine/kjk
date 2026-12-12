@@ -224,6 +224,8 @@ pub(crate) fn gather(
             (GamepadButton::East, Key::Back),
             (GamepadButton::West, Key::Primary),
             (GamepadButton::North, Key::Second),
+            // View (Back, Select, Share) is a screen's own: a save's rename.
+            (GamepadButton::Select, Key::Third),
             // Menu opens the menu in play, and accepts a screen open.
             (
                 GamepadButton::Start,
@@ -234,11 +236,14 @@ pub(crate) fn gather(
             (GamepadButton::LeftTrigger2, Key::PrevPage),
             (GamepadButton::RightTrigger2, Key::NextPage),
         ] {
-            // In play B crouches. A Start chord (LB+Menu for Quick save, or
-            // LT+Menu with LT as the modifier) never sends Menu, whether or
-            // not a menu is open.
-            let play = !open && button == GamepadButton::East
-                || start_chord && button == GamepadButton::Start;
+            // In play B crouches, and View is play's own. A Start chord
+            // (LB+Menu for Quick save, or LT+Menu with LT as the modifier)
+            // never sends Menu, whether or not a menu is open. LB+View
+            // answers a join request (`pad::SHARED`), so it never sends
+            // View.
+            let play = !open && matches!(button, GamepadButton::East | GamepadButton::Select)
+                || start_chord && button == GamepadButton::Start
+                || button == GamepadButton::Select && gamepad.pressed(GamepadButton::LeftTrigger);
             if gamepad.just_pressed(button) && !play {
                 input.keys.push(key);
             }
