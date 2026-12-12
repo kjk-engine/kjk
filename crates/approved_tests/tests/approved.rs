@@ -1279,8 +1279,8 @@ fn particle_limits() {
 /// approved 2026-12-12; no install). A placeable whose look was already set
 /// when the scene was built, after a load too, starts its loop at its first
 /// key when the view first sees it. Only a placeable placed where no sim
-/// runs keeps the animations' clock (changed 2026-12-12, awaiting
-/// approval).
+/// runs keeps the animations' clock (changed and approved
+/// 2026-12-12).
 #[test]
 fn script_room_clips() {
     #[cfg(not(feature = "rig"))]
