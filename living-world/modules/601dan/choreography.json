@@ -1,0 +1,343 @@
+{
+    "schema_version":  1,
+    "game":  "tsl",
+    "module":  "601dan",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_npc_dillan",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Dillan, a Khoonda survivor, stands easy on the plains and recovers from the intense fighting."
+                        },
+                        {
+                            "npc_id":  "c01_npc_saedhe",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c02_olddroid",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c03_mechanic",
+                            "preset":  "tinker_repair",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  "p007_hyperdriveparts",
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Tarn the mechanic works over the hyperdrive parts scattered on the plains floor."
+                        },
+                        {
+                            "npc_id":  "c04_g_militia3",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The militia guard keeps watch over the Khoonda main door, wary of more trouble for Dantooine."
+                        },
+                        {
+                            "npc_id":  "c05_khoonda_turret1",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c06_khoonda_turret2",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c07_khoonda_turret3",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c08_npc_akkere",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c09_npc_pato",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c10_kinrath",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c11_kinrath",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c12_kinrath",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c13_kinrath",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c14_kinrath",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c15_kinrath",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c16_g_kinrath04",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c17_kinrath",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c18_kinrath",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c19_kinrath",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c20_kinrath",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c21_kinrath",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c22_g_kinrath04",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c23_g_kinrath04",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        }
+                    ]
+}

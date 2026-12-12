@@ -128,33 +128,33 @@ eligible NPCs were skipped and are not listed here.
 | `[x]` | `tsl` | `208tel` | Citadel Station - Bumani Exchange Corp. | Choreographed (6 eligible). Validator OK, 0 warnings; 6 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `209tel` | Czerka Offices | Choreographed (8 eligible). Validator OK, 0 warnings; 5 active, 2 corpses left to the engine. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `220tel` | Citadel Station - Suburban | Choreographed (12 eligible). Validator OK, 0 warnings; 12 active. Text-only batch, screenshots skipped. |
-| `[ ]` | `tsl` | `221tel` | Citadel Station - Suburban | Queued for Batch 3 (12 eligible NPCs). |
+| `[x]` | `tsl` | `221tel` | Citadel Station - Suburban | Choreographed (12 eligible). Validator OK, 0 warnings; 12 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `222tel` | Citadel Station - Entertainment Module 081 | Queued for Batch 3 (24 eligible NPCs). |
 | `[ ]` | `tsl` | `231tel` | Telos - Restoration Zone | Queued for Batch 3 (11 eligible NPCs). |
 | `[ ]` | `tsl` | `232tel` | Telos - Underground Base | Queued for Batch 3 (5 eligible NPCs). |
 | `[x]` | `tsl` | `233tel` | Telos - Czerka Site | Choreographed (14 eligible). Validator OK, 0 warnings; 14 active, 2 pairs. Text-only batch, screenshots skipped. |
-| `[ ]` | `tsl` | `261tel` | Telos - Polar Plateau | Queued for Batch 3 (4 eligible NPCs). |
-| `[ ]` | `tsl` | `262tel` | Telos - Secret Academy | Queued for Batch 3 (6 eligible NPCs). |
-| `[ ]` | `tsl` | `301nar` | Nar Shaddaa - Refugee Landing Pad | Queued for Batch 3 (23 eligible NPCs). |
+| `[x]` | `tsl` | `261tel` | Telos - Polar Plateau | Choreographed (4 eligible). Validator OK, 0 warnings; 4 active. Text-only batch, screenshots skipped. |
+| `[x]` | `tsl` | `262tel` | Telos - Secret Academy | Choreographed (6 eligible). Validator OK, 0 warnings; 6 active, 1 pair. Text-only batch, screenshots skipped. |
+| `[x]` | `tsl` | `301nar` | Nar Shaddaa - Refugee Landing Pad | Choreographed (23 eligible). Validator OK, 0 warnings; 23 active, 1 pair, 2 trios. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `302nar` | Nar Shaddaa - Refugee Quad | Queued for Batch 3 (19 eligible NPCs). |
 | `[ ]` | `tsl` | `303nar` | Nar Shaddaa - Docks | Queued for Batch 3 (15 eligible NPCs). |
 | `[x]` | `tsl` | `304nar` | Nar Shaddaa - Jekk'Jekk Tarr | Choreographed (71 eligible). Validator OK, 0 warnings; 71 active, 14 pairs, 3 trios. Text-only batch, screenshots skipped. |
-| `[ ]` | `tsl` | `305nar` | Nar Shaddaa - Jekk'Jekk Tarr Tunnels | Queued for Batch 3 (35 eligible NPCs). |
+| `[x]` | `tsl` | `305nar` | Nar Shaddaa - Jekk'Jekk Tarr Tunnels | Choreographed (35 eligible). Validator OK, 0 warnings; 35 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `306nar` | Nar Shaddaa - Entertainment Promenade | Queued for Batch 3 (13 eligible NPCs). |
-| `[ ]` | `tsl` | `351nar` | Nar Shaddaa - Goto's Yacht | Queued for Batch 3 (15 eligible NPCs). |
-| `[ ]` | `tsl` | `352nar` | Untitled | Queued for Batch 3 (11 eligible NPCs). |
-| `[ ]` | `tsl` | `401dxn` | Dxun - Jungle Landing | Queued for Batch 3 (3 eligible NPCs). |
+| `[x]` | `tsl` | `351nar` | Nar Shaddaa - Goto's Yacht | Choreographed (15 eligible). Validator OK, 0 warnings; 15 active, all droids. Text-only batch, screenshots skipped. |
+| `[x]` | `tsl` | `352nar` | Untitled | Choreographed (11 eligible). Validator OK, 0 warnings; 11 active. Text-only batch, screenshots skipped. |
+| `[x]` | `tsl` | `401dxn` | Dxun - Jungle Landing | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active, 27 non-humanoid. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `402dxn` | Dxun - Jungle | Queued for Batch 3 (5 eligible NPCs). |
 | `[ ]` | `tsl` | `403dxn` | Dxun - Mandalorian Ruins | Queued for Batch 3 (9 eligible NPCs). |
 | `[ ]` | `tsl` | `410dxn` | Dxun - Jungle Tomb | Queued for Batch 3 (12 eligible NPCs). |
 | `[ ]` | `tsl` | `411dxn` | Dxun - Sith Tomb | Queued for Batch 3 (5 eligible NPCs). |
 | `[ ]` | `tsl` | `501ond` | Onderon - Iziz Spaceport | Queued for Batch 3 (7 eligible NPCs). |
 | `[x]` | `tsl` | `502ond` | Onderon - Merchant Quarter | Choreographed (22 eligible). Validator OK, 0 warnings; 22 active, 1 pair, 1 trio. Text-only batch, screenshots skipped. |
-| `[ ]` | `tsl` | `503ond` | Onderon - Iziz Cantina | Queued for Batch 3 (9 eligible NPCs). |
+| `[x]` | `tsl` | `503ond` | Onderon - Iziz Cantina | Choreographed (9 eligible). Validator OK, 0 warnings; 9 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `506ond` | Onderon - Royal Palace | Queued for Batch 3 (13 eligible NPCs). |
 | `[ ]` | `tsl` | `511ond` | Merchant Quarter | Queued for Batch 3 (6 eligible NPCs). |
 | `[ ]` | `tsl` | `512ond` | Iziz - Western Square | Queued for Batch 3 (12 eligible NPCs). |
-| `[ ]` | `tsl` | `601dan` | Dantooine - Khoonda Plains | Queued for Batch 3 (3 eligible NPCs). |
+| `[x]` | `tsl` | `601dan` | Dantooine - Khoonda Plains | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `605dan` | Dantooine - Enclave Courtyard | Queued for Batch 3 (2 eligible NPCs). |
 | `[ ]` | `tsl` | `610dan` | Dantooine - Enclave Sublevel | Queued for Batch 3 (3 eligible NPCs). |
 | `[ ]` | `tsl` | `650dan` | Dantooine - Rebuilt Jedi Enclave | Queued for Batch 3 (3 eligible NPCs). |
