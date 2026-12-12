@@ -815,9 +815,11 @@ pub fn hostile_placeable(
 /// (`uses::closable`), and used; a useable placeable used; a creature not
 /// hostile and not stunned that speaks (a conversation or a dialogue hook)
 /// talked to; by a character with `demolitions`, a disarmable trap the party
-/// detected disarmed, or recovered where its row has a kit, and in TSL a mine
-/// set on a locked door or placeable a mine may blast (`traps::blastable`)
-/// where the party carries one. Nothing else.
+/// sees recovered where its row has a kit, and in TSL a mine set on a
+/// locked door or placeable a mine may blast (`traps::blastable`) where the
+/// party carries one. Nothing else. Such a trap is also disarmed when it is
+/// hostile to the party (`trap::HOSTILE`). Recovering asks nothing of the
+/// trap's faction.
 pub fn choices(
     kind: ObjectKind,
     facts: &crate::module::ObjectData,
@@ -866,7 +868,10 @@ pub fn choices(
                 && state.trap & crate::snapshot::trap::PARTY_SEES != 0
                 && facts.trap.as_ref().is_some_and(|trap| trap.disarmable) =>
         {
-            let mut all = vec![Choice::Disarm];
+            let mut all = Vec::new();
+            if state.trap & crate::snapshot::trap::HOSTILE != 0 {
+                all.push(Choice::Disarm);
+            }
             if recover {
                 all.push(Choice::Recover);
             }

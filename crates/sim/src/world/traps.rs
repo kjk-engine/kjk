@@ -534,7 +534,7 @@ pub(crate) fn detect(
 /// Whether a creature of `looker` faction leaves a trap of `trap` faction
 /// alone: it is its own faction, or a faction friendly to it.
 fn spares(standing: &Standing<'_>, looker: u8, trap: u8, book: &rules::RuleBook) -> bool {
-    trap == looker || standing.of(looker, trap) >= book.world.factions.friendly_at_least
+    !crate::traps::hostile(standing, looker, trap, book)
 }
 
 /// Sets which traps the party sees, after this step's detections. The
@@ -546,7 +546,8 @@ fn spares(standing: &Standing<'_>, looker: u8, trap: u8, book: &rules::RuleBook)
 /// player is not told of a trap seen for its faction. TSL's Khoonda needs
 /// this: the militia's minefield there is spawned by a script and is
 /// friendly to the party. `found_now` holds the traps this step's
-/// detections already showed.
+/// detections already showed. A seen trap also carries `trap::HOSTILE`
+/// while it is hostile to the party by its real faction.
 fn party_sight(
     view: &View,
     state: &State,
@@ -555,14 +556,10 @@ fn party_sight(
     standing: &Standing<'_>,
     book: &rules::RuleBook,
 ) {
-    let Some(party_faction) = view
-        .things
-        .iter()
-        .find_map(|thing| thing.character.filter(|c| c.party).map(|c| c.faction))
-    else {
+    let Some(party_faction) = party_faction(view) else {
         return;
     };
-    for found in armed_traps(view).filter(|found| !found_now.contains(&found.id)) {
+    for found in armed_traps(view) {
         let Some(facts) = found.facts.as_deref() else {
             continue;
         };
@@ -571,16 +568,48 @@ fn party_sight(
             .traps
             .get(&found.id.0)
             .is_some_and(|kept| kept.detected_by.iter().any(|id| party.contains(id)));
-        let sees = flagged
-            || detected
-            || spares(standing, party_faction, faction(state, found.id, facts), book);
-        if sees != (found.trap & trap::PARTY_SEES != 0) {
+        let trap_faction = faction(state, found.id, facts);
+        let hostile = !spares(standing, party_faction, trap_faction, book);
+        let shown_now = found_now.contains(&found.id);
+        let sees = shown_now || flagged || detected || !hostile;
+        let before = if shown_now {
+            found.trap | trap::PARTY_SEES
+        } else {
+            found.trap
+        };
+        let mut bits = found.trap & !(trap::PARTY_SEES | trap::HOSTILE);
+        if sees {
+            bits |= trap::PARTY_SEES;
+        }
+        if sees && hostile {
+            bits |= trap::HOSTILE;
+        }
+        if bits != before {
             out.changes.push(Change::Trap {
                 object: found.id,
-                bits: found.trap ^ trap::PARTY_SEES,
+                bits,
             });
         }
     }
+}
+
+/// The party's faction: its first member's.
+fn party_faction(view: &View) -> Option<u8> {
+    view.things
+        .iter()
+        .find_map(|thing| thing.character.filter(|c| c.party).map(|c| c.faction))
+}
+
+/// Whether the party may disarm the trap `target`. A mine of the party's
+/// own faction, or of a faction friendly to it, may only be recovered. The
+/// party's faction is the one `party_sight` judges `trap::HOSTILE` by, so
+/// the views never offer a disarm that the sim refuses.
+fn disarmable(view: &View, state: &State, target: &Thing, book: &rules::RuleBook) -> bool {
+    let (Some(facts), Some(party)) = (target.facts.as_deref(), party_faction(view)) else {
+        return false;
+    };
+    let standing = view.module.repute.with(&state.reputation);
+    crate::traps::hostile(&standing, party, faction(state, target.id, facts), book)
 }
 
 /// Whether the trap `id` was made by a party member.
@@ -1155,7 +1184,10 @@ pub(crate) fn skill_uses(
             refuse(out, tell);
             continue;
         };
-        if busy(state, Some(target.id)) || total(library, user, skills::DEMOLITIONS).is_none() {
+        if busy(state, Some(target.id))
+            || total(library, user, skills::DEMOLITIONS).is_none()
+            || (kind == UseKind::Disarm && !disarmable(view, state, target, book))
+        {
             refuse(out, tell);
             continue;
         }

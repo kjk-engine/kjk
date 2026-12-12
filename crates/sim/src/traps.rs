@@ -3,7 +3,7 @@
 //! trap is (`Trap`, a `traps.2da` row's `TrapRow`). Pure: the authority
 //! applies them (`world::traps`).
 
-use crate::module::ObjectData;
+use crate::module::{ObjectData, Standing};
 
 #[cfg(feature = "probes")]
 mod probes;
@@ -324,6 +324,15 @@ pub fn springs_with_rules(
     book: &rules::RuleBook,
 ) -> bool {
     standing <= book.world.factions.hostile_at_most && !same_faction && !immune
+}
+
+/// Whether a trap of faction `trap` is hostile to a character of faction
+/// `by`. It is hostile when its faction is not the character's and the
+/// character's faction stands to it below friendly. The original offers to
+/// disable a mine only when it is hostile in this sense. Recovering a mine
+/// has no such condition.
+pub fn hostile(standing: &Standing<'_>, by: u8, trap: u8, book: &rules::RuleBook) -> bool {
+    trap != by && standing.of(by, trap) < book.world.factions.friendly_at_least
 }
 
 /// Of the kits' rows in `traps` (the module's `traps.2da`), the row that is
