@@ -32,8 +32,8 @@
 //!   shields, blue for the rest).
 //! - Grenades, thrown as JA's thermal detonator: JA's sounds for what JA's
 //!   physics does and KOTOR has none for (`spells.2da` names no cast or
-//!   projectile sound for them): the charge's start `charge` (the arming
-//!   click, `EV_WEAPON_CHARGE`) and the throw `fire` in the thrower's
+//!   projectile sound for them): `charge` as the grenade is primed (the
+//!   arming click, `EV_WEAPON_CHARGE`) and the throw `fire` in the thrower's
 //!   weapon slot; the readying of one (`Pack::readied`) `select`, JA's
 //!   switch to the thermal detonator; while it lives `thermloop` held where it is, and
 //!   `warning` half a second before it bursts. Each bounce and its landing:
@@ -175,12 +175,14 @@ struct Seen {
     force: ForceState,
     fp: i32,
     last_use: (u16, u64),
+    /// A grenade primed: its button held for the priming time
+    /// (`sim::combat::grenades::primed`).
+    primed: bool,
     /// The use under way (`Pack::using`): its row and when it ends.
     using: Option<(u16, u64)>,
     /// When that use lands (`items::lands_at`), and the snapshot's time.
     lands: Option<u64>,
     at: u64,
-    charging_from: Option<u64>,
     /// A grenade readied (`Pack::readied`).
     readied: bool,
     shield: Option<u16>,
@@ -390,13 +392,14 @@ fn changes(
         force,
         fp: f.fp,
         last_use: f.pack.last,
+        primed: (f.pack.charging_from)
+            .is_some_and(|from| sim::combat::grenades::primed(now.saturating_sub(from))),
         using: f.pack.using,
         lands: sim::combat::items::lands_at_with_rules(
             &f.pack,
             powers.rules.as_deref().unwrap_or(&rules::DEFAULTS),
         ),
         at: now,
-        charging_from: f.pack.charging_from,
         readied: f.pack.readied == sim::combat::items::Readied::On,
         shield: f.pack.shield.filter(|s| s.until > now).map(|s| s.row),
         next_event: f.next_event,
@@ -554,8 +557,9 @@ fn changes(
     if seen.readied && !before.readied {
         cues.push(on(entity, SELECT.to_string(), Channel::Weapon, ms));
     }
-    // A grenade's charge and throw.
-    if seen.charging_from.is_some() && seen.charging_from != before.charging_from {
+    // A grenade's arming click, as the thumb flicks its switch on: the
+    // moment the grenade is primed.
+    if seen.primed && !before.primed {
         cues.push(on(entity, CHARGE.to_string(), Channel::Weapon, ms));
     }
     // Items.

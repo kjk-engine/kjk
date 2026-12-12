@@ -1,35 +1,319 @@
 //! The draw or holster key (H) from the player's side. In play, with no
-//! screen, conversation or movie up, it sends `Action::Holster`. The sim
-//! puts the weapon in hand away when it is out
-//! (`sim::combat::Sheath::Holstered`), until the player attacks or changes
-//! weapons, and draws it when it is away (`sim::combat::Sheath::Drawn`),
-//! until the key is pressed again, a conversation begins, the player
-//! restrict mode holds, or no player controls the body any more. The
-//! console's `ui holster` sends it as it is.
+//! screen, conversation or movie up, a tap of the key and a hold of it do
+//! different things (`Key`).
+//! - With the weapon in hand away, a press of the key draws it into the low
+//!   ready at once (`Action::Holster`, `sim::combat::Sheath::Drawn`). A
+//!   lightsaber comes out unlit, with no flourish. Holding the key on does
+//!   nothing more.
+//! - With the weapon out, a tap of the key puts it in the low ready, and
+//!   another tap takes it out of the low ready, which lights a lightsaber.
+//!   A tap is a press let go within `HOLD_S`. A tap also takes a gun out of
+//!   the low ready that it went to by itself (`tapped`).
+//! - With the weapon out, holding the key down for `HOLD_S` puts the weapon
+//!   away (`Action::Holster`, `sim::combat::Sheath::Holstering`).
+//!
+//! The low ready (`LowReady`) lasts until the player aims, attacks, blocks
+//! or makes a feat attack, until the weapon is put away, or until the next
+//! tap. Meanwhile the view holds `sim::holds::LOWERED` in every command of
+//! the player's own (`sim_host::CameraAim`). A gun is held low before the
+//! body (`cast::gun_aim`). A blade stays in hand unlit: a lightsaber turns
+//! off, and an attack lights it at once (`sim::motion::weapon`).
+//!
+//! Out of a fight, the view also lowers the player's gun by itself once it
+//! has been quiet for the time that the Combat option "Automatic low ready"
+//! says (`cast::lowers_by_itself`). That low ready is the view's alone and
+//! holds no command bit. The view notes when it shows it
+//! (`note_lowered_by_itself`), so that a tap raises the gun instead of
+//! putting it in the player's own low ready. A tap that raises the weapon
+//! starts the option's wait again (`raised_ms`).
+//!
+//! The console's `ui holster` sends `Action::Holster` as it is.
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bevy::prelude::*;
 use sim::action::Action;
 
 use crate::leader_view::{Busy, busy};
 use crate::loot::Outgoing;
+use crate::sim_host::{CameraAim, OwnSeat, PresentedSnapshot};
 
 pub struct HolsterViewPlugin;
 
 impl Plugin for HolsterViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, holster.after(crate::ui_view::Stepped));
+        app.init_resource::<LowReady>()
+            .add_systems(Update, holster.after(crate::ui_view::Stepped));
     }
 }
 
+/// How long the draw or holster key must be held down to put the weapon
+/// away (seconds). A press let go sooner is a tap.
+pub const HOLD_S: f32 = 0.4;
+
+/// The player's own low ready, and the press of the key under way.
+#[derive(Resource, Default, Debug)]
+pub struct LowReady {
+    /// Whether the weapon in hand is held low.
+    pub on: bool,
+    key: Key,
+    /// How much longer (seconds) a draw into the low ready may take before
+    /// the shown world has the weapon out. Meanwhile the weapon still shows
+    /// away, and the low ready is kept for the draw.
+    drawing_s: f32,
+}
+
+/// How long (seconds) a draw into the low ready keeps the low ready while
+/// the shown world still has the weapon away.
+const DRAW_GRACE_S: f32 = 1.0;
+
+/// When (sim ms) the view last showed the player's own gun in the low ready
+/// by itself (`cast::lowers_by_itself`), and when a tap of the key last took
+/// the player's weapon out of the low ready. `NEVER` means never.
+static LOWERED_BY_ITSELF_MS: AtomicU64 = AtomicU64::new(NEVER);
+static RAISED_MS: AtomicU64 = AtomicU64::new(NEVER);
+const NEVER: u64 = u64::MAX;
+
+/// How near (sim ms) to the shown world's time the view must have shown the
+/// gun lowered by itself for a tap to raise it. The view poses the gun on
+/// every frame, so an older note is from a gun that is no longer shown so,
+/// such as one put away or swapped for a lightsaber.
+const FRESH_MS: u64 = 500;
+
+/// Says that the view shows the player's own gun in the low ready by itself
+/// at `ms` (sim ms).
+pub fn note_lowered_by_itself(ms: u64) {
+    LOWERED_BY_ITSELF_MS.store(ms, Ordering::Relaxed);
+}
+
+/// Whether the view showed the player's own gun in the low ready by itself
+/// within `FRESH_MS` of `now` (sim ms).
+fn lowered_by_itself(now: u64) -> bool {
+    let at = LOWERED_BY_ITSELF_MS.load(Ordering::Relaxed);
+    at != NEVER && now.abs_diff(at) <= FRESH_MS
+}
+
+/// When (sim ms) a tap of the key last took the player's weapon out of the
+/// low ready, if it ever did. The gun then waits the whole time of the
+/// "Automatic low ready" option again before it goes to the low ready by
+/// itself (`cast::lowers_by_itself`).
+pub fn raised_ms() -> Option<u64> {
+    Some(RAISED_MS.load(Ordering::Relaxed)).filter(|&ms| ms != NEVER)
+}
+
+/// What a tap of the key with the weapon out does (`Asked::Toggle`): whether
+/// the player's low ready is on after it, and whether the tap raised the
+/// weapon. A tap takes the weapon out of the low ready when the player put
+/// it there (`on`) or when the gun went there by itself (`by_itself`).
+/// Otherwise the tap puts the weapon in the player's own low ready.
+fn tapped(on: bool, by_itself: bool) -> (bool, bool) {
+    if on || by_itself {
+        (false, true)
+    } else {
+        (true, false)
+    }
+}
+
+/// A press of the draw or holster key under way: how long it has been down
+/// (seconds), and whether it has done its work, a draw at the press or a
+/// holster once it was held for `HOLD_S`.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Key {
+    down_s: Option<f32>,
+    done: bool,
+}
+
+/// What a frame of the key asks for (`Key::step`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Asked {
+    /// Put the weapon away (`Action::Holster`).
+    Holster,
+    /// Draw the weapon into the low ready (`Action::Holster`).
+    DrawLow,
+    /// Put the weapon in the low ready, or take it out.
+    Toggle,
+}
+
+impl Key {
+    /// Steps the key by `dt` seconds. `pressed` is a press this frame,
+    /// `down` whether the key is down now, and `away` whether the weapon is
+    /// put away now.
+    fn step(&mut self, (pressed, down): (bool, bool), away: bool, dt: f32) -> Option<Asked> {
+        let mut asked = None;
+        if pressed && self.down_s.is_none() {
+            self.down_s = Some(0.0);
+            self.done = false;
+            if away {
+                self.done = true;
+                asked = Some(Asked::DrawLow);
+            }
+        }
+        let held = self.down_s?;
+        if down {
+            let held = held + dt;
+            self.down_s = Some(held);
+            if held >= HOLD_S && !self.done {
+                self.done = true;
+                asked = Some(Asked::Holster);
+            }
+        } else {
+            if !self.done {
+                asked = Some(Asked::Toggle);
+            }
+            self.down_s = None;
+        }
+        asked
+    }
+}
+
+/// The key and the low ready, each frame.
 fn holster(
     actions: Option<Res<crate::pad::Actions>>,
     taken: Busy,
-    outgoing: Option<ResMut<Outgoing>>,
+    (outgoing, aim, time): (
+        Option<ResMut<Outgoing>>,
+        Option<ResMut<CameraAim>>,
+        Res<Time>,
+    ),
+    mut low: ResMut<LowReady>,
+    (presented, own): (Option<Res<PresentedSnapshot>>, Option<Res<OwnSeat>>),
 ) {
     let busy = busy(taken);
-    let pressed = actions.is_some_and(|actions| actions.pressed(crate::settings::Action::Holster));
-    if let (false, true, Some(mut outgoing)) = (busy, pressed, outgoing) {
-        info!(target: "weapons", "holster");
-        outgoing.0.push(Action::Holster);
+    // Whether the own character's weapon is away now, as the newest shown
+    // world has it. With no character of the player's, it counts as away.
+    let away = presented
+        .as_ref()
+        .zip(own.as_ref())
+        .and_then(|(presented, own)| {
+            let current = presented.0.current();
+            let entity = current.body(own.0)?;
+            let fighter = entity.fighter.as_ref()?;
+            Some(fighter.weapon_away(current.time_ms))
+        })
+        .unwrap_or(true);
+    // The shown world's time (sim ms).
+    let now = presented
+        .as_ref()
+        .map_or(0, |presented| presented.0.current().time_ms);
+    if let Some(actions) = actions.as_deref() {
+        use crate::settings::Action as Key;
+        // Aiming, an attack, a block or a feat attack ends the low ready.
+        let ends = [
+            Key::Attack,
+            Key::AltAttack,
+            Key::Aim,
+            Key::Block,
+            Key::DuelAltAttack,
+        ]
+        .into_iter()
+        .any(|key| actions.held(key));
+        // A draw into the low ready keeps it while the shown world still
+        // has the weapon away, for at most `DRAW_GRACE_S`.
+        low.drawing_s = if away {
+            (low.drawing_s - time.delta_secs()).max(0.0)
+        } else {
+            0.0
+        };
+        if ends || (away && low.drawing_s <= 0.0) {
+            low.on = false;
+        }
+        let keys = (actions.pressed(Key::Holster), actions.held(Key::Holster));
+        // A screen, a conversation or a movie takes the key for itself.
+        let keys = if busy { (false, keys.1) } else { keys };
+        match low.key.step(keys, away, time.delta_secs()) {
+            Some(Asked::Holster) if !busy => {
+                info!(target: "weapons", "holster");
+                low.on = false;
+                if let Some(mut outgoing) = outgoing {
+                    outgoing.0.push(Action::Holster);
+                }
+            }
+            Some(Asked::DrawLow) if !busy => {
+                info!(target: "weapons", "draw into the low ready");
+                low.on = true;
+                low.drawing_s = DRAW_GRACE_S;
+                if let Some(mut outgoing) = outgoing {
+                    outgoing.0.push(Action::Holster);
+                }
+            }
+            Some(Asked::Toggle) if !busy && !away => {
+                let (on, raised) = tapped(low.on, lowered_by_itself(now));
+                low.on = on;
+                if raised {
+                    // The gun is up from now, so a quick second tap puts it
+                    // in the low ready rather than raising it again.
+                    RAISED_MS.store(now, Ordering::Relaxed);
+                    LOWERED_BY_ITSELF_MS.store(NEVER, Ordering::Relaxed);
+                }
+                info!(target: "weapons", "low ready {}", low.on);
+            }
+            _ => {}
+        }
     }
+    // Every own command holds the low ready while it lasts. The play view
+    // keeps its own bits in the same place (`play_view`).
+    if let Some(mut aim) = aim {
+        let lowered = if low.on { sim::holds::LOWERED } else { 0 };
+        aim.1 = (aim.1 & !sim::holds::LOWERED) | lowered;
+    }
+}
+
+/// The probes of the key (`kjk sim probes --only "holster key"`). A tap of
+/// the key with the weapon out asks for the low ready, and asks nothing
+/// else. A hold of `HOLD_S` asks once to put the weapon away, and its let
+/// go asks nothing. With the weapon away, a press asks at once to draw it
+/// into the low ready, and holding it on asks nothing more. A tap raises a
+/// weapon in the player's low ready or a gun lowered by itself, and puts
+/// any other weapon in the low ready (`tapped`).
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    use sim::probe::check;
+    let dt = 1.0 / 60.0;
+    let run = |frames: &[(bool, bool)], away: bool| {
+        let mut key = Key::default();
+        frames
+            .iter()
+            .filter_map(|&keys| key.step(keys, away, dt))
+            .collect::<Vec<_>>()
+    };
+    let press = (true, true);
+    let down = (false, true);
+    let up = (false, false);
+    let frames = |held: usize| {
+        let mut frames = vec![press];
+        frames.extend(std::iter::repeat_n(down, held));
+        frames.push(up);
+        frames
+    };
+    let tap = run(&frames(10), false);
+    let hold = run(&frames(40), false);
+    let draw = run(&frames(10), true);
+    let draw_low = run(&frames(40), true);
+    // A press let go in the same frame is a tap too.
+    let quick = run(&[(true, false)], false);
+    // What a tap does with the player's low ready on, with the gun lowered
+    // by itself, and with neither: the low ready after it, and whether it
+    // raised the weapon.
+    let taps = [
+        tapped(true, false),
+        tapped(false, true),
+        tapped(false, false),
+    ];
+    let ok = tap == [Asked::Toggle]
+        && hold == [Asked::Holster]
+        && draw == [Asked::DrawLow]
+        && draw_low == [Asked::DrawLow]
+        && quick == [Asked::Toggle]
+        && taps == [(false, true), (false, true), (true, false)];
+    vec![(
+        "holster key",
+        check(
+            ok,
+            format!(
+                "a tap {tap:?}; a hold of {HOLD_S} s {hold:?}; with the weapon away a tap \
+                 {draw:?} and a hold {draw_low:?}; a press let go at once {quick:?}; a tap \
+                 in the low ready, lowered by itself and up {taps:?}"
+            ),
+        ),
+    )]
 }

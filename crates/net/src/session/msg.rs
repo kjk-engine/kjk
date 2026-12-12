@@ -58,7 +58,7 @@
 //!             it is coded against: angles as zigzag varints of the
 //!             wrapping difference, axes a byte each, buttons u16, the
 //!             selection (weapon a byte, force u16, reply a byte), the
-//!             aim three bytes, the duel holds a byte
+//!             aim three bytes, the duel holds u16
 //! ```
 //!
 //! A snapshot's seat commands are coded against the commands of the
@@ -718,7 +718,7 @@ pub fn put_command(out: &mut Vec<u8>, before: &Command, command: &Command) {
     }
     if holds != before.holds {
         mask |= HOLDS;
-        body.push(holds);
+        put_u16(&mut body, holds);
     }
     if extra != before.extra {
         mask |= EXTRA;
@@ -790,7 +790,7 @@ pub fn read_command(input: &mut Reader<'_>, before: &Command) -> Result<Command,
     }
     let mut holds = before.holds;
     if mask & HOLDS != 0 {
-        holds = input.u8("holds")?;
+        holds = input.u16("holds")?;
         if holds == before.holds {
             return Err(WireError::Invalid { what: "holds" });
         }

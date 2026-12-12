@@ -3,12 +3,12 @@ title = "Grenades"
 order = 14
 summary = """
 The player readies a grenade from the action bar or the power wheel. Then
-the player holds [Attack] to charge a throw, and lets go of it to throw the
-grenade. A grenade falls, bounces off surfaces and explodes when its fuse
-runs out or when it hits a character. The explosion damages every
-character within its radius who is in its line of sight, the thrower
-included. Each grenade also has its own secondary effect. A character who
-makes a successful Reflex save takes half damage.
+the player holds [Attack] to prime the grenade and charge a throw, and lets
+go of it to throw the grenade. A grenade falls, bounces off surfaces and
+explodes when its fuse runs out or when it hits a character. The explosion
+damages every character within its radius who is in its line of sight, the
+thrower included. Each grenade also has its own secondary effect. A
+character who makes a successful Reflex save takes half damage.
 """
 detail = """
 A roll of 20 on the save always succeeds, and a roll of 1 always fails. A
@@ -22,12 +22,24 @@ between 4 and 12 meters away.
 title = "Throwing"
 summary = """
 A grenade is readied first, from the grenades' slot on the action bar or
-from the power wheel. With a grenade readied, hold [Attack] to charge a
-throw, and let go of it to throw. The character throws the grenade that the
-grenades' slot uses. When the character has none of that grenade left, the
-slot uses the next grenade that the character carries. The longer the player
-holds [Attack], the farther the grenade flies.
+from the power wheel. With a grenade readied, hold [Attack] to prime it and
+charge a throw, and let go of it to throw. Letting go before the grenade is
+primed throws nothing, and the grenade stays in the hand. The character
+throws the grenade that the grenades' slot uses. When the character has none
+of that grenade left, the slot uses the next grenade that the character
+carries. The longer the player holds [Attack] after the grenade is primed,
+the farther the grenade flies.
 """
+
+[throw.prime_ms]
+name = "Priming"
+type = "u64"
+value = 500
+unit = "ms"
+range = [0, 5000]
+summary = "A grenade is primed once the button has been held for {grenades.throw.prime_ms:s}. Letting go of the button before that throws nothing. The charge of the throw is counted from the moment the grenade is primed."
+source = "engine: long enough that a short press throws nothing and that the thumb's flick of the switch can be seen"
+see = "sim::combat::grenades::pull"
 
 [throw.charge_ms]
 name = "Full Charge"
@@ -35,7 +47,7 @@ type = "u64"
 value = 900
 unit = "ms"
 range = [1, 10000]
-summary = "A throw reaches full strength after the button is held for {grenades.throw.charge_ms:s}."
+summary = "A throw reaches full strength {grenades.throw.charge_ms:s} after the grenade is primed."
 source = "JA (the thermal detonator)"
 see = "sim::combat::grenades::strength"
 
@@ -44,7 +56,7 @@ name = "Weakest Throw"
 value = 0.15
 unit = "×"
 range = [0.0, 1.0]
-summary = "A grenade thrown with no charge at all flies at {grenades.throw.min_strength:bare} times the speed of a fully charged throw."
+summary = "A grenade thrown as soon as it is primed flies at {grenades.throw.min_strength:bare} times the speed of a fully charged throw."
 source = "JA (the thermal detonator)"
 see = "sim::combat::grenades::strength"
 

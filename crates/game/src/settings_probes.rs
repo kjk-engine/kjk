@@ -34,7 +34,42 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("old files get slots 7 to 10", added_slots_file()),
         ("lb layer", lb_layer()),
         ("pad modifier", pad_modifier()),
+        ("automatic low ready times", low_ready_times()),
     ]
+}
+
+/// The "Automatic low ready" option's waits (`Settings::low_ready_after_ms`):
+/// 4 seconds by default, each value of the row as its seconds, `off` as no
+/// wait, and a value that the row does not have as 4 seconds.
+fn low_ready_times() -> Result<String, String> {
+    let key = ui::screens::options::LOW_READY_AUTO;
+    let read = |value: &str| loaded("low-ready", &[(key, value)]).0.low_ready_after_ms();
+    let got = [
+        Settings::defaults().low_ready_after_ms(),
+        read("4"),
+        read("6"),
+        read("8"),
+        read("10"),
+        read("off"),
+        read("12"),
+    ];
+    let wanted = [
+        Some(4000),
+        Some(4000),
+        Some(6000),
+        Some(8000),
+        Some(10_000),
+        None,
+        Some(4000),
+    ];
+    let rows: Vec<&str> = ui::screens::options::LOW_READY_TIMES
+        .iter()
+        .map(|(value, _)| *value)
+        .collect();
+    check(
+        got == wanted && rows == ["4", "6", "8", "10", "off"],
+        format!("unset, 4, 6, 8, 10, off and 12 give {got:?}; the row steps through {rows:?}"),
+    )
 }
 
 /// The settings `file` holds, loaded as a start loads them, and the file as
@@ -232,7 +267,7 @@ fn aim_command() -> Result<String, String> {
             single_blade: false,
         };
         let sent = player_command(&actions, look, uses, || in_hand);
-        let has = |bits: u8, bit: u8| bits & bit != 0;
+        let has = |bits: u16, bit: u16| bits & bit != 0;
         [
             sent.buttons & sim::buttons::ALT_ATTACK != 0,
             has(sent.holds, sim::holds::AIM),
@@ -593,7 +628,7 @@ fn bar_defaults() -> Result<String, String> {
 /// chord, X, and Security, rebound to LB with RB, gets back its default, LB
 /// with the D-pad's down. Layout 5 put the next feat attack on the D-pad's
 /// up and the third bar slot on LB with X. So Jump, rebound to the D-pad's
-/// up, and Draw or holster weapon, rebound to LB with X, get back their
+/// up, and Low ready or holster weapon, rebound to LB with X, get back their
 /// defaults, A and the D-pad's down. The wheel takes its default, RB.
 /// Nothing ends on two actions, and the file is saved with the layout now
 /// (`KEY_LAYOUT`) and without the removed actions.
@@ -709,10 +744,10 @@ fn added_slots_file() -> Result<String, String> {
 /// The bindings layout 5 leaves to a file of layout 4, each with its saved
 /// chord (empty for none saved) and the chord it has after the load (empty
 /// for none). The first bar slot's old default (RB with A) names no chord
-/// now, and Draw or holster weapon's old default (LB with A) is the first
+/// now, and Low ready or holster weapon's old default (LB with A) is the first
 /// bar slot's now, so both take their new defaults. Stealth, rebound to RB
 /// with the left stick, gets back its default. Next Form, rebound to the
-/// D-pad's down, which is now Draw or holster weapon's default, gets back
+/// D-pad's down, which is now Low ready or holster weapon's default, gets back
 /// its own. Jump, rebound to LB with Y, which is now the fourth bar slot's,
 /// would get back A. Switch party leader was rebound to A, so Jump is left
 /// unbound instead.

@@ -38,5 +38,15 @@ time. Only with quirks: the weights the wrong way round (Q-0004), a backward
 one's snapped to a whole frame (Q-0010), and a change mid-blend starting
 from the frames rather than the pose shown (Q-0017).
 
+A pose drawn before its blend began shows the pose the blend starts from.
+The game draws its bodies a little behind the newest snapshot, between it
+and the one before, while each blend starts at the newest snapshot's time.
+Ghoul2 never draws before a blend's start, since its client sets each
+animation at the time it draws. A frame that skipped the blend would show
+the new animation's first frame, and then the old pose again as the blend
+began, so every change of animation would flicker for a frame. The probe
+`drawn_before_its_blend_shows_the_old_pose` (`kjk sim probes --only "part
+blends"`) checks it on JA's own skeleton.
+
 Divergence: frames and blends turn along an arc at full size (see
 `g2`'s module docs), where Ghoul2 lerps matrices.

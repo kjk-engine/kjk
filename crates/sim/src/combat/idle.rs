@@ -5,7 +5,8 @@
 //! It is busy when it moves, presses an action button or a move key, is
 //! hurt, aims, charges, swings or shoots, gestures or channels the Force,
 //! is knocked down or blocking, changes weapon (a player), holds fists or a
-//! baton, or plays a script's animation (`Acting`). It is at rest when it is
+//! baton, holds a gun out, or plays a script's animation (`Acting`). It is
+//! at rest when it is
 //! not busy, its legs play one of the two stances, its view has hardly
 //! turned since the rest began, and neither part is held. What the rest is
 //! measured from is the fighter's `Rest`, part of its snapshot.
@@ -220,6 +221,11 @@ pub fn check_with_rules(
     let idle_rules = &book.combat.idle;
     let charging = fighter.shooting.charging_from.is_some() || fighter.pack.charging_from.is_some();
     let in_hand = kit.hands[usize::from(fighter.hand.min(1))];
+    // A gun out keeps its holder from idling. JA's stand idles are made for
+    // a body with empty hands or a lightsaber. Played with a gun, their arms
+    // leave the gun's grip and lower it, so the gun looks put away and then
+    // drawn again. A gun put away does not keep the holder busy.
+    let gun_out = matches!(in_hand, Held::Blaster(_)) && !fighter.weapon_away(now);
     let saber = &fighter.saber;
     let busy = ps.velocity.iter().any(|&speed| speed != 0.0)
         || command.attacks()
@@ -237,6 +243,7 @@ pub fn check_with_rules(
         || saber.blocked != Blocked::None
         || saber.change != Change::None
         || in_hand == Held::Other
+        || gun_out
         || fighter.acting.is_some_and(|acting| acting.playing(now))
         || (player && command.weapon != fighter.hand && kit.held(command.weapon) != Held::Nothing);
     let turn = |axis: usize| ps.view[axis] - fighter.rest.view[axis];

@@ -33,7 +33,18 @@ which action [Use] does. On a controller, press left or right on the D-pad
 to choose. While a controller is in use, the target's panel shows
 those two buttons beside its actions.
 
-[Draw or holster weapon] takes the weapon in hand, or puts it away.
+[Low ready or holster weapon] works by a press, a tap or a hold. A tap is
+a press let go within 0.4 seconds, and a hold keeps the key down for 0.4
+seconds. With the weapon put away, a press takes it in hand in the low
+ready. With the weapon out, a tap puts it in the low ready, and a second
+tap takes it out of the low ready. A hold puts the weapon away. A gun in
+the low ready is held low before the body. A lightsaber goes into the low
+ready with the flourish that putting it away plays, and stays in the hand
+with its blade off. A tap lights it again with the flourish that drawing
+it plays. A lightsaber taken in hand from away comes out unlit, with no
+flourish. Any other melee weapon in the low ready stays in the hand.
+Aiming, an attack, a block or a feat attack also ends the low ready. An
+attack or a block lights a lightsaber at once, with no flourish.
 [Switch weapons] changes to the other weapon set. [Right hand] and
 [Left hand] choose which hand to use.
 
@@ -50,8 +61,11 @@ Abilities page opens the action bar setup screen. On that screen the player
 puts Force powers, feat attacks, items, mines and stealth mode on the bar.
 [Stealth mode] acts at once.
 
-[Saber style] changes the lightsaber style. [Next feat attack] changes the
-feat attack of the weapon in hand. [Next Form] changes the lightsaber Form.
+[Saber style or pistol grip] changes the lightsaber style. With a single
+pistol out, it switches the pistol between one hand and two instead, at
+the hip and at the sights alike. It sets the same choice as the Combat
+option "Pistol grip". [Next feat attack] changes the feat attack of the
+weapon in hand. [Next Form] changes the lightsaber Form.
 [Solo mode] makes the companions stay where they stand instead of following,
 until the key is pressed again. [First person] switches to the first person
 view and back.
@@ -83,25 +97,25 @@ applies = ["kind:lightsaber", "kind:melee"]
 [styles]
 title = "Saber Styles"
 summary = """
-[Saber style] changes the style of a single lightsaber. There are three
-styles. The fast style requires Flurry. The medium style requires Critical
-Strike, or only proficiency with the weapon. The strong style requires Power
-Attack.
+[Saber style or pistol grip] changes the style of a single lightsaber. There
+are three styles. The fast style requires Flurry. The medium style requires
+Critical Strike, or only proficiency with the weapon. The strong style
+requires Power Attack.
 
 Flurry, Critical Strike and Power Attack on the action bar or the power wheel
 also switch the style of a single blade. Flurry switches to the fast style,
 Critical Strike to the medium style and Power Attack to the strong style.
 
-With a double-bladed lightsaber, [Saber style] turns the second blade off and
-on. With one blade lit, it fights like a single lightsaber. It then has no
-special attacks except the fast style's lunge. A character with two weapons
-always fights in the dual style.
+With a double-bladed lightsaber, [Saber style or pistol grip] turns the
+second blade off and on. With one blade lit, it fights like a single
+lightsaber. It then has no special attacks except the fast style's lunge. A
+character with two weapons always fights in the dual style.
 
 A style change made during a swing takes effect when the swing ends. 
 [Next feat attack] chooses which melee feat a character with two weapons or a
 double-bladed lightsaber uses. Each press moves on to the next feat the
 character knows, and then to no feat. With a single blade, [Next feat attack]
-changes the style in the same way as [Saber style].
+changes the style in the same way as [Saber style or pistol grip].
 """
 applies = ["kind:lightsaber", "feat:FLURRY", "feat:CRITICAL_STRIKE", "feat:POWER_ATTACK"]
 
@@ -434,12 +448,12 @@ it to throw the grenade. The throw reaches full strength after
 that readying put away. A weapon that was already in its holster stays there.
 
 [Alt attack] puts a readied grenade away without throwing it. Choosing
-grenades again on the bar or the wheel also puts it away. So do [Draw or
-holster weapon], [Switch weapons], and using a Force power, a feat attack,
+grenades again on the bar or the wheel also puts it away. So do [Low ready
+or holster weapon], [Switch weapons], and using a Force power, a feat attack,
 another kind of item, mines or stealth mode. The grenade is also put away
 when the character runs out of grenades or goes down, when the player takes
 control of another party member, and when a conversation, a cutscene or a
-movie starts. After [Draw or holster weapon], after going down, and after a
+movie starts. After [Low ready or holster weapon], after going down, and after a
 change of party member, the weapon stays in its holster. In every other case
 the character draws the weapon again if readying put it away.
 

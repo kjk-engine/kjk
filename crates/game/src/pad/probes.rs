@@ -42,6 +42,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("feat attack chord", feat_chord()),
         ("remapped modifier", remapped_modifier()),
         ("stick after the wheel", stick_after_wheel()),
+        ("saber style on the orbit chord", style_on_orbit_chord()),
         ("control tokens", control_tokens()),
         ("keys held through a screen", held_through_screen()),
         ("D-pad repeats in menus", dpad_repeats()),
@@ -240,6 +241,49 @@ fn feat_chord() -> Result<String, String> {
         trigger == [true, true, false, true, false] && a == [false, false, false, false, true],
         format!(
             "(attack, block, throw, feat attack, bar slot 1) held for LB with the right trigger {trigger:?}, for LB with A {a:?}"
+        ),
+    )
+}
+
+/// Through bevy's own pad messages and play's reading of them (`sample`): LB
+/// with the D-pad's left is shared by the saber style and the camera's orbit
+/// (`TAP_ON_ORBIT`). The official layout moved both there from the right
+/// stick's click, which locks the camera on now. While the chord is down,
+/// the saber style is held, so that a blade's style cycles in the sim
+/// (`sim_host::player_command`). When the chord is let go and the right
+/// stick did not turn the camera meanwhile, the saber style is pressed on
+/// that frame, so that the pistol grip key switches the grip (`grip_view`).
+/// When the stick turned the camera while the chord was down, letting go
+/// presses nothing.
+fn style_on_orbit_chord() -> Result<String, String> {
+    use GamepadButton::DPadLeft;
+    let (mut world, pad) = PadWorld::sampling();
+    world.button(pad, SHIFT, true);
+    world.button(pad, DPadLeft, true);
+    let down = world.actions();
+    world.button(pad, DPadLeft, false);
+    let tapped = world.actions();
+    world.button(pad, DPadLeft, true);
+    // A stick's first change is small, so that it does not read as parked.
+    world.across(pad, 0.1);
+    world.across(pad, 0.9);
+    world.0.update();
+    world.across(pad, 0.0);
+    world.0.update();
+    world.button(pad, DPadLeft, false);
+    let turned = world.actions();
+    world.button(pad, SHIFT, false);
+    let seen = [
+        down.held(Action::SaberStyle),
+        down.pressed(Action::SaberStyle),
+        tapped.pressed(Action::SaberStyle),
+        turned.pressed(Action::SaberStyle),
+    ];
+    check(
+        seen == [true, false, true, false],
+        format!(
+            "held and pressed with LB and the D-pad's left down, pressed as the D-pad is let go, \
+             pressed as it is let go after turning the camera: {seen:?}"
         ),
     )
 }

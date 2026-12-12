@@ -163,6 +163,7 @@ pub fn in_model(touches: &[(Side, Vec3, f32)], to_model: Quat, soles: Vec3) -> V
             side,
             target: to_model * (target - soles),
             weight,
+            window: None,
         })
         .collect()
 }

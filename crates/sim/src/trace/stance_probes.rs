@@ -733,6 +733,53 @@ fn unlit_plays_own() -> Result<String, String> {
     )
 }
 
+/// Seat 0 lights its blade, then holds it low (`holds::LOWERED`, the low
+/// ready) for 60 ticks. The blade goes off on the first of them, with no
+/// put-away played, and stays off with the hilt in hand: the weapon is not
+/// put away. An attack with the blade still held low lights it again, and it
+/// stays lit once the low ready ends.
+fn lowered_saber() -> Result<String, String> {
+    // Held low for 60 ticks, then an attack. Held low for 60 ticks, then let
+    // go of the low ready with no attack.
+    let attacked = format!("{LIGHT}\ntick 60 h0=low\ntick 1 b0=attack h0=low\ntick 40");
+    let let_go = format!("{LIGHT}\ntick 60 h0=low\ntick 60");
+    let seen_in = |ticks: &[Snapshot], tick: u64| -> Result<(bool, bool, Move), String> {
+        let snapshot = ticks
+            .iter()
+            .find(|snapshot| snapshot.tick == tick)
+            .ok_or(format!("No tick {tick}."))?;
+        let f = fighter(snapshot, 0)?;
+        Ok((
+            f.saber.on,
+            f.weapon_away(snapshot.time_ms),
+            f.saber.current_move,
+        ))
+    };
+    let ticks = play(&duel("advanced", false, "medium", 0, &attacked))?;
+    let seen = |tick: u64| seen_in(&ticks, tick);
+    let lit = seen(201)?.0;
+    let lowered: Result<Vec<_>, String> = (203..=261).map(seen).collect();
+    let lowered = lowered?;
+    let off = lowered.iter().all(|&(on, away, _)| !on && !away);
+    let flourish = lowered.iter().any(|&(.., step)| step == Move::PUTAWAY);
+    let after: Result<Vec<_>, String> = (262..=302).map(seen).collect();
+    let after = after?;
+    let relit = after.iter().position(|&(on, ..)| on);
+    let stays = relit.is_some_and(|from| after[from..].iter().all(|&(on, ..)| on));
+    let ticks = play(&duel("advanced", false, "medium", 0, &let_go))?;
+    let freed: Result<Vec<_>, String> = (262..=321).map(|tick| seen_in(&ticks, tick)).collect();
+    let freed = freed?;
+    let drawn = freed.iter().any(|&(on, _, step)| on && step == Move::DRAW);
+    check(
+        lit && off && flourish && stays && drawn,
+        format!(
+            "lit before {lit}; off in hand while held low, never put away {off}, with the \
+             put-away flourish {flourish}; lit again {relit:?} ticks after the attack and staying \
+             lit {stays}; let go of with no attack, lit with the draw flourish {drawn}"
+        ),
+    )
+}
+
 fn swing_keeps_ja() -> Result<String, String> {
     // The walk button keeps the legs in a walk, which a set replaces.
     // Without it the legs run, and no set replaces a run.
@@ -1191,6 +1238,7 @@ pub fn probes() -> Checks {
         ("ja_rules_ignore_sets", ja_rules_ignore_sets()),
         ("stand_plays_set", stand_plays_set()),
         ("unlit_plays_own", unlit_plays_own()),
+        ("lowered_saber", lowered_saber()),
         ("swing_keeps_ja", swing_keeps_ja()),
         ("held_block", held_block()),
         ("change_keeps_moment", change_keeps_moment()),

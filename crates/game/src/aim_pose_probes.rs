@@ -1103,3 +1103,58 @@ fn steady_sight() -> Result<String, String> {
         ),
     )
 }
+
+/// The probes of how a body's parts change animation (`kjk sim probes
+/// --only "part blends"`), on JA's own skeleton and animations. Skipped
+/// without Jedi Academy.
+pub fn blend_probes() -> Checks {
+    let names = ["drawn_before_its_blend_shows_the_old_pose"];
+    match Ja::load() {
+        Ok(ja) => vec![(names[0], before_blend(&ja))],
+        Err(why) => names
+            .map(|name| (name, Ok(format!("skipped: {why}"))))
+            .into(),
+    }
+}
+
+/// The largest angle (degrees) between two poses' bones.
+fn pose_apart(a: &[asset_ja::g2::Local], b: &[asset_ja::g2::Local]) -> f32 {
+    (a.iter().zip(b))
+        .map(|(a, b)| a.0.angle_between(b.0).to_degrees())
+        .fold(0.0, f32::max)
+}
+
+/// The game draws its bodies a little behind the newest snapshot, while a
+/// change of animation blends from the newest snapshot's time. A body that
+/// changes from the medium stance to the lit blade's run at 1000 ms,
+/// blending over 280 ms from the pose shown, is drawn 20 ms and 10 ms before
+/// 1000 ms as it stands at 1000 ms.
+fn before_blend(ja: &Ja) -> Result<String, String> {
+    let timed = |part: Shown| asset_ja::g2::Timed {
+        start_frame: part.playback.start_frame,
+        end_frame: part.playback.end_frame,
+        speed: part.playback.speed,
+        start_ms: part.playback.start_ms as f32,
+        looping: part.playback.looping,
+        blend: None,
+    };
+    let mut player = asset_ja::g2::Player::new(ja.rig.gla);
+    let root = player.bone("model_root").ok_or("no model_root")?;
+    player.adopt(root, &timed(ja.part(Anim::BOTH_STAND2, 0, true)?));
+    let run = timed(ja.part(Anim::BOTH_RUN2, 1000, true)?);
+    let mut runs = player.clone();
+    runs.adopt(root, &run);
+    player.adopt_blending(root, &run, 1000.0, 280.0);
+    let at_start = player.pose(1000.0);
+    let early = [980.0, 990.0].map(|ms| pose_apart(&player.pose(ms), &at_start));
+    let unlike = pose_apart(&runs.pose(1000.0), &at_start);
+    let most = early.into_iter().fold(0.0, f32::max);
+    check(
+        most < 0.01 && unlike > 5.0,
+        format!(
+            "20 ms and 10 ms before the blend the pose is {:.3}° and {:.3}° from the pose \
+             blended from; the run's first frame is {unlike:.1}° from it",
+            early[0], early[1]
+        ),
+    )
+}

@@ -1,8 +1,10 @@
 //! Grenades (`docs/COMBAT.md`): JA's thermal
 //! detonator physics, KOTOR's effects. A character holds the grenade button
-//! to charge a throw (JA: strength = time held / `CHARGE_MS`, within
+//! to prime the grenade (`PRIME_MS`) and then to charge a throw (JA:
+//! strength = time held since it was primed / `CHARGE_MS`, within
 //! `MIN_STRENGTH` and 1) and lets go to throw the first kind it still
-//! carries: `SPEED` × the strength along its view, `LIFT` more upward, from
+//! carries. Letting go before the grenade is primed throws nothing. The
+//! throw: `SPEED` × the strength along its view, `LIFT` more upward, from
 //! its muzzle point (`MUZZLE`); it falls with gravity, bounces off walls and
 //! floors keeping `BOUNCE` of its speed and comes to rest when slow on a
 //! floor, and goes off `FUSE_MS` after the throw (JA's fuse and its
@@ -25,6 +27,9 @@ use crate::combat::sheet::{Ability, Sheet};
 use crate::snapshot::SimId;
 use crate::wire::{DecodeError, Reader, Writer};
 
+/// How long the button is held before the grenade is primed (ms). A
+/// release before that throws nothing, and the charge is counted from it.
+pub const PRIME_MS: u64 = rules::grenades::throw::PRIME_MS;
 /// The longest charge (ms) and the weakest throw (JA's thermal).
 pub const CHARGE_MS: u64 = rules::grenades::throw::CHARGE_MS;
 pub const MIN_STRENGTH: f32 = rules::grenades::throw::MIN_STRENGTH;
@@ -355,7 +360,8 @@ pub fn homing_speed_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
 /// How far a launched shot is aimed (units).
 pub const LAUNCH_REACH: f32 = rules::grenades::launched::REACH_M / collision::UNIT;
 
-/// How strong a throw held `held_ms` is (JA's thermal).
+/// How strong a throw is with the button held `held_ms` (JA's thermal).
+/// The charge is counted from when the grenade was primed (`PRIME_MS`).
 pub fn strength(held_ms: u64) -> f32 {
     strength_with_rules(held_ms, &rules::DEFAULTS)
 }
@@ -363,7 +369,33 @@ pub fn strength(held_ms: u64) -> f32 {
 /// [`strength`] reading a live [`rules::RuleBook`].
 pub fn strength_with_rules(held_ms: u64, book: &rules::RuleBook) -> f32 {
     let t = &book.grenades.throw;
-    (held_ms.min(t.charge_ms) as f32 / t.charge_ms as f32).max(t.min_strength)
+    let charged = held_ms.saturating_sub(t.prime_ms).min(t.charge_ms);
+    (charged as f32 / t.charge_ms as f32).max(t.min_strength)
+}
+
+/// Whether a grenade whose button has been held `held_ms` is primed. A
+/// release before that throws nothing (`pull`).
+pub fn primed(held_ms: u64) -> bool {
+    primed_with_rules(held_ms, &rules::DEFAULTS)
+}
+
+/// [`primed`] reading a live [`rules::RuleBook`].
+pub fn primed_with_rules(held_ms: u64, book: &rules::RuleBook) -> bool {
+    held_ms >= book.grenades.throw.prime_ms
+}
+
+/// How long the button is held for a throw of `strength` (0 to 1): the
+/// priming and then that share of the full charge. A mind holds it so
+/// (`ai::throw`).
+pub fn hold_ms(strength: f32) -> u64 {
+    hold_ms_with_rules(strength, &rules::DEFAULTS)
+}
+
+/// [`hold_ms`] reading a live [`rules::RuleBook`].
+pub fn hold_ms_with_rules(strength: f32, book: &rules::RuleBook) -> u64 {
+    let t = &book.grenades.throw;
+    let charge = (strength.clamp(0.0, 1.0) * t.charge_ms as f32) as u64;
+    t.prime_ms + charge.clamp(1, t.charge_ms)
 }
 
 /// How strong a lob (`LOB_DEGREES` up, with `LIFT`) carries `distance` units
@@ -480,9 +512,11 @@ impl Lob {
 /// `timer_ms`: a press with the timer run out and a grenade left starts the
 /// charge; the release throws the kind an item talent chose
 /// (`Pack::queued`) if one is left, else the one its thrower `picked`, else
-/// the first kind left. A pick while it is held drops the charge
-/// (`Pack::charge_off`): nothing is thrown, and none begins until it is let
-/// go. The throw: the kind, and its strength.
+/// the first kind left. A release before the grenade is primed (`primed`)
+/// throws nothing and spends nothing: the grenade stays in the hand. A pick
+/// while it is held drops the charge (`Pack::charge_off`): nothing is
+/// thrown, and none begins until it is let go. The throw: the kind, and its
+/// strength.
 pub fn pull(
     pack: &mut Pack,
     (items, picked): (&[Option<Carried>; KINDS], Option<u16>),
@@ -518,6 +552,10 @@ pub fn pull_with_rules(
     }
     match pack.charging_from {
         Some(_) if held => None,
+        Some(from) if !primed_with_rules(now.saturating_sub(from), book) => {
+            pack.charging_from = None;
+            None
+        }
         Some(from) => {
             pack.charging_from = None;
             let chosen = pack

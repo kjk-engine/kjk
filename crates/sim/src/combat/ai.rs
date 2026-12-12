@@ -698,9 +698,9 @@ pub fn choose_special_with_rules(
 /// it (degrees) [verify: the engine's own; KOTOR's thrower turns to face].
 pub const THROW_FACING: f32 = rules::minds::powers::THROW_FACING;
 
-/// A grenade thrown at a target `distance` units away: the button held for
-/// a charge that grows with the distance, full at the farthest a mind
-/// throws.
+/// A grenade thrown at a target `distance` units away: the button held
+/// until the grenade is primed, and then for a charge that grows with the
+/// distance, full at the farthest a mind throws (`grenades::hold_ms`).
 pub fn throw(distance: f32) -> Cast {
     throw_with_rules(distance, &rules::DEFAULTS)
 }
@@ -708,22 +708,25 @@ pub fn throw(distance: f32) -> Cast {
 /// [`throw`] reading a live [`rules::RuleBook`].
 pub fn throw_with_rules(distance: f32, book: &rules::RuleBook) -> Cast {
     let far = book.minds.items.grenade_farthest_m / collision::UNIT;
-    let charge_ms = book.grenades.throw.charge_ms;
-    let charge = (distance / far * charge_ms as f32) as u64;
-    Cast::Hold(buttons::GRENADE, charge.clamp(1, charge_ms))
+    Cast::Hold(
+        buttons::GRENADE,
+        grenades::hold_ms_with_rules(distance / far, book),
+    )
 }
 
 /// A grenade thrown in a held scene at a target `distance` units away, however
-/// far (KOTOR's thrower has no farthest throw): the button held for the
-/// charge that lobs it there (`grenades::lob_strength`), looking up as it
-/// charges.
+/// far (KOTOR's thrower has no farthest throw): the button held until the
+/// grenade is primed, and then for the charge that lobs it there
+/// (`grenades::lob_strength`), looking up as it charges.
 pub fn scripted_throw(distance: f32) -> Cast {
     scripted_throw_with_rules(distance, &rules::DEFAULTS)
 }
 
 /// [`scripted_throw`] reading a live [`rules::RuleBook`].
 pub fn scripted_throw_with_rules(distance: f32, book: &rules::RuleBook) -> Cast {
-    let charge_ms = book.grenades.throw.charge_ms;
-    let charge = grenades::lob_strength_with_rules(distance, book) * charge_ms as f32;
-    Cast::Hold(buttons::GRENADE, (charge as u64).clamp(1, charge_ms))
+    let strength = grenades::lob_strength_with_rules(distance, book);
+    Cast::Hold(
+        buttons::GRENADE,
+        grenades::hold_ms_with_rules(strength, book),
+    )
 }

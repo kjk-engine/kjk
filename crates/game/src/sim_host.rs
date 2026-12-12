@@ -2064,8 +2064,15 @@ impl Controls {
 /// (`Command::aim`, set by `play_view` from its camera's ray; none while no
 /// camera of the player's looks): every own command carries it, so its
 /// shots go where the screen's middle looks.
+///
+/// The second number is the hold bits the view adds to every own command
+/// (`sim::holds`, `play_view::own_holds`). `KEEP_OUT` is always held, so
+/// the weapon in hand is not put away after a fight. `LOWERED` is held in
+/// the low ready (`holster_view`). `EYES` is held while the player looks
+/// through the character's own eyes, so a gun raised to the eye fires along
+/// its sights.
 #[derive(Resource, Default)]
-pub struct CameraAim(pub [i8; 3]);
+pub struct CameraAim(pub [i8; 3], pub u16);
 
 /// The player's command in `kjk play`: the mouse looks, WASD moves (or the
 /// pad's stick, as far as it is pushed: `pad::step`), space
@@ -4168,6 +4175,7 @@ fn advance(
         let own = match (&authority.source, &authority.driver, own) {
             (Source::Live { .. }, Driver::Player(_), Some(command)) => Some(Command {
                 aim: camera_aim.0,
+                holds: command.holds | camera_aim.1,
                 ..command
             }),
             (_, _, own) => own,

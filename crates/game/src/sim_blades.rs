@@ -188,16 +188,23 @@ struct Moment {
 /// The sim's blades in hand of character `id` at `ms` in `history` (the
 /// own character's from its predictions, `own`), each with its hand: what
 /// a gripping hand reaches for (`cast::Cast::draw`).
+///
+/// With a `block`, the blades are those of a held block's one pose. A body
+/// looked through its own eyes holds its held block in one pose
+/// (`cast::Figure::block_reach`), and its hands reach for the blades of a
+/// holder that stands still in that pose, not for the blades of the parry
+/// the sim plays (`cast::BlockReach`).
 pub fn in_hands(
     level: &sim::Level,
     (history, ms): (&[Arc<Snapshot>], f64),
     id: SimId,
     own: Option<&cast::Own<'_>>,
+    block: Option<cast::BlockReach>,
 ) -> Vec<(Blade, Hand)> {
     if !holds_blade(level, timeline((history, ms), id, own), id) {
         return Vec::new();
     }
-    moment(level, (history, ms), id, own).map_or_else(Vec::new, |(moment, _)| {
+    moment(level, (history, ms), id, own, block).map_or_else(Vec::new, |(moment, _)| {
         moment
             .blades
             .into_iter()
@@ -208,17 +215,18 @@ pub fn in_hands(
 }
 
 /// `in_hands` for each of `ids`, by character, leaving out those with no
-/// blade in hand. From `cast::PARALLEL_FROM` characters on, they are worked
-/// out on the compute threads, a few characters to a task.
+/// blade in hand. Each character comes with the held block its hands reach
+/// for, if any (`cast::Figure::block_reach`). From `cast::PARALLEL_FROM` characters on,
+/// they are worked out on the compute threads, a few characters to a task.
 pub fn in_hands_of(
     level: &sim::Level,
     (history, ms): (&[Arc<Snapshot>], f64),
-    ids: &[SimId],
+    ids: &[(SimId, Option<cast::BlockReach>)],
     own: Option<&cast::Own<'_>>,
 ) -> BTreeMap<SimId, Vec<(Blade, Hand)>> {
-    let of = |ids: &[SimId]| -> Vec<(SimId, Vec<(Blade, Hand)>)> {
+    let of = |ids: &[(SimId, Option<cast::BlockReach>)]| -> Vec<(SimId, Vec<(Blade, Hand)>)> {
         (ids.iter())
-            .map(|&id| (id, in_hands(level, (history, ms), id, own)))
+            .map(|&(id, block)| (id, in_hands(level, (history, ms), id, own, block)))
             .filter(|(_, blades)| !blades.is_empty())
             .collect()
     };
@@ -259,21 +267,24 @@ fn moment(
     (history, ms): (&[Arc<Snapshot>], f64),
     id: SimId,
     own: Option<&cast::Own<'_>>,
+    block: Option<cast::BlockReach>,
 ) -> Option<(Moment, f64)> {
     let (history, ms) = timeline((history, ms), id, own);
     let correction = own
         .filter(|own| own.id == id)
         .map_or([0.0; 3], |own| own.correction);
-    Some((at(level, history, id, ms, correction)?, ms))
+    Some((at(level, history, id, (ms, block), correction)?, ms))
 }
 
 /// The sim's blades of character `id` at `ms` in `history`, moved by
-/// `correction` (units; see the module documentation).
+/// `correction` (units; see the module documentation). With a `block`, the
+/// blades are mixed toward those of a holder that stands still in the held
+/// block's one pose, by the block's share (`in_hands`).
 fn at(
     level: &sim::Level,
     history: &[Arc<Snapshot>],
     id: SimId,
-    ms: f64,
+    (ms, block): (f64, Option<cast::BlockReach>),
     correction: [f32; 3],
 ) -> Option<Moment> {
     let data = level.anims().skeleton()?;
@@ -287,16 +298,44 @@ fn at(
     ps.view =
         std::array::from_fn(|i| pa.view[i] + blades::normalize_180(pb.view[i] - pa.view[i]) * t);
     let now = ms.max(0.0) as u64;
-    let (pose, legs_yaw) = fighter
-        .pose
-        .pose(data, &ps, (&fighter.saber, fighter.alive()), now)?;
-    let placement = blades::placement(&ps, sim::TickRate::default().msec(a.tick), legs_yaw);
+    let mut posed = fighter.pose;
+    if let Some(block) = &block {
+        posed.torso = Some(block.drawn);
+    }
+    let msec = sim::TickRate::default().msec(a.tick);
+    let doing = (&fighter.saber, fighter.alive());
+    let (pose, legs_yaw) = posed.pose(data, &ps, doing, now)?;
+    let placement = blades::placement(&ps, msec, legs_yaw);
     let kit = Kit::of(&cast::sheet(ea, &Instances::in_snapshot(level, a)));
+    let slots = blades::slots(&kit, &fighter.saber, fighter.hand);
+    let mut placed = slots.map(|slot| {
+        let slot = slot?;
+        Some((blades::place(data, &pose, now, &placement, &slot)?, slot.id))
+    });
+    // A held block's one pose: the blades of a holder that stands still in
+    // it, whose legs show the pose too and who faces where it looks.
+    let share = block.as_ref().map_or(0.0, |block| block.share(ms));
+    if let Some(block) = block.filter(|_| share > 0.0) {
+        let stood = blades::Posed {
+            legs: Some(block.held),
+            torso: Some(block.held),
+        };
+        let mut still = ps;
+        still.velocity = [0.0; 3];
+        if let Some((pose, legs_yaw)) = stood.pose(data, &still, doing, now) {
+            let placement = blades::placement(&still, msec, legs_yaw);
+            for (blade, slot) in placed.iter_mut().zip(slots) {
+                let (Some((blade, _)), Some(slot)) = (blade.as_mut(), slot) else {
+                    continue;
+                };
+                if let Some(stands) = blades::place(data, &pose, now, &placement, &slot) {
+                    *blade = mixed(blade, &stands, share);
+                }
+            }
+        }
+    }
     Some(Moment {
-        blades: blades::slots(&kit, &fighter.saber, fighter.hand).map(|slot| {
-            let slot = slot?;
-            Some((blades::place(data, &pose, now, &placement, &slot)?, slot.id))
-        }),
+        blades: placed,
         blending: fighter
             .pose
             .torso
@@ -305,6 +344,22 @@ fn at(
         torso: pa.torso.anim.name(),
         saber_move: fighter.saber.current_move.name(),
     })
+}
+
+/// The blade `share` of the way from `from` to `to` (0 to 1): its hilt end
+/// and its tip moved that far, and its way the line between them.
+fn mixed(from: &Blade, to: &Blade, share: f32) -> Blade {
+    let lerp = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * share);
+    let (muzzle, tip): ([f32; 3], [f32; 3]) =
+        (lerp(from.muzzle, to.muzzle), lerp(from.tip, to.tip));
+    let along = Vec3::from_array(tip) - Vec3::from_array(muzzle);
+    Blade {
+        muzzle,
+        direction: along
+            .try_normalize()
+            .map_or(to.direction, |way| way.to_array()),
+        tip,
+    }
 }
 
 /// What takes JA's model space (metres) to game space (metres) for a body
@@ -369,7 +424,7 @@ pub fn in_hand(
     let mut shown = Vec::new();
     for (id, drawn) in cast.blades_in_hand() {
         let (Some((moment, at_ms)), Some(stands)) = (
-            moment(level, (history, ms), id, own),
+            moment(level, (history, ms), id, own, None),
             cast::blended_for(history, id, ms, own),
         ) else {
             continue;
@@ -451,8 +506,13 @@ impl SimBlades {
             let Some(fighter) = entity.fighter else {
                 continue;
             };
-            let Some(again) = at(level, history, entity.id, snapshot.time_ms as f64, [0.0; 3])
-            else {
+            let Some(again) = at(
+                level,
+                history,
+                entity.id,
+                (snapshot.time_ms as f64, None),
+                [0.0; 3],
+            ) else {
                 continue;
             };
             for (trail, again) in fighter.trails.iter().zip(again.blades) {

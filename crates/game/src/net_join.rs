@@ -1164,6 +1164,7 @@ pub(crate) fn advance(
     // Its shots go where the middle of its screen looks.
     let command = sim::Command {
         aim: camera_aim.0,
+        holds: command.holds | camera_aim.1,
         ..command
     };
     // Wait for any background rebuild / step / initial rewind OUTSIDE

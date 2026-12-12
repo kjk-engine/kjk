@@ -1205,7 +1205,10 @@ pub fn run_motion_hooks(
                 fp,
                 max_fp,
                 buttons: cmd.buttons,
-                holds: cmd.holds,
+                // A mod sees the official held flags, which fill the low
+                // byte (`MotionCtx::holds`). The first-person view's own
+                // flags stand above it and are not part of the mods' ABI.
+                holds: (cmd.holds & 0xff) as u8,
                 grounded: u8::from(ps.ground.is_some()),
                 forward: cmd.forward,
                 right: cmd.right,

@@ -23,7 +23,9 @@ character's eyes. A lightsaber can block, deflect or reflect it.
 """
 detail = """
 A player's shot flies toward the center of the screen. An enemy's shot
-flies along its line of sight.
+flies along its line of sight. A gun raised to the eye while the player
+looks through the character's own eyes fires from the middle of the
+screen instead, as Aiming describes.
 """
 
 [bolt.muzzle]
@@ -576,6 +578,17 @@ detail = """
 The gun is fully raised {weapons.aim.in_ms:s} after the player presses
 [Aim]. It is fully lowered {weapons.aim.out_ms:s} after the player lets
 go. A shot fired before the gun is fully raised uses the normal spread.
+
+While the player looks through the character's own eyes, a gun raised to
+the eye fires its bolts from the line through the middle of the screen.
+Each bolt leaves that line {weapons.bolt.muzzle[0]:m} in front of the eyes
+and flies along the gun's sights. A gun that is still on its way up fires
+from a point between there and the usual point below and to the right of
+the eyes. A Sniper Shot steadied through the character's own eyes also
+leaves from the line.
+If a wall stands between the eyes and the point on the line, the bolt
+leaves from the usual point. With the camera behind the character, a
+raised gun fires from the usual point.
 """
 
 [aim.in_ms]

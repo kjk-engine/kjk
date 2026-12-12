@@ -728,6 +728,24 @@ pub(super) fn move_actors(
                 drew = true;
             }
         }
+        // A seat that keeps its weapon out (`holds::KEEP_OUT`, held while
+        // its player looks through its eyes): a weapon the game's rule has
+        // out stays out as one its player drew does. The holster key still
+        // puts it away, and it is not drawn again until the key or a fight
+        // draws it.
+        let keeps_out = seat.is_some_and(|seat| {
+            (inputs.0.get(seat.0))
+                .is_some_and(|command| command.holds & crate::input::holds::KEEP_OUT != 0)
+        });
+        if keeps_out
+            && !in_talk
+            && !restricted
+            && fighting.0.alive()
+            && fighting.0.sheath == Sheath::Fight
+            && !fighting.0.weapon_away(clock.time_ms)
+        {
+            fighting.0.sheath = Sheath::Drawn;
+        }
         // In a conversation such a party member puts its weapon away and
         // stands in the conversation's pose: a blade to its sheath
         // (`weapon::sheathes`), and any weapon still out, a blaster or a

@@ -8,7 +8,11 @@
 //!   the own eyes (below it and beside it) and a camera far off;
 //! - a bolt: the player's pistol fired with its own eyes' aim, and with
 //!   none (the third-person camera's), flies at where each line meets the
-//!   level, and the two meet it apart (the eyes' line runs lower).
+//!   level, and the two meet it apart (the eyes' line runs lower);
+//! - a bolt fired through the own eyes (`holds::EYES`) with the gun raised
+//!   leaves from the crosshair line, and a Sniper Shot steadied through the
+//!   own eyes does too. At the hip, or raised with the camera behind the player, a
+//!   bolt leaves from the hip's muzzle.
 //!
 //! And the probes of hold to aim (`Shooting::aim`), no world:
 //! - the gun is fully raised after `aim::IN_MS` held, not before, and
@@ -94,6 +98,7 @@ pub fn probes() -> Checks {
     vec![
         ("aim_round_trip", round_trip()),
         ("bolt_flies_at_the_camera_line", bolt()),
+        ("bolt_from_the_sights", bolt_from_sights()),
         ("aim_level", aim_level()),
         ("aim_round_trips", aim_round_trips()),
         ("old_snapshot_aim", old_snapshot_aim()),
@@ -132,6 +137,7 @@ pub fn probes() -> Checks {
         ("feat_breaks_revive", feat_breaks_revive()),
         ("feat_attacking", feat_attacking()),
         ("feat_grenade_readied", feat_grenade_readied()),
+        ("idle_keeps_gun", idle_keeps_gun()),
     ]
 }
 
@@ -158,7 +164,7 @@ const YAW: f32 = crate::determinism::TURN_DEGREES + 90.0;
 const MOVE_MS: u32 = 700;
 
 /// A command looking down the room with `buttons` pressed and `held` held.
-fn keys(buttons: u16, held: u8) -> Command {
+fn keys(buttons: u16, held: u16) -> Command {
     Command {
         angles: crate::moves::view_angles(2.0, YAW),
         buttons,
@@ -403,7 +409,7 @@ fn aim_walks() -> Result<String, String> {
 
 /// Whether the body was off the ground on any step of `ms` of `command`,
 /// after `held` alone held for 100 ms.
-fn leaves_ground(mut ground: Ground, held: u8, command: Command, ms: u32) -> Result<bool, String> {
+fn leaves_ground(mut ground: Ground, held: u16, command: Command, ms: u32) -> Result<bool, String> {
     ground.hold(100, keys(0, held))?;
     let mut left = false;
     ground.watch(ms, command, |ps, _| left |= ps.ground.is_none())?;
@@ -448,7 +454,7 @@ struct Legs {
     fastest: f32,
 }
 
-fn legs_of(held: u8) -> Result<Legs, String> {
+fn legs_of(held: u16) -> Result<Legs, String> {
     let mut ground = pistol()?;
     let run = Command {
         forward: 127,
@@ -831,9 +837,22 @@ fn round_trip() -> Result<String, String> {
     )
 }
 
+/// How long [Aim] is held before a probe's shot: the gun is fully raised
+/// then, so the shot has no hip spread.
+const RAISED_MS: u64 = rules::weapons::aim::IN_MS as u64 + 2 * MSEC as u64;
+
 /// Fires the player's pistol, aimed, with `aim` (facing +X): its first
 /// bolt's way, the point its line meets the level, and the bolt's start.
 fn fire(aim: [i8; 3]) -> Result<(Vec3, Vec3, Vec3), String> {
+    let (bolt, _, point) = fired(aim, holds::AIM, RAISED_MS)?;
+    Ok((bolt.velocity, point, bolt.base))
+}
+
+/// Fires the player's pistol with `aim` (facing +X), holding `held`
+/// throughout and pressing [Attack] once `after_ms` have passed: its first
+/// bolt, the player as the bolt left, and the point the player's crosshair
+/// line meets the level.
+fn fired(aim: [i8; 3], held: u16, after_ms: u64) -> Result<(Missile, MotionState, Vec3), String> {
     let level = crate::determinism::proving_ground();
     let mut world =
         SimWorld::new(WorldConfig::one_seat(), level).map_err(|error| error.to_string())?;
@@ -842,16 +861,14 @@ fn fire(aim: [i8; 3]) -> Result<(Vec3, Vec3, Vec3), String> {
         .own(Seat(0))
         .map(|entity| entity.id)
         .ok_or("no player")?;
-    // The gun is fully raised before it fires, so the shot has no hip spread.
-    let raised = u64::from(rules::weapons::aim::IN_MS) + 2 * u64::from(MSEC);
     let command = |tick: u64| Command {
         angles: crate::moves::view_angles(2.0, 0.0),
-        buttons: if tick * u64::from(MSEC) > raised {
+        buttons: if tick * u64::from(MSEC) > after_ms {
             buttons::ATTACK
         } else {
             0
         },
-        holds: holds::AIM,
+        holds: held,
         aim,
         ..Command::default()
     };
@@ -877,10 +894,70 @@ fn fire(aim: [i8; 3]) -> Result<(Vec3, Vec3, Vec3), String> {
                     Contents::SOLID,
                 )
             });
-            return Ok((bolt.velocity, math::scale(met.end, 1.0 / UNIT), bolt.base));
+            return Ok((bolt, ps, math::scale(met.end, 1.0 / UNIT)));
         }
     }
     Err("no bolt fired".into())
+}
+
+/// How far `point` stands off the crosshair line of a player standing as
+/// `ps`, and how far it stands in front of the player's eyes along the
+/// view (units).
+fn off_crosshair(ps: &MotionState, point: Vec3) -> (f32, f32) {
+    let (forward, ..) = math::angle_vectors(ps.view);
+    let from = math::sub(point, mind::crosshair(ps));
+    let across = math::length(math::mad(from, -math::dot(from, forward), forward));
+    let ahead = math::dot(math::sub(point, mind::eye(ps)), forward);
+    (across, ahead)
+}
+
+/// A bolt fired through the own eyes (`holds::EYES`), with the own eyes'
+/// aim:
+/// - With the gun fully raised, the pistol's bolt leaves from the
+///   crosshair line (within 1 unit). It leaves as far in front of the eyes
+///   as the hip's muzzle does (within 1 unit), and it flies at the point
+///   where the line meets the level (within 0.05°).
+/// - With the gun at the hip, the bolt leaves from the hip's muzzle
+///   (`hand_muzzle`). Raised without `EYES`, as with the camera behind the
+///   player, it does too.
+/// - A Sniper Shot steadied through the own eyes leaves from the crosshair
+///   line (within 1 unit).
+fn bolt_from_sights() -> Result<String, String> {
+    let muzzle = weapons::primary(Blaster::Pistol).muzzle;
+    let (sighted, ps, point) = fired(EYES, holds::AIM | holds::EYES, RAISED_MS)?;
+    let (across, ahead) = off_crosshair(&ps, sighted.base);
+    let off = between(sighted.velocity, math::sub(point, sighted.base));
+    let from_hip = |(bolt, ps, _): (Missile, MotionState, Vec3)| {
+        math::length(math::sub(bolt.base, super::hand_muzzle(&ps, muzzle, 0)))
+    };
+    let behind = from_hip(fired(EYES, holds::AIM, RAISED_MS)?);
+    let at_hip = from_hip(fired(EYES, holds::EYES, 0)?);
+    let sheet = sniping(Blaster::Pistol);
+    let mut ground = Ground::drawn(sheet)?;
+    let eyes = |held: u16| Command {
+        aim: EYES,
+        ..keys(0, held | holds::EYES)
+    };
+    ground.hold(past(STEADY_MS[0]), eyes(holds::FEAT))?;
+    ground.hold(MSEC, eyes(0))?;
+    let sniper = match ground.fired.as_slice() {
+        [bolt] if sniped(bolt, &sheet) => *bolt,
+        other => return Err(format!("the Sniper Shot fired {other:?}")),
+    };
+    let (sniper_across, _) = off_crosshair(&ground.ps, sniper.base);
+    check(
+        across <= 1.0
+            && (ahead - muzzle[0]).abs() <= 1.0
+            && off < 0.05
+            && behind < 1e-3
+            && at_hip < 1e-3
+            && sniper_across <= 1.0,
+        format!(
+            "raised: {across:.2} units off the line, {ahead:.1} ahead of the eyes, {off:.3}° off \
+             its point; raised without the own eyes {behind:.2} units from the hip's muzzle; at \
+             the hip {at_hip:.2}; a Sniper Shot {sniper_across:.2} units off the line"
+        ),
+    )
 }
 
 /// The angle between two ways (degrees).
@@ -1309,7 +1386,7 @@ const SEEDS: u32 = 20;
 fn steady_straight() -> Result<String, String> {
     let sheet = sniping(SPREADING);
     let speed = weapons::primary(SPREADING).speed.ok_or("no bolt speed")?;
-    let walk = |held: u8, pressed: u16| Command {
+    let walk = |held: u16, pressed: u16| Command {
         forward: WALK_AXIS,
         ..keys(buttons::WALKING | pressed, held)
     };
@@ -1657,6 +1734,47 @@ fn feat_grenade_readied() -> Result<String, String> {
             "(grenade readied, gun away) before {before:?}, after 300 ms of [Feat attack] \
              {after:?}; {} bolts",
             ground.fired.len()
+        ),
+    )
+}
+
+/// A player at rest with a gun out stands in its stance and plays none of
+/// JA's stand idles (`combat::idle`). Those idles lower the gun, so it would
+/// look put away and drawn again every few seconds. The pistol and the
+/// repeating blaster are checked for the rest before an idle, its longest
+/// spread and 2 seconds more. The pistol put away with the holster key does
+/// not keep the player busy, and an idle starts in the same time.
+fn idle_keeps_gun() -> Result<String, String> {
+    use rules::combat::idle::{REST_MS, SPREAD_MS};
+    let wait = (REST_MS + u64::from(SPREAD_MS) + 2000) as u32;
+    let idles = [
+        Anim::BOTH_STAND1IDLE1,
+        Anim::BOTH_STAND2IDLE1,
+        Anim::BOTH_STAND2IDLE2,
+    ];
+    let idling = |ps: &MotionState| idles.contains(&ps.legs.anim) || idles.contains(&ps.torso.anim);
+    let stance = |ps: &MotionState| matches!(ps.legs.anim, Anim::BOTH_STAND1 | Anim::BOTH_STAND2);
+    // Whether the player ever stood in its stance, and whether it idled.
+    let rests = |mut ground: Ground| -> Result<(bool, bool), String> {
+        let (mut stood, mut idled) = (false, false);
+        ground.watch(wait, idle(), |ps, _| {
+            stood |= stance(ps);
+            idled |= idling(ps);
+        })?;
+        Ok((stood, idled))
+    };
+    let pistol = rests(armed(Blaster::Pistol)?)?;
+    let repeater = rests(armed(Blaster::Repeater)?)?;
+    let mut away = armed(Blaster::Pistol)?;
+    away.step(idle(), Some(Action::Holster))?;
+    let put_away = away.fighter.weapon_away(away.now);
+    let holstered = rests(away)?;
+    check(
+        pistol == (true, false) && repeater == (true, false) && put_away && holstered.1,
+        format!(
+            "(stood in the stance, idled) over {wait} ms with the pistol out {pistol:?}, the \
+             repeating blaster out {repeater:?}, the pistol put away {put_away} \
+             {holstered:?}"
         ),
     )
 }

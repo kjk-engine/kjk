@@ -15,8 +15,9 @@ use bevy::prelude::*;
 use bevy::render::camera::DirtySpecializations;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_phase::ViewBinnedRenderPhases;
+use bevy::render::sync_world::MainEntity;
 use bevy::render::view::{ExtractedView, RenderVisibleEntities, RetainedViewEntity};
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 use console::DumpFacts;
 
 use crate::gpu_load::{GpuLoad, Lost, Measured};
@@ -428,15 +429,18 @@ impl Plugin for PrepassesPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
-        render_app.add_systems(
-            Render,
-            (
-                respecialize_on_change.in_set(RenderSystems::PrepareAssets),
-                keep_coverage
-                    .in_set(RenderSystems::QueueMeshes)
-                    .after(bevy::pbr::queue_prepass_material_meshes),
-            ),
-        );
+        render_app
+            .init_resource::<NearCut>()
+            .add_systems(ExtractSchedule, extract_near_cut)
+            .add_systems(
+                Render,
+                (
+                    respecialize_on_change.in_set(RenderSystems::PrepareAssets),
+                    keep_coverage
+                        .in_set(RenderSystems::QueueMeshes)
+                        .after(bevy::pbr::queue_prepass_material_meshes),
+                ),
+            );
         #[cfg(debug_assertions)]
         render_app.add_systems(Render, needs_met.in_set(RenderSystems::PrepareViews));
     }
@@ -649,16 +653,57 @@ fn respecialize_on_change(
     }
 }
 
+/// The meshes of the own body that the first-person view cuts near the eye
+/// (`first_person::NEAR_CUT_TAG`), by their entities in the main world.
+#[derive(Resource, Default)]
+struct NearCut(Vec<MainEntity>);
+
+fn extract_near_cut(
+    mut cut: ResMut<NearCut>,
+    meshes: Extract<Query<Entity, With<crate::first_person::NearCutMesh>>>,
+) {
+    cut.0.clear();
+    cut.0.extend(meshes.iter().map(MainEntity::from));
+}
+
+/// Keeps the depth prepass to the coverage a view asks for. A view with no
+/// coverage keeps no mesh in it.
+///
+/// A view with the full coverage keeps every mesh but the meshes of the own
+/// body that the first-person view cuts near the eye
+/// (`first_person::NEAR_CUT_TAG`), when the view has no normal or motion
+/// prepass. Bevy's prepass then draws an opaque mesh with no fragment
+/// stage, which cannot cut anything away. Its depth would hide the world
+/// behind the part that the main pass cuts away, and the clear colour would
+/// show there. The main pass gives those meshes their depth instead. A view
+/// with a normal or a motion prepass draws them with a fragment stage that
+/// cuts as the main pass does (`odyssey_prepass.wesl`).
+#[allow(clippy::type_complexity)]
 fn keep_coverage(
-    views: Query<(&ExtractedView, &RenderVisibleEntities, &DepthCoverage)>,
+    views: Query<(
+        &ExtractedView,
+        &RenderVisibleEntities,
+        &DepthCoverage,
+        Has<NormalPrepass>,
+        Has<MotionVectorPrepass>,
+    )>,
     dirty: Res<DirtySpecializations>,
     pending: Res<PendingPrepassMeshMaterialQueues>,
+    cut: Res<NearCut>,
     mut opaque: ResMut<ViewBinnedRenderPhases<Opaque3dPrepass>>,
     mut mask: ResMut<ViewBinnedRenderPhases<AlphaMask3dPrepass>>,
     mut queued: Local<bevy::render::sync_world::MainEntityHashSet>,
 ) {
-    for (view, visible, coverage) in &views {
+    for (view, visible, coverage, normals, motion) in &views {
         if *coverage == DepthCoverage::Full {
+            if !normals
+                && !motion
+                && let Some(phase) = opaque.get_mut(&view.retained_view_entity)
+            {
+                for entity in &cut.0 {
+                    phase.remove(*entity);
+                }
+            }
             continue;
         }
         let key = view.retained_view_entity;

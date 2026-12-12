@@ -35,9 +35,16 @@
 //! - **Sustained fire:** from the third shot of a streak (`Streak`), the
 //!   chest leans a few degrees toward the target (`lean_deg`). It holds
 //!   the lean while the streak lasts and straightens once it ends.
-//! - **First person:** the body looked through keeps only the gun's push.
-//!   Its gun moves back along the line of sight and its muzzle lifts at the
-//!   wrist. No bone of that body turns, and its chest does not lean.
+//! - **First person:** the body looked through keeps only the gun's push,
+//!   and the push follows the kicks made for a gun held before the eyes
+//!   (`eye_kick`, `eye_push`). Each class of gun (a pistol, a rifle, a
+//!   heavy repeater) kicks by the kind of shot: a plain shot, a Power Blast,
+//!   a Rapid Shot or a Sniper Shot (`ShotKind`). The gun goes back along its
+//!   barrel and tips about a point between the wrist and the muzzle
+//!   (`Push::pivot`), then springs back and may swing a little past rest.
+//!   Each shot also turns the gun a little to one side and rolls it
+//!   (`Push::side_deg`, `Push::roll_deg`). No bone of that body turns, and
+//!   its chest does not lean.
 //!
 //! The view alone: the sim's skeleton and its aim are not touched.
 
@@ -91,6 +98,17 @@ pub(crate) const HIP_RIFLE_PUSH: (f32, f32) = (1.2, 0.08);
 /// face (`posed`).
 pub(crate) const RAISED_RIFLE_BACK_M: f32 = 0.025;
 
+/// How far a shot turns a gun held before the eyes to one side and rolls
+/// it (degrees, at a scale of 1), at the most: a pistol, or each gun of a
+/// pair, and every other gun. Each shot picks its own side for each and a
+/// share from half to all of it (`wobble_of`). It comes and goes with the
+/// shot's push. A modern shooter's guns move so with every shot. These
+/// guns shoot bolts rather than bullets, so they move less. At the sights
+/// `WOBBLE_AT_SIGHTS` of it is left.
+pub(crate) const PISTOL_WOBBLE: (f32, f32) = (0.9, 2.5);
+pub(crate) const RIFLE_WOBBLE: (f32, f32) = (0.5, 1.5);
+pub(crate) const WOBBLE_AT_SIGHTS: f32 = 0.6;
+
 /// The chest bone.
 const CHEST: &str = "torsoupr_g";
 
@@ -110,28 +128,42 @@ pub(crate) fn kick_of(blaster: Blaster) -> Kick {
     }
 }
 
-/// Each hand's last shot and the one before it (sim ms). The first of each
-/// pair is the right hand, the second the left.
+/// Each hand's last shot and the one before it (sim ms), and what kind of
+/// shot each was (`ShotKind`). The first of each pair is the right hand,
+/// the second the left.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Shots {
     pub last: [Option<f64>; 2],
     pub before: [Option<f64>; 2],
+    pub kind: [ShotKind; 2],
+    pub kind_before: [ShotKind; 2],
 }
 
 impl Shots {
-    /// The shots of the guns held, from each hand's `last` shot and the one
-    /// `before` it. A pair keeps each hand's own. One gun is the gun out
-    /// whichever hand the sim names, so it takes the shots of the hand that
-    /// fired last, in the first slot.
-    pub(crate) fn held(last: [Option<f64>; 2], before: [Option<f64>; 2], pair: bool) -> Shots {
+    /// No shot yet.
+    pub(crate) const NONE: Shots = Shots {
+        last: [None; 2],
+        before: [None; 2],
+        kind: [ShotKind::Plain; 2],
+        kind_before: [ShotKind::Plain; 2],
+    };
+
+    /// The shots of the guns held, from each hand's shots (`all`). A pair
+    /// keeps each hand's own. One gun is the gun out whichever hand the
+    /// sim names, so it takes the shots of the hand that fired last, in the
+    /// first slot.
+    pub(crate) fn held(all: Shots, pair: bool) -> Shots {
         if pair {
-            return Shots { last, before };
+            return all;
         }
+        let last = all.last;
         let hand =
             usize::from(last[1].is_some_and(|left| last[0].is_none_or(|right| left > right)));
         Shots {
             last: [last[hand], None],
-            before: [before[hand], None],
+            before: [all.before[hand], None],
+            kind: [all.kind[hand], ShotKind::Plain],
+            kind_before: [all.kind_before[hand], ShotKind::Plain],
         }
     }
 
@@ -139,6 +171,45 @@ impl Shots {
     fn of(&self, hand: usize) -> Option<(f64, Option<f64>)> {
         let last = self.last[hand]?;
         Some((last, self.before[hand].map(|before| last - before)))
+    }
+}
+
+/// What kind of shot a gun fired: a plain shot, or one of the blaster feat
+/// attacks (`sim::combat::specials`). The gun before the eyes kicks by its
+/// kind (`eye_push`).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) enum ShotKind {
+    #[default]
+    Plain,
+    /// A Power Blast, and how far its charge had come (0 to 1).
+    PowerBlast(f32),
+    RapidShot,
+    SniperShot,
+}
+
+impl ShotKind {
+    /// The kind of the shot a body fired at `at_ms` (sim ms), from how its
+    /// feat attack stood just before the shot (`then`) and as it left
+    /// (`now`). A steadying let go is a Sniper Shot. A charge let go is a
+    /// Power Blast, charged as long as it was held, up to
+    /// `specials::CHARGE_STEPS` steps. A burst under way is a Rapid Shot.
+    /// Anything else is a plain shot.
+    pub(crate) fn of(
+        then: &sim::combat::specials::Shooting,
+        now: &sim::combat::specials::Shooting,
+        at_ms: f64,
+    ) -> ShotKind {
+        use sim::combat::specials::{CHARGE_STEP_MS, CHARGE_STEPS};
+        if then.steadying {
+            ShotKind::SniperShot
+        } else if let Some(from) = then.charging_from {
+            let full = (CHARGE_STEP_MS * CHARGE_STEPS) as f64;
+            ShotKind::PowerBlast(((at_ms - from as f64) / full).clamp(0.0, 1.0) as f32)
+        } else if then.burst > 0 || now.burst > 0 {
+            ShotKind::RapidShot
+        } else {
+            ShotKind::Plain
+        }
     }
 }
 
@@ -224,20 +295,30 @@ pub(crate) struct Firing {
     pub raise: f32,
     /// The player looks through this body's eyes (first person).
     pub looked_through: bool,
+    /// How the gun before the eyes kicks: as a pistol, a rifle or a heavy
+    /// repeater (`EyeGun`). It counts only while `looked_through`.
+    pub eye_gun: EyeGun,
     pub alive: bool,
 }
 
 /// A shot's push on one gun at one moment. `up_deg` lifts the muzzle about
-/// the wrist and `back_m` moves the gun back along its barrel (metres).
+/// a point `pivot` of the way from the wrist to the muzzle (0 for the
+/// wrist), and `back_m` moves the gun back along its barrel (metres). A
+/// negative `up_deg` takes the muzzle down.
 /// Before the arms reach the gun, `chest_deg` turns the chest about the up
 /// axis so the gun side goes back, and `shoulder_deg` turns the gun-side
-/// collar bone back the same way.
+/// collar bone back the same way. A gun held before the eyes is also
+/// turned `side_deg` to the left and rolled `roll_deg` with its top to the
+/// left (`PISTOL_WOBBLE`, `RIFLE_WOBBLE`).
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(crate) struct Push {
     pub up_deg: f32,
     pub back_m: f32,
     pub shoulder_deg: f32,
     pub chest_deg: f32,
+    pub side_deg: f32,
+    pub roll_deg: f32,
+    pub pivot: f32,
 }
 
 /// A turn over a posed bone. Its pitch turns the bone about the body's
@@ -388,6 +469,9 @@ fn add(turns: &mut Vec<Turn>, node: &'static str, pitch_deg: f32, yaw_deg: f32) 
 /// the chest's turns follow the wield's motion, and the body looked
 /// through has neither.
 pub(crate) fn push(firing: &Firing, hand: usize, now_ms: f64) -> Push {
+    if firing.looked_through {
+        return eye_push(firing, hand, now_ms);
+    }
     let (Some(wield), Some(blaster), Some((last, gap))) = (
         firing.wield.filter(|_| firing.alive),
         firing.blasters[hand],
@@ -416,12 +500,380 @@ pub(crate) fn push(firing: &Firing, hand: usize, now_ms: f64) -> Push {
         let (shoulder, chest) = body_of(wield, firing.raise);
         (shoulder * body, chest * body)
     };
+    let (side, roll) = wobble_of(last);
+    let (side_most, roll_most) = match wield {
+        Wield::Pistol | Wield::Pair => PISTOL_WOBBLE,
+        Wield::Rifle => RIFLE_WOBBLE,
+    };
+    let steady = 1.0 - (1.0 - WOBBLE_AT_SIGHTS) * firing.raise.clamp(0.0, 1.0);
+    let wobble = scale * gun * steady;
     Push {
         up_deg: up_deg * gun,
         back_m: back_m * gun,
         shoulder_deg,
         chest_deg,
+        side_deg: side * side_most * wobble,
+        roll_deg: roll * roll_most * wobble,
+        pivot: 0.0,
     }
+}
+
+/// How a gun held before the eyes kicks (`eye_push`): as a pistol (alone,
+/// in both hands, or one of a pair), as a rifle, or as a heavy repeater.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EyeGun {
+    #[default]
+    Pistol,
+    Rifle,
+    Heavy,
+}
+
+/// One kind of shot's kick on a gun held before the eyes, at the hip, for
+/// the class's reference gun. The kick pushes the gun `back_m` back along
+/// its barrel and tips it `tip_deg` up about a point `pivot` of the way
+/// from the wrist to the muzzle. A negative tip takes the muzzle down. The
+/// kick reaches its peak over `rise_ms`, stays there for `hold_ms`, and
+/// then springs back (`spring`: how fast, in radians a second, and how
+/// damped). A spring damped less than 1 swings past rest and back. While
+/// the gun keeps firing, `sustain` holds a further share of the kick on:
+/// the share, then how long it takes to come in, how long it stays after
+/// each shot, and how long it takes to go (ms). `wobble` is how much of the
+/// class's sideways turn and roll the shot shows (`PISTOL_WOBBLE`,
+/// `RIFLE_WOBBLE`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct EyeKick {
+    pub back_m: f32,
+    pub tip_deg: f32,
+    pub pivot: f32,
+    pub rise_ms: f64,
+    pub hold_ms: f64,
+    pub spring: (f64, f64),
+    pub sustain: (f32, f64, f64, f64),
+    pub wobble: f32,
+}
+
+/// No sustained share.
+const NO_SUSTAIN: (f32, f64, f64, f64) = (0.0, 1.0, 0.0, 1.0);
+
+/// The kicks of a gun held before the eyes. Each kick below says how the
+/// gun moves on the screen.
+///
+/// - **A pistol's plain shot:** the back of the pistol snaps down and
+///   toward the eye in 33 ms while its muzzle stays on its line. The
+///   pistol goes back 3.5 cm and tips 2.5° up about a point near the
+///   muzzle. It springs back in about 0.1 s, swings about 13% of the way
+///   past rest, and settles. A pistol in both hands kicks the same way.
+/// - **A pistol's Rapid Shot:** the pistol is pushed 7 cm back and held
+///   there through the burst. It comes back in about 0.1 s after the
+///   burst's last shot, without swinging past rest.
+/// - **A pistol's Power Blast:** the muzzle flips up 12° about the wrist,
+///   and the pistol goes back 2.5 cm. A Power Blast let go at once kicks
+///   60% as hard as one fully charged.
+/// - **A pistol's Sniper Shot** has no clip. It kicks as a Power Blast
+///   does, harder (a 15° flip) and slower to settle.
+/// - **A rifle's plain shot:** the rifle goes back 4 cm and tips 3° up. It
+///   springs back in about 85 ms and swings a third of the way past rest
+///   before it settles.
+/// - **A rifle's Rapid Shot:** each shot of the burst kicks the rifle back
+///   1.5 cm and tips its muzzle 2.5° up. Half again of that stays on while
+///   the burst goes on, so the rifle sits back and shakes.
+/// - **A rifle's Power Blast:** the rifle goes back 7.5 cm and tips 7.5°
+///   up, and comes back over about 0.15 s.
+/// - **A rifle's Sniper Shot:** the rifle goes back 3 cm and its muzzle
+///   flips 5.5° up. It settles over about 0.3 s.
+/// - **A heavy repeater's plain shot:** each shot kicks it back only
+///   0.8 cm, with its muzzle 0.4° down. While it keeps firing, twice that
+///   stays on, so the gun sits back and shakes as the clip's gatling does.
+/// - **A heavy repeater's Power Blast and Sniper Shot** have no clips. They
+///   kick as a rifle's do, harder. The gun goes back 9 cm and 10 cm, and
+///   its rear goes up behind the arms so the front tips 6° and 8° down.
+///
+/// At the sights every kick is `EYE_KICK_AT_SIGHTS` as large.
+pub(crate) fn eye_kick(gun: EyeGun, kind: ShotKind) -> EyeKick {
+    let kick = |back_m, tip_deg, pivot, rise_ms, hold_ms, spring, wobble| EyeKick {
+        back_m,
+        tip_deg,
+        pivot,
+        rise_ms,
+        hold_ms,
+        spring,
+        sustain: NO_SUSTAIN,
+        wobble,
+    };
+    match (gun, kind) {
+        (EyeGun::Pistol, ShotKind::Plain) => kick(0.035, 2.5, 0.85, 33.0, 0.0, (26.0, 0.55), 1.0),
+        (EyeGun::Pistol, ShotKind::RapidShot) => {
+            kick(0.07, 0.5, 0.85, 33.0, 160.0, (32.0, 0.85), 1.3)
+        }
+        (EyeGun::Pistol, ShotKind::PowerBlast(_)) => {
+            kick(0.025, 12.0, 0.1, 50.0, 30.0, (18.0, 0.5), 1.2)
+        }
+        (EyeGun::Pistol, ShotKind::SniperShot) => {
+            kick(0.03, 15.0, 0.1, 55.0, 50.0, (13.0, 0.55), 1.2)
+        }
+        (EyeGun::Rifle, ShotKind::Plain) => kick(0.04, 3.0, 0.2, 50.0, 0.0, (24.0, 0.32), 1.0),
+        (EyeGun::Rifle, ShotKind::RapidShot) => EyeKick {
+            sustain: (0.5, 100.0, 150.0, 150.0),
+            ..kick(0.015, 2.5, 0.0, 25.0, 0.0, (36.0, 0.45), 0.8)
+        },
+        (EyeGun::Rifle, ShotKind::PowerBlast(_)) => {
+            kick(0.075, 7.5, 0.1, 65.0, 30.0, (20.0, 0.5), 1.2)
+        }
+        (EyeGun::Rifle, ShotKind::SniperShot) => kick(0.03, 5.5, 0.1, 35.0, 20.0, (16.0, 0.6), 1.2),
+        (EyeGun::Heavy, ShotKind::Plain) => EyeKick {
+            sustain: (2.0, 120.0, 60.0, 200.0),
+            ..kick(0.008, -0.4, 0.2, 20.0, 0.0, (50.0, 0.4), 0.6)
+        },
+        (EyeGun::Heavy, ShotKind::RapidShot) => EyeKick {
+            sustain: (1.5, 100.0, 150.0, 180.0),
+            ..kick(0.015, -1.0, 0.2, 25.0, 0.0, (36.0, 0.45), 0.8)
+        },
+        (EyeGun::Heavy, ShotKind::PowerBlast(_)) => {
+            kick(0.09, -6.0, 0.3, 60.0, 40.0, (17.0, 0.5), 1.2)
+        }
+        (EyeGun::Heavy, ShotKind::SniperShot) => {
+            kick(0.10, -8.0, 0.3, 60.0, 60.0, (12.0, 0.55), 1.2)
+        }
+    }
+}
+
+/// A disruptor's Rapid Shot before the eyes. The disruptor sits back 1 cm
+/// with its muzzle 1.25° up while the burst goes on. It comes in over
+/// 50 ms and goes over 80 ms after the burst. Each shot of the burst adds a
+/// small jolt of 4 mm back and 0.5° up, so the gun shakes a little where it
+/// sits, as the rifle does in the clip of a rifle's rapid fire.
+/// The disruptor's own kick rule does not scale it up, as it scales its
+/// other kicks to twice the blaster rifle's (`eye_kick_for`).
+const DISRUPTOR_RAPID_SHOT: EyeKick = EyeKick {
+    back_m: 0.004,
+    tip_deg: 0.5,
+    pivot: 0.0,
+    rise_ms: 25.0,
+    hold_ms: 0.0,
+    spring: (36.0, 0.6),
+    sustain: (2.5, 50.0, 160.0, 80.0),
+    wobble: 0.5,
+};
+
+/// The kick of a shot of `kind` from `blaster` held before the eyes as a
+/// gun of the class `gun`, and how large it is against the class's
+/// reference gun. Each kind's kick is the class's (`eye_kick`), scaled by
+/// the gun's own kick rule (`eye_scale`). A disruptor's Rapid Shot kicks as
+/// `DISRUPTOR_RAPID_SHOT` says, at that size.
+fn eye_kick_for(gun: EyeGun, blaster: Blaster, kind: ShotKind) -> (EyeKick, f32) {
+    if gun == EyeGun::Rifle && blaster == Blaster::Disruptor && kind == ShotKind::RapidShot {
+        return (DISRUPTOR_RAPID_SHOT, 1.0);
+    }
+    (eye_kick(gun, kind), eye_scale(gun, blaster))
+}
+
+/// How large a kick is at the sights, against its size at the hip.
+pub(crate) const EYE_KICK_AT_SIGHTS: f32 = 0.45;
+/// How hard a Power Blast let go at once kicks, against one fully charged.
+pub(crate) const UNCHARGED_KICK: f32 = 0.6;
+/// The share of a kick's spring below which it has stopped: the spring is
+/// faded out to exactly nothing by the time its swing is this small.
+const SPRING_CUT: f64 = 0.01;
+
+/// A kick's spring released from 1 at rest, `t_ms` after it was let go: a
+/// damped swing back to 0. Its last part fades out, so it is exactly 0 once
+/// its swing has fallen below `SPRING_CUT` (`spring_end_ms`).
+fn spring_at((pace, damping): (f64, f64), t_ms: f64) -> f64 {
+    if t_ms <= 0.0 {
+        return 1.0;
+    }
+    let end = spring_end_ms((pace, damping));
+    if t_ms >= end {
+        return 0.0;
+    }
+    let t = t_ms / 1000.0;
+    let swing = if damping < 1.0 {
+        let free = (1.0 - damping * damping).sqrt();
+        let turn = pace * free * t;
+        (-damping * pace * t).exp() * (turn.cos() + damping / free * turn.sin())
+    } else {
+        (-pace * t).exp() * (1.0 + pace * t)
+    };
+    // The last 40% of its time fades the swing out smoothly.
+    swing * (1.0 - smoothstep((t_ms - 0.6 * end) / (0.4 * end)))
+}
+
+/// When a kick's spring has stopped (ms after it was let go): when its swing
+/// can no longer pass `SPRING_CUT` of the kick.
+fn spring_end_ms((pace, damping): (f64, f64)) -> f64 {
+    let rate = pace * damping.min(1.0);
+    let height = if damping < 1.0 {
+        1.0 / (1.0 - damping * damping).sqrt()
+    } else {
+        // A critically damped spring's (1 + pace t) factor, bounded.
+        4.0
+    };
+    1000.0 * (height / SPRING_CUT).ln() / rate.max(1.0)
+}
+
+/// A lone shot's kick `t_ms` after it, as a share of its peak: up over the
+/// rise, held, then sprung back.
+fn eye_pulse(kick: &EyeKick, t_ms: f64) -> f64 {
+    if t_ms < 0.0 {
+        0.0
+    } else if t_ms < kick.rise_ms {
+        smoothstep(t_ms / kick.rise_ms)
+    } else {
+        spring_at(kick.spring, t_ms - kick.rise_ms - kick.hold_ms)
+    }
+}
+
+/// A lone shot's sustained share `t_ms` after it (0 to 1): in, held, out.
+fn eye_sustain(kick: &EyeKick, t_ms: f64) -> f64 {
+    let (_, in_ms, hold_ms, out_ms) = kick.sustain;
+    if t_ms < 0.0 {
+        0.0
+    } else if t_ms < in_ms {
+        smoothstep(t_ms / in_ms)
+    } else {
+        1.0 - smoothstep((t_ms - in_ms - hold_ms) / out_ms)
+    }
+}
+
+/// How hard a shot of `kind` kicks against its kind's full kick: a Power
+/// Blast by its charge, from `UNCHARGED_KICK` to all of it.
+fn kind_share(kind: ShotKind) -> f32 {
+    match kind {
+        ShotKind::PowerBlast(charge) => {
+            UNCHARGED_KICK + (1.0 - UNCHARGED_KICK) * charge.clamp(0.0, 1.0)
+        }
+        _ => 1.0,
+    }
+}
+
+/// The scale of a gun's kick before the eyes against its class's
+/// reference gun (the blaster pistol, the blaster rifle, the heavy
+/// repeater): the ratio of their upward kicks, from `MIN_SCALE` to
+/// `MAX_SCALE`.
+fn eye_scale(gun: EyeGun, blaster: Blaster) -> f32 {
+    let reference = match gun {
+        EyeGun::Pistol => rules::weapons::pistol::KICK[0],
+        EyeGun::Rifle => rules::weapons::rifle::KICK[0],
+        EyeGun::Heavy => rules::weapons::repeater::KICK[0],
+    };
+    (kick_of(blaster).up / reference).clamp(MIN_SCALE, MAX_SCALE)
+}
+
+/// One part of a shot's kick at `t_ms` after it (metres back and degrees
+/// up), with `left` of the shot before still showing as it fired. A new
+/// shot rises from what the last one left to its own peak, or keeps the
+/// last one's when that is larger, and springs back from there.
+fn risen(left: [f64; 2], peak: [f64; 2], rise_ms: f64, shape: f64, t_ms: f64) -> [f64; 2] {
+    std::array::from_fn(|axis| {
+        let (left, peak) = (left[axis], peak[axis]);
+        let top = if left.abs() > peak.abs() && left * peak > 0.0 {
+            left
+        } else {
+            peak
+        };
+        if t_ms < rise_ms {
+            left + (top - left) * smoothstep(t_ms / rise_ms)
+        } else {
+            top * shape
+        }
+    })
+}
+
+/// The push on the gun in hand `hand` of a body looked through, at `now_ms`
+/// (`EyeKick`). The kick is that of the gun's class (`Firing::eye_gun`)
+/// and of the kind of shot (`ShotKind`), scaled by the gun's own kick rule
+/// (`eye_scale`), by a Power Blast's charge, and down to
+/// `EYE_KICK_AT_SIGHTS` as the gun comes up to the sights. The shoulder
+/// and the chest do not turn.
+pub(crate) fn eye_push(firing: &Firing, hand: usize, now_ms: f64) -> Push {
+    let (Some(_), Some(blaster), Some((last, gap))) = (
+        firing.wield.filter(|_| firing.alive),
+        firing.blasters[hand],
+        firing.shots.of(hand),
+    ) else {
+        return Push::default();
+    };
+    let gun = firing.eye_gun;
+    let raise = firing.raise.clamp(0.0, 1.0);
+    let sights = 1.0 - (1.0 - EYE_KICK_AT_SIGHTS) * raise;
+    let (kind, before) = (firing.shots.kind[hand], firing.shots.kind_before[hand]);
+    let full = |kind: ShotKind| {
+        let (kick, scale) = eye_kick_for(gun, blaster, kind);
+        let size = f64::from(scale * sights * kind_share(kind));
+        (
+            kick,
+            [
+                f64::from(kick.back_m) * size,
+                f64::from(kick.tip_deg) * size,
+            ],
+        )
+    };
+    let (kick, peak) = full(kind);
+    let since = now_ms - last;
+    // What the shot before left as this one fired, as a lone shot.
+    let (pulse_left, sustain_left) = gap.map_or(([0.0; 2], 0.0), |gap| {
+        let (was, was_peak) = full(before);
+        let pulse = eye_pulse(&was, gap);
+        let sustain = f64::from(was.sustain.0) * eye_sustain(&was, gap);
+        (was_peak.map(|axis| axis * pulse), sustain)
+    });
+    let pulse = risen(
+        pulse_left,
+        peak,
+        kick.rise_ms,
+        eye_pulse(&kick, since),
+        since,
+    );
+    let (share, in_ms, ..) = kick.sustain;
+    let sustained = if share > 0.0 {
+        let left = sustain_left / f64::from(share);
+        let shape = eye_sustain(&kick, since);
+        let now = if since < in_ms {
+            left + (1.0 - left) * smoothstep(since / in_ms)
+        } else {
+            shape
+        };
+        f64::from(share) * now.max(0.0)
+    } else {
+        0.0
+    };
+    let back = pulse[0] + peak[0] * sustained;
+    let tip = pulse[1] + peak[1] * sustained;
+    let (side, roll) = wobble_of(last);
+    let (side_most, roll_most) = match gun {
+        EyeGun::Pistol => PISTOL_WOBBLE,
+        EyeGun::Rifle | EyeGun::Heavy => RIFLE_WOBBLE,
+    };
+    let steady = 1.0 - (1.0 - WOBBLE_AT_SIGHTS) * raise;
+    let shown = if peak[0] > 0.0 {
+        pulse[0] / peak[0]
+    } else {
+        0.0
+    } as f32;
+    let wobble = eye_kick_for(gun, blaster, kind).1 * kick.wobble * steady * shown;
+    Push {
+        up_deg: tip as f32,
+        back_m: back as f32,
+        shoulder_deg: 0.0,
+        chest_deg: 0.0,
+        side_deg: side * side_most * wobble,
+        roll_deg: roll * roll_most * wobble,
+        pivot: kick.pivot,
+    }
+}
+
+/// Which way and how far the shot fired at `at_ms` (sim ms) turns its gun
+/// to one side and rolls it: each from -1 to 1, and never less than half
+/// way. Each shot picks them from its own time, so a shot always moves the
+/// same way however often it is drawn.
+pub(crate) fn wobble_of(at_ms: f64) -> (f32, f32) {
+    let bits = at_ms.to_bits();
+    let mixed = crate::view_rng::mix32_salted(bits as u32 ^ (bits >> 32) as u32, 0x9e1d);
+    let share = |b: u32| {
+        let sign = if b & 1 == 0 { 1.0 } else { -1.0 };
+        sign * (0.5 + 0.5 * ((b >> 1) & 0xff) as f32 / 255.0)
+    };
+    (share(mixed), share(mixed >> 9))
 }
 
 /// Every turn of the body's bones at `now_ms`, added after the arms are
@@ -486,7 +938,7 @@ pub fn probes() -> sim::probe::Checks {
 }
 
 #[cfg(feature = "probes")]
-mod posed;
+pub(crate) mod posed;
 /// The look's split between a hung head's neck and its turning node keeps
 /// the neck's ring on the collar (`head_look`'s probes).
 #[cfg(feature = "probes")]
@@ -583,10 +1035,7 @@ mod checks {
         }
 
         fn firing(&self, now_ms: f64) -> Firing {
-            let mut shots = Shots {
-                last: [None; 2],
-                before: [None; 2],
-            };
+            let mut shots = Shots::NONE;
             let mut streak = Streak::default();
             for &(at, hand) in self
                 .shots
@@ -610,6 +1059,11 @@ mod checks {
                 streak,
                 raise: self.raise,
                 looked_through: self.looked_through,
+                eye_gun: match self.wield {
+                    Wield::Rifle if self.blaster == Blaster::Repeater => EyeGun::Heavy,
+                    Wield::Rifle => EyeGun::Rifle,
+                    Wield::Pistol | Wield::Pair => EyeGun::Pistol,
+                },
                 alive: true,
             }
         }
@@ -994,6 +1448,70 @@ mod checks {
         }
     }
 
+    /// A shot of `wield`'s reference gun turns it to one side and rolls it
+    /// at its peak by half to all of the wield's wobble
+    /// (`PISTOL_WOBBLE`, `RIFLE_WOBBLE`), and the same shot always the same
+    /// way. Fully raised, 60% of it is left. Of 40 shots, some go each way.
+    /// The wobble is gone once the push has settled.
+    fn push_wobbles(wield: &Wield) -> Result<String, String> {
+        let blaster = match wield {
+            Wield::Pistol | Wield::Pair => Blaster::Pistol,
+            Wield::Rifle => Blaster::Rifle,
+        };
+        let (side_most, roll_most) = match wield {
+            Wield::Pistol | Wield::Pair => PISTOL_WOBBLE,
+            Wield::Rifle => RIFLE_WOBBLE,
+        };
+        let peak = |shot: f64, raise: f32| {
+            let run = Run {
+                raise,
+                ..Run::single(*wield, blaster, shot)
+            };
+            let rise = f64::from(crate::weapons::handling(blaster).rise_ms);
+            run.pushes(shot + rise)[0]
+        };
+        let shots: Vec<f64> = (0..40).map(|n| 1000.0 + 137.0 * f64::from(n)).collect();
+        let within = |push: Push, most: f32| {
+            let (side, roll) = (push.side_deg.abs(), push.roll_deg.abs());
+            side >= side_most * most * 0.5 - 1e-4
+                && side <= side_most * most + 1e-4
+                && roll >= roll_most * most * 0.5 - 1e-4
+                && roll <= roll_most * most + 1e-4
+        };
+        let hip = shots.iter().all(|&shot| within(peak(shot, 0.0), 1.0));
+        let raised = shots
+            .iter()
+            .all(|&shot| within(peak(shot, 1.0), WOBBLE_AT_SIGHTS));
+        let same = shots.iter().all(|&shot| peak(shot, 0.0) == peak(shot, 0.0));
+        let lefts = shots
+            .iter()
+            .filter(|&&shot| peak(shot, 0.0).side_deg > 0.0)
+            .count();
+        let tops = shots
+            .iter()
+            .filter(|&&shot| peak(shot, 0.0).roll_deg > 0.0)
+            .count();
+        let settled = Run::single(*wield, blaster, 1000.0).pushes(3000.0)[0];
+        let what = format!(
+            "{wield:?}: within the wobble at the hip {hip} and raised {raised}; the same each \
+             time {same}; {lefts} of 40 to the left and {tops} of 40 rolled left; settled \
+             {:.4}° and {:.4}°",
+            settled.side_deg, settled.roll_deg
+        );
+        if hip
+            && raised
+            && same
+            && (5..=35).contains(&lefts)
+            && (5..=35).contains(&tops)
+            && settled.side_deg == 0.0
+            && settled.roll_deg == 0.0
+        {
+            Ok(what)
+        } else {
+            Err(what)
+        }
+    }
+
     /// The push of a single shot of `run`'s gun at its peak.
     fn push_peak(run: &Run) -> Push {
         let rise = f64::from(crate::weapons::handling(run.blaster).rise_ms);
@@ -1090,6 +1608,7 @@ mod checks {
                 )
             }),
             ("gun_push_scales", every(WIELDS, push_scales)),
+            ("shot_wobbles_gun", every(WIELDS, push_wobbles)),
             ("rifle_push_raised", every(BLASTERS, push_raised)),
             ("gun_push_settles", every(&singles, |run| push_settles(run))),
             ("gun_push_bounded", every(runs(), push_bounded)),
@@ -1123,13 +1642,20 @@ mod checks {
             }),
             ("hand_shots_one_gun", {
                 let (last, before) = ([Some(100.0), Some(400.0)], [None, Some(50.0)]);
-                let one = Shots::held(last, before, false);
-                let pair = Shots::held(last, before, true);
+                let all = Shots {
+                    last,
+                    before,
+                    kind: [ShotKind::Plain, ShotKind::SniperShot],
+                    kind_before: [ShotKind::Plain, ShotKind::RapidShot],
+                };
+                let one = Shots::held(all, false);
+                let pair = Shots::held(all, true);
                 check(
                     one.last == [Some(400.0), None]
                         && one.before == [Some(50.0), None]
-                        && pair.last == last
-                        && pair.before == before,
+                        && one.kind[0] == ShotKind::SniperShot
+                        && one.kind_before[0] == ShotKind::RapidShot
+                        && pair == all,
                     format!("the left hand fired last: one gun {one:?}; a pair {pair:?}"),
                 )
             }),
@@ -1177,18 +1703,14 @@ mod checks {
                         .map(|now| (run.label(), now))
                 });
                 let unlike = firsts.iter().find_map(|first| {
-                    let third = Run {
-                        looked_through: false,
-                        shots: first.shots.clone(),
-                        ..Run::new(first.wield, first.blaster, Vec::new())
-                    };
                     let (from, to) = first.span();
                     times(from, to)
                         .find(|&now| {
-                            let (first, third) = (first.pushes(now), third.pushes(now));
+                            let firing = first.firing(now);
                             (0..2).any(|hand| {
-                                (first[hand].up_deg, first[hand].back_m)
-                                    != (third[hand].up_deg, third[hand].back_m)
+                                let (got, want) =
+                                    (push(&firing, hand, now), eye_push(&firing, hand, now));
+                                got != want || got.shoulder_deg != 0.0 || got.chest_deg != 0.0
                             })
                         })
                         .map(|now| (first.label(), now))
@@ -1197,10 +1719,15 @@ mod checks {
                 check(
                     turned.is_none() && unlike.is_none() && pushed,
                     format!(
-                        "a bone turned in first person: {turned:?}; the gun pushed unlike in third person: {unlike:?}; the gun pushed back: {pushed}"
+                        "a bone turned in first person: {turned:?}; the gun pushed other than its kick before the eyes, or turned the shoulder or the chest: {unlike:?}; the gun pushed back: {pushed}"
                     ),
                 )
             }),
+            ("eye_kick_peaks", every(EYE_CASES, eye_peaks)),
+            ("eye_kick_feats", eye_feats()),
+            ("eye_kick_burst", eye_burst()),
+            ("eye_kick_gatling", eye_gatling()),
+            ("eye_kick_sights", every(EYE_CASES, eye_sights)),
             ("lean_needs_streak", {
                 let leaned = [Run::streak([0.0]), Run::streak([0.0, 350.0])]
                     .iter()
@@ -1283,6 +1810,264 @@ mod checks {
                 )
             }),
         ]
+    }
+
+    /// Every class of gun before the eyes with every kind of shot, a Power
+    /// Blast fully charged.
+    const EYE_CASES: [(EyeGun, ShotKind); 12] = {
+        const KINDS: [ShotKind; 4] = [
+            ShotKind::Plain,
+            ShotKind::RapidShot,
+            ShotKind::PowerBlast(1.0),
+            ShotKind::SniperShot,
+        ];
+        let mut cases = [(EyeGun::Pistol, ShotKind::Plain); 12];
+        let mut n = 0;
+        while n < 12 {
+            let gun = match n / 4 {
+                0 => EyeGun::Pistol,
+                1 => EyeGun::Rifle,
+                _ => EyeGun::Heavy,
+            };
+            cases[n] = (gun, KINDS[n % 4]);
+            n += 1;
+        }
+        cases
+    };
+
+    /// The reference gun of a class before the eyes, held as it is held.
+    fn eye_gun_of(gun: EyeGun) -> (Wield, Blaster) {
+        match gun {
+            EyeGun::Pistol => (Wield::Pistol, Blaster::Pistol),
+            EyeGun::Rifle => (Wield::Rifle, Blaster::Rifle),
+            EyeGun::Heavy => (Wield::Rifle, Blaster::Repeater),
+        }
+    }
+
+    /// A body looked through whose `gun` fired shots of `kind` at each of
+    /// `times`, raised as far as `raise` says, at `now_ms`.
+    fn eye_firing(gun: EyeGun, kind: ShotKind, times: &[f64], raise: f32, now_ms: f64) -> Firing {
+        let (wield, blaster) = eye_gun_of(gun);
+        let mut shots = Shots::NONE;
+        for &at in times.iter().filter(|at| **at <= now_ms) {
+            shots.before[0] = shots.last[0];
+            shots.kind_before[0] = shots.kind[0];
+            shots.last[0] = Some(at);
+            shots.kind[0] = kind;
+        }
+        Firing {
+            wield: Some(wield),
+            blasters: [Some(blaster), None],
+            shots,
+            streak: Streak::default(),
+            raise,
+            looked_through: true,
+            eye_gun: gun,
+            alive: true,
+        }
+    }
+
+    /// The push before the eyes at `now_ms` of `kind`'s shots at `times`.
+    fn eye_at(gun: EyeGun, kind: ShotKind, times: &[f64], raise: f32, now_ms: f64) -> Push {
+        push(&eye_firing(gun, kind, times, raise, now_ms), 0, now_ms)
+    }
+
+    /// A lone shot's kick before the eyes: nothing before the shot; at the
+    /// end of its rise exactly its kick (`eye_kick`), tipped about the
+    /// kick's pivot; nothing at all once its spring has stopped and any
+    /// sustained share has gone. A kick with a sustained share peaks
+    /// between its own kick and that kick with the share added. A kick
+    /// damped less than 0.7 swings back past rest by about as much as its
+    /// spring says, and no step of a frame jumps.
+    fn eye_peaks(case: &(EyeGun, ShotKind)) -> Result<String, String> {
+        let (gun, kind) = *case;
+        let kick = eye_kick(gun, kind);
+        let at = |now: f64| eye_at(gun, kind, &[1000.0], 0.0, now);
+        let (share, in_ms, held_ms, out_ms) = kick.sustain;
+        let near = |got: f32, want: f32| (got - want).abs() <= 1e-4 * want.abs().max(1.0);
+        let top = at(1000.0 + kick.rise_ms);
+        let highest = times(1000.0, 1600.0)
+            .map(|now| at(now).back_m)
+            .fold(0.0f32, f32::max);
+        let peaked = if share == 0.0 {
+            near(top.back_m, kick.back_m) && near(top.up_deg, kick.tip_deg)
+        } else {
+            highest >= kick.back_m - 1e-5 && highest <= kick.back_m * (1.0 + share) + 1e-5
+        };
+        if !peaked || top.pivot != kick.pivot {
+            return Err(format!(
+                "{gun:?} {kind:?}: the peak {top:?}, the highest push {highest:.4} m, its kick {kick:?}"
+            ));
+        }
+        if at(1000.0 - STEP_MS) != Push::default() {
+            return Err(format!("{gun:?} {kind:?}: pushed before the shot"));
+        }
+        let pulse_end = kick.rise_ms + kick.hold_ms + spring_end_ms(kick.spring);
+        let sustain_end = if share > 0.0 {
+            in_ms + held_ms + out_ms
+        } else {
+            0.0
+        };
+        let end = 1000.0 + pulse_end.max(sustain_end);
+        let left = times(end, end + 500.0)
+            .map(at)
+            .find(|push| push.back_m != 0.0 || push.up_deg != 0.0);
+        if let Some(left) = left {
+            return Err(format!(
+                "{gun:?} {kind:?}: still pushed after {end} ms: {left:?}"
+            ));
+        }
+        let pushes: Vec<Push> = times(1000.0, end).map(at).collect();
+        let lowest = pushes.iter().map(|push| push.back_m).fold(0.0f32, f32::min);
+        let (pace, damping) = kick.spring;
+        if share == 0.0 && damping < 0.7 {
+            let swing =
+                (-damping * std::f64::consts::PI / (1.0 - damping * damping).sqrt()).exp() as f32;
+            let past = -lowest / kick.back_m;
+            if !(swing * 0.5..=swing * 1.3).contains(&past) {
+                return Err(format!(
+                    "{gun:?} {kind:?}: swings {past:.3} of its push past rest, its spring \
+                     ({pace}, {damping}) {swing:.3}"
+                ));
+            }
+        }
+        // A step may cover as much of the kick as one frame of its rise
+        // does, with its sustained share added.
+        let rise = (STEP_MS / kick.rise_ms * 1.6) as f32 * (1.0 + share);
+        let jump = pushes.windows(2).find(|pair| {
+            (pair[1].back_m - pair[0].back_m).abs() > kick.back_m * rise.max(0.45) + 1e-5
+                || (pair[1].up_deg - pair[0].up_deg).abs()
+                    > kick.tip_deg.abs() * rise.max(0.45) + 1e-4
+        });
+        if let Some(jump) = jump {
+            return Err(format!(
+                "{gun:?} {kind:?}: jumped from {:?} to {:?}",
+                jump[0], jump[1]
+            ));
+        }
+        Ok(String::new())
+    }
+
+    /// A Power Blast and a Sniper Shot tip each class of gun further than a
+    /// plain shot. A pistol's Sniper Shot tips it further than its Power
+    /// Blast and settles later. A heavy repeater's Power Blast and Sniper
+    /// Shot take its muzzle down, and push it back further than a rifle's.
+    /// A Power Blast let go at once kicks `UNCHARGED_KICK` as hard as one
+    /// fully charged.
+    fn eye_feats() -> Result<String, String> {
+        let tip = |gun, kind| eye_kick(gun, kind).tip_deg.abs();
+        let feats = [ShotKind::PowerBlast(1.0), ShotKind::SniperShot];
+        let harder = [EyeGun::Pistol, EyeGun::Rifle, EyeGun::Heavy]
+            .iter()
+            .all(|&gun| {
+                feats
+                    .iter()
+                    .all(|&feat| tip(gun, feat) > tip(gun, ShotKind::Plain))
+            });
+        let (power, sniper) = (
+            eye_kick(EyeGun::Pistol, ShotKind::PowerBlast(1.0)),
+            eye_kick(EyeGun::Pistol, ShotKind::SniperShot),
+        );
+        let settles = |kick: &EyeKick| kick.rise_ms + kick.hold_ms + spring_end_ms(kick.spring);
+        let pistol = sniper.tip_deg > power.tip_deg && settles(&sniper) > settles(&power);
+        let heavy = feats.iter().all(|&feat| {
+            let (heavy, rifle) = (eye_kick(EyeGun::Heavy, feat), eye_kick(EyeGun::Rifle, feat));
+            heavy.tip_deg < 0.0 && heavy.back_m > rifle.back_m
+        });
+        let charge = |share| {
+            eye_at(
+                EyeGun::Pistol,
+                ShotKind::PowerBlast(share),
+                &[0.0],
+                0.0,
+                power.rise_ms,
+            )
+            .back_m
+        };
+        let uncharged = (charge(0.0) / charge(1.0) - UNCHARGED_KICK).abs() < 1e-4;
+        check(
+            harder && pistol && heavy && uncharged,
+            format!(
+                "feats tip further than plain shots {harder}; a pistol's Sniper Shot harder and \
+                 slower than its Power Blast {pistol}; a heavy repeater's feats tip down and push \
+                 further {heavy}; an uncharged Power Blast {:.3} of a charged one",
+                charge(0.0) / charge(1.0)
+            ),
+        )
+    }
+
+    /// A pistol's Rapid Shot burst (three shots 150 ms apart) keeps the
+    /// pistol pushed back at least 95% of its kick from the first shot's
+    /// peak until the last shot's hold ends, and it comes back after.
+    fn eye_burst() -> Result<String, String> {
+        let kind = ShotKind::RapidShot;
+        let kick = eye_kick(EyeGun::Pistol, kind);
+        let burst = [0.0, 150.0, 300.0];
+        let held = times(kick.rise_ms, 300.0 + kick.rise_ms + kick.hold_ms)
+            .map(|now| eye_at(EyeGun::Pistol, kind, &burst, 0.0, now).back_m)
+            .fold(f32::MAX, f32::min);
+        let end = 300.0 + kick.rise_ms + kick.hold_ms + spring_end_ms(kick.spring);
+        let after = eye_at(EyeGun::Pistol, kind, &burst, 0.0, end + STEP_MS);
+        check(
+            held >= 0.95 * kick.back_m && after.back_m == 0.0,
+            format!(
+                "held at least {held:.4} m of {:.4} m through the burst; after it {after:?}",
+                kick.back_m
+            ),
+        )
+    }
+
+    /// A heavy repeater firing plain shots every 100 ms keeps back, from
+    /// half a second in, between 1.5 and 3.1 times a lone shot's push, and
+    /// it shakes there: it moves by at least a third of a lone shot's push
+    /// within every 300 ms.
+    fn eye_gatling() -> Result<String, String> {
+        let kind = ShotKind::Plain;
+        let kick = eye_kick(EyeGun::Heavy, kind);
+        let shots: Vec<f64> = (0..30).map(|n| f64::from(n) * 100.0).collect();
+        let backs: Vec<(f64, f32)> = times(500.0, 2900.0)
+            .map(|now| {
+                (
+                    now,
+                    eye_at(EyeGun::Heavy, kind, &shots, 0.0, now).back_m / kick.back_m,
+                )
+            })
+            .collect();
+        let (low, high) = backs
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(low, high), (_, back)| {
+                (low.min(*back), high.max(*back))
+            });
+        let shakes = backs.chunks(38).all(|chunk| {
+            let (low, high) = chunk
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(low, high), (_, back)| {
+                    (low.min(*back), high.max(*back))
+                });
+            high - low >= 1.0 / 3.0
+        });
+        check(
+            low >= 1.5 && high <= 3.1 && shakes,
+            format!("held back {low:.2} to {high:.2} times a lone shot's push; shakes {shakes}"),
+        )
+    }
+
+    /// Fully raised to the sights, every kick's peak is
+    /// `EYE_KICK_AT_SIGHTS` of its peak at the hip.
+    fn eye_sights(case: &(EyeGun, ShotKind)) -> Result<String, String> {
+        let (gun, kind) = *case;
+        let rise = eye_kick(gun, kind).rise_ms;
+        let [hip, sights] = [0.0, 1.0].map(|raise| eye_at(gun, kind, &[0.0], raise, rise));
+        let near = |got: f32, want: f32| (got - want).abs() <= 1e-4 * want.abs().max(1.0);
+        if near(sights.back_m, hip.back_m * EYE_KICK_AT_SIGHTS)
+            && near(sights.up_deg, hip.up_deg * EYE_KICK_AT_SIGHTS)
+        {
+            Ok(String::new())
+        } else {
+            Err(format!(
+                "{gun:?} {kind:?}: at the hip {hip:?}, at the sights {sights:?}"
+            ))
+        }
     }
 
     /// The third shot of `sustained`, and its last (ms).

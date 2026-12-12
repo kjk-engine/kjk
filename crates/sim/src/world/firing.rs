@@ -518,6 +518,13 @@ pub(super) fn fire(
             );
             [0, 1].map(|hand| shots[usize::from(hand)].map(|shot| (shot, hand)))
         } else {
+            // One gun: the off hand's timer runs on here. A raise sets it
+            // beside the gun's own (`pair::raise`), and the torso takes the
+            // ready stance only once both timers are out (`motion::weapon`'s
+            // plain step). The official v0.25.0 counts it down for a pair
+            // and for a lightsaber with a pistol alone. With one gun it never
+            // ran out, and the torso stayed in the raise for good.
+            weapons::count_down(&mut fighter.shooting.off_ms, clock.msec);
             let shot = specials::pull_with_rules(
                 &mut fighter.shooting,
                 &mut fighter.weapon_wait_ms,
@@ -586,7 +593,38 @@ pub(super) fn fire(
             }
             let ps = &player.0;
             let eye = mind::eye(ps);
-            let muzzle = hand_muzzle(ps, spec.muzzle, if pair || is_hybrid { hand } else { 0 });
+            // A player who looks through the character's own eyes fires a
+            // gun raised to the eye from the crosshair line, under which the
+            // view holds the gun (`shot_muzzle`). A Sniper Shot leaves from
+            // there too, as its steadying holds the gun at the eye. A wall or a
+            // placeable between the eyes and that point leaves the shot at
+            // the hip's muzzle, so no shot starts on a wall's far side.
+            let hand_of = if pair || is_hybrid { hand } else { 0 };
+            let eyes = !creature && fighter.last_command.holds & holds::EYES != 0;
+            let raised = match shot.special {
+                _ if !eyes => 0.0,
+                Some(specials::Special::SniperShot(_)) => 1.0,
+                _ => step_shooting.raised(),
+            };
+            let hip = hand_muzzle(ps, spec.muzzle, hand_of);
+            let muzzle = if raised > 0.0 {
+                let sights = shot_muzzle(ps, spec.muzzle, hand_of, raised);
+                let between = level.0.with(states.as_deref(), |world| {
+                    world.trace(
+                        scale(eye, UNIT),
+                        scale(sights, UNIT),
+                        &Extents::POINT,
+                        Contents(Contents::SOLID.0 | Contents::SHAPE.0),
+                    )
+                });
+                if between.fraction < 1.0 || between.start_solid {
+                    hip
+                } else {
+                    sights
+                }
+            } else {
+                hip
+            };
             let share = (1000 / u16::from(spec.shards.max(1))).max(1);
             // A player's shot meets the others as it saw them (I25, C18).
             let view = match super::keyed_by(avatar.map(|a| a.0), id.0, lent) {
@@ -871,6 +909,57 @@ pub fn muzzle(ps: &MotionState, [f, r, u]: [f32; 3]) -> [f32; 3] {
 /// muzzle the right's mirrored across the view (`muzzle`).
 pub fn hand_muzzle(ps: &MotionState, [f, r, u]: [f32; 3], hand: u8) -> [f32; 3] {
     muzzle(ps, [f, if hand == 1 { -r } else { r }, u])
+}
+
+/// How far from the eyes (units, across the view) the crosshair line may
+/// be taken for a raised gun's muzzle (`shot_muzzle`): 0.8 m. The own eyes
+/// stand about 0.2 m from the sim's eye height when the player stands
+/// still. For 0.15 s after a crouch they stand up to 0.8 m from it, while
+/// the first-person eye eases the drop out (`game::first_person`). A line
+/// further off, which no view of the own eyes sends, moves the muzzle no
+/// further than this.
+pub const SIGHTS_REACH: f32 = 32.0;
+
+/// Where a player's shot from `hand` leaves when its gun is `raised` of the
+/// way to the eye, from 0 at the hip to 1 at the eye, while the player
+/// looks through the character's own eyes (`holds::EYES`).
+///
+/// - At 0 the shot leaves from the hip's muzzle (`hand_muzzle` with
+///   `offsets`), below and beside the eyes.
+/// - At 1 it leaves from the crosshair line (`mind::crosshair`), as far in
+///   front of the eyes as the hip's muzzle is. Through the own eyes that
+///   line passes through the camera, and the view holds a raised gun just
+///   under it. So the bolt flies along the line the eye looks along, as the
+///   gun's barrel points.
+/// - Between the two the muzzle moves in a straight line.
+///
+/// The line is taken at most `SIGHTS_REACH` from the eyes. The point is
+/// snapped to whole units, as `muzzle`'s is.
+///
+/// A raised gun's shot from the hip's muzzle would leave 0.15 m right of the
+/// eyes and 0.15 m below them. Seen through the own eyes, its bolt would
+/// leave the raised gun, swing right and down off the sights, and close on
+/// the crosshair again further out.
+pub fn shot_muzzle(ps: &MotionState, offsets: [f32; 3], hand: u8, raised: f32) -> [f32; 3] {
+    let hip = hand_muzzle(ps, offsets, hand);
+    let raised = raised.clamp(0.0, 1.0);
+    if raised == 0.0 {
+        return hip;
+    }
+    let (forward, ..) = math::angle_vectors(ps.view);
+    let eye = mind::eye(ps);
+    // The crosshair line's point level with the eyes along the view.
+    let line = mind::crosshair(ps);
+    let level = math::mad(line, math::dot(math::sub(eye, line), forward), forward);
+    let across = math::sub(level, eye);
+    let off = math::length(across);
+    let across = if off > SIGHTS_REACH {
+        scale(across, SIGHTS_REACH / off)
+    } else {
+        across
+    };
+    let sights = math::mad(math::add(eye, across), offsets[0], forward);
+    std::array::from_fn(|i| (hip[i] + (sights[i] - hip[i]) * raised).round_ties_even())
 }
 
 /// The weapon a character holds: its sheet's in the hand it has out, else

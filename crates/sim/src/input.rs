@@ -44,7 +44,7 @@ pub struct Command {
     pub aim: [i8; 3],
     /// Bits held beyond `buttons` (`holds`): the duel modes' block and
     /// kick (`saber::duel`), and a blaster's aim and feat attack.
-    pub holds: u8,
+    pub holds: u16,
     /// Extra held input bits (Phase 2B.2): bits 0..16 are reserved for
     /// first-party inputs (Phase 2C vehicles), and bits 16..64 (48 bits) are
     /// assigned to mods' `held` inputs at profile mount.
@@ -152,23 +152,57 @@ pub mod buttons {
     pub const LAY_MINE: u16 = 1 << 2;
 }
 
+/// A command's held flags (`Command::holds`) as these bytes hold them.
+/// They take two bytes since the flags grew past eight
+/// (`bumps/held-flags-wide.toml`). Before that they took one byte, and
+/// `stored` says whether that byte is there at all.
+pub(crate) fn held_flags(input: &mut Reader, stored: bool) -> Result<u16, DecodeError> {
+    if input.since(crate::since::snapshot::HELD_FLAGS_WIDE) {
+        return input.u16();
+    }
+    if !stored {
+        return Ok(0);
+    }
+    Ok(u16::from(input.u8()?))
+}
+
 /// Bits of `Command::holds`: the buttons beyond JA's. The duel modes add
 /// block and kick (`saber::duel`). Blasters add aim and the feat attack.
 pub mod holds {
     /// Hold the blade up to block (the duel modes' block button); held
     /// with attack, the block faces the way the player moves. Held while
     /// running, it blocks at the normal run speed.
-    pub const BLOCK: u8 = 1;
+    pub const BLOCK: u16 = 1;
     /// Kick with any weapon in hand, on a press (the duel modes).
-    pub const KICK: u8 = 1 << 1;
+    pub const KICK: u16 = 1 << 1;
     /// Hold a blaster up to aim.
-    pub const AIM: u8 = 1 << 2;
+    pub const AIM: u16 = 1 << 2;
     /// A blaster's feat attack.
-    pub const FEAT: u8 = 1 << 3;
+    pub const FEAT: u16 = 1 << 3;
     /// Fire a wrist launcher's dart or rocket.
-    pub const LAUNCHER: u8 = 1 << 4;
+    pub const LAUNCHER: u16 = 1 << 4;
     /// Grab the enemy in front with bare hands.
-    pub const GRAB: u8 = 1 << 5;
+    pub const GRAB: u16 = 1 << 5;
+    /// Keep the weapon in hand out. The view holds this for its player's
+    /// own character, in first and in third person. A weapon that is out
+    /// then stays out after a fight, as if its player had drawn it
+    /// (`combat::Sheath::Drawn`), until the holster key puts it away.
+    pub const KEEP_OUT: u16 = 1 << 8;
+    /// Hold the weapon in hand low (the low ready). The view holds this for
+    /// its player's own character from a tap of the draw or holster key
+    /// until the player aims, attacks, blocks or taps the key again
+    /// (`game::holster_view`). A gun is held low before the body (the view's
+    /// pose). A blade stays in hand unlit: a lightsaber turns off, and any
+    /// other blade is held as it is before a fight. A press of an attack
+    /// lights the blade at once, as in Stealth Mode (`motion::weapon`).
+    pub const LOWERED: u16 = 1 << 9;
+    /// The player looks through the character's own eyes, in first person.
+    /// The view holds this in every command of its player's own character
+    /// while it does (`game::play_view`). A gun raised to the eye then fires
+    /// from the line through the middle of the screen, under which the view
+    /// holds the gun, rather than from beside the eyes
+    /// (`world::firing::shot_muzzle`).
+    pub const EYES: u16 = 1 << 10;
 }
 
 /// How many seats there can be: every value of a `Seat`.
@@ -278,7 +312,7 @@ impl TickInput {
             for step in aim {
                 out.i8(step);
             }
-            out.u8(holds);
+            out.u16(holds);
             out.varint(extra);
         }
         out.u16(self.views.len() as u16);
@@ -331,7 +365,7 @@ impl TickInput {
                 force: input.u16()?,
                 reply: input.u8()?,
                 aim: [input.i8()?, input.i8()?, input.i8()?],
-                holds: input.u8()?,
+                holds: held_flags(input, true)?,
                 extra: if input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B) {
                     input.varint()?
                 } else {
