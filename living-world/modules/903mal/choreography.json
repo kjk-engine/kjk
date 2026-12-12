@@ -1,0 +1,976 @@
+{
+    "schema_version":  1,
+    "game":  "tsl",
+    "module":  "903mal",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c01_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c02_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c03_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c04_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c05_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c06_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c07_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c08_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c09_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c10_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c11_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c12_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c13_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c14_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c15_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c16_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c17_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c18_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c19_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c20_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c21_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c22_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c23_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c24_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c25_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c26_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c27_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c28_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c29_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c30_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c31_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c32_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c33_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c34_sithassassin",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c55_darkjedi"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Sith Assassin confers face to face with a Dark Jedi Apprentice over the Academy."
+                        },
+                        {
+                            "npc_id":  "c35_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c36_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c37_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c38_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c39_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c40_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c41_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c42_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c43_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c44_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c45_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c46_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c47_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c48_sithassassin",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c49_sithassassin",
+                                                "c58_darkjedi"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Sith Assassin huddles with two apprentices over the Academy\u0027s defenses."
+                        },
+                        {
+                            "npc_id":  "c49_sithassassin",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c48_sithassassin",
+                                                "c58_darkjedi"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Sith Assassin huddles with two apprentices over the Academy\u0027s defenses."
+                        },
+                        {
+                            "npc_id":  "c50_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c51_darthsion",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Darth Sion stands watch in his chamber and vows that no visitor will pass."
+                        },
+                        {
+                            "npc_id":  "c52_sithappren",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The elite Sith Assassin stands watch over the Academy."
+                        },
+                        {
+                            "npc_id":  "c53_darkjedi",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Dark Jedi Apprentice stands watch over the Academy halls."
+                        },
+                        {
+                            "npc_id":  "c54_darkjedi",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Dark Jedi Apprentice stands watch over the Academy halls."
+                        },
+                        {
+                            "npc_id":  "c55_darkjedi",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c34_sithassassin"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Dark Jedi Apprentice confers face to face with a Sith Assassin over the Academy."
+                        },
+                        {
+                            "npc_id":  "c56_darkjedi",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Dark Jedi Apprentice stands watch over the Academy halls."
+                        },
+                        {
+                            "npc_id":  "c57_darkjedi",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Dark Jedi Apprentice stands watch over the Academy halls."
+                        },
+                        {
+                            "npc_id":  "c58_darkjedi",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c48_sithassassin",
+                                                "c49_sithassassin"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Dark Jedi Apprentice huddles with two Sith Assassins over the Academy\u0027s defenses."
+                        },
+                        {
+                            "npc_id":  "c59_darkjedi",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Dark Jedi Apprentice stands watch over the Academy halls."
+                        },
+                        {
+                            "npc_id":  "c60_darkjedi",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Dark Jedi stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c61_darkjedi",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Dark Jedi stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c62_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c63_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c64_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c65_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c66_darkjedi",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Dark Jedi stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c67_darkjedi",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Dark Jedi stands watch over the Trayus Academy."
+                        },
+                        {
+                            "npc_id":  "c68_sithassassin",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "The Sith Assassin stands watch over the Trayus Academy."
+                        }
+                    ]
+}

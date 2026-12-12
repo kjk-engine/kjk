@@ -1,0 +1,385 @@
+{
+    "schema_version":  1,
+    "game":  "tsl",
+    "module":  "004ebo",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_recapt",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.9,
+                            "rationale":  "Cahhmakt is the Trandoshan captain of the Red Eclipse who seized the Ebon Hawk, and he stands watch over the hold."
+                        },
+                        {
+                            "npc_id":  "c01_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver stands watch near the captain in the captured ship\u0027s hold."
+                        },
+                        {
+                            "npc_id":  "c02_rethug5",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c03_rethug4"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "One Red Eclipse slaver exchanges words with the blade-wielding slaver beside him while guarding the hold."
+                        },
+                        {
+                            "npc_id":  "c03_rethug4",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c02_rethug5"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The blade-wielding Red Eclipse slaver answers the blaster slaver standing close by while keeping watch."
+                        },
+                        {
+                            "npc_id":  "c04_rethug4",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver keeps watch over the aft section of the captured ship."
+                        },
+                        {
+                            "npc_id":  "c05_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver stands guard near the ship\u0027s aft hold."
+                        },
+                        {
+                            "npc_id":  "c06_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver keeps watch over the aft compartment of the captured ship."
+                        },
+                        {
+                            "npc_id":  "c07_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver stands watch along the corridor forward of the hold."
+                        },
+                        {
+                            "npc_id":  "c08_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver keeps watch in the forward section of the ship."
+                        },
+                        {
+                            "npc_id":  "c09_rethug4",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A lone Red Eclipse slaver stands watch in a sealed compartment of the ship."
+                        },
+                        {
+                            "npc_id":  "c10_rethug4",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver keeps watch near the ship\u0027s midsection."
+                        },
+                        {
+                            "npc_id":  "c11_rethug4",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver stands watch in the forward crew section."
+                        },
+                        {
+                            "npc_id":  "c12_rethug4",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver keeps watch beside the lab station in the ship\u0027s medical bay."
+                        },
+                        {
+                            "npc_id":  "c13_rethug4",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A blade-wielding Red Eclipse slaver keeps watch in a lower deck compartment."
+                        },
+                        {
+                            "npc_id":  "c14_rethug4",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A blade-wielding Red Eclipse slaver stands watch in the lower deck of the ship."
+                        },
+                        {
+                            "npc_id":  "c15_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver stands watch near the midsection bulkhead."
+                        },
+                        {
+                            "npc_id":  "c16_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver keeps watch near the lab station in the medical bay."
+                        },
+                        {
+                            "npc_id":  "c17_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver stands watch in the forward compartment of the ship."
+                        },
+                        {
+                            "npc_id":  "c18_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver keeps watch near the forward airlock of the ship."
+                        },
+                        {
+                            "npc_id":  "c19_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver stands watch in the lower deck passage."
+                        },
+                        {
+                            "npc_id":  "c20_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver keeps watch in the lower deck passage of the ship."
+                        },
+                        {
+                            "npc_id":  "c21_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver stands watch in the forward section of the ship."
+                        },
+                        {
+                            "npc_id":  "c22_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver keeps watch near the forward bulkhead."
+                        },
+                        {
+                            "npc_id":  "c23_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver stands watch in the forward compartment of the ship."
+                        },
+                        {
+                            "npc_id":  "c24_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver stands watch near the workbench in the ship\u0027s repair bay."
+                        },
+                        {
+                            "npc_id":  "c25_rethug5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "A Red Eclipse slaver stands watch in the forward crew section of the ship."
+                        },
+                        {
+                            "npc_id":  "c26_ratrin",
+                            "preset":  "injured_or_exhausted",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "The captured smuggler Ratrin Vhek speaks weakly while surrendering the ship to his slaver captors."
+                        }
+                    ]
+}
