@@ -623,3 +623,112 @@ pub(super) fn whole_lines() -> Vec<Check> {
         .map(|()| format!("{plain} glyphs cut through without whole lines, none with them")),
     )]
 }
+
+/// A list's scroll bar as KOTOR 2 draws it (`Painter::scrollbar`), for a
+/// bar 16 wide and 200 tall with a frame 4 deep, an arrow picture and a
+/// thumb picture, all 16 by 16:
+/// - with 3 rows that all show, the bar still shows. Its frame stands
+///   between the arrows, from 16 to 184 down. The thumb fills the track
+///   inside the frame, 4 in from each of its edges. Both arrows show, the
+///   lower one upside down, at the pulsing alpha, and they are kept as
+///   pulsing quads (`Painter::pulses`);
+/// - with 20 rows, 5 of them showing from the 10th, the thumb is a quarter
+///   of the track long, two thirds of the way down what it can move, and
+///   both arrows still show;
+/// - a list that shows no row has no bar;
+/// - a bar that shows only while some rows do not show (words to read, such
+///   as a popup's message) is not drawn while every row shows, and is drawn
+///   while some do not.
+pub(super) fn scroll_bar_look() -> Vec<Check> {
+    use fmt_odyssey::gui::Image;
+    let mut fake = Fake::new();
+    let picture = |name: &str| Image {
+        image: name.into(),
+        ..Image::default()
+    };
+    let bar = Control {
+        kind: Kind::ScrollBar,
+        border: Some(frame("c")),
+        dir: Some(picture("arrow")),
+        thumb: Some(picture("thumb")),
+        ..button("SCROLLBAR", [100, 0, 16, 200], b"")
+    };
+    let mut painter = Painter::new(&mut fake, Palette::k1());
+    painter.pulsing = 0.6;
+    let mut drawn = |rows: (usize, usize, usize), always: bool| {
+        let mut out = DrawList::default();
+        painter.pulses.clear();
+        painter.scrollbar(&bar, rows, always, &mut out);
+        (out, painter.pulses.clone())
+    };
+    let (fits, fits_pulses) = drawn((3, 3, 0), true);
+    let (scrolls, _) = drawn((20, 5, 10), true);
+    let (none, _) = drawn((3, 0, 0), true);
+    let (read_fits, _) = drawn((3, 3, 0), false);
+    let (read_scrolls, _) = drawn((20, 5, 10), false);
+    let named = |out: &DrawList, name: &str| -> Vec<crate::draw::Quad> {
+        (out.quads.iter())
+            .filter(|quad| fake.named(quad.texture).as_deref() == Some(name))
+            .cloned()
+            .collect()
+    };
+    let close = |a: [f32; 4], b: [f32; 4]| (0..4).all(|at| near(a[at], b[at]));
+    let arrows = named(&fits, "arrow");
+    let edges = named(&fits, "e");
+    let thumb = named(&fits, "thumb");
+    let moved = named(&scrolls, "thumb");
+    let arrows_scrolling = named(&scrolls, "arrow");
+    vec![check("scroll_bar_look", {
+        expect(
+            &format!("two arrows, the lower upside down: {arrows:?}"),
+            arrows.len() == 2
+                && close(arrows[0].rect, [100.0, 0.0, 16.0, 16.0])
+                && close(arrows[1].rect, [100.0, 184.0, 16.0, 16.0])
+                && arrows[1].uv == [0.0, 1.0, 1.0, 0.0],
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the arrows at the pulsing alpha, kept as pulsing: {fits_pulses:?}"),
+                arrows.iter().all(|quad| near(quad.color[3], 0.6))
+                    && fits_pulses.len() == 1
+                    && fits_pulses[0].len() == 2,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the frame between the arrows: {edges:?}"),
+                edges.len() == 4
+                    && edges.iter().all(|quad| {
+                        quad.rect[1] >= 16.0 - 1e-3 && quad.rect[1] + quad.rect[3] <= 184.0 + 1e-3
+                    }),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the thumb fills the track while every row shows: {thumb:?}"),
+                thumb.len() == 1 && close(thumb[0].rect, [104.0, 20.0, 8.0, 160.0]),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("a quarter long and two thirds down: {moved:?}"),
+                moved.len() == 1 && close(moved[0].rect, [104.0, 100.0, 8.0, 40.0]),
+            )
+        })
+        .and_then(|()| expect("both arrows while it scrolls", arrows_scrolling.len() == 2))
+        .and_then(|()| expect("no bar for a list showing no row", none.quads.is_empty()))
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "words to read: no bar while they fit, {} quads while they do not",
+                    read_scrolls.quads.len()
+                ),
+                read_fits.quads.is_empty() && read_scrolls.quads.len() == scrolls.quads.len(),
+            )
+        })
+        .map(|()| {
+            "frame between pulsing arrows, thumb in the frame, shown while all fit unless read"
+                .into()
+        })
+    })]
+}
