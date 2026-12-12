@@ -949,6 +949,24 @@ fn trap_bits(snapshot: &crate::Snapshot, index: u32) -> Option<u8> {
         .map(|object| object.trap)
 }
 
+/// The id of the probe's mine (`MINE`) in `snapshot`.
+fn mine_id(snapshot: &crate::Snapshot) -> Result<u32, String> {
+    snapshot
+        .entities
+        .iter()
+        .find(|entity| matches!(entity.kind, crate::Kind::Object(_, MINE)))
+        .map(|entity| entity.id.0)
+        .ok_or_else(|| "no mine".into())
+}
+
+/// Gives trap `id` the kept faction `faction`, as laying a mine or a
+/// script making one does.
+fn keep_faction(world: &mut crate::world::SimWorld, id: u32, faction: u8) {
+    let mut state = world.script_state().clone();
+    state.traps.entry(id).or_default().faction = Some(faction);
+    world.set_script_state(state);
+}
+
 /// A skill check's line for `skill` came, and how it went.
 fn checked(notices: &[(Seat, Notice)], skill: u32) -> Option<(Option<u8>, bool)> {
     notices.iter().find_map(|(_, notice)| match notice {
@@ -1152,6 +1170,72 @@ pub(crate) fn skill_uses() -> Vec<(&'static str, Result<String, String>)> {
         let tried = stretch(&mut world, 1, 10, BY_MINE, &[disarm(0, MINE)]);
         Ok((refused(&tried.notices, 0), format!("{:?}", tried.notices)))
     });
+    // The party may disarm only a mine hostile to it, by the mine's real
+    // faction, as the original offers "disable mine" only on such a mine.
+    // A seen mine of the hostile faction carries `trap::HOSTILE`. When its
+    // kept faction becomes the party's, as a mine the party laid or a
+    // script made for the party keeps its maker's, the bit goes, though the
+    // template's faction is still hostile. Disarming it then is refused and
+    // the mine stays.
+    run("disarm_only_hostile", &|| {
+        let mut world = world_for("probe_sprung", skilled(0, 2), 1)?;
+        mark(&mut world, MINE, trap::PARTY_SEES);
+        let hostile = stretch(&mut world, 1, 3, AWAY, &[]);
+        let marked = trap_bits(&hostile.last, MINE);
+        keep_faction(&mut world, mine_id(&hostile.last)?, PLAYER);
+        let own = stretch(&mut world, 4, 3, AWAY, &[]);
+        let unmarked = trap_bits(&own.last, MINE);
+        let tried = stretch(&mut world, 7, 10, BY_MINE, &[disarm(0, MINE)]);
+        let line = checked(&tried.notices, lines::DISARM_MINE);
+        let stays = trap_bits(&tried.last, MINE).is_some();
+        let both = trap::PARTY_SEES | trap::HOSTILE;
+        Ok((
+            marked == Some(both)
+                && unmarked == Some(trap::PARTY_SEES)
+                && refused(&tried.notices, 0)
+                && line.is_none()
+                && stays,
+            format!("hostile {marked:?}, own {unmarked:?}, check {line:?}, stays {stays}"),
+        ))
+    });
+    // A mine of a faction friendly to the party, like the militia's mines
+    // at TSL's Khoonda, is seen without the hostile bit. Disarming it is
+    // refused. Recovering it works: Demolitions 12 takes 20 to 32 against
+    // 30, and the party holds its kit.
+    run("friendly_mine_recovered_not_disarmed", &|| {
+        let mut world = world_shaped("probe_sprung", skilled(0, 12), 1, 15, |data| {
+            if let Some(Placement::Own(mine)) = data.placements.get_mut(MINE as usize) {
+                mine.faction = FRIENDLY_1;
+            }
+            let (player, friend) = (usize::from(PLAYER), usize::from(FRIENDLY_1));
+            data.repute.rows[player][friend] = 100;
+            data.repute.rows[friend][player] = 100;
+        })?;
+        let tried = stretch(&mut world, 1, 10, BY_MINE, &[disarm(0, MINE)]);
+        let bits = trap_bits(&tried.last, MINE);
+        let refused_disarm = refused(&tried.notices, 0);
+        let done = stretch(
+            &mut world,
+            11,
+            held,
+            BY_MINE,
+            &[(Seat(0), Action::Recover(MINE))],
+        );
+        let kit = world
+            .script_state()
+            .items
+            .values()
+            .any(|item| item.holder == PARTY && item.template == "g_i_trapkit004");
+        let line = checked(&done.notices, lines::RECOVER_MINE);
+        Ok((
+            bits == Some(trap::PARTY_SEES)
+                && refused_disarm
+                && line == Some((None, true))
+                && kit
+                && trap_bits(&done.last, MINE).is_none(),
+            format!("bits {bits:?}, disarm refused {refused_disarm}, recover {line:?}, kit {kit}"),
+        ))
+    });
     // Recovering asks 30: Demolitions 12 takes 20 to 32; the mine goes
     // without its OnDisarm, the party holds its kit.
     run("recover_gives_kit", &|| {
@@ -1216,6 +1300,12 @@ pub(crate) fn choices() -> Vec<(&'static str, Result<String, String>)> {
     use crate::target::{Choice, ask, choices};
     let facts = mine("mine", MINE_AT, "", &[]);
     let seen = crate::snapshot::ObjectState {
+        trap: trap::PARTY_SEES | trap::HOSTILE,
+        ..crate::snapshot::ObjectState::default()
+    };
+    // A mine the party sees that is not hostile to it: the party's own, or
+    // the militia's at TSL's Khoonda.
+    let friendly = crate::snapshot::ObjectState {
         trap: trap::PARTY_SEES,
         ..crate::snapshot::ObjectState::default()
     };
@@ -1237,6 +1327,7 @@ pub(crate) fn choices() -> Vec<(&'static str, Result<String, String>)> {
     let offered = offer(seen, Some(true));
     let no_kit = offer(seen, Some(false));
     let unseen = offer(crate::snapshot::ObjectState::default(), Some(true));
+    let not_hostile = offer(friendly, Some(true));
     // K1 lists neither for a character with no ranks in Demolitions.
     let untrained = offer(seen, None);
     let wire = [Action::Disarm(7), Action::Recover(7)]
@@ -1257,9 +1348,12 @@ pub(crate) fn choices() -> Vec<(&'static str, Result<String, String>)> {
             check(
                 offered == [Choice::Disarm, Choice::Recover]
                     && no_kit == [Choice::Disarm]
+                    && not_hostile == [Choice::Recover]
                     && unseen.is_empty()
                     && untrained.is_empty(),
-                format!("{offered:?} {no_kit:?} {unseen:?} untrained {untrained:?}"),
+                format!(
+                    "{offered:?} {no_kit:?} not hostile {not_hostile:?} {unseen:?} untrained {untrained:?}"
+                ),
             ),
         ),
         (
