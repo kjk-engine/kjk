@@ -3270,7 +3270,7 @@ fn exec_lay_mine(
     );
     {
         let mut scripts = world.resource_mut::<super::scripts::Scripts>();
-        scripts.state.use_one(c.item_id);
+        scripts.state.use_kit_telling_module(module, c.item_id);
         scripts.invalidate_goods();
         scripts.state.traps.insert(
             mine_id,
