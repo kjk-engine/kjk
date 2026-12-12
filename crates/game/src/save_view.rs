@@ -25,6 +25,8 @@ use crate::ui_view::{Ui, UiIntents};
 /// is told in a message) or a key or the console (only in the feedback
 /// log: a message would hold the player in the middle of a fight).
 pub struct Asked {
+    /// The screenshot the save keeps (`save_shot`), written beside it.
+    pub shot: Option<std::sync::Arc<crate::save_shot::Picture>>,
     pub slot: Option<String>,
     pub name: String,
     pub area: String,
@@ -250,15 +252,24 @@ fn read_all_saves() -> SavesLoaded {
             let game = root
                 .as_deref()
                 .map_or(vfs::Game::Kotor1, |root| game_of(root, &id, &meta));
+            let name = shown_name(&id, meta.name, damaged.contains(&id));
+            let from = received.remove(&id).map(|copy| copy.from);
+            // An older KOTOR 2 save in one of KOTOR 1's slots moves to
+            // KOTOR 2's own.
+            let id = root
+                .as_deref()
+                .and_then(|root| saves::move_to_own_slot(root, &id, game.key()))
+                .map_or(id, String::from);
+            // Its screenshot, named for when it was saved, so that a save
+            // written over shows its new one (`ui::assets::SHOT_PREFIX`).
+            let shot = root
+                .as_deref()
+                .filter(|root| root.join(&id).join(ui::assets::SHOT_FILE).is_file())
+                .map(|_| format!("{}{id}/{}", ui::assets::SHOT_PREFIX, meta.saved));
             let view = SaveView {
-                name: shown_name(&id, meta.name, damaged.contains(&id)),
-                from: received.remove(&id).map(|copy| copy.from),
-                // An older KOTOR 2 save in one of KOTOR 1's slots moves to
-                // KOTOR 2's own.
-                id: root
-                    .as_deref()
-                    .and_then(|root| saves::move_to_own_slot(root, &id, game.key()))
-                    .map_or(id, String::from),
+                name,
+                from,
+                id,
                 area: meta.area,
                 module: meta.module,
                 when: when(meta.saved),
@@ -271,6 +282,7 @@ fn read_all_saves() -> SavesLoaded {
                 bookmarked: meta.bookmarked,
                 party: meta.party,
                 played: meta.played,
+                shot,
             };
             (game, view)
         })
@@ -455,6 +467,12 @@ fn here(
     if ui.saves_for != Some(campaign(ui)) {
         show(ui);
     }
+    // The screens read each save's screenshot from the saves' folder.
+    if let Some(assets) = ui.assets.as_mut()
+        && !assets.has_shots_folder()
+    {
+        assets.set_shots_folder(folder());
+    }
     if (ui.stack.has("solo") || ui.stack.has("host"))
         && let Some(assets) = ui.assets.as_mut()
     {
@@ -511,6 +529,8 @@ fn act(
     scripted: Option<Res<crate::console_view::Scripted>>,
     actions: Option<Res<crate::pad::Actions>>,
     world: Option<Res<WorldHere>>,
+    mut shot: Option<ResMut<crate::save_shot::SaveShot>>,
+    windows: Query<(), With<bevy::window::PrimaryWindow>>,
 ) {
     let ui = &mut *ui;
     // A save with no name is called after its area.
@@ -520,6 +540,7 @@ fn act(
             return None;
         };
         Some(Asked {
+            shot: None,
             slot,
             name: match name.trim() {
                 "" => here.name.clone(),
@@ -537,7 +558,9 @@ fn act(
             // console's.
             Intent::Save { slot, name } => {
                 let on_screen = ui.stack.has("save");
-                if let Some(asked) = ask(slot, name, on_screen, ui) {
+                if let Some(mut asked) = ask(slot, name, on_screen, ui) {
+                    // The screenshot taken as the screens opened.
+                    asked.shot = shot.as_deref().and_then(crate::save_shot::SaveShot::latest);
                     request.0 = Some(asked);
                 }
             }
@@ -622,7 +645,12 @@ fn act(
         if actions.pressed(Action::QuickSave)
             && let Some(asked) = ask(Some(quick.into()), QUICK_NAME.into(), false, ui)
         {
-            request.0 = Some(asked);
+            // In a window, a quick save waits for a screenshot of its own
+            // (`save_shot`). With no window it is made at once.
+            match shot.as_deref_mut().filter(|_| !windows.is_empty()) {
+                Some(shot) => shot.quick(asked),
+                None => request.0 = Some(asked),
+            }
         }
         // Loaded as the screens' Load is: the session flow refuses it while
         // hosting, and says why.

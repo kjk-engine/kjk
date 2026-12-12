@@ -416,6 +416,14 @@ under each save's name and in the time played's place, and they await
 approval too. The probe `party_portraits_kept` of the group "save
 bookmarks" checks that a save's party portraits are read back in their
 order, and that a save with no party leaves them out of its `meta.json`.
+The check `save_shots` was added to `gui_layouts` on 2026-12-12 and
+awaits approval. It checks that a save's screenshot is read from
+`screen.png` in its folder, that a name reaching out of the saves'
+folder reads nothing, that a picture the game gives replaces the one
+before, that the saves' screenshots are let go while the given picture
+stays, and which picture the save screens show for a save with a
+screenshot, an older save, and a new save with and without the picture
+taken as the screens opened.
 `photo_camera` (photo mode) was proposed 2026-11-24 and awaits approval. It
 checks the photo camera's speeds, its ease to a stop, its zoom, tilt and
 pitch limits, and that it stays within 40 metres of the player's character

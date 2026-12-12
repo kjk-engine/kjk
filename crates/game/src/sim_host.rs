@@ -2642,6 +2642,7 @@ fn save_world(
             character,
             party: asked.party,
             played: played.and_then(|played| played.now()),
+            shot: asked.shot,
         },
         movie,
         seat,
@@ -2696,6 +2697,8 @@ struct Recorded {
     party: Vec<String>,
     /// The time played, in seconds (`saves::Meta::played`).
     played: Option<u64>,
+    /// The screenshot written beside the save (`save_shot`).
+    shot: Option<std::sync::Arc<crate::save_shot::Picture>>,
 }
 
 /// The world saved into `slot`, named `name`, in the area called `area`,
@@ -2778,6 +2781,18 @@ fn store(
         }
         Slot::Auto => saves::write_auto(&root, &world, &meta, Some(&story))?,
     };
+    // The screenshot beside the save, which the save screens show. The
+    // save's folder is new, so a screenshot of an earlier save in the same
+    // slot is gone.
+    if let Some(shot) = made.shot.as_deref() {
+        let path = root.join(&id).join(ui::assets::SHOT_FILE);
+        let written = shot
+            .png()
+            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|error| error.to_string()));
+        if let Err(why) = written {
+            warn!(target: "saves", id, "the save's screenshot is not written: {why}");
+        }
+    }
     // The whole save's hash (the VM's state too): a load of it says the
     // same (`play::load`).
     let bytes = blake3::hash(&world);
@@ -3158,6 +3173,7 @@ fn autosave(
             character,
             party,
             played: played.and_then(|played| played.now()),
+            shot: None,
         },
         movie,
         seat,

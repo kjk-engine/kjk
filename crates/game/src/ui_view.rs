@@ -2137,6 +2137,10 @@ struct WorldRest {
     /// The settings and the window of the last frame. A change to either
     /// draws the world again.
     stamp: Stamp,
+    /// A menu was open in the last frame, over the world or docked beside
+    /// it. The frame a menu opens during play is captured for a save's
+    /// screenshot (`save_shot`).
+    menu_last: bool,
 }
 
 /// The settings' revision and the window's size in one frame.
@@ -2365,12 +2369,34 @@ fn rest_scene(
     ui: Res<Ui>,
     time: Res<Time<Real>>,
     scene_hold: Option<Res<crate::lifecycle_view::SceneHold>>,
+    world: Option<Res<crate::sim_host::WorldHere>>,
+    mut taking: Option<ResMut<crate::save_shot::Taking>>,
+    mut shot: Option<ResMut<crate::save_shot::SaveShot>>,
+    windows: Query<(), With<bevy::window::PrimaryWindow>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<&mut Camera, crate::lifecycle_view::SceneCamera>,
     mut composites: Query<&mut crate::ui_composite::UiComposite>,
     measuring: Option<Res<crate::graphics_guard::Measuring>>,
     mut rest: Local<WorldRest>,
 ) {
+    // The frame a menu opens during play, over the world or docked beside
+    // it, is captured for a save's screenshot, and so is the frame after a
+    // quick save's key (`save_shot`). The world is drawn under the menu for
+    // that frame. A popup over play, such as a container's, takes none.
+    let menu = ui.stack.covers_world() || ui.stack.docked_width(ui.floating.window).is_some();
+    let opened = menu && !rest.menu_last && world.is_some();
+    rest.menu_last = menu;
+    let fresh = shot
+        .as_deref_mut()
+        .is_some_and(crate::save_shot::SaveShot::take_fresh);
+    // A run with no window, such as a headless one, takes no screenshot,
+    // and its frames keep their interface.
+    let shooting = (opened || fresh) && taking.is_some() && !windows.is_empty();
+    if let Some(taking) = taking.as_deref_mut()
+        && taking.0 != shooting
+    {
+        taking.0 = shooting;
+    }
     let held = scene_hold.is_some_and(|hold| hold.0);
     let motion = ui.stack.motion();
     let docked = !held
@@ -2395,7 +2421,9 @@ fn rest_scene(
     } = rest.note_frame(dt, stamp, docked, &measuring);
     let (active, keep, still) = if !docked {
         rest.stop_resting();
-        let active = !(ui.stack.covers_world() && !held);
+        // The frame captured for a save's screenshot draws the world under
+        // the menu that opened over it.
+        let active = !(ui.stack.covers_world() && !held) || shooting;
         rest.drew_last = active;
         (active, false, false)
     } else if rest.judge() {

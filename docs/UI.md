@@ -1581,6 +1581,22 @@ empty, with its frame drawn. A new save and an autosave are named after
 the planet alone. The main menu's screen for a game alone is titled
 Single Player.
 
+**A save's screenshot** is taken as KOTOR 2 takes it
+(`game::save_shot`). As a menu opens during play, over the world or
+docked beside it, the window draws the world alone for that frame, with
+no interface over it, and the frame is captured. The world stays drawn
+under a menu that covers it for that frame (`ui_view::rest_scene`), and
+the interface is left out (`photo_mode::bare_shot`). The picture is made
+480 pixels wide and keeps the window's shape. A save made on the save
+screens keeps it, written as `screen.png` in the save's folder, and the
+Save screen's new save shows it (`ViewModel::shot_now`). A quick save
+waits for a picture of its own, taken on the frame after its key, and is
+made without one if none comes within 30 frames. An autosave keeps none.
+A save with no screenshot shows its area's loading picture. The screens
+draw a save's screenshot through the assets, by the name
+`kjkshot/<id>/<saved>` (`SaveView::shot`), and let the screenshots go
+once no save screen is open.
+
 **The pad's keyboard** (`ui::keyboard`) stands under the save rename
 box, the save name box and character creation's name box while a pad
 plays. Its keys are copies of the box's OK button, so they have the

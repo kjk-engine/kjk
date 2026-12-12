@@ -4709,6 +4709,136 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
     )]
 }
 
+/// The saves' screenshots (`assets::SHOT_PREFIX`):
+/// - a save's screenshot is read from `screen.png` in its folder, and a
+///   name that reaches out of the saves' folder reads nothing;
+/// - a picture the game gives is drawn as it is, and a new one lets go of
+///   the one before;
+/// - the save screens' screenshots are let go once none is open, and the
+///   picture the game gave stays;
+/// - the save screens show a save's screenshot, else its area's loading
+///   picture, and the Save screen's new save shows the picture taken as the
+///   screens opened.
+pub(super) fn save_shots() -> Vec<Check> {
+    use crate::assets::{GuiAssets, PICTURE_PREFIX, SHOT_FILE, SHOT_PREFIX};
+    use crate::draw::Textures;
+    use crate::skin::Source;
+    let read = (|| -> Result<String, String> {
+        let root = std::env::temp_dir().join(format!("kjk-save-shots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("override")).map_err(|e| e.to_string())?;
+        let mut key = vec![0u8; 64];
+        key[..8].copy_from_slice(b"KEY V1  ");
+        key[16..20].copy_from_slice(&64u32.to_le_bytes());
+        key[20..24].copy_from_slice(&64u32.to_le_bytes());
+        std::fs::write(root.join("chitin.key"), &key).map_err(|e| e.to_string())?;
+        let saves = root.join("saves");
+        std::fs::create_dir_all(saves.join("0001")).map_err(|e| e.to_string())?;
+        let png = image::RgbaImage::from_pixel(4, 2, image::Rgba([200, 100, 50, 255]));
+        png.save_with_format(saves.join("0001").join(SHOT_FILE), image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        let install = vfs::Install {
+            game: vfs::Game::Kotor2,
+            root: root.clone(),
+            data_root: root.clone(),
+            source: vfs::Source::GogDefault,
+            store: vfs::Store::Unknown,
+            markers: Vec::new(),
+            workshop: false,
+            ja_mod: None,
+        };
+        let index =
+            std::sync::Arc::new(vfs::DirIndex::of_install(&install).map_err(|e| e.to_string())?);
+        let base = vfs::resolver::Resolver::base(
+            vfs::Game::Kotor2,
+            &index,
+            vfs::resolver::TextureQuality::High,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut assets = GuiAssets::with(vfs::Game::Kotor2, index, base);
+        assets.set_shots_folder(Some(saves.clone()));
+        let shot = assets
+            .texture(Source::Campaign, &format!("{SHOT_PREFIX}0001/77"))
+            .ok_or("no screenshot for save 0001")?;
+        let size = assets
+            .pixels(shot)
+            .map(|pixels| (pixels.width, pixels.height));
+        let outside = assets
+            .texture(Source::Campaign, &format!("{SHOT_PREFIX}../0001/77"))
+            .is_some();
+        assets.put_picture(format!("{PICTURE_PREFIX}1"), 2, 1, vec![9; 8]);
+        let first = assets
+            .texture(Source::Campaign, &format!("{PICTURE_PREFIX}1"))
+            .ok_or("no picture 1")?;
+        assets.put_picture(format!("{PICTURE_PREFIX}2"), 2, 1, vec![7; 8]);
+        let second = assets
+            .texture(Source::Campaign, &format!("{PICTURE_PREFIX}2"))
+            .ok_or("no picture 2")?;
+        let replaced = (
+            assets.pixels(first).is_some(),
+            assets.pixels(second).is_some(),
+        );
+        assets.release_shots();
+        let released = (
+            assets.pixels(shot).is_some(),
+            assets.pixels(second).is_some(),
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        expect(
+            &format!("the save's screenshot read from its folder: {size:?}"),
+            size == Some((4, 2)),
+        )?;
+        expect(
+            &format!("a name out of the saves' folder reads nothing: {outside}"),
+            !outside,
+        )?;
+        expect(
+            &format!("a new picture lets go of the one before: {replaced:?}"),
+            replaced == (false, true),
+        )?;
+        expect(
+            &format!("the saves' screenshots let go, the picture kept: {released:?}"),
+            released == (false, true),
+        )?;
+        Ok("read, given, let go".into())
+    })();
+    // The screens' pictures.
+    let mut fake = Fake::new();
+    fake.layouts.insert("saveload", saveload());
+    let mut vm = grouped_vm();
+    vm.saves[0].shot = Some(format!("{SHOT_PREFIX}a2/77"));
+    let mut load = opened("load", &mut fake, &vm);
+    let shot = picture(&load, &vm, "LBL_SCREENSHOT");
+    load.step(&mut fake, &vm, &keys(&[Key::Down]));
+    let older = picture(&load, &vm, "LBL_SCREENSHOT");
+    let mut playing = grouped_vm();
+    playing.here = Some(crate::vm::SaveView {
+        area: "Taris".into(),
+        module: "tar_m02aa".into(),
+        ..crate::vm::SaveView::default()
+    });
+    playing.shot_now = Some(format!("{PICTURE_PREFIX}3"));
+    let save = opened("save", &mut fake, &playing);
+    let now = picture(&save, &playing, "LBL_SCREENSHOT");
+    playing.shot_now = None;
+    let save = opened("save", &mut fake, &playing);
+    let none_yet = picture(&save, &playing, "LBL_SCREENSHOT");
+    let shown = expect(
+        &format!(
+            "a save's screenshot, an older save's loading picture, the picture now, \
+             or the loading picture: {shot:?} {older:?} {now:?} {none_yet:?}"
+        ),
+        shot.as_deref() == Some("kjkshot/a2/77")
+            && older.as_deref() == Some("load_tar_m02aa")
+            && now.as_deref() == Some("kjkshot/now/3")
+            && none_yet.as_deref() == Some("load_tar_m02aa"),
+    );
+    vec![check(
+        "save_shots",
+        read.and_then(|read| shown.map(|()| format!("{read}, and shown"))),
+    )]
+}
+
 /// The datapad keeps one body, made for the window's height. A body for
 /// another height lets go of the one before, and the options pages closing
 /// let go of the last.

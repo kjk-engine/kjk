@@ -59,6 +59,15 @@ pub(crate) fn screenshot(module: Option<&str>) -> ControlState {
     image(module.map(|module| format!("load_{module}")))
 }
 
+/// The save's picture: its screenshot, else its area's loading image (an
+/// autosave's, and an older save's).
+pub(crate) fn save_picture(save: &SaveView) -> ControlState {
+    match &save.shot {
+        Some(shot) => image(Some(shot.clone())),
+        None => screenshot(Some(&save.module)),
+    }
+}
+
 pub struct SaveLoad {
     saving: bool,
     pointed: usize,
@@ -172,10 +181,16 @@ impl Screen for SaveLoad {
                 None => save_groups::party_box(tag, &[]),
             },
             "CB_CLOUDSAVE" => hidden(),
-            "LBL_SCREENSHOT" => screenshot(
-                save.or(vm.here.as_ref().filter(|_| self.saving))
-                    .map(|save| save.module.as_str()),
-            ),
+            // The save's screenshot. A new save shows the screenshot taken
+            // as the screens opened, else its area's loading image.
+            "LBL_SCREENSHOT" => match (save, vm.here.as_ref().filter(|_| self.saving)) {
+                (Some(save), _) => save_picture(save),
+                (None, Some(here)) => vm
+                    .shot_now
+                    .clone()
+                    .map_or_else(|| screenshot(Some(&here.module)), |shot| image(Some(shot))),
+                (None, None) => screenshot(None),
+            },
             "BTN_DELETE" if self.browse.selecting => self.browse.delete_state(vm),
             "BTN_DELETE" => ControlState {
                 text: Some(strings::bytes(strings::DELETE)),

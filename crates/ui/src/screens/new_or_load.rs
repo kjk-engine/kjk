@@ -22,7 +22,7 @@ use crate::screens::campaign;
 use crate::screens::main_menu::SEATS;
 use crate::screens::save_groups::planet_and_area;
 use crate::screens::save_groups::{self, Browse};
-use crate::screens::save_load::{pc_name, screenshot, time_played};
+use crate::screens::save_load::{pc_name, save_picture, screenshot, time_played};
 use crate::screens::tab::{enabled, hidden, text};
 use crate::strings;
 use crate::vm::{SaveView, ViewModel};
@@ -151,10 +151,10 @@ impl Screen for NewOrLoad {
             "LBL_PLANETNAME" => text(planet_and_area(self.area(vm)).0),
             "LBL_AREANAME" if self.host => text(strings::PORT_HINT),
             "LBL_AREANAME" => text(planet_and_area(self.area(vm)).1),
-            "LBL_SCREENSHOT" => screenshot(Some(
-                self.save(vm)
-                    .map_or(vm.new_game.module.as_str(), |save| save.module.as_str()),
-            )),
+            "LBL_SCREENSHOT" => match self.save(vm) {
+                Some(save) => save_picture(save),
+                None => screenshot(Some(&vm.new_game.module)),
+            },
             "LBL_TIMEPLAYED" => time_played(self.save(vm)),
             "LBL_PCNAME" => text(pc_name(&self.browse, self.save(vm), vm)),
             // The party in the save pointed at. A new game has none yet.
