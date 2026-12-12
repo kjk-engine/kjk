@@ -2446,7 +2446,7 @@ fn rest_scene(
         let active = !(ui.stack.covers_world() && !held) || shooting;
         rest.drew_last = active;
         (active, false, false)
-    } else if rest.judge() {
+    } else if shooting || rest.judge() {
         rest.stop_resting();
         rest.drew_last = true;
         (true, false, false)
@@ -2545,6 +2545,7 @@ fn shift_scene(
     mut commands: Commands,
     ui: Res<Ui>,
     shot: Option<Res<crate::play_view::ShotTaken>>,
+    taking: Option<Res<crate::save_shot::Taking>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<
         (
@@ -2558,7 +2559,14 @@ fn shift_scene(
     >,
 ) {
     let window = ui.floating.window;
-    let docked = ui.stack.docked_width(window).filter(|width| *width > 0.0);
+    // On a frame captured for a save screenshot (`save_shot::Taking`), the UI
+    // is hidden (`bare_shot`); keep the scene camera unshifted so the shot is
+    // framed normally rather than offset for the hidden docked panel.
+    let docked = if taking.is_some_and(|taking| taking.0) {
+        None
+    } else {
+        ui.stack.docked_width(window).filter(|width| *width > 0.0)
+    };
     let beside = ui.stack.motion().map_or(1.0, |motion| motion.beside);
     let aim = shot
         .as_ref()

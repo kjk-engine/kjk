@@ -94,12 +94,16 @@ impl SaveLoad {
     /// The save the pointed row is (saving, the first row is a new one),
     /// among the saves of the character shown.
     fn save<'v>(&self, vm: &'v ViewModel) -> Option<&'v SaveView> {
+        let shown = self.browse.shown(vm);
         let index = if self.saving {
-            self.pointed.checked_sub(1)?
+            self.pointed.min(shown.len()).checked_sub(1)?
         } else {
-            self.pointed
+            if shown.is_empty() {
+                return None;
+            }
+            self.pointed.min(shown.len() - 1)
         };
-        self.browse.shown(vm).get(index).copied()
+        shown.get(index).copied()
     }
 
     /// The area's name of the save pointed at, or of the place played for a
@@ -325,6 +329,15 @@ impl Screen for SaveLoad {
     fn first_focus(&self) -> Option<&str> {
         Some(LIST)
     }
+
+    fn rewind(&mut self) {
+        self.pointed = 0;
+        self.browse.exit_selecting();
+    }
+
+    fn reset_lists(&mut self) -> bool {
+        self.browse.take_reset_list()
+    }
 }
 
 const LIST: &str = save_groups::LIST;
@@ -427,7 +440,7 @@ impl Screen for SaveName {
     }
 
     fn state(&self, control: &Control, _: &ViewModel) -> ControlState {
-        if let Some(state) = self.named.state(&control.tag) {
+        if let Some(state) = self.named.state(&control.tag, true) {
             return state;
         }
         match control.tag.as_str() {

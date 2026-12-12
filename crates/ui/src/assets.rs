@@ -1584,7 +1584,7 @@ impl GuiAssets {
             return Some(picture.clone());
         }
         let (id, _) = name.strip_prefix(SHOT_PREFIX)?.split_once('/')?;
-        if id.is_empty() || id.starts_with('.') || id.contains(['/', '\\']) {
+        if id.is_empty() || id.starts_with('.') || id.contains(['/', '\\', ':']) {
             return None;
         }
         let bytes = std::fs::read(self.shots.as_ref()?.join(id).join(SHOT_FILE)).ok()?;

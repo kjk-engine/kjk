@@ -46,6 +46,15 @@ fn unsupported(what: impl Into<String>) -> FormatError {
     }
 }
 
+fn add(base: usize, offset: usize) -> Result<usize, FormatError> {
+    base.checked_add(offset)
+        .ok_or_else(|| unsupported("offset overflow"))
+}
+
+fn mul(a: usize, b: usize) -> Result<usize, FormatError> {
+    a.checked_mul(b).ok_or_else(|| unsupported("size overflow"))
+}
+
 /// A section of the executable: where it is in memory and in the file.
 struct Section {
     address: u32,
@@ -72,26 +81,33 @@ impl<'a> Image<'a> {
         if reader.slice(pe, 4)? != b"PE\0\0" {
             return Err(signature(exe));
         }
-        let count = reader.u16(pe + 6)? as usize;
-        let optional = pe + 24;
-        let optional_size = reader.u16(pe + 20)? as usize;
-        let (counted, directories) = match reader.u16(optional)? {
-            0x10b => (optional + 92, optional + 96),
-            0x20b => (optional + 108, optional + 112),
+        let count = reader.u16(add(pe, 6)?)? as usize;
+        let optional = add(pe, 24)?;
+        let optional_size = reader.u16(add(pe, 20)?)? as usize;
+        let (counted_off, dir_off) = match reader.u16(optional)? {
+            0x10b => (92usize, 96usize),
+            0x20b => (108usize, 112usize),
             magic => return Err(unsupported(format!("optional header {magic:#x}"))),
         };
+        let table_end = dir_off + 8 * (RESOURCE_TABLE + 1);
+        if optional_size < table_end {
+            return Err(unsupported("no resource table"));
+        }
+        let counted = add(optional, counted_off)?;
+        let directories = add(optional, dir_off)?;
         if (reader.u32(counted)? as usize) <= RESOURCE_TABLE {
             return Err(unsupported("no resource table"));
         }
-        let table = reader.u32(directories + 8 * RESOURCE_TABLE)?;
+        let table = reader.u32(add(directories, 8 * RESOURCE_TABLE)?)?;
+        let sections_start = add(optional, optional_size)?;
         let mut sections = Vec::with_capacity(count);
         for nth in 0..count {
-            let at = optional + optional_size + 40 * nth;
+            let at = add(sections_start, mul(40, nth)?)?;
             sections.push(Section {
-                size: reader.u32(at + 8)?,
-                address: reader.u32(at + 12)?,
-                raw_size: reader.u32(at + 16)?,
-                raw: reader.u32(at + 20)?,
+                size: reader.u32(add(at, 8)?)?,
+                address: reader.u32(add(at, 12)?)?,
+                raw_size: reader.u32(add(at, 16)?)?,
+                raw: reader.u32(add(at, 20)?)?,
             });
         }
         let mut image = Image {
@@ -116,21 +132,26 @@ impl<'a> Image<'a> {
                     && address - section.address < section.size.max(section.raw_size)
             })
             .filter(|section| address - section.address < section.raw_size)
-            .map(|section| (address - section.address + section.raw) as usize)
+            .and_then(|section| {
+                let rel = address - section.address;
+                let file_off = u64::from(rel).checked_add(u64::from(section.raw))?;
+                usize::try_from(file_off).ok()
+            })
             .ok_or_else(|| unsupported(format!("address {address:#x} outside the file")))
     }
 
     /// The entry of the resource directory at `directory` (from the
     /// table's start) whose number is `id`, or its first entry.
     fn entry(&self, directory: u32, id: Option<u32>) -> Result<Option<u32>, FormatError> {
-        let at = self.resources + directory as usize;
-        let named = self.reader.u16(at + 12)? as usize;
-        let numbered = self.reader.u16(at + 14)? as usize;
-        for nth in 0..named + numbered {
-            let entry = at + 16 + 8 * nth;
+        let at = add(self.resources, directory as usize)?;
+        let named = self.reader.u16(add(at, 12)?)? as usize;
+        let numbered = self.reader.u16(add(at, 14)?)? as usize;
+        let entries = add(at, 16)?;
+        for nth in 0..add(named, numbered)? {
+            let entry = add(entries, mul(8, nth)?)?;
             let name = self.reader.u32(entry)?;
             if id.is_none_or(|id| name & HIGH == 0 && name == id) {
-                return Ok(Some(self.reader.u32(entry + 4)?));
+                return Ok(Some(self.reader.u32(add(entry, 4)?)?));
             }
         }
         Ok(None)
@@ -160,10 +181,37 @@ impl<'a> Image<'a> {
         if leaf & HIGH != 0 {
             return Err(unsupported("resource directories too deep"));
         }
-        let data = self.resources + leaf as usize;
+        let data = add(self.resources, leaf as usize)?;
         let address = self.reader.u32(data)?;
-        let size = self.reader.u32(data + 4)? as usize;
+        let size = self.reader.u32(add(data, 4)?)? as usize;
         Ok(Some(self.reader.slice(self.offset(address)?, size)?))
+    }
+
+    /// The largest picture of cursor group `group`, or none when absent.
+    fn cursor(&self, group: u32) -> Result<Option<Cursor>, FormatError> {
+        let Some(listed) = self.resource(RT_GROUP_CURSOR, group)? else {
+            return Ok(None);
+        };
+        let list = Reader::new(FORMAT, listed);
+        let count = list.u16(4)? as usize;
+        let mut best: Option<(u32, u16, u16)> = None;
+        for nth in 0..count {
+            let at = add(6, mul(14, nth)?)?;
+            let (width, bits, id) = (list.u16(at)?, list.u16(at + 6)?, list.u16(at + 12)?);
+            let better = best.is_none_or(|(most, deepest, _)| {
+                u32::from(width) > most || (u32::from(width) == most && bits > deepest)
+            });
+            if better {
+                best = Some((u32::from(width), bits, id));
+            }
+        }
+        let Some((_, _, id)) = best else {
+            return Ok(None);
+        };
+        let Some(picture) = self.resource(RT_CURSOR, u32::from(id))? else {
+            return Err(unsupported(format!("cursor picture {id} missing")));
+        };
+        picture_of(picture).map(Some)
     }
 }
 
@@ -181,30 +229,14 @@ fn signature(exe: &[u8]) -> FormatError {
 /// The largest picture of the cursor group `group` in the executable
 /// `exe`. None when the executable has no such group.
 pub fn cursor(exe: &[u8], group: u32) -> Result<Option<Cursor>, FormatError> {
+    Image::read(exe)?.cursor(group)
+}
+
+/// The largest picture of each cursor group in `groups`, parsing the
+/// executable once.
+pub fn cursors(exe: &[u8], groups: &[u32]) -> Result<Vec<Option<Cursor>>, FormatError> {
     let image = Image::read(exe)?;
-    let Some(listed) = image.resource(RT_GROUP_CURSOR, group)? else {
-        return Ok(None);
-    };
-    let list = Reader::new(FORMAT, listed);
-    let count = list.u16(4)? as usize;
-    let mut best: Option<(u32, u16, u16)> = None;
-    for nth in 0..count {
-        let at = 6 + 14 * nth;
-        let (width, bits, id) = (list.u16(at)?, list.u16(at + 6)?, list.u16(at + 12)?);
-        let better = best.is_none_or(|(most, deepest, _)| {
-            u32::from(width) > most || (u32::from(width) == most && bits > deepest)
-        });
-        if better {
-            best = Some((u32::from(width), bits, id));
-        }
-    }
-    let Some((_, _, id)) = best else {
-        return Ok(None);
-    };
-    let Some(picture) = image.resource(RT_CURSOR, u32::from(id))? else {
-        return Err(unsupported(format!("cursor picture {id} missing")));
-    };
-    picture_of(picture).map(Some)
+    groups.iter().map(|&group| image.cursor(group)).collect()
 }
 
 /// One cursor picture: its hotspot, then a Windows bitmap twice as tall as
@@ -217,6 +249,9 @@ fn picture_of(bytes: &[u8]) -> Result<Cursor, FormatError> {
         return Err(unsupported("a cursor picture in PNG"));
     }
     let header_size = reader.u32(header)? as usize;
+    if header_size < 40 {
+        return Err(unsupported(format!("bitmap header size {header_size}")));
+    }
     let width = reader.u32(header + 4)? as i32;
     let tall = reader.u32(header + 8)? as i32;
     let bits = reader.u16(header + 14)?;
@@ -228,10 +263,15 @@ fn picture_of(bytes: &[u8]) -> Result<Cursor, FormatError> {
     if !matches!(bits, 1 | 4 | 8 | 24 | 32) {
         return Err(unsupported(format!("{bits} bits a pixel")));
     }
-    if width <= 0 || width > 256 || tall == 0 || tall.abs() > 512 {
+    let abs_tall = tall.unsigned_abs();
+    if width <= 0 || width > 256 || abs_tall < 2 || abs_tall > 512 || !abs_tall.is_multiple_of(2) {
         return Err(unsupported(format!("a picture {width} by {tall}")));
     }
-    let (width, height) = (width as usize, (tall.unsigned_abs() / 2) as usize);
+    let (width, height) = (width as usize, (abs_tall / 2) as usize);
+    let hotspot = (
+        hotspot.0.min((width - 1) as u16),
+        hotspot.1.min((height - 1) as u16),
+    );
     let bottom_up = tall > 0;
     let palette_size = if bits <= 8 {
         if colours_used > 0 {
@@ -242,14 +282,17 @@ fn picture_of(bytes: &[u8]) -> Result<Cursor, FormatError> {
     } else {
         0
     };
-    let palette = reader.slice(header + header_size, 4 * palette_size)?;
-    let colours = header + header_size + 4 * palette_size;
+    let palette_start = add(header, header_size)?;
+    let palette_bytes = mul(4, palette_size)?;
+    let palette = reader.slice(palette_start, palette_bytes)?;
+    let colours = add(palette_start, palette_bytes)?;
     let stride = (width * bits as usize).div_ceil(32) * 4;
-    let mask = colours + stride * height;
+    let colour_bytes = mul(stride, height)?;
+    let mask = add(colours, colour_bytes)?;
     let mask_stride = width.div_ceil(32) * 4;
     // Read the rows the bitmap holds, then turn them right way up.
-    let colour_rows = reader.slice(colours, stride * height)?;
-    let mask_rows = reader.slice(mask, mask_stride * height)?;
+    let colour_rows = reader.slice(colours, colour_bytes)?;
+    let mask_rows = reader.slice(mask, mul(mask_stride, height)?)?;
     let has_alpha = bits == 32
         && (0..width * height).any(|pixel| {
             let (row, x) = (pixel / width, pixel % width);

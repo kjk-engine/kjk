@@ -398,11 +398,19 @@ fn tiny_exe() -> Vec<u8> {
 /// the executable lacks is none, and bytes that are not an executable are
 /// refused.
 pub(super) fn exe_cursor() -> Vec<Check> {
-    use fmt_odyssey::exe_cursor::cursor;
+    use fmt_odyssey::exe_cursor::{cursor, cursors};
     let exe = tiny_exe();
     let read = cursor(&exe, 1);
+    let both = cursors(&exe, &[1, 2]);
     let (red, clear, blue) = ([255, 0, 0, 255], [255, 0, 0, 0], [0, 0, 255, 255]);
     let wanted: Vec<u8> = [red, clear, blue, blue].concat();
+    // Edge-case heights: i32::MIN must not panic, and odd/1 height must be refused.
+    let with_tall = |tall: i32| {
+        let mut bad = exe.clone();
+        // Bitmap height lives at section start (0x200) + 0xa0 + 4 (hotspot) + 8.
+        bad[0x200 + 0xa0 + 12..0x200 + 0xa0 + 16].copy_from_slice(&tall.to_le_bytes());
+        cursor(&bad, 1).is_err()
+    };
     vec![check("exe_cursor", {
         match &read {
             Ok(Some(found)) => expect(
@@ -417,6 +425,12 @@ pub(super) fn exe_cursor() -> Vec<Check> {
         }
         .and_then(|()| {
             expect(
+                "cursors reads multiple groups in one pass",
+                matches!(&both, Ok(list) if list.len() == 2 && list[0].is_some() && list[1].is_none()),
+            )
+        })
+        .and_then(|()| {
+            expect(
                 "a missing group is none",
                 matches!(cursor(&exe, 2), Ok(None)),
             )
@@ -425,6 +439,12 @@ pub(super) fn exe_cursor() -> Vec<Check> {
             expect(
                 "bytes that are not an executable are refused",
                 cursor(b"not an executable at all", 1).is_err(),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                "i32::MIN and odd heights are refused without panicking",
+                with_tall(i32::MIN) && with_tall(1),
             )
         })
         .map(|()| "the picture, its hotspot and its clear pixel".into())

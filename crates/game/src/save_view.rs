@@ -134,7 +134,9 @@ pub fn date(saved: u64) -> String {
 /// zone. Elsewhere it is in UTC, and "UTC" follows it.
 fn when(saved: u64) -> String {
     let offset = local_offset(saved);
-    let at = saved as i64 + offset.unwrap_or(0);
+    let at = i64::try_from(saved)
+        .unwrap_or(i64::MAX)
+        .saturating_add(offset.unwrap_or(0));
     let (days, seconds) = (at.div_euclid(86_400), at.rem_euclid(86_400));
     let (year, month, day) = saves::civil_from_days(days);
     let time = format!(
@@ -252,7 +254,9 @@ fn read_all_saves() -> SavesLoaded {
             let game = root
                 .as_deref()
                 .map_or(vfs::Game::Kotor1, |root| game_of(root, &id, &meta));
-            let name = shown_name(&id, meta.name, damaged.contains(&id));
+            let is_damaged = damaged.contains(&id);
+            let raw_name = meta.name.clone();
+            let name = shown_name(&id, meta.name, is_damaged);
             let from = received.remove(&id).map(|copy| copy.from);
             // An older KOTOR 2 save in one of KOTOR 1's slots moves to
             // KOTOR 2's own.
@@ -283,6 +287,8 @@ fn read_all_saves() -> SavesLoaded {
                 party: meta.party,
                 played: meta.played,
                 shot,
+                raw_name: Some(raw_name),
+                damaged: is_damaged,
             };
             (game, view)
         })
@@ -552,6 +558,7 @@ fn act(
         })
     };
     let mut rest = Vec::new();
+    let mut deleted_any = false;
     for intent in std::mem::take(&mut intents.0) {
         match intent {
             // The Save screen's (open until the save is made), or the
@@ -571,32 +578,28 @@ fn act(
                 if let Err(why) = deleted {
                     warn!(target: "saves", "not deleted: {why}");
                 }
-                schedule_refresh(
-                    &mut commands,
-                    ui,
-                    pending.as_deref_mut(),
-                    headless.as_deref(),
-                    scripted.as_deref(),
-                );
+                deleted_any = true;
             }
             Intent::BookmarkSave(id, on) => {
                 let marked = folder()
                     .ok_or_else(|| "no folder for saves here".to_string())
                     .and_then(|root| saves::bookmark(&root, &id, on));
-                if let Err(why) = marked {
-                    warn!(target: "saves", "not bookmarked: {why}");
-                }
-                // The list shows the mark at once, in place, so that it
-                // keeps its place and its cursor.
-                for (_, save) in &mut ui.all_saves {
-                    if save.id == id {
-                        save.bookmarked = on;
+                match marked {
+                    // The list shows the mark at once, in place, so that it
+                    // keeps its place and its cursor.
+                    Ok(()) => {
+                        for (_, save) in &mut ui.all_saves {
+                            if save.id == id {
+                                save.bookmarked = on;
+                            }
+                        }
+                        for save in &mut ui.vm.saves {
+                            if save.id == id {
+                                save.bookmarked = on;
+                            }
+                        }
                     }
-                }
-                for save in &mut ui.vm.saves {
-                    if save.id == id {
-                        save.bookmarked = on;
-                    }
+                    Err(why) => warn!(target: "saves", "not bookmarked: {why}"),
                 }
             }
             Intent::RenameSave(id, name) => {
@@ -609,12 +612,14 @@ fn act(
                     Ok(()) => {
                         for (_, save) in &mut ui.all_saves {
                             if save.id == id {
-                                save.name = name.clone();
+                                save.raw_name = Some(name.clone());
+                                save.name = shown_name(&id, name.clone(), save.damaged);
                             }
                         }
                         for save in &mut ui.vm.saves {
                             if save.id == id {
-                                save.name = name.clone();
+                                save.raw_name = Some(name.clone());
+                                save.name = shown_name(&id, name.clone(), save.damaged);
                             }
                         }
                     }
@@ -635,6 +640,20 @@ fn act(
             }
             other => rest.push(other),
         }
+    }
+    if deleted_any {
+        // Exit select mode and reset cursors immediately, and spawn at most
+        // one background save-list scan even for a multi-save delete.
+        for screen in LISTING {
+            ui.stack.rewind(screen);
+        }
+        schedule_refresh(
+            &mut commands,
+            ui,
+            pending.as_deref_mut(),
+            headless.as_deref(),
+            scripted.as_deref(),
+        );
     }
     let (Some(actions), Some(_)) = (actions, world) else {
         intents.0 = rest;
@@ -738,6 +757,11 @@ fn told(
         }
     }
     if needs_refresh {
+        // Evict cached save screenshots so a slot overwritten within the same
+        // second always reloads its updated `screen.png`.
+        if let Some(assets) = ui.assets.as_mut() {
+            assets.release_shots();
+        }
         schedule_refresh(
             &mut commands,
             ui,

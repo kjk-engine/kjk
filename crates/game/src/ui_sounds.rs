@@ -150,10 +150,11 @@ fn level_up(ui: Res<Ui>, mut heard: ResMut<Heard>, mut lit: Local<bool>) {
     *lit = now;
 }
 
-/// What a sound's label names (`guisounds.2da`), read once, and each
-/// sound's clip, read once.
+/// What a sound's label names (`guisounds.2da`), read once per game, and each
+/// sound's clip, read once per game.
 #[derive(Default)]
 pub(crate) struct Rows {
+    game: Option<vfs::Game>,
     resrefs: BTreeMap<GuiSound, Option<String>>,
     /// The clips read, by resref. None for one that could not be read.
     clips: BTreeMap<String, Option<audio::Clip>>,
@@ -188,6 +189,11 @@ pub(crate) fn play(
     (now, added): (&mut Now, &mut Added),
     rows: &mut Rows,
 ) {
+    if rows.game != Some(assets.game) {
+        rows.game = Some(assets.game);
+        rows.resrefs.clear();
+        rows.clips.clear();
+    }
     for sound in sounds {
         let resref = rows
             .resrefs

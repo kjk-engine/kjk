@@ -81,6 +81,8 @@ pub(crate) struct Browse {
     pub selecting: bool,
     /// The saves picked in select mode, by id.
     picked: BTreeSet<String>,
+    /// The list's scroll and cursor should reset after switching character groups.
+    reset_list: bool,
 }
 
 impl Browse {
@@ -160,7 +162,20 @@ impl Browse {
         self.chosen = Some(groups[at].clone());
         self.selecting = false;
         self.picked.clear();
+        self.reset_list = true;
         true
+    }
+
+    /// Consumes whether the list cursor/scroll should reset (after switching
+    /// character groups).
+    pub fn take_reset_list(&mut self) -> bool {
+        std::mem::take(&mut self.reset_list)
+    }
+
+    /// Leaves select mode and clears any picked saves.
+    pub fn exit_selecting(&mut self) {
+        self.selecting = false;
+        self.picked.clear();
     }
 
     /// The pad's bumpers: LB shows the previous character's saves, and RB
@@ -360,11 +375,11 @@ impl Browse {
                 }
             }
             Key::Third => {
-                if let Some(save) = save.filter(|_| !self.selecting) {
+                if let Some(save) = save.filter(|s| !self.selecting && !s.damaged) {
                     clicked(out);
                     out.push(Intent::OpenFor(
                         RENAME_SCREEN,
-                        renamed(&save.id, &save.name),
+                        renamed(&save.id, save.raw_name.as_deref().unwrap_or(&save.name)),
                     ));
                 }
             }
@@ -405,7 +420,7 @@ impl Browse {
             };
             hints.push((&["North"], strings::bytes(words)));
         }
-        if save.is_some() && !self.selecting {
+        if save.is_some_and(|s| !s.damaged) && !self.selecting {
             hints.push((&["Select"], strings::bytes(strings::RENAME)));
         }
         if Browse::groups(vm).len() > 1 {
@@ -437,11 +452,11 @@ impl Browse {
             RowClick::Right => {
                 out.push(Intent::BookmarkSave(save.id.clone(), !save.bookmarked));
             }
-            RowClick::Middle if self.selecting => return false,
+            RowClick::Middle if self.selecting || save.damaged => return false,
             RowClick::Middle => {
                 out.push(Intent::OpenFor(
                     RENAME_SCREEN,
-                    renamed(&save.id, &save.name),
+                    renamed(&save.id, save.raw_name.as_deref().unwrap_or(&save.name)),
                 ));
             }
             RowClick::CtrlLeft if host => return false,
@@ -611,8 +626,8 @@ impl NameBox {
     }
 
     /// The keyboard's keys' states.
-    pub fn state(&self, tag: &str) -> Option<ControlState> {
-        self.keys.state(tag)
+    pub fn state(&self, tag: &str, can_done: bool) -> Option<ControlState> {
+        self.keys.state(tag, can_done)
     }
 
     /// A press on the keyboard's key `tag`, if it is one.
@@ -711,13 +726,14 @@ impl Screen for RenameBox {
     }
 
     fn state(&self, control: &Control, _: &ViewModel) -> ControlState {
-        if let Some(state) = self.named.state(&control.tag) {
+        let can_done = !self.named.name.as_str().trim().is_empty();
+        if let Some(state) = self.named.state(&control.tag, can_done) {
             return state;
         }
         match control.tag.as_str() {
             "LBL_TITLE" => text(strings::RENAME),
             "BTN_OK" => ControlState {
-                disabled: self.named.name.as_str().trim().is_empty(),
+                disabled: !can_done,
                 ..text(strings::OK)
             },
             "BTN_CANCEL" => text(strings::CANCEL),

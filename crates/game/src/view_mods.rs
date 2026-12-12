@@ -890,7 +890,7 @@ fn show_cursor(
         Option<Res<crate::sim_host::PresentedSnapshot>>,
     ),
     mut images: Option<ResMut<Assets<Image>>>,
-    windows: Query<Entity, With<bevy::window::PrimaryWindow>>,
+    windows: Query<(Entity, &bevy::window::CursorOptions), With<bevy::window::PrimaryWindow>>,
     mut commands: Commands,
     (mut loaded, mut shown): (
         Local<BTreeMap<(vfs::Game, String), Option<(Handle<Image>, (u16, u16))>>>,
@@ -903,6 +903,11 @@ fn show_cursor(
     else {
         return;
     };
+    // Avoid redundant cursor updates while the pointer is hidden during 3D play.
+    let any_visible = windows.iter().any(|(_, opts)| opts.visible);
+    if !any_visible && shown.is_some() {
+        return;
+    }
     let context = session::view_rig::CursorContext {
         overlay: overlay.is_some_and(|overlay| overlay.0),
         ui_open: screens.is_some_and(|s| s.0) || ui.as_deref().is_some_and(|u| u.stack.is_open()),
@@ -912,24 +917,43 @@ fn show_cursor(
         mod_mode: mod_cursor.mode,
         rmb_held: false,
     };
-    let owns_cursor =
-        session::view_rig::cursor_owner(context) == session::view_rig::CursorOwner::ViewMod;
-    let held =
-        mouse.is_some_and(|mouse| mouse.any_pressed([MouseButton::Left, MouseButton::Right]));
-    let name = match mod_cursor.icon.clone().filter(|_| owns_cursor) {
-        Some(name) => name,
-        None if held => DEFAULT_PRESSED.to_string(),
-        None => mod_abi::view::cursor_icon::DEFAULT.to_string(),
+    // Let ReShade's overlay use the system cursor.
+    let wanted = if context.overlay {
+        None
+    } else {
+        let owns_cursor =
+            session::view_rig::cursor_owner(context) == session::view_rig::CursorOwner::ViewMod;
+        let held =
+            mouse.is_some_and(|mouse| mouse.any_pressed([MouseButton::Left, MouseButton::Right]));
+        let name = match mod_cursor.icon.clone().filter(|_| owns_cursor) {
+            Some(name) => name,
+            None if held => DEFAULT_PRESSED.to_string(),
+            None => mod_abi::view::cursor_icon::DEFAULT.to_string(),
+        };
+        Some((game, name))
     };
-    let wanted = Some((game, name));
     if *shown == wanted {
         return;
     }
     let picture = match (&wanted, images.as_deref_mut()) {
-        (Some(key), Some(images)) => loaded
-            .entry(key.clone())
-            .or_insert_with(|| cursor_picture(ui.as_deref(), images, &key.1))
-            .clone(),
+        (Some(key), Some(images)) => {
+            if !loaded.contains_key(key) {
+                if key
+                    .1
+                    .eq_ignore_ascii_case(mod_abi::view::cursor_icon::DEFAULT)
+                    || key.1.eq_ignore_ascii_case(DEFAULT_PRESSED)
+                {
+                    // Read both arrow cursors from the executable in a single
+                    // disk read so the first mouse press does not hitch.
+                    preload_default_cursors(ui.as_deref(), images, game, &mut loaded);
+                } else {
+                    let entry =
+                        cursor_image(ui.as_deref(), images, &key.1).map(|handle| (handle, (0, 0)));
+                    loaded.insert(key.clone(), entry);
+                }
+            }
+            loaded.get(key).cloned().flatten()
+        }
         _ => None,
     };
     *shown = wanted;
@@ -943,7 +967,7 @@ fn show_cursor(
         ),
         None => bevy::window::CursorIcon::System(bevy::window::SystemCursorIcon::Default),
     };
-    for window in &windows {
+    for (window, _) in &windows {
         commands.entity(window).insert(icon.clone());
     }
 }
@@ -963,55 +987,48 @@ pub fn resolve_cursor_texture<'a>(
     resolver.read_texture(alt).map(|found| (alt, found))
 }
 
-/// The cursor `name` as a picture, with its hotspot, the pixel that points.
-/// KOTOR's arrow and its pressed form come from the game's executable, as
-/// the games draw them (`exe_cursor_picture`). Any other cursor, and the
-/// arrow of an install without an executable, is the game's texture of
-/// that name, pointing from its top left (`cursor_image`).
-fn cursor_picture(
+/// Reads both default arrow cursors (unpressed and pressed) for `game` in one
+/// executable read, falling back to textures (`gui_mp_defaultu` / `gui_mp_defaultd`)
+/// when the install has no executable or lacks a group.
+fn preload_default_cursors(
     ui: Option<&crate::ui_view::Ui>,
     images: &mut Assets<Image>,
-    name: &str,
-) -> Option<(Handle<Image>, (u16, u16))> {
+    game: vfs::Game,
+    loaded: &mut BTreeMap<(vfs::Game, String), Option<(Handle<Image>, (u16, u16))>>,
+) {
     use fmt_odyssey::exe_cursor::{ARROW, ARROW_PRESSED};
-    let group = if name.eq_ignore_ascii_case(mod_abi::view::cursor_icon::DEFAULT) {
-        Some(ARROW)
-    } else if name.eq_ignore_ascii_case(DEFAULT_PRESSED) {
-        Some(ARROW_PRESSED)
-    } else {
-        None
-    };
-    group
-        .and_then(|group| exe_cursor_picture(ui, images, group))
-        .or_else(|| cursor_image(ui, images, name).map(|handle| (handle, (0, 0))))
-}
-
-/// The cursor group `group` of the game's executable as a picture, with its
-/// hotspot. None when the install has no executable, or the executable
-/// does not read or has no such cursor.
-fn exe_cursor_picture(
-    ui: Option<&crate::ui_view::Ui>,
-    images: &mut Assets<Image>,
-    group: u32,
-) -> Option<(Handle<Image>, (u16, u16))> {
-    let path = ui?.assets.as_ref()?.executable()?;
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(why) => {
-            warn!(target: "mods", "the game's executable does not read: {why}");
-            return None;
-        }
-    };
-    let cursor = match fmt_odyssey::exe_cursor::cursor(&bytes, group) {
-        Ok(Some(cursor)) => cursor,
-        Ok(None) => return None,
-        Err(why) => {
-            warn!(target: "mods", group, "the game's cursor does not read: {why}");
-            return None;
-        }
-    };
-    let handle = rgba_image(images, cursor.width, cursor.height, cursor.rgba)?;
-    Some((handle, cursor.hotspot))
+    let pair = [
+        (mod_abi::view::cursor_icon::DEFAULT, ARROW),
+        (DEFAULT_PRESSED, ARROW_PRESSED),
+    ];
+    let from_exe = ui
+        .and_then(|ui| ui.assets.as_ref())
+        .and_then(|assets| assets.executable())
+        .and_then(|path| match std::fs::read(path) {
+            Ok(bytes) => match fmt_odyssey::exe_cursor::cursors(&bytes, &[ARROW, ARROW_PRESSED]) {
+                Ok(found) => Some(found),
+                Err(why) => {
+                    warn!(target: "mods", "the game's cursors do not read: {why}");
+                    None
+                }
+            },
+            Err(why) => {
+                warn!(target: "mods", "the game's executable does not read: {why}");
+                None
+            }
+        });
+    for (at, (name, _)) in pair.into_iter().enumerate() {
+        let exe_pic = from_exe
+            .as_ref()
+            .and_then(|list| list.get(at))
+            .and_then(|cursor| cursor.as_ref())
+            .and_then(|cursor| {
+                let handle = rgba_image(images, cursor.width, cursor.height, cursor.rgba.clone())?;
+                Some((handle, cursor.hotspot))
+            });
+        let pic = exe_pic.or_else(|| cursor_image(ui, images, name).map(|handle| (handle, (0, 0))));
+        loaded.insert((game, name.to_string()), pic);
+    }
 }
 
 /// A picture of `width` by `height` pixels from `rgba` (RGBA8, rows from the

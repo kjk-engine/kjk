@@ -1316,6 +1316,7 @@ fn answer(
         input.wheel_accum = 0.0;
         if !active {
             input.line = None;
+            input.skipped = None;
         }
         // A conversation that ends while ReShade's overlay is open leaves the
         // cursor free. `grab_cursor` takes it again once the overlay closes.
@@ -1431,7 +1432,10 @@ fn answer(
                         skip_after_ms,
                     )
                 });
-            if ends {
+            let may_skip = snapshot
+                .talk_for(own.0)
+                .is_some_and(|mine| mine.id == talk.id);
+            if may_skip && ends {
                 input.skipped = Some((talk.id, talk.entry, talk.shown_ms));
             }
             take(&mut swallowed);

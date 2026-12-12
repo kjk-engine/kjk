@@ -1415,7 +1415,9 @@ impl Screen for Chargen {
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let tag = control.tag.as_str();
         if self.step == Step::Name
-            && let Some(state) = self.keys.state(tag)
+            && let Some(state) = self
+                .keys
+                .state(tag, !self.choices.name.as_str().trim().is_empty())
         {
             return state;
         }

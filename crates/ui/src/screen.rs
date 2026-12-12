@@ -332,6 +332,15 @@ pub trait Screen: Send + Sync {
     fn focus_wraps(&self) -> bool {
         false
     }
+    /// Called when the stack rewinds this screen (`Stack::rewind`) because
+    /// the data behind it changed (for example saves deleted or refreshed).
+    fn rewind(&mut self) {}
+    /// Whether the stack should reset this screen's list scroll and cursor
+    /// positions on this step (for example after switching save character
+    /// groups). Checked and cleared once per step.
+    fn reset_lists(&mut self) -> bool {
+        false
+    }
     /// A rolling list's last row has gone (`ListView::roll`); heard each
     /// frame from then on.
     fn rolled(&mut self, _list: &str, _out: &mut Vec<Intent>) {}
@@ -1403,6 +1412,7 @@ impl Stack {
                 entry.hovered = None;
                 entry.nav = true;
                 entry.lists.clear();
+                entry.screen.rewind();
             }
         }
     }
@@ -2645,6 +2655,9 @@ impl Entry {
         }
         for key in &input.keys {
             if self.screen.key(*key, vm, out) {
+                if self.screen.reset_lists() {
+                    self.lists.clear();
+                }
                 continue;
             }
             match key {
@@ -2832,7 +2845,13 @@ impl Entry {
                 self.hovered = None;
                 self.sound_click(gui, out);
                 self.activate(gui, vm, out);
+                if self.screen.reset_lists() {
+                    self.lists.clear();
+                }
             }
+        }
+        if self.screen.reset_lists() {
+            self.lists.clear();
         }
         presses.len()
     }
@@ -3732,10 +3751,13 @@ impl Entry {
             return;
         };
         match self.rows(gui, vm, &tag) {
-            Some((count, _)) => {
-                let row = self.lists.get(&tag).map_or(0, |cursor| cursor.row);
-                if row < count
-                    && !self.is_section(gui, vm, &tag, row)
+            Some((count, _)) if count > 0 => {
+                let row = self
+                    .lists
+                    .get(&tag)
+                    .map_or(0, |cursor| cursor.row)
+                    .min(count - 1);
+                if !self.is_section(gui, vm, &tag, row)
                     && self.screen.list_mode(&tag) != ListMode::Scroll
                 {
                     // The screen knows the cell before it hears the row.
@@ -3745,6 +3767,7 @@ impl Entry {
                     self.screen.row(&tag, row, vm, out);
                 }
             }
+            Some(_) => {}
             None => {
                 if let Some(spec) = gui
                     .find(&tag)
@@ -3827,10 +3850,11 @@ impl Entry {
                     .unwrap_or(Cursor::default());
                 list.first = cursor.first.min(list.rows.len().saturating_sub(1));
                 list.follow &= !cursor.pinned;
-                let safe_row = if list.rows.get(cursor.row).is_some_and(|row| row.section) {
+                let clamped_row = cursor.row.min(list.rows.len().saturating_sub(1));
+                let safe_row = if list.rows.get(clamped_row).is_some_and(|row| row.section) {
                     list.rows.iter().position(|row| !row.section)
                 } else {
-                    (!list.rows.is_empty()).then_some(cursor.row)
+                    (!list.rows.is_empty()).then_some(clamped_row)
                 };
                 let hover_at = if top && !self.nav {
                     self.hovered

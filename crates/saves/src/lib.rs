@@ -200,6 +200,19 @@ pub fn rename(root: &Path, id: &str, name: &str) -> Result<(), String> {
     change_meta(root, id, |meta| meta.name = name.to_string())
 }
 
+/// Writes `bytes` as the screenshot file `file` inside save `id`'s folder
+/// atomically (temp file + rename) under `SAVE_IO`.
+pub fn write_shot(root: &Path, id: &str, file: &str, bytes: &[u8]) -> Result<(), String> {
+    let _io = SAVE_IO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let folder = checked(root, id)?;
+    let fresh = folder.join(format!(".{file}.new"));
+    fs_retry(|| std::fs::write(&fresh, bytes)).map_err(failed(&fresh))?;
+    let target = folder.join(file);
+    fs_retry(|| std::fs::rename(&fresh, &target)).map_err(failed(&target))
+}
+
 /// Save `id`'s `meta.json` changed by `change`, written beside it and
 /// renamed over it. Nothing is written when `change` leaves it as it was.
 fn change_meta(root: &Path, id: &str, change: impl FnOnce(&mut Meta)) -> Result<(), String> {

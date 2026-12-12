@@ -1025,6 +1025,7 @@ pub(super) fn save_party() -> Vec<Check> {
         .sounds
         .contains(&crate::intent::GuiSound::Clicked);
     let next = games(&load, &vm);
+    let switched_cursor = load.cursor_shown("LB_GAMES");
     load.step(&mut assets, &vm, &keys(&[Key::PrevTab]));
     let back = games(&load, &vm);
     // A new save: the party playing now.
@@ -1064,8 +1065,7 @@ pub(super) fn save_party() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("the time and day under each save's name: {rows:?}"),
-                rows.first().map(String::as_str)
-                    == Some("Upper City\n13:41:07 - 20, 08, 2024")
+                rows.first().map(String::as_str) == Some("Upper City\n13:41:07 - 20, 08, 2024")
                     && rows.get(1).map(String::as_str)
                         == Some("Lower City\n21:46:51 - 05, 10, 2024"),
             )
@@ -1082,8 +1082,15 @@ pub(super) fn save_party() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("RB shows the next character, LB the one before: {first:?} {next:?} {back:?}, clicked {clicked}"),
-                first != next && !next.is_empty() && back == first && clicked,
+                &format!(
+                    "RB shows the next character, LB the one before, and resets list cursor: \
+                     {first:?} {next:?} {back:?}, clicked {clicked}, cursor {switched_cursor:?}"
+                ),
+                first != next
+                    && !next.is_empty()
+                    && back == first
+                    && clicked
+                    && switched_cursor == Some(0),
             )
         })
         .and_then(|()| {
@@ -1092,7 +1099,12 @@ pub(super) fn save_party() -> Vec<Check> {
                 hints.contains(&pair("LeftTrigger+RightTrigger", "Switch Characters")),
             )
         })
-        .and_then(|()| expect(&format!("the solo screen's title: {title:?}"), title == "Single Player"))
+        .and_then(|()| {
+            expect(
+                &format!("the solo screen's title: {title:?}"),
+                title == "Single Player",
+            )
+        })
         .map(|()| "the party's portraits, the bumpers and the title".into()),
     )]
 }
@@ -1182,18 +1194,31 @@ pub(super) fn save_groups_pad() -> Vec<Check> {
         load.top().map(|screen| screen.0),
         words(&load, &pad, "BTN_DELETE"),
     );
-    // The View button: the rename box with the keyboard.
+    // Rewinding the screen (for example after bulk delete) leaves select mode.
+    load.step(&mut assets, &pad, &keys(&[Key::Second]));
+    load.rewind("load");
+    let rewound_delete = words(&load, &pad, "BTN_DELETE");
+    // The View button: the rename box with the keyboard; Done disables when empty.
     load.step(&mut assets, &pad, &keys(&[Key::Third]));
     let opened_keys = (
         load.top().map(|screen| screen.0),
         load.extent_of("BTN_KEY10").is_some(),
     );
+    let done_enabled = load
+        .state_of(crate::keyboard::DONE, &pad)
+        .is_some_and(|state| !state.disabled);
     load.step(&mut assets, &pad, &keys(&[Key::Activate]));
     let keyboard = (opened_keys, load.focused().map(str::to_string));
     let typed_q = named(&mut load).1;
     load.step(&mut assets, &pad, &keys(&[Key::Primary]));
     load.step(&mut assets, &pad, &keys(&[Key::Second]));
     let spaced = named(&mut load).1;
+    // Empty the box to check Done disables, then restore the name and accept.
+    load.step(&mut assets, &pad, &keys(&[Key::Backspace; 40]));
+    let done_disabled_empty = load
+        .state_of(crate::keyboard::DONE, &pad)
+        .is_some_and(|state| state.disabled);
+    load.step(&mut assets, &pad, &typed("Upper City "));
     let renamed: Vec<Intent> = load
         .step(&mut assets, &pad, &keys(&[Key::Accept]))
         .intents
@@ -1268,12 +1293,16 @@ pub(super) fn save_groups_pad() -> Vec<Check> {
             expect(
                 &format!(
                     "the View button opens the keyboard, which types: {keyboard:?} \
-                     {typed_q:?} {spaced:?} {renamed:?}"
+                     {typed_q:?} {spaced:?} {renamed:?}, done {done_enabled}/{done_disabled_empty}, \
+                     rewound {rewound_delete:?}"
                 ),
                 keyboard == ((Some("save_rename"), true), Some("BTN_KEY10".into()))
                     && typed_q == "Upper Cityq"
                     && spaced == "Upper City "
-                    && renamed == vec![Intent::RenameSave("a2".into(), "Upper City".into())],
+                    && renamed == vec![Intent::RenameSave("a2".into(), "Upper City".into())]
+                    && done_enabled
+                    && done_disabled_empty
+                    && rewound_delete == "Delete",
             )
         })
         .and_then(|()| expect(&format!("the mouse leaves the list as it is: {same}"), same))
@@ -4753,9 +4782,9 @@ pub(super) fn save_shots() -> Vec<Check> {
     use crate::assets::{GuiAssets, PICTURE_PREFIX, SHOT_FILE, SHOT_PREFIX};
     use crate::draw::Textures;
     use crate::skin::Source;
+    let root = std::env::temp_dir().join(format!("kjk-save-shots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
     let read = (|| -> Result<String, String> {
-        let root = std::env::temp_dir().join(format!("kjk-save-shots-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("override")).map_err(|e| e.to_string())?;
         let mut key = vec![0u8; 64];
         key[..8].copy_from_slice(b"KEY V1  ");
@@ -4795,7 +4824,10 @@ pub(super) fn save_shots() -> Vec<Check> {
             .map(|pixels| (pixels.width, pixels.height));
         let outside = assets
             .texture(Source::Campaign, &format!("{SHOT_PREFIX}../0001/77"))
-            .is_some();
+            .is_some()
+            || assets
+                .texture(Source::Campaign, &format!("{SHOT_PREFIX}C:0001/77"))
+                .is_some();
         assets.put_picture(format!("{PICTURE_PREFIX}1"), 2, 1, vec![9; 8]);
         let first = assets
             .texture(Source::Campaign, &format!("{PICTURE_PREFIX}1"))
@@ -4813,7 +4845,6 @@ pub(super) fn save_shots() -> Vec<Check> {
             assets.pixels(shot).is_some(),
             assets.pixels(second).is_some(),
         );
-        let _ = std::fs::remove_dir_all(&root);
         expect(
             &format!("the save's screenshot read from its folder: {size:?}"),
             size == Some((4, 2)),
@@ -4832,6 +4863,7 @@ pub(super) fn save_shots() -> Vec<Check> {
         )?;
         Ok("read, given, let go".into())
     })();
+    let _ = std::fs::remove_dir_all(&root);
     // The screens' pictures.
     let mut fake = Fake::new();
     fake.layouts.insert("saveload", saveload());

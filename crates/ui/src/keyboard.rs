@@ -83,7 +83,8 @@ pub struct Keyboard {
 
 impl Keyboard {
     /// The keyboard's control `tag`'s state, if it is one of its keys.
-    pub fn state(&self, tag: &str) -> Option<ControlState> {
+    /// `can_done` controls whether the Done key is enabled.
+    pub fn state(&self, tag: &str, can_done: bool) -> Option<ControlState> {
         let words = |text: &str| ControlState {
             text: Some(strings::bytes(text)),
             ..ControlState::default()
@@ -99,7 +100,10 @@ impl Keyboard {
             },
             SPACE => words(strings::SPACE),
             ERASE => words(strings::DELETE),
-            DONE => words(strings::DONE),
+            DONE => ControlState {
+                disabled: !can_done,
+                ..words(strings::DONE)
+            },
             _ => return None,
         })
     }

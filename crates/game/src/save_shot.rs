@@ -34,25 +34,14 @@ const WIDE: u32 = 480;
 /// without one.
 const QUICK_WAIT: u32 = 30;
 
-/// A screenshot, `width` by `height` RGBA pixels.
+/// A screenshot, `width` by `height` RGBA pixels and pre-encoded PNG bytes
+/// prepared off the main thread.
 #[derive(Debug, Clone)]
 pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
-}
-
-impl Picture {
-    /// The picture as PNG bytes.
-    pub fn png(&self) -> Result<Vec<u8>, String> {
-        let image = image::RgbaImage::from_raw(self.width, self.height, self.rgba.clone())
-            .ok_or("the screenshot's size does not match its pixels")?;
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image
-            .write_to(&mut bytes, image::ImageFormat::Png)
-            .map_err(|error| error.to_string())?;
-        Ok(bytes.into_inner())
-    }
+    pub png: Vec<u8>,
 }
 
 /// This frame is captured for a screenshot: the window draws the world
@@ -112,23 +101,36 @@ fn capture(
     let arrived = shot.arrived.clone();
     commands.spawn(Screenshot::primary_window()).observe(
         move |captured: On<ScreenshotCaptured>| {
-            let Ok(image) = captured.image.clone().try_into_dynamic() else {
-                warn!(target: "saves", "the screenshot for a save could not be read");
-                return;
-            };
-            let (width, height) = (image.width().max(1), image.height().max(1));
-            let high = (u64::from(WIDE) * u64::from(height) / u64::from(width)).max(1) as u32;
-            let small = image
-                .resize_exact(WIDE, high, image::imageops::FilterType::Triangle)
-                .into_rgba8();
-            let picture = Picture {
-                width: small.width(),
-                height: small.height(),
-                rgba: small.into_raw(),
-            };
-            *arrived
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(picture);
+            let image = captured.image.clone();
+            let arrived = arrived.clone();
+            bevy::tasks::AsyncComputeTaskPool::get()
+                .spawn(async move {
+                    let Ok(image) = image.try_into_dynamic() else {
+                        warn!(target: "saves", "the screenshot for a save could not be read");
+                        return;
+                    };
+                    let (width, height) = (image.width().max(1), image.height().max(1));
+                    let high =
+                        (u64::from(WIDE) * u64::from(height) / u64::from(width)).max(1) as u32;
+                    let small = image
+                        .resize_exact(WIDE, high, image::imageops::FilterType::Triangle)
+                        .into_rgba8();
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    if let Err(error) = small.write_to(&mut png, image::ImageFormat::Png) {
+                        warn!(target: "saves", "the screenshot for a save could not be encoded: {error}");
+                        return;
+                    }
+                    let picture = Picture {
+                        width: small.width(),
+                        height: small.height(),
+                        rgba: small.into_raw(),
+                        png: png.into_inner(),
+                    };
+                    *arrived
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(picture);
+                })
+                .detach();
         },
     );
 }

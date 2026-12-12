@@ -2843,14 +2843,10 @@ fn store(
     // The screenshot beside the save, which the save screens show. The
     // save's folder is new, so a screenshot of an earlier save in the same
     // slot is gone.
-    if let Some(shot) = made.shot.as_deref() {
-        let path = root.join(&id).join(ui::assets::SHOT_FILE);
-        let written = shot
-            .png()
-            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|error| error.to_string()));
-        if let Err(why) = written {
-            warn!(target: "saves", id, "the save's screenshot is not written: {why}");
-        }
+    if let Some(shot) = made.shot.as_deref()
+        && let Err(why) = saves::write_shot(&root, &id, ui::assets::SHOT_FILE, &shot.png)
+    {
+        warn!(target: "saves", id, "the save's screenshot is not written: {why}");
     }
     // The whole save's hash (the VM's state too): a load of it says the
     // same (`play::load`).
@@ -3475,14 +3471,7 @@ fn advance(
         Option<ResMut<SelectedPower>>,
         Option<ResMut<crate::dialogue_view::ReplyInput>>,
     ),
-    (
-        mut waited,
-        mut autopilot,
-        (mut frozen, mut menu_hush),
-        mut reload,
-        folder,
-        mut played,
-    ): (
+    (mut waited, mut autopilot, (mut frozen, mut menu_hush), mut reload, folder, mut played): (
         ResMut<Waited>,
         Option<ResMut<crate::target_view::Autopilot>>,
         (ResMut<Frozen>, ResMut<MenuHush>),

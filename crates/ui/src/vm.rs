@@ -1182,6 +1182,14 @@ pub struct SaveView {
     /// was saved. None for an autosave, and for a save made before saves
     /// kept screenshots: those show their area's loading picture.
     pub shot: Option<String>,
+    /// The save's raw name from `meta.json` before display prefixes or
+    /// suffixes (such as `"Autosave: "` or `" (damaged)"`). Used when
+    /// renaming so prefixes are not duplicated on reload.
+    #[serde(default)]
+    pub raw_name: Option<String>,
+    /// Whether the save failed integrity verification and cannot be loaded.
+    #[serde(default)]
+    pub damaged: bool,
 }
 
 /// One screen module of the UI catalogue as its list shows it: its status

@@ -169,6 +169,9 @@ pub(crate) enum Progress {
     Status(String),
     /// The character a save was made with.
     Made(ui::intent::CharacterDesc),
+    /// The initial time played (in seconds) for the session being prepared:
+    /// `Some(0)` for a new game, `meta.played` for a save, `None` when unknown.
+    Played(Option<u64>),
     /// The save `id` cannot be loaded exactly (`why`) and has a story: the
     /// menu asks `prompt` (`saves::restore_prompt`) when the load fails.
     Offer {
@@ -191,6 +194,10 @@ struct Flow {
     /// The session being prepared loads a save or restores a save's story
     /// (`sim_host::FromSave` once it is in).
     from_save: bool,
+    /// Pending initial time played reported by the preparing thread, committed
+    /// only when the session succeeds (`None` means keep current `Played`,
+    /// e.g. across `Warp`).
+    pending_played: Option<Option<u64>>,
     /// A save's story offered (`story_restore`), its question the
     /// session's error until the box closes.
     asking: bool,
@@ -407,6 +414,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                 if let Some(made) = meta.character {
                     let _ = sender.send(Progress::Made(made));
                 }
+                let _ = sender.send(Progress::Played(meta.played));
                 Ok(Some((save, meta.mods)))
             };
         // A save that does not decode, or whose world cannot be made
@@ -438,6 +446,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                         };
                         let stage = new_game(campaign);
                         let globals = if save.is_none() {
+                            let _ = sender.send(Progress::Played(Some(0)));
                             status(format!("Loading {stage}"));
                             crate::menu_figure::new_game_globals(campaign)
                         } else {
@@ -481,11 +490,14 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                 if let Some(id) = &save {
                     status(format!("Loading {id}"));
                 }
-                let save_mods: Vec<saves::SavedModMeta> = save
-                    .as_deref()
-                    .and_then(|id| crate::save_view::read(id).ok())
-                    .map(|(_, meta)| meta.mods)
-                    .unwrap_or_else(Vec::new);
+                let (save_mods, save_played) = match save.as_deref() {
+                    Some(id) => match crate::save_view::read(id).ok() {
+                        Some((_, meta)) => (meta.mods, meta.played),
+                        None => (Vec::new(), None),
+                    },
+                    None => (Vec::new(), Some(0)),
+                };
+                let _ = sender.send(Progress::Played(save_played));
                 let saved = save.is_some();
                 let profile = context.loaded_profile();
                 let opened = crate::lobby_host::choose(&discovery, save, character, campaign)
@@ -643,6 +655,8 @@ fn restore(
         "Restoring {}",
         meta.as_ref().map_or(id, |meta| meta.name.as_str())
     ));
+    let played = meta.as_ref().and_then(|meta| meta.played);
+    let _ = sender.send(Progress::Played(played));
     if let Some(made) = meta.and_then(|meta| meta.character) {
         let _ = sender.send(Progress::Made(made));
     }
@@ -681,10 +695,9 @@ fn start(
         Option<Res<crate::sim_host::OwnSeat>>,
         Option<Res<crate::sim_host::WorldHere>>,
     ),
-    (mut reload, mut warp_mark, mut played): (
+    (mut reload, mut warp_mark): (
         ResMut<crate::sim_host::ReloadRequest>,
         Option<ResMut<crate::console_view::WarpMark>>,
-        Option<ResMut<crate::save_view::Played>>,
     ),
 ) {
     // The story's question goes with its box: Cancel or Back leaves no
@@ -760,25 +773,10 @@ fn start(
                     made.id = Some(new_character_id());
                 }
                 info!(target: "session", ?session, "starting");
-                // The time played counts from a new game's start, or on from
-                // the time played of the save loaded. A save that did not
-                // record it leaves it unknown.
-                if let Some(played) = played.as_deref_mut() {
-                    let then = match &session {
-                        SessionIntent::Solo { save: None, .. }
-                        | SessionIntent::Host { save: None, .. } => Some(0),
-                        SessionIntent::Solo { save: Some(id), .. }
-                        | SessionIntent::Host { save: Some(id), .. }
-                        | SessionIntent::Restore { save: id } => ui
-                            .vm
-                            .saves
-                            .iter()
-                            .find(|save| save.id == *id)
-                            .and_then(|save| save.played),
-                        _ => None,
-                    };
-                    *played = crate::save_view::Played::from(then);
-                }
+                flow.pending_played = match &session {
+                    SessionIntent::Join { .. } | SessionIntent::Sandbox => Some(None),
+                    _ => None,
+                };
                 if !matches!(session, SessionIntent::Warp { .. })
                     && let Some(mark) = warp_mark.as_mut()
                 {
@@ -836,6 +834,7 @@ fn finish(world: &mut World) {
     let mut ready = None;
     let mut statuses = Vec::new();
     let mut character = None;
+    let mut played_update = None;
     let mut offered = None;
     let mut lobby = None;
     loop {
@@ -847,6 +846,7 @@ fn finish(world: &mut World) {
             }
             Ok(Progress::Status(text)) => statuses.push(text),
             Ok(Progress::Made(made)) => character = Some(made),
+            Ok(Progress::Played(then)) => played_update = Some(then),
             Ok(Progress::Offer { id, prompt, why }) => offered = Some((id, prompt, why)),
             Ok(Progress::Ready(result)) => {
                 ready = Some(*result);
@@ -865,7 +865,16 @@ fn finish(world: &mut World) {
     if character.is_some() {
         world.resource_mut::<crate::character::Made>().0 = character;
     }
+    if let Some(then) = played_update {
+        world.resource_mut::<Flow>().pending_played = Some(then);
+    }
     if let Some(host) = lobby {
+        let pending_played = world.resource_mut::<Flow>().pending_played.take();
+        if let Some(then) = pending_played
+            && let Some(mut played) = world.get_resource_mut::<crate::save_view::Played>()
+        {
+            *played = crate::save_view::Played::from(then);
+        }
         world.resource_mut::<Flow>().job = None;
         let view = host.view();
         world.insert_resource(*host);
@@ -881,9 +890,15 @@ fn finish(world: &mut World) {
     };
     let launch = std::mem::take(&mut world.resource_mut::<Flow>().launch);
     let from_save = std::mem::take(&mut world.resource_mut::<Flow>().from_save);
+    let pending_played = world.resource_mut::<Flow>().pending_played.take();
     world.resource_mut::<Flow>().job = None;
     match result.and_then(|loaded| install(world, loaded)) {
         Ok(()) => {
+            if let Some(then) = pending_played
+                && let Some(mut played) = world.get_resource_mut::<crate::save_view::Played>()
+            {
+                *played = crate::save_view::Played::from(then);
+            }
             world.resource_mut::<console::Hold>().0 = false;
             if from_save {
                 world.insert_resource(crate::sim_host::FromSave);

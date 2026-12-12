@@ -75,8 +75,9 @@ impl NewOrLoad {
     /// The save pointed at, if a save is, among the saves of the character
     /// shown.
     fn save<'v>(&self, vm: &'v ViewModel) -> Option<&'v SaveView> {
-        let index = self.pointed.checked_sub(1)?;
-        self.browse.shown(vm).get(index).copied()
+        let shown = self.browse.shown(vm);
+        let index = self.pointed.min(shown.len()).checked_sub(1)?;
+        shown.get(index).copied()
     }
 
     /// The area's name of the save pointed at, or of a new game's first
@@ -203,7 +204,6 @@ impl Screen for NewOrLoad {
         }
     }
 
-    /// The pad's X, Y, View and B (`Browse::key`).
     /// The pad's X, Y, View and B (`Browse::key`), and its bumpers, which
     /// switch characters (`Browse::switch_key`).
     fn key(&mut self, key: Key, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
@@ -286,6 +286,15 @@ impl Screen for NewOrLoad {
 
     fn shape(&self, gui: &mut Gui) {
         self.browse.shape(gui);
+    }
+
+    fn rewind(&mut self) {
+        self.pointed = 0;
+        self.browse.exit_selecting();
+    }
+
+    fn reset_lists(&mut self) -> bool {
+        self.browse.take_reset_list()
     }
 
     fn edit(&mut self, tag: &str) -> Option<&mut EditBox> {
