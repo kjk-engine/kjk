@@ -10,6 +10,7 @@
 //! they finish shows nothing of the scene.
 
 mod gpu_times;
+mod path;
 mod script;
 mod video;
 mod vitals;
@@ -26,6 +27,7 @@ use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
+pub use path::{CameraPath, PathKey};
 pub use script::{
     CameraPose, Command, Frames, ParseError, Video, WaitFor, parse, parse_with_edits,
 };
@@ -127,6 +129,16 @@ impl AudioMarks {
     }
 }
 
+/// The film clock (seconds), which `path` plays on: it starts at 0 when
+/// `path` runs, starts again at 0 on a film's first frame, and moves with
+/// the game's time. `None` before `path` has run.
+#[derive(Resource, Default, Debug)]
+pub struct Timeline(pub Option<f64>);
+
+/// The path `path` set the camera on, if any.
+#[derive(Resource, Default, Debug)]
+pub struct PathPlaying(pub Option<CameraPath>);
+
 /// A camera placement the scene applies on its next frame, then clears.
 #[derive(Resource, Default, Debug)]
 pub struct CameraRequest(pub Option<CameraPose>);
@@ -212,6 +224,8 @@ impl Plugin for ConsolePlugin {
         .init_resource::<Captures>()
         .init_resource::<Appended>()
         .init_resource::<CameraRequest>()
+        .init_resource::<Timeline>()
+        .init_resource::<PathPlaying>()
         .insert_resource(AnimationTime(
             std::env::var("KJK_ANIM_HOLD")
                 .ok()
@@ -241,7 +255,7 @@ impl Plugin for ConsolePlugin {
         )
         .add_systems(
             Update,
-            (vitals::publish, run_queue, dump_due)
+            (vitals::publish, run_queue, follow_path, dump_due)
                 .chain()
                 .in_set(ConsoleQueue)
                 .run_if(|hold: Res<Hold>| !hold.0),
@@ -321,6 +335,8 @@ struct Active {
     making: Option<std::thread::JoinHandle<Result<bool, String>>>,
     /// For a film: its frames so far.
     recording: Option<Recording>,
+    /// For a film on its own clock: its frames so far.
+    stepped: Option<Stepped>,
 }
 
 /// A `film`'s frames: when it started, each frame's ms since, and the
@@ -332,6 +348,13 @@ struct Recording {
     /// Frames written so far, and the size of the first.
     written: Arc<AtomicUsize>,
     size: Arc<std::sync::Mutex<Option<UVec2>>>,
+}
+
+/// A film on its own clock (`Command::FilmFrames`): its frames so far.
+struct Stepped {
+    recording: Recording,
+    /// Frames asked for so far.
+    shot: u32,
 }
 
 impl Recording {
@@ -450,7 +473,16 @@ fn run_queue(
         ResMut<FrameMinimized>,
         ResMut<EditRequests>,
     ),
+    (time, mut step, mut timeline, mut path): (
+        Res<Time>,
+        ResMut<bevy::time::TimeUpdateStrategy>,
+        ResMut<Timeline>,
+        ResMut<PathPlaying>,
+    ),
 ) {
+    if let Some(clock) = &mut timeline.0 {
+        *clock += time.delta_secs_f64();
+    }
     queue.pending.extend(appended.0.drain(..));
     queue.frame += 1;
     let frame = queue.frame;
@@ -485,9 +517,12 @@ fn run_queue(
             capture_requested_at: None,
             making: None,
             recording: None,
+            stepped: None,
         };
         match &command {
-            Command::Screenshot(_) | Command::Film(..) if target.is_none() => {
+            Command::Screenshot(_) | Command::Film(..) | Command::FilmFrames { .. }
+                if target.is_none() =>
+            {
                 fail(&mut exit, &command, "nothing renders in this run");
                 return;
             }
@@ -521,6 +556,10 @@ fn run_queue(
             }
             Command::Crash => panic!("crash requested"),
             Command::Camera(pose) => camera.0 = Some(*pose),
+            Command::Path(playing) => {
+                path.0 = playing.clone();
+                timeline.0.get_or_insert(0.0);
+            }
             Command::Ui(words) => screens.0.push(words.clone()),
             Command::Vfx(words) => visuals.0.push(words.clone()),
             Command::Line(line) => lines.0.push(line.clone()),
@@ -587,6 +626,7 @@ fn run_queue(
             | Command::Screenshot(_)
             | Command::ScreenshotOf(..)
             | Command::Film(..)
+            | Command::FilmFrames { .. }
             | Command::Until(_)
             | Command::Await { .. }
             | Command::ClipAt(_) => {}
@@ -670,6 +710,7 @@ fn run_queue(
         | Command::Line(_)
         | Command::NetGraph(_)
         | Command::Edit(_)
+        | Command::Path(_)
         | Command::Size(..) => true,
         Command::ClipAt(ms) => match (clipping, clock.0) {
             (Some(start), Some(now)) => now >= start + ms,
@@ -748,6 +789,72 @@ fn run_queue(
                             let command = active.command.clone();
                             fail(&mut exit, &command, "frames were not written within 30 s");
                         }
+                        false
+                    }
+                }
+            }
+        }
+        Command::FilmFrames { name, frames, fps } => {
+            let target = target.as_deref().expect("checked at start");
+            match &mut active.stepped {
+                None if settled >= SETTLED_FRAMES => {
+                    // From the next frame on, the game's time moves one
+                    // frame's share of a second a frame.
+                    *step = bevy::time::TimeUpdateStrategy::ManualDuration(
+                        Duration::from_secs_f64(1.0 / f64::from(*fps)),
+                    );
+                    active.stepped = Some(Stepped {
+                        recording: Recording::new(folder.0.join(format!("{name}.rgb"))),
+                        shot: 0,
+                    });
+                    false
+                }
+                None => {
+                    if active.since.elapsed() > PIPELINE_LIMIT {
+                        let command = active.command.clone();
+                        fail(
+                            &mut exit,
+                            &command,
+                            &format!("{waiting} render pipelines still compiling after 60 s"),
+                        );
+                    }
+                    false
+                }
+                Some(stepped) if stepped.shot < *frames => {
+                    if stepped.shot == 0 {
+                        timeline.0 = Some(0.0);
+                    }
+                    let sent = stepped.recording.frames.clone();
+                    commands.spawn(screenshot(target)).observe(
+                        move |captured: On<ScreenshotCaptured>| {
+                            let _ = sent.send(captured.image.clone());
+                        },
+                    );
+                    let ms = u128::from(stepped.shot) * 1000 / u128::from(*fps);
+                    stepped.recording.times.push(ms);
+                    stepped.shot += 1;
+                    if stepped.shot == *frames {
+                        *step = bevy::time::TimeUpdateStrategy::Automatic;
+                    }
+                    false
+                }
+                Some(stepped) => {
+                    let recording = &stepped.recording;
+                    let written = recording.written.load(Ordering::Acquire);
+                    if written >= recording.times.len() {
+                        let size = recording.size.lock().expect("the recording's size");
+                        let size = size.map_or(String::from("0x0"), |s| format!("{}x{}", s.x, s.y));
+                        let times: Vec<String> =
+                            recording.times.iter().map(u128::to_string).collect();
+                        let path = folder.0.join(format!("{name}.txt"));
+                        let text = format!("{size}\n{}\n", times.join("\n"));
+                        if let Err(error) = std::fs::write(&path, text) {
+                            let command = active.command.clone();
+                            fail(&mut exit, &command, &format!("{}: {error}", path.display()));
+                            return;
+                        }
+                        true
+                    } else {
                         false
                     }
                 }
@@ -871,6 +978,14 @@ fn run_queue(
             active.since.elapsed().as_millis()
         );
         queue.active = None;
+    }
+}
+
+/// Puts the camera where the path `path` set has it on the film clock.
+fn follow_path(timeline: Res<Timeline>, path: Res<PathPlaying>, mut camera: ResMut<CameraRequest>) {
+    if let Some(path) = &path.0 {
+        let seconds = timeline.0.unwrap_or(0.0) as f32;
+        camera.0 = Some(path.at(seconds));
     }
 }
 
